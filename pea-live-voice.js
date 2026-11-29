@@ -1,22 +1,27 @@
 // ============================================================================
-// 🎙️🌸 PEA SMART GRID — GEMINI LIVE VOICE PR PRESENTER & ASSISTANT v2.9 (pea-live-voice.js)
+// 🎙️🌸 PEA SMART GRID — GEMINI LIVE VOICE PR PRESENTER & ASSISTANT v3.1.1 (pea-live-voice.js)
 // ระบบผู้ช่วยเสียงพูดสดสองทาง + Auto-Scroll เลื่อนหน้าจออัตโนมัติขณะนำเสนอ
-// เชื่อมต่อ DOM จริงครบทุกหน้า (index.html, page2.html, pm-calendar.js, meter & tx-load)
-// ==================== เริ่มพาทที่ 1 / 2 ====================
+// เชื่อมต่อ DOM จริงครบทุกหน้า พร้อมระบบแยกแยะหน้าช่าง (page2.html) กับหน้าหลัก (index.html)
+// กั้นสิทธิ์ตามบทบาท (tech / viewer / user / admin) + ล็อกยืนยัน simSandbox 100% + JS Login Guard
+// ============================================================================
 (function () {
     'use strict';
 
     // ป้องกันการสร้างปุ่มซ้อนทับเมื่อ page2.html ถูกเปิดฝังอยู่ใน Iframe ฝั่งซ้ายของ index.html
     if (window.self !== window.top) return;
 
-    const Core = window.PeaCore;
+    function getCore() {
+        return window.PeaCore || null;
+    }
+
     const SHARED_GROUP_AI_KEY_PREFIX = 'elec_pm_ai_vision_key_v1__';
     const VOICE_PREF_STORAGE_KEY = 'elec_live_voice_name_v1';
-    const RESUME_STATE_STORAGE_PREFIX = 'elec_live_resume_v5__';
+    const RESUME_STATE_STORAGE_PREFIX = 'elec_live_resume_v6__';
     const RESUME_HANDLE_TTL_MS = 2 * 60 * 60 * 1000;
     const MAX_AUTO_RECONNECT_ATTEMPTS = 6;
     const SPEAKER_ECHO_GATE_RMS = 0.045;
     const BARGE_IN_MIN_MS = 120; // ต้องมีเสียงพูดต่อเนื่อง >= 120ms ป้องกันเสียงเคาะจอตัดบทพูด
+    const BARGE_IN_HOLD_MS = 900; // กั้นก้อนเสียงเก่าที่ค้างท่อก่อนเซิร์ฟเวอร์ส่ง interrupted กลับมา
     const POST_TURN_BARGE_WINDOW_MS = 4500;
     const DEMO_PM_DRAFT_TITLE = 'แผนดับไฟปรับปรุงระบบจำหน่าย 22kV และตัดรอนกิ่งไม้ (ตัวอย่างสาธิต)';
 
@@ -44,24 +49,25 @@
     };
 
     const FALLBACK_LIVE_MODELS = [
-        'models/gemini-3.8-live',
-        'models/gemini-3.8-live-extended-thinking',
         'models/gemini-2.5-flash-native-audio-preview-12-2025',
         'models/gemini-3.1-flash-live-preview',
         'models/gemini-live-2.5-flash-preview',
-        'models/gemini-2.0-flash-live-001'
+        'models/gemini-2.0-flash-live-001',
+        'models/gemini-3.8-live'
     ];
 
     const utf8Decoder = typeof TextDecoder !== 'undefined' ? new TextDecoder('utf-8') : null;
     const resolvedLiveModelsCache = new Map();
     const unsupportedLiveModels = new Set();
+    const cancelledToolCallIds = new Set();
 
     let sessionEpoch = 0;
     let turnInterruptionSeq = 0;
-    let textCueSeq = 0;
     let toolCallChain = Promise.resolve();
+    let wsMessageChain = Promise.resolve();
     let pendingTopicCueAfterConnect = '';
     let pendingAutoPresentAfterConnect = false;
+    let hasGreetedInSession = false;
     let openedLeftDockByVoice = false;
     let activatedSimByVoice = false;
     let openedPmDraftByVoice = false;
@@ -69,7 +75,13 @@
     let tab1DemoBackup = null;
     let isApplyingTab1DemoFill = false;
     let tab1GuardBound = false;
+    let coreRealtimeHooked = false;
     let lastKnownGroupApiKey = '';
+    let lastKnownScopeLabel = '';
+    let lastKnownUserRole = '';
+    let lastKnownPageKind = '';
+    let lastKnownLoggedInState = false;
+    let lastRenderedQuickTopicsKey = '';
     let lastTrackRecoveryAtMs = 0;
 
     // ตัวแปรควบคุมเอนจิน Auto-Scroll พาชมหน้าจออัตโนมัติ (หยุดทันทีเมื่อผู้ใช้วางนิ้วเลื่อนเอง)
@@ -90,6 +102,7 @@
     let goAwaySwapTimer = null;
     let playbackIdleWatchdogTimer = null;
     let frozenAudioCheckTimer = null;
+    let stateMonitorInterval = null;
     let pendingGoAwayReconnect = false;
     let isServerTurnGenerating = false;
     let serverTurnCompletedWhilePlaying = false;
@@ -147,7 +160,7 @@
     });
 
     // ========================================================================
-    // 1. Helpers กลุ่มสังกัด, เอนจิน Auto-Scroll นำเสนอ & สำรอง/คืนค่าฟอร์มอัตโนมัติ
+    // 1. ตัวตรวจสอบหน้าจอ (index.html vs page2.html), สิทธิ์บทบาท & Auto-Scroll
     // ========================================================================
     function stopVoiceAutoScroll() {
         while (autoScrollTimers.length > 0) {
@@ -194,7 +207,6 @@
         }
     }
 
-    // สั่งเลื่อนหน้าจอพาชมจุดสำคัญตามจังหวะเวลาบรรยายของ AI (รองรับทั้งหน้าหลักและ Iframe หน้าช่าง/SCADA)
     function runGuidedAutoScrollSequence(targetWin, steps = []) {
         stopVoiceAutoScroll();
         const w = targetWin || window;
@@ -208,7 +220,7 @@
                     try { w.scrollTo({ top: 0, behavior: 'smooth' }); } catch (e) {}
                     return;
                 }
-                scrollElementSmoothlyInWin(w, el || selector, block);
+                scrollElementSmoothlyInWin(w, selector || el, block);
             }, Math.max(0, Number(delayMs) || 0));
             autoScrollTimers.push(tid);
         });
@@ -216,6 +228,7 @@
 
     function rawGet(key) {
         try {
+            const Core = getCore();
             return Core && typeof Core.rawStorageGet === 'function' ? Core.rawStorageGet(key) : localStorage.getItem(key);
         } catch (e) {
             return '';
@@ -231,77 +244,212 @@
         if (typeof window.showToast === 'function') window.showToast(msg);
     }
 
+    // แยกแยะหน้าจอปัจจุบันระหว่าง 'page2' (หน้าปฏิบัติงานช่างภาคสนาม) กับ 'index' (หน้าศูนย์สั่งการหลัก)
+    function getCurrentPageKind() {
+        if (document.getElementById('mainAppContent')) return 'index';
+        if (/(?:^|\/)page2(?:\.html)?$/i.test(location.pathname) ||
+            document.getElementById('techLoginScreen') ||
+            document.getElementById('jobCardsContainer') ||
+            typeof window.switchTechMainTab === 'function') {
+            return 'page2';
+        }
+        return 'index';
+    }
+
+    function isLoginOverlayBlocking() {
+        const mainLogin = document.getElementById('loginScreen');
+        if (mainLogin && !mainLogin.classList.contains('hidden')) return true;
+        const techLogin = document.getElementById('techLoginScreen');
+        if (techLogin && !techLogin.classList.contains('hidden')) return true;
+        return false;
+    }
+
+    function isBootSplashBlocking() {
+        const splash = document.getElementById('peaBootSplash');
+        return Boolean(splash && !splash.classList.contains('splash-hide') && !splash.classList.contains('hidden'));
+    }
+
     function isLoggedIn() {
-        return rawGet('elec_app_logged_in') === 'true';
+        return rawGet('elec_app_logged_in') === 'true' && !isLoginOverlayBlocking();
+    }
+
+    function getCurrentUserRole() {
+        if (typeof window.isViewerRole === 'function' && window.isViewerRole()) return 'viewer';
+        if (typeof window.isCurrentUserAdmin === 'function' && window.isCurrentUserAdmin()) return 'admin';
+        const r = String(rawGet('elec_app_current_role') || '').trim().toLowerCase();
+        if (r === 'admin' || r === 'user' || r === 'tech' || r === 'viewer') return r;
+        return getCurrentPageKind() === 'page2' ? 'tech' : 'user';
     }
 
     function isViewer() {
-        if (typeof window.isViewerRole === 'function') return Boolean(window.isViewerRole());
-        return (rawGet('elec_app_current_role') || '').trim() === 'viewer';
+        return getCurrentUserRole() === 'viewer';
+    }
+
+    // ตารางสิทธิ์รวมศูนย์: ล็อกขอบเขตทั้งระดับหน้าจอ (page2 vs index) และระดับบทบาทบัญชีผู้ใช้
+    function getVoiceAccessProfile() {
+        const pageKind = getCurrentPageKind();
+        const role = getCurrentUserRole();
+        const isTechPage = pageKind === 'page2';
+        const isMainPage = pageKind === 'index';
+
+        // บัญชีช่าง (tech) มีสิทธิ์ใช้งานเฉพาะหน้า page2.html เท่านั้น ห้ามใช้หน้าศูนย์สั่งการ index.html
+        const canAccessCurrentPage = !(isMainPage && role === 'tech');
+        const canUseMainCommandTabs = isMainPage && (role === 'admin' || role === 'user' || role === 'viewer');
+        const canWriteMainForms = isMainPage && (role === 'admin' || role === 'user');
+        const canEditScadaAndPm = (role === 'admin' || role === 'user') && !Boolean(getCore()?.simSandbox?.active);
+        const canOperateTechFieldActions = (role === 'admin' || role === 'user' || role === 'tech');
+        const isReadOnlyViewer = role === 'viewer';
+
+        let modeBadgeText = '🏢 ศูนย์สั่งการหลัก';
+        if (isTechPage) {
+            if (isReadOnlyViewer) modeBadgeText = '👁️ หน้าช่าง (ดูอย่างเดียว)';
+            else if (role === 'tech') modeBadgeText = '🛠️ โหมดช่างภาคสนาม';
+            else modeBadgeText = '🛠️ หน้าปฏิบัติงานช่าง';
+        } else if (isReadOnlyViewer) {
+            modeBadgeText = '👁️ ศูนย์สั่งการ (ดูอย่างเดียว)';
+        } else if (role === 'tech') {
+            modeBadgeText = '🔒 เฉพาะสิทธิ์หน้าช่าง';
+        }
+
+        return {
+            pageKind,
+            role,
+            isTechPage,
+            isMainPage,
+            canAccessCurrentPage,
+            canUseMainCommandTabs,
+            canWriteMainForms,
+            canEditScadaAndPm,
+            canOperateTechFieldActions,
+            isReadOnlyViewer,
+            modeBadgeText
+        };
     }
 
     function canEditPmAndScadaSafe() {
-        if (!isLoggedIn() || isViewer()) return false;
-        if (Core?.simSandbox?.active) return false;
+        if (!isLoggedIn()) return false;
+        const acc = getVoiceAccessProfile();
+        if (!acc.canEditScadaAndPm) return false;
         if (typeof window.canCurrentUserEditScada === 'function') {
             return Boolean(window.canCurrentUserEditScada());
         }
-        return (rawGet('elec_app_current_role') || 'user').trim() !== 'tech';
+        return true;
     }
 
     function normGroup(raw) {
-        if (typeof window.normalizePeaGroupName === 'function') return window.normalizePeaGroupName(raw);
-        let g = String(raw || '').trim().replace(/\s+/g, ' ');
+        if (typeof window.normalizePeaGroupName === 'function') {
+            const norm = String(window.normalizePeaGroupName(raw) || '').trim();
+            if (!norm || /^(?:admin|all|__admin_all__)$/i.test(norm)) return '';
+            return norm;
+        }
+        let g = String(raw || '').replace(/[\r\n\t]+/g, ' ').trim().replace(/\s+/g, ' ');
+        if (!g || /^(?:admin|all|__admin_all__)$/i.test(g)) return '';
+        if (/[()[\]{}<>\\\/]/.test(g) || /^\d+$/.test(g)) return '';
         g = g.replace(/^(กฟ[ก-ฮ]{1,2})\.\s+/, '$1.')
             .replace(/^(กฟ[สฟจตอยภผกนฉ])\s+/, '$1.')
             .replace(/^(กฟ[สฟจตอยภผกนฉ])(?![.\s]|[ก-ฮ]\.|$)/, '$1.');
         return g.trim();
     }
 
+    function isAdminAllMode() {
+        const rawCur = String(rawGet('elec_app_current_group') || '').trim();
+        const explicit = normGroup(rawCur);
+        return getCurrentUserRole() === 'admin' && !explicit;
+    }
+
     function getActiveVoiceGroup() {
         const explicit = normGroup(
-            (typeof window.getCurrentUserGroup === 'function' ? window.getCurrentUserGroup() : '') ||
-            rawGet('elec_app_current_group') || ''
+            rawGet('elec_app_current_group') ||
+            (!isAdminAllMode() && typeof window.getCurrentUserGroup === 'function' ? window.getCurrentUserGroup() : '') ||
+            ''
         );
         if (explicit) return explicit;
+
+        const savedHints = [
+            rawGet('elec_pm_last_group_v1'),
+            rawGet('elec_last_logged_group_name')
+        ];
+        for (let i = 0; i < savedHints.length; i++) {
+            const h = normGroup(savedHints[i]);
+            if (h) return h;
+        }
+
         try {
             const plans = JSON.parse(rawGet('elec_pm_calendar_plans_v1') || '[]');
-            const fromPm = normGroup(plans.find(p => p && !p.pmDeleted && p.ownerGroup)?.ownerGroup || '');
+            const fromPm = normGroup(plans.find(p => p && !p.pmDeleted && normGroup(p.ownerGroup))?.ownerGroup || '');
             if (fromPm) return fromPm;
         } catch (e) {}
+
+        try {
+            const pins = JSON.parse(rawGet('elec_labeled_places_list') || '[]');
+            const fromPin = normGroup(pins.find(p => p && p.id && normGroup(p.ownerGroup))?.ownerGroup || '');
+            if (fromPin) return fromPin;
+        } catch (e) {}
+
         return 'กฟส.บึง';
     }
 
-    // ดึงคีย์ประจำกลุ่มเป็นหลัก พร้อมรองรับคีย์สำรองจากตั้งค่าแชตบอทหน้าหลัก (gemini_api_key)
-    function getGroupApiKey() {
-        const grp = getActiveVoiceGroup();
-        const k = `${SHARED_GROUP_AI_KEY_PREFIX}${grp}`;
-        let val = '';
-        try {
-            val = localStorage.getItem(k) || rawGet(k) || localStorage.getItem('gemini_api_key') || rawGet('gemini_api_key') || '';
-        } catch (e) {}
-        return String(val || '').replace(/[^\x21-\x7E]/g, '').trim();
+    function getVoiceScopeDisplayLabel() {
+        return isAdminAllMode() ? 'ทุกสาขา (ALL)' : getActiveVoiceGroup();
     }
 
-    // เปิดหน้าต่างตั้งค่าคีย์ประจำกลุ่ม (#pmAiKeyConfigModal) เป็นอันดับแรกเพื่อให้ตรงกับคีย์ที่ระบบเสียงสดอ่าน
+    function getGroupApiKey() {
+        const sanitizeKey = (v) => String(v || '').replace(/[^\x21-\x7E]/g, '').trim();
+        const grp = getActiveVoiceGroup();
+        const primaryKeyName = `${SHARED_GROUP_AI_KEY_PREFIX}${grp}`;
+        try {
+            const direct = sanitizeKey(localStorage.getItem(primaryKeyName) || rawGet(primaryKeyName));
+            if (direct) return direct;
+
+            const buengKeyName = `${SHARED_GROUP_AI_KEY_PREFIX}กฟส.บึง`;
+            const buengKey = sanitizeKey(localStorage.getItem(buengKeyName) || rawGet(buengKeyName));
+            if (buengKey) return buengKey;
+
+            const globalChatKey = sanitizeKey(localStorage.getItem('gemini_api_key') || rawGet('gemini_api_key'));
+            if (globalChatKey) return globalChatKey;
+
+            if (isAdminAllMode()) {
+                for (let i = 0; i < localStorage.length; i++) {
+                    const k = localStorage.key(i) || '';
+                    if (k.startsWith(SHARED_GROUP_AI_KEY_PREFIX)) {
+                        const candidate = sanitizeKey(localStorage.getItem(k));
+                        if (candidate) return candidate;
+                    }
+                }
+            }
+        } catch (e) {}
+        return '';
+    }
+
     function openKeySetupModalFallback() {
+        if (!isLoggedIn()) {
+            safeToast('🔐 กรุณาเข้าสู่ระบบก่อนตั้งค่าคีย์ผู้ช่วยเสียงสดค่ะ');
+            return;
+        }
+        if (isViewer()) {
+            safeToast('🔒 บัญชีผู้สำรวจ (ดูอย่างเดียว) ไม่สามารถแก้ไขตั้งค่าคีย์ส่วนกลางของกลุ่มได้ค่ะ');
+            return;
+        }
         if (typeof window.openPmAiKeyModal === 'function') {
             window.openPmAiKeyModal(false);
             const pmKeyModal = document.getElementById('pmAiKeyConfigModal');
-            if (pmKeyModal) pmKeyModal.style.zIndex = '1475';
+            if (pmKeyModal) pmKeyModal.style.zIndex = '1510';
             return;
         }
         if (typeof window.openApiKeyModal === 'function') {
             window.openApiKeyModal();
             const mainKeyModal = document.getElementById('apiKeyModal');
-            if (mainKeyModal) mainKeyModal.style.zIndex = '1475';
+            if (mainKeyModal) mainKeyModal.style.zIndex = '1510';
             return;
         }
-        safeToast('⚠️ กรุณาตั้งค่า Gemini API Key ประจำกลุ่มก่อนใช้งานเสียงสด');
+        safeToast('⚠️ กรุณาตั้งค่า Gemini API Key ประจำกลุ่มในหน้าปฏิทินแผนงาน PM ก่อนใช้งานเสียงสดค่ะ');
     }
 
-    function getResumptionStorageKey(grp = getActiveVoiceGroup()) {
-        return `${RESUME_STATE_STORAGE_PREFIX}${normGroup(grp) || 'กฟส.บึง'}`;
+    // แยกคลังความจำ sessionResumption ตามหน้า (index vs page2) + สิทธิ์บทบาท + สาขา เพื่อไม่ให้ความจำข้ามหน้าปนกัน
+    function getResumptionStorageKey(scopeOpt) {
+        const acc = getVoiceAccessProfile();
+        const scope = String(scopeOpt || getVoiceScopeDisplayLabel() || 'กฟส.บึง').trim();
+        return `${RESUME_STATE_STORAGE_PREFIX}${acc.pageKind}__${acc.role}__${scope}`;
     }
 
     function loadValidResumptionState(targetModel = '') {
@@ -336,8 +484,8 @@
         } catch (e) {}
     }
 
-    function clearResumptionHandleState(grp = getActiveVoiceGroup()) {
-        try { sessionStorage.removeItem(getResumptionStorageKey(grp)); } catch (e) {}
+    function clearResumptionHandleState(scopeOpt) {
+        try { sessionStorage.removeItem(getResumptionStorageKey(scopeOpt)); } catch (e) {}
         updateMemoryBadgeUI();
     }
 
@@ -450,12 +598,13 @@
     }
 
     function copyPeaLivePublicRadarLink() {
-        if (typeof window.copyPublicOutageMapLink === 'function') {
+        if (!isAdminAllMode() && typeof window.copyPublicOutageMapLink === 'function') {
             window.copyPublicOutageMapLink();
             return;
         }
+        const grp = getActiveVoiceGroup();
         const url = getPublicOutageRadarUrl(false);
-        const msg = `📡 แผนที่ตรวจสอบพื้นที่แผนดับไฟล่วงหน้า (${getActiveVoiceGroup()})\nตรวจสอบพิกัดบ้านหรือสถานประกอบการของคุณได้ที่:\n${url}`;
+        const msg = `📡 แผนที่ตรวจสอบพื้นที่แผนดับไฟล่วงหน้า (${grp})\nตรวจสอบพิกัดบ้านหรือสถานประกอบการของคุณได้ที่:\n${url}`;
         if (typeof window.copyTextToClipboard === 'function') {
             window.copyTextToClipboard(msg, '📋 คัดลอกลิงก์เรดาร์ตรวจสอบไฟดับสำหรับผู้ใช้ไฟแล้ว!');
         } else if (navigator.clipboard) {
@@ -529,6 +678,10 @@
         }
     }
 
+    function cleanSlotText(s) {
+        return String(s || '09.00-15.00').replace(/\s*น\.?\s*$/g, '').trim();
+    }
+
     function buildSampleAnnouncementTextForVoice(grp, styleMode = 'facebook') {
         const radarUrl = getPublicOutageRadarUrl(false);
         const dStr = new Date().toLocaleDateString('th-TH', { weekday: 'short', day: 'numeric', month: 'long', year: 'numeric' });
@@ -564,10 +717,6 @@
         ].join('\n');
     }
 
-    function cleanSlotText(s) {
-        return String(s || '09.00-15.00').replace(/\s*น\.?\s*$/g, '').trim();
-    }
-
     function closeVoiceOpenedPmDraftOnly() {
         const annModal = document.getElementById('pmPublicAnnounceModal');
         if (annModal) {
@@ -598,15 +747,16 @@
 
     function pickRepresentativeBranchCoord() {
         const grp = getActiveVoiceGroup();
+        const adminAll = isAdminAllMode();
         try {
             const plans = JSON.parse(rawGet('elec_pm_calendar_plans_v1') || '[]');
-            const pWithCoord = plans.find(p => p && !p.pmDeleted && normGroup(p.ownerGroup || 'กฟส.บึง') === grp && !isNaN(parseFloat(p.lat)) && !isNaN(parseFloat(p.lon)));
+            const pWithCoord = plans.find(p => p && !p.pmDeleted && (adminAll || (normGroup(p.ownerGroup) || 'กฟส.บึง') === grp) && !isNaN(parseFloat(p.lat)) && !isNaN(parseFloat(p.lon)));
             if (pWithCoord) return { lat: Number(parseFloat(pWithCoord.lat).toFixed(6)), lon: Number(parseFloat(pWithCoord.lon).toFixed(6)) };
         } catch (e) {}
         try {
             const delPins = JSON.parse(rawGet('elec_deleted_labeled_places_map') || '{}');
             const pins = JSON.parse(rawGet('elec_labeled_places_list') || '[]');
-            const pin = pins.find(p => p?.id && !delPins[p.id] && normGroup(p.ownerGroup || 'กฟส.บึง') === grp && !isNaN(parseFloat(p.lat)) && !isNaN(parseFloat(p.lon)));
+            const pin = pins.find(p => p?.id && !delPins[p.id] && (adminAll || (normGroup(p.ownerGroup) || 'กฟส.บึง') === grp) && !isNaN(parseFloat(p.lat)) && !isNaN(parseFloat(p.lon)));
             if (pin) return { lat: Number(parseFloat(pin.lat).toFixed(6)), lon: Number(parseFloat(pin.lon).toFixed(6)) };
         } catch (e) {}
         try {
@@ -629,7 +779,7 @@
         if (iframe?.contentWindow) {
             try {
                 const srcAttr = iframe.getAttribute('src') || '';
-                if (srcAttr.includes('page2.html') || iframe.contentWindow.__labeledLeafletMap) {
+                if (/page2(?:\.html)?/i.test(srcAttr) || iframe.contentWindow.__labeledLeafletMap) {
                     return iframe.contentWindow;
                 }
             } catch (e) {}
@@ -651,24 +801,28 @@
         clearDemoFaultHighlightLayer(scadaWinOpt);
         if (!activatedSimByVoice) return;
         activatedSimByVoice = false;
-        const w = scadaWinOpt || getAnyScadaWindowRef();
-        if (!w) return;
-        try {
-            const isSimOn = Boolean(w.PeaCore?.simSandbox?.active || w.document?.body?.classList.contains('scada-sim-active'));
-            if (!isSimOn) return;
-            if (typeof w.toggleScadaSimMode === 'function') {
-                w.toggleScadaSimMode(false);
-            } else {
-                w.document?.getElementById('btnToggleScadaSimMode')?.click();
-            }
-        } catch (e) {}
+        const targets = [scadaWinOpt, getAnyScadaWindowRef(), window].filter(Boolean);
+        const seen = new Set();
+        targets.forEach(w => {
+            if (seen.has(w)) return;
+            seen.add(w);
+            try {
+                const isSimOn = Boolean(w.PeaCore?.simSandbox?.active || w.document?.body?.classList.contains('scada-sim-active'));
+                if (!isSimOn) return;
+                if (typeof w.toggleScadaSimMode === 'function') {
+                    w.toggleScadaSimMode(false);
+                } else {
+                    w.document?.getElementById('btnToggleScadaSimMode')?.click();
+                }
+            } catch (e) {}
+        });
     }
 
     function closeVoiceOpenedLeftDockIfNeeded() {
         stopVoiceAutoScroll();
         exitVoiceActivatedSimModeIfNeeded();
         restoreTab1DemoBackupIfNeeded();
-        if (window.innerWidth < 1024 || openedLeftDockByVoice) {
+        if (openedLeftDockByVoice) {
             openedLeftDockByVoice = false;
             if (typeof window.closeLeftWebBrowser === 'function') {
                 window.closeLeftWebBrowser();
@@ -679,6 +833,16 @@
                 const retBar = document.getElementById('mobileScadaReturnBar');
                 retBar?.classList.remove('flex');
                 retBar?.classList.add('hidden');
+            }
+        } else if (window.innerWidth < 1024) {
+            const dock = document.getElementById('leftBrowserDock');
+            if (dock && dock.classList.contains('mobile-force-open')) {
+                if (typeof window.closeLeftWebBrowser === 'function') {
+                    window.closeLeftWebBrowser();
+                } else {
+                    dock.classList.remove('mobile-force-open', 'flex');
+                    dock.classList.add('hidden');
+                }
             }
         }
     }
@@ -702,7 +866,7 @@
 
         const leftDockEl = document.getElementById('leftBrowserDock');
         const iframe = document.getElementById('leftBrowserIframe');
-        const isAlreadyScada = leftDockEl && !leftDockEl.classList.contains('hidden') && (iframe?.getAttribute('src') || '').includes('page2.html');
+        const isAlreadyScada = leftDockEl && !leftDockEl.classList.contains('hidden') && /page2(?:\.html)?/i.test(iframe?.getAttribute('src') || '');
 
         if (!isAlreadyScada) {
             if (!leftDockEl || leftDockEl.classList.contains('hidden')) {
@@ -735,6 +899,7 @@
 
     function getBranchScadaPinsFromWin(scadaWin) {
         const grp = getActiveVoiceGroup();
+        const adminAll = isAdminAllMode();
         const w = scadaWin || window;
         try {
             const rawDel = w.PeaCore?.rawStorageGet ? w.PeaCore.rawStorageGet('elec_deleted_labeled_places_map') : rawGet('elec_deleted_labeled_places_map');
@@ -746,7 +911,12 @@
                 const rawPins = w.PeaCore?.rawStorageGet ? w.PeaCore.rawStorageGet('elec_labeled_places_list') : rawGet('elec_labeled_places_list');
                 list = JSON.parse(rawPins || '[]');
             }
-            return list.filter(p => p?.id && !delMap[p.id] && p.scadaNode && normGroup(p.ownerGroup || 'กฟส.บึง') === grp);
+            const allValid = list.filter(p => p?.id && !delMap[p.id] && p.scadaNode);
+            if (adminAll) {
+                const preferred = allValid.filter(p => (normGroup(p.ownerGroup) || 'กฟส.บึง') === grp);
+                return preferred.length > 0 ? preferred : allValid;
+            }
+            return allValid.filter(p => (normGroup(p.ownerGroup) || 'กฟส.บึง') === grp);
         } catch (e) {
             return [];
         }
@@ -781,7 +951,7 @@
     }
 
     // ========================================================================
-    // 2. ตรวจสอบคุณสมบัติรายโมเดล & ค้นหาโมเดล Gemini Live อัตโนมัติ (รองรับ AIza & AQ.)
+    // 2. ตรวจสอบคุณสมบัติรายโมเดล & ค้นหาโมเดล Gemini Live อัตโนมัติ (Low-Latency Priority)
     // ========================================================================
     function isLegacy20LiveModel(modelName) {
         return /gemini-2\.0-/i.test(String(modelName || ''));
@@ -791,17 +961,12 @@
         return /extended-thinking/i.test(String(modelName || ''));
     }
 
-    function isGemini3OrNewerLiveModel(modelName) {
-        const m = String(modelName || '').match(/gemini-(?:live-)?(\d+(?:\.\d+)?)/i);
-        return m ? parseFloat(m[1]) >= 3.0 : false;
-    }
-
     function classifyWsServerErrorReason(reasonStr) {
         const r = String(reasonStr || '');
         return {
             isInvalidKey: /API_KEY_INVALID|API key not valid|key expired|UNAUTHENTICATED|PERMISSION_DENIED|API_KEY_HTTP_REFERRER_BLOCKED/i.test(r),
             isQuota: /quota|429|RESOURCE_EXHAUSTED/i.test(r),
-            isModelNotFound: /(?:model|models\/[^\s]+)\s+is\s+not\s+found|requested\s+entity\s+was\s+not\s+found|not\s+found\s+for\s+api\s+version|not\s+supported\s+for\s+bidi|unimplemented/i.test(r)
+            isModelNotFound: /(?:model|models\/[^\s]+)\s+is\s+not\s+found|requested\s+entity\s+was\s+not\s+found|not\s+found\s+for\s+api\s+version|not\s+supported\s+for\s+bidi|unimplemented|invalid\s+model/i.test(r)
         };
     }
 
@@ -842,13 +1007,15 @@
                     const exact38Bonus = lower === 'models/gemini-3.8-live' ? 950 : (lower.includes('gemini-3.8-live') ? 800 : 0);
                     const nativeBonus = lower.includes('native-audio') || lower.includes('live') ? 450 : 100;
                     const stableBonus = (lower.includes('preview') || lower.includes('exp')) ? 0 : 60;
-                    ranked.push({ name: fullName, score: exact38Bonus + nativeBonus + (ver * 100) + stableBonus });
+                    const thinkingPenalty = isExtendedThinkingLiveModel(lower) ? -450 : 0;
+                    ranked.push({ name: fullName, score: exact38Bonus + nativeBonus + (ver * 100) + stableBonus + thinkingPenalty });
                 });
                 ranked.sort((a, b) => b.score - a.score);
                 const ordered = ranked.map(r => r.name);
                 if (ordered.length > 0) {
                     resolvedLiveModelsCache.set(keyTag, ordered);
-                    return filterValid(ordered);
+                    const validOrdered = filterValid(ordered);
+                    if (validOrdered.length > 0) return validOrdered;
                 }
             }
         } catch (err) {
@@ -856,45 +1023,168 @@
         } finally {
             if (timer) clearTimeout(timer);
         }
-        return filterValid(FALLBACK_LIVE_MODELS);
+        const fallbackValid = filterValid(FALLBACK_LIVE_MODELS);
+        return fallbackValid.length > 0 ? fallbackValid : FALLBACK_LIVE_MODELS.slice(0, 2);
     }
-// ===== จบพาทที่ 1 / 2 ของไฟล์ pea-live-voice.js (v2.9) =====
-// ==================== เริ่มพาทที่ 2 / 2 (pea-live-voice.js v2.9) ====================
 
     // ========================================================================
-    // 3. System Instruction & เครื่องมือสั่งงานหน้าจอพร้อม Auto-Scroll (Tools)
+    // 3. System Instruction & เครื่องมือแยกตามหน้าจอจริง (page2.html vs index.html)
     // ========================================================================
     function buildPeaSystemInstruction() {
-        const grp = getActiveVoiceGroup();
-        const role = (rawGet('elec_app_current_role') || 'user').trim();
+        const acc = getVoiceAccessProfile();
+        const scopeLabel = isAdminAllMode()
+            ? `ทุกสาขารวมศูนย์ (มุมมองผู้ดูแลระบบ ALL — สาขาตัวอย่างหลัก: ${getActiveVoiceGroup()})`
+            : getActiveVoiceGroup();
+
+        // --------------------------------------------------------------------
+        // โหมดที่ 1: หน้าปฏิบัติงานช่างภาคสนาม (page2.html) — ห้ามแนะนำข้ามไป index.html เด็ดขาด
+        // --------------------------------------------------------------------
+        if (acc.isTechPage) {
+            const rolePermissionRule = acc.isReadOnlyViewer
+                ? `สิทธิ์บัญชีปัจจุบันคือ "ผู้สำรวจ/ผู้ชม (viewer — ดูข้อมูลอย่างเดียว Read-Only)" บนหน้าช่าง page2.html: แนะนำได้เฉพาะการเปิดดูรายการใบงาน การดูแผนที่ผังสายส่งสกาด้า การชมโหมดซ้อมจำลอง Sandbox และการดูปฏิทินแผนงาน PM / เรดาร์พื้นที่ไฟดับ ห้ามแนะนำให้กดรับงาน ส่งผลปิดงาน แก้ไขหมุดอุปกรณ์จริง สร้างแผน PM หรือผูกแจ้งเตือนหลังบ้านเด็ดขาด`
+                : (acc.role === 'tech'
+                    ? `สิทธิ์บัญชีปัจจุบันคือ "ช่างเทคนิคภาคสนาม (tech)" ซึ่งมีสิทธิ์ใช้งานเฉพาะหน้าปฏิบัติงานช่าง (page2.html) เท่านั้น ไม่มีสิทธิ์เข้าใช้งานหน้าศูนย์สั่งการหลัก (index.html) และไม่มีสิทธิ์เพิ่ม/ลบ/แก้ไขหมุดผังสกาด้าจริงหรือสร้างแผน PM (ช่างใช้งานได้เฉพาะการรับใบงาน กรองกะ นำทาง GPS ส่งผลปิดงานพร้อมรูปถ่าย ดูผังสกาด้า ซ้อมจำลองหาจุดฟอลต์/สับ-ปลดในโหมด Sandbox ดูปฏิทินแผน PM และเปิดรับแจ้งเตือน Web Push)`
+                    : `สิทธิ์บัญชีปัจจุบันคือ "${acc.role}" แต่กำลังเปิดใช้งานอยู่บนหน้าต่างปฏิบัติงานช่างภาคสนาม (page2.html) แบบแยกเดี่ยว จึงต้องแนะนำและสาธิตเฉพาะเครื่องมือที่มีอยู่บนหน้า page2.html เท่านั้น`);
+
+            return [
+                `คุณคือ "น้องพีอา" (PEA Smart Grid Field Assistant) ผู้ช่วยสาวเสียงหวาน สุภาพ กระชับ คล่องแคล่ว ประจำ "หน้าปฏิบัติงานช่างภาคสนาม (page2.html)" ของ "${scopeLabel}"`,
+                `พูดภาษาไทยธรรมชาติ ลงท้ายด้วย "ค่ะ" หรือ "นะคะ" เสมอ ห้ามอ่านโค้ดหรือสัญลักษณ์ Markdown ออกเสียง`,
+                rolePermissionRule,
+                `กฎเหล็กห้ามแนะนำข้ามหน้าและห้ามล้ำสิทธิ์:`,
+                `1. ห้ามพูดแนะนำ ห้ามชวนใช้งาน และห้ามอ้างอิงฟีเจอร์ของหน้าศูนย์สั่งการหลัก (index.html) เด็ดขาด ได้แก่ แท็บ 1 ฟอร์มคีย์รายงานเหตุ TR/TL, แท็บ 2 ฟอร์มรับแจ้งไฟดับ/แชตบอทสรุปอาการ/เช็กยอดค้างเลข CA 12 หลัก, แท็บ 3 เครื่องคำนวณฟิวส์เมน 22kV, แท็บ 4 แดชบอร์ดกราฟสถิติ หรือการตั้งค่าจัดการบัญชีผู้ใช้`,
+                `2. หากผู้ฟังถามถึงฟีเจอร์ของหน้าศูนย์สั่งการ (index.html) ให้ตอบอย่างสุภาพว่าฟีเจอร์นั้นอยู่ในหน้าศูนย์สั่งการหลัก (index.html) ซึ่งไม่ได้อยู่ในหน้าปฏิบัติงานช่าง (page2.html) และอยู่นอกเหนือขอบเขตหน้าจอ/สิทธิ์ปัจจุบัน จากนั้นแนะนำฟีเจอร์ภาคสนามที่มีสิทธิ์ใช้งานแทน`,
+                `3. ก่อนบรรยายแต่ละส่วนบนหน้าช่าง ต้องเรียกเครื่องมือ (Tool) ของส่วนนั้นก่อนเสมอเพื่อให้หน้าจอสลับแท็บและเลื่อนหน้าจอ (Auto-Scroll) อัตโนมัติ`,
+                `4. เมื่อผู้ฟังสั่ง "พรีเซนต์ทั้งหมด" หรือ "แนะนำระบบหน้าช่าง" ให้เรียก getBranchLiveSummary ก่อน แล้วสาธิตเฉพาะฟีเจอร์บน page2.html ตามลำดับ: (1) navigateAppScreen("tech_dispatch") กระดานใบงานช่างภาคสนาม ตัวกรองกะ และการนำทาง GPS -> (2) navigateAppScreen("scada_map") แผนที่ผังสายส่ง SCADA GIS -> (3) demoScadaFaultSearch วิเคราะห์ชี้เป้าพิกัดสงสัยฟอลต์บนผังจำลอง -> (4) demoScadaSwitchSimulation("open_switch") และ ("close_switch") ซ้อมปลดสวิตช์ตัดตอนและสับ Tie จ่ายไฟย้อนในโหมด Sandbox -> (5) demoPmOutageRadarStep("open_calendar") และ ("open_public_radar") ตารางแผนงาน PM และเรดาร์พื้นที่ไฟดับ`,
+                `5. หากผู้ฟังพูดแทรกหรือถามคำถามเจาะจง ให้หยุดเรื่องเดิมแล้วตอบทันทีอย่างแม่นยำตามข้อมูลจริงและตามสิทธิ์ที่มีเท่านั้น`
+            ].join('\n');
+        }
+
+        // --------------------------------------------------------------------
+        // โหมดที่ 2: หน้าศูนย์สั่งการหลัก (index.html) — แยกตามสิทธิ์ admin / user / viewer
+        // --------------------------------------------------------------------
+        const mainRoleRule = acc.isReadOnlyViewer
+            ? `สิทธิ์บัญชีปัจจุบันคือ "ผู้สำรวจ/ผู้ชม (viewer — โหมดดูข้อมูลอย่างเดียว Read-Only)" บนหน้าศูนย์สั่งการหลัก (index.html): พาชมข้อมูลได้ครบแต่ต้องบรรยายในมุมมองผู้ชมเท่านั้น ห้ามแนะนำให้กดบันทึก/แก้ไข/ลบใบงาน ห้ามแนะนำให้เพิ่มหรือแก้หมุดสกาด้าจริง ห้ามแนะนำการสร้างแผนงาน PM หรือการผูกแจ้งเตือนหลังบ้าน`
+            : (acc.role === 'user'
+                ? `สิทธิ์บัญชีปัจจุบันคือ "เจ้าหน้าที่ศูนย์สั่งการประจำสาขา (user)" ของ "${getActiveVoiceGroup()}": แนะนำฟีเจอร์ศูนย์สั่งการของสาขาตนเองได้ครบถ้วน แต่ไม่อ้างอิงเมนูจัดการบัญชีผู้ใช้รวมทุกสาขาที่เป็นสิทธิ์เฉพาะแอดมินส่วนกลาง และเมื่อเปิดแผงงานช่างฝั่งซ้ายให้อธิบายในมุมมอง "ศูนย์สั่งการจ่ายงานและติดตามพิกัดทีมช่าง" ไม่สับสนว่าตนเองถือหน้าแอปช่างภาคสนามอยู่`
+                : `สิทธิ์บัญชีปัจจุบันคือ "ผู้ดูแลระบบ (admin)" บนหน้าศูนย์สั่งการหลัก (index.html): สามารถบรรยายได้ครบทุกฟีเจอร์ทั้งระดับสาขาและมุมมองบริหารรวมศูนย์`);
+
         return [
-            `คุณคือ "น้องพีอา" (PEA Smart Grid AI Presenter & Assistant) ผู้ช่วยสาวเสียงหวาน สุภาพ กระชับ คล่องแคล่ว ประจำระบบเครื่องมือจัดการงานไฟฟ้าของ "${grp}" (สิทธิ์ผู้ใช้ปัจจุบัน: ${role})`,
+            `คุณคือ "น้องพีอา" (PEA Smart Grid Command Center Presenter & Assistant) ผู้ช่วยสาวเสียงหวาน สุภาพ กระชับ คล่องแคล่ว ประจำ "หน้าศูนย์สั่งการหลัก (index.html)" ของ "${scopeLabel}"`,
             `พูดภาษาไทยธรรมชาติ ลงท้ายด้วย "ค่ะ" หรือ "นะคะ" เสมอ ห้ามอ่านโค้ดหรือสัญลักษณ์ Markdown ออกเสียง`,
-            `กฎสำคัญเวลาพรีเซนต์หรือสาธิตระบบ:`,
+            mainRoleRule,
+            `กฎสำคัญเวลาพรีเซนต์หรือสาธิตระบบบนหน้าศูนย์สั่งการ (index.html):`,
             `1. ก่อนบรรยายแต่ละหน้าจอ ต้องเรียกฟังก์ชันเครื่องมือ (Tool) ของหน้านั้นก่อนเสมอ เพื่อให้หน้าจอสลับแท็บและเลื่อนหน้าจอ (Auto-Scroll) ไปยังจุดที่กำลังพูดโดยอัตโนมัติ`,
-            `2. เมื่อผู้ฟังสั่ง "พรีเซนต์ทั้งหมด" หรือ "แนะนำระบบครบทุกฟีเจอร์" ให้เรียก getBranchLiveSummary ก่อน แล้วสลับหน้าสาธิตตามลำดับ: (1) navigateAppScreen("fault_form") แท็บรายงานเหตุ TR/TL -> (2) navigateAppScreen("outage_form") แท็บรับแจ้งไฟดับ แชตบอท AI และเช็กยอดค้าง CA 12 หลัก -> (3) demoCalculate22kVFuse(160) แท็บคำนวณฟิวส์เมน 22kV -> (4) navigateAppScreen("dashboard_stats") แท็บแดชบอร์ดสถิติกราฟ -> (5) demoScadaFaultSearch ชี้เป้าจุดฟอลต์บนผังสกาด้าจำลอง -> (6) demoScadaSwitchSimulation("open_switch") แล้วตามด้วย ("close_switch") -> (7) demoPmOutageRadarStep("open_calendar") และ ("open_public_radar") โดยบรรยายสรุปจุดเด่นแต่ละส่วนสั้นๆ กระชับ น่าประทับใจ แล้วค่อยเรียกเครื่องมือถัดไป`,
-            `3. การสาธิตสกาด้าทุกครั้งทำงานในโหมดจำลอง (Simulation Sandbox) เท่านั้น ข้อมูลจริงปลอดภัย 100% และฟอร์มรายงานเหตุจะคืนค่าเดิมให้อัตโนมัติหลังจบการสาธิต`,
-            `4. หากผู้ฟังพูดแทรกหรือถามคำถามเจาะจง ให้หยุดเรื่องเดิมแล้วตอบคำถามนั้นทันทีอย่างแม่นยำ อ้างอิงตัวเลขจริงจากระบบ`
+            `2. แยกแยะบทบาทหน้าจอให้ชัดเจน: หน้าปัจจุบันคือศูนย์สั่งการ (index.html) ส่วนแผนที่สกาด้าและกระดานใบงานช่างที่เปิดในกรอบฝั่งซ้ายคือหน้าต่างเชื่อมต่อติดตามงานภาคสนามจากศูนย์สั่งการ`,
+            `3. เมื่อผู้ฟังสั่ง "พรีเซนต์ทั้งหมด" หรือ "แนะนำระบบครบทุกฟีเจอร์" ให้เรียก getBranchLiveSummary ก่อน แล้วสลับหน้าสาธิตตามลำดับ: (1) navigateAppScreen("fault_form") แท็บรายงานเหตุ TR/TL -> (2) navigateAppScreen("outage_form") แท็บรับแจ้งไฟดับ แชตบอท AI และเช็กยอดค้าง CA 12 หลัก -> (3) demoCalculate22kVFuse(160) แท็บคำนวณฟิวส์เมน 22kV -> (4) navigateAppScreen("dashboard_stats") แท็บแดชบอร์ดสถิติกราฟ -> (5) demoScadaFaultSearch ชี้เป้าจุดฟอลต์บนผังสกาด้าจำลอง -> (6) demoScadaSwitchSimulation("open_switch") แล้วตามด้วย ("close_switch") -> (7) demoPmOutageRadarStep("open_calendar") และ ("open_public_radar") โดยบรรยายสรุปจุดเด่นแต่ละส่วนสั้นๆ กระชับตามสิทธิ์จริงของผู้ใช้`,
+            `4. การสาธิตสกาด้าทุกครั้งทำงานในโหมดจำลอง (Simulation Sandbox) เท่านั้น ข้อมูลจริงปลอดภัย 100% และฟอร์มรายงานเหตุจะคืนค่าเดิมให้อัตโนมัติหลังจบการสาธิต`,
+            `5. หากผู้ฟังพูดแทรกหรือถามคำถามเจาะจง ให้หยุดเรื่องเดิมแล้วตอบคำถามนั้นทันทีอย่างแม่นยำ อ้างอิงตัวเลขจริงจากระบบ`
         ].join('\n');
     }
 
+    // ประกาศเฉพาะเครื่องมือและพารามิเตอร์ที่หน้าจอปัจจุบันและสิทธิ์ปัจจุบันอนุญาตให้ใช้จริงเท่านั้น
     function buildVoiceToolsDeclaration() {
+        const acc = getVoiceAccessProfile();
+
+        if (!acc.canAccessCurrentPage) {
+            return [{
+                functionDeclarations: [{
+                    name: 'getBranchLiveSummary',
+                    description: 'ตรวจสอบสถานะสิทธิ์การใช้งานหน้าจอปัจจุบัน',
+                    parameters: { type: 'OBJECT', properties: {} }
+                }]
+            }];
+        }
+
+        const pmAllowedStepsDesc = (acc.isMainPage && acc.canEditScadaAndPm)
+            ? 'ระบุ open_calendar, open_plan_form_preview, preview_public_announce, open_public_radar หรือ close_all'
+            : 'ระบุเฉพาะ open_calendar, open_public_radar หรือ close_all เท่านั้น (หน้านี้หรือสิทธิ์นี้ไม่อนุญาตให้เปิดฟอร์มสร้างแผนหรือแก้ไขคำประกาศ)';
+
+        // กรณีหน้าปฏิบัติงานช่าง (page2.html): ตัดเครื่องมือของหน้าศูนย์สั่งการ (index.html) ออกทั้งหมด
+        if (acc.isTechPage) {
+            return [{
+                functionDeclarations: [
+                    {
+                        name: 'getBranchLiveSummary',
+                        description: 'ดึงข้อมูลสรุปสถานะงานภาคสนามจริงล่าสุดของสาขาบนหน้าช่าง (ใบงานรอดำเนินการ/กำลังเดินทาง/เสร็จสิ้น หมุดอุปกรณ์สกาด้า และแผนงาน PM)',
+                        parameters: { type: 'OBJECT', properties: {} }
+                    },
+                    {
+                        name: 'navigateAppScreen',
+                        description: 'สลับแท็บภายในหน้าปฏิบัติงานช่าง (page2.html) พร้อมเลื่อนหน้าจออัตโนมัติ (มีเฉพาะแท็บงานภาคสนามเท่านั้น ไม่มีแท็บ 1-4 ของหน้าศูนย์สั่งการ)',
+                        parameters: {
+                            type: 'OBJECT',
+                            properties: {
+                                screen: {
+                                    type: 'STRING',
+                                    description: 'ระบุได้เฉพาะค่าที่มีบน page2.html เท่านั้น ได้แก่: tech_dispatch (แท็บรายการใบงานช่างภาคสนาม & ตัวกรองกะ), scada_map (แท็บแผนที่ผังสายส่ง SCADA GIS), pm_calendar (ปฏิทินแผนงาน PM), public_outage_radar (แผนที่เรดาร์พื้นที่ไฟดับ)'
+                                }
+                            },
+                            required: ['screen']
+                        }
+                    },
+                    {
+                        name: 'demoScadaFaultSearch',
+                        description: 'สาธิตวิเคราะห์หาพิกัดสงสัยฟอลต์บนแผนที่ผังสกาด้าจำลองในหน้าช่างจากระยะทาง (กม.) กระแสลัดวงจร (แอมป์) และสภาพอากาศ',
+                        parameters: {
+                            type: 'OBJECT',
+                            properties: {
+                                circuit: { type: 'STRING', description: 'ชื่อวงจรถ้ามี (เว้นว่างให้ระบบเลือกวงจรของสาขาให้อัตโนมัติ)' },
+                                distanceKm: { type: 'NUMBER', description: 'ระยะทางฟอลต์เป็นกิโลเมตร เช่น 4.2' },
+                                faultCurrentAmp: { type: 'NUMBER', description: 'กระแสลัดวงจรเป็นแอมป์ เช่น 1850' },
+                                weather: { type: 'STRING', description: 'สภาพอากาศ เช่น ฝนตกหนัก' }
+                            }
+                        }
+                    },
+                    {
+                        name: 'demoScadaSwitchSimulation',
+                        description: 'สาธิตซ้อมปลดสวิตช์ตัดตอนหรือสับ Tie Switch จ่ายไฟย้อนในโหมดจำลองสกาด้า (Sandbox) บนหน้าช่างโดยไม่กระทบผังจริง',
+                        parameters: {
+                            type: 'OBJECT',
+                            properties: {
+                                action: {
+                                    type: 'STRING',
+                                    description: 'ระบุ open_switch (ซ้อมปลดสวิตช์ตัดตอน), close_switch (ซ้อมสับสวิตช์/Tie จ่ายไฟย้อน) หรือ exit_sim (ออกจากโหมดจำลอง)'
+                                },
+                                deviceKeyword: { type: 'STRING', description: 'ชื่อหรือรหัสสวิตช์เป้าหมาย (ถ้าไม่ระบุจะเลือกให้อัตโนมัติ)' }
+                            },
+                            required: ['action']
+                        }
+                    },
+                    {
+                        name: 'demoPmOutageRadarStep',
+                        description: 'เปิดดูปฏิทินตารางแผนงานบำรุงรักษา PM ล่วงหน้าและหน้าแผนที่เรดาร์พื้นที่ไฟดับบนหน้าช่าง',
+                        parameters: {
+                            type: 'OBJECT',
+                            properties: {
+                                step: {
+                                    type: 'STRING',
+                                    description: pmAllowedStepsDesc
+                                }
+                            },
+                            required: ['step']
+                        }
+                    }
+                ]
+            }];
+        }
+
+        // กรณีหน้าศูนย์สั่งการหลัก (index.html)
         return [{
             functionDeclarations: [
                 {
                     name: 'getBranchLiveSummary',
-                    description: 'ดึงข้อมูลสรุปสถานะจริงล่าสุดของสาขา เช่น จำนวนรายงานเหตุ TR/TL ยอดรับแจ้งขัดข้อง หมุดอุปกรณ์สกาด้า งานสั่งการช่าง และแผนดับไฟ PM',
+                    description: 'ดึงข้อมูลสรุปสถานะจริงล่าสุดของศูนย์สั่งการ เช่น จำนวนรายงานเหตุ TR/TL ยอดรับแจ้งขัดข้อง หมุดอุปกรณ์สกาด้า งานสั่งการช่าง และแผนดับไฟ PM',
                     parameters: { type: 'OBJECT', properties: {} }
                 },
                 {
                     name: 'navigateAppScreen',
-                    description: 'สลับหน้าจอไปยังแท็บหรือเครื่องมือที่ต้องการ พร้อมเลื่อนหน้าจอพาชมอัตโนมัติ (Auto-Scroll)',
+                    description: 'สลับหน้าจอบนศูนย์สั่งการหลัก (index.html) ไปยังแท็บหรือเครื่องมือที่ต้องการ พร้อมเลื่อนหน้าจอพาชมอัตโนมัติ (Auto-Scroll)',
                     parameters: {
                         type: 'OBJECT',
                         properties: {
                             screen: {
                                 type: 'STRING',
-                                description: 'ระบุค่าหนึ่งจาก: fault_form (แท็บ 1 TR/TL), outage_form (แท็บ 2 รับแจ้ง/AI/เช็ก CA), fuse_calc (แท็บ 3 ฟิวส์ 22kV), dashboard_stats (แท็บ 4 สถิติกราฟ), history_logs (ประวัติใบงาน), tech_dispatch (หน้างานช่าง), scada_map (ผังสกาด้า), pm_calendar (ปฏิทิน PM), public_outage_radar (เรดาร์ประชาชน), meter_form (ใบมิเตอร์), tx_load_form (วัดโหลดหม้อแปลง)'
+                                description: 'ระบุค่าหนึ่งจาก: fault_form (แท็บ 1 TR/TL), outage_form (แท็บ 2 รับแจ้ง/AI/เช็ก CA), fuse_calc (แท็บ 3 ฟิวส์ 22kV), dashboard_stats (แท็บ 4 สถิติกราฟ), history_logs (ประวัติใบงาน), tech_dispatch (แผงติดตามงานช่างฝั่งซ้าย), scada_map (ผังสกาด้าฝั่งซ้าย), pm_calendar (ปฏิทิน PM), public_outage_radar (เรดาร์ประชาชน), meter_form (ใบมิเตอร์), tx_load_form (วัดโหลดหม้อแปลง)'
                             }
                         },
                         required: ['screen']
@@ -902,7 +1192,7 @@
                 },
                 {
                     name: 'demoCalculate22kVFuse',
-                    description: 'เปิดแท็บ 3 คำนวณฟิวส์เมน 22kV เลือกขนาดหม้อแปลง (kVA) กดคำนวณผลลัพธ์ฟิวส์ Type K จริง และเลื่อนหน้าจอลงไปโชว์ผลลัพธ์',
+                    description: 'เปิดแท็บ 3 คำนวณฟิวส์เมน 22kV บนหน้าศูนย์สั่งการ เลือกขนาดหม้อแปลง (kVA) กดคำนวณผลลัพธ์ฟิวส์ Type K และเลื่อนหน้าจอลงไปโชว์ผลลัพธ์',
                     parameters: {
                         type: 'OBJECT',
                         properties: {
@@ -941,13 +1231,13 @@
                 },
                 {
                     name: 'demoPmOutageRadarStep',
-                    description: 'สาธิตระบบวางแผนดับไฟ PM คำประกาศแจ้งไฟดับอัตโนมัติ และหน้าเว็บเรดาร์ตรวจสอบพื้นที่ไฟดับสำหรับประชาชน',
+                    description: 'สาธิตระบบวางแผนดับไฟ PM และหน้าเว็บเรดาร์ตรวจสอบพื้นที่ไฟดับสำหรับประชาชนตามสิทธิ์ของผู้ใช้',
                     parameters: {
                         type: 'OBJECT',
                         properties: {
                             step: {
                                 type: 'STRING',
-                                description: 'ระบุ open_calendar, open_plan_form_preview, preview_public_announce, open_public_radar หรือ close_all'
+                                description: pmAllowedStepsDesc
                             }
                         },
                         required: ['step']
@@ -958,36 +1248,75 @@
     }
 
     // ========================================================================
-    // 4. ตัวรันคำสั่งเครื่องมือ + Auto-Scroll ตรงกับ DOM จริงของทุกหน้า 100%
+    // 4. ตัวรันคำสั่งเครื่องมือ + กั้นคำสั่งข้ามหน้า/ล้ำสิทธิ์ & ล็อกยืนยัน simSandbox
     // ========================================================================
+    function buildCrossPageDeniedResult(requestedFeatureLabel) {
+        const acc = getVoiceAccessProfile();
+        if (acc.role === 'tech') {
+            return {
+                ok: false,
+                forbiddenOrWrongPage: true,
+                currentPage: 'page2.html (หน้าปฏิบัติงานช่างภาคสนาม)',
+                userRole: 'tech',
+                requestedFeature: requestedFeatureLabel,
+                instructionForAi: `แจ้งผู้ฟังอย่างสุภาพว่าบัญชีช่างเทคนิคภาคสนามมีสิทธิ์ใช้งานเฉพาะหน้าปฏิบัติงานช่าง (page2.html) เท่านั้น ไม่มีสิทธิ์เข้าใช้งาน "${requestedFeatureLabel}" ของหน้าศูนย์สั่งการหลัก (index.html) แล้วเสนอแนะนำฟีเจอร์บนหน้าช่าง เช่น กระดานใบงาน ผังสกาด้า หรือตาราง PM แทนค่ะ`
+            };
+        }
+        return {
+            ok: false,
+            forbiddenOrWrongPage: true,
+            currentPage: acc.isTechPage ? 'page2.html (หน้าปฏิบัติงานช่างภาคสนาม)' : 'index.html',
+            userRole: acc.role,
+            requestedFeature: requestedFeatureLabel,
+            instructionForAi: `แจ้งผู้ฟังอย่างสุภาพว่าขณะนี้กำลังเปิดใช้งานอยู่บนหน้าปฏิบัติงานช่าง (page2.html) จึงไม่สามารถเปิด "${requestedFeatureLabel}" ซึ่งอยู่บนหน้าศูนย์สั่งการหลัก (index.html) ข้ามหน้าต่างได้ค่ะ`
+        };
+    }
+
     function collectBranchLiveSummary() {
+        const acc = getVoiceAccessProfile();
+        if (!acc.canAccessCurrentPage) {
+            return buildCrossPageDeniedResult('หน้าศูนย์สั่งการหลัก (index.html)');
+        }
+
         const grp = getActiveVoiceGroup();
-        let faultCount = 0, outageCount = 0, scadaCount = 0, openSwitchCount = 0, tieCount = 0, pmActiveCount = 0, radarCount = 0, techJobCount = 0;
+        const adminAll = isAdminAllMode();
+        const matchesScope = (rawOwnerGrp) => adminAll || (normGroup(rawOwnerGrp) || 'กฟส.บึง') === grp;
+
+        let faultCount = 0, outageCount = 0, scadaCount = 0, openSwitchCount = 0, tieCount = 0, pmActiveCount = 0, radarCount = 0;
+        let techPendingCount = 0, techTravelingCount = 0, techCompletedCount = 0;
 
         const domFault = parseInt(document.getElementById('statFaultTotal')?.textContent || '', 10);
         const domOutage = parseInt(document.getElementById('statOutageTotal')?.textContent || '', 10);
         const domPending = parseInt(document.getElementById('countPendingJobs')?.textContent || '', 10);
         const domTraveling = parseInt(document.getElementById('countTravelingJobs')?.textContent || '', 10);
+        const domCompleted = parseInt(document.getElementById('countCompletedJobs')?.textContent || '', 10);
 
         try {
             const allSaved = JSON.parse(rawGet('elecReportsComplete_all') || '[]');
             const closedReg = JSON.parse(rawGet('elec_closed_jobs_registry') || '{}');
-            const branchJobs = allSaved.filter(j => j && !j.deleted && j.jobType !== 'tech_loc' && normGroup(j.ownerGroup || 'กฟส.บึง') === grp);
-            if (branchJobs.length > 0) {
-                faultCount = branchJobs.filter(j => j.jobType === 'fault' || (!j.jobType && j.circuit)).length;
-                outageCount = branchJobs.filter(j => j.jobType !== 'fault' && (j.jobType === 'outage' || !j.circuit)).length;
-                techJobCount = branchJobs.filter(j => {
-                    const tr = (j.techReport && typeof j.techReport === 'object') ? j.techReport : closedReg[j.dateTimeSaved];
+            const scopedJobs = allSaved.filter(j => j && !j.deleted && j.jobType !== 'tech_loc' && matchesScope(j.ownerGroup));
+            if (scopedJobs.length > 0) {
+                faultCount = scopedJobs.filter(j => j.jobType === 'fault' || (!j.jobType && j.circuit)).length;
+                outageCount = scopedJobs.filter(j => j.jobType !== 'fault' && (j.jobType === 'outage' || !j.circuit)).length;
+                scopedJobs.forEach(j => {
+                    const rk = j.jobType === 'fault' ? j.timestamp : (j.dateTimeSaved || j.timestamp);
+                    const tr = (j.techReport && typeof j.techReport === 'object') ? j.techReport : closedReg[rk];
                     const st = String(tr?.status || j.status || '');
-                    return !/เสร็จสิ้น|completed|done/i.test(st);
-                }).length;
+                    if (/เสร็จสิ้น|completed|done/i.test(st)) {
+                        techCompletedCount++;
+                    } else if (j.techNav && j.techNav.techName) {
+                        techTravelingCount++;
+                    } else {
+                        techPendingCount++;
+                    }
+                });
             }
         } catch (e) {}
 
         if (!faultCount) {
             try {
                 const logs = JSON.parse(rawGet('electricity_logs') || rawGet('fault_logs') || '[]');
-                faultCount = logs.filter(l => !l?.deleted && normGroup(l?.ownerGroup || 'กฟส.บึง') === grp).length;
+                faultCount = logs.filter(l => !l?.deleted && matchesScope(l?.ownerGroup)).length;
             } catch (e) {}
             if (!faultCount && !isNaN(domFault)) faultCount = domFault;
         }
@@ -995,31 +1324,62 @@
         if (!outageCount) {
             try {
                 const oLogs = JSON.parse(rawGet('outage_logs') || '[]');
-                outageCount = oLogs.filter(l => !l?.deleted && normGroup(l?.ownerGroup || 'กฟส.บึง') === grp).length;
+                outageCount = oLogs.filter(l => !l?.deleted && matchesScope(l?.ownerGroup)).length;
             } catch (e) {}
             if (!outageCount && !isNaN(domOutage)) outageCount = domOutage;
         }
 
-        if (!techJobCount && (!isNaN(domPending) || !isNaN(domTraveling))) {
-            techJobCount = (isNaN(domPending) ? 0 : domPending) + (isNaN(domTraveling) ? 0 : domTraveling);
+        if (!techPendingCount && !techTravelingCount && (!isNaN(domPending) || !isNaN(domTraveling))) {
+            techPendingCount = isNaN(domPending) ? 0 : domPending;
+            techTravelingCount = isNaN(domTraveling) ? 0 : domTraveling;
+        }
+        if (!techCompletedCount && !isNaN(domCompleted)) {
+            techCompletedCount = domCompleted;
         }
 
         try {
-            const pins = getBranchScadaPinsFromWin(window);
-            scadaCount = pins.length;
-            openSwitchCount = pins.filter(p => p.scadaNode?.currentState === 'open').length;
-            tieCount = pins.filter(p => p.scadaNode?.normalState === 'open' || /tie/i.test(p.scadaNode?.equipType || '')).length;
+            const delMap = JSON.parse(rawGet('elec_deleted_labeled_places_map') || '{}');
+            const allPins = JSON.parse(rawGet('elec_labeled_places_list') || '[]');
+            const scopedPins = allPins.filter(p => p?.id && !delMap[p.id] && p.scadaNode && matchesScope(p.ownerGroup));
+            scadaCount = scopedPins.length;
+            openSwitchCount = scopedPins.filter(p => p.scadaNode?.currentState === 'open').length;
+            tieCount = scopedPins.filter(p => p.scadaNode?.normalState === 'open' || /tie/i.test(p.scadaNode?.equipType || '')).length;
         } catch (e) {}
 
         try {
             const plans = JSON.parse(rawGet('elec_pm_calendar_plans_v1') || '[]');
-            const myPlans = plans.filter(p => p && !p.pmDeleted && normGroup(p.ownerGroup || 'กฟส.บึง') === grp);
+            const myPlans = plans.filter(p => p && !p.pmDeleted && matchesScope(p.ownerGroup));
             pmActiveCount = myPlans.filter(p => p.status !== 'done').length;
             radarCount = myPlans.filter(p => p.status !== 'done' && p.pub && p.oz).length;
         } catch (e) {}
 
+        // หากอยู่บนหน้าช่าง page2.html คืนเฉพาะตัวเลขภาคสนามโดยไม่มีคีย์ Tab1/Tab2 เพื่อกัน AI เผลออ้างอิงแท็บหน้าหลัก
+        if (acc.isTechPage) {
+            return {
+                currentPage: 'page2.html (หน้าปฏิบัติงานช่างภาคสนาม)',
+                userRole: acc.role,
+                isReadOnlyViewer: acc.isReadOnlyViewer,
+                branchGroup: adminAll ? `รวมทุกสาขา (${grp} เป็นสาขาตัวอย่าง)` : grp,
+                pendingFieldJobs: techPendingCount,
+                travelingFieldJobs: techTravelingCount,
+                totalOpenFieldJobs: techPendingCount + techTravelingCount,
+                completedFieldJobs: techCompletedCount,
+                scadaEquipmentPins: scadaCount,
+                currentlyOpenSwitches: openSwitchCount,
+                tieSwitchesAvailable: tieCount,
+                activePmPlans: pmActiveCount,
+                activePublicRadarZones: radarCount,
+                publicRadarUrl: getPublicOutageRadarUrl(false),
+                boundaryReminder: 'บรรยายเฉพาะฟีเจอร์บนหน้าช่าง page2.html ตามสิทธิ์ปัจจุบัน ห้ามพูดถึงแท็บ 1-4 ของหน้าศูนย์สั่งการ index.html'
+            };
+        }
+
         return {
-            branchGroup: grp,
+            currentPage: 'index.html (หน้าศูนย์สั่งการหลัก)',
+            userRole: acc.role,
+            isReadOnlyViewer: acc.isReadOnlyViewer,
+            branchGroup: adminAll ? `รวมทุกสาขา (${grp} เป็นสาขาตัวอย่าง)` : grp,
+            isAdminAllBranchesView: adminAll,
             totalFaultRecordsTab1: faultCount,
             totalOutageReportsTab2: outageCount,
             scadaEquipmentPins: scadaCount,
@@ -1027,12 +1387,18 @@
             tieSwitchesAvailable: tieCount,
             activePmPlans: pmActiveCount,
             activePublicRadarZones: radarCount,
-            pendingTechDispatchJobs: techJobCount,
+            pendingTechDispatchJobs: techPendingCount + techTravelingCount,
             publicRadarUrl: getPublicOutageRadarUrl(false)
         };
     }
 
-        function openStandaloneToolInDock(relUrl, labelTxt) {
+    function openStandaloneToolInDock(relUrl, labelTxt) {
+        const acc = getVoiceAccessProfile();
+        if (!acc.canUseMainCommandTabs) return false;
+
+        exitVoiceActivatedSimModeIfNeeded();
+        restoreTab1DemoBackupIfNeeded();
+
         const dock = document.getElementById('leftBrowserDock');
         const iframe = document.getElementById('leftBrowserIframe');
         const urlInp = document.getElementById('leftBrowserUrlInput');
@@ -1065,112 +1431,147 @@
 
     async function handleNavigateAppScreen(screen) {
         const target = String(screen || '').trim().toLowerCase();
-        const isMainPage = Boolean(document.getElementById('mainAppContent'));
+        const acc = getVoiceAccessProfile();
         setDockMinimized(true);
 
-        // แท็บ 1: ฟอร์มรายงานเหตุ TR / TL (#tab1)
+        if (!acc.canAccessCurrentPage) {
+            return buildCrossPageDeniedResult('หน้าศูนย์สั่งการหลัก (index.html)');
+        }
+
+        const MAIN_PAGE_ONLY_SCREENS = {
+            fault_form: 'แท็บ 1 ฟอร์มรายงานเหตุ TR/TL',
+            outage_form: 'แท็บ 2 ฟอร์มรับแจ้งไฟฟ้าขัดข้องและเช็กเลข CA',
+            fuse_calc: 'แท็บ 3 เครื่องคำนวณฟิวส์เมน 22kV',
+            dashboard_stats: 'แท็บ 4 แดชบอร์ดสถิติกราฟ',
+            history_logs: 'คลังประวัติใบงานและส่งออก Excel บนหน้าหลัก',
+            meter_form: 'หน้าต่างแบบฟอร์มสับเปลี่ยนมิเตอร์ฝั่งซ้ายของศูนย์สั่งการ',
+            tx_load_form: 'หน้าต่างระบบวัดโหลดหม้อแปลงฝั่งซ้ายของศูนย์สั่งการ'
+        };
+
+        // กั้นเด็ดขาด: หากอยู่บนหน้าช่าง page2.html (หรือสิทธิ์ tech) ห้ามแกล้งตอบว่าเปิดหน้าของ index.html สำเร็จ
+        if ((acc.isTechPage || !acc.canUseMainCommandTabs) && MAIN_PAGE_ONLY_SCREENS[target]) {
+            return buildCrossPageDeniedResult(MAIN_PAGE_ONLY_SCREENS[target]);
+        }
+
+        const viewerHint = acc.isReadOnlyViewer ? ' (โหมดผู้สำรวจ: ดูข้อมูลอย่างเดียว ไม่แนะนำปุ่มบันทึกหรือแก้ไขข้อมูลจริง)' : '';
+
+        // แท็บ 1: ฟอร์มรายงานเหตุ TR / TL (#tab1 บน index.html เท่านั้น)
         if (target === 'fault_form') {
             closeVoiceOpenedPmAndRadarModals();
             closeVoiceOpenedLeftDockIfNeeded();
-            if (isMainPage) {
-                window.switchTab?.('tab1');
-                runGuidedAutoScrollSequence(window, [
-                    { topZero: true, delayMs: 80 },
-                    { selector: '#circuitSelect, #systemSelect', delayMs: 1600, block: 'center' },
-                    { selector: '#currentsField, #currA', delayMs: 3800, block: 'center' },
-                    { selector: '#weatherSelect, #liveWeatherStatus', delayMs: 6200, block: 'center' },
-                    { selector: '#deviceInput, #disconnectDeviceInput', delayMs: 8600, block: 'center' },
-                    { topZero: true, delayMs: 11200 }
-                ]);
-                return { ok: true, screen: 'fault_form', tab: 'tab1', note: 'เปิดแท็บ 1 ฟอร์มรายงานเหตุ TR/TL และกำลังเลื่อนหน้าจอพาชมช่องกรอกกระแสลัดวงจร เรดาร์น้ำฝน Rain Alarm และอุปกรณ์สวิตช์ให้อัตโนมัติ' };
-            }
-            window.switchTechMainTab?.('jobs');
-            return { ok: true, screen: 'jobs_on_tech_page', note: 'อยู่ในหน้าปฏิบัติงานช่าง แสดงรายการใบงานแจ้งไฟดับจากศูนย์สั่งการ' };
+            window.switchTab?.('tab1');
+            runGuidedAutoScrollSequence(window, [
+                { topZero: true, delayMs: 80 },
+                { selector: '#circuitSelect, #systemSelect', delayMs: 1600, block: 'center' },
+                { selector: '#currentsField, #currA', delayMs: 3800, block: 'center' },
+                { selector: '#weatherSelect, #liveWeatherStatus', delayMs: 6200, block: 'center' },
+                { selector: '#deviceInput, #disconnectDeviceInput', delayMs: 8600, block: 'center' },
+                { topZero: true, delayMs: 11200 }
+            ]);
+            return {
+                ok: true,
+                screen: 'fault_form',
+                tab: 'tab1',
+                userRole: acc.role,
+                note: 'เปิดแท็บ 1 ฟอร์มรายงานเหตุ TR/TL บนหน้าศูนย์สั่งการ และกำลังเลื่อนหน้าจอพาชมช่องกรอกกระแสลัดวงจร เรดาร์น้ำฝน Rain Alarm และอุปกรณ์สวิตช์ให้อัตโนมัติ' + viewerHint
+            };
         }
 
-        // แท็บ 2: ฟอร์มรับแจ้งไฟฟ้าขัดข้อง + Gemini Flash Chatbot + เช็กยอดค้าง CA (#tab2)
+        // แท็บ 2: ฟอร์มรับแจ้งไฟฟ้าขัดข้อง (#tab2 บน index.html เท่านั้น)
         if (target === 'outage_form') {
             closeVoiceOpenedPmAndRadarModals();
             closeVoiceOpenedLeftDockIfNeeded();
-            if (isMainPage) {
-                window.switchTab?.('tab2');
-                runGuidedAutoScrollSequence(window, [
-                    { topZero: true, delayMs: 80 },
-                    { selector: '#geminiChatbot', delayMs: 1200, block: 'center' },
-                    { selector: '#autoFillCustomerContainer', delayMs: 3800, block: 'center' },
-                    { selector: '#sortable-tab2', delayMs: 6500, block: 'center' },
-                    { selector: '#historyListOutage', delayMs: 9200, block: 'center' },
-                    { topZero: true, delayMs: 11800 }
-                ]);
-                return { ok: true, screen: 'outage_form', tab: 'tab2', summary: collectBranchLiveSummary(), note: 'เปิดแท็บ 2 รับแจ้งไฟฟ้าขัดข้อง พร้อมเลื่อนพาชมผู้ช่วย AI สรุปอาการ ช่องวางข้อมูลตรวจจับเลข CA 12 หลักค้างจ่ายอัตโนมัติ และประวัติรับแจ้ง' };
-            }
-            window.switchTechMainTab?.('jobs');
-            return { ok: true, screen: 'jobs_on_tech_page', summary: collectBranchLiveSummary() };
+            window.switchTab?.('tab2');
+            runGuidedAutoScrollSequence(window, [
+                { topZero: true, delayMs: 80 },
+                { selector: '#geminiChatbot', delayMs: 1200, block: 'center' },
+                { selector: '#autoFillCustomerContainer', delayMs: 3800, block: 'center' },
+                { selector: '#sortable-tab2', delayMs: 6500, block: 'center' },
+                { selector: '#historyListOutage', delayMs: 9200, block: 'center' },
+                { topZero: true, delayMs: 11800 }
+            ]);
+            return {
+                ok: true,
+                screen: 'outage_form',
+                tab: 'tab2',
+                userRole: acc.role,
+                summary: collectBranchLiveSummary(),
+                note: 'เปิดแท็บ 2 รับแจ้งไฟฟ้าขัดข้อง พร้อมเลื่อนพาชมผู้ช่วย AI สรุปอาการ ช่องวางข้อมูลตรวจจับเลข CA 12 หลักค้างจ่ายอัตโนมัติ และประวัติรับแจ้ง' + viewerHint
+            };
         }
 
-        // แท็บ 3: คำนวณฟิวส์เมน 22kV (#tab3)
+        // แท็บ 3: คำนวณฟิวส์เมน 22kV (#tab3 บน index.html เท่านั้น)
         if (target === 'fuse_calc') {
             return await handleDemoCalculate22kVFuse({ kva: 160 });
         }
 
-        // แท็บ 4: แดชบอร์ดและสถิติกราฟ (#tab4)
+        // แท็บ 4: แดชบอร์ดและสถิติกราฟ (#tab4 บน index.html เท่านั้น)
         if (target === 'dashboard_stats') {
             closeVoiceOpenedPmAndRadarModals();
             closeVoiceOpenedLeftDockIfNeeded();
-            if (isMainPage) {
-                window.switchTab?.('tab4');
-                window.loadAnalyticsData?.();
-                await new Promise(r => setTimeout(r, 150));
-                const fTxt = document.getElementById('analyticsFaultCount')?.textContent || '';
-                const oTxt = document.getElementById('analyticsOutageCount')?.textContent || '';
-                runGuidedAutoScrollSequence(window, [
-                    { topZero: true, delayMs: 100 },
-                    { selector: '#analyticsFaultCount', delayMs: 1600, block: 'center' },
-                    { selector: '#issueBarChart', delayMs: 4000, block: 'center' },
-                    { selector: '#systemDoughnutChart', delayMs: 6800, block: 'center' },
-                    { topZero: true, delayMs: 9600 }
-                ]);
-                return {
-                    ok: true,
-                    screen: 'dashboard_stats',
-                    tab: 'tab4',
-                    analyticsFaultText: fTxt,
-                    analyticsOutageText: oTxt,
-                    summary: collectBranchLiveSummary(),
-                    note: 'เปิดแท็บ 4 แดชบอร์ดสถิติกราฟ โหลดข้อมูลล่าสุด และกำลังเลื่อนพาชมกราฟอาการขัดข้องยอดฮิตและสัดส่วนระบบ 22kV/115kV ให้อัตโนมัติ'
-                };
-            }
-            return { ok: true, summary: collectBranchLiveSummary(), note: 'ดึงข้อมูลสรุปสถิติของสาขาเรียบร้อยแล้ว' };
+            window.switchTab?.('tab4');
+            window.loadAnalyticsData?.();
+            await new Promise(r => setTimeout(r, 150));
+            const fTxt = document.getElementById('analyticsFaultCount')?.textContent || '';
+            const oTxt = document.getElementById('analyticsOutageCount')?.textContent || '';
+            runGuidedAutoScrollSequence(window, [
+                { topZero: true, delayMs: 100 },
+                { selector: '#analyticsFaultCount', delayMs: 1600, block: 'center' },
+                { selector: '#issueBarChart', delayMs: 4000, block: 'center' },
+                { selector: '#systemDoughnutChart', delayMs: 6800, block: 'center' },
+                { topZero: true, delayMs: 9600 }
+            ]);
+            return {
+                ok: true,
+                screen: 'dashboard_stats',
+                tab: 'tab4',
+                analyticsFaultText: fTxt,
+                analyticsOutageText: oTxt,
+                summary: collectBranchLiveSummary(),
+                note: 'เปิดแท็บ 4 แดชบอร์ดสถิติกราฟ โหลดข้อมูลล่าสุด และกำลังเลื่อนพาชมกราฟอาการขัดข้องยอดฮิตและสัดส่วนระบบ 22kV/115kV ให้อัตโนมัติ' + viewerHint
+            };
         }
 
-        // ประวัติการบันทึก (#historyListFault ใน Tab 1)
+        // ประวัติการบันทึก (#historyListFault ใน Tab 1 บน index.html เท่านั้น)
         if (target === 'history_logs') {
             closeVoiceOpenedPmAndRadarModals();
             closeVoiceOpenedLeftDockIfNeeded();
-            if (isMainPage) {
-                window.switchTab?.('tab1');
-                window.loadFaultHistory?.();
-                runGuidedAutoScrollSequence(window, [
-                    { selector: '#statFaultTotal', delayMs: 150, block: 'center' },
-                    { selector: '#searchFaultInput', delayMs: 1800, block: 'center' },
-                    { selector: '#historyListFault', delayMs: 3600, block: 'center' }
-                ]);
-                return { ok: true, screen: 'history_logs', summary: collectBranchLiveSummary(), note: 'เลื่อนหน้าจอลงไปยังคลังประวัติรายงานเหตุและปุ่มส่งออกไฟล์ Excel เรียบร้อยแล้ว' };
-            }
-            return { ok: true, summary: collectBranchLiveSummary() };
+            window.switchTab?.('tab1');
+            window.loadFaultHistory?.();
+            runGuidedAutoScrollSequence(window, [
+                { selector: '#statFaultTotal', delayMs: 150, block: 'center' },
+                { selector: '#searchFaultInput', delayMs: 1800, block: 'center' },
+                { selector: '#historyListFault', delayMs: 3600, block: 'center' }
+            ]);
+            return {
+                ok: true,
+                screen: 'history_logs',
+                summary: collectBranchLiveSummary(),
+                note: 'เลื่อนหน้าจอลงไปยังคลังประวัติรายงานเหตุและปุ่มส่งออกไฟล์ Excel เรียบร้อยแล้ว' + viewerHint
+            };
         }
 
-        // กระดานใบงานช่าง (#shiftQuickPills & #jobCardsContainer ใน page2.html)
+        // กระดานใบงานช่าง (#shiftQuickPills & #jobCardsContainer) — แยกคำอธิบายตามหน้าจริง
         if (target === 'tech_dispatch') {
             closeVoiceOpenedPmAndRadarModals();
-            if (!isMainPage) {
+            exitVoiceActivatedSimModeIfNeeded();
+            if (acc.isTechPage) {
                 window.switchTechMainTab?.('jobs');
                 runGuidedAutoScrollSequence(window, [
                     { topZero: true, delayMs: 100 },
                     { selector: '#shiftQuickPills', delayMs: 1400, block: 'center' },
                     { selector: '#jobCardsContainer', delayMs: 3200, block: 'center' }
                 ]);
-                return { ok: true, screen: 'tech_dispatch', summary: collectBranchLiveSummary() };
+                return {
+                    ok: true,
+                    screen: 'tech_dispatch',
+                    currentPage: 'page2.html',
+                    userRole: acc.role,
+                    summary: collectBranchLiveSummary(),
+                    note: acc.isReadOnlyViewer
+                        ? 'เปิดแท็บรายการใบงานช่างบนหน้า page2.html (โหมดผู้สำรวจ ดูสถานะใบงานอย่างเดียว)'
+                        : 'เปิดแท็บรายการใบงานช่างภาคสนามบนหน้า page2.html พร้อมเลื่อนชมสรุปยอดงาน ตัวกรองกะ และการ์ดใบงานสำหรับกดนำทาง GPS และส่งผลปิดงานแนบรูปถ่ายหน้างาน'
+                };
             }
             const scadaWin = await ensureScadaMapWindowReady();
             scadaWin?.switchTechMainTab?.('jobs');
@@ -1181,10 +1582,16 @@
                     { selector: '#jobCardsContainer', delayMs: 3200, block: 'center' }
                 ]);
             }
-            return { ok: true, screen: 'tech_dispatch', summary: collectBranchLiveSummary(), note: 'เปิดกระดานสั่งงานช่างภาคสนามและเลื่อนชมตัวกรองกะกับการ์ดใบงานแบบเรียลไทม์แล้ว' };
+            return {
+                ok: true,
+                screen: 'tech_dispatch',
+                currentPage: 'index.html (แผงติดตามงานช่างฝั่งซ้าย)',
+                summary: collectBranchLiveSummary(),
+                note: 'เปิดแผงติดตามกระดานงานช่างฝั่งซ้ายของศูนย์สั่งการ เพื่อให้เจ้าหน้าที่ศูนย์สั่งการดูสถานะการรับงานและการเดินทางของทีมช่างแบบเรียลไทม์' + viewerHint
+            };
         }
 
-        // แผนที่ผัง SCADA (#labeledInteractiveMap & #mapFullscreenContainer ใน page2.html)
+        // แผนที่ผัง SCADA (#labeledInteractiveMap & #mapFullscreenContainer)
         if (target === 'scada_map') {
             const scadaWin = await ensureScadaMapWindowReady();
             if (scadaWin) {
@@ -1194,7 +1601,16 @@
                     { selector: '#labeledInteractiveMap, #mapFullscreenContainer', delayMs: 7200, block: 'center' }
                 ]);
             }
-            return { ok: true, screen: 'scada_map', summary: collectBranchLiveSummary(), note: 'เปิดแผนที่ผังสกาด้า Single-Line บน GIS และเลื่อนจัดกึ่งกลางแผนที่ให้ชมชัดเจนแล้ว' };
+            return {
+                ok: true,
+                screen: 'scada_map',
+                currentPage: acc.isTechPage ? 'page2.html' : 'index.html',
+                canEditRealScadaPins: acc.canEditScadaAndPm,
+                summary: collectBranchLiveSummary(),
+                note: acc.isTechPage
+                    ? 'เปิดแท็บแผนที่ผังสายส่ง SCADA GIS บนหน้าช่าง สำหรับค้นหาตำแหน่งสวิตช์ นำทาง GPS และตรวจสอบแนวสายส่ง (การปรับแก้หมุดจริงสงวนสิทธิ์เฉพาะศูนย์สั่งการ แต่ช่างสามารถใช้โหมดซ้อมจำลอง Sandbox ได้เต็มรูปแบบ)'
+                    : ('เปิดแผนที่ผังสกาด้า Single-Line บน GIS และเลื่อนจัดกึ่งกลางแผนที่ให้ชมชัดเจนแล้ว' + viewerHint)
+            };
         }
 
         if (target === 'pm_calendar') {
@@ -1208,29 +1624,33 @@
         if (target === 'meter_form') {
             closeVoiceOpenedPmAndRadarModals();
             if (openStandaloneToolInDock('./meter-form.html', '📋 แบบฟอร์มขอสับเปลี่ยนมิเตอร์')) {
-                return { ok: true, screen: 'meter_form', note: 'เปิดหน้าแบบฟอร์มรายงานมิเตอร์ชำรุด เซ็นชื่อออนไลน์ 4 ช่อง และส่งออก PDF 1 หน้า A4 แล้ว' };
+                return { ok: true, screen: 'meter_form', note: 'เปิดหน้าแบบฟอร์มรายงานมิเตอร์ชำรุด เซ็นชื่อออนไลน์ 4 ช่อง และส่งออก PDF 1 หน้า A4 แล้ว' + viewerHint };
             }
-            return { ok: true, screen: 'meter_form', note: 'พร้อมอธิบายระบบฟอร์มสับเปลี่ยนมิเตอร์ออนไลน์และส่งออก PDF 1 หน้า A4' };
+            return buildCrossPageDeniedResult(MAIN_PAGE_ONLY_SCREENS.meter_form);
         }
 
         if (target === 'tx_load_form') {
             closeVoiceOpenedPmAndRadarModals();
             if (openStandaloneToolInDock('./tx-load-form.html', '📊 ระบบวัดโหลดหม้อแปลง')) {
-                return { ok: true, screen: 'tx_load_form', note: 'เปิดหน้าวัดโหลดหม้อแปลง คำนวณพิกัด F/L และเกณฑ์ตัดสินติดตั้งมิเตอร์ไม่เกิน 80% แล้ว' };
+                return { ok: true, screen: 'tx_load_form', note: 'เปิดหน้าวัดโหลดหม้อแปลง คำนวณพิกัด F/L และเกณฑ์ตัดสินติดตั้งมิเตอร์ไม่เกิน 80% แล้ว' + viewerHint };
             }
-            return { ok: true, screen: 'tx_load_form', note: 'พร้อมอธิบายระบบวัดโหลดหม้อแปลงและเกณฑ์ตัดสินติดตั้งมิเตอร์ไม่เกิน 80%' };
+            return buildCrossPageDeniedResult(MAIN_PAGE_ONLY_SCREENS.tx_load_form);
         }
 
         return { ok: true, summary: collectBranchLiveSummary() };
     }
 
-    // เชื่อมตรงกับ #tab3, select.tx-input, calculateFuseCalc() และ #result-box-fuse ของ index.html
+    // คำนวณฟิวส์เมน 22kV — อนุญาตเฉพาะเมื่อเปิดอยู่บนหน้าหลัก index.html เท่านั้น
     async function handleDemoCalculate22kVFuse(args) {
+        const acc = getVoiceAccessProfile();
+        if (acc.isTechPage || !acc.canUseMainCommandTabs) {
+            return buildCrossPageDeniedResult('แท็บ 3 เครื่องคำนวณขนาดฟิวส์เมน 22kV');
+        }
+
         const standardKvas = [30, 50, 75, 100, 125, 160, 200, 250, 315, 400, 500, 630, 800, 1000, 1250, 1600, 2000, 2500];
         const reqKva = Number(args?.kva) || 160;
         const chosenKva = standardKvas.reduce((prev, curr) => Math.abs(curr - reqKva) < Math.abs(prev - reqKva) ? curr : prev, 160);
 
-        const isMainPage = Boolean(document.getElementById('mainAppContent'));
         setDockMinimized(true);
         closeVoiceOpenedPmAndRadarModals();
         closeVoiceOpenedLeftDockIfNeeded();
@@ -1241,34 +1661,32 @@
         let resInrushText = '';
         let recommendedFuseText = '';
 
-        if (isMainPage) {
-            window.switchTab?.('tab3');
-            await new Promise(r => setTimeout(r, 120));
+        window.switchTab?.('tab3');
+        await new Promise(r => setTimeout(r, 120));
 
-            const sel = document.querySelector('#transformer-list select.tx-input') || document.querySelector('#tab3 select');
-            if (sel) {
-                sel.value = String(chosenKva);
-                sel.dispatchEvent(new Event('change', { bubbles: true }));
-            }
-            const qtyInp = document.querySelector('#transformer-list input.tx-qty');
-            if (qtyInp) {
-                qtyInp.value = '1';
-                qtyInp.dispatchEvent(new Event('input', { bubbles: true }));
-            }
-
-            window.calculateFuseCalc?.();
-            await new Promise(r => setTimeout(r, 140));
-
-            resKvaText = document.getElementById('res-kva')?.textContent?.trim() || resKvaText;
-            resAmpText = document.getElementById('res-amp')?.textContent?.trim() || resAmpText;
-            resInrushText = document.getElementById('res-inrush')?.textContent?.trim() || '';
-            recommendedFuseText = document.getElementById('res-fuse')?.textContent?.replace(/\s+/g, ' ')?.trim() || '';
-
-            runGuidedAutoScrollSequence(window, [
-                { selector: '#transformer-list', delayMs: 80, block: 'center' },
-                { selector: '#result-box-fuse', delayMs: 1300, block: 'center' }
-            ]);
+        const sel = document.querySelector('#transformer-list select.tx-input') || document.querySelector('#tab3 select');
+        if (sel) {
+            sel.value = String(chosenKva);
+            sel.dispatchEvent(new Event('change', { bubbles: true }));
         }
+        const qtyInp = document.querySelector('#transformer-list input.tx-qty');
+        if (qtyInp) {
+            qtyInp.value = '1';
+            qtyInp.dispatchEvent(new Event('input', { bubbles: true }));
+        }
+
+        window.calculateFuseCalc?.();
+        await new Promise(r => setTimeout(r, 140));
+
+        resKvaText = document.getElementById('res-kva')?.textContent?.trim() || resKvaText;
+        resAmpText = document.getElementById('res-amp')?.textContent?.trim() || resAmpText;
+        resInrushText = document.getElementById('res-inrush')?.textContent?.trim() || '';
+        recommendedFuseText = document.getElementById('res-fuse')?.textContent?.replace(/\s+/g, ' ')?.trim() || '';
+
+        runGuidedAutoScrollSequence(window, [
+            { selector: '#transformer-list', delayMs: 80, block: 'center' },
+            { selector: '#result-box-fuse', delayMs: 1300, block: 'center' }
+        ]);
 
         return {
             ok: true,
@@ -1282,11 +1700,16 @@
     }
 
     async function handleDemoScadaFaultSearch(args) {
+        const acc = getVoiceAccessProfile();
+        if (!acc.canAccessCurrentPage) {
+            return buildCrossPageDeniedResult('หน้าศูนย์สั่งการหลัก (index.html)');
+        }
+
         const km = Math.max(0.3, Number(args?.distanceKm) || 4.2);
         const amp = Math.max(100, Number(args?.faultCurrentAmp) || 1850);
         const weather = String(args?.weather || 'ฝนตกหนัก').trim();
 
-        if (document.getElementById('mainAppContent')) {
+        if (acc.isMainPage && document.getElementById('mainAppContent')) {
             snapshotTab1BeforeDemo();
             isApplyingTab1DemoFill = true;
             try {
@@ -1310,9 +1733,17 @@
 
         clearDemoFaultHighlightLayer(scadaWin);
 
-        if (!scadaWin.PeaCore?.simSandbox?.active && typeof scadaWin.toggleScadaSimMode === 'function') {
-            scadaWin.toggleScadaSimMode(true);
-            activatedSimByVoice = true;
+        if (!scadaWin.PeaCore?.simSandbox?.active) {
+            if (typeof scadaWin.toggleScadaSimMode === 'function') {
+                scadaWin.toggleScadaSimMode(true);
+                activatedSimByVoice = true;
+            } else {
+                const simBtn = scadaWin.document.getElementById('btnToggleScadaSimMode');
+                if (simBtn) {
+                    simBtn.click();
+                    activatedSimByVoice = true;
+                }
+            }
         }
 
         const pins = getBranchScadaPinsFromWin(scadaWin);
@@ -1376,7 +1807,7 @@
                     weather
                 }, '*');
             } catch (e) {}
-            window.openScadaFaultLocatorFromTab1?.();
+            if (acc.isMainPage) window.openScadaFaultLocatorFromTab1?.();
         }
 
         let resultText = '';
@@ -1409,17 +1840,23 @@
 
         return {
             ok: true,
+            currentPage: acc.isTechPage ? 'page2.html' : 'index.html',
             simulationSandbox: true,
             circuit: chosenCircuit || 'วงจรหลักของสาขา',
             distanceKm: km,
             faultCurrentAmp: amp,
             weather,
             candidatesSummary: resultText || `ชี้เป้าพิกัดสงสัยฟอลต์ที่ระยะ ${km} กม. กระแส ${amp} A บนแผนที่สกาด้าเรียบร้อยแล้ว`,
-            note: 'แสดงผลการจัดอันดับจุดสงสัย #1 #2 #3 และเลื่อนหน้าจอไปยังแผนที่ผังสกาด้าให้ชมแล้ว'
+            note: 'แสดงผลการจัดอันดับจุดสงสัย #1 #2 #3 ในโหมดจำลองและเลื่อนหน้าจอไปยังแผนที่ผังสกาด้าให้ชมแล้ว'
         };
     }
 
     async function handleDemoScadaSwitchSimulation(args) {
+        const acc = getVoiceAccessProfile();
+        if (!acc.canAccessCurrentPage) {
+            return buildCrossPageDeniedResult('หน้าศูนย์สั่งการหลัก (index.html)');
+        }
+
         const action = String(args?.action || 'open_switch').trim().toLowerCase();
         const kw = String(args?.deviceKeyword || '').trim().toLowerCase();
 
@@ -1433,7 +1870,12 @@
             return { ok: true, action: 'exit_sim', note: 'ออกจากโหมดจำลองสกาด้าและคืนค่าผังสายส่งสู่สถานะใช้งานจริงเรียบร้อยแล้ว' };
         }
 
-        if (!scadaWin.PeaCore?.simSandbox?.active) {
+        const checkSimActive = () => Boolean(
+            scadaWin.PeaCore?.simSandbox?.active ||
+            scadaWin.document?.body?.classList.contains('scada-sim-active')
+        );
+
+        if (!checkSimActive()) {
             if (typeof scadaWin.toggleScadaSimMode === 'function') {
                 scadaWin.toggleScadaSimMode(true);
                 activatedSimByVoice = true;
@@ -1445,6 +1887,21 @@
                 }
             }
             await new Promise(r => setTimeout(r, 220));
+            if (!checkSimActive()) {
+                if (typeof scadaWin.toggleScadaSimMode === 'function') {
+                    scadaWin.toggleScadaSimMode(true);
+                }
+                await new Promise(r => setTimeout(r, 200));
+            }
+        }
+
+        // ล็อกยืนยันว่าเข้าสู่โหมดจำลอง (Sandbox) สำเร็จแล้วเท่านั้น ห้ามแตะสวิตช์ผังจริงทุกกรณี
+        if (!checkSimActive()) {
+            return {
+                ok: false,
+                simulationBlocked: true,
+                note: 'ระงับการสลับสวิตช์ชั่วคราวเนื่องจากโหมดจำลอง (Sandbox) ยังไม่เปิดทำงาน เพื่อความปลอดภัยของผังจริง'
+            };
         }
 
         const pins = getBranchScadaPinsFromWin(scadaWin);
@@ -1453,7 +1910,7 @@
                 ok: true,
                 simulationSandbox: true,
                 noPinsYet: true,
-                note: 'เปิดโหมดจำลองสกาด้าแล้ว (สาขานี้ยังไม่มีหมุดสกาด้าในระบบ สามารถอธิบายหลักการปลดสวิตช์และ Tie Backfeed ได้เลย)'
+                note: 'เปิดโหมดจำลองสกาด้าแล้ว (สาขานี้ยังไม่มีหมุดสกาด้าในระบบ สามารถอธิบายหลักการซ้อมปลดสวิตช์และ Tie Backfeed ได้เลย)'
             };
         }
 
@@ -1494,12 +1951,23 @@
 
         await new Promise(r => setTimeout(r, 350));
 
+        // ตรวจซ้ำอีกครั้งหลังหน่วงเวลาเลื่อนแผนที่ เผื่อผู้ใช้กดปิดโหมดจำลองเองระหว่างทาง
+        if (!checkSimActive()) {
+            return {
+                ok: false,
+                simulationBlocked: true,
+                note: 'โหมดจำลองถูกปิดระหว่างดำเนินการ ระบบระงับการสลับสวิตช์ทันทีเพื่อปกป้องผังจริง'
+            };
+        }
+
         if (typeof scadaWin.simulateSwitchStateChange === 'function') {
             scadaWin.simulateSwitchStateChange(targetPin.id, desiredState);
         } else if (typeof scadaWin.setScadaDeviceState === 'function') {
             scadaWin.setScadaDeviceState(targetPin.id, desiredState);
         } else if (typeof scadaWin.quickToggleScadaNodeState === 'function') {
-            scadaWin.quickToggleScadaNodeState(targetPin.id, desiredState);
+            if (targetPin.scadaNode?.currentState !== desiredState) {
+                scadaWin.quickToggleScadaNodeState(targetPin.id, desiredState);
+            }
         } else if (scadaWin.PeaCore?.simSandbox?.active && scadaWin.localStorage) {
             try {
                 const list = JSON.parse(scadaWin.localStorage.getItem('elec_labeled_places_list') || '[]');
@@ -1531,30 +1999,41 @@
 
         return {
             ok: true,
+            currentPage: acc.isTechPage ? 'page2.html' : 'index.html',
             simulationSandbox: true,
             switchedDeviceName: targetPin.name || targetPin.scadaNode?.deviceCode || 'สวิตช์แรงสูง',
-            newState: desiredState === 'open' ? 'OPEN (ปลดสวิตช์ตัดตอน)' : 'CLOSED (สับสวิตช์จ่ายไฟ)',
+            newState: desiredState === 'open' ? 'OPEN (ซ้อมปลดสวิตช์ตัดตอน)' : 'CLOSED (ซ้อมสับสวิตช์จ่ายไฟ)',
             tieAdvisorRecommendation: tieHint || 'อัปเดตสีเส้นทางไหลของกระแสไฟบนผังสกาด้าจำลองทันที',
-            note: 'ดำเนินการในโหมดจำลอง (Sandbox) โดยไม่กระทบข้อมูลจริงของ กฟภ.'
+            note: 'ดำเนินการในโหมดจำลอง (Sandbox) โดยไม่กระทบข้อมูลผังจริงของ กฟภ.'
         };
     }
 
     async function handleDemoPmOutageRadarStep(stepRaw) {
+        const acc = getVoiceAccessProfile();
+        if (!acc.canAccessCurrentPage) {
+            return buildCrossPageDeniedResult('หน้าศูนย์สั่งการหลัก (index.html)');
+        }
+
         const step = String(stepRaw || 'open_calendar').trim().toLowerCase();
         const grp = getActiveVoiceGroup();
+        const adminAll = isAdminAllMode();
         setDockMinimized(true);
+
+        closeVoiceOpenedLeftDockIfNeeded();
 
         if (step === 'close_all') {
             closeVoiceOpenedPmAndRadarModals();
-            return { ok: true, step: 'close_all', note: 'ปิดหน้าต่างสาธิตแผน PM และเรดาร์เรียบร้อยแล้ว' };
+            return { ok: true, step: 'close_all', note: 'ปิดหน้าต่างปฏิทินแผน PM และเรดาร์เรียบร้อยแล้ว' };
         }
 
         let activePlans = [];
         let radarPlans = [];
+        let branchRadarPlans = [];
         try {
             const all = JSON.parse(rawGet('elec_pm_calendar_plans_v1') || '[]');
-            activePlans = all.filter(p => p && !p.pmDeleted && normGroup(p.ownerGroup || 'กฟส.บึง') === grp && p.status !== 'done');
+            activePlans = all.filter(p => p && !p.pmDeleted && p.status !== 'done' && (adminAll || (normGroup(p.ownerGroup) || 'กฟส.บึง') === grp));
             radarPlans = activePlans.filter(p => p.pub && p.oz);
+            branchRadarPlans = all.filter(p => p && !p.pmDeleted && p.status !== 'done' && (normGroup(p.ownerGroup) || 'กฟส.บึง') === grp && p.pub && p.oz);
         } catch (e) {}
 
         if (step === 'open_calendar') {
@@ -1565,25 +2044,40 @@
             const calModal = document.getElementById('pmCalendarModal');
             if (calModal) {
                 runGuidedAutoScrollSequence(window, [
-                    { el: document.getElementById('pmCalendarDaysGrid'), delayMs: 180, block: 'center' },
-                    { el: document.getElementById('pmSelectedDayTasksContainer'), delayMs: 2800, block: 'center' }
+                    { selector: '#pmCalendarDaysGrid', delayMs: 180, block: 'center' },
+                    { selector: '#pmSelectedDayTasksContainer', delayMs: 2800, block: 'center' }
                 ]);
             }
             return {
                 ok: true,
                 step: 'open_calendar',
-                branchGroup: grp,
+                currentPage: acc.isTechPage ? 'page2.html' : 'index.html',
+                canCreateOrEditPlans: canEditPmAndScadaSafe(),
+                branchGroup: adminAll ? `รวมทุกสาขา (${grp})` : grp,
                 activePmPlansCount: activePlans.length,
                 activeRadarZonesCount: radarPlans.length,
-                note: 'เปิดปฏิทินแผนงานบำรุงรักษา PM และเลื่อนชมรายการแผนดับไฟล่วงหน้าแล้ว'
+                note: acc.isTechPage
+                    ? (acc.isReadOnlyViewer
+                        ? 'เปิดปฏิทินแผนงาน PM บนหน้าช่าง (โหมดผู้สำรวจ ดูตารางแผนงานล่วงหน้าอย่างเดียว)'
+                        : 'เปิดปฏิทินแผนงาน PM บนหน้าช่าง สำหรับตรวจสอบกำหนดการบำรุงรักษาล่วงหน้าและกดเปิดรับแจ้งเตือน Web Push เข้ามือถือ (การเพิ่ม/ลบแผนงานสงวนสิทธิ์เฉพาะเจ้าหน้าที่ศูนย์สั่งการ)')
+                    : ('เปิดปฏิทินแผนงานบำรุงรักษา PM และเลื่อนชมรายการแผนดับไฟล่วงหน้าแล้ว' + (acc.isReadOnlyViewer ? ' (โหมดผู้ชม ดูอย่างเดียว)' : ''))
             };
         }
 
         if (step === 'open_plan_form_preview') {
+            if (acc.isTechPage || !canEditPmAndScadaSafe()) {
+                return {
+                    ok: false,
+                    forbiddenRoleOrPage: true,
+                    currentPage: acc.isTechPage ? 'page2.html' : 'index.html',
+                    userRole: acc.role,
+                    instructionForAi: 'แจ้งผู้ฟังอย่างสุภาพว่าการสร้างหรือแก้ไขแผนงาน PM สงวนสิทธิ์เฉพาะเจ้าหน้าที่ศูนย์สั่งการ (user/admin) บนหน้าหลักเท่านั้น สำหรับหน้านี้สามารถเปิดดูตารางแผนงานในปฏิทินและดูเรดาร์พื้นที่ไฟดับได้ค่ะ'
+                };
+            }
             closePeaLivePublicRadarPreview();
             window.openPmCalendarModal?.();
             await new Promise(r => setTimeout(r, 150));
-            if (canEditPmAndScadaSafe() && typeof window.openPmPlanFormModal === 'function') {
+            if (typeof window.openPmPlanFormModal === 'function') {
                 window.openPmPlanFormModal();
                 await new Promise(r => setTimeout(r, 200));
                 const formModal = document.getElementById('pmPlanFormModal');
@@ -1593,23 +2087,27 @@
                     const titleInp = document.getElementById('pmTitleInput');
                     if (titleInp && !titleInp.value) titleInp.value = DEMO_PM_DRAFT_TITLE;
                     runGuidedAutoScrollSequence(window, [
-                        { el: titleInp || formModal, delayMs: 120, block: 'center' },
+                        { selector: '#pmTitleInput, #pmPlanFormModal', delayMs: 120, block: 'center' },
                         { selector: '#pmFormMiniMapWrap, #pmPubOutagePanel', delayMs: 2400, block: 'center' }
                     ]);
                 }
                 return { ok: true, step: 'open_plan_form_preview', note: 'เปิดฟอร์มสร้างแผนงาน PM พร้อมเลื่อนให้ชมแผนที่และสวิตช์เปิดเรดาร์แจ้งเตือนประชาชนแล้ว' };
             }
-            return {
-                ok: true,
-                step: 'open_plan_form_readonly',
-                activePmPlansCount: activePlans.length,
-                note: 'แสดงภาพรวมแผนงาน PM ในปฏิทิน (สิทธิ์ผู้ชมจะไม่เปิดฟอร์มแก้ไขข้อมูลจริง)'
-            };
+            return { ok: false, error: 'ไม่พบฟอร์มสร้างแผนงาน PM ในหน้านี้' };
         }
 
         if (step === 'preview_public_announce') {
+            if (acc.isTechPage || !canEditPmAndScadaSafe()) {
+                return {
+                    ok: false,
+                    forbiddenRoleOrPage: true,
+                    currentPage: acc.isTechPage ? 'page2.html' : 'index.html',
+                    userRole: acc.role,
+                    instructionForAi: 'แจ้งผู้ฟังอย่างสุภาพว่าการออกประกาศประชาสัมพันธ์แจ้งแผนดับไฟเป็นเครื่องมือของเจ้าหน้าที่ศูนย์สั่งการ ส่วนในหน้านี้สามารถเปิดดูแผนที่เรดาร์พื้นที่ไฟดับ (open_public_radar) ได้ค่ะ'
+                };
+            }
             closePeaLivePublicRadarPreview();
-            const firstPlan = radarPlans[0] || activePlans[0];
+            const firstPlan = branchRadarPlans[0] || radarPlans[0] || activePlans[0];
             if (firstPlan && typeof window.openPmPublicAnnounceModal === 'function') {
                 window.openPmPublicAnnounceModal(firstPlan.id);
                 await new Promise(r => setTimeout(r, 180));
@@ -1617,7 +2115,7 @@
                 if (annModal) {
                     annModal.style.zIndex = '1445';
                     runGuidedAutoScrollSequence(window, [
-                        { el: document.getElementById('pmPublicAnnounceTextarea') || annModal, delayMs: 200, block: 'center' }
+                        { selector: '#pmPublicAnnounceTextarea, #pmPublicAnnounceModal', delayMs: 200, block: 'center' }
                     ]);
                 }
                 return {
@@ -1640,12 +2138,12 @@
 
         if (step === 'open_public_radar') {
             closeVoiceOpenedPmDraftOnly();
-            openPeaLivePublicRadarPreview(radarPlans.length);
+            openPeaLivePublicRadarPreview(branchRadarPlans.length);
             return {
                 ok: true,
                 step: 'open_public_radar',
                 branchGroup: grp,
-                activeRadarZonesCount: radarPlans.length,
+                activeRadarZonesCount: branchRadarPlans.length,
                 publicRadarUrl: getPublicOutageRadarUrl(false),
                 note: 'เปิดหน้าเว็บเรดาร์ตรวจสอบพื้นที่ไฟดับสำหรับประชาชน (outage-map.html) ขึ้นแสดงบนหน้าจอแล้ว ผู้ใช้ไฟกดเช็กพิกัด GPS บ้านตนเองได้ทันทีโดยไม่ต้องล็อกอิน'
             };
@@ -1678,7 +2176,7 @@
     }
 
     // ========================================================================
-    // 5. ระบบประมวลผลเสียงพูดสองทาง (16kHz Mic Input + 24kHz Gapless Output + Barge-in)
+    // 5. ระบบประมวลผลเสียงพูดสองทาง (รองรับทั้ง 8kHz Bluetooth HFP & 48kHz Mic + Watchdog)
     // ========================================================================
     function pcmInt16ToBase64(int16Arr) {
         const bytes = new Uint8Array(int16Arr.buffer, int16Arr.byteOffset, int16Arr.byteLength);
@@ -1698,36 +2196,52 @@
         return new Int16Array(bytes.buffer);
     }
 
-    function downsampleFloat32To16kInt16(float32Buf, inputRate) {
-        if (inputRate === 16000) {
-            const out = new Int16Array(float32Buf.length);
-            for (let i = 0; i < float32Buf.length; i++) {
+    function resampleFloat32To16kInt16(float32Buf, inputRate) {
+        const srcLen = float32Buf.length;
+        if (!srcLen) return new Int16Array(0);
+        if (!inputRate || inputRate === 16000) {
+            const out = new Int16Array(srcLen);
+            for (let i = 0; i < srcLen; i++) {
                 const s = Math.max(-1, Math.min(1, float32Buf[i]));
                 out[i] = s < 0 ? s * 0x8000 : s * 0x7FFF;
             }
             return out;
         }
+
         const ratio = inputRate / 16000;
-        const newLen = Math.max(1, Math.round(float32Buf.length / ratio));
+        const newLen = Math.max(1, Math.round(srcLen / ratio));
         const out = new Int16Array(newLen);
-        let offsetResult = 0;
+
+        if (inputRate < 16000) {
+            for (let i = 0; i < newLen; i++) {
+                const srcPos = i * ratio;
+                const idx0 = Math.min(srcLen - 1, Math.floor(srcPos));
+                const idx1 = Math.min(srcLen - 1, idx0 + 1);
+                const frac = srcPos - idx0;
+                const interp = float32Buf[idx0] + (float32Buf[idx1] - float32Buf[idx0]) * frac;
+                const sample = Math.max(-1, Math.min(1, interp));
+                out[i] = sample < 0 ? sample * 0x8000 : sample * 0x7FFF;
+            }
+            return out;
+        }
+
         let offsetBuffer = 0;
-        while (offsetResult < newLen) {
-            const nextOffsetBuffer = Math.min(float32Buf.length, Math.round((offsetResult + 1) * ratio));
+        for (let offsetResult = 0; offsetResult < newLen; offsetResult++) {
+            const nextOffsetBuffer = Math.min(srcLen, Math.max(offsetBuffer + 1, Math.round((offsetResult + 1) * ratio)));
             let accum = 0, count = 0;
             for (let i = offsetBuffer; i < nextOffsetBuffer; i++) {
                 accum += float32Buf[i];
                 count++;
             }
-            const sample = count > 0 ? Math.max(-1, Math.min(1, accum / count)) : 0;
+            const fallback = float32Buf[Math.min(srcLen - 1, offsetBuffer)] || 0;
+            const sample = Math.max(-1, Math.min(1, count > 0 ? (accum / count) : fallback));
             out[offsetResult] = sample < 0 ? sample * 0x8000 : sample * 0x7FFF;
-            offsetResult++;
             offsetBuffer = nextOffsetBuffer;
         }
         return out;
     }
 
-        function ensureOutputAudioContext() {
+    function ensureOutputAudioContext() {
         if (!outputAudioCtx || outputAudioCtx.state === 'closed') {
             const AC = window.AudioContext || window.webkitAudioContext;
             try {
@@ -1741,6 +2255,29 @@
             outputAudioCtx.resume().catch(() => {});
         }
         return outputAudioCtx;
+    }
+
+    function startFrozenAudioWatchdog() {
+        if (frozenAudioCheckTimer) clearInterval(frozenAudioCheckTimer);
+        frozenAudioCheckTimer = setInterval(() => {
+            if (!isUserSessionActive) return;
+            if (!isAiSpeakingNow || !outputAudioCtx) return;
+
+            if (outputAudioCtx.state === 'suspended' || outputAudioCtx.state === 'interrupted') {
+                outputAudioCtx.resume().catch(() => {});
+            }
+
+            const overduePlayback = activePlaybackSources.size > 0 &&
+                                    nextPlayTimeSec > 0 &&
+                                    outputAudioCtx.currentTime > (nextPlayTimeSec + 1.25) &&
+                                    !isServerTurnGenerating;
+            const emptyStuck = activePlaybackSources.size === 0 && !isServerTurnGenerating && serverTurnCompletedWhilePlaying;
+
+            if (overduePlayback || emptyStuck) {
+                stopAiAudioPlaybackImmediately();
+                maybePerformPendingGoAwaySwap();
+            }
+        }, 1400);
     }
 
     function stopAiAudioPlaybackImmediately() {
@@ -1810,12 +2347,22 @@
     }
 
     async function initMicrophonePipeline() {
+        if (micStream && micStream.getAudioTracks().some(t => t.readyState === 'live') &&
+            inputAudioCtx && inputAudioCtx.state !== 'closed' && micProcessorNode) {
+            if (inputAudioCtx.state === 'suspended' || inputAudioCtx.state === 'interrupted') {
+                await inputAudioCtx.resume().catch(() => {});
+            }
+            return;
+        }
+
         if (micInitPromise) return micInitPromise;
+        const initEpoch = sessionEpoch;
+
         micInitPromise = (async () => {
             if (!navigator.mediaDevices?.getUserMedia) {
                 throw new Error('เบราว์เซอร์นี้ไม่รองรับการเปิดไมโครโฟนผ่านเว็บ (ต้องเปิดผ่าน HTTPS หรือ localhost)');
             }
-            micStream = await navigator.mediaDevices.getUserMedia({
+            const acquiredStream = await navigator.mediaDevices.getUserMedia({
                 audio: {
                     echoCancellation: true,
                     noiseSuppression: true,
@@ -1823,6 +2370,14 @@
                     channelCount: 1
                 }
             });
+
+            if (!isUserSessionActive || initEpoch !== sessionEpoch) {
+                acquiredStream.getTracks().forEach(t => { try { t.stop(); } catch (e) {} });
+                return;
+            }
+
+            teardownMicrophonePipeline();
+            micStream = acquiredStream;
 
             micStream.getAudioTracks().forEach(track => {
                 track.onended = () => {
@@ -1844,7 +2399,7 @@
             micProcessorNode = inputAudioCtx.createScriptProcessor(2048, 1, 1);
 
             micProcessorNode.onaudioprocess = (ev) => {
-                if (!isUserSessionActive || isMicMuted) {
+                if (!isUserSessionActive || isMicMuted || !inputAudioCtx) {
                     currentMicLevel = 0;
                     return;
                 }
@@ -1865,7 +2420,8 @@
                         bargeInSpeechMs += chunkDurationMs;
                         if (bargeInSpeechMs >= BARGE_IN_MIN_MS) {
                             bargeInSpeechMs = 0;
-                            bargeInHoldUntilMs = Date.now() + 260;
+                            turnInterruptionSeq++;
+                            bargeInHoldUntilMs = Date.now() + BARGE_IN_HOLD_MS;
                             stopAiAudioPlaybackImmediately();
                             stopVoiceAutoScroll();
                         }
@@ -1874,7 +2430,7 @@
                     bargeInSpeechMs = Math.max(0, bargeInSpeechMs - chunkDurationMs * 0.5);
                 }
 
-                const pcm16 = downsampleFloat32To16kInt16(inputData, inputAudioCtx.sampleRate);
+                const pcm16 = resampleFloat32To16kInt16(inputData, inputAudioCtx.sampleRate);
                 const b64 = pcmInt16ToBase64(pcm16);
                 const realtimeBody = isLegacy20LiveModel(activeConnectedModel)
                     ? { mediaChunks: [{ mimeType: 'audio/pcm;rate=16000', data: b64 }] }
@@ -1905,12 +2461,16 @@
 
     function teardownMicrophonePipeline() {
         currentMicLevel = 0;
+        bargeInSpeechMs = 0;
+        try { if (micProcessorNode) micProcessorNode.onaudioprocess = null; } catch (e) {}
         try { micProcessorNode?.disconnect(); } catch (e) {}
         try { micSourceNode?.disconnect(); } catch (e) {}
         micProcessorNode = null;
         micSourceNode = null;
         if (micStream) {
-            micStream.getTracks().forEach(t => { try { t.stop(); } catch (e) {} });
+            micStream.getTracks().forEach(t => {
+                try { t.onended = null; t.stop(); } catch (e) {}
+            });
             micStream = null;
         }
         if (inputAudioCtx && inputAudioCtx.state !== 'closed') {
@@ -1920,7 +2480,7 @@
     }
 
     // ========================================================================
-    // 6. การเชื่อมต่อ Gemini Live WebSocket, Auto-Failover & Seamless Resumption
+    // 6. การเชื่อมต่อ Gemini Live WebSocket & บทพรีเซนต์แยกหน้า (page2 vs index)
     // ========================================================================
     function maybePerformPendingGoAwaySwap() {
         if (!pendingGoAwayReconnect || !isUserSessionActive) return;
@@ -1933,12 +2493,16 @@
     function sendClientTextPrompt(promptText) {
         const clean = String(promptText || '').trim();
         if (!clean) return;
+        turnInterruptionSeq++;
+        bargeInHoldUntilMs = 0;
+        stopVoiceAutoScroll();
+        stopAiAudioPlaybackImmediately();
+
         if (!liveWs || liveWs.readyState !== WebSocket.OPEN || !isLiveConnected) {
             pendingTopicCueAfterConnect = clean;
             return;
         }
-        textCueSeq++;
-        stopAiAudioPlaybackImmediately();
+        hasGreetedInSession = true;
         try {
             liveWs.send(JSON.stringify({
                 clientContent: {
@@ -1950,9 +2514,32 @@
     }
 
     function buildAutoFullPresentationPrompt() {
-        const grp = getActiveVoiceGroup();
+        const acc = getVoiceAccessProfile();
+        const scopeLabel = getVoiceScopeDisplayLabel();
+
+        // บทพรีเซนต์เฉพาะหน้าช่างภาคสนาม (page2.html) — ไม่แตะต้องและไม่กล่าวถึง index.html
+        if (acc.isTechPage) {
+            const viewerClause = acc.isReadOnlyViewer
+                ? 'โดยย้ำว่าเป็นโหมดผู้สำรวจ (ดูข้อมูลอย่างเดียว) จึงไม่อธิบายปุ่มแก้ไขหรือส่งผลปิดงานจริง'
+                : 'โดยอธิบายตามสิทธิ์ของช่างภาคสนามจริง และห้ามพูดถึงแท็บ 1-4 ของหน้าศูนย์สั่งการ index.html เด็ดขาด';
+            return [
+                `สวัสดีค่ะน้องพีอา ช่วยพรีเซนต์แนะนำการใช้งาน "หน้าปฏิบัติงานช่างภาคสนาม (page2.html)" ของ "${scopeLabel}" ให้ชมครบทุกส่วนที่มีบนหน้านี้หน่อยค่ะ (${viewerClause})`,
+                `ให้เรียกเครื่องมือสลับหน้าจอบนหน้าช่างทีละส่วนดังนี้:`,
+                `1) ดึงข้อมูลภาคสนามจริงด้วย getBranchLiveSummary แล้วทักทายเปิดงาน`,
+                `2) เปิดแท็บรายการใบงานช่างด้วย navigateAppScreen("tech_dispatch") แนะนำการดูยอดงานค้าง ตัวกรองกะ พิกัดนำทาง GPS และการปิดงานหน้างานตามสิทธิ์`,
+                `3) เปิดแท็บแผนที่ผังสายส่ง SCADA GIS ด้วย navigateAppScreen("scada_map") แนะนำการค้นหาตำแหน่งสวิตช์และดูสถานะสายส่ง`,
+                `4) สาธิตชี้เป้าพิกัดสงสัยฟอลต์บนผังจำลองด้วย demoScadaFaultSearch(ระยะ 4.2 กม. กระแส 1850 แอมป์)`,
+                `5) สาธิตซ้อมปลดสวิตช์ตัดตอนและสับ Tie Switch จ่ายไฟย้อนในโหมด Sandbox ด้วย demoScadaSwitchSimulation("open_switch") และ ("close_switch")`,
+                `6) ปิดท้ายด้วยตารางแผนงานบำรุงรักษา PM demoPmOutageRadarStep("open_calendar") และแผนที่เรดาร์พื้นที่ไฟดับ demoPmOutageRadarStep("open_public_radar")`
+            ].join(' ');
+        }
+
+        // บทพรีเซนต์สำหรับหน้าศูนย์สั่งการหลัก (index.html)
+        const mainViewerClause = acc.isReadOnlyViewer
+            ? 'โดยบรรยายในมุมมองผู้สำรวจ (ดูข้อมูลอย่างเดียว Read-Only) ไม่ชวนกดบันทึกหรือแก้ไขข้อมูลจริง'
+            : '';
         return [
-            `สวัสดีค่ะน้องพีอา ช่วยพรีเซนต์สาธิตระบบเครื่องมือจัดการงานไฟฟ้าของ "${grp}" แบบครบวงจรให้ผู้บริหารและทีมงานชมหน่อยค่ะ`,
+            `สวัสดีค่ะน้องพีอา ช่วยพรีเซนต์สาธิตระบบศูนย์สั่งการหลัก (index.html) ของ "${scopeLabel}" แบบครบวงจรให้ผู้บริหารและทีมงานชมหน่อยค่ะ ${mainViewerClause}`,
             `ให้เรียกเครื่องมือสลับหน้าจอและสาธิตทีละส่วนดังนี้:`,
             `1) ดึงข้อมูลจริงด้วย getBranchLiveSummary แล้วทักทายเปิดงานอย่างน่าประทับใจ`,
             `2) เปิดแท็บ 1 รายงานเหตุ TR/TL ด้วย navigateAppScreen("fault_form") อธิบายการเก็บกระแสลัดวงจร พิกัด GPS และเรดาร์น้ำฝน Rain Alarm`,
@@ -1965,22 +2552,37 @@
         ].join(' ');
     }
 
-    async function handleIncomingWsMessage(rawData, myEpoch, wsRef) {
-        if (myEpoch !== sessionEpoch || wsRef._peaDisposed) return;
-        let textJson = '';
-        if (typeof rawData === 'string') {
-            textJson = rawData;
-        } else if (rawData instanceof Blob) {
-            const buf = await rawData.arrayBuffer();
-            textJson = utf8Decoder ? utf8Decoder.decode(buf) : String.fromCharCode.apply(null, new Uint8Array(buf));
-        } else if (rawData instanceof ArrayBuffer) {
-            textJson = utf8Decoder ? utf8Decoder.decode(rawData) : String.fromCharCode.apply(null, new Uint8Array(rawData));
+    function buildInitialGreetingCuePrompt() {
+        const acc = getVoiceAccessProfile();
+        const scope = getVoiceScopeDisplayLabel();
+        if (acc.isTechPage) {
+            if (acc.isReadOnlyViewer) {
+                return `ทักทายสั้นๆ แนะนำตัวว่าเป็นน้องพีอา ผู้ช่วย AI ประจำหน้าปฏิบัติงานช่างของ ${scope} (โหมดผู้สำรวจ ดูข้อมูลอย่างเดียว) พร้อมพาชมรายการใบงานและผังสายส่งบนหน้านี้ค่ะ (ห้ามพูดถึงหน้าศูนย์สั่งการ index.html)`;
+            }
+            return `ทักทายสั้นๆ แนะนำตัวว่าเป็นน้องพีอา ผู้ช่วย AI ประจำหน้าปฏิบัติงานช่างภาคสนามของ ${scope} พร้อมช่วยแนะนำกระดานใบงานช่าง ผังสายส่งสกาด้า การซ้อมจำลองหาจุดฟอลต์ และตารางแผนงาน PM เฉพาะบนหน้าช่างค่ะ (ห้ามพูดถึงแท็บของหน้าศูนย์สั่งการ index.html)`;
         }
-        if (!textJson) return;
+        if (acc.isReadOnlyViewer) {
+            return `ทักทายสั้นๆ แนะนำตัวว่าเป็นน้องพีอา ผู้ช่วย AI ประจำศูนย์สั่งการ ${scope} (โหมดผู้สำรวจ ดูข้อมูลอย่างเดียว) พร้อมพาชมภาพรวมระบบและสถิติค่ะ`;
+        }
+        return `ทักทายสั้นๆ แนะนำตัวว่าเป็นน้องพีอา ผู้ช่วย AI ประจำศูนย์สั่งการ ${scope} พร้อมช่วยบรรยายพรีเซนต์และสาธิตระบบค่ะ`;
+    }
 
-        let msg = null;
-        try { msg = JSON.parse(textJson); } catch (e) { return; }
-        if (!msg || myEpoch !== sessionEpoch) return;
+    function decodeRawWsFrameSync(rawData) {
+        if (typeof rawData === 'string') return rawData;
+        if (rawData instanceof ArrayBuffer) {
+            const bytes = new Uint8Array(rawData);
+            if (utf8Decoder) return utf8Decoder.decode(bytes);
+            let s = '';
+            for (let i = 0; i < bytes.length; i += 8192) {
+                s += String.fromCharCode.apply(null, bytes.subarray(i, i + 8192));
+            }
+            return s;
+        }
+        return null;
+    }
+
+    function handleIncomingParsedMessage(msg, myEpoch, wsRef) {
+        if (!msg || myEpoch !== sessionEpoch || wsRef._peaDisposed) return;
 
         if (msg.setupComplete !== undefined) {
             isLiveConnected = true;
@@ -1996,16 +2598,19 @@
             if (pendingAutoPresentAfterConnect) {
                 pendingAutoPresentAfterConnect = false;
                 pendingTopicCueAfterConnect = '';
+                hasGreetedInSession = true;
                 setDockMinimized(true);
                 setTimeout(() => sendClientTextPrompt(buildAutoFullPresentationPrompt()), 220);
             } else if (pendingTopicCueAfterConnect) {
                 const cue = pendingTopicCueAfterConnect;
                 pendingTopicCueAfterConnect = '';
+                hasGreetedInSession = true;
                 setTimeout(() => sendClientTextPrompt(cue), 200);
-            } else if (seamlessRenewCount === 0 && !loadValidResumptionState(activeConnectedModel)) {
+            } else if (!hasGreetedInSession && seamlessRenewCount === 0 && !loadValidResumptionState(activeConnectedModel)) {
+                hasGreetedInSession = true;
                 setTimeout(() => {
                     if (isLiveConnected && myEpoch === sessionEpoch) {
-                        sendClientTextPrompt(`ทักทายสั้นๆ แนะนำตัวว่าเป็นน้องพีอา ผู้ช่วย AI ประจำ ${getActiveVoiceGroup()} พร้อมช่วยบรรยายพรีเซนต์และสาธิตระบบค่ะ`);
+                        sendClientTextPrompt(buildInitialGreetingCuePrompt());
                     }
                 }, 220);
             }
@@ -2033,6 +2638,16 @@
 
         if (msg.toolCallCancellation) {
             turnInterruptionSeq++;
+            stopVoiceAutoScroll();
+            if (Array.isArray(msg.toolCallCancellation.ids)) {
+                msg.toolCallCancellation.ids.forEach(cid => {
+                    if (cid) cancelledToolCallIds.add(String(cid));
+                });
+                if (cancelledToolCallIds.size > 200) {
+                    const first = cancelledToolCallIds.values().next().value;
+                    if (first) cancelledToolCallIds.delete(first);
+                }
+            }
         }
 
         if (msg.toolCall && Array.isArray(msg.toolCall.functionCalls)) {
@@ -2046,14 +2661,25 @@
                 try {
                     for (const fc of calls) {
                         if (myEpoch !== sessionEpoch) return;
-                        if (PRESENTATION_SYNC_TOOLS.has(fc.name) && callInterruptSnapshot !== turnInterruptionSeq && Date.now() - lastUserSpeechAtMs < POST_TURN_BARGE_WINDOW_MS) {
+                        if (fc.id && cancelledToolCallIds.has(String(fc.id))) {
+                            cancelledToolCallIds.delete(String(fc.id));
+                            continue;
+                        }
+                        const interruptedByUser = callInterruptSnapshot !== turnInterruptionSeq &&
+                                                  (Date.now() - lastUserSpeechAtMs < POST_TURN_BARGE_WINDOW_MS || pendingTopicCueAfterConnect);
+                        if (PRESENTATION_SYNC_TOOLS.has(fc.name) && interruptedByUser) {
                             responses.push({ id: fc.id, name: fc.name, result: { skipped: true, reason: 'user_interrupted' } });
                             continue;
                         }
                         const res = await executeVoiceToolCall(fc.name, fc.args || {});
+                        if (fc.id && cancelledToolCallIds.has(String(fc.id))) {
+                            cancelledToolCallIds.delete(String(fc.id));
+                            continue;
+                        }
                         responses.push({ id: fc.id, name: fc.name, result: res });
                     }
                     if (myEpoch === sessionEpoch && liveWs && liveWs.readyState === WebSocket.OPEN && responses.length > 0) {
+                        bargeInHoldUntilMs = 0;
                         liveWs.send(JSON.stringify({
                             toolResponse: {
                                 functionResponses: responses.map(r => ({
@@ -2069,15 +2695,15 @@
                     updateVoiceDockStatusUI();
                     maybePerformPendingGoAwaySwap();
                 }
-            }).catch(() => {
-                pendingToolCallCount = Math.max(0, pendingToolCallCount - calls.length);
-            });
+            }).catch(() => {});
         }
 
         if (msg.serverContent) {
             const sc = msg.serverContent;
             if (sc.interrupted) {
                 turnInterruptionSeq++;
+                bargeInHoldUntilMs = 0;
+                isServerTurnGenerating = false;
                 stopAiAudioPlaybackImmediately();
                 stopVoiceAutoScroll();
                 return;
@@ -2095,8 +2721,10 @@
             }
             if (sc.turnComplete) {
                 isServerTurnGenerating = false;
+                bargeInHoldUntilMs = 0;
                 if (activePlaybackSources.size === 0) {
                     isAiSpeakingNow = false;
+                    serverTurnCompletedWhilePlaying = false;
                     updateVoiceDockStatusUI();
                     maybePerformPendingGoAwaySwap();
                 } else {
@@ -2108,8 +2736,10 @@
 
     function connectSingleModelAttempt(apiKey, modelName, myEpoch) {
         return new Promise((resolve, reject) => {
+            const keyTag = String(apiKey || '').slice(-10);
             const wsUrl = `wss://generativelanguage.googleapis.com/ws/google.ai.generativelanguage.v1beta.GenerativeService.BidiGenerateContent?key=${encodeURIComponent(apiKey)}`;
             const ws = new WebSocket(wsUrl);
+            ws.binaryType = 'arraybuffer';
             let settled = false;
 
             const setupTimeout = setTimeout(() => {
@@ -2157,15 +2787,50 @@
                 }
             };
 
-            ws.onmessage = async (ev) => {
-                if (!settled) {
+            const processTextFrame = (textJson) => {
+                if (!textJson || myEpoch !== sessionEpoch || ws._peaDisposed) return;
+                let msg = null;
+                try { msg = JSON.parse(textJson); } catch (e) { return; }
+                if (!msg) return;
+
+                if (msg.error) {
+                    const errMsg = String(msg.error.message || JSON.stringify(msg.error));
+                    if (!settled) {
+                        settled = true;
+                        clearTimeout(setupTimeout);
+                        disposeWebSocketCleanly(ws, 'setup_server_error');
+                        const err = new Error(errMsg);
+                        err.wsReason = errMsg;
+                        reject(err);
+                        return;
+                    }
+                }
+
+                if (!settled && msg.setupComplete !== undefined) {
                     settled = true;
                     clearTimeout(setupTimeout);
                     liveWs = ws;
                     activeConnectedModel = modelName;
                     resolve(ws);
                 }
-                await handleIncomingWsMessage(ev.data, myEpoch, ws);
+
+                if (settled || msg.sessionResumptionUpdate) {
+                    handleIncomingParsedMessage(msg, myEpoch, ws);
+                }
+            };
+
+            ws.onmessage = (ev) => {
+                const syncText = decodeRawWsFrameSync(ev.data);
+                if (syncText !== null) {
+                    processTextFrame(syncText);
+                    return;
+                }
+                if (ev.data instanceof Blob) {
+                    wsMessageChain = wsMessageChain.then(async () => {
+                        const buf = await ev.data.arrayBuffer();
+                        processTextFrame(decodeRawWsFrameSync(buf));
+                    }).catch(() => {});
+                }
             };
 
             ws.onerror = () => {
@@ -2180,6 +2845,11 @@
             ws.onclose = (ev) => {
                 clearTimeout(setupTimeout);
                 const reasonStr = String(ev?.reason || '');
+                const cls = classifyWsServerErrorReason(reasonStr);
+                if (cls.isModelNotFound) {
+                    unsupportedLiveModels.add(`${keyTag}:${modelName}`);
+                }
+
                 if (!settled) {
                     settled = true;
                     const err = new Error(reasonStr || `ปิดการเชื่อมต่อ (${ev?.code || 0})`);
@@ -2191,9 +2861,9 @@
                 if (ws._peaDisposed || myEpoch !== sessionEpoch || !isUserSessionActive) return;
 
                 isLiveConnected = false;
+                isServerTurnGenerating = false;
                 updateVoiceDockStatusUI();
 
-                const cls = classifyWsServerErrorReason(reasonStr);
                 if (cls.isInvalidKey) {
                     stopPeaLiveVoiceSession(true);
                     safeToast('❌ Gemini API Key ไม่ถูกต้องหรือหมดอายุ กรุณาตรวจสอบคีย์ประจำกลุ่ม');
@@ -2210,22 +2880,42 @@
 
     function reconnectLiveSessionSeamlessly(reason = 'auto') {
         if (!isUserSessionActive) return;
+        if (reconnectTimer) {
+            clearTimeout(reconnectTimer);
+            reconnectTimer = null;
+        }
         if (reconnectAttemptCount >= MAX_AUTO_RECONNECT_ATTEMPTS) {
             stopPeaLiveVoiceSession(true);
             safeToast('⚠️ สัญญาณเสียงสดขาดช่วงเกินกำหนด กรุณาแตะเริ่มคุยใหม่อีกครั้งค่ะ');
             return;
         }
+
         reconnectAttemptCount++;
         isReconnecting = true;
         isLiveConnected = false;
+        isLiveConnecting = false;
         updateVoiceDockStatusUI();
 
-        if (reconnectTimer) clearTimeout(reconnectTimer);
-        const delay = reason.startsWith('goaway') ? 120 : Math.min(4500, 500 * Math.pow(1.6, reconnectAttemptCount - 1));
+        const baseDelay = reason.startsWith('goaway')
+            ? 120
+            : Math.min(5000, 600 * Math.pow(1.65, reconnectAttemptCount - 1));
+        const waitMs = navigator.onLine === false ? Math.max(2500, baseDelay) : baseDelay;
+
         reconnectTimer = setTimeout(() => {
+            reconnectTimer = null;
             if (!isUserSessionActive) return;
-            openLiveSessionWithFailover(getGroupApiKey(), sessionEpoch).catch(() => {});
-        }, delay);
+            const apiKey = getGroupApiKey();
+            if (!apiKey) {
+                stopPeaLiveVoiceSession(true);
+                return;
+            }
+            const currentEpoch = sessionEpoch;
+            openLiveSessionWithFailover(apiKey, currentEpoch).catch((err) => {
+                if (!isUserSessionActive || currentEpoch !== sessionEpoch) return;
+                if (err?.isInvalidKey) return;
+                reconnectLiveSessionSeamlessly('retry_after_fail');
+            });
+        }, waitMs);
     }
 
     async function openLiveSessionWithFailover(apiKey, myEpoch) {
@@ -2249,6 +2939,7 @@
                     stopPeaLiveVoiceSession(true);
                     safeToast('❌ Gemini API Key ไม่ถูกต้องหรือถูกจำกัดสิทธิ์');
                     openKeySetupModalFallback();
+                    err.isInvalidKey = true;
                     throw err;
                 }
                 if (cls.isModelNotFound) {
@@ -2273,9 +2964,19 @@
     }
 
     // ========================================================================
-    // 7. ฟังก์ชันควบคุมหลัก & UI Floating Dock (ซ่อนอัตโนมัติทั้งหน้า Login หลักและช่าง)
+    // 7. ฟังก์ชันควบคุมหลัก & UI Floating Dock (แยกปุ่มตามหน้า + JS Login Guard)
     // ========================================================================
     async function startPeaLiveVoiceSession(options = {}) {
+        if (!isLoggedIn()) {
+            safeToast('🔐 กรุณาเข้าสู่ระบบก่อนใช้งานผู้ช่วยเสียงสดค่ะ');
+            return;
+        }
+        const acc = getVoiceAccessProfile();
+        if (!acc.canAccessCurrentPage) {
+            safeToast('🔒 บัญชีช่างเทคนิคมีสิทธิ์ใช้งานเฉพาะหน้าปฏิบัติงานช่าง (page2.html) เท่านั้นค่ะ');
+            return;
+        }
+
         const apiKey = getGroupApiKey();
         if (!apiKey) {
             safeToast(`🔑 กรุณาตั้งค่า Gemini API Key ประจำกลุ่ม (${getActiveVoiceGroup()}) ก่อนเริ่มคุยสดค่ะ`);
@@ -2284,6 +2985,11 @@
         }
 
         lastKnownGroupApiKey = apiKey;
+        lastKnownScopeLabel = getVoiceScopeDisplayLabel();
+        lastKnownUserRole = acc.role;
+        lastKnownPageKind = acc.pageKind;
+        lastKnownLoggedInState = true;
+
         if (options.autoFullPresent) {
             pendingAutoPresentAfterConnect = true;
         } else if (options.initialTopic) {
@@ -2307,9 +3013,14 @@
         const myEpoch = sessionEpoch;
         isUserSessionActive = true;
         isMicMuted = false;
+        hasGreetedInSession = false;
         reconnectAttemptCount = 0;
         seamlessRenewCount = 0;
+        bargeInHoldUntilMs = 0;
+        cancelledToolCallIds.clear();
+
         ensureOutputAudioContext();
+        startFrozenAudioWatchdog();
         updateVoiceDockStatusUI();
 
         try {
@@ -2336,13 +3047,17 @@
         pendingGoAwayReconnect = false;
         pendingAutoPresentAfterConnect = false;
         pendingTopicCueAfterConnect = '';
+        hasGreetedInSession = false;
         pendingToolCallCount = 0;
         isServerTurnGenerating = false;
+        bargeInHoldUntilMs = 0;
         handoverAudioRingBuffer.length = 0;
+        cancelledToolCallIds.clear();
 
-        [reconnectTimer, restartSessionTimer, goAwaySwapTimer, playbackIdleWatchdogTimer, frozenAudioCheckTimer].forEach(t => {
+        [reconnectTimer, restartSessionTimer, goAwaySwapTimer, playbackIdleWatchdogTimer].forEach(t => {
             if (t) clearTimeout(t);
         });
+        if (frozenAudioCheckTimer) clearInterval(frozenAudioCheckTimer);
         reconnectTimer = restartSessionTimer = goAwaySwapTimer = playbackIdleWatchdogTimer = frozenAudioCheckTimer = null;
 
         stopVoiceAutoScroll();
@@ -2358,9 +3073,9 @@
             visualizerAnimId = null;
         }
 
-        exitVoiceActivatedSimModeIfNeeded();
-        restoreTab1DemoBackupIfNeeded();
+        closePeaLivePublicRadarPreview();
         closeVoiceOpenedPmDraftOnly();
+        closeVoiceOpenedLeftDockIfNeeded();
 
         updateVoiceDockStatusUI();
         if (!silent) safeToast('🛑 จบการสนทนาเสียงสดและคืนค่าหน้าจอเรียบร้อยแล้วค่ะ');
@@ -2390,11 +3105,26 @@
             safeToast(`🌸 สลับเป็นเสียง ${FEMALE_VOICE_PROFILES[voiceId].label} กำลังเชื่อมต่อใหม่...`);
             if (liveWs) disposeWebSocketCleanly(liveWs, 'switch_voice');
             isLiveConnected = false;
-            openLiveSessionWithFailover(getGroupApiKey(), sessionEpoch).catch(() => {});
+            reconnectAttemptCount = 0;
+            const currentEpoch = sessionEpoch;
+            openLiveSessionWithFailover(getGroupApiKey(), currentEpoch).catch(() => {
+                if (isUserSessionActive && currentEpoch === sessionEpoch) {
+                    reconnectLiveSessionSeamlessly('voice_switch_retry');
+                }
+            });
         }
     }
 
     function sendPeaVoiceQuickTopic(topicPrompt, minimizeAfter = true) {
+        if (!isLoggedIn()) {
+            safeToast('🔐 กรุณาเข้าสู่ระบบก่อนใช้งานผู้ช่วยเสียงสดค่ะ');
+            return;
+        }
+        const acc = getVoiceAccessProfile();
+        if (!acc.canAccessCurrentPage) {
+            safeToast('🔒 บัญชีช่างเทคนิคมีสิทธิ์ใช้งานเฉพาะหน้าปฏิบัติงานช่าง (page2.html) เท่านั้นค่ะ');
+            return;
+        }
         if (minimizeAfter) setDockMinimized(true);
         if (!isUserSessionActive) {
             startPeaLiveVoiceSession({ initialTopic: topicPrompt });
@@ -2404,6 +3134,15 @@
     }
 
     function startPeaAutoFullPresentation() {
+        if (!isLoggedIn()) {
+            safeToast('🔐 กรุณาเข้าสู่ระบบก่อนใช้งานผู้ช่วยเสียงสดค่ะ');
+            return;
+        }
+        const acc = getVoiceAccessProfile();
+        if (!acc.canAccessCurrentPage) {
+            safeToast('🔒 บัญชีช่างเทคนิคมีสิทธิ์ใช้งานเฉพาะหน้าปฏิบัติงานช่าง (page2.html) เท่านั้นค่ะ');
+            return;
+        }
         setDockMinimized(true);
         if (!isUserSessionActive) {
             startPeaLiveVoiceSession({ autoFullPresent: true });
@@ -2427,6 +3166,10 @@
     }
 
     function togglePeaLiveVoiceDock() {
+        if (!isLoggedIn()) {
+            safeToast('🔐 กรุณาเข้าสู่ระบบก่อนใช้งานผู้ช่วยเสียงสดค่ะ');
+            return;
+        }
         setDockMinimized(!isDockMinimized);
     }
 
@@ -2435,6 +3178,29 @@
         if (!el) return;
         const hasMem = Boolean(loadValidResumptionState());
         el.textContent = hasMem ? '🧠 จำบทสนทนาต่อเนื่อง' : '✨ เซสชันใหม่';
+    }
+
+    function buildQuickTopicButtonsHtml(acc) {
+        // ปุ่มลัดสำหรับหน้าปฏิบัติงานช่าง (page2.html) — ไม่มีคำนวณฟิวส์แท็บ 3 หรือฟีเจอร์ข้ามหน้า
+        if (acc.isTechPage) {
+            const jobPrompt = acc.isReadOnlyViewer
+                ? 'ช่วยเปิดแท็บรายการใบงานช่างบนหน้านี้และอธิบายสถานะใบงานในมุมมองผู้สำรวจให้ดูหน่อยค่ะ'
+                : 'ช่วยเปิดแท็บรายการใบงานช่างภาคสนาม แล้วแนะนำวิธีกรองกะ นำทาง GPS และส่งผลปิดงานหน้างานให้ดูหน่อยค่ะ';
+            return `
+                <button type="button" onclick="sendPeaVoiceQuickTopic('${jobPrompt}')" class="py-1.5 px-2.5 rounded-xl bg-white/10 hover:bg-white/20 text-left font-bold text-[11px] border border-white/10 truncate">🛠️ กระดานใบงานช่าง</button>
+                <button type="button" onclick="sendPeaVoiceQuickTopic('ช่วยสาธิตการวิเคราะห์หาจุดฟอลต์บนแผนที่ผังสกาด้าจำลองในหน้าช่างให้ดูหน่อยค่ะ')" class="py-1.5 px-2.5 rounded-xl bg-white/10 hover:bg-white/20 text-left font-bold text-[11px] border border-white/10 truncate">⚡ ซ้อมหาพิกัดฟอลต์</button>
+                <button type="button" onclick="sendPeaVoiceQuickTopic('ช่วยสาธิตซ้อมปลดสวิตช์ตัดตอนและสับ Tie Switch จ่ายไฟย้อนในโหมดจำลองบนหน้าช่างให้ดูหน่อยค่ะ')" class="py-1.5 px-2.5 rounded-xl bg-white/10 hover:bg-white/20 text-left font-bold text-[11px] border border-white/10 truncate">🔀 ซ้อมสับสวิตช์จำลอง</button>
+                <button type="button" onclick="sendPeaVoiceQuickTopic('ช่วยเปิดดูปฏิทินตารางแผนงาน PM ล่วงหน้าและแผนที่เรดาร์พื้นที่ไฟดับบนหน้าช่างให้ดูหน่อยค่ะ')" class="py-1.5 px-2.5 rounded-xl bg-white/10 hover:bg-white/20 text-left font-bold text-[11px] border border-white/10 truncate">📅 ตาราง PM & เรดาร์</button>
+            `;
+        }
+
+        // ปุ่มลัดสำหรับหน้าศูนย์สั่งการหลัก (index.html)
+        return `
+            <button type="button" onclick="sendPeaVoiceQuickTopic('ช่วยสาธิตการวิเคราะห์หาจุดฟอลต์บนแผนที่ผังสกาด้าจำลองให้ดูหน่อยค่ะ')" class="py-1.5 px-2.5 rounded-xl bg-white/10 hover:bg-white/20 text-left font-bold text-[11px] border border-white/10 truncate">⚡ สาธิตหาพิกัดฟอลต์</button>
+            <button type="button" onclick="sendPeaVoiceQuickTopic('ช่วยสาธิตสับสวิตช์จำลองตัดตอนและจ่ายไฟย้อน Tie Switch บนผังสกาด้าให้ดูหน่อยค่ะ')" class="py-1.5 px-2.5 rounded-xl bg-white/10 hover:bg-white/20 text-left font-bold text-[11px] border border-white/10 truncate">🔀 สาธิตสับสวิตช์จำลอง</button>
+            <button type="button" onclick="sendPeaVoiceQuickTopic('ช่วยสาธิตคำนวณขนาดฟิวส์เมน 22kV หม้อแปลง 160 kVA ในแท็บ 3 ให้ดูหน่อยค่ะ')" class="py-1.5 px-2.5 rounded-xl bg-white/10 hover:bg-white/20 text-left font-bold text-[11px] border border-white/10 truncate">🧮 คำนวณฟิวส์ 22kV</button>
+            <button type="button" onclick="sendPeaVoiceQuickTopic('ช่วยเปิดสาธิตปฏิทินแผนดับไฟ PM และหน้าเว็บเรดาร์ตรวจสอบไฟดับสำหรับประชาชนให้ดูหน่อยค่ะ')" class="py-1.5 px-2.5 rounded-xl bg-white/10 hover:bg-white/20 text-left font-bold text-[11px] border border-white/10 truncate">📡 เรดาร์ไฟดับประชาชน</button>
+        `;
     }
 
     function startVisualizerLoop() {
@@ -2453,8 +3219,38 @@
     }
 
     function updateVoiceDockStatusUI() {
+        const acc = getVoiceAccessProfile();
+        const loggedNow = isLoggedIn();
+        const shouldHideDock = !loggedNow || !acc.canAccessCurrentPage || isBootSplashBlocking();
+        const dockRoot = document.getElementById('peaLiveVoiceDock');
+        if (dockRoot) {
+            dockRoot.classList.toggle('hidden', shouldHideDock);
+        }
+
         const grpEl = document.getElementById('peaVoiceGroupLabel');
-        if (grpEl) grpEl.textContent = getActiveVoiceGroup();
+        if (grpEl) grpEl.textContent = getVoiceScopeDisplayLabel();
+
+        const modeEl = document.getElementById('peaVoiceModeBadge');
+        if (modeEl) modeEl.textContent = acc.modeBadgeText;
+
+        const autoPresTextEl = document.getElementById('peaVoiceAutoPresentText');
+        if (autoPresTextEl) {
+            autoPresTextEl.textContent = acc.isTechPage
+                ? '🎬 พรีเซนต์หน้าช่างครบทุกฟีเจอร์ (Auto-Scroll)'
+                : '🎬 พรีเซนต์ศูนย์สั่งการครบทุกฟีเจอร์ (Auto-Scroll)';
+        }
+
+        const quickGridEl = document.getElementById('peaVoiceQuickTopicsGrid');
+        const quickKey = `${acc.pageKind}|${acc.role}`;
+        if (quickGridEl && quickKey !== lastRenderedQuickTopicsKey) {
+            lastRenderedQuickTopicsKey = quickKey;
+            quickGridEl.innerHTML = buildQuickTopicButtonsHtml(acc);
+        }
+
+        const keyBtnEl = document.getElementById('peaVoiceKeySetupBtn');
+        if (keyBtnEl) {
+            keyBtnEl.classList.toggle('hidden', acc.isReadOnlyViewer);
+        }
 
         const statusBadge = document.getElementById('peaVoiceStatusText');
         const miniStatus = document.getElementById('peaVoiceMiniStatusText');
@@ -2464,10 +3260,13 @@
         const miniMuteBtn = document.getElementById('peaVoiceMiniMuteBtn');
         const dotEl = document.getElementById('peaVoiceLiveDot');
 
-        let statusStr = 'พร้อมเป็นผู้ช่วยบรรยาย & สาธิตระบบ';
-        let miniStr = '🎙️ ผู้ช่วย AI พรีเซนต์';
+        let statusStr = acc.isTechPage
+            ? 'พร้อมแนะนำฟีเจอร์หน้าช่างภาคสนามตามสิทธิ์'
+            : 'พร้อมเป็นผู้ช่วยบรรยาย & สาธิตศูนย์สั่งการ';
+        let miniStr = acc.isTechPage ? '🎙️ ผู้ช่วย AI หน้าช่าง' : '🎙️ ผู้ช่วย AI พรีเซนต์';
+
         if (isLiveConnecting || isReconnecting) {
-            statusStr = isReconnecting ? '🔄 กำลังต่อสัญญาณเสียงอัตโนมัติ...' : '⏳ กำลังเชื่อมต่อน้องพีอา...';
+            statusStr = isReconnecting ? `🔄 กำลังต่อสัญญาณเสียงอัตโนมัติ (${reconnectAttemptCount}/${MAX_AUTO_RECONNECT_ATTEMPTS})...` : '⏳ กำลังเชื่อมต่อน้องพีอา...';
             miniStr = '⏳ กำลังเชื่อมต่อ...';
         } else if (isLiveConnected) {
             if (pendingToolCallCount > 0) {
@@ -2491,7 +3290,7 @@
         if (dotEl) {
             dotEl.className = isLiveConnected
                 ? 'w-2.5 h-2.5 rounded-full bg-emerald-400 animate-ping shrink-0'
-                : (isLiveConnecting ? 'w-2.5 h-2.5 rounded-full bg-amber-300 animate-pulse shrink-0' : 'w-2.5 h-2.5 rounded-full bg-rose-200 shrink-0');
+                : ((isLiveConnecting || isReconnecting) ? 'w-2.5 h-2.5 rounded-full bg-amber-300 animate-pulse shrink-0' : 'w-2.5 h-2.5 rounded-full bg-rose-200 shrink-0');
         }
 
         if (mainBtn) {
@@ -2526,11 +3325,83 @@
         updateMemoryBadgeUI();
     }
 
-    function injectPeaLiveVoiceDockUI() {
-        if (document.getElementById('peaLiveVoiceDock')) return;
-        isDockMinimized = true;
+    function syncRuntimeAuthAndGroupChanges() {
+        const acc = getVoiceAccessProfile();
+        const loggedNow = isLoggedIn();
+        const shouldHideDock = !loggedNow || !acc.canAccessCurrentPage || isBootSplashBlocking();
+        const dockRoot = document.getElementById('peaLiveVoiceDock');
 
-        // ซ่อนปุ่มลอยอัตโนมัติระหว่างหน้า Splash สายฟ้าสีทองและหน้า Login ทั้งใน index.html และ page2.html
+        // ปิดไมโครโฟนและตัด WebSocket ทันทีเมื่อผู้ใช้ออกจากระบบ หรือบัญชีไม่มีสิทธิ์ในหน้าจอปัจจุบัน
+        if ((isUserSessionActive || isLiveConnecting) && (!loggedNow || !acc.canAccessCurrentPage)) {
+            lastKnownLoggedInState = loggedNow;
+            stopPeaLiveVoiceSession(true);
+            return;
+        }
+
+        const curScope = getVoiceScopeDisplayLabel();
+        const curKey = getGroupApiKey();
+        const loginChanged = (loggedNow !== lastKnownLoggedInState);
+        const scopeChanged = Boolean(lastKnownScopeLabel && curScope !== lastKnownScopeLabel);
+        const roleChanged = Boolean(lastKnownUserRole && acc.role !== lastKnownUserRole);
+        const pageChanged = Boolean(lastKnownPageKind && acc.pageKind !== lastKnownPageKind);
+        const keyChanged = Boolean(curKey && lastKnownGroupApiKey && curKey !== lastKnownGroupApiKey);
+        const visibilityMismatch = Boolean(dockRoot && dockRoot.classList.contains('hidden') !== shouldHideDock);
+
+        if (loginChanged || scopeChanged || roleChanged || pageChanged || keyChanged || visibilityMismatch) {
+            lastKnownLoggedInState = loggedNow;
+            lastKnownScopeLabel = curScope;
+            lastKnownUserRole = acc.role;
+            lastKnownPageKind = acc.pageKind;
+            if (curKey) lastKnownGroupApiKey = curKey;
+            updateVoiceDockStatusUI();
+
+            if ((scopeChanged || roleChanged || pageChanged || keyChanged) && isUserSessionActive && curKey && loggedNow && acc.canAccessCurrentPage) {
+                if (liveWs) disposeWebSocketCleanly(liveWs, 'context_or_role_updated');
+                isLiveConnected = false;
+                reconnectAttemptCount = 0;
+                const currentEpoch = sessionEpoch;
+                openLiveSessionWithFailover(curKey, currentEpoch).catch(() => {
+                    if (isUserSessionActive && currentEpoch === sessionEpoch) {
+                        reconnectLiveSessionSeamlessly('context_switch_retry');
+                    }
+                });
+            }
+        } else {
+            lastKnownUserRole = acc.role;
+            lastKnownPageKind = acc.pageKind;
+            if (curScope !== (document.getElementById('peaVoiceGroupLabel')?.textContent || '') ||
+                `${acc.pageKind}|${acc.role}` !== lastRenderedQuickTopicsKey) {
+                updateVoiceDockStatusUI();
+            }
+        }
+    }
+
+    function bindCoreRealtimeEventsIfNeeded() {
+        const Core = getCore();
+        if (!coreRealtimeHooked && Core && typeof Core.onRealtimeChange === 'function') {
+            coreRealtimeHooked = true;
+            Core.onRealtimeChange((keys) => {
+                if (!Array.isArray(keys)) return;
+                if (keys.some(k => k === 'elec_app_logged_in' || k === 'elec_app_current_group' || k === 'elec_app_current_role' || k === 'gemini_api_key' || String(k).startsWith(SHARED_GROUP_AI_KEY_PREFIX))) {
+                    syncRuntimeAuthAndGroupChanges();
+                }
+            });
+        }
+    }
+
+    function injectPeaLiveVoiceDockUI() {
+        bindCoreRealtimeEventsIfNeeded();
+        if (document.getElementById('peaLiveVoiceDock')) return;
+
+        const acc = getVoiceAccessProfile();
+        isDockMinimized = true;
+        lastKnownLoggedInState = isLoggedIn();
+        lastKnownScopeLabel = getVoiceScopeDisplayLabel();
+        lastKnownGroupApiKey = getGroupApiKey();
+        lastKnownUserRole = acc.role;
+        lastKnownPageKind = acc.pageKind;
+        lastRenderedQuickTopicsKey = `${acc.pageKind}|${acc.role}`;
+
         if (!document.getElementById('peaLiveVoiceGuardStyle')) {
             const st = document.createElement('style');
             st.id = 'peaLiveVoiceGuardStyle';
@@ -2546,12 +3417,12 @@
 
         const dock = document.createElement('div');
         dock.id = 'peaLiveVoiceDock';
-        dock.className = 'fixed bottom-3 right-3 z-[1460] max-w-[calc(100vw-1.25rem)] select-none';
+        dock.className = 'fixed bottom-3 right-3 z-[1490] max-w-[calc(100vw-1.25rem)] select-none';
         dock.innerHTML = `
             <div id="peaVoiceFloatingBar" class="flex items-center gap-1.5 bg-gradient-to-r from-fuchsia-700 via-rose-600 to-indigo-800 text-white px-3 py-2 rounded-full shadow-2xl border-2 border-white/40 backdrop-blur-md">
                 <button type="button" onclick="togglePeaLiveVoiceDock()" class="flex items-center gap-2 text-left min-w-0">
                     <span id="peaVoiceLiveDot" class="w-2.5 h-2.5 rounded-full bg-rose-200 shrink-0"></span>
-                    <span id="peaVoiceMiniStatusText" class="text-xs font-extrabold truncate max-w-[165px]">🎙️ ผู้ช่วย AI พรีเซนต์</span>
+                    <span id="peaVoiceMiniStatusText" class="text-xs font-extrabold truncate max-w-[165px]">${acc.isTechPage ? '🎙️ ผู้ช่วย AI หน้าช่าง' : '🎙️ ผู้ช่วย AI พรีเซนต์'}</span>
                     <span class="flex items-end gap-0.5 h-4 px-0.5">
                         <span class="pea-voice-wave-bar w-1 bg-amber-300 rounded-full transition-all" style="height:5px"></span>
                         <span class="pea-voice-wave-bar w-1 bg-pink-200 rounded-full transition-all" style="height:8px"></span>
@@ -2565,11 +3436,12 @@
             <div id="peaVoiceExpandedCard" class="hidden w-[340px] sm:w-[370px] max-w-[calc(100vw-1.25rem)] bg-slate-900/95 text-white rounded-3xl shadow-2xl border-2 border-pink-400/60 backdrop-blur-xl overflow-hidden">
                 <div class="px-4 py-3 bg-gradient-to-r from-fuchsia-700 via-pink-600 to-indigo-800 flex items-center justify-between gap-2">
                     <div class="min-w-0">
-                        <div class="flex items-center gap-1.5">
-                            <span class="text-sm font-extrabold truncate">🌸 น้องพีอา AI Presenter</span>
-                            <span id="peaVoiceGroupLabel" class="text-[10px] font-extrabold bg-black/30 text-amber-300 px-2 py-0.5 rounded-full shrink-0">${safeEsc(getActiveVoiceGroup())}</span>
+                        <div class="flex items-center gap-1.5 flex-wrap">
+                            <span class="text-sm font-extrabold truncate">🌸 น้องพีอา AI</span>
+                            <span id="peaVoiceGroupLabel" class="text-[10px] font-extrabold bg-black/30 text-amber-300 px-2 py-0.5 rounded-full shrink-0">${safeEsc(getVoiceScopeDisplayLabel())}</span>
+                            <span id="peaVoiceModeBadge" class="text-[10px] font-extrabold bg-white/15 text-pink-100 px-2 py-0.5 rounded-full border border-white/20 shrink-0">${safeEsc(acc.modeBadgeText)}</span>
                         </div>
-                        <div id="peaVoiceStatusText" class="text-[11px] text-pink-100 truncate mt-0.5">พร้อมเป็นผู้ช่วยบรรยาย & สาธิตระบบ</div>
+                        <div id="peaVoiceStatusText" class="text-[11px] text-pink-100 truncate mt-0.5">พร้อมเป็นผู้ช่วยบรรยายตามสิทธิ์หน้าจอ</div>
                     </div>
                     <button type="button" onclick="setDockMinimized(true)" class="px-2.5 py-1 rounded-xl bg-black/25 hover:bg-black/40 text-xs font-extrabold border border-white/25 shrink-0">ย่อลง ▾</button>
                 </div>
@@ -2586,21 +3458,18 @@
                     </div>
 
                     <button type="button" onclick="startPeaAutoFullPresentation()" class="w-full py-2 px-3 rounded-2xl font-extrabold text-xs bg-gradient-to-r from-emerald-500 to-teal-600 hover:brightness-110 text-white shadow flex items-center justify-center gap-1.5 border border-emerald-300/40">
-                        <span>🎬 พรีเซนต์อัตโนมัติครบทุกฟีเจอร์ (Auto-Scroll)</span>
+                        <span id="peaVoiceAutoPresentText">${acc.isTechPage ? '🎬 พรีเซนต์หน้าช่างครบทุกฟีเจอร์ (Auto-Scroll)' : '🎬 พรีเซนต์ศูนย์สั่งการครบทุกฟีเจอร์ (Auto-Scroll)'}</span>
                     </button>
 
-                    <div class="grid grid-cols-2 gap-1.5 pt-0.5">
-                        <button type="button" onclick="sendPeaVoiceQuickTopic('ช่วยสาธิตการวิเคราะห์หาจุดฟอลต์บนแผนที่ผังสกาด้าจำลองให้ดูหน่อยค่ะ')" class="py-1.5 px-2.5 rounded-xl bg-white/10 hover:bg-white/20 text-left font-bold text-[11px] border border-white/10 truncate">⚡ สาธิตหาพิกัดฟอลต์</button>
-                        <button type="button" onclick="sendPeaVoiceQuickTopic('ช่วยสาธิตสับสวิตช์จำลองตัดตอนและจ่ายไฟย้อน Tie Switch บนผังสกาด้าให้ดูหน่อยค่ะ')" class="py-1.5 px-2.5 rounded-xl bg-white/10 hover:bg-white/20 text-left font-bold text-[11px] border border-white/10 truncate">🔀 สาธิตสับสวิตช์จำลอง</button>
-                        <button type="button" onclick="sendPeaVoiceQuickTopic('ช่วยสาธิตคำนวณขนาดฟิวส์เมน 22kV หม้อแปลง 160 kVA ในแท็บ 3 ให้ดูหน่อยค่ะ')" class="py-1.5 px-2.5 rounded-xl bg-white/10 hover:bg-white/20 text-left font-bold text-[11px] border border-white/10 truncate">🧮 คำนวณฟิวส์ 22kV</button>
-                        <button type="button" onclick="sendPeaVoiceQuickTopic('ช่วยเปิดสาธิตปฏิทินแผนดับไฟ PM และหน้าเว็บเรดาร์ตรวจสอบไฟดับสำหรับประชาชนให้ดูหน่อยค่ะ')" class="py-1.5 px-2.5 rounded-xl bg-white/10 hover:bg-white/20 text-left font-bold text-[11px] border border-white/10 truncate">📡 เรดาร์ไฟดับประชาชน</button>
+                    <div id="peaVoiceQuickTopicsGrid" class="grid grid-cols-2 gap-1.5 pt-0.5">
+                        ${buildQuickTopicButtonsHtml(acc)}
                     </div>
 
                     <div class="flex items-center justify-between pt-1 border-t border-white/10 text-[10px] text-slate-300">
                         <span id="peaVoiceMemBadge">✨ เซสชันใหม่</span>
                         <div class="flex items-center gap-2">
                             <button type="button" onclick="clearPeaVoiceConversationMemory()" class="hover:text-white underline">ล้างความจำ</button>
-                            <button type="button" onclick="openKeySetupModalFallback()" class="text-amber-300 hover:text-amber-200 font-bold">🔑 ตั้งค่าคีย์</button>
+                            <button id="peaVoiceKeySetupBtn" type="button" onclick="openKeySetupModalFallback()" class="text-amber-300 hover:text-amber-200 font-bold">🔑 ตั้งค่าคีย์</button>
                         </div>
                     </div>
                 </div>
@@ -2608,9 +3477,16 @@
         `;
         document.body.appendChild(dock);
         updateVoiceDockStatusUI();
+
+        if (!stateMonitorInterval) {
+            stateMonitorInterval = setInterval(() => {
+                bindCoreRealtimeEventsIfNeeded();
+                syncRuntimeAuthAndGroupChanges();
+            }, 1800);
+        }
     }
 
-            window.togglePeaLiveVoiceDock = togglePeaLiveVoiceDock;
+    window.togglePeaLiveVoiceDock = togglePeaLiveVoiceDock;
     window.setPeaLiveDockMinimized = setDockMinimized;
     window.setDockMinimized = setDockMinimized;
     window.startPeaLiveVoiceSession = startPeaLiveVoiceSession;
@@ -2626,16 +3502,29 @@
     window.closePeaLivePublicRadarPreview = closePeaLivePublicRadarPreview;
 
     window.addEventListener('storage', (ev) => {
-        if (!ev.key) return;
-        if (ev.key === 'elec_app_current_group' || ev.key === 'gemini_api_key' || ev.key.startsWith(SHARED_GROUP_AI_KEY_PREFIX)) {
-            const latestKey = getGroupApiKey();
-            updateVoiceDockStatusUI();
-            if (isUserSessionActive && latestKey && latestKey !== lastKnownGroupApiKey) {
-                lastKnownGroupApiKey = latestKey;
-                if (liveWs) disposeWebSocketCleanly(liveWs, 'api_key_updated');
-                openLiveSessionWithFailover(latestKey, sessionEpoch).catch(() => {});
-            }
+        if (!ev.key || ev.key === 'elec_app_logged_in' || ev.key === 'elec_app_current_group' || ev.key === 'elec_app_current_role' || ev.key === 'gemini_api_key' || ev.key.startsWith(SHARED_GROUP_AI_KEY_PREFIX)) {
+            syncRuntimeAuthAndGroupChanges();
         }
+    });
+
+    window.addEventListener('online', () => {
+        if (isUserSessionActive && !isLiveConnected && !isLiveConnecting) {
+            reconnectAttemptCount = Math.min(reconnectAttemptCount, 1);
+            reconnectLiveSessionSeamlessly('network_online');
+        }
+    });
+
+    window.addEventListener('pagehide', () => {
+        try {
+            exitVoiceActivatedSimModeIfNeeded();
+            restoreTab1DemoBackupIfNeeded();
+            closeVoiceOpenedPmDraftOnly();
+            teardownMicrophonePipeline();
+            if (liveWs) {
+                disposeWebSocketCleanly(liveWs, 'pagehide');
+                liveWs = null;
+            }
+        } catch (e) {}
     });
 
     if (document.readyState === 'loading') {
@@ -2648,4 +3537,4 @@
         ensureTab1ManualEditGuardBound();
     }
 })();
-// ==================== จบพาทที่ 2 / 2 (pea-live-voice.js v2.9 ครบสมบูรณ์ 100%) ====================
+// ==================== จบไฟล์ pea-live-voice.js (v3.1.1 ครบสมบูรณ์ 100%) ====================
