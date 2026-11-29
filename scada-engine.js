@@ -1,7 +1,9 @@
 // ============================================================================
-// ⚡🗺️ PEA SMART GRID — UNIFIED SCADA, AUTOCAD & EQUIPMENT MAP ENGINE v6.6 (scada-engine.js)
+// ⚡🗺️ PEA SMART GRID — UNIFIED SCADA, AUTOCAD & EQUIPMENT MAP ENGINE v6.8 (scada-engine.js)
 // แยกสีหมุด/สีสายอิสระ 100% + ชี้สายแสดงวงจรรับไฟจริง & ระยะสาย + ป้ายล็อก LOTO + เร่งความเร็ว AABB/Memo
-// พาทที่ 1 / 4 : Constants, State, Helpers, Master Styles, Modals, Storage & Audit Engine
+// + อัปเกรดเชิงลึก v6.8: Per-Branch Audit Clear, Pre-Fetch Safe Worker Sync, Bidirectional T-Tap Heal,
+//   Zero-Rebuild Fast Marker Update, Single-Pass Recolor Timestamp, Sim Exit Cloud Sync & True Start Km
+// พาทที่ 1 / 4 : Constants, State, GMT+7 Time, O(1) T-Tap, Styles, Modals, Safe Sync & Bidirectional Heal
 // ============================================================================
 (function () {
     'use strict';
@@ -10,6 +12,7 @@
     const STORAGE_KEY_LABELS = 'elec_labeled_places_list';
     const STORAGE_KEY_DELETED_LABELS = 'elec_deleted_labeled_places_map';
     const STORAGE_KEY_DELETED_AUDIT_LOGS = 'elec_deleted_equip_audit_logs';
+    const CLEARED_AUDIT_BY_BRANCH_KEY = 'elec_cleared_audit_logs_by_branch_v1';
     const RECENT_COLORS_KEY = 'elec_scada_recent_custom_colors';
     const LOD_MODE_KEY = 'elec_scada_lod_mode';
     const SCADA_BRIDGE_CHANNEL = 'pea_scada_form_bridge_v1';
@@ -77,6 +80,8 @@
     let deletedLabeledMap = {};
     let deletedEquipAuditLogs = [];
     let clearedAuditLogsTimestamp = parseInt(localStorage.getItem('elec_cleared_audit_logs_ts') || '0', 10) || 0;
+    const initBranchClearObj = safeJsonParse(localStorage.getItem(CLEARED_AUDIT_BY_BRANCH_KEY), {});
+    let clearedAuditLogsByBranch = (initBranchClearObj && typeof initBranchClearObj === 'object' && !Array.isArray(initBranchClearObj)) ? initBranchClearObj : {};
     const initRestoredArr = safeJsonParse(localStorage.getItem('elec_restored_audit_log_ids'), []);
     let restoredAuditLogIds = new Set(Array.isArray(initRestoredArr) ? initRestoredArr : []);
 
@@ -120,11 +125,24 @@
     let mapNavWatchId = null;
     let mapNavTimerId = null;
     let lastMapRouteCalcMs = 0;
+    let lastEquipNavCloudHeartbeatMs = 0;
+    let activeNavFetchAbortCtrl = null;
 
     let cachedTopology = null;
     const topoMemoMap = new Map();
     const renderedEdgePathsMap = new Map();
     let cachedUnderPolylinesPx = [];
+    const ttapDestIdsWeakCache = new WeakMap();
+
+    // อ้างอิงสตริงโดยไม่ต่อ JSON ใหม่ทุกครั้งที่ซูมแผนที่ (Zero-Allocation Sync Check)
+    const lastSyncedStorageRefs = {
+        labelsRaw: null,
+        delRaw: null,
+        auditRaw: null,
+        branchClearRaw: null,
+        clearTs: -1,
+        scope: ''
+    };
 
     let renderTimer = null;
     let grabRebuildTimer = null;
@@ -167,8 +185,7 @@
     const drawTracker = { undoStack: [], redoStack: [] };
     const moveState = { active: false, subMode: 'grip', orthoSnap: false, selectedRef: null, undoStack: [] };
     const pinMoveState = { active: false, snapToWire: true, tapToPlace: false, selectedPinId: null, undoStack: [] };
-const simState = { active: false, basePins: [], workingPins: [], cloudSyncedRealPins: null, cloudDeletedMap: null, steps: [], baseTopo: null, curTopo: null, lastDiff: null, expandedImpactTab: null };
-
+    const simState = { active: false, basePins: [], workingPins: [], cloudSyncedRealPins: null, cloudDeletedMap: null, steps: [], baseTopo: null, curTopo: null, lastDiff: null, expandedImpactTab: null };
 
     function escScadaJsAttr(s) {
         return escapeHtmlStr(
@@ -227,8 +244,84 @@ const simState = { active: false, basePins: [], workingPins: [], cloudSyncedReal
     function isSwitchableScadaType(eqType) { return SWITCHABLE_SCADA_TYPES.has(String(eqType || '').toUpperCase()); }
     function isPinLotoLocked(pin) { return Boolean(pin?.scadaNode?.loto && String(pin.scadaNode.loto).trim()); }
     function getPinColorTheme(colorKey) { return PIN_COLOR_THEMES[colorKey] || PIN_COLOR_THEMES.green; }
-    function getTodayLocalIso() { const n = new Date(); return `${n.getFullYear()}-${String(n.getMonth() + 1).padStart(2, '0')}-${String(n.getDate()).padStart(2, '0')}`; }
-    function formatThaiDateShort(iso) { if (!iso || !String(iso).includes('-')) return ''; const [y, m, d] = String(iso).split('-'); return `${d}/${m}/${parseInt(y, 10) + 543}`; }
+
+    // คำนวณเวลาและวันที่ปัจจุบันยึดเขตเวลาไทย GMT+7 ตายตัว ตรงกับไฟล์แกนกลางทั้งหมด 100%
+    function parseScadaDateMs(rawVal) {
+        if (!rawVal || rawVal === true) return 0;
+        if (typeof rawVal === 'number') return isNaN(rawVal) ? 0 : rawVal;
+        const s = String(rawVal).trim();
+        if (!s || s === '-') return 0;
+        if (/^\d{10,15}$/.test(s)) {
+            const numTs = s.length === 10 ? Number(s) * 1000 : Number(s);
+            return (!isNaN(numTs) && numTs > 0) ? numTs : 0;
+        }
+        const th = s.match(/^(\d{1,2})[\/\-](\d{1,2})[\/\-](\d{4}|\d{2})(?!\d)(?:[,\s|\-]+(?:เวลา\s*)?(\d{1,2})[:.](\d{1,2})(?:[:.](\d{1,2})(?:\.(\d+))?)?)?/);
+        if (th) {
+            let d = parseInt(th[1], 10) || 1;
+            let m = parseInt(th[2], 10) || 1;
+            if (m > 12 && d <= 12) { const tmp = d; d = m; m = tmp; }
+            let yr = parseInt(th[3], 10) || 2569;
+            if (yr < 100) yr += (yr >= 45 ? 1957 : 2000);
+            else if (yr > 2400) yr -= 543;
+            let hr = parseInt(th[4] || '0', 10);
+            if (/\bPM\b/i.test(s) && hr < 12) hr += 12;
+            else if (/\bAM\b/i.test(s) && hr === 12) hr = 0;
+            const msSub = th[7] ? parseInt((th[7] + '00').substring(0, 3), 10) : 0;
+            const ms = Date.UTC(
+                yr, m - 1, d,
+                hr, parseInt(th[5] || '0', 10), parseInt(th[6] || '0', 10), msSub || 0
+            ) - (7 * 3600 * 1000);
+            if (!isNaN(ms) && ms > 0) return ms;
+        }
+        const isoNoTz = s.match(/^(\d{4})-(\d{1,2})-(\d{1,2})(?:[T\s](\d{1,2})[:.](\d{1,2})(?:[:.](\d{1,2})(?:\.(\d{1,3}))?)?)?$/);
+        if (isoNoTz) {
+            let yr2 = parseInt(isoNoTz[1], 10);
+            if (yr2 > 2400) yr2 -= 543;
+            const msSub2 = isoNoTz[7] ? parseInt((isoNoTz[7] + '00').substring(0, 3), 10) : 0;
+            const ms2 = Date.UTC(
+                yr2, (parseInt(isoNoTz[2], 10) || 1) - 1, parseInt(isoNoTz[3], 10) || 1,
+                parseInt(isoNoTz[4] || '0', 10), parseInt(isoNoTz[5] || '0', 10), parseInt(isoNoTz[6] || '0', 10), msSub2 || 0
+            ) - (7 * 3600 * 1000);
+            if (!isNaN(ms2) && ms2 > 0) return ms2;
+        }
+        const t = new Date(s).getTime();
+        return isNaN(t) ? 0 : t;
+    }
+
+    function getTodayLocalIso() {
+        const bkk = new Date(Date.now() + 7 * 3600 * 1000);
+        return `${bkk.getUTCFullYear()}-${String(bkk.getUTCMonth() + 1).padStart(2, '0')}-${String(bkk.getUTCDate()).padStart(2, '0')}`;
+    }
+
+    function normalizeDueDateIso(raw) {
+        const s = String(raw || '').trim();
+        if (!s || s === '-') return '';
+        const isoM = s.match(/^(\d{4})-(\d{1,2})-(\d{1,2})$/);
+        if (isoM) {
+            let y = parseInt(isoM[1], 10), m = parseInt(isoM[2], 10), d = parseInt(isoM[3], 10);
+            if (y > 2400) y -= 543;
+            if (m >= 1 && m <= 12 && d >= 1 && d <= 31) {
+                return `${String(y).padStart(4, '0')}-${String(m).padStart(2, '0')}-${String(d).padStart(2, '0')}`;
+            }
+            return '';
+        }
+        const thM = s.match(/^(\d{1,2})\/(\d{1,2})\/(\d{4})$/);
+        if (thM) {
+            let d = parseInt(thM[1], 10), m = parseInt(thM[2], 10), y = parseInt(thM[3], 10);
+            if (y > 2400) y -= 543;
+            if (m >= 1 && m <= 12 && d >= 1 && d <= 31) {
+                return `${String(y).padStart(4, '0')}-${String(m).padStart(2, '0')}-${String(d).padStart(2, '0')}`;
+            }
+        }
+        return '';
+    }
+
+    function formatThaiDateShort(iso) {
+        const cleanIso = normalizeDueDateIso(iso);
+        if (!cleanIso) return '';
+        const [y, m, d] = cleanIso.split('-');
+        return `${d}/${m}/${parseInt(y, 10) + 543}`;
+    }
 
     function calcEdgePolylineDistanceKm(fromPin, edge, toPin) {
         if (!fromPin || !toPin || typeof calcHaversineKm !== 'function') return 0;
@@ -241,7 +334,7 @@ const simState = { active: false, basePins: [], workingPins: [], cloudSyncedReal
         return km;
     }
 
-        function formatWireLengthText(km) {
+    function formatWireLengthText(km) {
         const m = Math.round((Number(km) || 0) * 1000);
         if (m <= 0) return '0 ม.';
         if (m < 1000) return `${m.toLocaleString('th-TH')} ม.`;
@@ -318,8 +411,12 @@ const simState = { active: false, basePins: [], workingPins: [], cloudSyncedReal
 
     function nextPinUpdatedIso(pinOrPrevIso = null, extraOffsetMs = 1000) {
         let prevMax = 0;
-        const addTs = (iso) => { if (!iso) return; const ms = new Date(iso).getTime(); if (!isNaN(ms) && ms > prevMax) prevMax = ms; };
-        if (typeof pinOrPrevIso === 'string') addTs(pinOrPrevIso);
+        const addTs = (iso) => {
+            if (!iso) return;
+            const ms = parseScadaDateMs(iso);
+            if (ms > prevMax) prevMax = ms;
+        };
+        if (typeof pinOrPrevIso === 'string' || typeof pinOrPrevIso === 'number') addTs(pinOrPrevIso);
         else if (pinOrPrevIso && typeof pinOrPrevIso === 'object') {
             addTs(pinOrPrevIso.updatedAt); addTs(pinOrPrevIso.deletedAt);
             const pid = pinOrPrevIso.id || pinOrPrevIso.pinId;
@@ -342,8 +439,9 @@ const simState = { active: false, basePins: [], workingPins: [], cloudSyncedReal
         };
         const noteStr = String(pin.note || '').trim();
         if (noteStr) out.note = noteStr;
-        if (pin.dueDate && String(pin.dueDate).trim()) {
-            out.dueDate = String(pin.dueDate).trim();
+        const validDue = normalizeDueDateIso(pin.dueDate);
+        if (validDue) {
+            out.dueDate = validDue;
             out.dueColor = PIN_COLOR_THEMES[pin.dueColor] ? pin.dueColor : 'red';
         }
         if (pin.ownerUser) out.ownerUser = String(pin.ownerUser).trim();
@@ -412,8 +510,7 @@ const simState = { active: false, basePins: [], workingPins: [], cloudSyncedReal
             #scadaColorPaletteModal { z-index: 1350 !important; }
             #scadaSimPlanModal { z-index: 1380 !important; }
             #scadaLotoPromptModal { z-index: 1460 !important; }
-#customAlertModal, #customConfirmModal, #customPromptModal { z-index: 1480 !important; }
-
+            #customAlertModal, #customConfirmModal, #customPromptModal { z-index: 1480 !important; }
             #toast { z-index: 1500 !important; }
             @media (min-width: 1024px) {
                 #techMainApp { max-width: 96vw !important; width: 96vw !important; transition: max-width 0.25s ease, width 0.25s ease; }
@@ -475,7 +572,7 @@ const simState = { active: false, basePins: [], workingPins: [], cloudSyncedReal
     }
 
     // ========================================================================
-    // 2. สร้างโครงสร้างแท็บแผนที่อุปกรณ์, แถบเครื่องมือ SCADA & หน้าต่างป๊อปอัปอัตโนมัติ
+    // 2. สร้างโครงสร้างแท็บแผนที่อุปกรณ์, แถบสลับสาขา 40 กฟส., เครื่องมือ SCADA & โมดอล
     // ========================================================================
     function injectScadaModalsAndTabUI() {
         const mainApp = document.getElementById('techMainApp');
@@ -498,7 +595,7 @@ const simState = { active: false, basePins: [], workingPins: [], cloudSyncedReal
             const mapSection = document.createElement('div');
             mapSection.id = 'labeledMapViewWrapper';
             mapSection.className = 'hidden flex-col lg:grid-cols-12 lg:items-start';
-            mapSection.innerHTML = `<div class="p-3.5 bg-slate-50 border-b border-slate-200 space-y-2.5 lg:col-span-4 lg:col-start-9 lg:row-start-1 lg:border-l lg:border-slate-200"><div class="flex items-center justify-between bg-teal-50/90 border border-teal-200 px-3 py-1.5 rounded-xl text-[11px]"><span class="font-bold text-teal-900 flex items-center gap-1"><span>⚡ แผนที่ อุปกรณ์ ไฟฟ้า</span><span id="currentEquipGroupHeaderBadge" class="bg-teal-700 text-white px-2 py-0.5 rounded-md text-[10px] font-extrabold">-</span></span><span class="text-[10px] text-teal-700 font-semibold">🔒 แยกตามสังกัด</span></div><div class="flex gap-1.5 relative"><div class="relative flex-1" id="searchEquipAutocompleteBox"><input type="text" id="searchLabeledPinInput" autocomplete="off" oninput="onSearchEquipInputChange(this.value)" onfocus="onSearchEquipInputChange(this.value)" onkeydown="onSearchEquipKeyDown(event)" placeholder="🔍 ค้นหาชื่อรหัส, เลข SCADA ID, วงจร..." class="w-full px-3.5 py-2 pr-8 text-xs bg-white font-medium"><button type="button" onclick="clearSearchEquipInput()" class="absolute right-2 top-1/2 -translate-y-1/2 text-slate-400 hover:text-slate-600 text-sm font-bold">&times;</button><div id="searchEquipDropdown" class="hidden absolute left-0 right-0 top-full mt-1 bg-white border border-slate-200 rounded-xl shadow-2xl max-h-60 overflow-y-auto z-[600] divide-y divide-slate-100"></div></div><button type="button" onclick="focusMapOnSearchMatch()" class="bg-blue-600 hover:bg-blue-700 text-white px-3 py-2 rounded-xl text-xs font-bold shadow-sm whitespace-nowrap">🗺️ ค้นหาดู Map</button></div><div class="space-y-1"><div class="text-[10px] font-bold text-slate-500 flex items-center justify-between px-0.5"><span>🎨 ตัวกรองแสดงตามสีหมุด (แยกจากสีสายไฟ):</span><button type="button" onclick="selectEquipPinColorFilter('all')" class="text-teal-700 hover:underline font-bold">แสดงทุกสี</button></div><div class="grid grid-cols-4 sm:grid-cols-8 lg:grid-cols-4 gap-1" id="equipColorFilterPills">${filterPillsHtml}</div></div><div class="flex flex-wrap items-center justify-between gap-1.5"><div class="flex flex-wrap gap-1.5"><button type="button" onclick="openEquipPinModal(null)" class="equip-real-edit-btn bg-teal-600 hover:bg-teal-700 text-white px-3 py-1.5 rounded-xl text-[11px] font-bold shadow-sm">➕ เพิ่มป้ายกำกับ</button><button type="button" onclick="document.getElementById('importLabelsFileInput').click()" class="equip-real-edit-btn bg-white hover:bg-slate-100 text-teal-700 border border-teal-300 px-2.5 py-1.5 rounded-xl text-[11px] font-bold">📂 นำเข้าไฟล์</button><input type="file" id="importLabelsFileInput" accept=".json,.geojson,.kml,.csv,.xlsx,.xls" class="hidden" onchange="handleImportLabeledFile(event)"><button type="button" onclick="exportLabeledPinsToExcel()" class="bg-emerald-600 hover:bg-emerald-700 text-white px-2.5 py-1.5 rounded-xl text-[11px] font-bold shadow-sm">📊 ส่งออก Excel</button><button type="button" onclick="exportLabeledPinsToJson()" class="bg-sky-600 hover:bg-sky-700 text-white px-2.5 py-1.5 rounded-xl text-[11px] font-bold shadow-sm">📥 ส่งออก JSON</button></div><div class="flex items-center gap-1"><button type="button" id="togglePinNamesBtn" onclick="toggleShowAllPinNames()" class="bg-white hover:bg-slate-100 text-slate-700 border border-slate-300 px-2 py-1.5 rounded-xl text-[11px] font-semibold">🏷️ ชื่อรหัส: อัตโนมัติ (ซูม ≥15)</button><button type="button" onclick="centerMapOnMyGps()" class="bg-indigo-50 hover:bg-indigo-100 text-indigo-700 border border-indigo-200 px-2.5 py-1.5 rounded-xl text-[11px] font-bold">📍 พิกัดฉัน</button></div></div><div id="adminBulkPinColorBar" class="hidden flex-col gap-2 p-2.5 bg-amber-50/90 border border-amber-300 rounded-xl text-[11px]"><div class="flex flex-wrap items-center justify-between gap-1.5"><span class="font-extrabold text-amber-900">👑 เครื่องมือแอดมิน (Admin):</span><button type="button" onclick="openDeletedEquipAuditModal()" class="bg-rose-700 hover:bg-rose-800 text-white px-2.5 py-1 rounded-lg text-[10px] font-bold shadow-sm">📜 ประวัติผู้ลบหมุด (<span id="adminDeletedAuditCountBadge">0</span>)</button></div><div class="flex flex-wrap items-center gap-1 pt-1 border-t border-amber-200/80"><span class="text-[10px] font-bold text-amber-800 mr-0.5">เปลี่ยนสีหมุดทั้งหมด:</span>${bulkColorBtns}</div></div></div><div class="lg:col-span-8 lg:col-start-1 lg:row-start-1 lg:row-span-2 flex flex-col"><div id="mapActiveNavContainer" class="hidden px-3.5 pt-3"><div class="p-3 bg-blue-50/95 border-2 border-blue-400 rounded-2xl shadow-sm space-y-2 text-xs text-blue-950"><div id="mapActiveNavBody"></div><div class="flex flex-wrap items-center justify-between gap-1.5 pt-1.5 border-t border-blue-200"><div class="flex flex-wrap gap-1.5"><button type="button" onclick="openExternalGoogleMapsForActiveNav()" class="bg-blue-600 hover:bg-blue-700 text-white px-2.5 py-1.5 rounded-xl text-[11px] font-bold shadow-sm">🗺️ เปิด Google Maps</button><button type="button" onclick="copyActiveNavPinToClipboard()" class="bg-indigo-600 hover:bg-indigo-700 text-white px-2.5 py-1.5 rounded-xl text-[11px] font-bold shadow-sm">📋 คัดลอก</button><button type="button" onclick="shareActiveNavPinToLine()" class="bg-[#00B900] hover:bg-[#009900] text-white px-2.5 py-1.5 rounded-xl text-[11px] font-bold shadow-sm">💬 แชร์ LINE</button><button type="button" onclick="zoomToActiveNavRoute()" class="bg-white hover:bg-blue-100 text-blue-700 border border-blue-300 px-2.5 py-1.5 rounded-xl text-[11px] font-bold">🔍 ดูเส้นทาง</button></div><button type="button" onclick="stopLabeledPlaceNavigation()" class="bg-rose-50 hover:bg-rose-100 text-rose-600 border border-rose-200 px-2.5 py-1.5 rounded-xl text-[11px] font-bold">❌ ยกเลิก</button></div></div></div><div id="mapFullscreenContainer" class="p-3.5 pb-2 lg:p-4 isolate z-10"><div class="relative isolate rounded-2xl overflow-hidden border-2 border-slate-200 shadow-inner bg-slate-100"><div id="labeledInteractiveMap" class="w-full h-[350px] sm:h-[420px] z-0 hide-pin-tooltips"></div><div id="mapFloatingActionBtns" class="absolute bottom-3 left-3 z-[400] flex flex-wrap items-center gap-1.5"><button type="button" onclick="fitAllLabeledPinsOnMap()" class="bg-white/95 hover:bg-white text-slate-800 border border-slate-300 px-2.5 py-1.5 rounded-xl text-[11px] font-bold shadow-md">🌐 ดูหมุดทั้งหมดในกลุ่ม</button><button type="button" id="toggleFullscreenMapBtn" onclick="toggleMapFullscreenMode()" class="bg-slate-900/90 hover:bg-slate-900 text-white border border-slate-700 px-2.5 py-1.5 rounded-xl text-[11px] font-bold shadow-md">⛶ ขยายแผนที่เต็มจอ</button></div></div></div></div><div class="lg:col-span-4 lg:col-start-9 lg:row-start-2 lg:border-l lg:border-slate-200 flex flex-col"><div class="px-4 py-2 bg-white border-b border-slate-100 flex flex-wrap items-center justify-between gap-2 text-xs"><span id="labeledListSummaryText" class="font-bold text-teal-800">⚡ อุปกรณ์ไฟฟ้าในกลุ่ม (0)</span><div class="flex items-center gap-1.5"><select id="sortLabeledPinsSelect" onchange="renderLabeledPlacesList(false)" class="px-2 py-1 text-[11px] font-bold text-slate-700 bg-white border border-slate-300 rounded-lg"><option value="nearest">📏 เรียงตามระยะใกล้ฉันที่สุด</option><option value="name_asc">🔤 เรียงตามชื่อรหัส ก ➔ ฮ</option></select><button type="button" onclick="openClearEquipModal()" class="equip-real-edit-btn bg-rose-50 hover:bg-rose-100 text-rose-600 border border-rose-200 px-2.5 py-1 rounded-lg text-[11px] font-bold">🗑️ ล้างข้อมูล</button></div></div><div id="labeledPlacesCardsContainer" class="p-3.5 pt-2 space-y-2.5 max-h-[42vh] lg:max-h-[46vh] overflow-y-auto"></div></div>`;
+            mapSection.innerHTML = `<div class="p-3.5 bg-slate-50 border-b border-slate-200 space-y-2.5 lg:col-span-4 lg:col-start-9 lg:row-start-1 lg:border-l lg:border-slate-200"><div id="scadaAdminBranchScopeWrap" class="hidden"></div><div class="flex items-center justify-between bg-teal-50/90 border border-teal-200 px-3 py-1.5 rounded-xl text-[11px]"><span class="font-bold text-teal-900 flex items-center gap-1"><span>⚡ แผนที่ อุปกรณ์ ไฟฟ้า</span><span id="currentEquipGroupHeaderBadge" class="bg-teal-700 text-white px-2 py-0.5 rounded-md text-[10px] font-extrabold">-</span></span><span class="text-[10px] text-teal-700 font-semibold">🔒 แยกตามสังกัด</span></div><div class="flex gap-1.5 relative"><div class="relative flex-1" id="searchEquipAutocompleteBox"><input type="text" id="searchLabeledPinInput" autocomplete="off" oninput="onSearchEquipInputChange(this.value)" onfocus="onSearchEquipInputChange(this.value)" onkeydown="onSearchEquipKeyDown(event)" placeholder="🔍 ค้นหาชื่อรหัส, เลข SCADA ID, วงจร..." class="w-full px-3.5 py-2 pr-8 text-xs bg-white font-medium"><button type="button" onclick="clearSearchEquipInput()" class="absolute right-2 top-1/2 -translate-y-1/2 text-slate-400 hover:text-slate-600 text-sm font-bold">&times;</button><div id="searchEquipDropdown" class="hidden absolute left-0 right-0 top-full mt-1 bg-white border border-slate-200 rounded-xl shadow-2xl max-h-60 overflow-y-auto z-[600] divide-y divide-slate-100"></div></div><button type="button" onclick="focusMapOnSearchMatch()" class="bg-blue-600 hover:bg-blue-700 text-white px-3 py-2 rounded-xl text-xs font-bold shadow-sm whitespace-nowrap">🗺️ ค้นหาดู Map</button></div><div class="space-y-1"><div class="text-[10px] font-bold text-slate-500 flex items-center justify-between px-0.5"><span>🎨 ตัวกรองแสดงตามสีหมุด (แยกจากสีสายไฟ):</span><button type="button" onclick="selectEquipPinColorFilter('all')" class="text-teal-700 hover:underline font-bold">แสดงทุกสี</button></div><div class="grid grid-cols-4 sm:grid-cols-8 lg:grid-cols-4 gap-1" id="equipColorFilterPills">${filterPillsHtml}</div></div><div class="flex flex-wrap items-center justify-between gap-1.5"><div class="flex flex-wrap gap-1.5"><button type="button" onclick="openEquipPinModal(null)" class="equip-real-edit-btn bg-teal-600 hover:bg-teal-700 text-white px-3 py-1.5 rounded-xl text-[11px] font-bold shadow-sm">➕ เพิ่มป้ายกำกับ</button><button type="button" onclick="document.getElementById('importLabelsFileInput').click()" class="equip-real-edit-btn bg-white hover:bg-slate-100 text-teal-700 border border-teal-300 px-2.5 py-1.5 rounded-xl text-[11px] font-bold">📂 นำเข้าไฟล์</button><input type="file" id="importLabelsFileInput" accept=".json,.geojson,.kml,.csv,.xlsx,.xls" class="hidden" onchange="handleImportLabeledFile(event)"><button type="button" onclick="exportLabeledPinsToExcel()" class="bg-emerald-600 hover:bg-emerald-700 text-white px-2.5 py-1.5 rounded-xl text-[11px] font-bold shadow-sm">📊 ส่งออก Excel</button><button type="button" onclick="exportLabeledPinsToJson()" class="bg-sky-600 hover:bg-sky-700 text-white px-2.5 py-1.5 rounded-xl text-[11px] font-bold shadow-sm">📥 ส่งออก JSON</button></div><div class="flex items-center gap-1"><button type="button" id="togglePinNamesBtn" onclick="toggleShowAllPinNames()" class="bg-white hover:bg-slate-100 text-slate-700 border border-slate-300 px-2 py-1.5 rounded-xl text-[11px] font-semibold">🏷️ ชื่อรหัส: อัตโนมัติ (ซูม ≥15)</button><button type="button" onclick="centerMapOnMyGps()" class="bg-indigo-50 hover:bg-indigo-100 text-indigo-700 border border-indigo-200 px-2.5 py-1.5 rounded-xl text-[11px] font-bold">📍 พิกัดฉัน</button></div></div><div id="adminBulkPinColorBar" class="hidden flex-col gap-2 p-2.5 bg-amber-50/90 border border-amber-300 rounded-xl text-[11px]"><div class="flex flex-wrap items-center justify-between gap-1.5"><span class="font-extrabold text-amber-900">👑 เครื่องมือแอดมิน (Admin):</span><button type="button" onclick="openDeletedEquipAuditModal()" class="bg-rose-700 hover:bg-rose-800 text-white px-2.5 py-1 rounded-lg text-[10px] font-bold shadow-sm">📜 ประวัติผู้ลบหมุด (<span id="adminDeletedAuditCountBadge">0</span>)</button></div><div class="flex flex-wrap items-center gap-1 pt-1 border-t border-amber-200/80"><span class="text-[10px] font-bold text-amber-800 mr-0.5">เปลี่ยนสีหมุดในสาขา:</span>${bulkColorBtns}</div></div></div><div class="lg:col-span-8 lg:col-start-1 lg:row-start-1 lg:row-span-2 flex flex-col"><div id="mapActiveNavContainer" class="hidden px-3.5 pt-3"><div class="p-3 bg-blue-50/95 border-2 border-blue-400 rounded-2xl shadow-sm space-y-2 text-xs text-blue-950"><div id="mapActiveNavBody"></div><div class="flex flex-wrap items-center justify-between gap-1.5 pt-1.5 border-t border-blue-200"><div class="flex flex-wrap gap-1.5"><button type="button" onclick="openExternalGoogleMapsForActiveNav()" class="bg-blue-600 hover:bg-blue-700 text-white px-2.5 py-1.5 rounded-xl text-[11px] font-bold shadow-sm">🗺️ เปิด Google Maps</button><button type="button" onclick="copyActiveNavPinToClipboard()" class="bg-indigo-600 hover:bg-indigo-700 text-white px-2.5 py-1.5 rounded-xl text-[11px] font-bold shadow-sm">📋 คัดลอก</button><button type="button" onclick="shareActiveNavPinToLine()" class="bg-[#00B900] hover:bg-[#009900] text-white px-2.5 py-1.5 rounded-xl text-[11px] font-bold shadow-sm">💬 แชร์ LINE</button><button type="button" onclick="zoomToActiveNavRoute()" class="bg-white hover:bg-blue-100 text-blue-700 border border-blue-300 px-2.5 py-1.5 rounded-xl text-[11px] font-bold">🔍 ดูเส้นทาง</button></div><button type="button" onclick="stopLabeledPlaceNavigation()" class="bg-rose-50 hover:bg-rose-100 text-rose-600 border border-rose-200 px-2.5 py-1.5 rounded-xl text-[11px] font-bold">❌ ยกเลิก</button></div></div></div><div id="mapFullscreenContainer" class="p-3.5 pb-2 lg:p-4 isolate z-10"><div class="relative isolate rounded-2xl overflow-hidden border-2 border-slate-200 shadow-inner bg-slate-100"><div id="labeledInteractiveMap" class="w-full h-[350px] sm:h-[420px] z-0 hide-pin-tooltips"></div><div id="mapFloatingActionBtns" class="absolute bottom-3 left-3 z-[400] flex flex-wrap items-center gap-1.5"><button type="button" onclick="fitAllLabeledPinsOnMap()" class="bg-white/95 hover:bg-white text-slate-800 border border-slate-300 px-2.5 py-1.5 rounded-xl text-[11px] font-bold shadow-md">🌐 ดูหมุดทั้งหมดในกลุ่ม</button><button type="button" id="toggleFullscreenMapBtn" onclick="toggleMapFullscreenMode()" class="bg-slate-900/90 hover:bg-slate-900 text-white border border-slate-700 px-2.5 py-1.5 rounded-xl text-[11px] font-bold shadow-md">⛶ ขยายแผนที่เต็มจอ</button></div></div></div></div><div class="lg:col-span-4 lg:col-start-9 lg:row-start-2 lg:border-l lg:border-slate-200 flex flex-col"><div class="px-4 py-2 bg-white border-b border-slate-100 flex flex-wrap items-center justify-between gap-2 text-xs"><span id="labeledListSummaryText" class="font-bold text-teal-800">⚡ อุปกรณ์ไฟฟ้าในกลุ่ม (0)</span><div class="flex items-center gap-1.5"><select id="sortLabeledPinsSelect" onchange="renderLabeledPlacesList(false)" class="px-2 py-1 text-[11px] font-bold text-slate-700 bg-white border border-slate-300 rounded-lg"><option value="nearest">📏 เรียงตามระยะใกล้ฉันที่สุด</option><option value="name_asc">🔤 เรียงตามชื่อรหัส ก ➔ ฮ</option></select><button type="button" onclick="openClearEquipModal()" class="equip-real-edit-btn bg-rose-50 hover:bg-rose-100 text-rose-600 border border-rose-200 px-2.5 py-1 rounded-lg text-[11px] font-bold">🗑️ ล้างข้อมูล</button></div></div><div id="labeledPlacesCardsContainer" class="p-3.5 pt-2 space-y-2.5 max-h-[42vh] lg:max-h-[46vh] overflow-y-auto"></div></div>`;
 
             mainApp.insertBefore(switcherBar, footerEl);
             mainApp.insertBefore(jobsWrapper, footerEl);
@@ -519,8 +616,12 @@ const simState = { active: false, basePins: [], workingPins: [], cloudSyncedReal
     }
 
     // ========================================================================
-    // 3. ระบบสิทธิ์แก้ไขผัง, ขอบเขตสาขา & คลังหมุดปลอดสายค้าง
+    // 3. ระบบสิทธิ์แก้ไขผัง, ขอบเขต 40 สาขา, O(1) T-Tap & ซิงค์ปลอดภัยเข้าโหนดรายสาขา
     // ========================================================================
+    function isExternalSandboxActive() {
+        return Boolean(Core?.simSandbox?.active && !simState.active);
+    }
+
     function clearTempLongPressMarker() {
         if (tempLongPressMarker && leafletMap) {
             try { leafletMap.removeLayer(tempLongPressMarker); } catch (e) {}
@@ -543,7 +644,7 @@ const simState = { active: false, basePins: [], workingPins: [], cloudSyncedReal
     }
 
     function guardRealScadaEdit() {
-        if (simState.active) { clearTempLongPressMarker(); showToast(SIM_LOCK_MSG); return false; }
+        if (simState.active || isExternalSandboxActive()) { clearTempLongPressMarker(); showToast(SIM_LOCK_MSG); return false; }
         if (isViewerRole()) { clearTempLongPressMarker(); showToast(VIEWER_LOCK_MSG); return false; }
         if (!canCurrentUserEditScada()) { clearTempLongPressMarker(); showToast(SCADA_LOCK_MSG); return false; }
         return true;
@@ -551,7 +652,13 @@ const simState = { active: false, basePins: [], workingPins: [], cloudSyncedReal
 
     function normScadaGrpRaw(raw) {
         if (typeof window.normalizePeaGroupName === 'function') return window.normalizePeaGroupName(raw) || '';
-        return String(raw || '').trim().replace(/\s+/g, ' ').replace(/^(กฟ[สฟจตอ])\.?\s+/, '$1.').replace(/^(กฟ[สฟจตอ])(?![.\s])/, '$1.');
+        let g = String(raw || '').replace(/[\r\n\t]+/g, ' ').trim().replace(/\s+/g, ' ');
+        if (!g || g.toLowerCase() === 'admin' || g.toUpperCase() === 'ALL' || g === '__ADMIN_ALL__') return '';
+        if (/[()[\]{}<>\\\/]/.test(g) || /^\d+$/.test(g)) return '';
+        g = g.replace(/^(กฟ[ก-ฮ]{1,2})\.\s+/, '$1.');
+        g = g.replace(/^(กฟ[สฟจตอยภผกนฉ])\s+/, '$1.');
+        g = g.replace(/^(กฟ[สฟจตอยภผกนฉ])(?![.\s]|[ก-ฮ]\.|$)/, '$1.');
+        return g.trim();
     }
     function normScadaGrp(raw) { return normScadaGrpRaw(raw) || 'กฟส.บึง'; }
 
@@ -570,20 +677,127 @@ const simState = { active: false, basePins: [], workingPins: [], cloudSyncedReal
         return 'กฟส.บึง';
     }
 
+    function getBranchClearedAuditTs(branchName) {
+        const grp = normScadaGrp(branchName || getActiveEquipUserGroup());
+        const branchTs = Number(clearedAuditLogsByBranch[grp] || 0);
+        const legacyTs = (!isAdminGlobalScope() && grp === getActiveEquipUserGroup()) ? Number(clearedAuditLogsTimestamp || 0) : 0;
+        return Math.max(branchTs, legacyTs);
+    }
+
+    function getAllKnownScadaBranches() {
+        const set = new Set(['กฟส.บึง']);
+        if (typeof window.getValidSystemGroupsSet === 'function') {
+            window.getValidSystemGroupsSet().forEach(g => { const ng = normScadaGrpRaw(g); if (ng) set.add(ng); });
+        }
+        if (typeof window.getParsedUserAccounts === 'function') {
+            window.getParsedUserAccounts().forEach(a => { const ng = normScadaGrpRaw(getUserGroupName(a?.username)); if (ng) set.add(ng); });
+        }
+        labeledPlaces.forEach(p => { const ng = normScadaGrpRaw(p?.ownerGroup); if (ng) set.add(ng); });
+        return Array.from(set).sort((a, b) => a.localeCompare(b, 'th'));
+    }
+
+    function renderScadaAdminBranchBar() {
+        const wrap = document.getElementById('scadaAdminBranchScopeWrap');
+        if (!wrap) return;
+        if (!isCurrentUserAdmin()) {
+            wrap.classList.add('hidden');
+            wrap.innerHTML = '';
+            delete wrap.dataset.sig;
+            return;
+        }
+        wrap.classList.remove('hidden');
+        const groups = getAllKnownScadaBranches();
+        const curSel = normScadaGrpRaw(localStorage.getItem('elec_app_current_group') || '');
+        const sig = `${curSel}::${groups.join('|')}::${groups.map(g => Core?.getWorkerUrlForGroupFromCache?.(g) ? '1' : '0').join('')}`;
+        if (wrap.dataset.sig === sig) return;
+        wrap.dataset.sig = sig;
+        const opts = `<option value="" ${!curSel ? 'selected' : ''}>👑 รวมทุกสาขาทั้งหมด</option>` +
+            groups.map(g => {
+                const ext = Boolean(Core?.getWorkerUrlForGroupFromCache?.(g));
+                return `<option value="${escapeHtmlStr(g)}" ${curSel === g ? 'selected' : ''}>🏢 ${escapeHtmlStr(g)}${ext ? ' (โหนดแยก)' : ''}</option>`;
+            }).join('');
+        wrap.innerHTML = `<div class="bg-indigo-950 text-white px-2.5 py-1.5 rounded-xl flex items-center justify-between gap-2 text-xs shadow-sm"><span class="text-[11px] font-extrabold text-amber-300 shrink-0">🏢 สาขาผังไฟ:</span><select id="scadaMapAdminBranchSelect" onchange="onScadaAdminBranchChange(this.value)" class="flex-1 min-w-0 px-2 py-1 rounded-lg bg-white text-slate-900 font-bold text-xs focus:outline-none">${opts}</select></div>`;
+    }
+
+    function onScadaAdminBranchChange(selectedGrp) {
+        if (!isCurrentUserAdmin()) return;
+        const clean = normScadaGrpRaw(selectedGrp || '');
+        if (simState.active) toggleScadaSimMode(false, true);
+        if (scadaSettings.drawActive) toggleScadaDrawMode(false);
+        if (moveState.active) toggleScadaWireMoveMode(false);
+        if (pinMoveState.active) toggleScadaPinMoveMode(false);
+        currentlyOpenPopupPinId = null;
+        currentlyOpenEdgePopup = null;
+        leafletMap?.closePopup();
+
+        // ซิงค์ค่าเวลาล้างประวัติให้ตรงกับสาขาที่เลือก (และตั้งเป็น 0 ในมุมมองรวมเพื่อไม่ให้ข้ามไปกวนสาขาอื่น)
+        const scopedClearTs = clean ? Number(clearedAuditLogsByBranch[clean] || 0) : 0;
+        clearedAuditLogsTimestamp = scopedClearTs;
+        localStorage.setItem('elec_cleared_audit_logs_ts', String(scopedClearTs));
+
+        if (typeof window.onTechAdminBranchChange === 'function') {
+            window.onTechAdminBranchChange(clean);
+        } else {
+            localStorage.setItem('elec_app_current_group', clean);
+            Core?.invalidateSheetCaches?.();
+            if (typeof window.syncJobsFromCloud === 'function') window.syncJobsFromCloud(true);
+        }
+        renderScadaAdminBranchBar();
+        renderLabeledPlacesList(true);
+        scheduleUnifiedScadaRefresh();
+    }
+
+    function requireScadaTargetBranchForAdmin(actionLabel = 'แก้ไขข้อมูลผัง') {
+        if (!isAdminGlobalScope()) return true;
+        const groups = getAllKnownScadaBranches();
+        if (groups.length <= 1) return true;
+        clearTempLongPressMarker();
+        showCustomAlert(
+            `⚠️ คุณกำลังอยู่ในมุมมอง "👑 รวมทุกสาขาทั้งหมด"\nกรุณาเลือกสาขา กฟส. จากช่อง "🏢 สาขาผังไฟ" ก่อน${actionLabel} เพื่อป้องกันข้อมูลปะปนหรือกระทบสาขาอื่น`,
+            '🏢 กรุณาเลือกสาขาเป้าหมาย'
+        );
+        document.getElementById('scadaMapAdminBranchSelect')?.focus();
+        return false;
+    }
+
+    function hasUnsavedStorageChanges() {
+        const lRaw = localStorage.getItem(STORAGE_KEY_LABELS) || '';
+        const dRaw = localStorage.getItem(STORAGE_KEY_DELETED_LABELS) || '';
+        const aRaw = localStorage.getItem(STORAGE_KEY_DELETED_AUDIT_LOGS) || '';
+        const bcRaw = localStorage.getItem(CLEARED_AUDIT_BY_BRANCH_KEY) || '';
+        const scope = getActiveEquipScopeLabel();
+        return lRaw !== lastSyncedStorageRefs.labelsRaw ||
+               dRaw !== lastSyncedStorageRefs.delRaw ||
+               aRaw !== lastSyncedStorageRefs.auditRaw ||
+               bcRaw !== lastSyncedStorageRefs.branchClearRaw ||
+               clearedAuditLogsTimestamp !== lastSyncedStorageRefs.clearTs ||
+               scope !== lastSyncedStorageRefs.scope;
+    }
+
+    function markStorageRefsSynced() {
+        lastSyncedStorageRefs.labelsRaw = localStorage.getItem(STORAGE_KEY_LABELS) || '';
+        lastSyncedStorageRefs.delRaw = localStorage.getItem(STORAGE_KEY_DELETED_LABELS) || '';
+        lastSyncedStorageRefs.auditRaw = localStorage.getItem(STORAGE_KEY_DELETED_AUDIT_LOGS) || '';
+        lastSyncedStorageRefs.branchClearRaw = localStorage.getItem(CLEARED_AUDIT_BY_BRANCH_KEY) || '';
+        lastSyncedStorageRefs.clearTs = clearedAuditLogsTimestamp;
+        lastSyncedStorageRefs.scope = getActiveEquipScopeLabel();
+    }
+
     function isPinDeletedRecordActive(pinId, pinUpdatedAt) {
         if (!pinId) return true;
         const localDelIso = deletedLabeledMap[pinId];
         const ramDelIso = Core?.ramIndex?.delPinsObj?.[pinId];
-        const delIso = (localDelIso && ramDelIso) ? (localDelIso > ramDelIso ? localDelIso : ramDelIso) : (localDelIso || ramDelIso);
-        if (!delIso) return false;
-        const delMs = new Date(delIso).getTime() || 0;
-        const pinMs = new Date(pinUpdatedAt || 0).getTime() || 0;
-        if (pinMs > delMs && delMs > 0) {
+        const localDelMs = parseScadaDateMs(localDelIso);
+        const ramDelMs = parseScadaDateMs(ramDelIso);
+        const delMs = Math.max(localDelMs, ramDelMs);
+        if (delMs <= 0 && !localDelIso && !ramDelIso) return false;
+        const pinMs = parseScadaDateMs(pinUpdatedAt);
+        if (pinMs > 0 && delMs > 0 && pinMs > delMs) {
             delete deletedLabeledMap[pinId];
             if (Core?.ramIndex?.delPinsObj) delete Core.ramIndex.delPinsObj[pinId];
             return false;
         }
-        return true;
+        return Boolean(localDelIso || ramDelIso);
     }
 
     function canCurrentUserSeeEquipPin(pin) {
@@ -646,22 +860,42 @@ const simState = { active: false, basePins: [], workingPins: [], cloudSyncedReal
     }
     function getEffectivePinColorKey(pin) {
         if (!pin) return 'green';
-        if (pin.dueDate && pin.dueColor && PIN_COLOR_THEMES[pin.dueColor] && getTodayLocalIso() >= pin.dueDate) return pin.dueColor;
+        const dueIso = normalizeDueDateIso(pin.dueDate);
+        if (dueIso && pin.dueColor && PIN_COLOR_THEMES[pin.dueColor] && getTodayLocalIso() >= dueIso) return pin.dueColor;
         return (pin.pinColor && PIN_COLOR_THEMES[pin.pinColor]) ? pin.pinColor : 'green';
     }
     function getPinEffectiveDisplayHex(pin) {
-        if (pin?.dueDate && pin?.dueColor && PIN_COLOR_THEMES[pin.dueColor] && getTodayLocalIso() >= pin.dueDate) {
+        const dueIso = normalizeDueDateIso(pin?.dueDate);
+        if (dueIso && pin?.dueColor && PIN_COLOR_THEMES[pin.dueColor] && getTodayLocalIso() >= dueIso) {
             return PIN_KEY_TO_HEX[pin.dueColor] || '#ef4444';
         }
         return getPinSavedColorHex(pin);
     }
 
     function buildDueScheduleBadgeHtml(pin) {
-        if (!pin?.dueDate) return '';
-        const thaiDate = formatThaiDateShort(pin.dueDate), tTheme = getPinColorTheme(pin.dueColor || 'red');
-        return getTodayLocalIso() >= pin.dueDate
+        const dueIso = normalizeDueDateIso(pin?.dueDate);
+        if (!dueIso) return '';
+        const thaiDate = escapeHtmlStr(formatThaiDateShort(dueIso));
+        const tTheme = getPinColorTheme(pin.dueColor || 'red');
+        return getTodayLocalIso() >= dueIso
             ? `<span class="bg-rose-100 text-rose-800 border border-rose-300 text-[10px] font-extrabold px-1.5 py-0.5 rounded animate-pulse">⏰ ครบกำหนด: ${thaiDate} (${tTheme.dot}${tTheme.name})</span>`
             : `<span class="bg-amber-50 text-amber-800 border border-amber-200 text-[10px] font-bold px-1.5 py-0.5 rounded">📅 รอเปลี่ยนเป็น${tTheme.dot}: ${thaiDate}</span>`;
+    }
+
+    function getTTapTargetIdsSet(allPins) {
+        if (!Array.isArray(allPins) || allPins.length === 0) return null;
+        if (ttapDestIdsWeakCache.has(allPins)) return ttapDestIdsWeakCache.get(allPins);
+        const destSet = new Set();
+        for (let i = 0; i < allPins.length; i++) {
+            const lns = allPins[i]?.scadaLines;
+            if (!Array.isArray(lns)) continue;
+            for (let j = 0; j < lns.length; j++) {
+                const l = lns[j];
+                if (l && l._ttapId && l.to) destSet.add(l.to);
+            }
+        }
+        ttapDestIdsWeakCache.set(allPins, destSet);
+        return destSet;
     }
 
     function isPinTTap(pin, allPins) {
@@ -671,8 +905,8 @@ const simState = { active: false, basePins: [], workingPins: [], cloudSyncedReal
         if (explicitType === 'TAP' || pin.isTTap === true) return true;
         if (/^(?:•\s*)?t-tap\b|จุดแทป|แทปสาย|แทปกลางสาย|หมุดแทป/i.test(`${pin.name || ''} ${pin.note || ''}`)) return true;
         if (Array.isArray(pin.scadaLines) && pin.scadaLines.some(l => l && (l._ttapTrunk || l._ttapFromId))) return true;
-        if (Array.isArray(allPins)) return allPins.some(p => p && p.id !== pin.id && Array.isArray(p.scadaLines) && p.scadaLines.some(l => l && l.to === pin.id && l._ttapId));
-        return false;
+        const destSet = getTTapTargetIdsSet(allPins);
+        return Boolean(destSet && destSet.has(pin.id));
     }
 
     function pruneDeletedLabeledMap(rawMap) {
@@ -680,31 +914,34 @@ const simState = { active: false, basePins: [], workingPins: [], cloudSyncedReal
         const now = Date.now();
         const entries = Object.entries(rawMap).filter(([id, iso]) => {
             if (!id) return false;
-            const t = new Date(iso).getTime();
-            return isNaN(t) || (now - t <= MAX_DELETED_EQUIP_AGE_MS);
+            const t = parseScadaDateMs(iso);
+            return t <= 0 || (now - t <= MAX_DELETED_EQUIP_AGE_MS);
         });
-        entries.sort((a, b) => (new Date(b[1] || 0).getTime() || 0) - (new Date(a[1] || 0).getTime() || 0));
+        entries.sort((a, b) => parseScadaDateMs(b[1]) - parseScadaDateMs(a[1]));
         return Object.fromEntries(entries.slice(0, 2000));
     }
 
+    // คัดกรองประวัติผู้ลบหมุดโดยเทียบเวลาล้างแยกตามสาขาเจ้าของหมุด ไม่กวาดข้ามสาขาอื่น
     function deduplicateAuditLogs(logsArr, livePinsOpt = null) {
         if (!Array.isArray(logsArr)) return [];
         const refPins = Array.isArray(livePinsOpt) ? livePinsOpt : labeledPlaces;
         const liveMap = new Map();
         if (Array.isArray(refPins)) {
-            refPins.forEach(p => { if (p?.id) liveMap.set(p.id, new Date(p.updatedAt || 0).getTime() || 0); });
+            refPins.forEach(p => { if (p?.id) liveMap.set(p.id, parseScadaDateMs(p.updatedAt)); });
         }
         const map = new Map();
         logsArr.forEach(it => {
             if (!it?.logId || restoredAuditLogIds.has(it.logId)) return;
-            const dMs = new Date(it.deletedAt || 0).getTime() || 0;
-            if (clearedAuditLogsTimestamp > 0 && dMs <= clearedAuditLogsTimestamp) return;
+            const dMs = parseScadaDateMs(it.deletedAt);
+            const logGrp = normScadaGrp(it.ownerGroup || getActiveEquipUserGroup());
+            const effClearedTs = getBranchClearedAuditTs(logGrp);
+            if (effClearedTs > 0 && dMs > 0 && dMs <= effClearedTs) return;
             const cleanPid = sanitizeEquipPinId(it.pinId);
             const liveMs = Math.max(liveMap.get(cleanPid) || 0, liveMap.get(it.pinId) || 0);
             if (liveMs > 0 && dMs > 0 && liveMs > dMs) return;
-            map.set(it.logId, it);
+            map.set(it.logId, { ...it, ownerGroup: logGrp });
         });
-        return Array.from(map.values()).sort((a, b) => (new Date(b.deletedAt || 0).getTime() || 0) - (new Date(a.deletedAt || 0).getTime() || 0)).slice(0, 50);
+        return Array.from(map.values()).sort((a, b) => parseScadaDateMs(b.deletedAt) - parseScadaDateMs(a.deletedAt)).slice(0, 50);
     }
 
     function deduplicateEquipPins(rawList) {
@@ -714,7 +951,7 @@ const simState = { active: false, basePins: [], workingPins: [], cloudSyncedReal
             const pin = compactEquipPinForStorage(rawPin);
             if (!pin || isPinDeletedRecordActive(pin.id, pin.updatedAt)) return;
             const ex = byId.get(pin.id);
-            if (!ex || (new Date(pin.updatedAt || 0).getTime() || 0) >= (new Date(ex.updatedAt || 0).getTime() || 0)) {
+            if (!ex || parseScadaDateMs(pin.updatedAt) >= parseScadaDateMs(ex.updatedAt)) {
                 byId.set(pin.id, pin);
             }
         });
@@ -736,6 +973,13 @@ const simState = { active: false, basePins: [], workingPins: [], cloudSyncedReal
             labeledPlaces = Array.isArray(simState.workingPins) ? simState.workingPins : [];
             return;
         }
+        if (isExternalSandboxActive()) {
+            const extPins = safeJsonParse(Core.simSandbox.workingJson || localStorage.getItem(STORAGE_KEY_LABELS), []);
+            labeledPlaces = Array.isArray(extPins) ? extPins : [];
+            return;
+        }
+        const rawBrClear = safeJsonParse(localStorage.getItem(CLEARED_AUDIT_BY_BRANCH_KEY), {});
+        if (rawBrClear && typeof rawBrClear === 'object' && !Array.isArray(rawBrClear)) clearedAuditLogsByBranch = rawBrClear;
         deletedLabeledMap = pruneDeletedLabeledMap(safeJsonParse(localStorage.getItem(STORAGE_KEY_DELETED_LABELS), {}));
         labeledPlaces = deduplicateEquipPins(safeJsonParse(localStorage.getItem(STORAGE_KEY_LABELS), []));
         deletedEquipAuditLogs = deduplicateAuditLogs(safeJsonParse(localStorage.getItem(STORAGE_KEY_DELETED_AUDIT_LOGS), []), labeledPlaces);
@@ -750,47 +994,208 @@ const simState = { active: false, basePins: [], workingPins: [], cloudSyncedReal
     }
 
     function markEquipCloudPushPending() {
-        if (simState.active || isViewerRole()) return;
+        if (simState.active || isExternalSandboxActive() || isViewerRole()) return;
         localStorage.setItem('elec_scada_pins_dirty', 'true');
         localStorage.setItem('elec_tech_has_pending_push', 'true');
         Core?.unlockCloudWrite?.(25000);
     }
 
-    async function saveLabeledPlaces(syncCloud = true) {
+    // ดึงผังล่าสุดของ Worker Node มาผสานก่อนส่ง patchDelta เสมอเมื่อแอดมินแก้ข้ามสาขาในมุมมองรวม ป้องกันเขียนทับหมุดเดิมบนโหนดแยก
+    async function syncEquipChangesToCloud(touchedGroupsOpt = null) {
+        if (simState.active || isExternalSandboxActive() || isViewerRole()) return false;
+        markEquipCloudPushPending();
+
+        if (!isAdminGlobalScope() && typeof window.pushAllJobsToCloud === 'function') {
+            return await window.pushAllJobsToCloud(true);
+        }
+
+        const targetGroups = new Set();
+        if (touchedGroupsOpt) {
+            (Array.isArray(touchedGroupsOpt) ? touchedGroupsOpt : Array.from(touchedGroupsOpt)).forEach(g => {
+                const ng = normScadaGrpRaw(g);
+                if (ng) targetGroups.add(ng);
+            });
+        }
+        if (targetGroups.size === 0 && !isAdminGlobalScope()) {
+            targetGroups.add(getActiveEquipUserGroup());
+        }
+        if (targetGroups.size === 0 || !navigator.onLine) {
+            if (typeof window.pushAllJobsToCloud === 'function') return await window.pushAllJobsToCloud(true);
+            return false;
+        }
+
+        let allOk = true;
+        let localStoreHydrated = false;
+
+        for (const grp of targetGroups) {
+            try {
+                Core?.unlockCloudWrite?.(25000);
+                const apiUrl = typeof window.getApiUrlForGroup === 'function'
+                    ? window.getApiUrlForGroup(grp)
+                    : (typeof window.getActiveCloudApiUrl === 'function' ? window.getActiveCloudApiUrl(false) : '');
+                if (!apiUrl) { allOk = false; continue; }
+
+                // อ่านข้อมูลหมุดที่มีอยู่จริงบนโหนดของสาขานั้นก่อนผสาน เพื่อไม่ให้หมุดที่ยังไม่ได้โหลดลงเครื่องแอดมินสูญหาย
+                Core?.forceCloudRead?.();
+                const sep = apiUrl.includes('?') ? '&' : '?';
+                const preRes = await fetch(`${apiUrl}${sep}group=${encodeURIComponent(grp)}&t=${Date.now()}`, { cache: 'no-store' });
+                const preData = await preRes.json().catch(() => null);
+                if (preData?.status !== 'ok' || !Array.isArray(preData.jobs)) {
+                    allOk = false;
+                    continue;
+                }
+
+                const remoteLoc = preData.jobs.find(j => j && j.jobType === 'tech_loc') || {};
+                const localBranchPins = labeledPlaces.filter(p => p && getPinOwnerGroup(p) === grp);
+                const localPinMsMap = new Map(localBranchPins.map(p => [p.id, parseScadaDateMs(p.updatedAt)]));
+
+                if (remoteLoc.deletedElectricEquipmentMap && typeof remoteLoc.deletedElectricEquipmentMap === 'object') {
+                    Object.entries(remoteLoc.deletedElectricEquipmentMap).forEach(([pid, rDelIso]) => {
+                        if (!pid || !rDelIso) return;
+                        const rDelMs = parseScadaDateMs(rDelIso);
+                        const liveMs = localPinMsMap.get(pid) || 0;
+                        if (liveMs > 0 && rDelMs > 0 && liveMs > rDelMs) return;
+                        if (!deletedLabeledMap[pid] || rDelMs > parseScadaDateMs(deletedLabeledMap[pid])) {
+                            deletedLabeledMap[pid] = rDelIso;
+                            localStoreHydrated = true;
+                        }
+                    });
+                    deletedLabeledMap = pruneDeletedLabeledMap(deletedLabeledMap);
+                }
+
+                const remoteBranchPins = (Array.isArray(remoteLoc.electricEquipmentPins) ? remoteLoc.electricEquipmentPins : [])
+                    .filter(p => p && getPinOwnerGroup(p) === grp);
+                const mergedBranchPins = deduplicateEquipPins([...remoteBranchPins, ...localBranchPins]);
+
+                if (mergedBranchPins.length !== localBranchPins.length) {
+                    const otherBranchesPins = labeledPlaces.filter(p => p && getPinOwnerGroup(p) !== grp);
+                    labeledPlaces = deduplicateEquipPins([...otherBranchesPins, ...mergedBranchPins]);
+                    localStoreHydrated = true;
+                }
+
+                const remoteClearTs = Number(remoteLoc.clearedAuditLogsTimestamp || 0);
+                const branchClearTs = Math.max(getBranchClearedAuditTs(grp), remoteClearTs);
+                if (branchClearTs > Number(clearedAuditLogsByBranch[grp] || 0)) {
+                    clearedAuditLogsByBranch[grp] = branchClearTs;
+                    localStorage.setItem(CLEARED_AUDIT_BY_BRANCH_KEY, JSON.stringify(clearedAuditLogsByBranch));
+                    localStoreHydrated = true;
+                }
+
+                const remoteLogs = (Array.isArray(remoteLoc.deletedEquipAuditLogs) ? remoteLoc.deletedEquipAuditLogs : [])
+                    .filter(l => l && normScadaGrp(l.ownerGroup || grp) === grp);
+                const localLogs = deletedEquipAuditLogs.filter(l => l && normScadaGrp(l.ownerGroup) === grp);
+                const mergedBranchLogs = deduplicateAuditLogs([...localLogs, ...remoteLogs], mergedBranchPins);
+
+                const res = await fetch(apiUrl, {
+                    method: 'POST',
+                    headers: { 'Content-Type': 'text/plain;charset=utf-8' },
+                    body: JSON.stringify({
+                        action: 'patchDelta',
+                        group: grp,
+                        forceSheetWrite: true,
+                        upsertedJobs: [],
+                        removedJobKeys: [],
+                        techLocDelta: {
+                            id: 'TECH_LOC_REGISTRY',
+                            jobType: 'tech_loc',
+                            dateTimeSaved: 'TECH_LOC_REGISTRY',
+                            electricEquipmentPins: mergedBranchPins,
+                            deletedElectricEquipmentMap: deletedLabeledMap,
+                            deletedEquipAuditLogs: mergedBranchLogs,
+                            clearedAuditLogsTimestamp: branchClearTs,
+                            _keepPins: false,
+                            _keepDelPins: false,
+                            _keepAuditLogs: false,
+                            _keepBackups: true,
+                            updatedAt: new Date().toISOString()
+                        }
+                    })
+                });
+                const d = await res.json().catch(() => null);
+                if (d?.status !== 'ok' || d?.patched === false || d?.skippedBusyRam) allOk = false;
+            } catch (e) {
+                allOk = false;
+            }
+        }
+
+        if (localStoreHydrated && !simState.active && !isExternalSandboxActive()) {
+            localStorage.setItem(STORAGE_KEY_DELETED_LABELS, JSON.stringify(deletedLabeledMap));
+            localStorage.setItem(STORAGE_KEY_LABELS, JSON.stringify(labeledPlaces));
+            deletedEquipAuditLogs = deduplicateAuditLogs(deletedEquipAuditLogs, labeledPlaces);
+            localStorage.setItem(STORAGE_KEY_DELETED_AUDIT_LOGS, JSON.stringify(deletedEquipAuditLogs));
+            markStorageRefsSynced();
+            if (!activeDragCleanupFn) {
+                renderLabeledPlacesList(true);
+                scheduleUnifiedScadaRefresh();
+            } else {
+                pendingRefreshAfterDrag = true;
+            }
+        }
+
+        if (allOk) {
+            localStorage.removeItem('elec_scada_pins_dirty');
+            localStorage.removeItem('elec_tech_has_pending_push');
+            Core?.invalidateSheetCaches?.();
+        }
+        return allOk;
+    }
+
+    async function saveLabeledPlaces(syncCloud = true, touchedGroupsOpt = null) {
         labeledPlaces = deduplicateEquipPins(labeledPlaces);
         deletedLabeledMap = pruneDeletedLabeledMap(deletedLabeledMap);
         deletedEquipAuditLogs = deduplicateAuditLogs(deletedEquipAuditLogs, labeledPlaces);
-        if (!simState.active) {
+        if (!simState.active && !isExternalSandboxActive()) {
             localStorage.setItem(STORAGE_KEY_DELETED_LABELS, JSON.stringify(deletedLabeledMap));
             localStorage.setItem(STORAGE_KEY_DELETED_AUDIT_LOGS, JSON.stringify(deletedEquipAuditLogs));
         }
         localStorage.setItem(STORAGE_KEY_LABELS, JSON.stringify(labeledPlaces));
+        markStorageRefsSynced();
         updateAdminAuditCountBadge();
-        if (syncCloud && !simState.active) {
-            markEquipCloudPushPending();
-            if (typeof window.pushAllJobsToCloud === 'function') window.pushAllJobsToCloud(true);
+        if (syncCloud && !simState.active && !isExternalSandboxActive()) {
+            await syncEquipChangesToCloud(touchedGroupsOpt);
         }
     }
 
     async function commitPinsUpdate(mutatorFn, toastMsg = null) {
         if (!guardRealScadaEdit()) return false;
         loadStoredLabeledPlaces();
+        const prevSnap = new Map();
+        labeledPlaces.forEach(p => { if (p?.id) prevSnap.set(p.id, { grp: getPinOwnerGroup(p), upd: p.updatedAt || '' }); });
+
         const didChange = mutatorFn(labeledPlaces);
         if (!didChange) return false;
+
         labeledPlaces = deduplicateEquipPins(labeledPlaces);
         deletedLabeledMap = pruneDeletedLabeledMap(deletedLabeledMap);
+
+        const touchedGroups = new Set();
+        const afterIds = new Set();
+        labeledPlaces.forEach(p => {
+            if (!p?.id) return;
+            afterIds.add(p.id);
+            const prev = prevSnap.get(p.id);
+            const curGrp = getPinOwnerGroup(p);
+            if (!prev || prev.upd !== (p.updatedAt || '') || prev.grp !== curGrp) {
+                touchedGroups.add(curGrp);
+                if (prev?.grp) touchedGroups.add(prev.grp);
+            }
+        });
+        prevSnap.forEach((meta, pid) => {
+            if (!afterIds.has(pid) && meta.grp) touchedGroups.add(meta.grp);
+        });
+
         localStorage.setItem(STORAGE_KEY_DELETED_LABELS, JSON.stringify(deletedLabeledMap));
         localStorage.setItem(STORAGE_KEY_LABELS, JSON.stringify(labeledPlaces));
-        markEquipCloudPushPending();
+        markStorageRefsSynced();
         renderLabeledPlacesList(true);
         scheduleUnifiedScadaRefresh();
         if (toastMsg) showToast(toastMsg);
-        if (typeof window.pushAllJobsToCloud === 'function') window.pushAllJobsToCloud(true);
+        syncEquipChangesToCloud(touchedGroups);
         return true;
     }
 
     function recordPinDeletionAuditLog(pinObj, actionNote = 'ลบรายจุด') {
-        if (!pinObj || simState.active) return;
+        if (!pinObj || simState.active || isExternalSandboxActive()) return;
         const curUser = (localStorage.getItem('elec_app_current_user') || 'ไม่ระบุชื่อ').trim();
         const isTap = isPinTTap(pinObj, labeledPlaces), cleanPid = sanitizeEquipPinId(pinObj.id);
         const incomingLines = [];
@@ -809,7 +1214,7 @@ const simState = { active: false, basePins: [], workingPins: [], cloudSyncedReal
             pinId: cleanPid,
             pinName: pinObj.name || '-',
             pinColor: pinObj.pinColor || 'green',
-            dueDate: pinObj.dueDate || undefined,
+            dueDate: normalizeDueDateIso(pinObj.dueDate) || undefined,
             dueColor: pinObj.dueColor || undefined,
             note: pinObj.note || '',
             lat: Number(parseFloat(pinObj.lat).toFixed(6)),
@@ -828,8 +1233,7 @@ const simState = { active: false, basePins: [], workingPins: [], cloudSyncedReal
         updateAdminAuditCountBadge();
     }
 
-    function inEdgeLastIdx(arr) { return arr.length - 1; }
-
+    // สมานสายจุด T-Tap อัตโนมัติรองรับครบทุกทิศทาง (A➔TAP➔B, A➔TAP←B และ A←TAP➔B) พร้อมตัดสายกิ่งตั้งฉากออกสะอาด
     function healTTapConnectionsInList(pins, deletedPinId) {
         const targetPin = pins.find(p => p && p.id === deletedPinId);
         if (!targetPin) return 0;
@@ -838,45 +1242,94 @@ const simState = { active: false, basePins: [], workingPins: [], cloudSyncedReal
         let reconnectedCount = 0;
 
         if (shouldHeal) {
-            const validOut = (Array.isArray(targetPin.scadaLines) ? targetPin.scadaLines : [])
-                .map((e, idx) => ({ outEdge: e, outIdx: idx }))
-                .filter(({ outEdge }) => outEdge?.to && outEdge.to !== deletedPinId && pinById.has(outEdge.to));
-
-            const incomingList = [];
+            const halfEdges = [];
             pins.forEach(srcPin => {
-                if (!srcPin || srcPin.id === deletedPinId || !Array.isArray(srcPin.scadaLines)) return;
+                if (!srcPin || srcPin.id === deletedPinId || !pinById.has(srcPin.id) || !Array.isArray(srcPin.scadaLines)) return;
                 srcPin.scadaLines.forEach((inEdge, inIdx) => {
-                    if (inEdge && inEdge.to === deletedPinId) {
-                        incomingList.push({ inKey: `${srcPin.id}__${inIdx}`, srcPin, inIdx, inEdge });
-                    }
+                    if (!inEdge || inEdge.to !== deletedPinId) return;
+                    const w = Array.isArray(inEdge.w) ? inEdge.w : [];
+                    const nearPt = w.length > 0 ? w[w.length - 1] : [srcPin.lat, srcPin.lon];
+                    halfEdges.push({ hKey: `in_${srcPin.id}__${inIdx}`, dir: 'in', nbPin: srcPin, edgeIdx: inIdx, edge: inEdge, nearPt });
                 });
+            });
+            (Array.isArray(targetPin.scadaLines) ? targetPin.scadaLines : []).forEach((outEdge, outIdx) => {
+                if (!outEdge?.to || outEdge.to === deletedPinId) return;
+                const dstPin = pinById.get(outEdge.to);
+                if (!dstPin) return;
+                const w = Array.isArray(outEdge.w) ? outEdge.w : [];
+                const nearPt = w.length > 0 ? w[0] : [dstPin.lat, dstPin.lon];
+                halfEdges.push({ hKey: `out_${outIdx}`, dir: 'out', nbPin: dstPin, edgeIdx: outIdx, edge: outEdge, nearPt });
             });
 
             const candidatePairs = [];
-            incomingList.forEach(inc => {
-                validOut.forEach(out => {
-                    if (out.outEdge.to === inc.srcPin.id) return;
-                    const dstPin = pinById.get(out.outEdge.to); if (!dstPin) return;
-                    const isExactChain = Boolean(inc.inEdge._ttapId && out.outEdge._ttapFromId && inc.inEdge._ttapId === out.outEdge._ttapFromId);
-                    const pPt = (inc.inEdge.w?.length > 0) ? inc.inEdge.w[inEdgeLastIdx(inc.inEdge.w)] : [inc.srcPin.lat, inc.srcPin.lon];
-                    const nPt = (out.outEdge.w?.length > 0) ? out.outEdge.w[0] : [dstPin.lat, dstPin.lon];
-                    const v1x = Number(targetPin.lat) - Number(pPt[0]), v1y = Number(targetPin.lon) - Number(pPt[1]);
-                    const v2x = Number(nPt[0]) - Number(targetPin.lat), v2y = Number(nPt[1]) - Number(targetPin.lon);
-                    const l1 = Math.hypot(v1x, v1y), l2 = Math.hypot(v2x, v2y);
-                    const cosVal = (l1 > 1e-9 && l2 > 1e-9) ? ((v1x * v2x + v1y * v2y) / (l1 * l2)) : 0;
-                    if (!isExactChain && !out.outEdge._ttapTrunk && cosVal < 0.35) return;
-                    const score = (isExactChain ? 100000 : 0) + (out.outEdge._ttapTrunk ? 1000 : 0) + (normFd(out.outEdge.fd) === normFd(inc.inEdge.fd) ? 200 : 0) + (cosVal * 100) + (out.outIdx === 0 ? 120 : 0);
-                    candidatePairs.push({ inc, out, score, cosVal });
-                });
-            });
+            for (let i = 0; i < halfEdges.length; i++) {
+                for (let j = i + 1; j < halfEdges.length; j++) {
+                    const hA = halfEdges[i], hB = halfEdges[j];
+                    if (hA.nbPin.id === hB.nbPin.id) continue;
+                    const inH = hA.dir === 'in' ? hA : (hB.dir === 'in' ? hB : null);
+                    const outH = hA.dir === 'out' ? hA : (hB.dir === 'out' ? hB : null);
+                    const isMixedDir = Boolean(inH && outH);
+                    const isExactChain = Boolean(isMixedDir && inH.edge._ttapId && outH.edge._ttapFromId && inH.edge._ttapId === outH.edge._ttapFromId);
+                    const hasTrunkFlag = Boolean(hA.edge._ttapTrunk || hB.edge._ttapTrunk);
+
+                    const rAx = Number(hA.nearPt[0]) - Number(targetPin.lat), rAy = Number(hA.nearPt[1]) - Number(targetPin.lon);
+                    const rBx = Number(hB.nearPt[0]) - Number(targetPin.lat), rBy = Number(hB.nearPt[1]) - Number(targetPin.lon);
+                    const lA = Math.hypot(rAx, rAy), lB = Math.hypot(rBx, rBy);
+                    const opposition = (lA > 1e-9 && lB > 1e-9) ? -((rAx * rBx + rAy * rBy) / (lA * lB)) : 0;
+
+                    if (!isExactChain && !hasTrunkFlag && opposition < 0.35) continue;
+                    const sameFdBonus = normFd(hA.edge.fd) === normFd(hB.edge.fd) ? 200 : 0;
+                    const dirBonus = isMixedDir ? 60 : 0;
+                    const outZeroBonus = (outH && outH.edgeIdx === 0) ? 120 : 0;
+                    const score = (isExactChain ? 100000 : 0) + (hasTrunkFlag ? 1000 : 0) + sameFdBonus + dirBonus + outZeroBonus + (opposition * 100);
+                    candidatePairs.push({ hA, hB, opposition, score });
+                }
+            }
 
             candidatePairs.sort((a, b) => b.score - a.score);
-            const usedInKeys = new Set(), usedOutIdxs = new Set(), matchedByInKey = new Map();
-            candidatePairs.forEach(pair => {
-                if (usedInKeys.has(pair.inc.inKey) || usedOutIdxs.has(pair.out.outIdx)) return;
-                usedInKeys.add(pair.inc.inKey);
-                usedOutIdxs.add(pair.out.outIdx);
-                matchedByInKey.set(pair.inc.inKey, pair);
+            const usedHKeys = new Set();
+            const inEdgeReplacements = new Map();
+            const newEdgesByOwnerId = new Map();
+
+            candidatePairs.forEach(({ hA, hB, opposition }) => {
+                if (usedHKeys.has(hA.hKey) || usedHKeys.has(hB.hKey)) return;
+                usedHKeys.add(hA.hKey);
+                usedHKeys.add(hB.hKey);
+
+                let startH = hA, endH = hB;
+                if (hA.dir === 'out' && hB.dir === 'in') { startH = hB; endH = hA; }
+
+                const wStartRaw = Array.isArray(startH.edge.w) ? startH.edge.w : [];
+                const wEndRaw = Array.isArray(endH.edge.w) ? endH.edge.w : [];
+                const w1 = startH.dir === 'in' ? wStartRaw : [...wStartRaw].reverse();
+                const w2 = endH.dir === 'out' ? wEndRaw : [...wEndRaw].reverse();
+                const needCorner = (!startH.edge._ttapId && !endH.edge._ttapId && !w1.length && !w2.length && opposition < 0.978);
+                const mergedW = [
+                    ...w1,
+                    ...(needCorner ? [[Number(Number(targetPin.lat).toFixed(6)), Number(Number(targetPin.lon).toFixed(6))]] : []),
+                    ...w2
+                ];
+
+                const baseEdge = startH.edge;
+                const effSide = startH.dir === 'in' ? (baseEdge.side || 0) : -(baseEdge.side || 0);
+                const healed = { ...baseEdge, to: endH.nbPin.id };
+                delete healed._ttapTrunk;
+                delete healed._ttapFromId;
+                if (effSide) healed.side = effSide; else delete healed.side;
+                if (startH.edge.off || endH.edge.off) healed.off = 1; else delete healed.off;
+                if (mergedW.length > 0) healed.w = mergedW.slice(0, MAX_WIRE_WAYPOINTS); else delete healed.w;
+                if (endH.dir === 'out' && endH.edge._ttapId) healed._ttapId = endH.edge._ttapId; else delete healed._ttapId;
+
+                if (startH.dir === 'in') {
+                    inEdgeReplacements.set(startH.hKey, healed);
+                } else {
+                    if (!newEdgesByOwnerId.has(startH.nbPin.id)) newEdgesByOwnerId.set(startH.nbPin.id, []);
+                    newEdgesByOwnerId.get(startH.nbPin.id).push(healed);
+                }
+                if (endH.dir === 'in') {
+                    inEdgeReplacements.set(endH.hKey, null);
+                }
+                reconnectedCount++;
             });
 
             pins.forEach(srcPin => {
@@ -886,43 +1339,51 @@ const simState = { active: false, basePins: [], workingPins: [], cloudSyncedReal
                 srcPin.scadaLines.forEach((inEdge, inIdx) => {
                     if (!inEdge || inEdge.to !== deletedPinId) { nextLines.push(inEdge); return; }
                     touched = true;
-                    const match = matchedByInKey.get(`${srcPin.id}__${inIdx}`);
-                    if (!match) return;
-                    const outEdge = match.out.outEdge;
-                    const w1 = Array.isArray(inEdge.w) ? inEdge.w : [], w2 = Array.isArray(outEdge.w) ? outEdge.w : [];
-                    const mergedW = (!inEdge._ttapId && !w1.length && !w2.length && match.cosVal < 0.978)
-                        ? [[Number(Number(targetPin.lat).toFixed(6)), Number(Number(targetPin.lon).toFixed(6))]]
-                        : [...w1, ...w2];
-                    if (!nextLines.some(l => l && l.to === outEdge.to && normFd(l.fd) === normFd(inEdge.fd))) {
-                        const healed = { ...inEdge, to: outEdge.to };
-                        if (inEdge.off || outEdge.off) healed.off = 1; else delete healed.off;
-                        if (mergedW.length > 0) healed.w = mergedW.slice(0, MAX_WIRE_WAYPOINTS); else delete healed.w;
-                        if (outEdge._ttapId) healed._ttapId = outEdge._ttapId; else delete healed._ttapId;
-                        nextLines.push(healed);
+                    const rep = inEdgeReplacements.get(`in_${srcPin.id}__${inIdx}`);
+                    if (rep && !nextLines.some(l => l && l.to === rep.to && normFd(l.fd) === normFd(rep.fd))) {
+                        nextLines.push(rep);
                     }
-                    reconnectedCount++;
                 });
-                if (touched) { srcPin.scadaLines = nextLines; srcPin.updatedAt = nextPinUpdatedIso(srcPin); }
+                if (touched) { srcPin.scadaLines = nextLines; srcPin.updatedAt = nextPinUpdatedIso(srcPin, 50); }
             });
+
+            newEdgesByOwnerId.forEach((healedArr, ownerId) => {
+                const ownerPin = pinById.get(ownerId);
+                if (!ownerPin) return;
+                const lines = Array.isArray(ownerPin.scadaLines) ? ownerPin.scadaLines : [];
+                let added = false;
+                healedArr.forEach(rep => {
+                    if (!lines.some(l => l && l.to === rep.to && normFd(l.fd) === normFd(rep.fd))) {
+                        lines.push(rep);
+                        added = true;
+                    }
+                });
+                if (added) { ownerPin.scadaLines = lines; ownerPin.updatedAt = nextPinUpdatedIso(ownerPin, 50); }
+            });
+
             targetPin.scadaLines = [];
         } else {
             pins.forEach(srcPin => {
                 if (!srcPin || srcPin.id === deletedPinId || !Array.isArray(srcPin.scadaLines)) return;
                 const before = srcPin.scadaLines.length;
                 srcPin.scadaLines = srcPin.scadaLines.filter(l => l && l.to !== deletedPinId);
-                if (srcPin.scadaLines.length !== before) srcPin.updatedAt = nextPinUpdatedIso(srcPin);
+                if (srcPin.scadaLines.length !== before) srcPin.updatedAt = nextPinUpdatedIso(srcPin, 50);
             });
         }
         return reconnectedCount;
     }
 
-        window.__mergeCloudEquipRegistry = function (locReg) {
+    window.__mergeCloudEquipRegistry = function (locReg) {
         if (!locReg) return;
+        if (isExternalSandboxActive()) {
+            if (Core?.simSandbox) Core.simSandbox.deferredCloudLocReg = locReg;
+            return;
+        }
         if (simState.active) {
             if (locReg.deletedElectricEquipmentMap && typeof locReg.deletedElectricEquipmentMap === 'object') {
                 const nextDel = { ...(simState.cloudDeletedMap || {}) };
                 Object.entries(locReg.deletedElectricEquipmentMap).forEach(([pid, cDelIso]) => {
-                    if (pid && cDelIso && (!nextDel[pid] || String(cDelIso) > String(nextDel[pid]))) nextDel[pid] = cDelIso;
+                    if (pid && cDelIso && (!nextDel[pid] || parseScadaDateMs(cDelIso) > parseScadaDateMs(nextDel[pid]))) nextDel[pid] = cDelIso;
                 });
                 simState.cloudDeletedMap = pruneDeletedLabeledMap(nextDel);
             }
@@ -937,14 +1398,26 @@ const simState = { active: false, basePins: [], workingPins: [], cloudSyncedReal
         }
 
         loadStoredLabeledPlaces();
-        if (locReg.clearedAuditLogsTimestamp && locReg.clearedAuditLogsTimestamp > clearedAuditLogsTimestamp) {
-            clearedAuditLogsTimestamp = locReg.clearedAuditLogsTimestamp;
-            localStorage.setItem('elec_cleared_audit_logs_ts', String(clearedAuditLogsTimestamp));
+        if (locReg.clearedAuditLogsTimestamp && Number(locReg.clearedAuditLogsTimestamp) > 0) {
+            const incClearTs = Number(locReg.clearedAuditLogsTimestamp);
+            const inferredGrp = normScadaGrpRaw(locReg.group || (!isAdminGlobalScope() ? getActiveEquipUserGroup() : ''));
+            if (inferredGrp) {
+                if (incClearTs > Number(clearedAuditLogsByBranch[inferredGrp] || 0)) {
+                    clearedAuditLogsByBranch[inferredGrp] = incClearTs;
+                    localStorage.setItem(CLEARED_AUDIT_BY_BRANCH_KEY, JSON.stringify(clearedAuditLogsByBranch));
+                }
+                if (!isAdminGlobalScope() && incClearTs > clearedAuditLogsTimestamp) {
+                    clearedAuditLogsTimestamp = incClearTs;
+                    localStorage.setItem('elec_cleared_audit_logs_ts', String(clearedAuditLogsTimestamp));
+                }
+            }
         }
         if (locReg.deletedElectricEquipmentMap && typeof locReg.deletedElectricEquipmentMap === 'object') {
             Object.entries(locReg.deletedElectricEquipmentMap).forEach(([pid, cDelIso]) => {
                 if (!pid || !cDelIso) return;
-                if (!deletedLabeledMap[pid] || String(cDelIso) > String(deletedLabeledMap[pid])) deletedLabeledMap[pid] = cDelIso;
+                if (!deletedLabeledMap[pid] || parseScadaDateMs(cDelIso) > parseScadaDateMs(deletedLabeledMap[pid])) {
+                    deletedLabeledMap[pid] = cDelIso;
+                }
             });
             deletedLabeledMap = pruneDeletedLabeledMap(deletedLabeledMap);
             localStorage.setItem(STORAGE_KEY_DELETED_LABELS, JSON.stringify(deletedLabeledMap));
@@ -963,6 +1436,7 @@ const simState = { active: false, basePins: [], workingPins: [], cloudSyncedReal
             localStorage.setItem(STORAGE_KEY_DELETED_AUDIT_LOGS, JSON.stringify(deletedEquipAuditLogs));
             updateAdminAuditCountBadge();
         }
+        markStorageRefsSynced();
         if (pinsChanged) {
             if (activeDragCleanupFn) pendingRefreshAfterDrag = true;
             else { renderLabeledPlacesList(true); scheduleUnifiedScadaRefresh(); }
@@ -972,9 +1446,17 @@ const simState = { active: false, basePins: [], workingPins: [], cloudSyncedReal
     // ========================================================================
     // 4. ระบบประวัติผู้ลบหมุดและกู้คืนหมุดพร้อมสายไฟขาเข้า-ขาออกสำหรับ Admin
     // ========================================================================
+    function getVisibleAuditLogsForAdmin() {
+        const cleanLogs = deduplicateAuditLogs(deletedEquipAuditLogs, labeledPlaces);
+        deletedEquipAuditLogs = cleanLogs;
+        if (isAdminGlobalScope()) return cleanLogs;
+        const activeGrp = getActiveEquipUserGroup();
+        return cleanLogs.filter(l => normScadaGrp(l?.ownerGroup) === activeGrp);
+    }
+
     function updateAdminAuditCountBadge() {
         const badge = document.getElementById('adminDeletedAuditCountBadge');
-        if (badge) badge.textContent = String(deletedEquipAuditLogs.length);
+        if (badge) badge.textContent = String(getVisibleAuditLogsForAdmin().length);
     }
     function openDeletedEquipAuditModal() {
         if (!isCurrentUserAdmin()) return showCustomAlert('⛔ เฉพาะแอดมิน (ผู้ดูแลระบบ) เท่านั้นที่สามารถดูประวัติผู้ลบหมุดได้', '🔒 จำกัดสิทธิ์เฉพาะ Admin');
@@ -986,15 +1468,16 @@ const simState = { active: false, basePins: [], workingPins: [], cloudSyncedReal
     function renderDeletedEquipAuditModalList() {
         const container = document.getElementById('deletedEquipAuditListContainer'), summaryEl = document.getElementById('deletedEquipAuditSummaryText');
         if (!container) return;
-        deletedEquipAuditLogs = deduplicateAuditLogs(deletedEquipAuditLogs, labeledPlaces);
-        if (summaryEl) summaryEl.textContent = `📜 ประวัติการลบหมุดทั้งหมด ${deletedEquipAuditLogs.length} รายการ`;
-        if (deletedEquipAuditLogs.length === 0) {
-            container.innerHTML = '<div class="text-center py-8 text-slate-400">ยังไม่มีประวัติการลบหมุดอุปกรณ์ไฟฟ้าในระบบ</div>';
+        const visibleLogs = getVisibleAuditLogsForAdmin();
+        if (summaryEl) summaryEl.textContent = `📜 ประวัติการลบหมุด (${getActiveEquipScopeLabel()}) ${visibleLogs.length} รายการ`;
+        if (visibleLogs.length === 0) {
+            container.innerHTML = '<div class="text-center py-8 text-slate-400">ยังไม่มีประวัติการลบหมุดอุปกรณ์ไฟฟ้าในขอบเขตที่เลือก</div>';
             return;
         }
-        container.innerHTML = deletedEquipAuditLogs.map(log => {
+        container.innerHTML = visibleLogs.map(log => {
             const theme = getPinColorTheme(getEffectivePinColorKey(log));
-            const timeStr = log.deletedAt ? new Date(log.deletedAt).toLocaleString('th-TH') : '-';
+            const delMs = parseScadaDateMs(log.deletedAt);
+            const timeStr = delMs > 0 ? new Date(delMs).toLocaleString('th-TH') : '-';
             const latStr = !isNaN(parseFloat(log.lat)) ? Number(log.lat).toFixed(6) : '-', lonStr = !isNaN(parseFloat(log.lon)) ? Number(log.lon).toFixed(6) : '-';
             const safeLogId = escScadaJsAttr(log.logId);
             const wireCount = (Array.isArray(log.scadaLines) ? log.scadaLines.length : 0) + (Array.isArray(log.incomingLines) ? log.incomingLines.length : 0);
@@ -1011,6 +1494,7 @@ const simState = { active: false, basePins: [], workingPins: [], cloudSyncedReal
 
         const cleanPid = sanitizeEquipPinId(logItem.pinId);
         const restoredIso = nextPinUpdatedIso(logItem, 2500);
+        const targetGrp = normScadaGrp(logItem.ownerGroup || getActiveEquipUserGroup());
         delete deletedLabeledMap[cleanPid];
         delete deletedLabeledMap[logItem.pinId];
         if (Core?.ramIndex?.delPinsObj) { delete Core.ramIndex.delPinsObj[cleanPid]; delete Core.ramIndex.delPinsObj[logItem.pinId]; }
@@ -1026,7 +1510,7 @@ const simState = { active: false, basePins: [], workingPins: [], cloudSyncedReal
             pinColor: logItem.pinColor || 'green',
             dueDate: logItem.dueDate || undefined,
             dueColor: logItem.dueColor || undefined,
-            ownerGroup: logItem.ownerGroup || getActiveEquipUserGroup(),
+            ownerGroup: targetGrp,
             ownerUser: logItem.deletedByUsername || 'admin',
             ...(logItem.scadaNode ? { scadaNode: logItem.scadaNode } : {}),
             ...(logItem.scadaLines ? { scadaLines: logItem.scadaLines } : {}),
@@ -1046,32 +1530,40 @@ const simState = { active: false, basePins: [], workingPins: [], cloudSyncedReal
                 if (!lines.some(l => l && l.to === cleanPid && normFd(l.fd) === normFd(restoredEdge.fd))) {
                     lines.push(restoredEdge);
                     srcPin.scadaLines = lines;
-                    srcPin.updatedAt = nextPinUpdatedIso(srcPin, 2500);
+                    srcPin.updatedAt = nextPinUpdatedIso(srcPin, 500);
                 }
             });
         }
         deletedEquipAuditLogs = deletedEquipAuditLogs.filter(l => l.logId !== logId);
-        await saveLabeledPlaces(true);
+        await saveLabeledPlaces(true, [targetGrp]);
         renderDeletedEquipAuditModalList();
         renderLabeledPlacesList(true);
         scheduleUnifiedScadaRefresh();
-        showToast(`♻️ กู้คืนหมุด "${restoredPin.name}" พร้อมสายไฟกลับสู่แผนที่แล้ว!`);
+        showToast(`♻️ กู้คืนหมุด "${restoredPin.name}" (${targetGrp}) พร้อมสายไฟกลับสู่แผนที่แล้ว!`);
     }
 
     function clearDeletedEquipAuditLogs() {
         if (!isCurrentUserAdmin() || !guardRealScadaEdit()) return;
-        if (deletedEquipAuditLogs.length === 0) return showToast('⚠️ ไม่มีประวัติการลบให้ล้าง');
-        showCustomConfirm('ต้องการล้างประวัติการลบหมุดทั้งหมดใช่หรือไม่?', async function () {
-            clearedAuditLogsTimestamp = Date.now();
-            localStorage.setItem('elec_cleared_audit_logs_ts', String(clearedAuditLogsTimestamp));
-            deletedEquipAuditLogs = [];
-            await saveLabeledPlaces(true);
+        if (!requireScadaTargetBranchForAdmin('ล้างประวัติการลบหมุด')) return;
+        const targetGrp = getActiveEquipUserGroup();
+        const visibleLogs = getVisibleAuditLogsForAdmin();
+        if (visibleLogs.length === 0) return showToast('⚠️ ไม่มีประวัติการลบให้ล้างในสาขานี้');
+        showCustomConfirm(`ต้องการล้างประวัติการลบหมุดเฉพาะของสาขา "${targetGrp}" ทั้งหมด ${visibleLogs.length} รายการใช่หรือไม่?`, async function () {
+            const nowTs = Date.now();
+            clearedAuditLogsByBranch[targetGrp] = nowTs;
+            localStorage.setItem(CLEARED_AUDIT_BY_BRANCH_KEY, JSON.stringify(clearedAuditLogsByBranch));
+            if (!isAdminGlobalScope()) {
+                clearedAuditLogsTimestamp = nowTs;
+                localStorage.setItem('elec_cleared_audit_logs_ts', String(nowTs));
+            }
+            deletedEquipAuditLogs = deletedEquipAuditLogs.filter(l => normScadaGrp(l?.ownerGroup) !== targetGrp);
+            await saveLabeledPlaces(true, [targetGrp]);
             renderDeletedEquipAuditModalList();
-            showToast('🗑️ ล้างประวัติการลบหมุดเรียบร้อยแล้ว');
+            showToast(`🗑️ ล้างประวัติการลบหมุดของ ${targetGrp} เรียบร้อยแล้ว (ไม่กระทบสาขาอื่น)`);
         }, '🗑️ ยืนยันการล้างประวัติการลบ');
     }
-    // ===== จบพาทที่ 1 / 4 ของไฟล์ scada-engine.js (v6.6) =====
-        // ===== เริ่มพาทที่ 2 / 4 ของไฟล์ scada-engine.js (v6.6 — วางต่อจากพาทที่ 1 / 4) =====
+    // ===== จบพาทที่ 1 / 4 ของไฟล์ scada-engine.js (v6.8) =====
+        // ===== เริ่มพาทที่ 2 / 4 ของไฟล์ scada-engine.js (v6.8 — วางต่อจากพาทที่ 1 / 4) =====
     // ========================================================================
     // 5. แถบสลับหน้าหลัก, ตัวกรองสีหมุด 7 สี, ค้นหา SCADA ID/วงจร & แชร์พิกัด LINE
     // ========================================================================
@@ -1094,10 +1586,11 @@ const simState = { active: false, basePins: [], workingPins: [], cloudSyncedReal
     }
 
     function updateAdminBulkColorBarVisibility() {
+        renderScadaAdminBranchBar();
         const adminBar = document.getElementById('adminBulkPinColorBar');
         if (!adminBar) return;
         updateAdminAuditCountBadge();
-        const show = isCurrentUserAdmin() && !simState.active;
+        const show = isCurrentUserAdmin() && !simState.active && !isExternalSandboxActive();
         adminBar.classList.toggle('hidden', !show);
         adminBar.classList.toggle('flex', show);
     }
@@ -1250,8 +1743,9 @@ const simState = { active: false, basePins: [], workingPins: [], cloudSyncedReal
                 const nd = it.scadaNode || {};
                 const idBadge = nd.id ? `<span class="bg-slate-800 text-amber-300 text-[10px] font-mono font-bold px-1.5 py-0.5 rounded ml-1">ID ${highlightKeywordHtml(nd.id, kw)}</span>` : '';
                 const fdBadge = nd.fd ? `<span class="bg-teal-50 text-teal-800 border border-teal-200 text-[10px] font-bold px-1.5 py-0.5 rounded ml-1">${highlightKeywordHtml(nd.fd, kw)}</span>` : '';
+                const grpBadge = isAdminGlobalScope() ? `<span class="bg-indigo-50 text-indigo-800 border border-indigo-200 text-[9.5px] font-bold px-1.5 py-0.5 rounded ml-1">${escapeHtmlStr(getPinOwnerGroup(it))}</span>` : '';
                 const lotoBadge = isPinLotoLocked(it) ? '<span class="bg-red-600 text-white text-[9px] font-extrabold px-1.5 py-0.5 rounded ml-1">🔒 ห้ามสับ</span>' : '';
-                return `<button type="button" onclick="selectSearchEquipSuggestion('${safeId}')" class="w-full text-left px-3.5 py-2.5 hover:bg-teal-50/90 transition block"><div class="text-xs sm:text-sm font-bold text-slate-800 break-words">${th.dot} ⚡ ${highlightKeywordHtml(it.name, kw)}${idBadge}${fdBadge}${lotoBadge}</div>${it.note ? `<div class="text-[11px] text-slate-500 break-words mt-0.5">📝 ${highlightKeywordHtml(it.note, kw)}</div>` : ''}</button>`;
+                return `<button type="button" onclick="selectSearchEquipSuggestion('${safeId}')" class="w-full text-left px-3.5 py-2.5 hover:bg-teal-50/90 transition block"><div class="text-xs sm:text-sm font-bold text-slate-800 break-words">${th.dot} ⚡ ${highlightKeywordHtml(it.name, kw)}${idBadge}${fdBadge}${grpBadge}${lotoBadge}</div>${it.note ? `<div class="text-[11px] text-slate-500 break-words mt-0.5">📝 ${highlightKeywordHtml(it.note, kw)}</div>` : ''}</button>`;
             }).join('');
         }
         dd.classList.remove('hidden');
@@ -1273,10 +1767,11 @@ const simState = { active: false, basePins: [], workingPins: [], cloudSyncedReal
         const th = getPinColorTheme(getEffectivePinColorKey(place));
         const nd = place.scadaNode || {};
         const scMeta = [nd.id ? `ID ${nd.id}` : '', nd.fd ? `วงจร ${nd.fd}` : ''].filter(Boolean).join(' • ');
+        const dueIso = normalizeDueDateIso(place.dueDate);
         const lines = [`${th.dot} ⚡ พิกัดอุปกรณ์ไฟฟ้า (${getPinOwnerGroup(place)})`, `🏷️ ป้ายชื่อ/รหัส : ${place.name}${scMeta ? ` [${scMeta}]` : ''}`];
         if (isPinLotoLocked(place)) lines.push(`🔒 ป้ายล็อกห้ามสับ : ${nd.loto}`);
         if (place.note && String(place.note).trim()) lines.push(`📝 รายละเอียด : ${place.note}`);
-        if (place.dueDate) lines.push(`⏰ กำหนดการ : ${formatThaiDateShort(place.dueDate)}`);
+        if (dueIso) lines.push(`⏰ กำหนดการ : ${formatThaiDateShort(dueIso)}`);
         lines.push(`📍 พิกัด : ${lat}, ${lon}`, `🗺️ แผนที่นำทาง : https://www.google.com/maps?q=${lat},${lon}`);
         return lines.join('\n');
     }
@@ -1297,7 +1792,7 @@ const simState = { active: false, basePins: [], workingPins: [], cloudSyncedReal
     function shareActiveNavPinToLine() { if (activeMapNav?.placeId) shareEquipPinToLine(activeMapNav.placeId); }
 
     // ========================================================================
-    // 6. หน้าต่างเพิ่ม/แก้ไข/ลบหมุด (แยกสีหมุดออกจากสีสายไฟ 100%)
+    // 6. หน้าต่างเพิ่ม/แก้ไข/ลบหมุด (แยกสีหมุดออกจากสีสายไฟ 100% + นิรภัย 40 กฟส.)
     // ========================================================================
     function selectModalPinColor(colorKey) {
         const th = getPinColorTheme(colorKey);
@@ -1319,21 +1814,25 @@ const simState = { active: false, basePins: [], workingPins: [], cloudSyncedReal
         const idx = labeledPlaces.findIndex(p => p.id === placeId && canCurrentUserSeeEquipPin(p));
         if (idx === -1) return;
 
+        const targetPin = labeledPlaces[idx];
+        const pinGrp = getPinOwnerGroup(targetPin);
         const th = getPinColorTheme(colorKey), newHex = PIN_KEY_TO_HEX[th.key] || '#10b981';
-        const isAlreadyDue = Boolean(labeledPlaces[idx].dueDate && getTodayLocalIso() >= labeledPlaces[idx].dueDate);
+        const dueIso = normalizeDueDateIso(targetPin.dueDate);
+        const isAlreadyDue = Boolean(dueIso && getTodayLocalIso() >= dueIso);
         const curUser = (localStorage.getItem('elec_app_current_user') || '').trim();
-        const updIso = nextPinUpdatedIso(labeledPlaces[idx]);
+        const updIso = nextPinUpdatedIso(targetPin, 100);
 
         labeledPlaces[idx] = {
-            ...labeledPlaces[idx],
+            ...targetPin,
+            ownerGroup: pinGrp,
             pinColor: th.key,
-            dueDate: isAlreadyDue ? undefined : labeledPlaces[idx].dueDate,
-            dueColor: isAlreadyDue ? undefined : labeledPlaces[idx].dueColor,
-            ...(labeledPlaces[idx].scadaNode ? { scadaNode: { ...labeledPlaces[idx].scadaNode, col: newHex } } : {}),
+            dueDate: isAlreadyDue ? undefined : (dueIso || undefined),
+            dueColor: isAlreadyDue ? undefined : targetPin.dueColor,
+            ...(targetPin.scadaNode ? { scadaNode: { ...targetPin.scadaNode, col: newHex } } : {}),
             updatedBy: curUser,
             updatedAt: updIso
         };
-        await saveLabeledPlaces(true);
+        await saveLabeledPlaces(true, [pinGrp]);
         renderLabeledPlacesList(true);
         scheduleUnifiedScadaRefresh();
         restoreMapFloatingUiIfNoPopup();
@@ -1343,28 +1842,31 @@ const simState = { active: false, basePins: [], workingPins: [], cloudSyncedReal
     function bulkChangeAllPinsColor(colorKey) {
         if (!isCurrentUserAdmin()) return showCustomAlert('⛔ เฉพาะแอดมินเท่านั้นที่เปลี่ยนสีหมุดทั้งหมดพร้อมกันได้', '🔒 จำกัดสิทธิ์เฉพาะ Admin');
         if (!guardRealScadaEdit()) return;
+        if (!requireScadaTargetBranchForAdmin('เปลี่ยนสีหมุดทั้งหมดพร้อมกัน')) return;
+
         loadStoredLabeledPlaces();
-        const visible = labeledPlaces.filter(canCurrentUserSeeEquipPin);
-        if (visible.length === 0) return showToast('⚠️ ยังไม่มีหมุดอุปกรณ์ไฟฟ้าในกลุ่มนี้');
+        const targetGrp = getActiveEquipUserGroup();
+        const visible = labeledPlaces.filter(p => canCurrentUserSeeEquipPin(p) && getPinOwnerGroup(p) === targetGrp);
+        if (visible.length === 0) return showToast(`⚠️ ยังไม่มีหมุดอุปกรณ์ไฟฟ้าในสาขา ${targetGrp}`);
 
         const th = getPinColorTheme(colorKey), newHex = PIN_KEY_TO_HEX[th.key] || '#10b981';
-        const scopeLabel = getActiveEquipScopeLabel();
-        showCustomConfirm(`👑 ยืนยันการเปลี่ยนสีหมุดทั้งหมดในขอบเขต "${scopeLabel}" (${visible.length} จุด) เป็น "${th.dot} ${th.name}" หรือไม่?\n(เปลี่ยนเฉพาะสีหมุด ไม่กระทบสีเส้นสายไฟ)`, async function () {
+        showCustomConfirm(`👑 ยืนยันการเปลี่ยนสีหมุดทั้งหมดของสาขา "${targetGrp}" (${visible.length} จุด) เป็น "${th.dot} ${th.name}" หรือไม่?\n(เปลี่ยนเฉพาะสีหมุด ไม่กระทบสีเส้นสายไฟ)`, async function () {
             const todayIso = getTodayLocalIso(), curUser = (localStorage.getItem('elec_app_current_user') || 'admin').trim();
             labeledPlaces = labeledPlaces.map(p => {
-                if (!canCurrentUserSeeEquipPin(p)) return p;
-                const dueDone = Boolean(p.dueDate && todayIso >= p.dueDate);
-                const copy = { ...p, ownerGroup: getPinOwnerGroup(p), pinColor: th.key, dueDate: dueDone ? undefined : p.dueDate, dueColor: dueDone ? undefined : p.dueColor, updatedBy: curUser, updatedAt: nextPinUpdatedIso(p) };
+                if (!canCurrentUserSeeEquipPin(p) || getPinOwnerGroup(p) !== targetGrp) return p;
+                const dueIso = normalizeDueDateIso(p.dueDate);
+                const dueDone = Boolean(dueIso && todayIso >= dueIso);
+                const copy = { ...p, ownerGroup: targetGrp, pinColor: th.key, dueDate: dueDone ? undefined : (dueIso || undefined), dueColor: dueDone ? undefined : p.dueColor, updatedBy: curUser, updatedAt: nextPinUpdatedIso(p, 100) };
                 if (copy.scadaNode) copy.scadaNode = { ...copy.scadaNode, col: newHex };
                 return copy;
             });
             if (currentPinColorFilter !== 'all' && currentPinColorFilter !== th.key) currentPinColorFilter = th.key;
-            await saveLabeledPlaces(true);
+            await saveLabeledPlaces(true, [targetGrp]);
             renderLabeledPlacesList(true);
             scheduleUnifiedScadaRefresh();
             restoreMapFloatingUiIfNoPopup();
-            showToast(`👑 เปลี่ยนสีหมุดทั้งหมด (${visible.length} จุด) เป็น${th.name}เรียบร้อยแล้ว!`);
-        }, '👑 ยืนยันการเปลี่ยนสีหมุดทั้งหมด');
+            showToast(`👑 เปลี่ยนสีหมุดสาขา ${targetGrp} (${visible.length} จุด) เป็น${th.name}เรียบร้อยแล้ว!`);
+        }, '👑 ยืนยันการเปลี่ยนสีหมุดทั้งสาขา');
     }
 
     function normalizeThaiLatLon(valA, valB) {
@@ -1389,6 +1891,7 @@ const simState = { active: false, basePins: [], workingPins: [], cloudSyncedReal
             return showToast('⚠️ กรุณากดปุ่ม "✅ เสร็จสิ้น" ออกจากโหมดแก้ไขผังก่อนปักหมุดใหม่');
         }
         if (!guardRealScadaEdit()) return;
+        if (!pinId && !requireScadaTargetBranchForAdmin('ปักหมุดอุปกรณ์ไฟฟ้าใหม่')) return;
 
         loadStoredLabeledPlaces();
         let target = null;
@@ -1421,7 +1924,7 @@ const simState = { active: false, basePins: [], workingPins: [], cloudSyncedReal
             document.getElementById('equipCodeNameInput').value = target.name || '';
             document.getElementById('equipCoordInput').value = `${Number(target.lat).toFixed(6)}, ${Number(target.lon).toFixed(6)}`;
             document.getElementById('equipNoteInput').value = target.note || '';
-            document.getElementById('equipDueDateInput').value = target.dueDate || '';
+            document.getElementById('equipDueDateInput').value = normalizeDueDateIso(target.dueDate) || '';
             document.getElementById('equipDueColorInput').value = target.dueColor || 'red';
             selectModalPinColor(target.pinColor || 'green');
             equipModalColorTouched = false;
@@ -1487,12 +1990,13 @@ const simState = { active: false, basePins: [], workingPins: [], cloudSyncedReal
         const rawCoord = (document.getElementById('equipCoordInput')?.value || '').trim();
         const note = (document.getElementById('equipNoteInput')?.value || '').trim();
         const pinColor = (document.getElementById('equipPinColorInput')?.value || 'green').trim();
-        const dueDate = (document.getElementById('equipDueDateInput')?.value || '').trim();
+        const dueDate = normalizeDueDateIso(document.getElementById('equipDueDateInput')?.value || '');
         const dueColor = (document.getElementById('equipDueColorInput')?.value || 'red').trim();
         const saveBtn = document.getElementById('saveEquipPinSubmitBtn');
 
         if (!codeName) return showToast("⚠️ กรุณากรอก 'ชื่อรหัส' หรือชื่ออุปกรณ์ไฟฟ้า");
         if (!rawCoord) return showToast("⚠️ กรุณากรอก 'พิกัด' หรือวาง 'ลิงก์ GPS'");
+        if (!editingEquipPinId && !requireScadaTargetBranchForAdmin('บันทึกหมุดอุปกรณ์ไฟฟ้าใหม่')) return;
 
         const mySession = equipModalSessionSeq;
         const targetEditId = editingEquipPinId;
@@ -1519,8 +2023,9 @@ const simState = { active: false, basePins: [], workingPins: [], cloudSyncedReal
                 const idx = labeledPlaces.findIndex(p => p.id === targetEditId);
                 if (idx !== -1) {
                     const prevPin = labeledPlaces[idx];
+                    const pinGrp = getPinOwnerGroup(prevPin) || myGroup;
                     const shouldSyncNodeCol = Boolean(didTouchColor || pinColor !== prevPin.pinColor);
-                    const updIso = nextPinUpdatedIso(prevPin);
+                    const updIso = nextPinUpdatedIso(prevPin, 100);
                     const nextNode = prevPin.scadaNode
                         ? { ...prevPin.scadaNode, ...(shouldSyncNodeCol && PIN_KEY_TO_HEX[pinColor] ? { col: PIN_KEY_TO_HEX[pinColor] } : {}) }
                         : undefined;
@@ -1529,10 +2034,10 @@ const simState = { active: false, basePins: [], workingPins: [], cloudSyncedReal
                         name: codeName, note, lat: pair.lat, lon: pair.lon, pinColor,
                         dueDate: dueDate || undefined, dueColor: dueDate ? dueColor : undefined,
                         ...(nextNode ? { scadaNode: nextNode } : {}),
-                        ownerGroup: prevPin.ownerGroup || myGroup,
+                        ownerGroup: pinGrp,
                         updatedBy: curUser, updatedAt: updIso
                     });
-                    await saveLabeledPlaces(true);
+                    await saveLabeledPlaces(true, [pinGrp]);
                     closeEquipPinModal();
                     renderLabeledPlacesList(true);
                     scheduleUnifiedScadaRefresh();
@@ -1545,10 +2050,10 @@ const simState = { active: false, basePins: [], workingPins: [], cloudSyncedReal
                 id: sanitizeEquipPinId(''),
                 name: codeName, note, lat: pair.lat, lon: pair.lon, pinColor,
                 dueDate: dueDate || undefined, dueColor: dueDate ? dueColor : undefined,
-                ownerGroup: myGroup, ownerUser: curUser, updatedAt: nextPinUpdatedIso()
+                ownerGroup: myGroup, ownerUser: curUser, updatedAt: nextPinUpdatedIso(null, 100)
             });
             labeledPlaces.unshift(newPin);
-            await saveLabeledPlaces(true);
+            await saveLabeledPlaces(true, [myGroup]);
             closeEquipPinModal();
             renderLabeledPlacesList(true);
             scheduleUnifiedScadaRefresh();
@@ -1567,10 +2072,11 @@ const simState = { active: false, basePins: [], workingPins: [], cloudSyncedReal
         const target = labeledPlaces.find(p => p.id === placeId && canCurrentUserSeeEquipPin(p));
         if (!target) return;
 
+        const targetGrp = getPinOwnerGroup(target);
         const isTap = isPinTTap(target, labeledPlaces);
         const msg = isTap
-            ? `ต้องการลบหมุดแทปสาย "${target.name}" ใช่หรือไม่?\n(ระบบจะเชื่อมเส้นสายไฟหลักเข้าหากันคืนให้อัตโนมัติ)`
-            : `ต้องการลบอุปกรณ์ "${target.name}" ออกจากแผนที่ใช่หรือไม่?`;
+            ? `ต้องการลบหมุดแทปสาย "${target.name}" (${targetGrp}) ใช่หรือไม่?\n(ระบบจะเชื่อมเส้นสายไฟหลักเข้าหากันคืนให้อัตโนมัติ)`
+            : `ต้องการลบอุปกรณ์ "${target.name}" (${targetGrp}) ออกจากแผนที่ใช่หรือไม่?`;
 
         showCustomConfirm(msg, async function () {
             if (scadaSettings.drawActive) toggleScadaDrawMode(false);
@@ -1581,14 +2087,14 @@ const simState = { active: false, basePins: [], workingPins: [], cloudSyncedReal
             leafletMap?.closePopup();
             recordPinDeletionAuditLog(target, actionSourceNote);
             const healedCount = healTTapConnectionsInList(labeledPlaces, placeId);
-            const delIso = nextPinUpdatedIso(target, 2000);
+            const delIso = nextPinUpdatedIso(target, 500);
             deletedLabeledMap[placeId] = delIso;
             if (Core?.ramIndex?.delPinsObj) Core.ramIndex.delPinsObj[placeId] = delIso;
             labeledPlaces = labeledPlaces.filter(p => p.id !== placeId);
             if (activeMapNav?.placeId === placeId) stopLabeledPlaceNavigation(true);
             if (closeEditModalAfter) closeEquipPinModal();
 
-            await saveLabeledPlaces(true);
+            await saveLabeledPlaces(true, [targetGrp]);
             renderLabeledPlacesList(true);
             scheduleUnifiedScadaRefresh();
             restoreMapFloatingUiIfNoPopup();
@@ -1601,14 +2107,16 @@ const simState = { active: false, basePins: [], workingPins: [], cloudSyncedReal
 
     function openClearEquipModal() {
         if (!guardRealScadaEdit()) return;
+        if (!requireScadaTargetBranchForAdmin('ล้างข้อมูลอุปกรณ์ไฟฟ้าทั้งหมดในสาขา')) return;
         loadStoredLabeledPlaces();
-        const visible = labeledPlaces.filter(canCurrentUserSeeEquipPin);
-        if (visible.length === 0) return showToast('⚠️ ไม่มีข้อมูลอุปกรณ์ไฟฟ้าให้ล้างในกลุ่มของคุณ');
+        const targetGrp = getActiveEquipUserGroup();
+        const visible = labeledPlaces.filter(p => canCurrentUserSeeEquipPin(p) && getPinOwnerGroup(p) === targetGrp);
+        if (visible.length === 0) return showToast(`⚠️ ไม่มีข้อมูลอุปกรณ์ไฟฟ้าให้ล้างในสาขา ${targetGrp}`);
         isClearingEquipPins = false;
         const btn = document.getElementById('confirmClearEquipSubmitBtn');
         if (btn) { btn.disabled = false; btn.textContent = '🗑️ ยืนยันล้างข้อมูล'; }
         const warnEl = document.getElementById('clearEquipWarningText');
-        if (warnEl) warnEl.innerHTML = `คุณกำลังจะล้างข้อมูลอุปกรณ์ไฟฟ้าทั้งหมดของ <b>${escapeHtmlStr(getActiveEquipScopeLabel())}</b> จำนวน <b>${visible.length} จุด</b> กรุณาใส่รหัสผ่านเข้าใช้งานเพื่อยืนยัน`;
+        if (warnEl) warnEl.innerHTML = `คุณกำลังจะล้างข้อมูลอุปกรณ์ไฟฟ้าทั้งหมดของสาขา <b>${escapeHtmlStr(targetGrp)}</b> จำนวน <b>${visible.length} จุด</b> กรุณาใส่รหัสผ่านเข้าใช้งานเพื่อยืนยัน`;
         const inp = document.getElementById('clearEquipPasswordInput');
         if (inp) inp.value = '';
         document.getElementById('clearEquipPasswordModal')?.classList.remove('hidden');
@@ -1623,8 +2131,10 @@ const simState = { active: false, basePins: [], workingPins: [], cloudSyncedReal
 
     async function confirmClearAllEquipPins() {
         if (isClearingEquipPins || !guardRealScadaEdit()) return;
+        if (!requireScadaTargetBranchForAdmin('ล้างข้อมูลอุปกรณ์ไฟฟ้าทั้งหมดในสาขา')) return;
         const typedPass = (document.getElementById('clearEquipPasswordInput')?.value || '').trim();
         if (!typedPass) return showToast('⚠️ กรุณากรอกรหัสผ่านเข้าใช้งานของคุณเพื่อยืนยัน');
+        const targetGrp = getActiveEquipUserGroup();
         const btn = document.getElementById('confirmClearEquipSubmitBtn');
         isClearingEquipPins = true;
         if (btn) { btn.disabled = true; btn.textContent = '⏳ กำลังตรวจสอบ...'; }
@@ -1640,11 +2150,11 @@ const simState = { active: false, basePins: [], workingPins: [], cloudSyncedReal
             loadStoredLabeledPlaces();
             const remaining = [];
             labeledPlaces.forEach(p => {
-                if (canCurrentUserSeeEquipPin(p)) {
-                    const delIso = nextPinUpdatedIso(p, 2000);
+                if (canCurrentUserSeeEquipPin(p) && getPinOwnerGroup(p) === targetGrp) {
+                    const delIso = nextPinUpdatedIso(p, 500);
                     deletedLabeledMap[p.id] = delIso;
                     if (Core?.ramIndex?.delPinsObj) Core.ramIndex.delPinsObj[p.id] = delIso;
-                    recordPinDeletionAuditLog(p, 'ล้างข้อมูลทั้งหมดในกลุ่ม');
+                    recordPinDeletionAuditLog(p, `ล้างข้อมูลทั้งหมดในสาขา ${targetGrp}`);
                 } else remaining.push(p);
             });
             labeledPlaces = remaining;
@@ -1655,11 +2165,11 @@ const simState = { active: false, basePins: [], workingPins: [], cloudSyncedReal
             leafletMap?.closePopup();
             stopLabeledPlaceNavigation(true);
             closeClearEquipModal();
-            await saveLabeledPlaces(true);
+            await saveLabeledPlaces(true, [targetGrp]);
             renderLabeledPlacesList(true);
             scheduleUnifiedScadaRefresh();
             restoreMapFloatingUiIfNoPopup();
-            showToast('🗑️ ล้างข้อมูลอุปกรณ์ไฟฟ้าทั้งหมดเรียบร้อยแล้ว');
+            showToast(`🗑️ ล้างข้อมูลอุปกรณ์ไฟฟ้าของสาขา ${targetGrp} เรียบร้อยแล้ว`);
         } catch (e) {
             showToast('⚠️ ไม่สามารถตรวจสอบรหัสผ่านกับเซิร์ฟเวอร์ได้');
         } finally {
@@ -1693,7 +2203,9 @@ const simState = { active: false, basePins: [], workingPins: [], cloudSyncedReal
         const headers = ['ลำดับ', 'กลุ่มสังกัด', 'ชื่อรหัส / อุปกรณ์ไฟฟ้า', 'ประเภท SCADA', 'เลข SCADA ID', 'วงจร (Feeder)', 'สถานะสวิตช์', 'ป้ายล็อก LOTO', 'สีหมุดปัจจุบัน', 'วันที่กำหนดเปลี่ยนสี', 'รายละเอียด / บริเวณ', 'ละติจูด (Lat)', 'ลองจิจูด (Lon)', 'ลิงก์นำทาง Google Maps', 'ผู้บันทึก/อัปเดต', 'วันเวลาที่อัปเดต'];
         const rows = visible.map((p, idx) => {
             const lat = Number(p.lat).toFixed(6), lon = Number(p.lon).toFixed(6), nd = p.scadaNode || {};
-            return [String(idx + 1), getPinOwnerGroup(p) || myGrp, String(p.name || '-'), String(nd.t || 'PIN'), String(nd.id || '-'), String(nd.fd || '-'), String(nd.st || '-'), String(nd.loto || '-'), getPinColorTheme(getEffectivePinColorKey(p)).name, p.dueDate ? formatThaiDateShort(p.dueDate) : '-', String(p.note || ''), lat, lon, `https://www.google.com/maps?q=${lat},${lon}`, String(p.updatedBy || p.ownerUser || '-'), p.updatedAt ? new Date(p.updatedAt).toLocaleString('th-TH') : '-'];
+            const updMs = parseScadaDateMs(p.updatedAt);
+            const dueIso = normalizeDueDateIso(p.dueDate);
+            return [String(idx + 1), getPinOwnerGroup(p) || myGrp, String(p.name || '-'), String(nd.t || 'PIN'), String(nd.id || '-'), String(nd.fd || '-'), String(nd.st || '-'), String(nd.loto || '-'), getPinColorTheme(getEffectivePinColorKey(p)).name, dueIso ? formatThaiDateShort(dueIso) : '-', String(p.note || ''), lat, lon, `https://www.google.com/maps?q=${lat},${lon}`, String(p.updatedBy || p.ownerUser || '-'), updMs > 0 ? new Date(updMs).toLocaleString('th-TH') : '-'];
         });
         const xlsxReady = (typeof window.ensureTechXlsxLoaded === 'function' && await window.ensureTechXlsxLoaded()) || typeof XLSX !== 'undefined';
         if (xlsxReady && typeof XLSX !== 'undefined') {
@@ -1716,15 +2228,7 @@ const simState = { active: false, basePins: [], workingPins: [], cloudSyncedReal
     }
 
     function parseImportedDueDate(raw) {
-        const s = String(raw || '').trim();
-        if (!s || s === '-') return undefined;
-        if (/^\d{4}-\d{2}-\d{2}$/.test(s)) return s;
-        const m = s.match(/^(\d{1,2})\/(\d{1,2})\/(\d{4})$/);
-        if (m) {
-            let y = parseInt(m[3], 10); if (y > 2400) y -= 543;
-            return `${y}-${String(parseInt(m[2], 10)).padStart(2, '0')}-${String(parseInt(m[1], 10)).padStart(2, '0')}`;
-        }
-        return undefined;
+        return normalizeDueDateIso(raw) || undefined;
     }
 
     function parseTabularRowsToImportedPins(rows2D) {
@@ -1754,7 +2258,7 @@ const simState = { active: false, basePins: [], workingPins: [], cloudSyncedReal
             let name = (cName !== -1 && cols[cName] && cols[cName] !== '-') ? cols[cName] : '';
             let note = (cNote !== -1 && cols[cNote] && cols[cNote] !== '-') ? cols[cNote] : '';
             if (!name) {
-                const txtCols = cols.filter((v, idx) => v && v !== '-' && idx !== cLat && idx !== cLon && !nIdx.includes(idx) && !/^\d+$/.test(v) && !/^https?:\/\//i.test(v) && !/^กฟ[สฟจตอ]\.?/.test(v));
+                const txtCols = cols.filter((v, idx) => v && v !== '-' && idx !== cLat && idx !== cLon && !nIdx.includes(idx) && !/^\d+$/.test(v) && !/^https?:\/\//i.test(v) && !/^กฟ[สฟจตอยภผกนฉ]\.?/.test(v));
                 name = txtCols[0] || `รหัสอุปกรณ์ #${i}`;
                 if (!note && cNote === -1) note = txtCols.slice(1).join(' ');
             }
@@ -1801,14 +2305,15 @@ const simState = { active: false, basePins: [], workingPins: [], cloudSyncedReal
                         const pair = (Array.isArray(coords) && coords.length >= 2) ? normalizeThaiLatLon(coords[1], coords[0]) : normalizeThaiLatLon(props.lat, props.lon);
                         if (!pair) return;
                         const rawFeatId = props.id ?? f?.id;
+                        const parsedDue = normalizeDueDateIso(props.dueDate);
                         imported.push({
                             rawId: rawFeatId != null ? String(rawFeatId).trim() : '',
                             name: String(props.name || props.title || props.Name || props.label || `รหัสอุปกรณ์ #${i + 1}`).trim(),
                             note: String(props.address || props.description || props.note || '').trim(),
                             pinColor: PIN_COLOR_THEMES[props.pinColor] ? props.pinColor : 'green',
-                            dueDate: props.dueDate ? String(props.dueDate).trim() : undefined,
-                            dueColor: props.dueDate ? (PIN_COLOR_THEMES[props.dueColor] ? props.dueColor : 'red') : undefined,
-                            ownerGroup: props.ownerGroup ? normScadaGrp(props.ownerGroup) : undefined,
+                            dueDate: parsedDue || undefined,
+                            dueColor: parsedDue ? (PIN_COLOR_THEMES[props.dueColor] ? props.dueColor : 'red') : undefined,
+                            ownerGroup: normScadaGrpRaw(props.ownerGroup) ? normScadaGrp(props.ownerGroup) : undefined,
                             lat: pair.lat, lon: pair.lon,
                             ...(props.scadaNode ? { scadaNode: props.scadaNode } : {}),
                             ...(Array.isArray(props.scadaLines) ? { scadaLines: props.scadaLines } : {}),
@@ -1833,15 +2338,18 @@ const simState = { active: false, basePins: [], workingPins: [], cloudSyncedReal
         } catch (err) { return showToast('❌ รูปแบบไฟล์ไม่ถูกต้อง กรุณาใช้ไฟล์ .xlsx, .csv, .json หรือ .kml'); }
 
         if (imported.length === 0) return showToast('⚠️ ไม่พบข้อมูลหมุดพิกัดในไฟล์ที่เลือก');
+        if (imported.some(p => !p.ownerGroup) && !requireScadaTargetBranchForAdmin('นำเข้าไฟล์อุปกรณ์ที่ไม่ได้ระบุคอลัมน์กลุ่มสังกัด')) return;
+
         loadStoredLabeledPlaces();
         const defaultGrp = getActiveEquipUserGroup(), curUser = (localStorage.getItem('elec_app_current_user') || '').trim();
-        const usedIds = new Set(), idRemap = new Map();
+        const usedIds = new Set(), idRemap = new Map(), touchedGroups = new Set();
 
         const prepared = imported.map((p, idx) => {
             const targetGrp = (isAdminGlobalScope() && p.ownerGroup) ? normScadaGrp(p.ownerGroup) : defaultGrp;
+            touchedGroups.add(targetGrp);
             let finalId = sanitizeEquipPinId(p.rawId, String(idx));
             const exPin = labeledPlaces.find(ex => ex.id === finalId);
-            const clashOtherBranch = Boolean(exPin && !isAdminGlobalScope() && getPinOwnerGroup(exPin) !== targetGrp);
+            const clashOtherBranch = Boolean(exPin && getPinOwnerGroup(exPin) !== targetGrp);
             if (!p.rawId || usedIds.has(finalId) || clashOtherBranch) finalId = sanitizeEquipPinId('', `${idx}_${Math.random().toString(36).slice(2, 5)}`);
             usedIds.add(finalId);
             if (p.rawId) idRemap.set(p.rawId, finalId);
@@ -1855,7 +2363,7 @@ const simState = { active: false, basePins: [], workingPins: [], cloudSyncedReal
             }
             const existIdx = labeledPlaces.findIndex(ex => ex.id === p.id);
             const prevRef = existIdx !== -1 ? labeledPlaces[existIdx] : { id: p.id, updatedAt: p.updatedAt };
-            const updIso = nextPinUpdatedIso(prevRef, 2500);
+            const updIso = nextPinUpdatedIso(prevRef, 500);
             delete deletedLabeledMap[p.id];
             if (Core?.ramIndex?.delPinsObj) delete Core.ramIndex.delPinsObj[p.id];
             const fullPin = compactEquipPinForStorage({ ...p, ownerGroup: p.targetGrp, ownerUser: curUser, updatedAt: updIso });
@@ -1863,7 +2371,7 @@ const simState = { active: false, basePins: [], workingPins: [], cloudSyncedReal
             if (existIdx !== -1) labeledPlaces[existIdx] = fullPin; else labeledPlaces.push(fullPin);
         });
 
-        await saveLabeledPlaces(true);
+        await saveLabeledPlaces(true, touchedGroups);
         renderLabeledPlacesList(true);
         scheduleUnifiedScadaRefresh();
         fitAllLabeledPinsOnMap();
@@ -1871,7 +2379,7 @@ const simState = { active: false, basePins: [], workingPins: [], cloudSyncedReal
     }
 
     // ========================================================================
-    // 7. ระบบนำทางเรียลไทม์ไปยังหมุดอุปกรณ์ไฟฟ้า (กู้คืนอัตโนมัติหลังสลับแอป/รีเฟรชหน้าเว็บ)
+    // 7. ระบบนำทางเรียลไทม์ไปยังหมุดอุปกรณ์ไฟฟ้า (ระยะเริ่มต้นจริง + AbortGuard + ลดกวนชีต)
     // ========================================================================
     function persistActiveEquipMapNav() {
         try {
@@ -1909,10 +2417,21 @@ const simState = { active: false, basePins: [], workingPins: [], cloudSyncedReal
             const dLon = targetPin ? parseFloat(targetPin.lon) : parseFloat(candidate.destLon);
             if (isNaN(dLat) || isNaN(dLon)) { localStorage.removeItem(STORAGE_KEY_ACTIVE_EQUIP_NAV); return; }
 
+            const resolvedOwnerGrp = normScadaGrp(
+                candidate.ownerGroup || (targetPin ? getPinOwnerGroup(targetPin) : '') || storedNav?.ownerGroup || getCurrentUserGroup() || 'กฟส.บึง'
+            );
+            const restoredHasRealBase = Boolean(
+                candidate.hasRealBaseline ?? storedNav?.hasRealBaseline ??
+                (candidate.initialDistanceKm && candidate.initialDistanceKm !== '2.0')
+            );
+
             activeMapNav = {
                 ...(storedNav || {}), ...candidate,
                 placeId: targetPin ? targetPin.id : (pid || 'fault_target'),
                 placeName: candidate.placeTitle || candidate.placeName || targetPin?.name || 'จุดหมาย',
+                ownerGroup: resolvedOwnerGrp,
+                hasRealBaseline: restoredHasRealBase,
+                hasOsrmBaseline: Boolean(candidate.hasOsrmBaseline ?? storedNav?.hasOsrmBaseline),
                 destLat: dLat, destLon: dLon, techName: curUser
             };
             persistActiveEquipMapNav();
@@ -1947,6 +2466,7 @@ const simState = { active: false, basePins: [], workingPins: [], cloudSyncedReal
         lastMapRouteCalcMs = 0;
 
         const loggedInUser = (localStorage.getItem('elec_app_current_user') || 'ช่างหน้างาน').trim();
+        const placeGrp = getPinOwnerGroup(place);
         const hasRealGps = Boolean(window.isGpsTrackingEnabled && window.lastKnownTechCoords && !isNaN(window.lastKnownTechCoords.lat) && !isNaN(window.lastKnownTechCoords.lon));
         const startCoord = hasRealGps ? window.lastKnownTechCoords : { lat: 13.1361, lon: 101.0322 };
         const destCoord = { lat: parseFloat(place.lat), lon: parseFloat(place.lon) };
@@ -1961,16 +2481,21 @@ const simState = { active: false, basePins: [], workingPins: [], cloudSyncedReal
         const etaTimeStr = `${String(etaDate.getHours()).padStart(2, '0')}.${String(etaDate.getMinutes()).padStart(2, '0')} น.`;
 
         activeMapNav = {
-            placeId: place.id, placeName: place.name, destLat: destCoord.lat, destLon: destCoord.lon,
-            durationMin: instantRoute.durationMin, initialDurationMin: instantRoute.durationMin,
-            distanceKm: instantRoute.distanceKm, initialDistanceKm: instantRoute.distanceKm,
+            placeId: place.id, placeName: place.name, ownerGroup: placeGrp,
+            destLat: destCoord.lat, destLon: destCoord.lon,
+            durationMin: instantRoute.durationMin,
+            initialDurationMin: hasRealGps ? instantRoute.durationMin : 0,
+            distanceKm: instantRoute.distanceKm,
+            initialDistanceKm: hasRealGps ? instantRoute.distanceKm : '',
+            hasRealBaseline: hasRealGps,
+            hasOsrmBaseline: false,
             departTime: departTimeStr, departTimestamp: nowMs,
             etaTime: instantRoute.isArrived ? 'ถึงจุดหมายแล้ว' : etaTimeStr, etaTimestamp: etaMs,
             isArrived: instantRoute.isArrived, techName: loggedInUser, updatedAt: now.toISOString()
         };
         persistActiveEquipMapNav();
 
-        if (typeof window.recordEquipmentNavStart === 'function') window.recordEquipmentNavStart(place, instantRoute);
+        syncEquipNavToSharedRegistry({ ...place, ownerGroup: placeGrp }, instantRoute, true);
         if (openExternalGoogleMaps) openExternalGoogleMapsForActiveNav();
         else showToast(`🚗 เริ่มเดินทางไป "${place.name}" (ถึงประมาณ ${activeMapNav.etaTime})`);
 
@@ -1984,31 +2509,61 @@ const simState = { active: false, basePins: [], workingPins: [], cloudSyncedReal
 
     async function drawAndRefreshRouteToLabeledPin(startCoord, destCoord, fitRoute = false) {
         if (!activeMapNav) return;
+        const navPlaceIdSnap = activeMapNav.placeId;
+        if (activeNavFetchAbortCtrl) {
+            try { activeNavFetchAbortCtrl.abort(); } catch (e) {}
+        }
+        const ctrl = typeof AbortController !== 'undefined' ? new AbortController() : null;
+        activeNavFetchAbortCtrl = ctrl;
+        const timer = ctrl ? setTimeout(() => { try { ctrl.abort(); } catch (e) {} }, 6000) : null;
+
         try {
-            const res = await fetch(`https://router.project-osrm.org/route/v1/driving/${startCoord.lon},${startCoord.lat};${destCoord.lon},${destCoord.lat}?overview=full&geometries=geojson`);
+            const res = await fetch(
+                `https://router.project-osrm.org/route/v1/driving/${startCoord.lon},${startCoord.lat};${destCoord.lon},${destCoord.lat}?overview=full&geometries=geojson`,
+                ctrl ? { signal: ctrl.signal } : undefined
+            );
             if (!res.ok) return;
             const route = (await res.json())?.routes?.[0];
-            if (!route || !activeMapNav) return;
+            if (!route || !activeMapNav || activeMapNav.placeId !== navPlaceIdSnap) return;
 
             const distKm = Math.max(0.1, route.distance / 1000), durMin = Math.max(1, Math.round((route.duration / 60) * 1.15));
+            const wasArrived = Boolean(activeMapNav.isArrived);
             const isArrived = distKm <= 0.12, etaMs = Date.now() + (durMin * 60000), etaD = new Date(etaMs);
             const etaStr = `${String(etaD.getHours()).padStart(2, '0')}.${String(etaD.getMinutes()).padStart(2, '0')} น.`;
 
+            // หากตอนกดเริ่มเดินทางยังไม่มีพิกัดจริง หรือเพิ่งได้ระยะถนน OSRM ครั้งแรกภายใน 45 วินาทีแรก ให้บันทึกเป็นระยะเริ่มต้นจริง
+            const isFirstTrueRoadFix = !activeMapNav.hasRealBaseline ||
+                (!activeMapNav.hasOsrmBaseline && (Date.now() - Number(activeMapNav.departTimestamp || 0) < 45000));
+            const upgradedFromPlaceholder = !activeMapNav.hasRealBaseline;
+
             activeMapNav.distanceKm = distKm.toFixed(1);
-            if (!activeMapNav.initialDistanceKm) activeMapNav.initialDistanceKm = distKm.toFixed(1);
+            if (isFirstTrueRoadFix || !activeMapNav.initialDistanceKm) {
+                activeMapNav.initialDistanceKm = distKm.toFixed(1);
+                activeMapNav.initialDurationMin = durMin;
+            }
+            activeMapNav.hasRealBaseline = true;
+            activeMapNav.hasOsrmBaseline = true;
             activeMapNav.durationMin = durMin; activeMapNav.etaTimestamp = etaMs;
             activeMapNav.etaTime = isArrived ? 'ถึงจุดหมายแล้ว' : etaStr;
             activeMapNav.isArrived = isArrived; activeMapNav.updatedAt = new Date().toISOString();
             persistActiveEquipMapNav();
 
-            if (typeof window.updateEquipmentNavRouteInfo === 'function') window.updateEquipmentNavRouteInfo(activeMapNav);
+            syncEquipNavToSharedRegistry(
+                { id: activeMapNav.placeId, name: activeMapNav.placeName, lat: activeMapNav.destLat, lon: activeMapNav.destLon, ownerGroup: activeMapNav.ownerGroup },
+                activeMapNav,
+                Boolean((!wasArrived && isArrived) || upgradedFromPlaceholder)
+            );
             if (leafletMap && routeLineLayer && route.geometry) {
                 routeLineLayer.clearLayers();
                 const poly = L.polyline(route.geometry.coordinates.map(c => [c[1], c[0]]), { color: '#2563eb', weight: 5, opacity: 0.85 }).addTo(routeLineLayer);
                 if (fitRoute && leafletMap.getContainer()?.clientWidth > 0) leafletMap.fitBounds(poly.getBounds(), { padding: [40, 40] });
             }
             renderActiveMapNavBox();
-        } catch (e) {}
+        } catch (e) {
+        } finally {
+            if (timer) clearTimeout(timer);
+            if (activeNavFetchAbortCtrl === ctrl) activeNavFetchAbortCtrl = null;
+        }
     }
 
     function startMapNavRealtimeWatch() {
@@ -2022,12 +2577,31 @@ const simState = { active: false, basePins: [], workingPins: [], cloudSyncedReal
         mapNavWatchId = navigator.geolocation.watchPosition(
             async (pos) => {
                 if (!activeMapNav || !window.isGpsTrackingEnabled) return;
-                if (typeof window.recordCurrentTechGpsLocation === 'function') window.recordCurrentTechGpsLocation(pos.coords.latitude, pos.coords.longitude);
+                const curCoord = { lat: pos.coords.latitude, lon: pos.coords.longitude };
+                if (typeof window.recordCurrentTechGpsLocation === 'function') window.recordCurrentTechGpsLocation(curCoord.lat, curCoord.lon);
                 updateMyGpsMarkerOnLeaflet();
+
+                // หากเพิ่งจับสัญญาณ GPS ได้ครั้งแรกหลังกดเริ่มเดินทาง ให้คำนวณระยะเริ่มต้นจริงทันทีแม้ OSRM ยังไม่ตอบกลับ
+                if (!activeMapNav.hasRealBaseline && typeof calcHaversineKm === 'function') {
+                    const estRoadKm = Math.max(0.1, calcHaversineKm(curCoord.lat, curCoord.lon, activeMapNav.destLat, activeMapNav.destLon) * 1.35);
+                    const estMin = Math.max(1, Math.round((estRoadKm / 45) * 60));
+                    const etaMs = Date.now() + (estMin * 60000), etaD = new Date(etaMs);
+                    activeMapNav.distanceKm = estRoadKm.toFixed(1);
+                    activeMapNav.initialDistanceKm = estRoadKm.toFixed(1);
+                    activeMapNav.durationMin = estMin;
+                    activeMapNav.initialDurationMin = estMin;
+                    activeMapNav.etaTimestamp = etaMs;
+                    activeMapNav.etaTime = estRoadKm <= 0.12 ? 'ถึงจุดหมายแล้ว' : `${String(etaD.getHours()).padStart(2, '0')}.${String(etaD.getMinutes()).padStart(2, '0')} น.`;
+                    activeMapNav.hasRealBaseline = true;
+                    persistActiveEquipMapNav();
+                    renderActiveMapNavBox();
+                    lastMapRouteCalcMs = 0;
+                }
+
                 const nowMs = Date.now();
                 if (nowMs - lastMapRouteCalcMs < 7000) return;
                 lastMapRouteCalcMs = nowMs;
-                await drawAndRefreshRouteToLabeledPin({ lat: pos.coords.latitude, lon: pos.coords.longitude }, { lat: activeMapNav.destLat, lon: activeMapNav.destLon }, false);
+                await drawAndRefreshRouteToLabeledPin(curCoord, { lat: activeMapNav.destLat, lon: activeMapNav.destLon }, false);
                 if (activeMapNav?.isArrived) showToast(`📍 คุณเดินทางถึง "${activeMapNav.placeName}" แล้ว!`);
             },
             () => {},
@@ -2056,6 +2630,10 @@ const simState = { active: false, basePins: [], workingPins: [], cloudSyncedReal
 
     function clearLocalMapRouteOnly() {
         activeMapNav = null;
+        if (activeNavFetchAbortCtrl) {
+            try { activeNavFetchAbortCtrl.abort(); } catch (e) {}
+            activeNavFetchAbortCtrl = null;
+        }
         persistActiveEquipMapNav();
         if (mapNavWatchId !== null && navigator.geolocation) { navigator.geolocation.clearWatch(mapNavWatchId); mapNavWatchId = null; }
         if (mapNavTimerId) { clearInterval(mapNavTimerId); mapNavTimerId = null; }
@@ -2065,18 +2643,21 @@ const simState = { active: false, basePins: [], workingPins: [], cloudSyncedReal
         renderLabeledPlacesList(false);
     }
 
-    function syncEquipNavToSharedRegistry(place, routeOrNav) {
+    function syncEquipNavToSharedRegistry(place, routeOrNav, forceSheetCommit = false) {
         if (isViewerRole() || localStorage.getItem('elec_app_logged_in') !== 'true') return;
         const curUser = normalizeUsernameFormat(localStorage.getItem('elec_app_current_user') || 'ช่างหน้างาน');
-        const grp = normScadaGrp(place?.ownerGroup || getCurrentUserGroup() || 'กฟส.บึง');
+        const grp = normScadaGrp(place?.ownerGroup || activeMapNav?.ownerGroup || getUserGroupName(curUser) || getCurrentUserGroup() || 'กฟส.บึง');
         const baseId = (getUserBaseId(curUser) || 'guest').replace(/\s+/g, '_');
         const scopedKey = `equip_nav_${grp.replace(/\s+/g, '_')}_${baseId}`;
         const legacyKey = `equip_nav_${baseId}`;
 
         const cancelMap = safeJsonParse(localStorage.getItem('elec_cancelled_equip_nav_map'), {});
         const prevCancelMs = Math.max(Number(cancelMap[scopedKey] || 0), Number(cancelMap[legacyKey] || 0), Number(cancelMap[curUser] || 0));
-        [scopedKey, legacyKey, curUser].forEach(k => delete cancelMap[k]);
-        localStorage.setItem('elec_cancelled_equip_nav_map', JSON.stringify(cancelMap));
+        const hadCancelEntry = Boolean(cancelMap[scopedKey] || cancelMap[legacyKey] || cancelMap[curUser]);
+        if (hadCancelEntry) {
+            [scopedKey, legacyKey, curUser].forEach(k => delete cancelMap[k]);
+            localStorage.setItem('elec_cancelled_equip_nav_map', JSON.stringify(cancelMap));
+        }
 
         const now = new Date();
         const safeStartMs = Math.max(Number(activeMapNav?.departTimestamp || now.getTime()), prevCancelMs + 2000);
@@ -2086,6 +2667,8 @@ const simState = { active: false, basePins: [], workingPins: [], cloudSyncedReal
         const etaStr = routeOrNav?.isArrived ? 'ถึงจุดหมายแล้ว' : (routeOrNav?.etaTime || `${String(etaD.getHours()).padStart(2, '0')}.${String(etaD.getMinutes()).padStart(2, '0')} น.`);
         const departStr = activeMapNav?.departTime || `${String(now.getHours()).padStart(2, '0')}.${String(now.getMinutes()).padStart(2, '0')} น.`;
         const title = place?.name || routeOrNav?.placeName || 'หมุดอุปกรณ์ไฟฟ้า';
+        const resolvedDist = String(routeOrNav?.distanceKm ?? activeMapNav?.distanceKm ?? '2.0');
+        const resolvedInitDist = String(activeMapNav?.initialDistanceKm || resolvedDist);
 
         const navObj = {
             id: scopedKey,
@@ -2097,8 +2680,10 @@ const simState = { active: false, basePins: [], workingPins: [], cloudSyncedReal
             isTraveling: true,
             destLat: !isNaN(parseFloat(place?.lat ?? routeOrNav?.destLat)) ? parseFloat(place?.lat ?? routeOrNav?.destLat) : null,
             destLon: !isNaN(parseFloat(place?.lon ?? routeOrNav?.destLon)) ? parseFloat(place?.lon ?? routeOrNav?.destLon) : null,
-            distanceKm: String(routeOrNav?.distanceKm ?? activeMapNav?.distanceKm ?? '2.0'),
-            initialDistanceKm: String(activeMapNav?.initialDistanceKm ?? routeOrNav?.distanceKm ?? '2.0'),
+            distanceKm: resolvedDist,
+            initialDistanceKm: resolvedInitDist,
+            hasRealBaseline: Boolean(activeMapNav?.hasRealBaseline),
+            hasOsrmBaseline: Boolean(activeMapNav?.hasOsrmBaseline),
             durationMin: durMin,
             departTime: departStr,
             departTimestamp: safeStartMs,
@@ -2120,13 +2705,25 @@ const simState = { active: false, basePins: [], workingPins: [], cloudSyncedReal
             [scopedKey, legacyKey, curUser].forEach(k => delete locMap[Core.REGISTRY_LOC_KEY].equipCancelMap[k]);
         }
         localStorage.setItem('elec_tech_locations_map', JSON.stringify(locMap));
-        localStorage.setItem('elec_tech_has_pending_push', 'true');
-        Core?.unlockCloudWrite?.(20000);
         if (typeof window.updateEquipNavFloatingBanner === 'function') window.updateEquipNavFloatingBanner();
-        if (typeof window.pushAllJobsToCloud === 'function') window.pushAllJobsToCloud(true);
+
+        const nowMs = Date.now();
+        if (forceSheetCommit) {
+            lastEquipNavCloudHeartbeatMs = nowMs;
+            Core?.unlockCloudWrite?.(20000);
+            if (typeof window.pushAllJobsToCloud === 'function') window.pushAllJobsToCloud(true);
+        } else if (nowMs - lastEquipNavCloudHeartbeatMs >= 45000) {
+            lastEquipNavCloudHeartbeatMs = nowMs;
+            if (typeof window.pushAllJobsToCloud === 'function') window.pushAllJobsToCloud(false);
+        }
     }
-    window.recordEquipmentNavStart = (place, route) => syncEquipNavToSharedRegistry(place, route);
-    window.updateEquipmentNavRouteInfo = (navState) => syncEquipNavToSharedRegistry({ id: navState?.placeId, name: navState?.placeName, lat: navState?.destLat, lon: navState?.destLon }, navState);
+
+    if (typeof window.recordEquipmentNavStart !== 'function') {
+        window.recordEquipmentNavStart = (place, route) => syncEquipNavToSharedRegistry(place, route, true);
+    }
+    if (typeof window.updateEquipmentNavRouteInfo !== 'function') {
+        window.updateEquipmentNavRouteInfo = (navState) => syncEquipNavToSharedRegistry({ id: navState?.placeId, name: navState?.placeName, lat: navState?.destLat, lon: navState?.destLon, ownerGroup: navState?.ownerGroup }, navState, false);
+    }
     window.__stopScadaMapRoute = clearLocalMapRouteOnly;
 
     function stopLabeledPlaceNavigation(silent = false) {
@@ -2136,10 +2733,10 @@ const simState = { active: false, basePins: [], workingPins: [], cloudSyncedReal
         else if (!silent && typeof window.finishMyEquipmentNavigation === 'function') window.finishMyEquipmentNavigation(false);
         else if (wasNav && !silent) showToast('↩️ ยกเลิกการนำทางไปยังอุปกรณ์ไฟฟ้าแล้ว');
     }
-    // ===== จบพาทที่ 2 / 4 ของไฟล์ scada-engine.js (v6.6) =====
-        // ===== เริ่มพาทที่ 3 / 4 ของไฟล์ scada-engine.js (v6.6 — วางต่อจากพาทที่ 2 / 4) =====
+    // ===== จบพาทที่ 2 / 4 ของไฟล์ scada-engine.js (v6.8) =====
+        // ===== เริ่มพาทที่ 3 / 4 ของไฟล์ scada-engine.js (v6.8 — วางต่อจากพาทที่ 2 / 4) =====
     // ========================================================================
-    // 8. แผนที่ Leaflet, กันล้างเลเยอร์ขณะลากนิ้ว, คงตำแหน่งเลื่อน Popup & Smart LOD
+    // 8. แผนที่ Leaflet, อัปเดตหมุดเฉพาะจุดไม่รื้อ DOM, คงตำแหน่งเลื่อน Popup & Smart LOD รายสาขา
     // ========================================================================
     function isAnyEditModeActive() { return Boolean(scadaSettings.drawActive || moveState.active || pinMoveState.active); }
 
@@ -2188,13 +2785,16 @@ const simState = { active: false, basePins: [], workingPins: [], cloudSyncedReal
             return { mount: true, hiddenByLod: false };
         }
         if (paddedBounds && !paddedBounds.contains(marker.getLatLng())) return { mount: false, hiddenByLod: false };
-        if (lodMode === 'all' || hasSearchKw || scadaSettings.feederFilter !== 'ALL' || simState.active || totalPins < ADAPTIVE_LOD_MIN_PINS || (editModeOn && zoom >= 12)) {
+        if (lodMode === 'all' || hasSearchKw || scadaSettings.feederFilter !== 'ALL' || simState.active || isExternalSandboxActive() || totalPins < ADAPTIVE_LOD_MIN_PINS || (editModeOn && zoom >= 12)) {
             return { mount: true, hiddenByLod: false };
         }
-        const eqType = pin.scadaNode?.t || (isPinTTap(pin, labeledPlaces) ? 'TAP' : 'PIN'), st = pin.scadaNode?.st || 'C';
-        if (['RC', 'CB', 'VB', 'VS', 'VSC', 'S', 'GEN'].includes(eqType) || st === 'F') return { mount: true, hiddenByLod: false };
         const isTap = isPinTTap(pin, labeledPlaces);
-        if (zoom < 13) return (!Core?.ramIndex?.hasBackboneSwitches && eqType === 'PIN' && !isTap) ? { mount: true, hiddenByLod: false } : { mount: false, hiddenByLod: true };
+        const eqType = pin.scadaNode?.t || (isTap ? 'TAP' : 'PIN'), st = pin.scadaNode?.st || 'C';
+        if (['RC', 'CB', 'VB', 'VS', 'VSC', 'S', 'GEN'].includes(eqType) || st === 'F') return { mount: true, hiddenByLod: false };
+        const hasBranchBackbone = cachedTopology?.backboneCountByBranch
+            ? (cachedTopology.backboneCountByBranch.get(getPinOwnerGroup(pin)) || 0) > 0
+            : Boolean(Core?.ramIndex?.hasBackboneSwitches);
+        if (zoom < 13) return (!hasBranchBackbone && eqType === 'PIN' && !isTap) ? { mount: true, hiddenByLod: false } : { mount: false, hiddenByLod: true };
         if (zoom < 14 && isTap) return { mount: false, hiddenByLod: true };
         return { mount: true, hiddenByLod: false };
     }
@@ -2282,8 +2882,9 @@ const simState = { active: false, basePins: [], workingPins: [], cloudSyncedReal
         const cancelLp = () => { if (lpTimer) { clearTimeout(lpTimer); lpTimer = null; } lpStart = null; };
         const isMapInteractiveEl = (el) => Boolean(el?.closest?.('.leaflet-marker-icon, .leaflet-popup, .leaflet-control, button, a'));
         const triggerLongPressAt = (latlng) => {
-            if (!latlng || isAnyEditModeActive() || simState.active || isViewerRole() || !canCurrentUserEditScada() || Date.now() - lastLpMs < 900) return;
+            if (!latlng || isAnyEditModeActive() || simState.active || isExternalSandboxActive() || isViewerRole() || !canCurrentUserEditScada() || Date.now() - lastLpMs < 900) return;
             lastLpMs = Date.now();
+            if (!requireScadaTargetBranchForAdmin('ปักหมุดอุปกรณ์ใหม่บนแผนที่')) return;
             if (navigator.vibrate) { try { navigator.vibrate(60); } catch (e) {} }
             clearTempLongPressMarker();
             const ic = L.divIcon({ className: '', html: '<div style="width:32px;height:32px;border-radius:9999px;background:rgba(16,185,129,0.25);border:2px dashed #059669;display:flex;align-items:center;justify-content:center;"><span style="font-size:18px;">📍</span></div>', iconSize: [32, 32], iconAnchor: [16, 16] });
@@ -2338,7 +2939,6 @@ const simState = { active: false, basePins: [], workingPins: [], cloudSyncedReal
         });
         leafletMap.on('popupclose', () => { if (!isRebuildingUnifiedLines) setTimeout(restoreMapFloatingUiIfNoPopup, 60); });
 
-
         injectScadaToolbarUI(); updateMyGpsMarkerOnLeaflet(); renderLabeledPlacesList(true); scheduleUnifiedScadaRefresh();
         resumeActiveEquipMapNavIfNeeded(false);
     }
@@ -2370,6 +2970,10 @@ const simState = { active: false, basePins: [], workingPins: [], cloudSyncedReal
         );
     }
 
+    function buildPinBaseMetaSig(place, lat, lon) {
+        return `${place.name}|${place.note || ''}|${lat.toFixed(6)},${lon.toFixed(6)}|${getEffectivePinColorKey(place)}|${place.dueDate || ''}|${place.dueColor || ''}|${getPinOwnerGroup(place)}`;
+    }
+
     function buildPinPopupBaseHtml(place) {
         const safeId = escScadaJsAttr(place.id), lat = Number(place.lat).toFixed(6), lon = Number(place.lon).toFixed(6);
         const th = getPinColorTheme(getEffectivePinColorKey(place)), dueHtml = buildDueScheduleBadgeHtml(place);
@@ -2383,10 +2987,12 @@ const simState = { active: false, basePins: [], workingPins: [], cloudSyncedReal
         if (!mk || !mk.isPopupOpen?.()) return;
         const latestPin = labeledPlaces.find(p => p?.id === currentlyOpenPopupPinId);
         if (!latestPin) return;
+        const lat = parseFloat(latestPin.lat), lon = parseFloat(latestPin.lon);
         const nSt = cachedTopology?.nodeStates?.get(latestPin.id);
-        const popSig = `${latestPin.updatedAt || ''}:${getEffectivePinColorKey(latestPin)}:${getPinEffectiveDisplayHex(latestPin)}:${JSON.stringify(latestPin.scadaNode || null)}:${nSt?.energized}:${nSt?.isUnmonitored}:${nSt?.primarySource?.breakerId || ''}:${nSt?.primarySource?.km ?? ''}:${nSt?.physSource?.km ?? ''}:${nSt?.isParallel}:${nSt?.isTieTwoSources}:${nSt?.isBackfeed}:${nSt?.genSources?.length || 0}:${nSt?.terminalSources?.length || 0}:${simState.active}:${simState.steps.length}`;
+        const popSig = `${latestPin.updatedAt || ''}:${buildPinBaseMetaSig(latestPin, isNaN(lat) ? 0 : lat, isNaN(lon) ? 0 : lon)}:${getPinEffectiveDisplayHex(latestPin)}:${JSON.stringify(latestPin.scadaNode || null)}:${nSt?.energized}:${nSt?.isUnmonitored}:${nSt?.primarySource?.breakerId || ''}:${nSt?.primarySource?.km ?? ''}:${nSt?.physSource?.km ?? ''}:${nSt?.isParallel}:${nSt?.isTieTwoSources}:${nSt?.isBackfeed}:${nSt?.genSources?.length || 0}:${nSt?.terminalSources?.length || 0}:${simState.active}:${isExternalSandboxActive()}:${simState.steps.length}`;
         if (mk.__openPopSig === popSig) return;
         mk.__openPopSig = popSig;
+        if (!isNaN(lat) && !isNaN(lon)) mk.__baseMetaSig = buildPinBaseMetaSig(latestPin, lat, lon);
         const popObj = mk.getPopup?.();
         const prevScroll = popObj?.getElement?.()?.querySelector('.leaflet-popup-content')?.scrollTop || 0;
         mk.setPopupContent(buildPinPopupBaseHtml(latestPin));
@@ -2395,22 +3001,77 @@ const simState = { active: false, basePins: [], workingPins: [], cloudSyncedReal
         if (nextEl && prevScroll > 0) nextEl.scrollTop = prevScroll;
     }
 
+    // อัปเดตหมุดเฉพาะจุดที่เปลี่ยนเมื่อชุดรหัสหมุดเดิมไม่เปลี่ยน (ไม่สั่ง clearLayers รื้อ DOM พันจุดตอนกดสับสวิตช์/แขวน LOTO)
     function renderMarkersOnMap(filteredItems, autoFit = false, forceRedraw = false) {
         if (!leafletMap || !markersLayer) return;
         if (activeDragCleanupFn) { pendingRefreshAfterDrag = true; return; }
         const allBranchPins = labeledPlaces.filter(canCurrentUserSeeEquipPin);
         cachedTopology = computeUnifiedTopology(allBranchPins);
         const list = Array.isArray(filteredItems) ? filteredItems : filterBranchPinsByActiveFeeder(allBranchPins, cachedTopology);
-        const newSig = `${scadaSettings.feederFilter}||` + list.map(p => `${p.id}:${p.name}:${Number(p.lat).toFixed(6)}:${Number(p.lon).toFixed(6)}:${getEffectivePinColorKey(p)}:${getPinEffectiveDisplayHex(p)}:${p.dueDate || ''}:${p.dueColor || ''}:${p.note || ''}:${JSON.stringify(p.scadaNode || null)}`).join('|');
+        const newIdSetSig = `${scadaSettings.feederFilter}|${getActiveEquipScopeLabel()}||` + list.map(p => p.id).join('|');
 
-        if (!forceRedraw && !autoFit && newSig === lastRenderedMarkersSig) {
-            updatePinTooltipsVisibilityByZoom(); syncLodAndViewportMarkersNow();
-            refreshOpenPinPopupIfNeeded(); restoreMapFloatingUiIfNoPopup();
+        if (!forceRedraw && newIdSetSig === lastRenderedMarkersSig) {
+            const fitBoundsArr = [];
+            list.forEach(place => {
+                const lat = parseFloat(place.lat), lon = parseFloat(place.lon);
+                if (isNaN(lat) || isNaN(lon)) return;
+                fitBoundsArr.push([lat, lon]);
+                const poolEntry = lodPinPool.get(place.id);
+                if (poolEntry) poolEntry.place = place;
+                const mk = markerMapById[place.id];
+                if (!mk) return;
+
+                const llSig = `${lat.toFixed(6)},${lon.toFixed(6)}`;
+                if (mk.__llSig !== llSig) {
+                    mk.__llSig = llSig;
+                    mk.setLatLng([lat, lon]);
+                }
+
+                const nState = cachedTopology?.nodeStates?.get(place.id);
+                const icon = buildUnifiedNodeIcon(place, nState);
+                const icSig = `${icon.options.className || ''}::${icon.options.html || ''}`;
+                if (mk.__uniIconSig !== icSig) {
+                    mk.__uniIconSig = icSig;
+                    mk.options.icon = icon;
+                    if (mk._map) { mk._initIcon(); mk.update(); bindPinDragEventsOnMarker(place.id, mk); }
+                }
+
+                if (isPinTTap(place, labeledPlaces)) {
+                    if (mk.getTooltip()) mk.unbindTooltip();
+                } else {
+                    const tip = buildUnifiedTooltipHtml(place, nState);
+                    if (mk.getTooltip()) {
+                        if (mk.__uniTipSig !== tip) { mk.__uniTipSig = tip; mk.setTooltipContent(tip); }
+                    } else {
+                        mk.__uniTipSig = tip;
+                        mk.bindTooltip(tip, { permanent: true, direction: 'top', offset: [0, -26], className: 'labeled-pin-tooltip' });
+                    }
+                }
+
+                if (place.id !== currentlyOpenPopupPinId && !mk.isPopupOpen?.()) {
+                    const baseMetaSig = buildPinBaseMetaSig(place, lat, lon);
+                    if (mk.__baseMetaSig !== baseMetaSig) {
+                        mk.__baseMetaSig = baseMetaSig;
+                        mk.setPopupContent(buildPinPopupBaseHtml(place));
+                    }
+                }
+            });
+
+            updatePinTooltipsVisibilityByZoom();
+            syncLodAndViewportMarkersNow();
+            refreshOpenPinPopupIfNeeded();
+            restoreMapFloatingUiIfNoPopup();
+            if (autoFit && fitBoundsArr.length > 0 && leafletMap.getContainer()?.clientWidth > 0) {
+                leafletMap.fitBounds(fitBoundsArr, { padding: [35, 35], maxZoom: 16 });
+            }
             return;
         }
-        lastRenderedMarkersSig = newSig;
+        lastRenderedMarkersSig = newIdSetSig;
 
         const savedPopupId = currentlyOpenPopupPinId;
+        const prevOpenPopEl = savedPopupId ? markerMapById[savedPopupId]?.getPopup?.()?.getElement?.()?.querySelector('.leaflet-popup-content') : null;
+        const savedPopupScrollTop = prevOpenPopEl ? prevOpenPopEl.scrollTop : 0;
+
         isRebuildingUnifiedLines = true; markersLayer.clearLayers(); isRebuildingUnifiedLines = false;
         lodPinPool.clear(); markerMapById = {};
         const bounds = [];
@@ -2420,9 +3081,16 @@ const simState = { active: false, basePins: [], workingPins: [], cloudSyncedReal
             if (isNaN(lat) || isNaN(lon)) return;
             bounds.push([lat, lon]);
             const nState = cachedTopology?.nodeStates?.get(place.id);
-            const marker = L.marker([lat, lon], { icon: buildUnifiedNodeIcon(place, nState) });
+            const iconObj = buildUnifiedNodeIcon(place, nState);
+            const marker = L.marker([lat, lon], { icon: iconObj });
+            marker.__llSig = `${lat.toFixed(6)},${lon.toFixed(6)}`;
+            marker.__uniIconSig = `${iconObj.options.className || ''}::${iconObj.options.html || ''}`;
+            marker.__baseMetaSig = buildPinBaseMetaSig(place, lat, lon);
+
             if (!isPinTTap(place, labeledPlaces)) {
-                marker.bindTooltip(buildUnifiedTooltipHtml(place, nState), { permanent: true, direction: 'top', offset: [0, -26], className: 'labeled-pin-tooltip' });
+                const tipHtml = buildUnifiedTooltipHtml(place, nState);
+                marker.__uniTipSig = tipHtml;
+                marker.bindTooltip(tipHtml, { permanent: true, direction: 'top', offset: [0, -26], className: 'labeled-pin-tooltip' });
             }
             marker.bindPopup(buildPinPopupBaseHtml(place));
             marker.on('click', () => { if (scadaSettings.drawActive) { leafletMap.closePopup(); handlePinClickedInDrawMode(place.id); } });
@@ -2437,6 +3105,12 @@ const simState = { active: false, basePins: [], workingPins: [], cloudSyncedReal
         if (savedPopupId && markerMapById[savedPopupId]) {
             if (!markersLayer.hasLayer(markerMapById[savedPopupId])) { markersLayer.addLayer(markerMapById[savedPopupId]); bindPinDragEventsOnMarker(savedPopupId, markerMapById[savedPopupId]); }
             markerMapById[savedPopupId].openPopup();
+            if (savedPopupScrollTop > 0) {
+                setTimeout(() => {
+                    const nextPopEl = markerMapById[savedPopupId]?.getPopup?.()?.getElement?.()?.querySelector('.leaflet-popup-content');
+                    if (nextPopEl) nextPopEl.scrollTop = savedPopupScrollTop;
+                }, 40);
+            }
         } else if (savedPopupId) currentlyOpenPopupPinId = null;
         restoreMapFloatingUiIfNoPopup();
         if (autoFit && bounds.length > 0 && leafletMap.getContainer()?.clientWidth > 0) leafletMap.fitBounds(bounds, { padding: [35, 35], maxZoom: 16 });
@@ -2450,7 +3124,9 @@ const simState = { active: false, basePins: [], workingPins: [], cloudSyncedReal
         if (!leafletMap || visible.length === 0) return showToast('⚠️ ไม่มีหมุดอุปกรณ์ไฟฟ้าในวงจร/หมวดที่เลือก');
         renderMarkersOnMap(visible, false, false);
         const bounds = visible.map(p => [p.lat, p.lon]);
-        if (scadaSettings.feederFilter === 'ALL' && window.lastKnownTechCoords && window.isGpsTrackingEnabled) bounds.push([window.lastKnownTechCoords.lat, window.lastKnownTechCoords.lon]);
+        if (scadaSettings.feederFilter === 'ALL' && !isAdminGlobalScope() && window.lastKnownTechCoords && window.isGpsTrackingEnabled) {
+            bounds.push([window.lastKnownTechCoords.lat, window.lastKnownTechCoords.lon]);
+        }
         leafletMap.invalidateSize();
         leafletMap.fitBounds(bounds, { padding: [35, 35], maxZoom: 16 });
     }
@@ -2502,7 +3178,7 @@ const simState = { active: false, basePins: [], workingPins: [], cloudSyncedReal
         if (matches.length === 0) return showToast('⚠️ ไม่พบรหัสอุปกรณ์หรือเลข SCADA ID ที่ค้นหาในหมวด/วงจรนี้');
         if (window.innerWidth < 1024 && !isMapFullscreen) document.getElementById('labeledInteractiveMap')?.scrollIntoView({ behavior: 'smooth', block: 'center' });
         if (matches.length === 1) { focusSinglePinOnMap(matches[0].id); showToast(`🎯 พบอุปกรณ์: ${matches[0].name}`); }
-        else { renderMarkersOnMap(matches, true, true); showToast(`🗺️ แสดงผลการค้นหาบนแผนที่ ${matches.length} จุด`); }
+        else { renderMarkersOnMap(matches, true, false); showToast(`🗺️ แสดงผลการค้นหาบนแผนที่ ${matches.length} จุด`); }
     }
 
     function buildSingleEquipCardElement(item) {
@@ -2520,7 +3196,7 @@ const simState = { active: false, basePins: [], workingPins: [], cloudSyncedReal
 
         const card = document.createElement('div');
         card.className = `p-3 rounded-2xl border bg-white shadow-sm space-y-2 transition ${isCurNav ? 'border-blue-500 ring-2 ring-blue-100 bg-blue-50/30' : 'border-slate-200 hover:border-teal-300'}`;
-        card.innerHTML = `<div class="flex items-start justify-between gap-2"><div class="min-w-0 flex-1 space-y-0.5"><div class="flex items-center gap-1.5 flex-wrap"><span class="bg-teal-50 text-teal-800 border border-teal-200 text-[10px] font-bold px-1.5 py-0.5 rounded">🏢 ${escapeHtmlStr(getPinOwnerGroup(item))}</span><span class="border text-[10px] font-bold px-1.5 py-0.5 rounded ${th.badgeClass}">${th.dot} ${th.name}</span>${scBadges}${buildDueScheduleBadgeHtml(item)}<span class="font-bold text-slate-800 text-xs sm:text-sm break-words">⚡ ${escapeHtmlStr(item.name)}</span></div>${item.note ? `<div class="text-[11px] text-slate-500 break-words">📝 ${escapeHtmlStr(item.note)}</div>` : ''}<div class="flex flex-wrap items-center justify-between gap-2 pt-0.5"><span class="text-[10px] text-slate-400">📍 พิกัด: ${Number(item.lat).toFixed(6)}, ${Number(item.lon).toFixed(6)}</span><div class="equip-color-quick-row flex items-center gap-1 bg-slate-50 border border-slate-200 px-1.5 py-0.5 rounded-lg"><span class="text-[9px] text-slate-500 font-semibold">สีหมุด:</span>${colorBtns}</div></div></div><div class="shrink-0 flex items-center gap-1">${distBadge}<button type="button" onclick="deleteSingleLabeledPin('${safeId}')" class="equip-real-edit-btn text-slate-300 hover:text-rose-500 px-1 text-sm font-bold">&times;</button></div></div><div class="flex flex-wrap items-center justify-between gap-1.5 pt-1.5 border-t border-slate-100"><div class="flex flex-wrap gap-1.5"><button type="button" onclick="focusSinglePinOnMap('${safeId}')" class="bg-slate-100 hover:bg-slate-200 text-slate-700 px-2.5 py-1.5 rounded-xl text-[11px] font-bold">🎯 ดูบนแมพ</button><button type="button" onclick="openEquipPinModal('${safeId}')" class="equip-real-edit-btn bg-amber-50 hover:bg-amber-100 text-amber-800 border border-amber-200 px-2.5 py-1.5 rounded-xl text-[11px] font-bold">✏️ แก้ไข</button><button type="button" onclick="copyEquipPinToClipboard('${safeId}')" class="bg-indigo-600 hover:bg-indigo-700 text-white px-2.5 py-1.5 rounded-xl text-[11px] font-bold shadow-sm">📋 คัดลอก</button><button type="button" onclick="shareEquipPinToLine('${safeId}')" class="bg-[#00B900] hover:bg-[#009900] text-white px-2.5 py-1.5 rounded-xl text-[11px] font-bold shadow-sm">💬 แชร์ LINE</button></div><div class="flex gap-1.5">${!isViewerRole() ? `<button type="button" onclick="startLabeledPlaceNavigation('${safeId}', false)" class="bg-sky-50 hover:bg-sky-100 text-sky-700 border border-sky-200 px-2.5 py-1.5 rounded-xl text-[11px] font-bold">🚗 ${isCurNav ? 'อัปเดตเวลา' : 'กดออกเดินทาง'}</button>` : ''}<button type="button" onclick="startLabeledPlaceNavigation('${safeId}', true)" class="bg-blue-600 hover:bg-blue-700 text-white px-3 py-1.5 rounded-xl text-[11px] font-bold shadow-sm">🗺️ นำทาง Maps</button></div></div>`;
+        card.innerHTML = `<div class="flex items-start justify-between gap-2"><div class="min-w-0 flex-1 space-y-0.5"><div class="flex items-center gap-1.5 flex-wrap"><span class="bg-teal-50 text-teal-800 border border-teal-200 text-[10px] font-bold px-1.5 py-0.5 rounded">🏢 ${escapeHtmlStr(getPinOwnerGroup(item))}</span><span class="border text-[10px] font-bold px-1.5 py-0.5 rounded ${th.badgeClass}">${th.dot} ${th.name}</span>${scBadges}${buildDueScheduleBadgeHtml(item)}<span class="font-bold text-slate-800 text-xs sm:text-sm break-words">⚡ ${escapeHtmlStr(item.name)}</span></div>${item.note ? `<div class="text-[11px] text-slate-500 break-words">📝 ${escapeHtmlStr(item.note)}</div>` : ''}<div class="flex flex-wrap items-center justify-between gap-2 pt-0.5"><span class="text-[10px] text-slate-400">📍 พิกัด: ${Number(item.lat).toFixed(6)}, ${Number(item.lon).toFixed(6)}</span><div class="equip-color-quick-row flex items-center gap-1 bg-slate-50 border border-slate-200 px-1.5 py-0.5 rounded-lg"><span class="text-[9px] text-slate-500 font-semibold">สีหมุด:</span>${colorBtns}</div></div></div><div class="shrink-0 flex items-center gap-1">${distBadge}<button type="button" onclick="deleteSingleLabeledPin('${safeId}')" class="equip-real-edit-btn text-slate-300 hover:text-rose-500 px-1 text-sm font-bold">&times;</button></div></div><div class="flex flex-wrap items-center justify-between gap-1.5 pt-1.5 border-t border-slate-100"><div class="flex flex-wrap gap-1.5"><button type="button" onclick="focusSinglePinOnMap('${safeId}')" class="bg-slate-100 hover:bg-slate-200 text-slate-700 px-2.5 py-1.5 rounded-xl text-[11px] font-bold">🎯 ดูบนแมพ</button><button type="button" onclick="openEquipPinModal('${safeId}')" class="equip-real-edit-btn bg-amber-50 hover:bg-amber-100 text-amber-800 border border-amber-200 px-2.5 py-1.5 rounded-xl text-[11px] font-bold">✏️ แก้ไข</button><button type="button" onclick="copyEquipPinToClipboard('${safeId}')" class="bg-indigo-600 hover:bg-indigo-700 text-white px-2.5 py-1.5 rounded-xl text-[11px] font-bold shadow-sm">📋 คัดลอก</button><button type="button" onclick="shareEquipPinToLine('${safeId}')" class="bg-[#00B900] hover:bg-[#009900] text-white px-2.5 py-1.5 rounded-xl text-[11px] font-bold shadow-sm">💬 แชร์ LINE</button></div><div class="flex gap-1.5">${!isViewerRole() ? `<button type="button" onclick="startLabeledPlaceNavigation('${safeId}', false)" class="bg-sky-50 hover:bg-sky-100 text-sky-700 border border-sky-200 px-2.5 py-1.5 rounded-xl text-[11px] font-bold">🚗 ${isCurNav ? 'อัปเดตเวลา' : 'กดออกเดินทาง'}</button>` : ''}<button type="button" onclick="startLabeledPlaceNavigation('${safeId}', true)" class="bg-blue-600 hover:bg-blue-700 text-white px-3.5 py-1.5 rounded-xl text-[11px] font-bold shadow-sm">🗺️ นำทาง Maps</button></div></div>`;
         return card;
     }
 
@@ -2603,7 +3279,7 @@ const simState = { active: false, basePins: [], workingPins: [], cloudSyncedReal
     }
 
     // ========================================================================
-    // 9. เอนจินคำนวณการไหลของไฟ (BFS Topology + Memoization + เตือนไฟย้อน GEN)
+    // 9. เอนจินคำนวณการไหลของไฟ (BFS Topology + แยกเบรกเกอร์รายสาขา + ไล่สีรอบเดียวต่อท่อน)
     // ========================================================================
     function propagateColorToConnectedSystem(allPins, startNodeIds, newHex, options = {}) {
         const cleanHex = normHex(newHex);
@@ -2613,8 +3289,10 @@ const simState = { active: false, basePins: [], workingPins: [], cloudSyncedReal
         const pinById = new Map(), undirAdj = new Map();
         allPins.forEach(p => { if (p?.id && canCurrentUserSeeEquipPin(p)) { pinById.set(p.id, p); undirAdj.set(p.id, []); } });
         pinById.forEach(p => {
+            const pGrp = getPinOwnerGroup(p);
             (p.scadaLines || []).forEach((lineObj, edgeIdx) => {
-                if (!lineObj || !pinById.has(lineObj.to)) return;
+                const dstPin = pinById.get(lineObj?.to);
+                if (!lineObj || !dstPin || getPinOwnerGroup(dstPin) !== pGrp) return;
                 undirAdj.get(p.id).push({ neighborId: lineObj.to, ownerPin: p, lineObj, edgeIdx });
                 undirAdj.get(lineObj.to).push({ neighborId: p.id, ownerPin: p, lineObj, edgeIdx });
             });
@@ -2655,10 +3333,21 @@ const simState = { active: false, basePins: [], workingPins: [], cloudSyncedReal
         }
 
         const visited = new Set(validStarts), queue = [...validStarts];
+        const seenEdgeKeys = new Set(), dirtyOwnerPins = new Set();
         let touchedEdges = 0;
+
         if (options.directFromPinId && options.directEdgeIdx != null) {
             const dOwner = pinById.get(options.directFromPinId), dEdge = dOwner?.scadaLines?.[options.directEdgeIdx];
-            if (dEdge) { dEdge.col = cleanHex; delete dEdge.customSingleCol; delete dEdge.customOwnerBrk; dOwner.updatedAt = nextPinUpdatedIso(dOwner); touchedEdges++; }
+            if (dEdge) {
+                seenEdgeKeys.add(`${dOwner.id}__${options.directEdgeIdx}`);
+                if (normHex(dEdge.col) !== cleanHex || dEdge.customSingleCol || dEdge.customOwnerBrk) {
+                    dEdge.col = cleanHex;
+                    delete dEdge.customSingleCol;
+                    delete dEdge.customOwnerBrk;
+                    dirtyOwnerPins.add(dOwner);
+                }
+                touchedEdges++;
+            }
         }
 
         for (let head = 0; head < queue.length; head++) {
@@ -2669,15 +3358,29 @@ const simState = { active: false, basePins: [], workingPins: [], cloudSyncedReal
             if (isBrk && curId !== allowedBrkId && !startSet.has(curId)) continue;
             if (!crossOpen && st !== 'C' && !(isSingleDirectEdit && isBrk && startSet.has(curId))) continue;
 
-            (undirAdj.get(curId) || []).forEach(({ neighborId, ownerPin, lineObj }) => {
+            (undirAdj.get(curId) || []).forEach(({ neighborId, ownerPin, lineObj, edgeIdx }) => {
                 if (!crossOpen && lineObj.off) return;
                 const nb = pinById.get(neighborId); if (!nb) return;
-                lineObj.col = cleanHex; delete lineObj.customSingleCol; delete lineObj.customOwnerBrk;
-                ownerPin.updatedAt = nextPinUpdatedIso(ownerPin); touchedEdges++;
+                const eKey = `${ownerPin.id}__${edgeIdx}`;
+                if (!seenEdgeKeys.has(eKey)) {
+                    seenEdgeKeys.add(eKey);
+                    if (normHex(lineObj.col) !== cleanHex || lineObj.customSingleCol || lineObj.customOwnerBrk) {
+                        lineObj.col = cleanHex;
+                        delete lineObj.customSingleCol;
+                        delete lineObj.customOwnerBrk;
+                        dirtyOwnerPins.add(ownerPin);
+                    }
+                    touchedEdges++;
+                }
                 if (isBreakerType(nb.scadaNode?.t) && neighborId !== allowedBrkId && !startSet.has(neighborId)) return;
                 if (!visited.has(neighborId)) { visited.add(neighborId); queue.push(neighborId); }
             });
         }
+
+        // ประทับเวลา updatedAt เพียงครั้งเดียวต่อหมุดที่สายไฟเปลี่ยนจริง ไม่บวกเวลาซ้อนทบไปอนาคต
+        dirtyOwnerPins.forEach(ownerPin => {
+            ownerPin.updatedAt = nextPinUpdatedIso(ownerPin, 50);
+        });
         return touchedEdges;
     }
 
@@ -2700,8 +3403,8 @@ const simState = { active: false, basePins: [], workingPins: [], cloudSyncedReal
         });
     };
 
-        function buildTopologyMemoSig(pins) {
-        let sig = `${getTodayLocalIso()}|${pins.length}`;
+    function buildTopologyMemoSig(pins) {
+        const parts = [`${getTodayLocalIso()}|${pins.length}`];
         for (let i = 0; i < pins.length; i++) {
             const p = pins[i];
             if (!p) continue;
@@ -2722,12 +3425,12 @@ const simState = { active: false, basePins: [], workingPins: [], cloudSyncedReal
                     lnSig += `${l.to},${l.fd || ''},${l.col || ''},${l.st || ''},${l.lb || ''},${l.side || 0},${l.off || 0},${l.jp || 0},${l.jf || 0},${l.cat || 0},${l.customSingleCol || 0},[${wSig}]|`;
                 }
             }
-            sig += `||${p.id}:${p.name}:${p.lat}:${p.lon}:${p.updatedAt || ''}:${p.pinColor || ''}:${p.dueDate || ''}:${p.dueColor || ''}:${p.isTTap ? 1 : 0}:${nd ? `${nd.t},${nd.st},${nd.id || ''},${nd.fd || ''},${nd.col || ''},${nd.lk || ''},${nd.loto || ''},${nd.swAt || ''}` : ''}:${lnSig}`;
+            parts.push(`${p.id}:${p.ownerGroup || ''}:${p.name}:${p.lat}:${p.lon}:${p.updatedAt || ''}:${p.pinColor || ''}:${p.dueDate || ''}:${p.dueColor || ''}:${p.isTTap ? 1 : 0}:${nd ? `${nd.t},${nd.st},${nd.id || ''},${nd.fd || ''},${nd.col || ''},${nd.lk || ''},${nd.loto || ''},${nd.swAt || ''}` : ''}:${lnSig}`);
         }
-        return sig;
+        return parts.join('||');
     }
 
-                                                                                                function sortPhysBrkSources(arr, targetFd) {
+    function sortPhysBrkSources(arr, targetFd) {
         return arr.sort((a, b) => {
             const aZero = a.openCrossed === 0 ? 1 : 0;
             const bZero = b.openCrossed === 0 ? 1 : 0;
@@ -2746,6 +3449,7 @@ const simState = { active: false, basePins: [], workingPins: [], cloudSyncedReal
         if (topoMemoMap.has(memoSig)) return topoMemoMap.get(memoSig);
 
         const pinMap = new Map(pins.map(p => [p.id, p])), adjMap = new Map(), edgesList = [], feedersSet = new Set();
+        const breakersCountByBranch = new Map(), backboneCountByBranch = new Map();
         pins.forEach(p => { adjMap.set(p.id, []); if (p.scadaNode?.fd) feedersSet.add(p.scadaNode.fd); });
 
         const firstIncidentWireCol = new Map(), fallbackIncidentWireCol = new Map(), firstIncidentWireFd = new Map();
@@ -2780,16 +3484,21 @@ const simState = { active: false, basePins: [], workingPins: [], cloudSyncedReal
 
         const rawNodes = new Map(), allBreakers = [], closedBreakers = [], closedGens = [];
         pins.forEach(p => {
+            const pGrp = getPinOwnerGroup(p);
             const eqType = p?.scadaNode?.t || (isPinTTap(p, pins) ? 'TAP' : 'PIN');
             const st = isSwitchableScadaType(eqType) ? ((p?.scadaNode?.st === 'O' || p?.scadaNode?.st === 'F') ? p.scadaNode.st : 'C') : 'C';
-            rawNodes.set(p.id, { pin: p, eqType, st, conductingMap: new Map(), terminalMap: new Map(), genConductingMap: new Map(), physMap: new Map() });
+            if (['RC', 'CB', 'VB', 'VS', 'VSC', 'S', 'GEN'].includes(eqType)) {
+                backboneCountByBranch.set(pGrp, (backboneCountByBranch.get(pGrp) || 0) + 1);
+            }
+            rawNodes.set(p.id, { pin: p, ownerGroup: pGrp, eqType, st, conductingMap: new Map(), terminalMap: new Map(), genConductingMap: new Map(), physMap: new Map() });
             if (isBreakerType(eqType)) {
+                breakersCountByBranch.set(pGrp, (breakersCountByBranch.get(pGrp) || 0) + 1);
                 const ownActiveOut = (p.scadaLines || []).find(l => l && !l.customSingleCol && !l.off && normHex(l.col));
                 const ownAnyOut = (p.scadaLines || []).find(l => l && normHex(l.col));
                 const fd = normFd(p.scadaNode?.fd) || inferFeederFromCode(p.name) || normFd(ownActiveOut?.fd || ownAnyOut?.fd) || firstIncidentWireFd.get(p.id) || '';
                 if (fd) feedersSet.add(fd);
                 const wireColor = normHex(ownActiveOut?.col) || firstIncidentWireCol.get(p.id) || normHex(ownAnyOut?.col) || fallbackIncidentWireCol.get(p.id) || null;
-                const brk = { breakerId: p.id, name: p.name || 'CB', feeder: fd, wireColor, color: wireColor || '#10b981', st, fullTitle: fd ? `${p.name || 'CB'} (${fd})` : (p.name || 'CB') };
+                const brk = { breakerId: p.id, name: p.name || 'CB', feeder: fd, wireColor, color: wireColor || '#10b981', st, ownerGroup: pGrp, fullTitle: fd ? `${p.name || 'CB'} (${fd})` : (p.name || 'CB') };
                 allBreakers.push(brk); if (st === 'C') closedBreakers.push(brk);
             } else if (eqType === 'GEN' && st === 'C') {
                 closedGens.push({ genId: p.id, name: p.name || 'GEN', feeder: normFd(p.scadaNode?.fd) || '' });
@@ -2931,16 +3640,17 @@ const simState = { active: false, basePins: [], workingPins: [], cloudSyncedReal
                 return;
             }
             const prim = sources[0], pDist = entry.physDistByBrk.get(prim.breakerId) ?? 999999;
+            const entryOwnerGrp = getPinOwnerGroup(entry.fromPin);
             const isBackfeed = Boolean(
-                (eFd && prim.feeder && eFd !== prim.feeder && allBreakers.some(b => b.breakerId !== prim.breakerId && b.feeder === eFd && !entry.sourcesMap.has(b.breakerId))) ||
-                (!entry.edge.customSingleCol && prim.wireColor && savedCol !== prim.wireColor && allBreakers.some(b => b.breakerId !== prim.breakerId && b.wireColor === savedCol && !entry.sourcesMap.has(b.breakerId) && !(eFd && prim.feeder && eFd === prim.feeder) && (entry.physDistByBrk.get(b.breakerId) ?? Infinity) < pDist))
+                (eFd && prim.feeder && eFd !== prim.feeder && allBreakers.some(b => b.ownerGroup === entryOwnerGrp && b.breakerId !== prim.breakerId && b.feeder === eFd && !entry.sourcesMap.has(b.breakerId))) ||
+                (!entry.edge.customSingleCol && prim.wireColor && savedCol !== prim.wireColor && allBreakers.some(b => b.ownerGroup === entryOwnerGrp && b.breakerId !== prim.breakerId && b.wireColor === savedCol && !entry.sourcesMap.has(b.breakerId) && !(eFd && prim.feeder && eFd === prim.feeder) && (entry.physDistByBrk.get(b.breakerId) ?? Infinity) < pDist))
             );
             const isEdgeParallel = Boolean(sources.length > 1 && !trimmedEdges.has(entry.edgeKey) && condAdj.has(entry.fromId) && condAdj.has(entry.toId) && hasDistinctBrkPair(reachBrksWithout(entry.fromId, entry.toId, entry.edgeKey), reachBrksWithout(entry.toId, entry.fromId, entry.edgeKey)));
             const dispCol = (isBackfeed && !entry.edge.customSingleCol && prim.wireColor) ? prim.wireColor : savedCol;
             edgeStates.set(entry.edgeKey, { ...entry, energized: true, color: dispCol, savedColor: savedCol, primarySource: prim, physSource, sources: isEdgeParallel ? sources : [prim], genSources, isBackfeed, isParallel: isEdgeParallel });
         });
 
-        const nodeStates = new Map(), noBreakerInMap = allBreakers.length === 0;
+        const nodeStates = new Map();
         let energizedNodes = 0, deenergizedNodes = 0;
         rawNodes.forEach((tr, pinId) => {
             const nFd = normFd(tr.pin.scadaNode?.fd) || inferFeederFromCode(tr.pin.name);
@@ -2949,17 +3659,19 @@ const simState = { active: false, basePins: [], workingPins: [], cloudSyncedReal
             const physSource = sortPhysBrkSources(Array.from(tr.physMap.values()), nFd)[0] || null;
             const genSources = Array.from(tr.genConductingMap.values()).sort((a, b) => a.dist - b.dist);
             const ownPinHex = getPinEffectiveDisplayHex(tr.pin), hasNoWire = (adjMap.get(pinId)?.length || 0) === 0;
+            const branchHasBreaker = (breakersCountByBranch.get(tr.ownerGroup) || 0) > 0;
+            const noBreakerInBranch = !branchHasBreaker && cond.length === 0 && term.length === 0;
 
             if (isBreakerType(tr.eqType)) {
                 if (tr.st === 'C') energizedNodes++; else deenergizedNodes++;
                 const openBrkHasBackfeed = tr.st !== 'C' && term.length > 0;
                 nodeStates.set(pinId, { eqType: tr.eqType, st: tr.st, energized: tr.st === 'C', isStandalonePin: false, isUnmonitored: false, hasStandbyPower: openBrkHasBackfeed, primaryColor: ownPinHex, secondaryColor: term[0]?.wireColor || null, primarySource: cond[0] || term[0] || null, physSource, conductingSources: cond, terminalSources: term, genSources, isParallel: cond.length > 1, isTieTwoSources: openBrkHasBackfeed, isBackfeed: false });
-            } else if (hasNoWire || noBreakerInMap) {
+            } else if (hasNoWire || noBreakerInBranch) {
                 nodeStates.set(pinId, { eqType: tr.eqType, st: tr.st, energized: false, isStandalonePin: tr.eqType === 'PIN' && hasNoWire, isUnmonitored: true, hasStandbyPower: false, primaryColor: ownPinHex, secondaryColor: null, primarySource: null, physSource: null, conductingSources: [], terminalSources: [], genSources, isParallel: false, isTieTwoSources: false, isBackfeed: false });
             } else if (cond.length > 0) {
                 energizedNodes++;
                 const prim = cond[0], expFd = normFd(tr.pin.scadaNode?.fd);
-                const isBf = Boolean(expFd && prim.feeder && expFd !== prim.feeder && allBreakers.some(b => b.breakerId !== prim.breakerId && b.feeder === expFd && !tr.conductingMap.has(b.breakerId)));
+                const isBf = Boolean(expFd && prim.feeder && expFd !== prim.feeder && allBreakers.some(b => b.ownerGroup === tr.ownerGroup && b.breakerId !== prim.breakerId && b.feeder === expFd && !tr.conductingMap.has(b.breakerId)));
                 let isNodeParallel = false, secCol = null;
                 if (cond.length > 1 && !trimmedNodes.has(pinId) && condAdj.has(pinId)) {
                     const branchSets = [];
@@ -2983,12 +3695,16 @@ const simState = { active: false, basePins: [], workingPins: [], cloudSyncedReal
             }
         });
 
-        const result = { pinMap, nodeStates, edgeStates, edgesList, feedersSet, stats: { totalBreakers: allBreakers.length, closedBreakers: closedBreakers.length, totalEdges: edgesList.length, energizedNodes, deenergizedNodes } };
+        const result = {
+            pinMap, nodeStates, edgeStates, edgesList, feedersSet,
+            breakersCountByBranch, backboneCountByBranch,
+            stats: { totalBreakers: allBreakers.length, closedBreakers: closedBreakers.length, totalEdges: edgesList.length, energizedNodes, deenergizedNodes }
+        };
         if (topoMemoMap.size >= 4) topoMemoMap.delete(topoMemoMap.keys().next().value);
         topoMemoMap.set(memoSig, result);
         return result;
     }
-    
+
     function buildUnifiedNodeIcon(pin, nState) {
         const nd = pin?.scadaNode || {}, eqType = nState?.eqType || nd.t || (isPinTTap(pin, labeledPlaces) ? 'TAP' : 'PIN');
         const st = nState?.st || (isSwitchableScadaType(eqType) && (nd.st === 'O' || nd.st === 'F') ? nd.st : 'C');
@@ -3161,13 +3877,13 @@ const simState = { active: false, basePins: [], workingPins: [], cloudSyncedReal
     // ========================================================================
     // 10. เรนเดอร์เส้นสายส่งลง Canvas + บอลลูนชี้สายแสดงวงจรรับไฟจริง & ระยะสาย
     // ========================================================================
-        function buildWireHoverTooltipHtml(entry, eState, distKm) {
+    function buildWireHoverTooltipHtml(entry, eState, distKm) {
         const { fromPin, toPin, edge } = entry;
         const lineFd = normFd(edge.fd) || '-';
         const isUg = edge.st === 'ug';
         const dotCol = eState.energized ? eState.color : '#94a3b8';
         let statusLine = '';
-        
+
         if (entry.off) {
             statusLine = `<span style="color:#fda4af;font-weight:800;">🔌 จำลองปลดสาย (ไม่มีไฟ)</span> <span style="color:#94a3b8;">• สายประจำวงจร ${escapeHtmlStr(lineFd)}</span>`;
         } else if (!eState.energized) {
@@ -3193,28 +3909,28 @@ const simState = { active: false, basePins: [], workingPins: [], cloudSyncedReal
                 statusLine += ` <span style="color:#fde047;">• Ⓖ มี GEN พ่วง</span>`;
             }
         }
-        
+
         const liveBrk = eState.energized ? eState.primarySource : null;
         const refBrk = liveBrk || eState.physSource;
-        const relayLine = (refBrk && refBrk.nearKm != null) ?
-            `<div style="color:${liveBrk ? '#fde047' : '#7dd3fc'};font-size:10px;margin-top:1px;">🎯 ${liveBrk ? `สะสมจาก ${escapeHtmlStr(liveBrk.name)}` : `ระยะสายจาก ${escapeHtmlStr(refBrk.name)} (เทียบรีเลย์)`}: <b>${escapeHtmlStr(formatRelayKmSpan(refBrk.nearKm, refBrk.farKm))}</b></div>` :
-            '';
-        
+        const relayLine = (refBrk && refBrk.nearKm != null)
+            ? `<div style="color:${liveBrk ? '#fde047' : '#7dd3fc'};font-size:10px;margin-top:1px;">🎯 ${liveBrk ? `สะสมจาก ${escapeHtmlStr(liveBrk.name)}` : `ระยะสายจาก ${escapeHtmlStr(refBrk.name)} (เทียบรีเลย์)`}: <b>${escapeHtmlStr(formatRelayKmSpan(refBrk.nearKm, refBrk.farKm))}</b></div>`
+            : '';
+
         const specText = `${isUg ? '╍ UG.' : '⎯ OH'}${edge.lb ? ' ' + escapeHtmlStr(edge.lb) : ''}`;
         return `<div><span style="display:inline-block;width:8px;height:8px;border-radius:9999px;background:${escapeHtmlStr(dotCol)};border:1px solid #fff;margin-right:5px;vertical-align:middle;"></span>${statusLine}</div><div style="color:#cbd5e1;font-size:10px;margin-top:1px;">📍 ${escapeHtmlStr(fromPin.name)} ➔ ${escapeHtmlStr(toPin.name)} • ${specText} • 📏 ท่อนนี้: <b>${escapeHtmlStr(formatWireLengthText(distKm))}</b></div>${relayLine}`;
     }
-    
+
     function buildEdgeRelayDistanceHtml(entry, eState, clickLLOpt = null) {
         const liveBrk = eState.energized ? eState.primarySource : null;
         const refBrk = liveBrk || eState.physSource;
         if (!refBrk || refBrk.nearKm == null) return '';
-        
+
         const spanTxt = formatRelayKmSpan(refBrk.nearKm, refBrk.farKm);
         const clickKm = clickLLOpt ? calcClickedWireCumKm(entry, refBrk, clickLLOpt) : null;
-        const titlePrefix = liveBrk ?
-            (eState.isBackfeed ? `🎯 สะสมจาก ${escapeHtmlStr(liveBrk.name)} (จ่ายย้อน)` : `🎯 สะสมจาก ${escapeHtmlStr(liveBrk.name)}`) :
-            `🎯 ระยะสายจาก ${escapeHtmlStr(refBrk.name)} (เทียบรีเลย์)`;
-        
+        const titlePrefix = liveBrk
+            ? (eState.isBackfeed ? `🎯 สะสมจาก ${escapeHtmlStr(liveBrk.name)} (จ่ายย้อน)` : `🎯 สะสมจาก ${escapeHtmlStr(liveBrk.name)}`)
+            : `🎯 ระยะสายจาก ${escapeHtmlStr(refBrk.name)} (เทียบรีเลย์)`;
+
         let extraHtml = '';
         if (clickKm !== null) {
             extraHtml += `<div class="text-[10.5px] text-amber-900 font-extrabold pt-0.5 border-t border-amber-200/80 flex items-center justify-between gap-1"><span>📍 จุดที่แตะห่าง ${escapeHtmlStr(refBrk.name)}:</span><span>${escapeHtmlStr(formatRelayKmSingle(clickKm))}</span></div>`;
@@ -3226,17 +3942,13 @@ const simState = { active: false, basePins: [], workingPins: [], cloudSyncedReal
             const normClickKm = clickLLOpt ? calcClickedWireCumKm(entry, eState.physSource, clickLLOpt) : null;
             extraHtml += `<div class="text-[10px] text-slate-600">📏 ผังปกติจาก ${escapeHtmlStr(eState.physSource.name)}: <b>${escapeHtmlStr(normClickKm !== null ? formatRelayKmSingle(normClickKm) : formatRelayKmSpan(eState.physSource.nearKm, eState.physSource.farKm))}</b></div>`;
         }
-        
+
         return `<div class="p-1.5 rounded-lg bg-amber-50/90 border border-amber-300 text-amber-950 space-y-0.5 text-[10.5px]"><div class="flex items-center justify-between gap-1"><span class="font-bold">${titlePrefix}:</span><span class="font-extrabold text-amber-900">${escapeHtmlStr(spanTxt)}</span></div>${extraHtml}</div>`;
     }
+
     let lastRenderedLinesSig = '';
-    let lastSyncedStorageSig = '';
     let edgeSharedPopup = null;
     let isSwitchingSharedEdgePopup = false;
-
-        function getEquipStorageSyncSig() {
-        return `${localStorage.getItem(STORAGE_KEY_LABELS) || ''}||${localStorage.getItem(STORAGE_KEY_DELETED_LABELS) || ''}||${localStorage.getItem(STORAGE_KEY_DELETED_AUDIT_LOGS) || ''}||${clearedAuditLogsTimestamp}||${getActiveEquipScopeLabel()}`;
-    }
 
     function canUseDesktopWireHover() {
         try {
@@ -3260,7 +3972,7 @@ const simState = { active: false, basePins: [], workingPins: [], cloudSyncedReal
     }
 
     function buildLinesRenderSig(pins, zoom) {
-        let sig = `${zoom}|${scadaSettings.showLines ? 1 : 0}|${scadaSettings.lineWeight}|${scadaSettings.feederFilter}|${scadaSettings.antiOverlap ? 1 : 0}|${scadaSettings.autoJumper ? 1 : 0}|${scadaSettings.jumperScale}|${simState.active ? 1 : 0}|${getTodayLocalIso()}|${pins.length}`;
+        const parts = [`${zoom}|${scadaSettings.showLines ? 1 : 0}|${scadaSettings.lineWeight}|${scadaSettings.feederFilter}|${scadaSettings.antiOverlap ? 1 : 0}|${scadaSettings.autoJumper ? 1 : 0}|${scadaSettings.jumperScale}|${(simState.active || isExternalSandboxActive()) ? 1 : 0}|${getTodayLocalIso()}|${pins.length}`];
         for (let i = 0; i < pins.length; i++) {
             const p = pins[i];
             if (!p) continue;
@@ -3281,9 +3993,9 @@ const simState = { active: false, basePins: [], workingPins: [], cloudSyncedReal
                     lnSig += `${l.to},${l.fd || ''},${l.col || ''},${l.st || ''},${l.lb || ''},${l.side || 0},${l.off || 0},${l.jp || 0},${l.jf || 0},${l.cat || 0},${l.customSingleCol || 0},[${wSig}]|`;
                 }
             }
-            sig += `||${p.id}:${p.name}:${p.lat}:${p.lon}:${p.pinColor || ''}:${p.dueDate || ''}:${p.dueColor || ''}:${p.isTTap ? 1 : 0}:${nd ? `${nd.t},${nd.st},${nd.id || ''},${nd.fd || ''},${nd.col || ''},${nd.lk || ''},${nd.loto || ''},${nd.swAt || ''}` : ''}:${lnSig}`;
+            parts.push(`${p.id}:${p.ownerGroup || ''}:${p.name}:${p.lat}:${p.lon}:${p.pinColor || ''}:${p.dueDate || ''}:${p.dueColor || ''}:${p.isTTap ? 1 : 0}:${nd ? `${nd.t},${nd.st},${nd.id || ''},${nd.fd || ''},${nd.col || ''},${nd.lk || ''},${nd.loto || ''},${nd.swAt || ''}` : ''}:${lnSig}`);
         }
-        return sig;
+        return parts.join('||');
     }
 
     function scheduleUnifiedScadaRefresh() {
@@ -3295,7 +4007,7 @@ const simState = { active: false, basePins: [], workingPins: [], cloudSyncedReal
     function renderUnifiedScadaMap(forceRedraw = false) {
         if (activeDragCleanupFn) { pendingRefreshAfterDrag = true; return; }
         loadStoredLabeledPlaces();
-        if (!simState.active) lastSyncedStorageSig = getEquipStorageSyncSig();
+        if (!simState.active && !isExternalSandboxActive()) markStorageRefsSynced();
         const pins = labeledPlaces.filter(canCurrentUserSeeEquipPin);
         cachedTopology = computeUnifiedTopology(pins);
 
@@ -3417,12 +4129,12 @@ const simState = { active: false, basePins: [], workingPins: [], cloudSyncedReal
             const genAlertHtml = (!entry.off && eState.genSources?.length > 0) ? `<div class="p-1.5 rounded-lg ${eState.energized ? 'bg-amber-50 border border-amber-300 text-amber-900' : 'bg-rose-50 border border-rose-300 text-rose-800'} text-[10px] font-bold">⚠️ ${eState.energized ? 'มีแหล่งจ่าย GEN พ่วงในระบบ:' : 'ระวังไฟย้อนจาก GEN ในโซนปลดไฟ:'} ${escapeHtmlStr(eState.genSources.map(g => g.name).join(', '))}</div>` : '';
             const lMode = edge.jp === 1 ? 'โค้งบน' : (edge.jp === -1 ? 'ลอดล่าง' : 'อัตโนมัติ');
 
-                        const simEdgeHtml = simState.active ?
-                `<div class="scada-sim-edge-btn mt-1.5 p-2 rounded-xl bg-purple-950 border border-purple-400"><button type="button" onclick="simulateEdgePowerToggle('${sFromId}',${edgeIdx})" class="w-full py-1.5 px-2.5 rounded-lg font-extrabold text-[11px] ${entry.off ? 'bg-emerald-500 text-slate-950' : 'bg-amber-400 text-slate-950'}">🧪 ${entry.off ? 'ซ้อมต่อสายไฟช่วงนี้คืน' : 'ซ้อมปลดสายไฟช่วงนี้'}</button></div>` :
-                '';
-            
-                        const makeEdgePopupHtml = (clickLLOpt = null) => `<div style="font-family:'Prompt',sans-serif;min-width:250px;" class="space-y-1.5 text-xs"><div class="flex justify-between items-center gap-1"><span class="px-2 py-0.5 rounded font-extrabold text-white text-[10px]" style="background:${escapeHtmlStr(eState.energized ? eState.color : eState.savedColor)}">${escapeHtmlStr(headerCircuitTitle)}</span>${stBdg}</div><div class="font-bold text-slate-800">${escapeHtmlStr(fromPin.name)} ➔ ${escapeHtmlStr(toPin.name)}</div>${srcTxt}${genAlertHtml}<div class="text-[11px] text-slate-600 flex flex-wrap items-center justify-between gap-1 bg-slate-50 px-2 py-1 rounded-lg border border-slate-200"><span>${isUg ? '╍ UG.' : '⎯ OH'} ${edge.lb ? `• <b>${escapeHtmlStr(edge.lb)}</b>` : ''}</span><span class="font-bold text-teal-800">📏 ท่อนนี้: ${escapeHtmlStr(distLabel)}</span></div>${buildEdgeRelayDistanceHtml(entry, eState, clickLLOpt)}${simEdgeHtml}<div class="scada-edit-only pt-1.5 border-t border-slate-200 grid grid-cols-2 gap-1"><button type="button" onclick="startInteractiveWireMove('${sFromId}', ${edgeIdx})" class="col-span-2 bg-gradient-to-r from-sky-600 to-cyan-600 text-white py-1.5 px-2 rounded-lg font-extrabold text-[10px]">✋ จับขยับ / ดัดแนวสายไฟเส้นนี้</button><button type="button" onclick="openScadaColorPaletteModal('edge', '${sFromId}', ${edgeIdx})" class="col-span-2 bg-gradient-to-r from-indigo-600 to-purple-600 text-white py-1.5 px-2 rounded-lg font-extrabold text-[10px]">🎨 เปลี่ยนสีสายไฟ (แยกจากสีหมุด)</button><button type="button" onclick="cycleScadaEdgeJumpLayer('${sFromId}', ${edgeIdx})" class="bg-teal-50 text-teal-800 border border-teal-200 py-1 px-2 rounded-lg font-bold text-[10px]">⌒ ชั้น: ${lMode}</button><button type="button" onclick="flipScadaEdgeJumpDir('${sFromId}', ${edgeIdx})" class="bg-teal-50 text-teal-800 border border-teal-200 py-1 px-2 rounded-lg font-bold text-[10px]">🔄 กลับโค้ง</button><button type="button" onclick="createTTapOnScadaEdge('${sFromId}', ${edgeIdx})" class="col-span-2 bg-indigo-50 text-indigo-700 border border-indigo-200 py-1 px-2 rounded-lg font-bold text-[10px]">✂️ แทปสาย (T-Tap) / แยกวงจรตรงนี้</button><button type="button" onclick="toggleScadaEdgePower('${sFromId}', ${edgeIdx})" class="bg-slate-100 text-slate-800 py-1 px-2 rounded-lg font-bold text-[10px]">${entry.off ? '⚡ ต่อสายคืน' : '🔌 จำลองปลดสาย'}</button><button type="button" onclick="toggleScadaEdgeUgStyle('${sFromId}', ${edgeIdx})" class="bg-sky-50 text-sky-800 py-1 px-2 rounded-lg font-bold text-[10px]">🔄 OH / UG.</button><button type="button" onclick="cycleScadaEdgeSide('${sFromId}', ${edgeIdx})" class="bg-emerald-50 text-emerald-800 py-1 px-2 rounded-lg font-bold text-[10px]">↔️ สลับฝั่งขนาน (${Math.abs(laneOffset) > 0.3 ? `${laneOffset.toFixed(1)}px` : 'กลาง'})</button><button type="button" onclick="straightenScadaEdge('${sFromId}', ${edgeIdx})" class="bg-amber-50 text-amber-800 py-1 px-2 rounded-lg font-bold text-[10px]">📐 เส้นตรง</button><button type="button" onclick="deleteScadaEdge('${sFromId}', ${edgeIdx})" class="col-span-2 bg-rose-50 text-rose-600 py-1 px-2 rounded-lg font-bold text-[10px]">🗑️ ลบเส้นสายไฟช่วงนี้</button></div></div>`;
-            
+            const simEdgeHtml = simState.active
+                ? `<div class="scada-sim-edge-btn mt-1.5 p-2 rounded-xl bg-purple-950 border border-purple-400"><button type="button" onclick="simulateEdgePowerToggle('${sFromId}',${edgeIdx})" class="w-full py-1.5 px-2.5 rounded-lg font-extrabold text-[11px] ${entry.off ? 'bg-emerald-500 text-slate-950' : 'bg-amber-400 text-slate-950'}">🧪 ${entry.off ? 'ซ้อมต่อสายไฟช่วงนี้คืน' : 'ซ้อมปลดสายไฟช่วงนี้'}</button></div>`
+                : '';
+
+            const makeEdgePopupHtml = (clickLLOpt = null) => `<div style="font-family:'Prompt',sans-serif;min-width:250px;" class="space-y-1.5 text-xs"><div class="flex justify-between items-center gap-1"><span class="px-2 py-0.5 rounded font-extrabold text-white text-[10px]" style="background:${escapeHtmlStr(eState.energized ? eState.color : eState.savedColor)}">${escapeHtmlStr(headerCircuitTitle)}</span>${stBdg}</div><div class="font-bold text-slate-800">${escapeHtmlStr(fromPin.name)} ➔ ${escapeHtmlStr(toPin.name)}</div>${srcTxt}${genAlertHtml}<div class="text-[11px] text-slate-600 flex flex-wrap items-center justify-between gap-1 bg-slate-50 px-2 py-1 rounded-lg border border-slate-200"><span>${isUg ? '╍ UG.' : '⎯ OH'} ${edge.lb ? `• <b>${escapeHtmlStr(edge.lb)}</b>` : ''}</span><span class="font-bold text-teal-800">📏 ท่อนนี้: ${escapeHtmlStr(distLabel)}</span></div>${buildEdgeRelayDistanceHtml(entry, eState, clickLLOpt)}${simEdgeHtml}<div class="scada-edit-only pt-1.5 border-t border-slate-200 grid grid-cols-2 gap-1"><button type="button" onclick="startInteractiveWireMove('${sFromId}', ${edgeIdx})" class="col-span-2 bg-gradient-to-r from-sky-600 to-cyan-600 text-white py-1.5 px-2 rounded-lg font-extrabold text-[10px]">✋ จับขยับ / ดัดแนวสายไฟเส้นนี้</button><button type="button" onclick="openScadaColorPaletteModal('edge', '${sFromId}', ${edgeIdx})" class="col-span-2 bg-gradient-to-r from-indigo-600 to-purple-600 text-white py-1.5 px-2 rounded-lg font-extrabold text-[10px]">🎨 เปลี่ยนสีสายไฟ (แยกจากสีหมุด)</button><button type="button" onclick="cycleScadaEdgeJumpLayer('${sFromId}', ${edgeIdx})" class="bg-teal-50 text-teal-800 border border-teal-200 py-1 px-2 rounded-lg font-bold text-[10px]">⌒ ชั้น: ${lMode}</button><button type="button" onclick="flipScadaEdgeJumpDir('${sFromId}', ${edgeIdx})" class="bg-teal-50 text-teal-800 border border-teal-200 py-1 px-2 rounded-lg font-bold text-[10px]">🔄 กลับโค้ง</button><button type="button" onclick="createTTapOnScadaEdge('${sFromId}', ${edgeIdx})" class="col-span-2 bg-indigo-50 text-indigo-700 border border-indigo-200 py-1 px-2 rounded-lg font-bold text-[10px]">✂️ แทปสาย (T-Tap) / แยกวงจรตรงนี้</button><button type="button" onclick="toggleScadaEdgePower('${sFromId}', ${edgeIdx})" class="bg-slate-100 text-slate-800 py-1 px-2 rounded-lg font-bold text-[10px]">${entry.off ? '⚡ ต่อสายคืน' : '🔌 จำลองปลดสาย'}</button><button type="button" onclick="toggleScadaEdgeUgStyle('${sFromId}', ${edgeIdx})" class="bg-sky-50 text-sky-800 py-1 px-2 rounded-lg font-bold text-[10px]">🔄 OH / UG.</button><button type="button" onclick="cycleScadaEdgeSide('${sFromId}', ${edgeIdx})" class="bg-emerald-50 text-emerald-800 py-1 px-2 rounded-lg font-bold text-[10px]">↔️ สลับฝั่งขนาน (${Math.abs(laneOffset) > 0.3 ? `${laneOffset.toFixed(1)}px` : 'กลาง'})</button><button type="button" onclick="straightenScadaEdge('${sFromId}', ${edgeIdx})" class="bg-amber-50 text-amber-800 py-1 px-2 rounded-lg font-bold text-[10px]">📐 เส้นตรง</button><button type="button" onclick="deleteScadaEdge('${sFromId}', ${edgeIdx})" class="col-span-2 bg-rose-50 text-rose-600 py-1 px-2 rounded-lg font-bold text-[10px]">🗑️ ลบเส้นสายไฟช่วงนี้</button></div></div>`;
+
             const hit = L.polyline(finalLL, { ...rOpt, pane: 'scadaUnifiedLinesPane', color: '#000', weight: 18, opacity: 0, interactive: true }).addTo(unifiedLinesLayer);
             if (enableDesktopHover) {
                 hit.bindTooltip(buildWireHoverTooltipHtml(entry, eState, distKm), { sticky: true, direction: 'top', offset: [0, -10], opacity: 0.97, className: 'scada-wire-hover-tooltip' });
@@ -3464,7 +4176,7 @@ const simState = { active: false, basePins: [], workingPins: [], cloudSyncedReal
                     }
                 }
             });
-            
+
             if (savedEdgePop && entry.fromId === savedEdgePop.fromId && entry.toId === savedEdgePop.toId && (!savedEdgePop.fd || eFdNorm === savedEdgePop.fd)) {
                 matchedOpenEdgeHtml = makeEdgePopupHtml(savedEdgePop.latlng || null);
             }
@@ -3550,15 +4262,41 @@ const simState = { active: false, basePins: [], workingPins: [], cloudSyncedReal
     function toggleScadaLinesVisibility() { scadaSettings.showLines = !scadaSettings.showLines; if (!scadaSettings.showLines) { currentlyOpenEdgePopup = null; leafletMap?.closePopup(); } updateToolbarToggleButtonsUI(); scheduleUnifiedScadaRefresh(); restoreMapFloatingUiIfNoPopup(); }
     function toggleScadaAutoJumperMode() { scadaSettings.autoJumper = !scadaSettings.autoJumper; localStorage.setItem('elec_scada_auto_jumper', String(scadaSettings.autoJumper)); updateToolbarToggleButtonsUI(); scheduleUnifiedScadaRefresh(); }
     function toggleScadaAntiOverlapMode() { scadaSettings.antiOverlap = !scadaSettings.antiOverlap; localStorage.setItem('elec_scada_anti_overlap', String(scadaSettings.antiOverlap)); updateToolbarToggleButtonsUI(); scheduleUnifiedScadaRefresh(); }
-    // ===== จบพาทที่ 3 / 4 ของไฟล์ scada-engine.js (v6.6) =====
-        // ===== เริ่มพาทที่ 4 / 4 ของไฟล์ scada-engine.js (v6.6 — วางต่อจากพาทที่ 3 / 4 จนจบไฟล์) =====
+    // ===== จบพาทที่ 3 / 4 ของไฟล์ scada-engine.js (v6.8) =====
+        // ===== เริ่มพาทที่ 4 / 4 ของไฟล์ scada-engine.js (v6.8 — วางต่อจากพาทที่ 3 / 4 จนจบไฟล์) =====
     // ========================================================================
-    // 11. โหมดวาดสายปลอด Race Condition, T-Tap คงเลนขนาน, ดัดสาย CAD & ย้ายหมุดรองรับ 2 นิ้วซูม
+    // 11. โหมดวาดสายกั้นข้ามสาขา, T-Tap คงเลนขนาน, ดัดสาย CAD & ย้ายหมุดรองรับ 2 นิ้วซูม
     // ========================================================================
+    function formatScadaNowStampTh() {
+        try {
+            return new Date().toLocaleString('th-TH', {
+                timeZone: 'Asia/Bangkok',
+                day: '2-digit',
+                month: '2-digit',
+                hour: '2-digit',
+                minute: '2-digit',
+                hour12: false
+            }) + ' น.';
+        } catch (e) {
+            const bkk = new Date(Date.now() + 7 * 3600 * 1000);
+            return `${String(bkk.getUTCDate()).padStart(2, '0')}/${String(bkk.getUTCMonth() + 1).padStart(2, '0')} ${String(bkk.getUTCHours()).padStart(2, '0')}:${String(bkk.getUTCMinutes()).padStart(2, '0')} น.`;
+        }
+    }
+
     function flushPendingRefreshIfIdle() {
         if (!activeDragCleanupFn && pendingRefreshAfterDrag) {
             pendingRefreshAfterDrag = false; renderLabeledPlacesList(true); scheduleUnifiedScadaRefresh();
         }
+    }
+
+    function flushDeferredCloudRegIfIdle() {
+        if (!simState.active && !isExternalSandboxActive() && Core?.simSandbox?.deferredCloudLocReg) {
+            const pendingReg = Core.simSandbox.deferredCloudLocReg;
+            Core.simSandbox.deferredCloudLocReg = null;
+            window.__mergeCloudEquipRegistry?.(pendingReg);
+            return true;
+        }
+        return false;
     }
 
     function cancelActiveScadaDrag() {
@@ -3607,7 +4345,7 @@ const simState = { active: false, basePins: [], workingPins: [], cloudSyncedReal
     }
 
     function updateDrawUndoButtonsUI() {
-        const act = scadaSettings.drawActive && canCurrentUserEditScada() && !simState.active;
+        const act = scadaSettings.drawActive && canCurrentUserEditScada() && !simState.active && !isExternalSandboxActive();
         const uCnt = drawTracker.undoStack.length, rCnt = drawTracker.redoStack.length;
         const hBdg = document.getElementById('mapLongPressHintBadge'); if (hBdg) hBdg.style.display = isAnyEditModeActive() ? 'none' : '';
         const tbU = document.getElementById('btnToolbarUndoOnePoint'), flU = document.getElementById('btnFloatUndoOnePoint');
@@ -3711,6 +4449,15 @@ const simState = { active: false, basePins: [], workingPins: [], cloudSyncedReal
         const fromPin = labeledPlaces.find(p => p?.id === startFromId), toPin = labeledPlaces.find(p => p?.id === targetPinId);
         if (!fromPin || !toPin) return;
 
+        const fromGrp = getPinOwnerGroup(fromPin), toGrp = getPinOwnerGroup(toPin);
+        if (fromGrp !== toGrp) {
+            showCustomAlert(
+                `⛔ ไม่สามารถลากสายไฟข้ามสาขาได้\n• ต้นทาง "${fromPin.name}" อยู่สังกัด ${fromGrp}\n• ปลายทาง "${toPin.name}" อยู่สังกัด ${toGrp}\n\nกรุณาเชื่อมสายเฉพาะอุปกรณ์ในสังกัดเดียวกันเท่านั้น`,
+                '🏢 ป้องกันการลากสายไฟข้ามสาขา'
+            );
+            return;
+        }
+
         isConnectingDrawPin = true;
         try {
             const prevW = JSON.parse(JSON.stringify(scadaSettings.tempWaypoints));
@@ -3730,7 +4477,7 @@ const simState = { active: false, basePins: [], workingPins: [], cloudSyncedReal
                 if (pRev && Array.isArray(pRev.scadaLines)) {
                     const beforeRev = pRev.scadaLines.length;
                     pRev.scadaLines = pRev.scadaLines.filter(l => !(l && l.to === fromPin.id && normFd(l.fd) === fd));
-                    if (pRev.scadaLines.length !== beforeRev) pRev.updatedAt = nextPinUpdatedIso(pRev);
+                    if (pRev.scadaLines.length !== beforeRev) pRev.updatedAt = nextPinUpdatedIso(pRev, 50);
                     afterToLines = JSON.parse(JSON.stringify(pRev.scadaLines));
                 }
                 const lines = Array.isArray(p.scadaLines) ? p.scadaLines : [];
@@ -3742,7 +4489,7 @@ const simState = { active: false, basePins: [], workingPins: [], cloudSyncedReal
                     ...(finalW.length ? { w: finalW.slice(0, MAX_WIRE_WAYPOINTS) } : {})
                 };
                 if (exIdx !== -1) lines[exIdx] = obj; else lines.push(obj);
-                p.scadaLines = lines; p.updatedAt = nextPinUpdatedIso(p);
+                p.scadaLines = lines; p.updatedAt = nextPinUpdatedIso(p, 50);
                 afterLines = JSON.parse(JSON.stringify(lines));
                 return true;
             }, `⚡ เชื่อมสาย ${fromPin.name} ➔ ${toPin.name} แล้ว`);
@@ -3765,8 +4512,8 @@ const simState = { active: false, basePins: [], workingPins: [], cloudSyncedReal
         else if (st.type === 'connect_pin') {
             await commitPinsUpdate(pins => {
                 const p = pins.find(i => i?.id === st.fromPinId), pT = pins.find(i => i?.id === st.toPinId); if (!p) return false;
-                p.scadaLines = JSON.parse(JSON.stringify(st.prevLines)); p.updatedAt = nextPinUpdatedIso(p);
-                if (pT && Array.isArray(st.prevToLines)) { pT.scadaLines = JSON.parse(JSON.stringify(st.prevToLines)); pT.updatedAt = nextPinUpdatedIso(pT); }
+                p.scadaLines = JSON.parse(JSON.stringify(st.prevLines)); p.updatedAt = nextPinUpdatedIso(p, 50);
+                if (pT && Array.isArray(st.prevToLines)) { pT.scadaLines = JSON.parse(JSON.stringify(st.prevToLines)); pT.updatedAt = nextPinUpdatedIso(pT, 50); }
                 return true;
             });
             scadaSettings.fromPinId = st.fromPinId; scadaSettings.tempWaypoints = JSON.parse(JSON.stringify(st.prevWaypoints));
@@ -3783,8 +4530,8 @@ const simState = { active: false, basePins: [], workingPins: [], cloudSyncedReal
         else if (st.type === 'connect_pin') {
             await commitPinsUpdate(pins => {
                 const p = pins.find(i => i?.id === st.fromPinId), pT = pins.find(i => i?.id === st.toPinId); if (!p) return false;
-                p.scadaLines = JSON.parse(JSON.stringify(st.afterLines)); p.updatedAt = nextPinUpdatedIso(p);
-                if (pT && Array.isArray(st.afterToLines)) { pT.scadaLines = JSON.parse(JSON.stringify(st.afterToLines)); pT.updatedAt = nextPinUpdatedIso(pT); }
+                p.scadaLines = JSON.parse(JSON.stringify(st.afterLines)); p.updatedAt = nextPinUpdatedIso(p, 50);
+                if (pT && Array.isArray(st.afterToLines)) { pT.scadaLines = JSON.parse(JSON.stringify(st.afterToLines)); pT.updatedAt = nextPinUpdatedIso(pT, 50); }
                 return true;
             });
             scadaSettings.fromPinId = st.toPinId; scadaSettings.tempWaypoints = [];
@@ -3820,6 +4567,7 @@ const simState = { active: false, basePins: [], workingPins: [], cloudSyncedReal
         const ok = await commitPinsUpdate(pins => {
             const pF = pins.find(i => i?.id === fromPinId), e = pF?.scadaLines?.[edgeIdx], pT = e ? pins.find(i => i?.id === e.to) : null;
             if (!pF || !e || !pT) return false;
+            const ownerGrp = getPinOwnerGroup(pF);
             const oldToId = pT.id;
             const raw = [[Number(pF.lat), Number(pF.lon)], ...(e.w || []), [Number(pT.lat), Number(pT.lon)]];
             const vis = (Array.isArray(renderedPath) && renderedPath.length >= 2) ? renderedPath : raw;
@@ -3858,11 +4606,11 @@ const simState = { active: false, basePins: [], workingPins: [], cloudSyncedReal
                 keepSide = ((-vy) * (pTap.x - pBase.x) + vx * (pTap.y - pBase.y)) >= 0 ? 1 : -1;
                 if (siblingRefs.length === 1 && !siblingRefs[0].line.side) {
                     siblingRefs[0].line.side = siblingRefs[0].sameDir ? -keepSide : keepSide;
-                    siblingRefs[0].owner.updatedAt = nextPinUpdatedIso(siblingRefs[0].owner);
+                    siblingRefs[0].owner.updatedAt = nextPinUpdatedIso(siblingRefs[0].owner, 50);
                 }
             }
 
-            const w1 = raw.slice(1, bSeg + 1), w2 = raw.slice(bSeg + 1, -1), updIso = nextPinUpdatedIso(pF), chId = 'ttc_' + Date.now();
+            const w1 = raw.slice(1, bSeg + 1), w2 = raw.slice(bSeg + 1, -1), updIso = nextPinUpdatedIso(pF, 100), chId = 'ttc_' + Date.now();
             const initCol = normHex(e.col) || '#10b981';
             newId = sanitizeEquipPinId('');
             const cont = {
@@ -3874,7 +4622,7 @@ const simState = { active: false, basePins: [], workingPins: [], cloudSyncedReal
             };
             pins.unshift({
                 id: newId, name: `T-Tap (${e.fd || 'Line'})`, note: 'จุดแทปกลางสาย', isTTap: true, lat: bLat, lon: bLon,
-                pinColor: safeHexToPinKey(initCol), ownerGroup: pF.ownerGroup || getActiveEquipUserGroup(),
+                pinColor: safeHexToPinKey(initCol), ownerGroup: ownerGrp,
                 ownerUser: localStorage.getItem('elec_app_current_user') || 'admin',
                 scadaNode: { t: 'TAP', st: 'C', col: initCol, fd: e.fd || '' }, scadaLines: [cont], updatedAt: updIso
             });
@@ -3891,7 +4639,7 @@ const simState = { active: false, basePins: [], workingPins: [], cloudSyncedReal
     function quickDeleteTTapFromPopup(pinId) { leafletMap?.closePopup(); deleteSingleLabeledPin(pinId); }
     function mutateSingleEdge(fId, idx, fn, msg) {
         currentlyOpenEdgePopup = null; leafletMap?.closePopup(); restoreMapFloatingUiIfNoPopup();
-        return commitPinsUpdate(pins => { const p = pins.find(i => i?.id === fId); if (!p?.scadaLines?.[idx]) return false; fn(p.scadaLines[idx]); p.updatedAt = nextPinUpdatedIso(p); return true; }, msg);
+        return commitPinsUpdate(pins => { const p = pins.find(i => i?.id === fId); if (!p?.scadaLines?.[idx]) return false; fn(p.scadaLines[idx]); p.updatedAt = nextPinUpdatedIso(p, 50); return true; }, msg);
     }
     function toggleScadaEdgePower(fId, idx) { return simState.active ? simulateEdgePowerToggle(fId, idx) : mutateSingleEdge(fId, idx, e => { e.off = e.off ? 0 : 1; }); }
     function toggleScadaEdgeUgStyle(fId, idx) { return mutateSingleEdge(fId, idx, e => { e.st = e.st === 'ug' ? 'oh' : 'ug'; }); }
@@ -3903,7 +4651,7 @@ const simState = { active: false, basePins: [], workingPins: [], cloudSyncedReal
         if (!guardRealScadaEdit()) return;
         showCustomConfirm('ต้องการลบเส้นวงจรจ่ายไฟช่วงนี้ใช่หรือไม่?', () => {
             currentlyOpenEdgePopup = null; moveState.selectedRef = null; leafletMap?.closePopup();
-            commitPinsUpdate(pins => { const p = pins.find(i => i?.id === fId); if (!p?.scadaLines?.[idx]) return false; p.scadaLines.splice(idx, 1); p.updatedAt = nextPinUpdatedIso(p); return true; }, '🗑️ ลบเส้นวงจรแล้ว');
+            commitPinsUpdate(pins => { const p = pins.find(i => i?.id === fId); if (!p?.scadaLines?.[idx]) return false; p.scadaLines.splice(idx, 1); p.updatedAt = nextPinUpdatedIso(p, 50); return true; }, '🗑️ ลบเส้นวงจรแล้ว');
             restoreMapFloatingUiIfNoPopup();
         }, '🗑️ ยืนยันลบเส้นวงจร');
     }
@@ -3927,7 +4675,7 @@ const simState = { active: false, basePins: [], workingPins: [], cloudSyncedReal
             if (recUndo) { moveState.undoStack.push({ fromId, edgeIdx, toId: e.to, w: snap ? snap.w : (e.w ? JSON.parse(JSON.stringify(e.w)) : null), side: snap ? snap.side : (e.side || 0) }); if (moveState.undoStack.length > 25) moveState.undoStack.shift(); }
             const cl = (newW || []).slice(0, MAX_WIRE_WAYPOINTS).map(pt => [Number(Number(pt[0]).toFixed(6)), Number(Number(pt[1]).toFixed(6))]);
             if (cl.length) e.w = cl; else delete e.w;
-            delete e.side; p.updatedAt = nextPinUpdatedIso(p);
+            delete e.side; p.updatedAt = nextPinUpdatedIso(p, 50);
             return true;
         });
         updateMovePanelButtonsUI(); scheduleRebuildGrabHandles();
@@ -4093,7 +4841,7 @@ const simState = { active: false, basePins: [], workingPins: [], cloudSyncedReal
             const e = p.scadaLines[resolvedIdx]; if (!e) return false;
             if (l.w?.length) e.w = l.w; else delete e.w;
             if (l.side) e.side = l.side; else delete e.side;
-            p.updatedAt = nextPinUpdatedIso(p); return true;
+            p.updatedAt = nextPinUpdatedIso(p, 50); return true;
         }, '↩️ ย้อนแนวสายไฟแล้ว');
         if (resolvedIdx >= 0) moveState.selectedRef = { fromId: l.fromId, edgeIdx: resolvedIdx };
         updateMovePanelButtonsUI(); scheduleRebuildGrabHandles();
@@ -4102,9 +4850,12 @@ const simState = { active: false, basePins: [], workingPins: [], cloudSyncedReal
 
     function snapLLToWire(rawLL, movId) {
         if (!pinMoveState.snapToWire || !scadaSettings.showLines || !leafletMap) return { lat: rawLL.lat, lon: rawLL.lng, snapped: false };
+        const movPin = movId ? labeledPlaces.find(p => p?.id === movId) : null;
+        const movGrp = movPin ? getPinOwnerGroup(movPin) : null;
         const pCur = leafletMap.latLngToLayerPoint(rawLL); let bD = 14, bPt = null;
         cachedTopology?.pinMap.forEach(fP => {
             if (fP.id === movId) return;
+            if (movGrp && getPinOwnerGroup(fP) !== movGrp) return;
             (fP.scadaLines || []).forEach((e, eIdx) => {
                 const ek = `${fP.id}__${eIdx}`, tP = cachedTopology.pinMap.get(e?.to);
                 if (!e || e.to === movId || !renderedEdgePathsMap.has(ek) || !tP) return;
@@ -4126,7 +4877,7 @@ const simState = { active: false, basePins: [], workingPins: [], cloudSyncedReal
         return commitPinsUpdate(pins => {
             const t = pins.find(p => p?.id === pinId); if (!t) return false;
             if (recUndo) { pinMoveState.undoStack.push({ pinId, name: t.name, lat: Number(t.lat), lon: Number(t.lon) }); if (pinMoveState.undoStack.length > 25) pinMoveState.undoStack.shift(); }
-            t.lat = Number(Number(newLat).toFixed(6)); t.lon = Number(Number(newLon).toFixed(6)); t.updatedAt = nextPinUpdatedIso(t);
+            t.lat = Number(Number(newLat).toFixed(6)); t.lon = Number(Number(newLon).toFixed(6)); t.updatedAt = nextPinUpdatedIso(t, 50);
             return true;
         });
     }
@@ -4238,7 +4989,7 @@ const simState = { active: false, basePins: [], workingPins: [], cloudSyncedReal
     // ========================================================================
     // 12. บอลลูน SCADA, ป้ายล็อก LOTO, กันนิ้วลั่น, จานสีแยกหมุด/สายไฟ & โหมดซ้อม
     // ========================================================================
-        function buildNodeRelayDistanceHtml(nState) {
+    function buildNodeRelayDistanceHtml(nState) {
         if (!nState || nState.isStandalonePin) return '';
         if (isBreakerType(nState.eqType)) {
             const revTerm = (!nState.energized && nState.terminalSources?.[0]?.km != null)
@@ -4278,9 +5029,10 @@ const simState = { active: false, basePins: [], workingPins: [], cloudSyncedReal
             const nState = cachedTopology?.nodeStates?.get(pinId) || { eqType: nd.t || 'PIN', st: nd.st || 'C', energized: false, isStandalonePin: !nd.t, isUnmonitored: true, conductingSources: [], terminalSources: [], genSources: [] };
             const eqT = nState.eqType, st = nState.st, isBrk = isBreakerType(eqT), isDf = eqT === 'DF', isSw = isSwitchableScadaType(eqT);
             const lotoOn = isPinLotoLocked(pin);
+            const branchBrkCnt = cachedTopology?.breakersCountByBranch ? (cachedTopology.breakersCountByBranch.get(getPinOwnerGroup(pin)) || 0) : (cachedTopology?.stats?.totalBreakers || 0);
             const stBdg = !isSw ? `<span class="bg-slate-200 text-slate-800 px-1.5 py-0.5 rounded font-bold text-[10px]">${eqT === 'TR' ? '☋ หม้อแปลง' : '📍 จุดต่อ/หมุด'}</span>` : (st === 'C' ? `<span class="bg-emerald-100 text-emerald-800 px-1.5 py-0.5 rounded font-bold text-[10px]">🟢 ${isDf ? 'สับฟิวส์' : 'สับ (NC)'}</span>` : (st === 'O' ? `<span class="bg-amber-100 text-amber-800 px-1.5 py-0.5 rounded font-bold text-[10px]">⚪ ${isDf ? 'ปลดดร็อป' : 'ปลด (N.O.)'}</span>` : `<span class="bg-rose-100 text-rose-800 px-1.5 py-0.5 rounded font-bold text-[10px]">🔴 ${isDf ? 'ฟิวส์ขาด' : 'ทริป/ชำรุด'}</span>`));
             const flowTxt = nState.isStandalonePin ? '📍 <b>หมุดอุปกรณ์ทั่วไป</b> (ยังไม่ได้เชื่อมเส้นสายไฟ SCADA)'
-                : (nState.isUnmonitored ? ((cachedTopology?.stats?.totalBreakers || 0) === 0 ? '⚡ <b>อุปกรณ์ในผัง</b> (ยังไม่ได้ตั้งหมุด ■ CB ต้นทาง)' : '📍 <b>อุปกรณ์เดี่ยว</b> (ยังไม่ได้เชื่อมเส้นสายไฟเข้าผัง)')
+                : (nState.isUnmonitored ? (branchBrkCnt === 0 ? '⚡ <b>อุปกรณ์ในผัง</b> (สาขานี้ยังไม่ได้ตั้งหมุด ■ CB ต้นทาง)' : '📍 <b>อุปกรณ์เดี่ยว</b> (ยังไม่ได้เชื่อมเส้นสายไฟเข้าผัง)')
                 : (isBrk ? (st === 'C' ? (nState.isParallel ? `⚡ <b>ต้นทางจ่ายไฟขนาน (CB):</b> ${escapeHtmlStr(nState.conductingSources.map(s => s.fullTitle).join(' + '))}` : `■ <b>ต้นทางจ่ายไฟหลัก (CB):</b> กำลังจ่ายไฟวงจร ${escapeHtmlStr(nState.primarySource?.feeder || nd.fd || '-')}`) : (nState.terminalSources?.length ? `🚨 <b class="text-rose-700">เบรกเกอร์ปลดอยู่ แต่มีไฟย้อนมารอที่ขั้วจาก:</b> ${escapeHtmlStr(nState.terminalSources.map(s => s.fullTitle).join(' ↔ '))}` : '⚪ <b>เบรกเกอร์ปลดอยู่</b>'))
                 : (nState.energized ? (nState.isParallel ? `⚡ <b>ขนานไฟ:</b> ${escapeHtmlStr(nState.conductingSources.map(s => s.fullTitle).join(' + '))}` : `🟢 <b>${nState.isBackfeed ? 'รับไฟย้อนจาก' : 'รับไฟจาก'}:</b> ${escapeHtmlStr(nState.primarySource?.fullTitle || '-')}`)
                 : (nState.hasStandbyPower ? `🟡 <b>ไฟมารอหัวสวิตช์จาก:</b> ${escapeHtmlStr(nState.terminalSources.map(s => s.fullTitle).join(' ↔ '))}` : '⚪ <b>ไม่มีไฟ</b>'))));
@@ -4313,7 +5065,7 @@ const simState = { active: false, basePins: [], workingPins: [], cloudSyncedReal
             }
         }
     }
-    
+
     function buildSwitchWarningPrompt(pinName, eqType, warn, nextState, nState) {
         const parts = [];
         if (warn) parts.push(`⚠️ คำเตือน Interlock (${pinName}):\n"${warn}"`);
@@ -4327,7 +5079,7 @@ const simState = { active: false, basePins: [], workingPins: [], cloudSyncedReal
         return parts.length ? `${parts.join('\n\n')}\n\nยืนยันดำเนินการต่อหรือไม่?` : '';
     }
 
-        let lotoModalConfirmCb = null;
+    let lotoModalConfirmCb = null;
 
     function closeLotoPromptModal() {
         lotoModalConfirmCb = null;
@@ -4391,7 +5143,7 @@ const simState = { active: false, basePins: [], workingPins: [], cloudSyncedReal
                     commitPinsUpdate(pins => {
                         const tg = pins.find(x => x?.id === pinId); if (!tg?.scadaNode) return false;
                         delete tg.scadaNode.loto; delete tg.scadaNode.lotoBy; delete tg.scadaNode.lotoAt;
-                        tg.updatedAt = nextPinUpdatedIso(tg);
+                        tg.updatedAt = nextPinUpdatedIso(tg, 100);
                         return true;
                     }, `🔓 ปลดป้ายล็อก "${pin.name}" เรียบร้อยแล้ว`);
                 },
@@ -4403,7 +5155,7 @@ const simState = { active: false, basePins: [], workingPins: [], cloudSyncedReal
         openLotoPromptModal(pin.name, (rawReason) => {
             const reason = String(rawReason || '').trim() || 'ทีมช่างกำลังขึ้นเสาปฏิบัติงาน ห้ามสับไฟ';
             const curUser = formatTechDisplayName((localStorage.getItem('elec_app_current_user') || 'ผู้ใช้งาน').trim());
-            const nowStr = new Date().toLocaleString('th-TH', { day: '2-digit', month: '2-digit', hour: '2-digit', minute: '2-digit' }) + ' น.';
+            const nowStr = formatScadaNowStampTh();
             let autoOpened = false;
             commitPinsUpdate(pins => {
                 const tg = pins.find(x => x?.id === pinId); if (!tg) return false;
@@ -4417,13 +5169,12 @@ const simState = { active: false, basePins: [], workingPins: [], cloudSyncedReal
                 tg.scadaNode.loto = reason;
                 tg.scadaNode.lotoBy = curUser;
                 tg.scadaNode.lotoAt = nowStr;
-                tg.updatedAt = nextPinUpdatedIso(tg);
+                tg.updatedAt = nextPinUpdatedIso(tg, 100);
                 return true;
             }, autoOpened ? `🔒 ปลดสวิตช์และแขวนป้ายห้ามสับที่ "${pin.name}" แล้ว` : `🔒 แขวนป้ายห้ามสับที่ "${pin.name}" แล้ว`);
         });
     }
 
-        
     function quickSwitchScadaState(pinId, nextState) {
         if (simState.active) return simulateSwitchStateChange(pinId, nextState);
         if (!guardRealScadaEdit()) return;
@@ -4444,14 +5195,14 @@ const simState = { active: false, basePins: [], workingPins: [], cloudSyncedReal
         const stateNameTh = nextState === 'C' ? '🟢 สับจ่ายไฟ (CLOSE)' : (nextState === 'O' ? '⚪ ปลดสวิตช์ (OPEN)' : '🔴 ทริป/ชำรุด (TRIP)');
         const run = () => {
             const curUser = formatTechDisplayName((localStorage.getItem('elec_app_current_user') || 'ผู้ใช้งาน').trim());
-            const nowStr = new Date().toLocaleString('th-TH', { day: '2-digit', month: '2-digit', hour: '2-digit', minute: '2-digit' }) + ' น.';
+            const nowStr = formatScadaNowStampTh();
             leafletMap?.closePopup(); restoreMapFloatingUiIfNoPopup();
             commitPinsUpdate(pins => {
                 const t = pins.find(i => i?.id === pinId); if (!t || !t.scadaNode) return false;
                 t.scadaNode.st = nextState;
                 t.scadaNode.swBy = curUser;
                 t.scadaNode.swAt = nowStr;
-                t.updatedAt = nextPinUpdatedIso(t);
+                t.updatedAt = nextPinUpdatedIso(t, 100);
                 return true;
             }, `⚡ ${pin.name}: อัปเดตเป็น ${stateNameTh} แล้ว`);
         };
@@ -4465,9 +5216,10 @@ const simState = { active: false, basePins: [], workingPins: [], cloudSyncedReal
         const pin = labeledPlaces.find(p => p?.id === pinId); if (!pin) return;
         const code = `${pin.name}${pin.scadaNode?.id ? ` (ID ${pin.scadaNode.id})` : ''}`;
         const pkt = { type: 'SCADA_FILL_FAULT_FORM', fieldRole, code, feeder: pin.scadaNode?.fd || '', gps: `https://www.google.com/maps?q=${Number(pin.lat).toFixed(6)},${Number(pin.lon).toFixed(6)}`, ts: Date.now() };
+        const safeOrigin = (window.location.origin && window.location.origin !== 'null') ? window.location.origin : '*';
         try {
-            if (window.parent && window.parent !== window) window.parent.postMessage(pkt, '*');
-            if (window.opener && !window.opener.closed) window.opener.postMessage(pkt, '*');
+            if (window.parent && window.parent !== window) window.parent.postMessage(pkt, safeOrigin);
+            if (window.opener && !window.opener.closed) window.opener.postMessage(pkt, safeOrigin);
             scadaBroadcast?.postMessage(pkt);
             localStorage.setItem('elec_scada_form_bridge_pkt', JSON.stringify(pkt));
         } catch (e) {}
@@ -4526,15 +5278,15 @@ const simState = { active: false, basePins: [], workingPins: [], cloudSyncedReal
         const fd = document.getElementById('scadaModalFeederInput').value.trim().toUpperCase();
         const col = normHex(document.getElementById('scadaModalColorInput').value) || '#10b981';
         const lk = document.getElementById('scadaModalWarnInput').value.trim();
-                const loto = (document.getElementById('scadaModalLotoInput')?.value || '').trim();
+        const loto = (document.getElementById('scadaModalLotoInput')?.value || '').trim();
         if (loto && isSwitchableScadaType(t) && st === 'C') {
             return showCustomAlert(
                 '⛔ อุปกรณ์ติดป้ายล็อกห้ามสับไฟ (LOTO) ไม่สามารถตั้งสถานะเป็น "🟢 สับจ่ายไฟปกติ (NC)" ได้\n\nกรุณาเปลี่ยนสถานะเป็น "⚪ ปลด / จุดแบ่งเขต (N.O.)" หรือล้างช่องป้ายล็อกออกก่อนบันทึก',
                 '🔒 ติดป้ายล็อกห้ามสับไฟ (LOTO)'
             );
         }
- const curUser = formatTechDisplayName((localStorage.getItem('elec_app_current_user') || 'ผู้ใช้งาน').trim());
-        const nowStr = new Date().toLocaleString('th-TH', { day: '2-digit', month: '2-digit', hour: '2-digit', minute: '2-digit' }) + ' น.';
+        const curUser = formatTechDisplayName((localStorage.getItem('elec_app_current_user') || 'ผู้ใช้งาน').trim());
+        const nowStr = formatScadaNowStampTh();
 
         await commitPinsUpdate(pins => {
             const tg = pins.find(p => p?.id === pinId); if (!tg) return false;
@@ -4571,7 +5323,7 @@ const simState = { active: false, basePins: [], workingPins: [], cloudSyncedReal
                 pins.forEach(p => (p?.scadaLines || []).forEach(l => { if (l?.to === pinId) delete l._ttapId; }));
             }
             tg.pinColor = safeHexToPinKey(col);
-            tg.updatedAt = nextPinUpdatedIso(tg);
+            tg.updatedAt = nextPinUpdatedIso(tg, 100);
             return true;
         }, '✅ บันทึกข้อมูลสวิตช์ SCADA เรียบร้อยแล้ว (ไม่กระทบสีสายไฟ)');
         closeScadaNodeModal();
@@ -4587,7 +5339,7 @@ const simState = { active: false, basePins: [], workingPins: [], cloudSyncedReal
                 if (/^T-Tap\s*\(/i.test(t.name || '')) t.name = t.name.replace(/^T-Tap/i, 'PIN');
                 (t.scadaLines || []).forEach(l => { if (l) { delete l._ttapTrunk; delete l._ttapFromId; } });
                 pins.forEach(p => (p?.scadaLines || []).forEach(l => { if (l?.to === id) delete l._ttapId; }));
-                t.updatedAt = nextPinUpdatedIso(t); return true;
+                t.updatedAt = nextPinUpdatedIso(t, 100); return true;
             }, '🔄 รีเซ็ตเป็นหมุดปกติแล้ว');
         }
         closeScadaNodeModal();
@@ -4637,7 +5389,7 @@ const simState = { active: false, basePins: [], workingPins: [], cloudSyncedReal
             currentlyOpenEdgePopup = null; leafletMap?.closePopup(); restoreMapFloatingUiIfNoPopup();
             await commitPinsUpdate(pins => {
                 const pF = pins.find(p => p?.id === paletteCtx.fromPinId), eg = pF?.scadaLines?.[paletteCtx.edgeIdx]; if (!eg) return false;
-                if (paletteCtx.scope === 'single') { eg.col = h; eg.customSingleCol = 1; eg.customOwnerBrk = cachedTopology?.edgeStates?.get(`${paletteCtx.fromPinId}__${paletteCtx.edgeIdx}`)?.primarySource?.breakerId || ''; pF.updatedAt = nextPinUpdatedIso(pF); }
+                if (paletteCtx.scope === 'single') { eg.col = h; eg.customSingleCol = 1; eg.customOwnerBrk = cachedTopology?.edgeStates?.get(`${paletteCtx.fromPinId}__${paletteCtx.edgeIdx}`)?.primarySource?.breakerId || ''; pF.updatedAt = nextPinUpdatedIso(pF, 50); }
                 else { propagateColorToConnectedSystem(pins, [paletteCtx.fromPinId, eg.to], h, { crossOpenSwitches: paletteCtx.scope === 'all_thru', directFromPinId: paletteCtx.fromPinId, directEdgeIdx: paletteCtx.edgeIdx }); setScadaDrawColor(h); }
                 return true;
             }, '🎨 เปลี่ยนสีสายไฟเรียบร้อยแล้ว (ไม่กระทบสีหมุด)');
@@ -4663,9 +5415,10 @@ const simState = { active: false, basePins: [], workingPins: [], cloudSyncedReal
 
     function updateSimVisualChrome() {
         const mapEl = document.getElementById('labeledInteractiveMap'), btn = document.getElementById('btnToggleScadaSimMode');
-        document.body.classList.toggle('scada-sim-active', simState.active);
+        const anySandboxOn = Boolean(simState.active || isExternalSandboxActive());
+        document.body.classList.toggle('scada-sim-active', anySandboxOn);
         if (mapEl) {
-            mapEl.classList.toggle('scada-sim-mode-map', simState.active);
+            mapEl.classList.toggle('scada-sim-mode-map', anySandboxOn);
             let bdg = document.getElementById('scadaSimFloatingMapBadge');
             if (simState.active && !bdg && mapEl.parentElement) { bdg = document.createElement('div'); bdg.id = 'scadaSimFloatingMapBadge'; bdg.className = 'scada-sim-float-badge scada-sim-live-pill'; bdg.textContent = '🧪 โหมดซ้อมสับ-ปลด (ไม่กระทบผังจริง)'; mapEl.parentElement.appendChild(bdg); }
             else if (!simState.active && bdg) bdg.remove();
@@ -4690,7 +5443,7 @@ const simState = { active: false, basePins: [], workingPins: [], cloudSyncedReal
         pnl.innerHTML = `<div class="p-2.5 rounded-xl bg-gradient-to-r from-purple-950/90 via-slate-900 to-indigo-950/90 border border-purple-400/50 space-y-2"><div class="flex flex-wrap justify-between gap-1.5"><div class="flex flex-wrap gap-1"><span class="bg-purple-600 text-white px-2 py-0.5 rounded text-[10px] font-extrabold">🧪 ซ้อม ${simState.steps.length} ขั้น</span><button type="button" onclick="toggleSimImpactDetailTab('outage')" class="px-2 py-0.5 rounded text-[10px] font-bold bg-slate-800 border border-rose-400/50 text-rose-200">🔴 ดับเพิ่ม: ${cnt(d.newlyOutage)}</button><button type="button" onclick="toggleSimImpactDetailTab('restored')" class="px-2 py-0.5 rounded text-[10px] font-bold bg-slate-800 border border-emerald-400/50 text-emerald-200">🟢 จ่ายคืน: ${cnt(d.newlyRestored)}</button><button type="button" onclick="toggleSimImpactDetailTab('backfeed')" class="px-2 py-0.5 rounded text-[10px] font-bold bg-slate-800 border border-indigo-400/50 text-indigo-200">🔄 ไฟย้อน: ${cnt(d.transferredOrBackfeed)}</button>${d.parallelNodes.length ? `<button type="button" onclick="toggleSimImpactDetailTab('parallel')" class="scada-sim-live-pill px-2 py-0.5 rounded text-[10px] font-extrabold bg-amber-500 text-slate-950">⚡ ขนาน 2 CB: ${d.parallelNodes.length}</button>` : ''}</div><div class="flex flex-wrap gap-1"><button type="button" onclick="undoScadaSimStep()" ${!simState.steps.length ? 'disabled' : ''} class="px-2 py-1 rounded-lg text-[10px] font-bold bg-slate-800 text-slate-200 border border-slate-600 disabled:opacity-40">↩️ ย้อนขั้น</button><button type="button" onclick="resetScadaSimAll()" ${!simState.steps.length ? 'disabled' : ''} class="px-2 py-1 rounded-lg text-[10px] font-bold bg-slate-800 text-amber-300 border border-slate-600 disabled:opacity-40">🔄 เริ่มใหม่</button><button type="button" onclick="openScadaSimPlanModal()" class="px-2.5 py-1 rounded-lg text-[10px] font-extrabold bg-[#00B900] text-white">💬 สรุปส่ง LINE (${simState.steps.length})</button>${(canCurrentUserEditScada() && simState.steps.length) ? `<button type="button" onclick="applySimulatedStateToRealGrid()" class="px-2.5 py-1 rounded-lg text-[10px] font-extrabold bg-amber-400 text-slate-950">⚡ นำไปใช้จริง</button>` : ''}</div></div>${detHtml}${stHtml}</div>`;
     }
 
-        function getLatestRealPinsSnapshot() {
+    function getLatestRealPinsSnapshot() {
         const rawDel = typeof Core?.rawStorageGet === 'function'
             ? safeJsonParse(Core.rawStorageGet(STORAGE_KEY_DELETED_LABELS), {})
             : (!simState.active ? safeJsonParse(localStorage.getItem(STORAGE_KEY_DELETED_LABELS), {}) : {});
@@ -4743,8 +5496,8 @@ const simState = { active: false, basePins: [], workingPins: [], cloudSyncedReal
                 }
                 changedWorking = true;
             } else if (!rLocked && wLocked) {
-                const rMs = new Date(rPin.updatedAt || 0).getTime() || 0;
-                const bMs = new Date(bPin?.updatedAt || 0).getTime() || 0;
+                const rMs = parseScadaDateMs(rPin.updatedAt);
+                const bMs = parseScadaDateMs(bPin?.updatedAt);
                 if (rMs > bMs && wPin.scadaNode) {
                     delete wPin.scadaNode.loto;
                     delete wPin.scadaNode.lotoBy;
@@ -4783,9 +5536,14 @@ const simState = { active: false, basePins: [], workingPins: [], cloudSyncedReal
         return conflicts;
     }
 
+    // เมื่อกดปิดโหมดซ้อม จะเก็บรักษาป้ายล็อก LOTO และการเปลี่ยนแปลงผังจริงที่ซิงค์เข้ามาระหว่างซ้อมไว้ครบ 100%
     function toggleScadaSimMode(forceState, silent = false) {
         const next = typeof forceState === 'boolean' ? forceState : !simState.active;
         if (next && (isViewerRole() || localStorage.getItem('elec_app_logged_in') !== 'true')) return !silent && showToast(VIEWER_LOCK_MSG);
+        if (next && isExternalSandboxActive()) {
+            if (!silent) showToast('🧪 ระบบวิเคราะห์แผนสับพ่วงกำลังจำลองผังอยู่ กรุณาปิดโหมดวิเคราะห์สับพ่วงก่อน');
+            return;
+        }
         if (next === simState.active) return;
         cancelActiveScadaDrag(); currentlyOpenEdgePopup = null;
         if (next) {
@@ -4802,10 +5560,24 @@ const simState = { active: false, basePins: [], workingPins: [], cloudSyncedReal
             Core?.enterSimSandbox?.(simState.workingPins); resetMapFiltersForScadaAction(); computeSimDiff();
             if (!silent) showToast('🧪 เปิดโหมดซ้อมสับ-ปลดแล้ว (ไม่กระทบผังจริงบน Cloud)');
         } else {
+            const hadCloudUpdatesDuringSim = Boolean(simState.cloudSyncedRealPins || simState.cloudDeletedMap);
+            const latestRealPins = hadCloudUpdatesDuringSim ? getLatestRealPinsSnapshot() : null;
             simState.active = false; simState.steps = [];
+            simState.basePins = []; simState.workingPins = [];
+            simState.baseTopo = null; simState.curTopo = null; simState.lastDiff = null;
             simState.cloudSyncedRealPins = null; simState.cloudDeletedMap = null;
-            Core?.exitSimSandbox?.(null); closeScadaSimPlanModal();
-            if (!silent) showToast('🔄 ปิดโหมดซ้อมและคืนค่าผังวงจรจริงแล้ว');
+            if (hadCloudUpdatesDuringSim && Array.isArray(latestRealPins)) {
+                labeledPlaces = latestRealPins;
+                Core?.exitSimSandbox?.(latestRealPins);
+                localStorage.setItem(STORAGE_KEY_DELETED_LABELS, JSON.stringify(deletedLabeledMap));
+                localStorage.setItem(STORAGE_KEY_LABELS, JSON.stringify(latestRealPins));
+            } else {
+                Core?.exitSimSandbox?.(null);
+                loadStoredLabeledPlaces();
+            }
+            markStorageRefsSynced();
+            closeScadaSimPlanModal();
+            if (!silent) showToast('🔄 ปิดโหมดซ้อมและคืนค่าผังวงจรจริงล่าสุดแล้ว');
         }
         leafletMap?.closePopup(); restoreMapFloatingUiIfNoPopup();
         updateSimVisualChrome(); renderSimToolbarPanel(); renderLabeledPlacesList(true); scheduleUnifiedScadaRefresh();
@@ -4882,16 +5654,18 @@ const simState = { active: false, basePins: [], workingPins: [], cloudSyncedReal
             if (postConflicts.length > 0) return alertLotoConflict(postConflicts, freshRealList);
 
             const curUser = formatTechDisplayName((localStorage.getItem('elec_app_current_user') || 'ผู้ใช้งาน').trim());
-            const nowStr = new Date().toLocaleString('th-TH', { day: '2-digit', month: '2-digit', hour: '2-digit', minute: '2-digit' }) + ' น.';
+            const nowStr = formatScadaNowStampTh();
             const simSwitchedIds = new Set(simState.steps.filter(s => s && s.eqType !== 'LINE').map(s => s.pinId));
             const simLineOwnerIds = new Set(simState.steps.filter(s => s && s.eqType === 'LINE').map(s => s.pinId));
             const simById = new Map(simState.workingPins.filter(Boolean).map(p => [p.id, p]));
             const baseRealList = freshRealList.length ? freshRealList : simState.workingPins;
+            const touchedGroups = new Set();
 
             const mergedPins = deduplicateEquipPins(baseRealList.map(realPin => {
                 if (!realPin || (!simSwitchedIds.has(realPin.id) && !simLineOwnerIds.has(realPin.id))) return compactEquipPinForStorage(realPin);
                 const simPin = simById.get(realPin.id); if (!simPin) return compactEquipPinForStorage(realPin);
                 const copy = JSON.parse(JSON.stringify(realPin));
+                touchedGroups.add(getPinOwnerGroup(copy));
 
                 if (simSwitchedIds.has(realPin.id) && simPin.scadaNode) {
                     if (!copy.scadaNode) copy.scadaNode = JSON.parse(JSON.stringify(simPin.scadaNode));
@@ -4920,28 +5694,33 @@ const simState = { active: false, basePins: [], workingPins: [], cloudSyncedReal
                     });
                 }
 
-                copy.updatedAt = nextPinUpdatedIso(copy, 2000);
+                copy.updatedAt = nextPinUpdatedIso(copy, 200);
                 return compactEquipPinForStorage(copy);
             }).filter(Boolean));
 
             Core?.unlockCloudWrite?.(25000);
             simState.active = false; simState.steps = [];
+            simState.basePins = []; simState.workingPins = [];
+            simState.baseTopo = null; simState.curTopo = null; simState.lastDiff = null;
             simState.cloudSyncedRealPins = null; simState.cloudDeletedMap = null;
+            labeledPlaces = mergedPins;
             Core?.exitSimSandbox?.(mergedPins);
             localStorage.setItem(STORAGE_KEY_DELETED_LABELS, JSON.stringify(deletedLabeledMap));
             localStorage.setItem(STORAGE_KEY_LABELS, JSON.stringify(mergedPins));
-            markEquipCloudPushPending();
+            markStorageRefsSynced();
             updateSimVisualChrome(); renderSimToolbarPanel(); renderLabeledPlacesList(true); scheduleUnifiedScadaRefresh(); restoreMapFloatingUiIfNoPopup();
-            if (typeof window.pushAllJobsToCloud === 'function') await window.pushAllJobsToCloud(false);
+            await syncEquipChangesToCloud(touchedGroups);
             showToast('✅ อัปเดตผลซ้อมลงผังวงจรจริงเรียบร้อยแล้ว!');
         }, '⚡ ยืนยันนำผลซ้อมไปใช้จริง');
     }
 
     function buildSimPlanText() {
-        const title = document.getElementById('scadaSimPlanTitleInput')?.value.trim() || `แผนสับ-ปลดสวิตช์ (${getActiveEquipUserGroup()})`;
-        const incGps = document.getElementById('scadaSimIncludeGpsChk')?.checked, incImp = document.getElementById('scadaSimIncludeImpactChk')?.checked, now = new Date();
+        const scopeText = getActiveEquipScopeLabel();
+        const title = document.getElementById('scadaSimPlanTitleInput')?.value.trim() || `แผนสับ-ปลดสวิตช์ (${scopeText})`;
+        const incGps = document.getElementById('scadaSimIncludeGpsChk')?.checked, incImp = document.getElementById('scadaSimIncludeImpactChk')?.checked;
+        const todayThaiStr = formatThaiDateShort(getTodayLocalIso());
         const realMap = new Map(getLatestRealPinsSnapshot().map(p => [p.id, p]));
-        const lines = [`📋 ${title}`, `🏢 พื้นที่: ${getActiveEquipUserGroup()} • 📅 ${String(now.getDate()).padStart(2, '0')}/${String(now.getMonth() + 1).padStart(2, '0')}/${now.getFullYear() + 543}`, '━━━━━━━━━━━━━━━━━━'];
+        const lines = [`📋 ${title}`, `🏢 พื้นที่: ${scopeText} • 📅 ${todayThaiStr}`, '━━━━━━━━━━━━━━━━━━'];
         if (!simState.steps.length) lines.push('(ยังไม่ได้กดจำลองสับ-ปลดสวิตช์)');
         simState.steps.forEach((s, i) => {
             lines.push(`${i + 1}. ${s.actionLabel}`, `   ➔ ${s.codeName}${s.scadaId ? ` [ID ${s.scadaId}]` : ''}${s.feeder ? ` (วงจร ${s.feeder})` : ''}`);
@@ -4972,7 +5751,7 @@ const simState = { active: false, basePins: [], workingPins: [], cloudSyncedReal
             if (pinMoveState.active) toggleScadaPinMoveMode(false);
             if (isMapFullscreen) toggleMapFullscreenMode();
             clearLocalMapRouteOnly();
-            ['equipPinModal', 'deletedEquipAuditModal', 'clearEquipPasswordModal', 'scadaNodeConfigModal', 'scadaColorPaletteModal', 'scadaSimPlanModal'].forEach(id => document.getElementById(id)?.classList.add('hidden'));
+            ['equipPinModal', 'deletedEquipAuditModal', 'clearEquipPasswordModal', 'scadaNodeConfigModal', 'scadaColorPaletteModal', 'scadaSimPlanModal', 'scadaLotoPromptModal'].forEach(id => document.getElementById(id)?.classList.add('hidden'));
             return;
         }
         if (!canCurrentUserEditScada()) {
@@ -4980,6 +5759,7 @@ const simState = { active: false, basePins: [], workingPins: [], cloudSyncedReal
             if (moveState.active) toggleScadaWireMoveMode(false);
             if (pinMoveState.active) toggleScadaPinMoveMode(false);
         }
+        renderScadaAdminBranchBar();
         updateToolbarToggleButtonsUI(); renderLabeledPlacesList(true); scheduleUnifiedScadaRefresh(); resumeActiveEquipMapNavIfNeeded(false);
     };
 
@@ -4996,20 +5776,39 @@ const simState = { active: false, basePins: [], workingPins: [], cloudSyncedReal
 
     window.__onScadaPinsSynced = () => {
         if (simState.active) { syncLiveCloudLotoIntoActiveSim(); return; }
-        if (getEquipStorageSyncSig() === lastSyncedStorageSig) return;
+        if (isExternalSandboxActive()) { updateSimVisualChrome(); renderLabeledPlacesList(true); scheduleUnifiedScadaRefresh(); return; }
+        if (flushDeferredCloudRegIfIdle()) return;
+        if (!hasUnsavedStorageChanges()) return;
         if (activeDragCleanupFn) pendingRefreshAfterDrag = true;
         else { renderLabeledPlacesList(true); scheduleUnifiedScadaRefresh(); }
     };
 
     Core?.onRealtimeChange?.(keys => {
-        if (Array.isArray(keys) && keys.some(k => k.includes('labeled') || k.includes('audit'))) {
-            if (simState.active) syncLiveCloudLotoIntoActiveSim();
-            else if (getEquipStorageSyncSig() !== lastSyncedStorageSig) {
-                if (activeDragCleanupFn) pendingRefreshAfterDrag = true;
-                else { renderLabeledPlacesList(true); scheduleUnifiedScadaRefresh(); }
+        if (!Array.isArray(keys)) return;
+        if (keys.includes('elec_app_current_group') || keys.includes('elec_user_accounts') || keys.includes('elec_app_current_role')) {
+            renderScadaAdminBranchBar();
+            updateToolbarToggleButtonsUI();
+            if (!simState.active) {
+                renderLabeledPlacesList(true);
+                scheduleUnifiedScadaRefresh();
             }
         }
-        if (activeMapNav && Array.isArray(keys) && keys.some(k => k.includes('equip_nav') || k === 'elec_tech_locations_map')) {
+        if (keys.some(k => k.includes('labeled') || k.includes('audit'))) {
+            if (simState.active) syncLiveCloudLotoIntoActiveSim();
+            else if (isExternalSandboxActive()) {
+                updateSimVisualChrome();
+                renderLabeledPlacesList(true);
+                scheduleUnifiedScadaRefresh();
+            } else {
+                updateSimVisualChrome();
+                if (flushDeferredCloudRegIfIdle()) return;
+                if (hasUnsavedStorageChanges()) {
+                    if (activeDragCleanupFn) pendingRefreshAfterDrag = true;
+                    else { renderLabeledPlacesList(true); scheduleUnifiedScadaRefresh(); }
+                }
+            }
+        }
+        if (activeMapNav && keys.some(k => k.includes('equip_nav') || k === 'elec_tech_locations_map')) {
             if (typeof window.getActiveEquipmentNavItems === 'function') {
                 const curUser = (localStorage.getItem('elec_app_current_user') || '').trim();
                 const stillActive = window.getActiveEquipmentNavItems().some(it => it && isSameTechPerson(it.techName, curUser));
@@ -5023,7 +5822,6 @@ const simState = { active: false, basePins: [], workingPins: [], cloudSyncedReal
     document.addEventListener('keydown', e => {
         if (e.key === 'Escape') {
             for (const [mId, fn] of [['scadaLotoPromptModal', closeLotoPromptModal], ['scadaColorPaletteModal', closeScadaColorPaletteModal], ['scadaSimPlanModal', closeScadaSimPlanModal], ['scadaNodeConfigModal', closeScadaNodeModal], ['equipPinModal', closeEquipPinModal], ['deletedEquipAuditModal', closeDeletedEquipAuditModal], ['clearEquipPasswordModal', closeClearEquipModal]]) {
-
                 const mEl = document.getElementById(mId);
                 if (mEl && !mEl.classList.contains('hidden')) return fn();
             }
@@ -5041,6 +5839,7 @@ const simState = { active: false, basePins: [], workingPins: [], cloudSyncedReal
     });
 
     Object.assign(window, {
+        computeUnifiedTopology, onScadaAdminBranchChange,
         openDeletedEquipAuditModal, closeDeletedEquipAuditModal, restoreDeletedPinFromAudit, clearDeletedEquipAuditLogs,
         selectEquipPinColorFilter, switchTechMainTab, onSearchEquipInputChange, onSearchEquipKeyDown, clearSearchEquipInput, selectSearchEquipSuggestion,
         copyEquipPinToClipboard, shareEquipPinToLine, copyActiveNavPinToClipboard, shareActiveNavPinToLine,
@@ -5069,7 +5868,11 @@ const simState = { active: false, basePins: [], workingPins: [], cloudSyncedReal
         renderLabeledPlacesList(false);
         if (window.PeaIdbStore?.ready) {
             window.PeaIdbStore.ready.then(() => {
-                if (!simState.active) { loadStoredLabeledPlaces(); renderLabeledPlacesList(true); scheduleUnifiedScadaRefresh(); }
+                if (!simState.active && !isExternalSandboxActive()) {
+                    loadStoredLabeledPlaces();
+                    renderLabeledPlacesList(true);
+                    scheduleUnifiedScadaRefresh();
+                }
             }).catch(() => {});
         }
         setTimeout(() => resumeActiveEquipMapNavIfNeeded(false), 350);
@@ -5085,4 +5888,4 @@ const simState = { active: false, basePins: [], workingPins: [], cloudSyncedReal
     if (document.readyState === 'loading') window.addEventListener('DOMContentLoaded', bootstrapScadaEngineModule);
     else bootstrapScadaEngineModule();
 })();
-// ==================== จบไฟล์ scada-engine.js (v6.7) ====================
+// ==================== จบไฟล์ scada-engine.js (v6.8) ====================
