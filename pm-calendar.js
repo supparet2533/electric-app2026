@@ -1,7 +1,9 @@
 // ============================================================================
-// 📅⏰📷📡 PEA SMART GRID — MAINTENANCE SCHEDULE, PHOTO, RADAR & ALERT ENGINE v7.6 (pm-calendar.js)
+// 📅⏰📷📡 PEA SMART GRID — MAINTENANCE SCHEDULE, PHOTO, RADAR & ALERT ENGINE v7.8 (pm-calendar.js)
 // ระบบปฏิทินแผนงานบำรุงรักษา + แนบรูป 3 รูป + โซนเรดาร์ & ดูดชื่อสถานที่แจ้งดับไฟ FB/LINE
-// พาทที่ 1 / 6 : Config, Helpers, Cloud Shard (รองรับ pbp/pubPlaces) & Cross-Tab Sync
+// + อัปเกรดเชิงลึก v7.8: Strict GMT+7 Time, 40-Branch Worker Routing & Admin Scope Guard,
+//   Branch-Isolated Fetch Interceptor, Zombie-Proof Tombstones, Hardened Attr Escape & Real Vision Models
+// พาทที่ 1 / 6 : Config, GMT+7 Helpers, 40-Branch Scope, Zombie-Proof Cloud Shard & Cross-Tab Sync
 // ============================================================================
 (function () {
     'use strict';
@@ -26,8 +28,9 @@
     const DEFAULT_STANDARD_ALERT_TIMES = ['00:00', '07:00'];
     const MAX_TOMBSTONE_AGE_MS = 35 * 24 * 60 * 60 * 1000;
     const MAX_DONE_CLOUD_AGE_MS = 60 * 24 * 60 * 60 * 1000;
+    const MAX_TOMBSTONE_SYNC_ITEMS = 150;
     const MAX_CLOUD_SYNC_ITEMS = 60;
-    const MAX_SHARD_JSON_CHARS = 32000;
+    const MAX_SHARD_JSON_CHARS = 38000;
 
     // ค่ากำหนดสำหรับระบบแนบรูปประกอบแผนงาน PM (สูงสุด 3 รูปต่อแผนงาน)
     const MAX_PM_PHOTOS = 3;
@@ -59,11 +62,61 @@
         purple: { key: 'purple', label: '🟣 ม่วง', hex: '#7c3aed', grad: 'linear-gradient(135deg,#a855f7,#6d28d9)' }
     };
 
-    const nowInit = new Date();
+    // ========================================================================
+    // 1. Safe Cross-Page Wrappers, Strict GMT+7 Time & 40-Branch Helpers
+    // ========================================================================
+    function getBangkokNowParts(dateOrMs = Date.now()) {
+        const rawMs = dateOrMs instanceof Date ? dateOrMs.getTime() : (typeof dateOrMs === 'number' ? dateOrMs : new Date(dateOrMs).getTime());
+        const validMs = isNaN(rawMs) ? Date.now() : rawMs;
+        const bkk = new Date(validMs + 7 * 3600 * 1000);
+        const year = bkk.getUTCFullYear();
+        const month = bkk.getUTCMonth();
+        const day = bkk.getUTCDate();
+        const hours = bkk.getUTCHours();
+        const minutes = bkk.getUTCMinutes();
+        const seconds = bkk.getUTCSeconds();
+        const dayOfWeek = bkk.getUTCDay();
+        const isoDate = `${year}-${String(month + 1).padStart(2, '0')}-${String(day).padStart(2, '0')}`;
+        const hhmm = `${String(hours).padStart(2, '0')}:${String(minutes).padStart(2, '0')}`;
+        return { year, month, day, hours, minutes, seconds, dayOfWeek, isoDate, hhmm };
+    }
+
+    function toLocalIsoDate(dateOrMs = Date.now()) {
+        return getBangkokNowParts(dateOrMs).isoDate;
+    }
+    function getTodayIso() {
+        return getBangkokNowParts(Date.now()).isoDate;
+    }
+
+    function normalizePmDateIso(raw) {
+        const s = String(raw || '').trim();
+        if (!s || s === '-') return '';
+        const isoM = s.match(/^(\d{4})-(\d{1,2})-(\d{1,2})/);
+        if (isoM) {
+            let y = parseInt(isoM[1], 10), m = parseInt(isoM[2], 10), d = parseInt(isoM[3], 10);
+            if (y > 2400) y -= 543;
+            if (m >= 1 && m <= 12 && d >= 1 && d <= 31) {
+                return `${String(y).padStart(4, '0')}-${String(m).padStart(2, '0')}-${String(d).padStart(2, '0')}`;
+            }
+            return '';
+        }
+        const thM = s.match(/^(\d{1,2})[\/\-](\d{1,2})[\/\-](\d{4})/);
+        if (thM) {
+            let d = parseInt(thM[1], 10), m = parseInt(thM[2], 10), y = parseInt(thM[3], 10);
+            if (y > 2400) y -= 543;
+            if (m > 12 && d <= 12) { const tmp = d; d = m; m = tmp; }
+            if (m >= 1 && m <= 12 && d >= 1 && d <= 31) {
+                return `${String(y).padStart(4, '0')}-${String(m).padStart(2, '0')}-${String(d).padStart(2, '0')}`;
+            }
+        }
+        return '';
+    }
+
+    const initBkk = getBangkokNowParts(Date.now());
     let pmPlans = [];
-    let viewYear = nowInit.getFullYear();
-    let viewMonth = nowInit.getMonth();
-    let selectedDateIso = toLocalIsoDate(nowInit);
+    let viewYear = initBkk.year;
+    let viewMonth = initBkk.month;
+    let selectedDateIso = initBkk.isoDate;
     let editingPlanId = null;
     let currentFilterStatus = 'day';
     let calendarLeftViewMode = 'grid';
@@ -77,7 +130,6 @@
     const firedAlertTokensInSession = new Set();
     let lastRepeatAlertMinuteKey = '';
 
-    // สถานะจัดการรูปภาพประกอบแผนงาน PM, แคชไฟล์รูปใน RAM และตัวดูรูปเต็มจอ (Lightbox)
     let tempFormPhotoIds = [];
     let originalEditingPhotoIds = [];
     let sessionModalUploadedIds = [];
@@ -111,9 +163,6 @@
         navigator.serviceWorker.getRegistrations().then(regs => regs.forEach(r => r.update())).catch(() => {});
     }
 
-    // ========================================================================
-    // 1. Safe Cross-Page Wrappers & Photo Helpers
-    // ========================================================================
     function rawGet(key) {
         return Core && typeof Core.rawStorageGet === 'function' ? Core.rawStorageGet(key) : localStorage.getItem(key);
     }
@@ -121,12 +170,27 @@
         if (typeof window.escapeHtmlStr === 'function') return window.escapeHtmlStr(str);
         return String(str ?? '').replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;').replace(/'/g, '&#39;');
     }
+    function escPmJsAttr(s) {
+        return safeEscHtml(
+            String(s ?? '')
+                .replace(/\\/g, '\\\\')
+                .replace(/'/g, "\\'")
+                .replace(/\r/g, '\\r')
+                .replace(/\n/g, '\\n')
+                .replace(/\u2028/g, '\\u2028')
+                .replace(/\u2029/g, '\\u2029')
+        );
+    }
     function safeToast(msg) {
         if (typeof window.showToast === 'function') window.showToast(msg);
     }
     function safeIsViewer() {
         if (typeof window.isViewerRole === 'function') return Boolean(window.isViewerRole());
         return (rawGet('elec_app_current_role') || '').trim() === 'viewer';
+    }
+    function safeIsAdmin() {
+        if (typeof window.isCurrentUserAdmin === 'function') return Boolean(window.isCurrentUserAdmin());
+        return (rawGet('elec_app_current_role') || '').trim() === 'admin';
     }
     function safeCanEditScada() {
         if (typeof window.canCurrentUserEditScada === 'function') return Boolean(window.canCurrentUserEditScada());
@@ -144,13 +208,23 @@
         if (typeof window.showCustomConfirm === 'function') return window.showCustomConfirm(msg, onOk, title);
         if (window.confirm(msg) && typeof onOk === 'function') onOk();
     }
-    function normPmGrp(raw) {
-        if (typeof window.normalizePeaGroupName === 'function') return window.normalizePeaGroupName(raw);
-        let g = String(raw || '').trim().replace(/\s+/g, ' ');
+    function safeAlert(msg, title = 'แจ้งเตือน') {
+        if (typeof window.showCustomAlert === 'function') return window.showCustomAlert(msg, title);
+        window.alert(msg);
+    }
+
+    function normPmGrpRaw(raw) {
+        if (typeof window.normalizePeaGroupName === 'function') return window.normalizePeaGroupName(raw) || '';
+        let g = String(raw || '').replace(/[\r\n\t]+/g, ' ').trim().replace(/\s+/g, ' ');
+        if (!g || g.toLowerCase() === 'admin' || g.toUpperCase() === 'ALL' || g === '__ADMIN_ALL__') return '';
+        if (/[()[\]{}<>\\\/]/.test(g) || /^\d+$/.test(g)) return '';
         g = g.replace(/^(กฟ[ก-ฮ]{1,2})\.\s+/, '$1.')
             .replace(/^(กฟ[สฟจตอยภผกนฉ])\s+/, '$1.')
             .replace(/^(กฟ[สฟจตอยภผกนฉ])(?![.\s]|[ก-ฮ]\.|$)/, '$1.');
         return g.trim();
+    }
+    function normPmGrp(raw) {
+        return normPmGrpRaw(raw) || 'กฟส.บึง';
     }
 
     function normalizePmPhotoIds(rawObjOrArr) {
@@ -186,9 +260,10 @@
             if (oldestKey) pmPhotoBlobCache.delete(oldestKey);
         }
     }
+
     function getActivePmCloudUrl() {
         return (
-            (typeof window.getActiveCloudApiUrl === 'function' ? window.getActiveCloudApiUrl() : '') ||
+            (typeof window.getActiveCloudApiUrl === 'function' ? window.getActiveCloudApiUrl(false) : '') ||
             rawGet(PM_LAST_API_URL_KEY) ||
             rawGet('elec_cloud_user_api_url') ||
             rawGet('elec_cloud_api_url') ||
@@ -196,6 +271,23 @@
             ''
         ).trim();
     }
+
+    // คืนลิงก์ Worker Node ประจำสาขา กฟส. โดยตรง (รองรับสถาปัตยกรรมแยก 40 โหนด)
+    function getPmApiUrlForGroup(groupName) {
+        const cleanGrp = normPmGrpRaw(groupName);
+        if (cleanGrp) {
+            if (typeof window.getApiUrlForGroup === 'function') {
+                const u = String(window.getApiUrlForGroup(cleanGrp) || '').trim();
+                if (u) return u;
+            }
+            if (typeof Core?.getWorkerUrlForGroupFromCache === 'function') {
+                const w = String(Core.getWorkerUrlForGroupFromCache(cleanGrp) || '').trim();
+                if (w) return w;
+            }
+        }
+        return getActivePmCloudUrl();
+    }
+
     function isMobileFileSharePreferred() {
         if (typeof navigator === 'undefined' || typeof navigator.share !== 'function' || typeof navigator.canShare !== 'function') {
             return false;
@@ -220,10 +312,16 @@
         const [h, m] = clean.split(':').map(Number);
         return h * 60 + m;
     }
-    function getMinuteFloorIso(dateObj = new Date()) {
-        const d = dateObj instanceof Date ? dateObj : new Date(dateObj);
-        if (isNaN(d.getTime())) return new Date().toISOString();
-        return new Date(d.getFullYear(), d.getMonth(), d.getDate(), d.getHours(), d.getMinutes(), 0, 0).toISOString();
+    function parseIsoToMidnightMs(isoStr) {
+        const clean = normalizePmDateIso(isoStr);
+        if (!clean) return NaN;
+        const [y, m, d] = clean.split('-').map(Number);
+        return Date.UTC(y, m - 1, d, 0, 0, 0, 0) - (7 * 3600 * 1000);
+    }
+    function getMinuteFloorIso(dateOrMs = Date.now()) {
+        const ms = dateOrMs instanceof Date ? dateOrMs.getTime() : (typeof dateOrMs === 'number' ? dateOrMs : new Date(dateOrMs).getTime());
+        const validMs = isNaN(ms) ? Date.now() : ms;
+        return new Date(Math.floor(validMs / 60000) * 60000).toISOString();
     }
     function isSlotBeforePlanBaseline(item, dateIso, slotHHMM) {
         if (!item || item.isScadaPinDue) return false;
@@ -232,11 +330,10 @@
         const baseMs = new Date(rawBase).getTime();
         if (isNaN(baseMs)) return false;
         const mins = timeHHMMToMinutes(slotHHMM);
-        if (mins < 0 || !/^\d{4}-\d{2}-\d{2}$/.test(String(dateIso || ''))) return false;
-        const [y, m, d] = String(dateIso).split('-').map(Number);
-        const slotMs = new Date(y, m - 1, d, Math.floor(mins / 60), mins % 60, 0, 0).getTime();
-        const bf = new Date(baseMs);
-        const baseFloorMs = new Date(bf.getFullYear(), bf.getMonth(), bf.getDate(), bf.getHours(), bf.getMinutes(), 0, 0).getTime();
+        const dayStartMs = parseIsoToMidnightMs(dateIso);
+        if (mins < 0 || isNaN(dayStartMs)) return false;
+        const slotMs = dayStartMs + (mins * 60000);
+        const baseFloorMs = Math.floor(baseMs / 60000) * 60000;
         return slotMs < baseFloorMs;
     }
     function normalizeCustomTimesArray(arr) {
@@ -262,8 +359,8 @@
         if (!isUserCurrentlyLoggedIn()) return;
         const curUser = (rawGet('elec_app_current_user') || '').trim();
         const curRole = (rawGet('elec_app_current_role') || 'user').trim();
-        const curGrp = normPmGrp((typeof window.getCurrentUserGroup === 'function' ? window.getCurrentUserGroup() : '') || rawGet('elec_app_current_group') || '');
-        const apiUrl = (typeof window.getActiveCloudApiUrl === 'function' ? window.getActiveCloudApiUrl() : '').trim();
+        const curGrp = normPmGrpRaw((typeof window.getCurrentUserGroup === 'function' ? window.getCurrentUserGroup() : '') || rawGet('elec_app_current_group') || '');
+        const apiUrl = getPmApiUrlForGroup(curGrp);
         localStorage.setItem(PM_HAS_SESSION_HISTORY_KEY, 'true');
         if (curUser) localStorage.setItem(PM_LAST_USER_KEY, curUser);
         if (curRole) localStorage.setItem(PM_LAST_ROLE_KEY, curRole);
@@ -278,16 +375,62 @@
     function getEffectiveRoleAndExplicitGroup() {
         if (isUserCurrentlyLoggedIn()) {
             return {
-                role: rawGet('elec_app_current_role') || 'user',
-                explicitGroup: normPmGrp((typeof window.getCurrentUserGroup === 'function' ? window.getCurrentUserGroup() : '') || rawGet('elec_app_current_group') || '')
+                role: (rawGet('elec_app_current_role') || 'user').trim(),
+                explicitGroup: normPmGrpRaw((typeof window.getCurrentUserGroup === 'function' ? window.getCurrentUserGroup() : '') || rawGet('elec_app_current_group') || '')
             };
         }
-        return { role: rawGet(PM_LAST_ROLE_KEY) || 'user', explicitGroup: normPmGrp(rawGet(PM_LAST_GROUP_KEY) || rawGet('elec_last_logged_group_name') || '') };
+        return {
+            role: (rawGet(PM_LAST_ROLE_KEY) || 'user').trim(),
+            explicitGroup: normPmGrpRaw(rawGet(PM_LAST_GROUP_KEY) || rawGet('elec_last_logged_group_name') || '')
+        };
+    }
+
+    function isPmAdminGlobalScope() {
+        const { role, explicitGroup } = getEffectiveRoleAndExplicitGroup();
+        return role === 'admin' && !explicitGroup;
     }
     function getActivePmGroup() {
         const { explicitGroup } = getEffectiveRoleAndExplicitGroup();
-        if (explicitGroup) return explicitGroup;
-        return normPmGrp(pmPlans.find(p => p && !p.pmDeleted && p.ownerGroup)?.ownerGroup || 'กฟส.บึง') || 'กฟส.บึง';
+        return explicitGroup || 'กฟส.บึง';
+    }
+    function getActivePmScopeLabel() {
+        return isPmAdminGlobalScope() ? 'ทุกสาขา (Admin ส่วนกลาง)' : getActivePmGroup();
+    }
+
+    function getAllKnownPmBranches() {
+        const set = new Set(['กฟส.บึง']);
+        if (typeof window.getValidSystemGroupsSet === 'function') {
+            window.getValidSystemGroupsSet().forEach(g => { const ng = normPmGrpRaw(g); if (ng) set.add(ng); });
+        }
+        if (typeof window.getParsedUserAccounts === 'function') {
+            window.getParsedUserAccounts().forEach(a => {
+                const ug = typeof window.getUserGroupName === 'function' ? window.getUserGroupName(a?.username) : '';
+                const ng = normPmGrpRaw(ug);
+                if (ng) set.add(ng);
+            });
+        }
+        pmPlans.forEach(p => { const ng = normPmGrpRaw(p?.ownerGroup); if (ng) set.add(ng); });
+        try {
+            JSON.parse(rawGet('elec_labeled_places_list') || '[]').forEach(p => {
+                const ng = normPmGrpRaw(p?.ownerGroup);
+                if (ng) set.add(ng);
+            });
+        } catch (e) {}
+        return Array.from(set).sort((a, b) => a.localeCompare(b, 'th'));
+    }
+
+    // ป้องกันแอดมินในมุมมอง "รวมทุกสาขา" เผลอปักแผนงานใหม่เข้าผิดสาขา
+    function requirePmTargetBranchForAdmin(actionLabel = 'ปักหมุดแผนงานใหม่') {
+        if (!isPmAdminGlobalScope()) return true;
+        const branches = getAllKnownPmBranches();
+        if (branches.length <= 1) return true;
+        safeAlert(
+            `⚠️ คุณกำลังอยู่ในมุมมอง "👑 รวมทุกสาขาทั้งหมด"\nกรุณาเลือกสาขา กฟส. เป้าหมายจากช่องเลือกสาขาด้านบนก่อน${actionLabel} เพื่อป้องกันแผนงานไปปะปนกับสาขาอื่น`,
+            '🏢 กรุณาเลือกสาขาเป้าหมาย'
+        );
+        const sel = document.getElementById('pmModalAdminBranchSelect') || document.getElementById('scadaMapAdminBranchSelect') || document.getElementById('techAdminBranchSelect');
+        sel?.focus();
+        return false;
     }
 
     function ensureLeafletReady() {
@@ -307,41 +450,36 @@
         return leafletLoadPromise;
     }
 
-    function toLocalIsoDate(dateObj) {
-        const d = dateObj instanceof Date ? dateObj : new Date();
-        return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`;
-    }
-    function getTodayIso() { return toLocalIsoDate(new Date()); }
-    function parseIsoToMidnightMs(isoStr) {
-        if (!isoStr || !/^\d{4}-\d{2}-\d{2}$/.test(String(isoStr).trim())) return NaN;
-        const [y, m, d] = String(isoStr).trim().split('-').map(Number);
-        return new Date(y, m - 1, d, 0, 0, 0, 0).getTime();
-    }
     function calcDaysUntil(targetIso, baseIso = getTodayIso()) {
         const tMs = parseIsoToMidnightMs(targetIso), bMs = parseIsoToMidnightMs(baseIso);
         return (isNaN(tMs) || isNaN(bMs)) ? 99999 : Math.round((tMs - bMs) / 86400000);
     }
     function addMonthsToIsoDate(isoStr, monthsToAdd) {
-        if (!isoStr || !/^\d{4}-\d{2}-\d{2}$/.test(isoStr)) return getTodayIso();
-        const [y, m, d] = isoStr.split('-').map(Number);
+        const clean = normalizePmDateIso(isoStr);
+        if (!clean) return getTodayIso();
+        const [y, m, d] = clean.split('-').map(Number);
         const totalMonths = (y * 12) + (m - 1) + Number(monthsToAdd || 0);
         const targetYear = Math.floor(totalMonths / 12), targetMonthIdx = ((totalMonths % 12) + 12) % 12;
-        const maxDay = new Date(targetYear, targetMonthIdx + 1, 0).getDate();
-        return toLocalIsoDate(new Date(targetYear, targetMonthIdx, Math.min(d, maxDay)));
+        const maxDay = new Date(Date.UTC(targetYear, targetMonthIdx + 1, 0)).getUTCDate();
+        return `${String(targetYear).padStart(4, '0')}-${String(targetMonthIdx + 1).padStart(2, '0')}-${String(Math.min(d, maxDay)).padStart(2, '0')}`;
     }
     function formatThaiDateFull(isoStr) {
-        if (!isoStr || !String(isoStr).includes('-')) return '-';
-        const [y, m, d] = String(isoStr).split('-').map(Number);
-        return (!y || !m || !d) ? isoStr : `${THAI_DAYS_SHORT[new Date(y, m - 1, d).getDay()] || ''} ${d} ${THAI_MONTHS[m - 1]} ${y + 543}`;
+        const clean = normalizePmDateIso(isoStr);
+        if (!clean) return isoStr || '-';
+        const [y, m, d] = clean.split('-').map(Number);
+        const dow = new Date(Date.UTC(y, m - 1, d)).getUTCDay();
+        return (!y || !m || !d) ? isoStr : `${THAI_DAYS_SHORT[dow] || ''} ${d} ${THAI_MONTHS[m - 1]} ${y + 543}`;
     }
     function formatThaiDateShort(isoStr) {
-        if (!isoStr || !String(isoStr).includes('-')) return '-';
-        const [y, m, d] = String(isoStr).split('-').map(Number);
+        const clean = normalizePmDateIso(isoStr);
+        if (!clean) return isoStr || '-';
+        const [y, m, d] = clean.split('-').map(Number);
         return `${String(d).padStart(2, '0')}/${String(m).padStart(2, '0')}/${y + 543}`;
     }
     function formatThaiDayMonthShort(isoStr) {
-        if (!isoStr || !String(isoStr).includes('-')) return '';
-        const [, m, d] = String(isoStr).split('-').map(Number);
+        const clean = normalizePmDateIso(isoStr);
+        if (!clean) return '';
+        const [, m, d] = clean.split('-').map(Number);
         return `${String(d).padStart(2, '0')}/${String(m).padStart(2, '0')}`;
     }
 
@@ -353,8 +491,7 @@
     }
     function canSeePmPlan(plan) {
         if (!plan || plan.pmDeleted) return false;
-        const { role, explicitGroup } = getEffectiveRoleAndExplicitGroup();
-        if (role === 'admin' && !explicitGroup) return true;
+        if (isPmAdminGlobalScope()) return true;
         return normPmGrp(plan.ownerGroup || 'กฟส.บึง') === getActivePmGroup();
     }
     function getCategoryMeta(catKey) { return PM_CATEGORIES[catKey] || PM_CATEGORIES.scada; }
@@ -366,11 +503,8 @@
     }
 
     // ========================================================================
-    // 2. จัดการคลังแผนงาน & บีบอัด Shard (รองรับ ph, oz, pbn และรายชื่อสถานที่ pbp)
+    // 2. จัดการคลังแผนงาน & บีบอัด Shard รายสาขา (กัน Zombie Tombstone ฟื้นคืนชีพ)
     // ========================================================================
-    const MAX_RECENT_TRANSITION_QUOTA = 15;
-    const RECENT_TRANSITION_AGE_MS = 7 * 24 * 60 * 60 * 1000;
-
     function normalizePmOutageZone(rawZone) {
         if (!rawZone || typeof rawZone !== 'object') return null;
         if (rawZone.t === 'c' && Array.isArray(rawZone.c) && rawZone.c.length >= 2) {
@@ -389,15 +523,16 @@
         return null;
     }
 
-        function slimPlanForCloud(p, grp) {
+    function slimPlanForCloud(p, grp) {
         if (!p || !p.id) return null;
         if (p.pmDeleted) return { id: p.id, ownerGroup: grp, pmDeleted: true, updatedAt: p.updatedAt };
         const cleanOz = normalizePmOutageZone(p.oz);
         const isPubActive = Boolean(p.pub && cleanOz);
-        const isArchivedDone = (p.status === 'done' && calcDaysUntil(p.date) < 0);
+        const cleanDate = normalizePmDateIso(p.date) || p.date || '';
+        const isArchivedDone = (p.status === 'done' && calcDaysUntil(cleanDate) < 0);
         const out = {
             id: p.id, title: p.title || '', category: p.category || 'scada',
-            date: p.date || '', status: p.status || 'pending',
+            date: cleanDate, status: p.status || 'pending',
             ownerGroup: grp, updatedAt: p.updatedAt
         };
         if (p.pinColor && p.pinColor !== 'auto') out.pinColor = p.pinColor;
@@ -422,7 +557,7 @@
         if (cleanOz && !isArchivedDone) out.oz = cleanOz;
         if (isPubActive && p.status !== 'done') out.pub = 1;
         if (p.pubNote && !isArchivedDone) out.pbn = String(p.pubNote).slice(0, 180);
-if (p.pubPlaces && !isArchivedDone) out.pbp = String(p.pubPlaces).slice(0, 900);
+        if (p.pubPlaces && !isArchivedDone) out.pbp = String(p.pubPlaces).slice(0, 900);
         if (!isNaN(parseFloat(p.lat)) && !isNaN(parseFloat(p.lon))) {
             out.lat = Number(Number(p.lat).toFixed(6));
             out.lon = Number(Number(p.lon).toFixed(6));
@@ -437,7 +572,7 @@ if (p.pubPlaces && !isArchivedDone) out.pbp = String(p.pubPlaces).slice(0, 900);
 
     function expandPlanDefaults(raw) {
         if (!raw || !raw.id) return null;
-        const grp = normPmGrp(raw.ownerGroup || 'กฟส.บึง') || 'กฟส.บึง';
+        const grp = normPmGrp(raw.ownerGroup || 'กฟส.บึง');
         if (raw.pmDeleted) return { id: raw.id, ownerGroup: grp, pmDeleted: true, updatedAt: raw.updatedAt };
         const hasCoord = !isNaN(parseFloat(raw.lat)) && !isNaN(parseFloat(raw.lon));
         const lat = hasCoord ? Number(Number(raw.lat).toFixed(6)) : null;
@@ -448,12 +583,14 @@ if (p.pubPlaces && !isArchivedDone) out.pbp = String(p.pubPlaces).slice(0, 900);
         const pub = Boolean((raw.pub === 1 || raw.pub === true) && oz);
         const pubNote = String(raw.pubNote ?? raw.pbn ?? '').trim();
         const pubPlaces = String(raw.pubPlaces ?? raw.pbp ?? '').trim();
+        const normDate = normalizePmDateIso(raw.date) || String(raw.date || '').trim();
         const cleanedRaw = { ...raw };
         delete cleanedRaw.ph;
         delete cleanedRaw.pbn;
         delete cleanedRaw.pbp;
         return {
             ...cleanedRaw,
+            date: normDate,
             photoIds, oz, pub, pubNote, pubPlaces,
             pinColor: raw.pinColor || 'auto',
             timeSlot: raw.timeSlot || '09.00-12.00',
@@ -497,12 +634,13 @@ if (p.pubPlaces && !isArchivedDone) out.pbp = String(p.pubPlaces).slice(0, 900);
         return pmPlans;
     }
 
-        function selectPrioritizedCloudEntries(entriesArr, grp) {
+    // แยกเก็บ Tombstones (สูงสุด 150 รายการ / 35 วัน) ออกจากโควตาแผนปกติ 60 รายการ ป้องกันแผนที่ลบแล้วฟื้นคืนชีพ 100%
+    function selectPrioritizedCloudEntries(entriesArr, grp) {
         const now = Date.now();
         const valid = entriesArr.filter(([, p]) => {
             if (!p?.id) return false;
             const updMs = new Date(p.updatedAt || 0).getTime() || 0;
-            if (p.pmDeleted) return (now - updMs) <= MAX_TOMBSTONE_AGE_MS;
+            if (p.pmDeleted) return updMs <= 0 || (now - updMs) <= MAX_TOMBSTONE_AGE_MS;
             if (p.status === 'done') {
                 const dMs = parseIsoToMidnightMs(p.date);
                 return isNaN(dMs) || (now - dMs) <= MAX_DONE_CLOUD_AGE_MS;
@@ -510,10 +648,10 @@ if (p.pubPlaces && !isArchivedDone) out.pbp = String(p.pubPlaces).slice(0, 900);
             return true;
         });
 
-        const recentDeleted = valid
-            .filter(([, p]) => p.pmDeleted && (now - (new Date(p.updatedAt || 0).getTime() || 0)) <= RECENT_TRANSITION_AGE_MS)
+        const allTombstones = valid
+            .filter(([, p]) => p.pmDeleted)
             .sort((a, b) => (new Date(b[1].updatedAt || 0).getTime() || 0) - (new Date(a[1].updatedAt || 0).getTime() || 0))
-            .slice(0, 12);
+            .slice(0, MAX_TOMBSTONE_SYNC_ITEMS);
 
         const activePending = valid
             .filter(([, p]) => !p.pmDeleted && p.status !== 'done')
@@ -524,18 +662,30 @@ if (p.pubPlaces && !isArchivedDone) out.pbp = String(p.pubPlaces).slice(0, 900);
             .sort((a, b) => (new Date(b[1].updatedAt || 0).getTime() || 0) - (new Date(a[1].updatedAt || 0).getTime() || 0));
 
         const seenIds = new Set();
-        const byPriority = [];
-        for (const pair of [...recentDeleted, ...activePending, ...recentDone]) {
+        const activeSelected = [];
+        for (const pair of [...activePending, ...recentDone]) {
             if (!seenIds.has(pair[0])) {
                 seenIds.add(pair[0]);
-                byPriority.push(pair);
-                if (byPriority.length >= MAX_CLOUD_SYNC_ITEMS) break;
+                activeSelected.push(pair);
+                if (activeSelected.length >= MAX_CLOUD_SYNC_ITEMS) break;
             }
         }
 
         const slimmed = [];
         let charBudget = 0;
-        for (const [id, item] of byPriority) {
+
+        for (const [id, item] of allTombstones) {
+            if (seenIds.has(id)) continue;
+            seenIds.add(id);
+            const slim = slimPlanForCloud(item, grp);
+            if (!slim) continue;
+            const len = JSON.stringify(slim).length + id.length + 6;
+            if (charBudget + len > 16000) break;
+            charBudget += len;
+            slimmed.push([id, slim]);
+        }
+
+        for (const [id, item] of activeSelected) {
             const slim = slimPlanForCloud(item, grp);
             if (!slim) continue;
             const len = JSON.stringify(slim).length + id.length + 6;
@@ -547,23 +697,49 @@ if (p.pubPlaces && !isArchivedDone) out.pbp = String(p.pubPlaces).slice(0, 900);
     }
 
     function buildCloudCarrierMapForGroup(groupName) {
-        const targetGrp = normPmGrp(groupName) || 'กฟส.บึง';
+        const targetGrp = normPmGrp(groupName);
         const pairs = pmPlans
             .filter(p => normPmGrp(p.ownerGroup || 'กฟส.บึง') === targetGrp)
             .map(p => [p.id, p]);
         return Object.fromEntries(selectPrioritizedCloudEntries(pairs, targetGrp));
     }
 
-    function writePmShardsIntoLocMap(locMapObj) {
-        const locMap = locMapObj || safeGetLocMap();
-        const activeGrp = getActivePmGroup();
-        const { role, explicitGroup } = getEffectiveRoleAndExplicitGroup();
-        const groups = new Set([activeGrp]);
-        if (role === 'admin' && !explicitGroup) {
-            pmPlans.forEach(p => { if (p?.ownerGroup) groups.add(normPmGrp(p.ownerGroup)); });
-        }
-        const fallbackIso = new Date().toISOString();
+    // เขียน Shard แผนงาน PM แยกตามสาขาอย่างเคร่งครัด ไม่ยัด Shard สาขาอื่นข้ามไปปะปนในโหนดแยก
+    function writePmShardsIntoLocMap(locMapObj, targetGroupOnly = null) {
+        const locMap = { ...(locMapObj || safeGetLocMap()) };
+        const explicitTargetGrp = normPmGrpRaw(targetGroupOnly);
+        const groups = new Set();
 
+        if (explicitTargetGrp) {
+            groups.add(explicitTargetGrp);
+            Object.keys(locMap).forEach(k => {
+                if (k.startsWith(PM_LOC_PREFIX) && k !== (PM_LOC_PREFIX + explicitTargetGrp)) {
+                    delete locMap[k];
+                }
+            });
+        } else if (!isPmAdminGlobalScope()) {
+            const myGrp = getActivePmGroup();
+            groups.add(myGrp);
+            Object.keys(locMap).forEach(k => {
+                if (k.startsWith(PM_LOC_PREFIX) && k !== (PM_LOC_PREFIX + myGrp)) {
+                    delete locMap[k];
+                }
+            });
+        } else {
+            pmPlans.forEach(p => {
+                const ng = normPmGrpRaw(p?.ownerGroup);
+                if (!ng) return;
+                const hasExtWorker = Boolean(Core?.getWorkerUrlForGroupFromCache?.(ng));
+                if (!hasExtWorker) groups.add(ng);
+            });
+            Object.keys(locMap).forEach(k => {
+                if (!k.startsWith(PM_LOC_PREFIX)) return;
+                const g = normPmGrpRaw(k.slice(PM_LOC_PREFIX.length));
+                if (g && Core?.getWorkerUrlForGroupFromCache?.(g)) delete locMap[k];
+            });
+        }
+
+        const fallbackIso = new Date().toISOString();
         groups.forEach(grp => {
             if (!grp) return;
             const shardKey = PM_LOC_PREFIX + grp;
@@ -593,7 +769,7 @@ if (p.pubPlaces && !isArchivedDone) out.pbp = String(p.pubPlaces).slice(0, 900);
                 if (t > maxUpdMs) maxUpdMs = t;
             });
             if (nextMapSig !== prevMapSig) {
-                maxUpdMs = Math.max(Date.now(), maxUpdMs, prevShardMs + 1000);
+                maxUpdMs = Math.max(Date.now(), maxUpdMs, prevShardMs + 500);
             }
             const shardIso = maxUpdMs > 0 ? new Date(maxUpdMs).toISOString() : fallbackIso;
 
@@ -606,7 +782,7 @@ if (p.pubPlaces && !isArchivedDone) out.pbp = String(p.pubPlaces).slice(0, 900);
     }
 
     // ========================================================================
-    // 2.2 ซิงค์ข้ามแท็บ / Iframe / Cloud พร้อม Timeout กันค้าง & กันยิงซ้อน
+    // 2.2 ซิงค์ข้ามแท็บ / Iframe / Cloud พร้อมล็อก targetOrigin ปลอดภัย
     // ========================================================================
     function mergeIncomingPmItems(incomingArr, triggerAlertCheck = true) {
         if (!Array.isArray(incomingArr) || incomingArr.length === 0) return false;
@@ -629,15 +805,16 @@ if (p.pubPlaces && !isArchivedDone) out.pbp = String(p.pubPlaces).slice(0, 900);
 
     async function pullPmPlansWhileLoggedOut() {
         if (isUserCurrentlyLoggedIn() || !(rawGet('elec_app_session_token') || '').trim()) return false;
-        const baseApiUrl = getActivePmCloudUrl();
+        const { role, explicitGroup } = getEffectiveRoleAndExplicitGroup();
+        const targetGrp = explicitGroup || getActivePmGroup();
+        const baseApiUrl = getPmApiUrlForGroup(targetGrp);
         if (!baseApiUrl) return false;
         const ctrl = typeof AbortController !== 'undefined' ? new AbortController() : null;
         const timer = ctrl ? setTimeout(() => ctrl.abort(), 4500) : null;
         try {
-            const { role, explicitGroup } = getEffectiveRoleAndExplicitGroup();
             if (Core && typeof Core.forceCloudRead === 'function') Core.forceCloudRead();
             const sep = baseApiUrl.includes('?') ? '&' : '?';
-            const res = await fetch(`${baseApiUrl}${sep}group=${encodeURIComponent(explicitGroup || getActivePmGroup())}&role=${encodeURIComponent(role)}&t=${Date.now()}`, {
+            const res = await fetch(`${baseApiUrl}${sep}group=${encodeURIComponent(targetGrp)}&role=${encodeURIComponent(role)}&t=${Date.now()}`, {
                 cache: 'no-store', signal: ctrl ? ctrl.signal : undefined
             });
             const data = await res.json();
@@ -654,12 +831,19 @@ if (p.pubPlaces && !isArchivedDone) out.pbp = String(p.pubPlaces).slice(0, 900);
         finally { if (timer) clearTimeout(timer); }
     }
 
-    function broadcastPmLocalInstant(requestParentCloudPush = false) {
-        const pkt = { type: 'PM_PLANS_SYNC', plans: pmPlans, pushCloudFromIframe: Boolean(requestParentCloudPush), ts: Date.now() };
+    function broadcastPmLocalInstant(requestParentCloudPush = false, touchedGroupsArr = null) {
+        const pkt = {
+            type: 'PM_PLANS_SYNC',
+            plans: pmPlans,
+            pushCloudFromIframe: Boolean(requestParentCloudPush),
+            touchedGroups: Array.isArray(touchedGroupsArr) ? touchedGroupsArr : null,
+            ts: Date.now()
+        };
+        const safeOrigin = (window.location.origin && window.location.origin !== 'null') ? window.location.origin : '*';
         try { pmBroadcast?.postMessage(pkt); } catch (e) {}
         try {
-            if (window.parent && window.parent !== window) window.parent.postMessage(pkt, '*');
-            document.getElementById('leftBrowserIframe')?.contentWindow?.postMessage(pkt, '*');
+            if (window.parent && window.parent !== window) window.parent.postMessage(pkt, safeOrigin);
+            document.getElementById('leftBrowserIframe')?.contentWindow?.postMessage(pkt, safeOrigin);
         } catch (e) {}
     }
 
@@ -668,20 +852,21 @@ if (p.pubPlaces && !isArchivedDone) out.pbp = String(p.pubPlaces).slice(0, 900);
         if (e.data?.type === 'PM_PLANS_SYNC') {
             mergeIncomingPmItems(e.data.plans);
             if (e.data.pushCloudFromIframe && !(Core && Core.isEmbeddedIframe) && typeof savePmPlansAndSync === 'function') {
-                savePmPlansAndSync(true);
+                savePmPlansAndSync(true, e.data.touchedGroups || null);
             }
         }
     });
     window.addEventListener('storage', (e) => { if (e.key === PM_STORAGE_KEY && e.newValue) { try { mergeIncomingPmItems(JSON.parse(e.newValue)); } catch (err) {} } });
-    // ===== จบพาทที่ 1 / 6 ของไฟล์ pm-calendar.js =====
-        // ===== เริ่มพาทที่ 2 / 6 ของไฟล์ pm-calendar.js =====
+    // ===== จบพาทที่ 1 / 6 ของไฟล์ pm-calendar.js (v7.8) =====
+        // ===== เริ่มพาทที่ 2 / 6 ของไฟล์ pm-calendar.js (v7.8 — วางต่อจากพาทที่ 1 / 6) =====
     // ========================================================================
-    // 2.3 ตัวดักซิงค์คลาวด์, เอนจินบีบอัด/อัปโหลด/ดึงรูปภาพ PM & ระบบแจ้งเตือนตามเวลา
+    // 2.3 ตัวดักซิงค์คลาวด์แยกสาขา, เอนจินรูปภาพ PM โหนดแยก & ระบบแจ้งเตือนเวลาไทย GMT+7
     // ========================================================================
     let inFlightGasCount = 0;
     let pendingPmSyncSeq = 0;
     let ackedPmSyncSeq = 0;
     let hasPendingPmCloudSync = false;
+    const pendingTouchedGroupsSet = new Set();
     let fallbackCloudTimer = null;
 
     const _origFetchForPm = window.fetch;
@@ -690,33 +875,60 @@ if (p.pubPlaces && !isArchivedDone) out.pbp = String(p.pubPlaces).slice(0, 900);
         const isGas = urlStr.includes('script.google.com');
         let didAttachPmWrite = false;
         let attachedSyncSeq = 0;
+        let attachedGroup = '';
 
         if (isGas && init && init.method === 'POST' && typeof init.body === 'string' && (isUserCurrentlyLoggedIn() || hasPendingPmCloudSync)) {
             if (init.body.includes('"saveJobs"') || init.body.includes('"patchDelta"')) {
                 try {
-                    loadPmPlansFromStorage();
                     const bodyObj = JSON.parse(init.body);
-                    if (bodyObj.action === 'saveJobs' && Array.isArray(bodyObj.jobs)) {
-                        let targetReg = bodyObj.jobs.find(j => j && j.jobType === 'tech_loc');
-                        if (!targetReg) {
-                            targetReg = { id: 'TECH_LOC_REGISTRY', jobType: 'tech_loc', dateTimeSaved: 'TECH_LOC_REGISTRY', techLocations: safeGetLocMap(), _keepBackups: true, _keepPins: true, _keepDelPins: true, _keepAuditLogs: true, updatedAt: new Date().toISOString() };
-                            bodyObj.jobs.push(targetReg);
-                        }
-                        targetReg.techLocations = writePmShardsIntoLocMap(targetReg.techLocations || safeGetLocMap());
-                        const nextBodyStr = JSON.stringify(bodyObj);
-                        init = { ...init, body: nextBodyStr, ...(init.keepalive && new Blob([nextBodyStr]).size > 55000 ? { keepalive: false } : {}) };
-                        didAttachPmWrite = true;
-                        attachedSyncSeq = pendingPmSyncSeq;
-                    } else if (bodyObj.action === 'patchDelta' && (bodyObj.techLocDelta || hasPendingPmCloudSync)) {
-                        if (!bodyObj.techLocDelta) {
-                            bodyObj.techLocDelta = { id: 'TECH_LOC_REGISTRY', jobType: 'tech_loc', dateTimeSaved: 'TECH_LOC_REGISTRY', techLocations: safeGetLocMap(), _keepBackups: true, _keepPins: true, _keepDelPins: true, _keepAuditLogs: true, updatedAt: new Date().toISOString() };
-                        }
+                    if (!bodyObj._pmDirectShardSync) {
+                        loadPmPlansFromStorage();
+                        const reqGrp = normPmGrpRaw(bodyObj.group || '');
+                        const effGrp = reqGrp || (!isPmAdminGlobalScope() ? getActivePmGroup() : '');
 
-                        bodyObj.techLocDelta.techLocations = writePmShardsIntoLocMap(bodyObj.techLocDelta.techLocations || safeGetLocMap());
-                        const nextBodyStr = JSON.stringify(bodyObj);
-                        init = { ...init, body: nextBodyStr, ...(init.keepalive && new Blob([nextBodyStr]).size > 55000 ? { keepalive: false } : {}) };
-                        didAttachPmWrite = true;
-                        attachedSyncSeq = pendingPmSyncSeq;
+                        if (bodyObj.action === 'saveJobs' && Array.isArray(bodyObj.jobs)) {
+                            let targetReg = bodyObj.jobs.find(j => j && j.jobType === 'tech_loc');
+                            if (!targetReg) {
+                                const baseLoc = effGrp ? {} : safeGetLocMap();
+                                targetReg = { id: 'TECH_LOC_REGISTRY', jobType: 'tech_loc', dateTimeSaved: 'TECH_LOC_REGISTRY', techLocations: writePmShardsIntoLocMap(baseLoc, effGrp || null), _keepBackups: true, _keepPins: true, _keepDelPins: true, _keepAuditLogs: true, updatedAt: new Date().toISOString() };
+                                bodyObj.jobs.push(targetReg);
+                            } else {
+                                targetReg.techLocations = writePmShardsIntoLocMap(targetReg.techLocations || {}, effGrp || null);
+                            }
+                            const nextBodyStr = JSON.stringify(bodyObj);
+                            init = { ...init, body: nextBodyStr, ...(init.keepalive && new Blob([nextBodyStr]).size > 55000 ? { keepalive: false } : {}) };
+                            didAttachPmWrite = true;
+                            attachedSyncSeq = pendingPmSyncSeq;
+                            attachedGroup = effGrp;
+                        } else if (bodyObj.action === 'patchDelta') {
+                            const hasExistingLocMap = Boolean(bodyObj.techLocDelta && bodyObj.techLocDelta.techLocations && typeof bodyObj.techLocDelta.techLocations === 'object');
+                            if (hasExistingLocMap) {
+                                bodyObj.techLocDelta.techLocations = writePmShardsIntoLocMap(bodyObj.techLocDelta.techLocations, effGrp || null);
+                                const nextBodyStr = JSON.stringify(bodyObj);
+                                init = { ...init, body: nextBodyStr, ...(init.keepalive && new Blob([nextBodyStr]).size > 55000 ? { keepalive: false } : {}) };
+                                didAttachPmWrite = true;
+                                attachedSyncSeq = pendingPmSyncSeq;
+                                attachedGroup = effGrp;
+                            } else if (!bodyObj.techLocDelta && hasPendingPmCloudSync && effGrp && (!pendingTouchedGroupsSet.size || pendingTouchedGroupsSet.has(effGrp))) {
+                                // แนบเฉพาะคีย์ __PM_SCHEDULE__ ของสาขาเป้าหมายเท่านั้น ไม่ดึงพิกัดช่างหรือแผนสาขาอื่นมาปน
+                                bodyObj.techLocDelta = {
+                                    id: 'TECH_LOC_REGISTRY',
+                                    jobType: 'tech_loc',
+                                    dateTimeSaved: 'TECH_LOC_REGISTRY',
+                                    techLocations: writePmShardsIntoLocMap({}, effGrp),
+                                    _keepBackups: true,
+                                    _keepPins: true,
+                                    _keepDelPins: true,
+                                    _keepAuditLogs: true,
+                                    updatedAt: new Date().toISOString()
+                                };
+                                const nextBodyStr = JSON.stringify(bodyObj);
+                                init = { ...init, body: nextBodyStr, ...(init.keepalive && new Blob([nextBodyStr]).size > 55000 ? { keepalive: false } : {}) };
+                                didAttachPmWrite = true;
+                                attachedSyncSeq = pendingPmSyncSeq;
+                                attachedGroup = effGrp;
+                            }
+                        }
                     }
                 } catch (e) {}
             }
@@ -735,8 +947,11 @@ if (p.pubPlaces && !isArchivedDone) out.pbp = String(p.pubPlaces).slice(0, 900);
                     } catch (e) {}
                 }
                 if (gasWriteOk) {
-                    if (attachedSyncSeq > ackedPmSyncSeq) ackedPmSyncSeq = attachedSyncSeq;
-                    hasPendingPmCloudSync = ackedPmSyncSeq < pendingPmSyncSeq;
+                    if (attachedGroup) pendingTouchedGroupsSet.delete(attachedGroup);
+                    if (pendingTouchedGroupsSet.size === 0 && attachedSyncSeq > ackedPmSyncSeq) {
+                        ackedPmSyncSeq = attachedSyncSeq;
+                    }
+                    hasPendingPmCloudSync = pendingTouchedGroupsSet.size > 0 || (ackedPmSyncSeq < pendingPmSyncSeq);
                 }
             }
             if (isGas && (!init || !init.method || init.method.toUpperCase() === 'GET')) {
@@ -761,21 +976,22 @@ if (p.pubPlaces && !isArchivedDone) out.pbp = String(p.pubPlaces).slice(0, 900);
     };
 
     // ========================================================================
-    // 2.4 เอนจินจัดการรูปภาพแผนงาน PM (ย่อรูป <canvas>, อัปโหลด Drive, ลบรูปเก่า & ดึงไฟล์แชร์ LINE)
+    // 2.4 เอนจินจัดการรูปภาพแผนงาน PM (ย่อรูป <canvas>, อัปโหลดเข้าโหนดสาขา, ลบรูปเก่า & แชร์ LINE)
     // ========================================================================
     function getPmAuthPayloadFields() {
         const authUser = (rawGet('elec_app_current_user') || rawGet(PM_LAST_USER_KEY) || '').trim();
-        const authToken = (
+        const tokenVal = (
             rawGet('elec_app_session_token') ||
             rawGet('elec_app_auth_token') ||
             rawGet('elec_tech_session_token') ||
             ''
         ).trim();
-        return { authUser, authToken };
+        return { authUser, authToken: tokenVal, sessionToken: tokenVal };
     }
 
-    async function postPmGasAction(payload) {
-        const apiUrl = getActivePmCloudUrl();
+    async function postPmGasAction(payload, targetGroupOpt = null) {
+        const effGrp = normPmGrp(targetGroupOpt || payload?.group || getActivePmGroup());
+        const apiUrl = getPmApiUrlForGroup(effGrp);
         if (!apiUrl || !apiUrl.includes('script.google.com')) {
             throw new Error('ไม่พบลิงก์ Google Apps Script สำหรับจัดการรูปภาพ');
         }
@@ -783,10 +999,10 @@ if (p.pubPlaces && !isArchivedDone) out.pbp = String(p.pubPlaces).slice(0, 900);
         const authFields = getPmAuthPayloadFields();
         const bodyObj = {
             ...authFields,
-            group: getActivePmGroup(),
+            group: effGrp,
             ...payload
         };
-        const res = await window.fetch(apiUrl, {
+        const res = await _origFetchForPm(apiUrl, {
             method: 'POST',
             headers: { 'Content-Type': 'text/plain;charset=utf-8' },
             body: JSON.stringify(bodyObj)
@@ -860,15 +1076,17 @@ if (p.pubPlaces && !isArchivedDone) out.pbp = String(p.pubPlaces).slice(0, 900);
         return { dataUrl, blob };
     }
 
-    async function uploadSinglePmPhotoFile(file, labelHint = 'PM') {
+    async function uploadSinglePmPhotoFile(file, labelHint = 'PM', ownerGroupOpt = null) {
         const { dataUrl, blob } = await compressImageFileForPm(file);
         const cleanHint = String(labelHint || 'Plan').replace(/[\\/:*?"<>|#%\r\n]+/g, '_').slice(0, 28).trim() || 'Plan';
+        const targetGrp = normPmGrp(ownerGroupOpt || getActivePmGroup());
         const res = await postPmGasAction({
             action: 'uploadJobPhoto',
+            group: targetGrp,
             jobLabel: `PM_${cleanHint}`,
             mimeType: 'image/jpeg',
             base64Data: dataUrl
-        });
+        }, targetGrp);
         if (!res || res.status === 'error' || res.ok === false || !res.fileId) {
             throw new Error(res?.message || 'อัปโหลดรูปขึ้น Google Drive ไม่สำเร็จ');
         }
@@ -876,7 +1094,7 @@ if (p.pubPlaces && !isArchivedDone) out.pbp = String(p.pubPlaces).slice(0, 900);
         return String(res.fileId).trim();
     }
 
-    function trashUnusedPmPhotoIdsInBackground(candidateIds) {
+    function trashUnusedPmPhotoIdsInBackground(candidateIds, ownerGroupOpt = null) {
         const ids = normalizePmPhotoIds(candidateIds);
         if (!ids.length || !isUserCurrentlyLoggedIn() || safeIsViewer()) return;
         loadPmPlansFromStorage();
@@ -887,7 +1105,8 @@ if (p.pubPlaces && !isArchivedDone) out.pbp = String(p.pubPlaces).slice(0, 900);
         const unusedIds = ids.filter(fid => !stillUsed.has(fid));
         if (!unusedIds.length) return;
         unusedIds.forEach(fid => pmPhotoBlobCache.delete(fid));
-        postPmGasAction({ action: 'deleteJobPhoto', fileIds: unusedIds }).catch(() => {});
+        const targetGrp = normPmGrp(ownerGroupOpt || getActivePmGroup());
+        postPmGasAction({ action: 'deleteJobPhoto', group: targetGrp, fileIds: unusedIds }, targetGrp).catch(() => {});
     }
 
     function base64ToBlobPm(b64Str, mimeType = 'image/jpeg') {
@@ -900,7 +1119,7 @@ if (p.pubPlaces && !isArchivedDone) out.pbp = String(p.pubPlaces).slice(0, 900);
         return new Blob([bytes], { type: mimeType });
     }
 
-    async function fetchPmPhotoFilesForShare(photoIds) {
+    async function fetchPmPhotoFilesForShare(photoIds, ownerGroupOpt = null) {
         const cleanIds = normalizePmPhotoIds(photoIds);
         if (!cleanIds.length) return [];
 
@@ -913,7 +1132,8 @@ if (p.pubPlaces && !isArchivedDone) out.pbp = String(p.pubPlaces).slice(0, 900);
 
         if (missingIds.length > 0 && navigator.onLine !== false) {
             try {
-                const gasRes = await postPmGasAction({ action: 'getJobPhotoBase64', fileIds: missingIds });
+                const targetGrp = normPmGrp(ownerGroupOpt || getActivePmGroup());
+                const gasRes = await postPmGasAction({ action: 'getJobPhotoBase64', group: targetGrp, fileIds: missingIds }, targetGrp);
                 if (gasRes && Array.isArray(gasRes.files)) {
                     gasRes.files.forEach(f => {
                         if (f?.fileId && f.base64Data) {
@@ -931,7 +1151,7 @@ if (p.pubPlaces && !isArchivedDone) out.pbp = String(p.pubPlaces).slice(0, 900);
             await Promise.all(stillMissing.map(async fid => {
                 for (const url of [getPmPhotoDirectUrl(fid, 1280), getPmPhotoThumbUrl(fid, 1000)]) {
                     try {
-                        const r = await fetch(url, { mode: 'cors', credentials: 'omit' });
+                        const r = await _origFetchForPm(url, { mode: 'cors', credentials: 'omit' });
                         if (r.ok) {
                             const b = await r.blob();
                             if (b && b.size > 0 && String(b.type || '').startsWith('image/')) {
@@ -960,7 +1180,7 @@ if (p.pubPlaces && !isArchivedDone) out.pbp = String(p.pubPlaces).slice(0, 900);
     function buildPmPhotoStripHtml(item, sizeMode = 'card') {
         const pIds = normalizePmPhotoIds(item);
         if (!pIds.length) return '';
-        const safePlanId = String(item.id || '').replace(/'/g, "\\'");
+        const safePlanId = escPmJsAttr(item.id || '');
         const boxCls = sizeMode === 'popup'
             ? 'w-14 h-14 rounded-lg'
             : (sizeMode === 'banner' ? 'w-11 h-11 rounded-lg' : 'w-16 h-16 sm:w-[4.5rem] sm:h-[4.5rem] rounded-xl');
@@ -972,61 +1192,164 @@ if (p.pubPlaces && !isArchivedDone) out.pbp = String(p.pubPlaces).slice(0, 900);
         return `<div class="flex items-center gap-1.5 overflow-x-auto py-0.5">${thumbs}</div>`;
     }
 
-    async function savePmPlansAndSync(pushCloud = true) {
+    // ส่งอัปเดตเฉพาะคีย์ __PM_SCHEDULE__<สาขา> ไปยัง Worker Node ของแต่ละสาขาโดยตรง (ปลอดภัยทั้งโหนดเดี่ยวและ 40 กฟส.)
+    async function pushPmShardsDirectToGroups(groupsInput, targetSeq) {
+        if (!navigator.onLine || safeIsViewer() || (Core?.simSandbox?.active)) return false;
+        const targetGroups = [];
+        (Array.isArray(groupsInput) ? groupsInput : Array.from(groupsInput || [])).forEach(g => {
+            const ng = normPmGrpRaw(g);
+            if (ng && !targetGroups.includes(ng)) targetGroups.push(ng);
+        });
+        if (targetGroups.length === 0 && !isPmAdminGlobalScope()) {
+            targetGroups.push(getActivePmGroup());
+        }
+        if (targetGroups.length === 0) return false;
+
+        loadPmPlansFromStorage();
+        let allOk = true;
+        let hydratedFromRemote = false;
+
+        for (const grp of targetGroups) {
+            const apiUrl = getPmApiUrlForGroup(grp);
+            if (!apiUrl || !apiUrl.includes('script.google.com')) { allOk = false; continue; }
+            inFlightGasCount++;
+            try {
+                if (Core?.unlockCloudWrite) Core.unlockCloudWrite(20000);
+
+                // หากแอดมินสั่งแก้จากมุมมองรวมทุกสาขา ให้ดึง Shard เดิมบนโหนดสาขานั้นมารวมก่อนกันแผนที่ยังไม่ได้โหลดหาย
+                if (isPmAdminGlobalScope()) {
+                    Core?.forceCloudRead?.();
+                    const sep = apiUrl.includes('?') ? '&' : '?';
+                    const preRes = await _origFetchForPm(`${apiUrl}${sep}group=${encodeURIComponent(grp)}&t=${Date.now()}`, { cache: 'no-store' });
+                    const preData = await preRes.json().catch(() => null);
+                    if (preData?.status === 'ok' && Array.isArray(preData.jobs)) {
+                        const rLoc = preData.jobs.find(j => j && j.jobType === 'tech_loc');
+                        const rMap = rLoc?.techLocations?.[PM_LOC_PREFIX + grp]?.pmPlansMap;
+                        if (rMap && typeof rMap === 'object') {
+                            const rItems = Object.values(rMap).filter(it => it && it.id);
+                            if (rItems.length > 0) {
+                                const beforeSig = JSON.stringify(pmPlans);
+                                pmPlans = prunePmPlansArray([...rItems, ...pmPlans]);
+                                if (JSON.stringify(pmPlans) !== beforeSig) hydratedFromRemote = true;
+                            }
+                        }
+                    } else {
+                        allOk = false;
+                        continue;
+                    }
+                }
+
+                const singleGroupShardMap = writePmShardsIntoLocMap({}, grp);
+                const res = await _origFetchForPm(apiUrl, {
+                    method: 'POST',
+                    headers: { 'Content-Type': 'text/plain;charset=utf-8' },
+                    body: JSON.stringify({
+                        ...getPmAuthPayloadFields(),
+                        _pmDirectShardSync: true,
+                        action: 'patchDelta',
+                        group: grp,
+                        forceSheetWrite: true,
+                        upsertedJobs: [],
+                        removedJobKeys: [],
+                        techLocDelta: {
+                            id: 'TECH_LOC_REGISTRY',
+                            jobType: 'tech_loc',
+                            dateTimeSaved: 'TECH_LOC_REGISTRY',
+                            techLocations: singleGroupShardMap,
+                            _keepBackups: true,
+                            _keepPins: true,
+                            _keepDelPins: true,
+                            _keepAuditLogs: true,
+                            updatedAt: new Date().toISOString()
+                        }
+                    })
+                });
+                const rj = await res.json().catch(() => null);
+                const ok = Boolean(rj && rj.status !== 'error' && rj.result !== 'error' && rj.ok !== false && !rj.skippedBusyRam && !rj.skippedQuota && !rj.skippedViewer && rj.patched !== false);
+                if (ok) pendingTouchedGroupsSet.delete(grp);
+                else allOk = false;
+            } catch (e) {
+                allOk = false;
+            } finally {
+                inFlightGasCount = Math.max(0, inFlightGasCount - 1);
+            }
+        }
+
+        if (hydratedFromRemote) {
+            localStorage.setItem(PM_STORAGE_KEY, JSON.stringify(pmPlans));
+            if (typeof refreshPmAllViews === 'function') refreshPmAllViews();
+        }
+        if (allOk && pendingTouchedGroupsSet.size === 0) {
+            if (targetSeq > ackedPmSyncSeq) ackedPmSyncSeq = targetSeq;
+            hasPendingPmCloudSync = ackedPmSyncSeq < pendingPmSyncSeq;
+            Core?.invalidateSheetCaches?.();
+        }
+        return allOk;
+    }
+
+    async function savePmPlansAndSync(pushCloud = true, touchedGroupsOpt = null) {
         rememberActiveAuthForLoggedOutAlerts();
         pmPlans = prunePmPlansArray(pmPlans);
         localStorage.setItem(PM_STORAGE_KEY, JSON.stringify(pmPlans));
+
+        const targetGroups = [];
+        if (touchedGroupsOpt) {
+            (Array.isArray(touchedGroupsOpt) ? touchedGroupsOpt : Array.from(touchedGroupsOpt)).forEach(g => {
+                const ng = normPmGrpRaw(g);
+                if (ng && !targetGroups.includes(ng)) targetGroups.push(ng);
+            });
+        }
+        if (targetGroups.length === 0 && !isPmAdminGlobalScope()) {
+            targetGroups.push(getActivePmGroup());
+        }
+
         const isEmbed = Boolean(Core && Core.isEmbeddedIframe);
-        broadcastPmLocalInstant(isEmbed && pushCloud);
-        let syncedLocMap = {};
+        broadcastPmLocalInstant(isEmbed && pushCloud, targetGroups);
+
         isSyncingPmInternal = true;
         try {
-            syncedLocMap = writePmShardsIntoLocMap(safeGetLocMap());
+            const locMapScope = !isPmAdminGlobalScope() ? getActivePmGroup() : null;
+            const syncedLocMap = writePmShardsIntoLocMap(safeGetLocMap(), locMapScope);
             if (Core?.unlockCloudWrite) Core.unlockCloudWrite(20000);
             localStorage.setItem('elec_tech_locations_map', JSON.stringify(syncedLocMap));
         } finally { isSyncingPmInternal = false; }
+
         if (typeof refreshPmAllViews === 'function') refreshPmAllViews();
         checkAndTriggerScheduledPmAlerts(false);
 
         if (pushCloud && !isEmbed) {
             const targetSeq = ++pendingPmSyncSeq;
+            targetGroups.forEach(g => pendingTouchedGroupsSet.add(g));
             hasPendingPmCloudSync = true;
             if (Core?.unlockCloudWrite) Core.unlockCloudWrite(20000);
+
+            // หากแอดมินอยู่ในมุมมองรวมทุกสาขา หรือหน้าเพจไม่มีฟังก์ชันซิงค์หลัก ให้ยิงตรงเข้า Worker Node ของสาขาที่แก้ไขทันที
+            const hasHostPushFn = typeof window.pushAllJobsToCloud === 'function' || typeof window.syncJobsWithFieldPage === 'function';
+            if (isPmAdminGlobalScope() || !hasHostPushFn) {
+                await pushPmShardsDirectToGroups(targetGroups.length ? targetGroups : Array.from(pendingTouchedGroupsSet), targetSeq);
+                return;
+            }
+
             if (typeof window.pushAllJobsToCloud === 'function') {
                 window.pushAllJobsToCloud(true);
             } else if (typeof window.syncJobsWithFieldPage === 'function') {
                 window.syncJobsWithFieldPage();
             }
+
             if (fallbackCloudTimer) clearTimeout(fallbackCloudTimer);
-            const runFallbackCheck = (attempt = 0) => {
-                if (ackedPmSyncSeq >= targetSeq || !hasPendingPmCloudSync || !navigator.onLine) return;
+            const runFallbackCheck = async (attempt = 0) => {
+                if ((ackedPmSyncSeq >= targetSeq && pendingTouchedGroupsSet.size === 0) || !hasPendingPmCloudSync || !navigator.onLine) return;
                 if (inFlightGasCount > 0 && attempt < 3) {
-                    fallbackCloudTimer = setTimeout(() => runFallbackCheck(attempt + 1), 2500);
+                    fallbackCloudTimer = setTimeout(() => runFallbackCheck(attempt + 1), 2200);
                     return;
                 }
-                const apiUrl = getActivePmCloudUrl();
-                if (apiUrl && apiUrl.includes('script.google.com')) {
-                    loadPmPlansFromStorage();
-                    const freshLocMap = writePmShardsIntoLocMap(safeGetLocMap());
-                    const { role, explicitGroup } = getEffectiveRoleAndExplicitGroup();
-                    const targetGroupParam = (role === 'admin' && !explicitGroup) ? '' : getActivePmGroup();
-                    fetch(apiUrl, {
-                        method: 'POST',
-                        headers: { 'Content-Type': 'text/plain;charset=utf-8' },
-                        body: JSON.stringify({
-                            ...getPmAuthPayloadFields(),
-                            action: 'patchDelta',
-                            group: targetGroupParam,
-                            techLocDelta: { id: 'TECH_LOC_REGISTRY', jobType: 'tech_loc', dateTimeSaved: 'TECH_LOC_REGISTRY', techLocations: freshLocMap, _keepBackups: true, _keepPins: true, _keepDelPins: true, _keepAuditLogs: true, updatedAt: new Date().toISOString() }
-                        })
-                    }).catch(() => {}).finally(() => {
-                        if (ackedPmSyncSeq < targetSeq && attempt < 4) {
-                            fallbackCloudTimer = setTimeout(() => runFallbackCheck(4), 6000);
-                        }
-                    });
+                const remainGroups = pendingTouchedGroupsSet.size > 0 ? Array.from(pendingTouchedGroupsSet) : targetGroups;
+                const ok = await pushPmShardsDirectToGroups(remainGroups, targetSeq);
+                if (!ok && attempt < 4) {
+                    fallbackCloudTimer = setTimeout(() => runFallbackCheck(4), 5500);
                 }
             };
-            fallbackCloudTimer = setTimeout(() => runFallbackCheck(0), 5000);
+            fallbackCloudTimer = setTimeout(() => runFallbackCheck(0), 4200);
         }
     }
 
@@ -1046,17 +1369,30 @@ if (p.pubPlaces && !isArchivedDone) out.pbp = String(p.pubPlaces).slice(0, 900);
         try {
             const pins = JSON.parse(rawGet('elec_labeled_places_list') || '[]');
             const delMap = JSON.parse(rawGet('elec_deleted_labeled_places_map') || '{}');
-            const { role, explicitGroup } = getEffectiveRoleAndExplicitGroup();
-            return pins.filter(p => p?.id && p.dueDate && !delMap[p.id] && ((role === 'admin' && !explicitGroup) || normPmGrp(p.ownerGroup || 'กฟส.บึง') === getActivePmGroup()))
-                .map(p => ({
+            const isGlobal = isPmAdminGlobalScope();
+            const activeGrp = getActivePmGroup();
+            return pins.map(p => {
+                if (!p?.id || !p.dueDate) return null;
+                const cleanDueIso = normalizePmDateIso(p.dueDate);
+                if (!cleanDueIso) return null;
+                const delIso = delMap[p.id];
+                if (delIso) {
+                    const delMs = new Date(delIso).getTime() || 0;
+                    const updMs = new Date(p.updatedAt || 0).getTime() || 0;
+                    if (delMs <= 0 || updMs <= delMs) return null;
+                }
+                const pinGrp = normPmGrp(p.ownerGroup || 'กฟส.บึง');
+                if (!isGlobal && pinGrp !== activeGrp) return null;
+                return {
                     id: 'scada_due_' + p.id, isScadaPinDue: true, linkedPinId: p.id, photoIds: [], pubPlaces: '',
                     title: `ครบกำหนดหมุด: ${p.name}`, category: 'scada', pinColor: 'auto',
                     alertMode: 'standard', customAlertTimes: [],
-                    date: String(p.dueDate).trim(), timeSlot: '08.30 น.', notifyDaysBefore: 3,
+                    date: cleanDueIso, timeSlot: '08.30 น.', notifyDaysBefore: 3,
                     equipCode: p.name || '', feeder: p.scadaNode?.fd || '', note: p.note || 'ตั้งเตือนวันครบกำหนดจากผังอุปกรณ์ไฟฟ้า',
                     lat: parseFloat(p.lat), lon: parseFloat(p.lon), gpsLink: `https://www.google.com/maps?q=${Number(p.lat).toFixed(6)},${Number(p.lon).toFixed(6)}`,
-                    ownerGroup: normPmGrp(p.ownerGroup || 'กฟส.บึง') || 'กฟส.บึง', status: 'pending'
-                }));
+                    ownerGroup: pinGrp, status: 'pending'
+                };
+            }).filter(Boolean);
         } catch (e) { return []; }
     }
 
@@ -1078,7 +1414,7 @@ if (p.pubPlaces && !isArchivedDone) out.pbp = String(p.pubPlaces).slice(0, 900);
     }
 
     // ========================================================================
-    // 3. เอนจินแจ้งเตือนรายแผนงาน (ซิงค์ Ack ข้ามสถานะล็อกอิน + เตือนทันทีตรงนาที)
+    // 3. เอนจินแจ้งเตือนรายแผนงาน (เวลาไทย GMT+7 + ซิงค์ Ack แยกสาขาเจ้าของแผนงาน)
     // ========================================================================
     function getAlertCandidatesForToday() {
         const todayIso = getTodayIso();
@@ -1095,36 +1431,41 @@ if (p.pubPlaces && !isArchivedDone) out.pbp = String(p.pubPlaces).slice(0, 900);
     }
 
     function getAckLogMap() { try { return JSON.parse(rawGet(PM_ACK_LOG_KEY) || '{}'); } catch (e) { return {}; } }
-    function getDailyAckBucketKey(dateIso = getTodayIso()) {
+    function getDailyAckBucketKey(dateIso = getTodayIso(), groupOpt = null) {
         const who = (rawGet('elec_app_current_user') || rawGet(PM_LAST_USER_KEY) || 'station').trim();
-        return `${who}__${getActivePmGroup()}__${dateIso}`;
+        const grp = normPmGrp(groupOpt || getActivePmGroup());
+        return `${who}__${grp}__${dateIso}`;
     }
-    function getEffectiveAckedSetForDate(dateIso = getTodayIso()) {
+    function getEffectiveAckedSetForDate(dateIso = getTodayIso(), groupOpt = null) {
         const ackMap = getAckLogMap();
+        const grp = normPmGrp(groupOpt || getActivePmGroup());
         return new Set([
-            ...(ackMap[getDailyAckBucketKey(dateIso)] || []),
-            ...(ackMap[`__GRP__${getActivePmGroup()}__${dateIso}`] || [])
+            ...(ackMap[getDailyAckBucketKey(dateIso, grp)] || []),
+            ...(ackMap[`__GRP__${grp}__${dateIso}`] || [])
         ]);
     }
 
     function hasAnyUnackedActiveAlertNow() {
         const candidates = getAlertCandidatesForToday();
         if (candidates.length === 0) return false;
-        const now = new Date(), curMin = now.getHours() * 60 + now.getMinutes(), todayIso = toLocalIsoDate(now);
-        const ackedSet = getEffectiveAckedSetForDate(todayIso);
+        const bkk = getBangkokNowParts(Date.now());
+        const curMin = bkk.hours * 60 + bkk.minutes, todayIso = bkk.isoDate;
         return candidates.some(item => {
             const cfg = getPlanEffectiveAlertConfig(item);
             if (cfg.mode === 'off' || cfg.allTimes.length === 0) return false;
+            const ackedSet = getEffectiveAckedSetForDate(todayIso, item.ownerGroup);
             return cfg.allTimes.some(t => timeHHMMToMinutes(t) <= curMin && !isSlotBeforePlanBaseline(item, todayIso, t) && !ackedSet.has(`${item.id}@${t}`));
         });
     }
 
     function preAckPastSlotsForPlanToday(planObj) {
         if (!planObj?.id) return;
-        const now = new Date(), curMin = now.getHours() * 60 + now.getMinutes(), todayIso = toLocalIsoDate(now);
+        const bkk = getBangkokNowParts(Date.now());
+        const curMin = bkk.hours * 60 + bkk.minutes, todayIso = bkk.isoDate;
         const pastSlots = getPlanEffectiveAlertConfig(planObj).allTimes.filter(t => timeHHMMToMinutes(t) < curMin);
         if (pastSlots.length === 0) return;
-        const ackMap = getAckLogMap(), bKey = getDailyAckBucketKey(todayIso), gKey = `__GRP__${getActivePmGroup()}__${todayIso}`;
+        const planGrp = normPmGrp(planObj.ownerGroup || getActivePmGroup());
+        const ackMap = getAckLogMap(), bKey = getDailyAckBucketKey(todayIso, planGrp), gKey = `__GRP__${planGrp}__${todayIso}`;
         const setB = new Set(ackMap[bKey] || []), setG = new Set(ackMap[gKey] || []);
         pastSlots.forEach(t => { const tok = `${planObj.id}@${t}`; setB.add(tok); setG.add(tok); firedAlertTokensInSession.add(`${todayIso}__${tok}`); });
         ackMap[bKey] = Array.from(setB); ackMap[gKey] = Array.from(setG);
@@ -1133,12 +1474,19 @@ if (p.pubPlaces && !isArchivedDone) out.pbp = String(p.pubPlaces).slice(0, 900);
 
     function acknowledgeCurrentPmAlertRound() {
         const realTodayIso = getTodayIso(), ackDateIso = lastActivePopupDateIso || realTodayIso, ackMap = getAckLogMap();
-        const bKey = getDailyAckBucketKey(ackDateIso), gKey = `__GRP__${getActivePmGroup()}__${ackDateIso}`;
-        const setB = new Set(ackMap[bKey] || []), setG = new Set(ackMap[gKey] || []);
-        lastActivePopupAckTokens.forEach(tok => { setB.add(tok); setG.add(tok); firedAlertTokensInSession.add(`${ackDateIso}__${tok}`); });
-        ackMap[bKey] = Array.from(setB); ackMap[gKey] = Array.from(setG);
+        lastActivePopupAckTokens.forEach(entry => {
+            const tok = typeof entry === 'string' ? entry : entry?.tok;
+            const grp = normPmGrp((typeof entry === 'object' && entry?.grp) ? entry.grp : getActivePmGroup());
+            if (!tok) return;
+            const bKey = getDailyAckBucketKey(ackDateIso, grp), gKey = `__GRP__${grp}__${ackDateIso}`;
+            const setB = new Set(ackMap[bKey] || []), setG = new Set(ackMap[gKey] || []);
+            setB.add(tok); setG.add(tok);
+            ackMap[bKey] = Array.from(setB);
+            ackMap[gKey] = Array.from(setG);
+            firedAlertTokensInSession.add(`${ackDateIso}__${tok}`);
+        });
         const keys = Object.keys(ackMap);
-        if (keys.length > 60) keys.slice(0, keys.length - 60).forEach(k => delete ackMap[k]);
+        if (keys.length > 80) keys.slice(0, keys.length - 80).forEach(k => delete ackMap[k]);
         isPopupOpenedByForcePreview = false; lastActivePopupDateIso = '';
         localStorage.setItem(PM_ACK_LOG_KEY, JSON.stringify(ackMap));
         document.getElementById('pmAlertPopupModal')?.classList.add('hidden');
@@ -1160,9 +1508,9 @@ if (p.pubPlaces && !isArchivedDone) out.pbp = String(p.pubPlaces).slice(0, 900);
     }
     if (!(Core && Core.isEmbeddedIframe)) ['pointerdown', 'touchstart', 'keydown', 'click'].forEach(ev => window.addEventListener(ev, ensurePmAudioUnlocked, { passive: true }));
 
-    function nextPmUpdatedIso(prevIso) {
+    function nextPmUpdatedIso(prevIso, extraOffsetMs = 200) {
         const prevMs = prevIso ? (new Date(prevIso).getTime() || 0) : 0;
-        return new Date(Math.max(Date.now(), prevMs + 1000)).toISOString();
+        return new Date(Math.max(Date.now(), prevMs > 0 ? prevMs + extraOffsetMs : 0)).toISOString();
     }
 
     function playPmAlertChime(isRepeatWave = false) {
@@ -1186,7 +1534,7 @@ if (p.pubPlaces && !isArchivedDone) out.pbp = String(p.pubPlaces).slice(0, 900);
     async function fireCornerSystemNotification(roundTitle, list, tagSuffix) {
         if ((Core && Core.isEmbeddedIframe) || !('Notification' in window) || Notification.permission !== 'granted') return;
         const opts = {
-            body: `🏢 ${getActivePmGroup()}: แจ้งเตือน ${list.length} งาน\n• ${list.slice(0, 2).map(c => `${c.title}${c.latestSlot ? ` (${c.latestSlot} น.)` : ''}`).join('\n• ')}`,
+            body: `🏢 ${getActivePmScopeLabel()}: แจ้งเตือน ${list.length} งาน\n• ${list.slice(0, 2).map(c => `${c.title}${c.latestSlot ? ` (${c.latestSlot} น.)` : ''}`).join('\n• ')}`,
             tag: 'pea-pm-alert-' + tagSuffix, renotify: true, requireInteraction: true
         };
         try { const reg = 'serviceWorker' in navigator ? await navigator.serviceWorker.getRegistration() : null; if (reg?.showNotification) return await reg.showNotification(roundTitle, opts); } catch (e) {}
@@ -1196,7 +1544,8 @@ if (p.pubPlaces && !isArchivedDone) out.pbp = String(p.pubPlaces).slice(0, 900);
     function checkAndTriggerScheduledPmAlerts(forceShow = false) {
         rememberActiveAuthForLoggedOutAlerts();
         if ((Core && Core.isEmbeddedIframe) || !hasRememberedPmSession()) return;
-        const now = new Date(), curMin = now.getHours() * 60 + now.getMinutes(), todayIso = toLocalIsoDate(now);
+        const bkk = getBangkokNowParts(Date.now());
+        const curMin = bkk.hours * 60 + bkk.minutes, todayIso = bkk.isoDate;
         if (lastActivePopupDateIso && lastActivePopupDateIso !== todayIso && !isPopupOpenedByForcePreview) {
             lastActivePopupDateIso = ''; lastActivePopupAckTokens = [];
             document.getElementById('pmAlertPopupModal')?.classList.add('hidden');
@@ -1205,14 +1554,15 @@ if (p.pubPlaces && !isArchivedDone) out.pbp = String(p.pubPlaces).slice(0, 900);
         if (typeof updatePmHeaderBadgesAndStrip === 'function' && isUserCurrentlyLoggedIn()) updatePmHeaderBadgesAndStrip(allCandidates);
         if (allCandidates.length === 0) return;
 
-        const curMinKey = `${todayIso}_${String(now.getHours()).padStart(2, '0')}:${String(now.getMinutes()).padStart(2, '0')}`;
-        const ackedSet = getEffectiveAckedSetForDate(todayIso);
+        const curMinKey = `${todayIso}_${bkk.hhmm}`;
         const triggeredItems = [], tokensToAck = [], newlyFiredSlots = [], allUnackedSlots = [];
         let hasNewlyReachedSlot = false;
 
         allCandidates.forEach(item => {
             const cfg = getPlanEffectiveAlertConfig(item);
             if (!forceShow && (cfg.mode === 'off' || cfg.allTimes.length === 0)) return;
+            const itemGrp = normPmGrp(item.ownerGroup || getActivePmGroup());
+            const ackedSet = getEffectiveAckedSetForDate(todayIso, itemGrp);
             const reached = cfg.allTimes.filter(t => timeHHMMToMinutes(t) <= curMin && (forceShow || !isSlotBeforePlanBaseline(item, todayIso, t)));
             const unacked = reached.filter(t => !ackedSet.has(`${item.id}@${t}`));
             if (forceShow || unacked.length > 0) {
@@ -1221,7 +1571,7 @@ if (p.pubPlaces && !isArchivedDone) out.pbp = String(p.pubPlaces).slice(0, 900);
                     const sessionKey = `${todayIso}__${item.id}@${t}`;
                     if (!firedAlertTokensInSession.has(sessionKey)) { firedAlertTokensInSession.add(sessionKey); hasNewlyReachedSlot = true; newlyFiredSlots.push(t); }
                 });
-                reached.forEach(t => tokensToAck.push(`${item.id}@${t}`));
+                reached.forEach(t => tokensToAck.push({ tok: `${item.id}@${t}`, grp: itemGrp }));
                 triggeredItems.push({ ...item, latestSlot: unacked[unacked.length - 1] || reached[reached.length - 1] || cfg.allTimes[0] || '' });
             }
         });
@@ -1244,8 +1594,8 @@ if (p.pubPlaces && !isArchivedDone) out.pbp = String(p.pubPlaces).slice(0, 900);
         fireCornerSystemNotification(roundTitle, triggeredItems, `${todayIso}_${topSlot || 'pm'}`);
         if (typeof showPmAlertSummaryModal === 'function') showPmAlertSummaryModal(roundTitle, triggeredItems);
     }
-    // ===== จบพาทที่ 2 / 6 ของไฟล์ pm-calendar.js =====
-        // ===== เริ่มพาทที่ 3 / 6 ของไฟล์ pm-calendar.js =====
+    // ===== จบพาทที่ 2 / 6 ของไฟล์ pm-calendar.js (v7.8) =====
+        // ===== เริ่มพาทที่ 3 / 6 ของไฟล์ pm-calendar.js (v7.8 — วางต่อจากพาทที่ 2 / 6) =====
     // ========================================================================
     // 4. สไตล์ชีต, แถบเครื่องมือผัง SCADA, แบนเนอร์หน้าช่าง & บอลลูนหมุดพร้อมปุ่มโพสต์ FB/LINE
     // ========================================================================
@@ -1308,7 +1658,7 @@ if (p.pubPlaces && !isArchivedDone) out.pbp = String(p.pubPlaces).slice(0, 900);
                 }
             }
 
-               @media (min-width: 640px) {
+            @media (min-width: 640px) {
                 .pm-day-cell { min-height: 76px; }
                 #pmPlanFormModal > div { max-width: 42rem !important; }
             }
@@ -1355,7 +1705,6 @@ if (p.pubPlaces && !isArchivedDone) out.pbp = String(p.pubPlaces).slice(0, 900);
         });
         if (calendarLeftViewMode === 'map') setTimeout(() => calendarMapInstance?.invalidateSize(), 120);
     }
-
 
     function injectPmButtonsIntoScadaToolbar() {
         const scadaBar = document.getElementById('scadaControlToolbar');
@@ -1438,10 +1787,12 @@ if (p.pubPlaces && !isArchivedDone) out.pbp = String(p.pubPlaces).slice(0, 900);
         }
         stripWrap.classList.remove('hidden');
         const allowDone = canCompletePmTask();
+        const isGlobal = isPmAdminGlobalScope();
         const rowsHtml = isTechStripCollapsed ? '' : `<div class="p-2.5 space-y-1.5 bg-white max-h-56 overflow-y-auto">${candidates.slice(0, 6).map(item => {
-            const cat = getCategoryMeta(item.category), alCfg = getPlanEffectiveAlertConfig(item), safeId = String(item.id).replace(/'/g, "\\'"), hasCoord = !isNaN(parseFloat(item.lat)) && !isNaN(parseFloat(item.lon)), pCount = normalizePmPhotoIds(item).length;
+            const cat = getCategoryMeta(item.category), alCfg = getPlanEffectiveAlertConfig(item), safeId = escPmJsAttr(item.id), hasCoord = !isNaN(parseFloat(item.lat)) && !isNaN(parseFloat(item.lon)), pCount = normalizePmPhotoIds(item).length;
+            const grpTag = isGlobal ? `<span class="bg-teal-50 text-teal-800 border border-teal-200 text-[10px] font-bold px-1.5 py-0.5 rounded">🏢 ${safeEscHtml(normPmGrp(item.ownerGroup))}</span>` : '';
             const badge = item.daysLeft < 0 ? `<span class="bg-rose-100 text-rose-700 border border-rose-300 text-[10px] font-extrabold px-1.5 py-0.5 rounded">เลย ${Math.abs(item.daysLeft)} วัน</span>` : (item.daysLeft === 0 ? `<span class="bg-amber-100 text-amber-900 border border-amber-300 text-[10px] font-extrabold px-1.5 py-0.5 rounded">📌 วันนี้</span>` : `<span class="bg-sky-50 text-sky-700 border border-sky-200 text-[10px] font-bold px-1.5 py-0.5 rounded">อีก ${item.daysLeft} วัน</span>`);
-            return `<div class="p-2 rounded-xl border border-slate-200 bg-slate-50/70 flex flex-wrap items-center justify-between gap-2 text-xs"><div class="min-w-0 flex-1 space-y-1"><div class="flex items-center gap-1.5 flex-wrap">${badge}<span class="font-bold text-slate-800 truncate">${cat.icon} ${safeEscHtml(item.title)}</span><span class="text-[10px] text-indigo-700 font-semibold">${safeEscHtml(alCfg.badgeLabel)}</span></div>${item.equipCode ? `<div class="text-[10px] text-teal-700 font-semibold">⚡ ${safeEscHtml(item.equipCode)}</div>` : ''}${pCount > 0 ? buildPmPhotoStripHtml(item, 'banner') : ''}</div><div class="flex items-center gap-1 shrink-0">${pCount > 0 ? `<button type="button" onclick="openPmPhotoLightbox('${safeId}', 0)" class="bg-violet-50 hover:bg-violet-100 text-violet-700 border border-violet-200 px-2 py-1 rounded-lg text-[10px] font-bold">🖼️ รูป (${pCount})</button>` : ''}${hasCoord ? `<button type="button" onclick="focusPmPlanPinOnMap('${safeId}')" class="bg-indigo-50 hover:bg-indigo-100 text-indigo-700 border border-indigo-200 px-2 py-1 rounded-lg text-[10px] font-bold">📍 ดูหมุด</button><button type="button" onclick="navigatePmPlanGps('${safeId}')" class="bg-blue-600 hover:bg-blue-700 text-white px-2.5 py-1 rounded-lg text-[10px] font-bold">🗺️ นำทาง</button>` : ''}${(!item.isScadaPinDue && allowDone) ? `<button type="button" onclick="togglePmPlanCompleteStatus('${safeId}')" class="bg-emerald-600 hover:bg-emerald-700 text-white px-2 py-1 rounded-lg text-[10px] font-bold">✅ เสร็จ</button>` : ''}</div></div>`;
+            return `<div class="p-2 rounded-xl border border-slate-200 bg-slate-50/70 flex flex-wrap items-center justify-between gap-2 text-xs"><div class="min-w-0 flex-1 space-y-1"><div class="flex items-center gap-1.5 flex-wrap">${grpTag}${badge}<span class="font-bold text-slate-800 truncate">${cat.icon} ${safeEscHtml(item.title)}</span><span class="text-[10px] text-indigo-700 font-semibold">${safeEscHtml(alCfg.badgeLabel)}</span></div>${item.equipCode ? `<div class="text-[10px] text-teal-700 font-semibold">⚡ ${safeEscHtml(item.equipCode)}</div>` : ''}${pCount > 0 ? buildPmPhotoStripHtml(item, 'banner') : ''}</div><div class="flex items-center gap-1 shrink-0">${pCount > 0 ? `<button type="button" onclick="openPmPhotoLightbox('${safeId}', 0)" class="bg-violet-50 hover:bg-violet-100 text-violet-700 border border-violet-200 px-2 py-1 rounded-lg text-[10px] font-bold">🖼️ รูป (${pCount})</button>` : ''}${hasCoord ? `<button type="button" onclick="focusPmPlanPinOnMap('${safeId}')" class="bg-indigo-50 hover:bg-indigo-100 text-indigo-700 border border-indigo-200 px-2 py-1 rounded-lg text-[10px] font-bold">📍 ดูหมุด</button><button type="button" onclick="navigatePmPlanGps('${safeId}')" class="bg-blue-600 hover:bg-blue-700 text-white px-2.5 py-1 rounded-lg text-[10px] font-bold">🗺️ นำทาง</button>` : ''}${(!item.isScadaPinDue && allowDone) ? `<button type="button" onclick="togglePmPlanCompleteStatus('${safeId}')" class="bg-emerald-600 hover:bg-emerald-700 text-white px-2 py-1 rounded-lg text-[10px] font-bold">✅ เสร็จ</button>` : ''}</div></div>`;
         }).join('')}</div>`;
         const nextBannerHtml = `<div class="rounded-2xl border-2 border-indigo-400/80 overflow-hidden shadow-sm bg-white"><div class="bg-gradient-to-r from-indigo-900 via-blue-900 to-teal-800 px-3 py-2 text-white flex items-center justify-between gap-2"><div onclick="openPmCalendarModal()" class="cursor-pointer flex items-center gap-1.5 min-w-0 flex-1"><span>📅</span><span class="text-xs font-extrabold truncate">หมุดแผนบำรุงรักษา (PM): แจ้งเตือน ${candidates.length} รายการ</span></div><div class="flex items-center gap-1 shrink-0"><button type="button" onclick="openPmCalendarModal()" class="bg-white/20 hover:bg-white/30 text-white px-2 py-0.5 rounded-lg text-[10px] font-bold">ปฏิทิน/แมพ</button><button type="button" onclick="togglePmTechStripCollapse()" class="bg-white/15 hover:bg-white/25 text-white px-2 py-0.5 rounded-lg text-[10px] font-bold">${isTechStripCollapsed ? '🔽 ขยาย' : '🔼 ย่อ'}</button></div></div>${rowsHtml}</div>`;
         if (nextBannerHtml !== lastRenderedTechStripSig || stripWrap.innerHTML === '') { stripWrap.innerHTML = nextBannerHtml; lastRenderedTechStripSig = nextBannerHtml; }
@@ -1459,8 +1810,9 @@ if (p.pubPlaces && !isArchivedDone) out.pbp = String(p.pubPlaces).slice(0, 900);
     }
 
     function buildPmPlanPopupHtml(item) {
-        const vis = getPlanPinVisualTheme(item), alCfg = getPlanEffectiveAlertConfig(item), daysLeft = calcDaysUntil(item.date, getTodayIso()), isDone = item.status === 'done', safeId = String(item.id).replace(/'/g, "\\'");
+        const vis = getPlanPinVisualTheme(item), alCfg = getPlanEffectiveAlertConfig(item), daysLeft = calcDaysUntil(item.date, getTodayIso()), isDone = item.status === 'done', safeId = escPmJsAttr(item.id);
         const pCount = normalizePmPhotoIds(item).length;
+        const ownerGrp = normPmGrp(item.ownerGroup || getActivePmGroup());
         const statusTag = isDone ? '<span class="bg-emerald-100 text-emerald-800 border border-emerald-300 text-[10px] font-extrabold px-2 py-0.5 rounded-full">✅ เสร็จสิ้นแล้ว</span>' : (daysLeft < 0 ? `<span class="bg-rose-100 text-rose-700 border border-rose-300 text-[10px] font-extrabold px-2 py-0.5 rounded-full">🚨 เลยกำหนด ${Math.abs(daysLeft)} วัน</span>` : (daysLeft === 0 ? '<span class="bg-amber-100 text-amber-900 border border-amber-300 text-[10px] font-extrabold px-2 py-0.5 rounded-full">📌 กำหนดวันนี้</span>' : `<span class="bg-indigo-50 text-indigo-700 border border-indigo-200 text-[10px] font-bold px-2 py-0.5 rounded-full">🗓️ อีก ${daysLeft} วัน</span>`));
         const allowEdit = !item.isScadaPinDue && canManagePmSchedule(), allowDone = !item.isScadaPinDue && canCompletePmTask();
         const photoStripHtml = pCount > 0 ? `<div class="pt-1">${buildPmPhotoStripHtml(item, 'popup')}</div>` : '';
@@ -1468,7 +1820,7 @@ if (p.pubPlaces && !isArchivedDone) out.pbp = String(p.pubPlaces).slice(0, 900);
             ? `<div class="pt-0.5 space-y-1">${(item.pub && item.oz) ? '<div class="text-[10.5px] font-extrabold text-rose-600">📡 เปิดเรดาร์แจ้งดับไฟประชาชนแล้ว</div>' : ''}${item.pubPlaces ? `<div class="text-[10px] text-slate-600 bg-rose-50 border border-rose-200 rounded px-1.5 py-1">🏘️ <b>พื้นที่:</b> ${safeEscHtml(item.pubPlaces)}</div>` : ''}<button type="button" onclick="openPmPublicAnnounceModal('${safeId}')" style="background:#e11d48;color:#fff;padding:5px 8px;border-radius:8px;font-weight:800;font-size:10.5px;width:100%;">📢 คัดลอกโพสต์แจ้งไฟดับ (LINE / FB)</button></div>`
             : '';
         const lineBtnLabel = pCount > 0 ? `💬 ส่ง LINE + ${pCount} รูป` : '💬 แชร์ LINE';
-        return `<div style="font-family:'Prompt',sans-serif;min-width:250px;" class="space-y-1.5 text-xs"><div class="flex items-center justify-between gap-1"><span class="px-2 py-0.5 rounded text-white text-[10px] font-extrabold" style="background:${vis.hex}">${vis.icon} หมุดแผนงาน PM</span>${statusTag}</div><div class="font-extrabold text-slate-900 text-sm break-words pt-0.5">${safeEscHtml(item.title)}</div><div class="text-[11px] text-slate-600 space-y-0.5"><div>📅 <b>วันที่:</b> ${formatThaiDateFull(item.date)} (${safeEscHtml(item.timeSlot || '-')})</div><div>⏰ <b>เวลาเตือน:</b> <span class="text-indigo-700 font-bold">${safeEscHtml(alCfg.badgeLabel)}</span></div>${item.equipCode ? `<div>⚡ <b>อุปกรณ์:</b> ${safeEscHtml(item.equipCode)} ${item.feeder ? `(วงจร ${safeEscHtml(item.feeder)})` : ''}</div>` : ''}${item.note ? `<div>📝 <b>รายละเอียด:</b> ${safeEscHtml(item.note)}</div>` : ''}${pubZoneTag}</div>${photoStripHtml}<div class="pt-1.5 border-t border-slate-200 grid grid-cols-2 gap-1"><button type="button" onclick="navigatePmPlanGps('${safeId}')" style="background:#2563eb;color:#fff;padding:5px 8px;border-radius:8px;font-weight:700;font-size:11px;">🗺️ นำทาง Maps</button><button type="button" onclick="shareSinglePmPlanToLine('${safeId}')" style="background:#00B900;color:#fff;padding:5px 8px;border-radius:8px;font-weight:700;font-size:11px;">${lineBtnLabel}</button>${allowDone ? `<button type="button" onclick="togglePmPlanCompleteStatus('${safeId}')" class="col-span-2" style="background:${isDone ? '#64748b' : '#059669'};color:#fff;padding:5px 8px;border-radius:8px;font-weight:800;font-size:11px;">${isDone ? '↩️ คืนสถานะรอดำเนินการ' : '✅ บันทึกดำเนินงานเสร็จสิ้น'}</button>` : ''}${allowEdit ? `<button type="button" onclick="openPmPlanFormModal('${safeId}')" style="background:#fef3c7;color:#92400e;border:1px solid #fcd34d;padding:4px 8px;border-radius:8px;font-weight:700;font-size:10.5px;">✏️ แก้ไข/รูปภาพ</button><button type="button" onclick="startMovePmPlanPinOnMap('${safeId}')" style="background:#e0f2fe;color:#0369a1;border:1px solid #7dd3fc;padding:4px 8px;border-radius:8px;font-weight:700;font-size:10.5px;">📍 ย้ายจุดหมุด</button>` : ''}</div></div>`;
+        return `<div style="font-family:'Prompt',sans-serif;min-width:250px;" class="space-y-1.5 text-xs"><div class="flex items-center justify-between gap-1 flex-wrap"><span class="px-2 py-0.5 rounded text-white text-[10px] font-extrabold" style="background:${vis.hex}">${vis.icon} หมุดแผน PM (${safeEscHtml(ownerGrp)})</span>${statusTag}</div><div class="font-extrabold text-slate-900 text-sm break-words pt-0.5">${safeEscHtml(item.title)}</div><div class="text-[11px] text-slate-600 space-y-0.5"><div>📅 <b>วันที่:</b> ${formatThaiDateFull(item.date)} (${safeEscHtml(item.timeSlot || '-')})</div><div>⏰ <b>เวลาเตือน:</b> <span class="text-indigo-700 font-bold">${safeEscHtml(alCfg.badgeLabel)}</span></div>${item.equipCode ? `<div>⚡ <b>อุปกรณ์:</b> ${safeEscHtml(item.equipCode)} ${item.feeder ? `(วงจร ${safeEscHtml(item.feeder)})` : ''}</div>` : ''}${item.note ? `<div>📝 <b>รายละเอียด:</b> ${safeEscHtml(item.note)}</div>` : ''}${pubZoneTag}</div>${photoStripHtml}<div class="pt-1.5 border-t border-slate-200 grid grid-cols-2 gap-1"><button type="button" onclick="navigatePmPlanGps('${safeId}')" style="background:#2563eb;color:#fff;padding:5px 8px;border-radius:8px;font-weight:700;font-size:11px;">🗺️ นำทาง Maps</button><button type="button" onclick="shareSinglePmPlanToLine('${safeId}')" style="background:#00B900;color:#fff;padding:5px 8px;border-radius:8px;font-weight:700;font-size:11px;">${lineBtnLabel}</button>${allowDone ? `<button type="button" onclick="togglePmPlanCompleteStatus('${safeId}')" class="col-span-2" style="background:${isDone ? '#64748b' : '#059669'};color:#fff;padding:5px 8px;border-radius:8px;font-weight:800;font-size:11px;">${isDone ? '↩️ คืนสถานะรอดำเนินการ' : '✅ บันทึกดำเนินงานเสร็จสิ้น'}</button>` : ''}${allowEdit ? `<button type="button" onclick="openPmPlanFormModal('${safeId}')" style="background:#fef3c7;color:#92400e;border:1px solid #fcd34d;padding:4px 8px;border-radius:8px;font-weight:700;font-size:10.5px;">✏️ แก้ไข/รูปภาพ</button><button type="button" onclick="startMovePmPlanPinOnMap('${safeId}')" style="background:#e0f2fe;color:#0369a1;border:1px solid #7dd3fc;padding:4px 8px;border-radius:8px;font-weight:700;font-size:10.5px;">📍 ย้ายจุดหมุด</button>` : ''}</div></div>`;
     }
 
     function renderPmPinsOnTargetMap(mapInstance, layerGroup, storeObj, forExternalMap = true) {
@@ -1487,7 +1839,7 @@ if (p.pubPlaces && !isArchivedDone) out.pbp = String(p.pubPlaces).slice(0, 900);
             const isMoving = (pmPinMoveTargetId === item.id) && canManagePmSchedule(), vis = getPlanPinVisualTheme(item);
             const photoSig = normalizePmPhotoIds(item).join(',');
             const tipHtml = `${vis.icon} ${safeEscHtml(item.title)} (${formatThaiDayMonthShort(item.date)})`, popupHtml = buildPmPlanPopupHtml(item);
-            const iconSig = `${item.status}|${item.date}|${vis.grad}|${vis.icon}|${calcDaysUntil(item.date, todayIso)}|${isMoving ? 1 : 0}|${photoSig}`;
+            const iconSig = `${item.status}|${item.date}|${vis.grad}|${vis.icon}|${calcDaysUntil(item.date, todayIso)}|${isMoving ? 1 : 0}|${photoSig}|${item.ownerGroup || ''}`;
             const existing = storeObj[item.id];
             if (existing && Boolean(existing._pmIsMoving) === isMoving) {
                 const prevLL = existing.getLatLng();
@@ -1529,13 +1881,13 @@ if (p.pubPlaces && !isArchivedDone) out.pbp = String(p.pubPlaces).slice(0, 900);
         const calDropBtn = document.getElementById('btnCalMapDropPin');
         if (calDropBtn) { calDropBtn.textContent = pmPinDropModeActive ? '❌ ยกเลิกปักหมุด' : '📍 จิ้มปักหมุดแผนใหม่'; calDropBtn.className = pmPinDropModeActive ? 'pointer-events-auto bg-amber-400 text-slate-950 border border-white px-3 py-1.5 rounded-xl text-[11px] font-extrabold shadow-lg animate-pulse' : 'pm-edit-only pointer-events-auto bg-indigo-600 hover:bg-indigo-700 text-white px-3 py-1.5 rounded-xl text-[11px] font-extrabold shadow-lg'; }
         if (!isAny) return;
-        const msg = isMove ? '📍 โหมดย้ายหมุดแผนงาน: ลากหมุด หรือแตะจุดใหม่บนแผนที่เพื่อวาง' : '📍 โหมดปักหมุดแผนงาน: แตะจุดที่ต้องการบนแผนที่เพื่อสร้างแผนงานใหม่';
+        const msg = isMove ? '📍 โหมดย้ายหมุดแผนงาน: ลากหมุด หรือแตะจุดใหม่บนแผนที่เพื่อวาง' : `📍 โหมดปักหมุดแผนงาน (${getActivePmGroup()}): แตะจุดบนแผนที่เพื่อสร้างแผนใหม่`;
         const targetMapIds = isMove ? ['labeledInteractiveMap', 'repairJobsMapCanvas', 'repairJobsLeafletMap', 'pmCalendarEmbeddedMap'] : ['labeledInteractiveMap', 'pmCalendarEmbeddedMap'];
         targetMapIds.map(id => document.getElementById(id)?.parentElement).filter(Boolean).forEach(wrap => {
             if (window.getComputedStyle(wrap).position === 'static') wrap.style.position = 'relative';
             const b = document.createElement('div');
             b.className = 'pm-pin-drop-banner absolute top-3 left-1/2 -translate-x-1/2 z-[500] bg-indigo-950/95 text-amber-300 border border-amber-400 px-3 py-1.5 rounded-full text-[11px] font-extrabold shadow-xl flex items-center gap-2 whitespace-nowrap';
-            b.innerHTML = `<span>${msg}</span><button type="button" onclick="cancelPmMapInteractiveModes()" class="bg-rose-600 text-white px-2 py-0.5 rounded-full text-[10px]">ยกเลิก</button>`;
+            b.innerHTML = `<span>${safeEscHtml(msg)}</span><button type="button" onclick="cancelPmMapInteractiveModes()" class="bg-rose-600 text-white px-2 py-0.5 rounded-full text-[10px]">ยกเลิก</button>`;
             wrap.appendChild(b);
         });
     }
@@ -1543,7 +1895,10 @@ if (p.pubPlaces && !isArchivedDone) out.pbp = String(p.pubPlaces).slice(0, 900);
     function cancelPmMapInteractiveModes() { pmPinDropModeActive = false; pmPinMoveTargetId = null; updatePinDropBannerOnMaps(); renderAllExternalPmMapLayers(); }
     function togglePmPinDropMode(forceState, targetMapType = 'scada') {
         if (!canManagePmSchedule()) { safeToast('🔒 เฉพาะแอดมินและผู้ใช้งานทั่วไปเท่านั้นที่ปักหมุดแผนงานได้'); return; }
-        pmPinMoveTargetId = null; pmPinDropModeActive = typeof forceState === 'boolean' ? forceState : !pmPinDropModeActive;
+        const nextState = typeof forceState === 'boolean' ? forceState : !pmPinDropModeActive;
+        if (nextState && !requirePmTargetBranchForAdmin('ปักหมุดแผนงานใหม่บนแผนที่')) return;
+        pmPinMoveTargetId = null;
+        pmPinDropModeActive = nextState;
         if (pmPinDropModeActive && targetMapType === 'scada') { window.toggleScadaDrawMode?.(false); window.toggleScadaWireMoveMode?.(false); window.toggleScadaPinMoveMode?.(false); }
         updatePinDropBannerOnMaps(); if (pmPinDropModeActive) safeToast('👆 แตะจุดที่ต้องการบนแผนที่เพื่อปักหมุดแผนงานได้เลย');
     }
@@ -1559,6 +1914,7 @@ if (p.pubPlaces && !isArchivedDone) out.pbp = String(p.pubPlaces).slice(0, 900);
         loadPmPlansFromStorage();
         const idx = pmPlans.findIndex(p => p.id === planId && !p.pmDeleted);
         if (idx === -1) return cancelPmMapInteractiveModes();
+        const ownerGrp = normPmGrp(pmPlans[idx].ownerGroup || getActivePmGroup());
         const prevLat = parseFloat(pmPlans[idx].lat), prevLon = parseFloat(pmPlans[idx].lon);
         const nextLat = Number(Number(newLat).toFixed(6)), nextLon = Number(Number(newLon).toFixed(6));
         if (pmPlans[idx].oz) {
@@ -1575,10 +1931,12 @@ if (p.pubPlaces && !isArchivedDone) out.pbp = String(p.pubPlaces).slice(0, 900);
         pmPlans[idx].lat = nextLat; pmPlans[idx].lon = nextLon;
         pmPlans[idx].gpsLink = `https://www.google.com/maps?q=${nextLat.toFixed(6)},${nextLon.toFixed(6)}`;
         delete pmPlans[idx].linkedPinId;
+        pmPlans[idx].ownerGroup = ownerGrp;
         pmPlans[idx].updatedBy = (rawGet('elec_app_current_user') || 'admin').trim();
         pmPlans[idx].updatedAt = nextPmUpdatedIso(pmPlans[idx].updatedAt);
         pmPinMoveTargetId = null; updatePinDropBannerOnMaps();
-        await savePmPlansAndSync(true); safeToast(`📍 ย้ายตำแหน่งหมุดและโซนเรดาร์ "${pmPlans[idx].title}" เรียบร้อยแล้ว`);
+        await savePmPlansAndSync(true, [ownerGrp]);
+        safeToast(`📍 ย้ายตำแหน่งหมุดและโซนเรดาร์ "${pmPlans[idx].title}" เรียบร้อยแล้ว`);
     }
 
     async function focusPmPlanPinOnMap(itemId) {
@@ -1605,6 +1963,17 @@ if (p.pubPlaces && !isArchivedDone) out.pbp = String(p.pubPlaces).slice(0, 900);
         setTimeout(() => { if (calendarMapInstance) { calendarMapInstance.invalidateSize(); calendarMapInstance.setView([lat, lon], 16); calendarPmMarkersById[item.id]?.openPopup(); } }, 220);
     }
 
+    function decodeScadaPopupPinId(raw) {
+        return String(raw || '')
+            .replace(/&#39;/g, "'")
+            .replace(/&quot;/g, '"')
+            .replace(/&gt;/g, '>')
+            .replace(/&lt;/g, '<')
+            .replace(/&amp;/g, '&')
+            .replace(/\\'/g, "'")
+            .replace(/\\\\/g, '\\');
+    }
+
     function bindSingleLeafletMapEvents(map) {
         if (!map || map.__pmHookBound) return;
         const mapDom = map.getContainer?.(), containerId = mapDom?.id || '';
@@ -1619,12 +1988,14 @@ if (p.pubPlaces && !isArchivedDone) out.pbp = String(p.pubPlaces).slice(0, 900);
             scadaMapRef = map; scadaPmLayer = L.layerGroup().addTo(map);
             map.on('popupopen', e => {
                 if (!canManagePmSchedule()) return;
-                const el = e.popup?.getElement?.(), html = e.popup?.getContent?.(), m = typeof html === 'string' ? html.match(/openEquipPinModal\('([^']+)'\)/) : null;
+                const el = e.popup?.getElement?.(), html = e.popup?.getContent?.();
+                const m = typeof html === 'string' ? html.match(/openEquipPinModal\('((?:\\.|[^'\\])+)'\)/) : null;
                 if (m && el && !el.querySelector('.pm-create-from-scada-btn')) {
+                    const cleanPinId = decodeScadaPopupPinId(m[1]);
                     const btn = document.createElement('button'); btn.type = 'button';
                     btn.className = 'pm-create-from-scada-btn pm-edit-only w-full mt-1.5 py-1.5 px-2 rounded-lg font-extrabold text-[10px] text-white bg-gradient-to-r from-indigo-600 to-violet-600 shadow-sm';
                     btn.innerHTML = '📅 สร้างหมุดแผนงาน PM ที่อุปกรณ์นี้';
-                    btn.onclick = () => { scadaMapRef?.closePopup(); openPmPlanFormModal(null, selectedDateIso || getTodayIso(), null, null, m[1]); };
+                    btn.onclick = () => { scadaMapRef?.closePopup(); openPmPlanFormModal(null, selectedDateIso || getTodayIso(), null, null, cleanPinId); };
                     (el.querySelector('.scada-popup-panel') || el.querySelector('.leaflet-popup-content > div'))?.appendChild(btn);
                 }
             });
@@ -1679,10 +2050,10 @@ if (p.pubPlaces && !isArchivedDone) out.pbp = String(p.pubPlaces).slice(0, 900);
         }
         discoverExistingLeafletMaps();
     }
-    // ===== จบพาทที่ 3 / 6 ของไฟล์ pm-calendar.js =====
-        // ===== เริ่มพาทที่ 4 / 6 ของไฟล์ pm-calendar.js =====
+    // ===== จบพาทที่ 3 / 6 ของไฟล์ pm-calendar.js (v7.8) =====
+        // ===== เริ่มพาทที่ 4 / 6 ของไฟล์ pm-calendar.js (v7.8 — วางต่อจากพาทที่ 3 / 6) =====
     // ========================================================================
-    // 6. สร้าง DOM ปฏิทิน, ช่องแนบรูป 3 รูป, ตัวดูภาพเต็มจอ (Lightbox) & ช่องปักแผนด่วน
+    // 6. สร้าง DOM ปฏิทิน, แถบสลับ 40 สาขา, ช่องแนบรูป 3 รูป, Lightbox & ช่องปักแผนด่วน
     // ========================================================================
     function injectPmModalsDOM() {
         if (document.getElementById('pmCalendarModal')) return;
@@ -1694,7 +2065,7 @@ if (p.pubPlaces && !isArchivedDone) out.pbp = String(p.pubPlaces).slice(0, 900);
                 <div class="px-4 py-3 bg-gradient-to-r from-indigo-900 via-blue-800 to-teal-700 text-white flex flex-wrap justify-between items-center gap-2 shrink-0">
                     <div class="flex items-center gap-2"><span class="text-lg">📅</span><div><h3 class="font-bold text-sm sm:text-base flex items-center gap-2"><span>ปฏิทิน &amp; หมุดแผนงานบำรุงรักษา (PM)</span><span id="pmHeaderGroupBadge" class="bg-white/20 text-amber-200 text-[10px] font-extrabold px-2 py-0.5 rounded-md">-</span></h3><p class="text-[10px] text-blue-100">แนบรูปหน้างาน 3 รูป + วาดเรดาร์ &amp; ดูดชื่อสถานที่แจ้งดับไฟ FB/LINE</p></div></div>
                     <div class="flex flex-wrap items-center gap-1.5">
-                        <div class="hidden lg:inline-flex items-center bg-slate-900/45 border border-white/20 rounded-xl p-0.5 mr-1"><button type="button" id="pmDesktopWBtn-65vw" onclick="setPmDesktopModalWidth('65vw')" class="px-2 py-0.5 rounded bg-amber-400 text-slate-950 font-extrabold text-[10px]">65%</button><button type="button" id="pmDesktopWBtn-80vw" onclick="setPmDesktopModalWidth('80vw')" class="px-2 py-0.5 rounded text-blue-100 hover:bg-white/15 font-semibold text-[10px]">80%</button><button type="button" id="pmDesktopWBtn-95vw" onclick="setPmDesktopModalWidth('95vw')" class="px-2 py-0.5 rounded text-blue-100 hover:bg-white/15 font-semibold text-[10px]">95%</button></div>
+                        <div class="hidden lg:inline-flex items-center bg-slate-900/45 border border-white/20 rounded-xl p-0.5 mr-1"><button type="button" id="pmDesktopWBtn-65vw" onclick="setPmDesktopModalWidth('65vw')" class="px-2 py-0.5 rounded text-blue-100 hover:bg-white/15 font-semibold text-[10px]">65%</button><button type="button" id="pmDesktopWBtn-80vw" onclick="setPmDesktopModalWidth('80vw')" class="px-2 py-0.5 rounded bg-amber-400 text-slate-950 font-extrabold text-[10px]">80%</button><button type="button" id="pmDesktopWBtn-95vw" onclick="setPmDesktopModalWidth('95vw')" class="px-2 py-0.5 rounded text-blue-100 hover:bg-white/15 font-semibold text-[10px]">95%</button></div>
                         <button type="button" id="pmNotifPermBtn" onclick="requestPmBrowserNotificationPermission()" class="bg-white/15 hover:bg-white/25 text-white px-2.5 py-1 rounded-xl text-[11px] font-bold">📲 แจ้งเตือนเครื่อง</button>
                         <button type="button" id="pmSoundToggleBtn" onclick="togglePmSoundSetting()" class="bg-white/15 hover:bg-white/25 text-white px-2.5 py-1 rounded-xl text-[11px] font-bold">🔔 เสียง: เปิด</button>
                         <button type="button" id="pmRepeatMinToggleBtn" onclick="togglePmRepeatEveryMinSetting()" class="bg-amber-400 hover:bg-amber-300 text-slate-950 px-2.5 py-1 rounded-xl text-[11px] font-extrabold shadow transition">🔁 เตือนซ้ำทุกนาที: เปิด</button>
@@ -1703,6 +2074,7 @@ if (p.pubPlaces && !isArchivedDone) out.pbp = String(p.pubPlaces).slice(0, 900);
                         <button type="button" onclick="closePmCalendarModal()" class="bg-rose-600 hover:bg-rose-700 active:scale-95 text-white border-2 border-white/75 px-3.5 py-1 rounded-xl text-[11px] font-extrabold shadow-md transition">✕ ออก</button>
                     </div>
                 </div>
+                <div id="pmAdminBranchBarWrap" class="hidden px-4 py-2 bg-indigo-950 text-white border-b border-indigo-800 shrink-0"></div>
                 <div class="pm-desktop-split p-3 sm:p-4 overflow-y-auto flex-1 bg-slate-50 grid grid-cols-1 gap-4 items-start">
                     <div class="bg-white p-3.5 rounded-2xl border border-slate-200 shadow-sm space-y-2.5">
                         <div class="flex flex-wrap items-center justify-between gap-2 pb-1 border-b border-slate-100"><div class="inline-flex bg-slate-100 p-1 rounded-xl text-xs font-extrabold"><button type="button" id="pmViewTab-grid" onclick="switchCalendarLeftViewMode('grid')" class="px-3 py-1 rounded-lg bg-indigo-600 text-white shadow-sm">🗓️ ตารางปฏิทิน</button><button type="button" id="pmViewTab-map" onclick="switchCalendarLeftViewMode('map')" class="px-3 py-1 rounded-lg text-slate-600">📍 แผนที่หมุดแผนงาน (<span id="pmCalMapPinCount">0</span>)</button></div><label class="flex items-center gap-1 text-[10px] font-bold text-teal-800 bg-teal-50 border border-teal-200 px-2 py-1 rounded-lg cursor-pointer select-none"><input type="checkbox" id="pmShowScadaDueChk" onchange="toggleShowScadaDueOnCalendar(this.checked)" class="accent-teal-600 rounded"><span>รวมหมุดครบกำหนด SCADA</span></label></div>
@@ -1714,7 +2086,7 @@ if (p.pubPlaces && !isArchivedDone) out.pbp = String(p.pubPlaces).slice(0, 900);
                     <div class="bg-white p-3.5 rounded-2xl border border-slate-200 shadow-sm flex flex-col space-y-2.5"><div class="flex items-center justify-between gap-2"><div class="grid grid-cols-3 gap-1 flex-1 bg-slate-100 p-1 rounded-xl text-[11px] font-bold"><button type="button" id="pmFilterBtn-day" onclick="setPmListStatusFilter('day')" class="py-1 rounded-lg">📌 วันที่เลือก</button><button type="button" id="pmFilterBtn-alert" onclick="setPmListStatusFilter('alert')" class="py-1 rounded-lg">🔔 แจ้งเตือน</button><button type="button" id="pmFilterBtn-all" onclick="setPmListStatusFilter('all')" class="py-1 rounded-lg">📋 ทั้งเดือน</button></div><button type="button" id="pmAddPlanPrimaryBtn" onclick="togglePmQuickInlineBox()" class="pm-edit-only shrink-0 bg-blue-600 hover:bg-blue-700 text-white px-3 py-1.5 rounded-xl text-xs font-extrabold shadow-sm transition">➕ ปักแผนใหม่</button></div><div id="pmSelectedListHeader" class="text-xs font-bold text-slate-700 px-1 flex items-center justify-between"></div><div id="pmSelectedDayTasksContainer" class="space-y-2 max-h-[48vh] lg:max-h-[64vh] overflow-y-auto pr-0.5"></div></div>
                 </div>
             </div></div>
-              <div id="pmPlanFormModal" class="fixed inset-0 bg-slate-950/75 hidden z-[1360] flex items-center justify-center p-3 backdrop-blur-sm"><div class="bg-white rounded-2xl shadow-2xl w-full max-w-md sm:max-w-2xl lg:w-[90vw] lg:max-w-[1180px] max-h-[92dvh] lg:max-h-[94dvh] overflow-hidden flex flex-col border border-slate-200">
+            <div id="pmPlanFormModal" class="fixed inset-0 bg-slate-950/75 hidden z-[1360] flex items-center justify-center p-3 backdrop-blur-sm"><div class="bg-white rounded-2xl shadow-2xl w-full max-w-md sm:max-w-2xl lg:w-[90vw] lg:max-w-[1180px] max-h-[92dvh] lg:max-h-[94dvh] overflow-hidden flex flex-col border border-slate-200">
                 <div class="px-4 py-3 bg-gradient-to-r from-blue-700 to-indigo-800 text-white flex justify-between items-center"><h3 id="pmPlanFormTitle" class="font-bold text-sm sm:text-base">📍 เพิ่มหมุดแผนงานบำรุงรักษา</h3><button type="button" onclick="closePmPlanFormModal()" class="text-white/80 hover:text-white text-xl font-bold leading-none">&times;</button></div>
                 <div class="p-4 lg:p-5 text-xs overflow-y-auto flex-1 grid grid-cols-1 lg:grid-cols-12 gap-4 lg:gap-5 items-start">
                     <div class="lg:col-span-5 space-y-3">
@@ -1783,6 +2155,66 @@ if (p.pubPlaces && !isArchivedDone) out.pbp = String(p.pubPlaces).slice(0, 900);
             </div>`);
     }
 
+    function renderPmModalAdminBranchBar() {
+        const wrap = document.getElementById('pmAdminBranchBarWrap');
+        if (!wrap) return;
+        if (!isUserCurrentlyLoggedIn() || !safeIsAdmin()) {
+            wrap.classList.add('hidden');
+            wrap.innerHTML = '';
+            delete wrap.dataset.sig;
+            return;
+        }
+        wrap.classList.remove('hidden');
+        const branches = getAllKnownPmBranches();
+        const curSel = normPmGrpRaw((typeof window.getCurrentUserGroup === 'function' ? window.getCurrentUserGroup() : '') || rawGet('elec_app_current_group') || '');
+        const sig = `${curSel}::${branches.join('|')}::${branches.map(g => Core?.getWorkerUrlForGroupFromCache?.(g) ? '1' : '0').join('')}`;
+        if (wrap.dataset.sig === sig) return;
+        wrap.dataset.sig = sig;
+        const opts = `<option value="" ${!curSel ? 'selected' : ''}>👑 รวมทุกสาขาทั้งหมด (ดูภาพรวม)</option>` +
+            branches.map(g => {
+                const ext = Boolean(Core?.getWorkerUrlForGroupFromCache?.(g));
+                return `<option value="${safeEscHtml(g)}" ${curSel === g ? 'selected' : ''}>🏢 ${safeEscHtml(g)}${ext ? ' (โหนดแยก)' : ''}</option>`;
+            }).join('');
+        wrap.innerHTML = `<div class="flex flex-wrap items-center justify-between gap-2 text-xs"><span class="text-[11px] font-extrabold text-amber-300 shrink-0">🏢 เลือกสาขาแผนงาน PM:</span><select id="pmModalAdminBranchSelect" onchange="onPmModalAdminBranchChange(this.value)" class="flex-1 max-w-sm min-w-[180px] px-2.5 py-1 rounded-lg bg-white text-slate-900 font-bold text-xs focus:outline-none">${opts}</select></div>`;
+    }
+
+    function onPmModalAdminBranchChange(selectedGrp) {
+        if (!safeIsAdmin()) return;
+        const clean = normPmGrpRaw(selectedGrp || '');
+        if (!clean && isQuickInlineBoxVisible) {
+            discardUnsavedQuickPhotos();
+            isQuickInlineBoxVisible = false;
+        }
+        if (!clean && pmPinDropModeActive) cancelPmMapInteractiveModes();
+
+        if (typeof window.onScadaAdminBranchChange === 'function') {
+            window.onScadaAdminBranchChange(clean);
+        } else if (typeof window.onTechAdminBranchChange === 'function') {
+            window.onTechAdminBranchChange(clean);
+        } else {
+            localStorage.setItem('elec_app_current_group', clean);
+            Core?.invalidateSheetCaches?.();
+            if (typeof window.syncJobsFromCloud === 'function') window.syncJobsFromCloud(true);
+            else if (typeof window.fetchCloudJobs === 'function') window.fetchCloudJobs(true);
+        }
+        rememberActiveAuthForLoggedOutAlerts();
+        renderPmModalAdminBranchBar();
+        if (typeof updateGroupAiKeyButtonsUI === 'function') updateGroupAiKeyButtonsUI();
+        refreshPmAllViews();
+        if (calendarLeftViewMode === 'map' && calendarMapInstance) {
+            renderPmPinsOnTargetMap(calendarMapInstance, calendarPmLayer, calendarPmMarkersById, false);
+            if (typeof renderZonesOnCalendarEmbeddedMap === 'function') renderZonesOnCalendarEmbeddedMap();
+        }
+    }
+
+    function getEditingOrActivePmGroup() {
+        if (editingPlanId) {
+            const ex = pmPlans.find(p => p && p.id === editingPlanId);
+            if (ex?.ownerGroup) return normPmGrp(ex.ownerGroup);
+        }
+        return getActivePmGroup();
+    }
+
     // ========================================================================
     // 6.2 ฟังก์ชันจัดการเลือกรูป, พรีวิวรูปย่อ & เปิดขยายภาพเต็มจอ (Lightbox)
     // ========================================================================
@@ -1829,6 +2261,8 @@ if (p.pubPlaces && !isArchivedDone) out.pbp = String(p.pubPlaces).slice(0, 900);
 
     function triggerPmPhotoInput(targetMode, sourceType) {
         if (!canManagePmSchedule()) return;
+        if (targetMode === 'quick' && !requirePmTargetBranchForAdmin('แนบรูปแผนงานด่วน')) return;
+        if (targetMode === 'modal' && !editingPlanId && !requirePmTargetBranchForAdmin('แนบรูปแผนงานใหม่')) return;
         const curList = targetMode === 'quick' ? tempQuickPhotoIds : tempFormPhotoIds;
         if (curList.length >= MAX_PM_PHOTOS) {
             safeToast(`⚠️ แนบรูปภาพได้สูงสุด ${MAX_PM_PHOTOS} รูปต่อ 1 แผนงานครับ`);
@@ -1856,11 +2290,12 @@ if (p.pubPlaces && !isArchivedDone) out.pbp = String(p.pubPlaces).slice(0, 900);
         renderPmModalPhotoPreviews();
 
         const titleHint = (document.getElementById('pmTitleInput')?.value || 'PM').trim();
+        const targetOwnerGrp = getEditingOrActivePmGroup();
         let okCount = 0;
         try {
             for (let i = 0; i < picked.length; i++) {
                 if (statusEl) statusEl.textContent = `⏳ กำลังอัปโหลดรูปที่ ${i + 1}/${picked.length}...`;
-                const fid = await uploadSinglePmPhotoFile(picked[i], titleHint);
+                const fid = await uploadSinglePmPhotoFile(picked[i], titleHint, targetOwnerGrp);
                 if (fid) {
                     tempFormPhotoIds.push(fid);
                     sessionModalUploadedIds.push(fid);
@@ -1883,7 +2318,7 @@ if (p.pubPlaces && !isArchivedDone) out.pbp = String(p.pubPlaces).slice(0, 900);
         renderPmModalPhotoPreviews();
         if (removed && sessionModalUploadedIds.includes(removed) && !originalEditingPhotoIds.includes(removed)) {
             sessionModalUploadedIds = sessionModalUploadedIds.filter(id => id !== removed);
-            trashUnusedPmPhotoIdsInBackground([removed]);
+            trashUnusedPmPhotoIdsInBackground([removed], getEditingOrActivePmGroup());
         }
     }
 
@@ -1891,6 +2326,7 @@ if (p.pubPlaces && !isArchivedDone) out.pbp = String(p.pubPlaces).slice(0, 900);
         const files = Array.from(event?.target?.files || []);
         if (event?.target) event.target.value = '';
         if (!files.length || !canManagePmSchedule()) return;
+        if (!requirePmTargetBranchForAdmin('แนบรูปแผนงานด่วน')) return;
         const remain = MAX_PM_PHOTOS - tempQuickPhotoIds.length;
         if (remain <= 0) { safeToast(`⚠️ แนบรูปครบ ${MAX_PM_PHOTOS} รูปแล้ว`); return; }
         const picked = files.slice(0, remain);
@@ -1899,11 +2335,12 @@ if (p.pubPlaces && !isArchivedDone) out.pbp = String(p.pubPlaces).slice(0, 900);
         isUploadingQuickPhotos = true;
         statusEl?.classList.remove('hidden');
         const titleHint = (document.getElementById('pmQuickTitleInput')?.value || 'PM').trim();
+        const activeGrp = getActivePmGroup();
         let okCount = 0;
         try {
             for (let i = 0; i < picked.length; i++) {
                 if (statusEl) statusEl.textContent = `⏳ กำลังอัปโหลดรูป ${i + 1}/${picked.length}...`;
-                const fid = await uploadSinglePmPhotoFile(picked[i], titleHint);
+                const fid = await uploadSinglePmPhotoFile(picked[i], titleHint, activeGrp);
                 if (fid) {
                     tempQuickPhotoIds.push(fid);
                     okCount++;
@@ -1923,7 +2360,7 @@ if (p.pubPlaces && !isArchivedDone) out.pbp = String(p.pubPlaces).slice(0, 900);
     function removePmQuickPhotoAt(idx) {
         const removed = tempQuickPhotoIds.splice(idx, 1)[0];
         renderPmQuickPhotoPreviews();
-        if (removed) trashUnusedPmPhotoIdsInBackground([removed]);
+        if (removed) trashUnusedPmPhotoIdsInBackground([removed], getActivePmGroup());
     }
 
     function refreshPmLightboxView() {
@@ -1995,7 +2432,7 @@ if (p.pubPlaces && !isArchivedDone) out.pbp = String(p.pubPlaces).slice(0, 900);
     }
 
     // ========================================================================
-    // 7. ช่องพิมพ์แผนงานด่วน (รองรับแนบรูปสูงสุด 3 รูป + พิมพ์ด้วยเสียง)
+    // 7. ช่องพิมพ์แผนงานด่วน (รองรับแนบรูปสูงสุด 3 รูป + พิมพ์ด้วยเสียง + ล็อกสาขาแอดมิน)
     // ========================================================================
     function syncQuickAlertTimeLabel() {
         const inp = document.getElementById('pmQuickAlertTimeInput'), ph = document.getElementById('pmQuickAlertTimePlaceholder'), clr = document.getElementById('pmQuickAlertTimeClearBtn');
@@ -2040,7 +2477,7 @@ if (p.pubPlaces && !isArchivedDone) out.pbp = String(p.pubPlaces).slice(0, 900);
         const unsaved = [...tempQuickPhotoIds];
         tempQuickPhotoIds = [];
         renderPmQuickPhotoPreviews();
-        trashUnusedPmPhotoIdsInBackground(unsaved);
+        trashUnusedPmPhotoIdsInBackground(unsaved, getActivePmGroup());
     }
 
     function updateQuickInlineBoxUI() {
@@ -2053,24 +2490,31 @@ if (p.pubPlaces && !isArchivedDone) out.pbp = String(p.pubPlaces).slice(0, 900);
         if (!box) return;
         box.classList.toggle('hidden', !(allow && isQuickInlineBoxVisible));
         const dateBadge = document.getElementById('pmQuickTargetDateBadge');
-        if (dateBadge) dateBadge.textContent = formatThaiDateShort(selectedDateIso || getTodayIso());
+        if (dateBadge) dateBadge.textContent = `${formatThaiDateShort(selectedDateIso || getTodayIso())} • ${getActivePmGroup()}`;
     }
+
     function togglePmQuickInlineBox(forceState) {
         if (!canManagePmSchedule()) { safeToast('🔒 เฉพาะแอดมินและผู้ใช้งานทั่วไปเท่านั้นที่เพิ่มแผนงานได้'); return; }
         injectQuickAddBoxIntoCalendar();
         const nextState = typeof forceState === 'boolean' ? forceState : !isQuickInlineBoxVisible;
+        if (nextState && !requirePmTargetBranchForAdmin('ปักแผนงานใหม่')) return;
         if (!nextState && isQuickInlineBoxVisible) discardUnsavedQuickPhotos();
         isQuickInlineBoxVisible = nextState;
         if (isQuickInlineBoxVisible && currentFilterStatus !== 'day') { currentFilterStatus = 'day'; renderPmSelectedDayList(); }
         syncQuickAlertTimeLabel(); renderPmQuickPhotoPreviews(); updateQuickInlineBoxUI();
         if (isQuickInlineBoxVisible) setTimeout(() => document.getElementById('pmQuickTitleInput')?.focus(), 60);
     }
+
     function focusQuickInlineInputForDate(isoStr) {
-        if (isoStr) selectedDateIso = isoStr;
+        if (!canManagePmSchedule()) return;
+        if (!requirePmTargetBranchForAdmin('ปักแผนงานใหม่')) return;
+        const cleanIso = normalizePmDateIso(isoStr);
+        if (cleanIso) selectedDateIso = cleanIso;
         currentFilterStatus = 'day'; isQuickInlineBoxVisible = true;
         renderPmCalendarGrid(); renderPmSelectedDayList(); syncQuickAlertTimeLabel(); updateQuickInlineBoxUI();
         setTimeout(() => document.getElementById('pmQuickTitleInput')?.focus(), 60);
     }
+
     function startPmQuickVoiceInput() {
         const SR = window.SpeechRecognition || window.webkitSpeechRecognition;
         if (!SR) { safeToast('⚠️ เบราว์เซอร์นี้ไม่รองรับการพิมพ์ด้วยเสียง'); return; }
@@ -2081,8 +2525,10 @@ if (p.pubPlaces && !isArchivedDone) out.pbp = String(p.pubPlaces).slice(0, 900);
         rec.onerror = () => safeToast('❌ รับเสียงไม่สำเร็จ กรุณาลองใหม่');
         rec.start();
     }
+
     function expandQuickInputToFullModal() {
         if (!canManagePmSchedule()) return;
+        if (!requirePmTargetBranchForAdmin('เพิ่มแผนงานใหม่')) return;
         if (isUploadingQuickPhotos) { safeToast('⏳ กรุณารออัปโหลดรูปสักครู่ก่อนขยายฟอร์ม'); return; }
         const typedTitle = (document.getElementById('pmQuickTitleInput')?.value || '').trim(), typedCat = document.getElementById('pmQuickCategorySelect')?.value || 'tree';
         const typedTime = (document.getElementById('pmQuickTimeInput')?.value || '').trim(), typedAlertTime = normalizeTimeHHMM(document.getElementById('pmQuickAlertTimeInput')?.value || ''), typedCoord = (document.getElementById('pmQuickCoordInput')?.value || '').trim();
@@ -2104,6 +2550,7 @@ if (p.pubPlaces && !isArchivedDone) out.pbp = String(p.pubPlaces).slice(0, 900);
 
     async function submitQuickInlinePmPlan() {
         if (!canManagePmSchedule()) return;
+        if (!requirePmTargetBranchForAdmin('บันทึกแผนงานด่วน')) return;
         if (isUploadingQuickPhotos) { safeToast('⏳ กรุณารออัปโหลดรูปภาพให้เสร็จก่อนกดบันทึกครับ'); return; }
         const titleEl = document.getElementById('pmQuickTitleInput'), catEl = document.getElementById('pmQuickCategorySelect');
         const timeEl = document.getElementById('pmQuickTimeInput'), alertTimeEl = document.getElementById('pmQuickAlertTimeInput');
@@ -2119,7 +2566,8 @@ if (p.pubPlaces && !isArchivedDone) out.pbp = String(p.pubPlaces).slice(0, 900);
             finally { if (submitBtn) { submitBtn.disabled = false; submitBtn.textContent = '💾 บันทึก'; } }
             if (!parsedCoord) { safeToast('❌ พิกัดหรือลิงก์ไม่ถูกต้อง (เว้นว่างได้หากไม่ระบุพิกัด)'); return; }
         }
-        const targetDate = selectedDateIso || getTodayIso(), customT = normalizeTimeHHMM(alertTimeEl?.value || ''), myGrp = getActivePmGroup();
+        const targetDate = normalizePmDateIso(selectedDateIso) || getTodayIso();
+        const customT = normalizeTimeHHMM(alertTimeEl?.value || ''), myGrp = getActivePmGroup();
         const curUser = (rawGet('elec_app_current_user') || 'admin').trim(), nowIso = nextPmUpdatedIso(safeGetLocMap()[PM_LOC_PREFIX + myGrp]?.updatedAt);
         const finalQuickPhotos = normalizePmPhotoIds(tempQuickPhotoIds);
         const newPlan = {
@@ -2135,7 +2583,7 @@ if (p.pubPlaces && !isArchivedDone) out.pbp = String(p.pubPlaces).slice(0, 900);
         tempQuickPhotoIds = []; renderPmQuickPhotoPreviews();
         if (titleEl) titleEl.value = ''; if (coordEl) coordEl.value = ''; if (alertTimeEl) alertTimeEl.value = '';
         syncQuickAlertTimeLabel(); currentFilterStatus = 'day';
-        await savePmPlansAndSync(true);
+        await savePmPlansAndSync(true, [myGrp]);
         safeToast(`✅ บันทึกแผนงานวันที่ ${formatThaiDateShort(targetDate)}${finalQuickPhotos.length ? ` (พร้อมรูป ${finalQuickPhotos.length} รูป)` : ''} เรียบร้อยแล้ว`);
         titleEl?.focus();
     }
@@ -2147,14 +2595,18 @@ if (p.pubPlaces && !isArchivedDone) out.pbp = String(p.pubPlaces).slice(0, 900);
         window.showCustomPrompt('แก้ไขข้อความแผนงานด่วน:', target.title, async function (newVal) {
             const trimmed = String(newVal || '').trim();
             if (!trimmed || trimmed === target.title) return;
-            target.title = trimmed; target.updatedBy = (rawGet('elec_app_current_user') || 'admin').trim();
+            const ownerGrp = normPmGrp(target.ownerGroup || getActivePmGroup());
+            target.title = trimmed;
+            target.ownerGroup = ownerGrp;
+            target.updatedBy = (rawGet('elec_app_current_user') || 'admin').trim();
             target.updatedAt = nextPmUpdatedIso(target.updatedAt);
-            await savePmPlansAndSync(true); safeToast('✅ อัปเดตข้อความแผนงานแล้ว');
+            await savePmPlansAndSync(true, [ownerGrp]);
+            safeToast('✅ อัปเดตข้อความแผนงานแล้ว');
         }, '✏️ แก้ไขข้อความแผนงาน');
     }
 
     // ========================================================================
-    // 8. ตารางปฏิทินรายเดือน, แผนที่หมุดแผนงาน & การสลับมุมมอง
+    // 8. ตารางปฏิทินรายเดือน (ยึดเวลาไทย GMT+7), แผนที่หมุดแผนงาน & การสลับมุมมอง
     // ========================================================================
     async function initCalendarEmbeddedMap() {
         const mapEl = document.getElementById('pmCalendarEmbeddedMap'); if (!mapEl) return;
@@ -2179,12 +2631,14 @@ if (p.pubPlaces && !isArchivedDone) out.pbp = String(p.pubPlaces).slice(0, 900);
             if (typeof renderZonesOnCalendarEmbeddedMap === 'function') renderZonesOnCalendarEmbeddedMap();
         }, 100);
     }
+
     function fitCalendarEmbeddedMapPins() {
         if (!calendarMapInstance) return;
         const pts = getAllVisibleCalendarItems().filter(i => !isNaN(parseFloat(i.lat)) && !isNaN(parseFloat(i.lon))).map(i => [parseFloat(i.lat), parseFloat(i.lon)]);
         if (!pts.length) { safeToast('⚠️ ยังไม่มีหมุดแผนงานที่ระบุพิกัดในกลุ่มนี้'); return; }
         calendarMapInstance.invalidateSize(); calendarMapInstance.fitBounds(pts, { padding: [35, 35], maxZoom: 16 });
     }
+
     async function switchCalendarLeftViewMode(mode, skipAutoFit = false) {
         calendarLeftViewMode = mode === 'map' ? 'map' : 'grid';
         const isMap = (calendarLeftViewMode === 'map');
@@ -2196,10 +2650,11 @@ if (p.pubPlaces && !isArchivedDone) out.pbp = String(p.pubPlaces).slice(0, 900);
         if (isMap) { await initCalendarEmbeddedMap(); if (!skipAutoFit) setTimeout(fitCalendarEmbeddedMapPins, 200); }
         else cancelPmMapInteractiveModes();
     }
+
     function openPmCalendarModal(presetDateIso = null) {
-        injectPmModalsDOM(); ensurePmOutageZoneUiInjected(); injectQuickAddBoxIntoCalendar();
+        injectPmModalsDOM(); ensurePmOutageZoneUiInjected(); injectQuickAddBoxIntoCalendar(); renderPmModalAdminBranchBar();
         if (pmPinDropModeActive || pmPinMoveTargetId) cancelPmMapInteractiveModes();
-isQuickInlineBoxVisible = false; setPmDesktopModalWidth(desktopModalWidthMode || '80vw');
+        isQuickInlineBoxVisible = false; setPmDesktopModalWidth(desktopModalWidthMode || '80vw');
         if (!document.getElementById('pmFullMonthFitStyle')) {
             const fitSt = document.createElement('style'); fitSt.id = 'pmFullMonthFitStyle';
             fitSt.textContent = `@media (max-width:639px){#pmCalendarModal .pm-day-cell{min-height:50px!important;padding:3px!important;}#pmCalendarDaysGrid{gap:4px!important;}}#pmCalendarMonthTitle,#pmCalendarGridPanel button[onclick="jumpPmCalendarToday()"]{white-space:nowrap;}`;
@@ -2211,48 +2666,72 @@ isQuickInlineBoxVisible = false; setPmDesktopModalWidth(desktopModalWidthMode ||
         const btnGrid = document.getElementById('pmViewTab-grid'), btnMap = document.getElementById('pmViewTab-map');
         if (btnGrid) btnGrid.className = 'px-3 py-1 rounded-lg bg-indigo-600 text-white shadow-sm';
         if (btnMap) btnMap.className = 'px-3 py-1 rounded-lg text-slate-600 hover:bg-slate-200/60';
-        if (presetDateIso && /^\d{4}-\d{2}-\d{2}$/.test(presetDateIso)) { selectedDateIso = presetDateIso; const [y, m] = presetDateIso.split('-').map(Number); viewYear = y; viewMonth = m - 1; }
-        else { const now = new Date(); viewYear = now.getFullYear(); viewMonth = now.getMonth(); selectedDateIso = toLocalIsoDate(now); }
+
+        const cleanPreset = normalizePmDateIso(presetDateIso);
+        if (cleanPreset) {
+            selectedDateIso = cleanPreset;
+            const [y, m] = cleanPreset.split('-').map(Number);
+            viewYear = y; viewMonth = m - 1;
+        } else {
+            const bkk = getBangkokNowParts(Date.now());
+            viewYear = bkk.year; viewMonth = bkk.month; selectedDateIso = bkk.isoDate;
+        }
         currentFilterStatus = 'day';
         const calModal = document.getElementById('pmCalendarModal'); calModal?.classList.remove('hidden');
         renderPmCalendarGrid(); renderPmSelectedDayList(); refreshPmAllViews();
         const scrollWrap = calModal?.querySelector('.pm-desktop-split');
         if (scrollWrap) { scrollWrap.scrollTop = 0; requestAnimationFrame(() => { scrollWrap.scrollTop = 0; }); }
     }
+
     function closePmCalendarModal() { discardUnsavedQuickPhotos(); isQuickInlineBoxVisible = false; cancelPmMapInteractiveModes(); document.getElementById('pmCalendarModal')?.classList.add('hidden'); }
-    function changePmCalendarMonth(delta) { const d = new Date(viewYear, viewMonth + delta, 1); viewYear = d.getFullYear(); viewMonth = d.getMonth(); renderPmCalendarGrid(); renderPmSelectedDayList(); }
-    function jumpPmCalendarToday() { const now = new Date(); viewYear = now.getFullYear(); viewMonth = now.getMonth(); selectedDateIso = toLocalIsoDate(now); currentFilterStatus = 'day'; renderPmCalendarGrid(); renderPmSelectedDayList(); updateQuickInlineBoxUI(); }
-    function selectPmCalendarDate(isoStr) { selectedDateIso = isoStr; currentFilterStatus = 'day'; renderPmCalendarGrid(); renderPmSelectedDayList(); updateQuickInlineBoxUI(); }
+    function changePmCalendarMonth(delta) {
+        const d = new Date(Date.UTC(viewYear, viewMonth + delta, 1));
+        viewYear = d.getUTCFullYear(); viewMonth = d.getUTCMonth();
+        renderPmCalendarGrid(); renderPmSelectedDayList();
+    }
+    function jumpPmCalendarToday() {
+        const bkk = getBangkokNowParts(Date.now());
+        viewYear = bkk.year; viewMonth = bkk.month; selectedDateIso = bkk.isoDate;
+        currentFilterStatus = 'day';
+        renderPmCalendarGrid(); renderPmSelectedDayList(); updateQuickInlineBoxUI();
+    }
+    function selectPmCalendarDate(isoStr) { selectedDateIso = normalizePmDateIso(isoStr) || isoStr; currentFilterStatus = 'day'; renderPmCalendarGrid(); renderPmSelectedDayList(); updateQuickInlineBoxUI(); }
     function setPmListStatusFilter(filterVal) { currentFilterStatus = filterVal || 'day'; renderPmSelectedDayList(); }
     function toggleShowScadaDueOnCalendar(checked) { showScadaDuePins = Boolean(checked); localStorage.setItem(PM_SHOW_SCADA_DUE_KEY, String(showScadaDuePins)); refreshPmAllViews(); }
-    // ===== จบพาทที่ 4 / 6 ของไฟล์ pm-calendar.js =====
-    // ===== เริ่มพาทที่ 5 / 6 ของไฟล์ pm-calendar.js =====
+    // ===== จบพาทที่ 4 / 6 ของไฟล์ pm-calendar.js (v7.8) =====
+        // ===== เริ่มพาทที่ 5 / 6 ของไฟล์ pm-calendar.js (v7.8 — วางต่อจากพาทที่ 4 / 6) =====
     function renderPmCalendarGrid() {
         const gridEl = document.getElementById('pmCalendarDaysGrid'), titleEl = document.getElementById('pmCalendarMonthTitle');
         const summaryEl = document.getElementById('pmMonthSummaryBar'), grpBadge = document.getElementById('pmHeaderGroupBadge');
         const scadaChk = document.getElementById('pmShowScadaDueChk'), mapCntEl = document.getElementById('pmCalMapPinCount');
         if (!gridEl) return;
+        renderPmModalAdminBranchBar();
         const allItems = getAllVisibleCalendarItems(), pinnedItemsCnt = allItems.filter(i => !isNaN(parseFloat(i.lat)) && !isNaN(parseFloat(i.lon))).length;
-        if (grpBadge) grpBadge.textContent = `🏢 ${getActivePmGroup()}`;
+        if (grpBadge) grpBadge.textContent = `🏢 ${getActivePmScopeLabel()}`;
         if (scadaChk) scadaChk.checked = showScadaDuePins;
         if (mapCntEl) mapCntEl.textContent = String(pinnedItemsCnt);
         if (titleEl) titleEl.textContent = `${THAI_MONTHS[viewMonth]} ${viewYear + 543}`;
         updateQuickInlineBoxUI();
+
         const monthPrefix = `${viewYear}-${String(viewMonth + 1).padStart(2, '0')}-`, monthItems = allItems.filter(it => String(it.date || '').startsWith(monthPrefix));
         const byDate = new Map(); monthItems.forEach(it => { if (!byDate.has(it.date)) byDate.set(it.date, []); byDate.get(it.date).push(it); });
         const todayIso = getTodayIso(), pendingCnt = monthItems.filter(i => i.status !== 'done').length, doneCnt = monthItems.filter(i => i.status === 'done').length, alertCnt = getAlertCandidatesForToday().length;
         if (summaryEl) summaryEl.innerHTML = `<div class="bg-slate-100 border border-slate-200 rounded-xl py-1.5 px-1 font-bold text-slate-700">เดือนนี้ <b class="text-slate-900">${monthItems.length}</b></div><div class="bg-amber-50 border border-amber-200 rounded-xl py-1.5 px-1 font-bold text-amber-800">รอทำ <b>${pendingCnt}</b></div><div class="bg-emerald-50 border border-emerald-200 rounded-xl py-1.5 px-1 font-bold text-emerald-800">เสร็จแล้ว <b>${doneCnt}</b></div><div onclick="setPmListStatusFilter('alert')" class="cursor-pointer bg-rose-50 hover:bg-rose-100 border border-rose-200 rounded-xl py-1.5 px-1 font-extrabold text-rose-700">🔔 เตือน <b>${alertCnt}</b></div>`;
-        const firstDow = new Date(viewYear, viewMonth, 1).getDay(), daysInMonth = new Date(viewYear, viewMonth + 1, 0).getDate(), cells = [];
+
+        const firstDow = new Date(Date.UTC(viewYear, viewMonth, 1)).getUTCDay();
+        const daysInMonth = new Date(Date.UTC(viewYear, viewMonth + 1, 0)).getUTCDate();
+        const cells = [];
         for (let b = 0; b < firstDow; b++) cells.push('<div class="rounded-xl bg-slate-50/60 border border-transparent"></div>');
         for (let day = 1; day <= daysInMonth; day++) {
-            const iso = `${monthPrefix}${String(day).padStart(2, '0')}`, dayTasks = byDate.get(iso) || [], isToday = (iso === todayIso), isSel = (iso === selectedDateIso);
+            const iso = `${monthPrefix}${String(day).padStart(2, '0')}`, safeIso = escPmJsAttr(iso);
+            const dayTasks = byDate.get(iso) || [], isToday = (iso === todayIso), isSel = (iso === selectedDateIso);
             const hasOverdue = dayTasks.some(t => t.status !== 'done' && calcDaysUntil(t.date, todayIso) < 0);
             const barsHtml = dayTasks.slice(0, 3).map(t => {
                 const vis = getPlanPinVisualTheme(t), doneStyle = t.status === 'done' ? 'opacity:0.45;text-decoration:line-through;' : '', pinDot = (!isNaN(parseFloat(t.lat)) && !isNaN(parseFloat(t.lon))) ? '📍' : '', camDot = normalizePmPhotoIds(t).length > 0 ? '📷' : '', pubDot = (t.status !== 'done' && t.pub && t.oz) ? '📡' : '';
                 return `<div class="truncate text-[9.5px] text-white font-bold px-1 rounded leading-tight" style="background:${vis.hex};${doneStyle}">${pubDot}${pinDot}${camDot}${vis.icon} ${safeEscHtml(t.title)}</div>`;
             }).join('');
             const moreHtml = dayTasks.length > 3 ? `<div class="text-[9px] font-extrabold text-indigo-700 leading-none">+อีก ${dayTasks.length - 3} งาน</div>` : '';
-            cells.push(`<div onclick="selectPmCalendarDate('${iso}')" class="cursor-pointer pm-day-cell rounded-xl border p-1 flex flex-col items-stretch text-left bg-white ${isSel ? 'pm-day-selected' : 'border-slate-200'} ${isToday ? 'ring-2 ring-amber-400' : ''}"><div class="flex items-center justify-between w-full mb-0.5"><span class="text-[11px] font-extrabold ${isToday ? 'bg-amber-400 text-slate-950 px-1.5 rounded-full' : 'text-slate-700'}">${day}</span>${hasOverdue ? '<span class="w-2 h-2 rounded-full bg-rose-500 animate-ping"></span>' : (dayTasks.length > 0 ? `<span class="text-[9px] font-bold text-slate-400">${dayTasks.length}</span>` : '')}</div><div class="space-y-0.5 overflow-hidden flex-1">${barsHtml}${moreHtml}</div></div>`);
+            cells.push(`<div onclick="selectPmCalendarDate('${safeIso}')" class="cursor-pointer pm-day-cell rounded-xl border p-1 flex flex-col items-stretch text-left bg-white ${isSel ? 'pm-day-selected' : 'border-slate-200'} ${isToday ? 'ring-2 ring-amber-400' : ''}"><div class="flex items-center justify-between w-full mb-0.5"><span class="text-[11px] font-extrabold ${isToday ? 'bg-amber-400 text-slate-950 px-1.5 rounded-full' : 'text-slate-700'}">${day}</span>${hasOverdue ? '<span class="w-2 h-2 rounded-full bg-rose-500 animate-ping"></span>' : (dayTasks.length > 0 ? `<span class="text-[9px] font-bold text-slate-400">${dayTasks.length}</span>` : '')}</div><div class="space-y-0.5 overflow-hidden flex-1">${barsHtml}${moreHtml}</div></div>`);
         }
         gridEl.innerHTML = cells.join('');
     }
@@ -2266,16 +2745,19 @@ isQuickInlineBoxVisible = false; setPmDesktopModalWidth(desktopModalWidthMode ||
         else if (currentFilterStatus === 'all') { items = getAllVisibleCalendarItems().filter(it => String(it.date || '').startsWith(monthPrefix)); if (hdrEl) hdrEl.innerHTML = `<span>📋 แผนงานทั้งเดือน ${THAI_MONTHS[viewMonth]} (${items.length})</span>`; }
         else { items = getAllVisibleCalendarItems().filter(it => it.date === selectedDateIso); if (hdrEl) hdrEl.innerHTML = `<span>📌 ${formatThaiDateFull(selectedDateIso)} (${items.length} งาน)</span>`; }
         if (!items.length) { listEl.innerHTML = `<div class="text-center py-8 px-4 bg-slate-50 rounded-2xl border border-dashed border-slate-300 text-xs text-slate-400">ยังไม่มีแผนงานในวันนี้ กดปุ่ม <b>➕ ปักแผนใหม่</b> ด้านบนเพื่อเพิ่มแผนงานและรูปภาพได้เลยครับ</div>`; return; }
-        const allowEdit = canManagePmSchedule(), allowDone = canCompletePmTask();
+
+        const allowEdit = canManagePmSchedule(), allowDone = canCompletePmTask(), isGlobal = isPmAdminGlobalScope();
         listEl.innerHTML = items.map(item => {
             const cat = getCategoryMeta(item.category), alCfg = getPlanEffectiveAlertConfig(item), isDone = item.status === 'done';
-            const daysLeft = calcDaysUntil(item.date, todayIso), safeId = String(item.id).replace(/'/g, "\\'"), hasCoord = !isNaN(parseFloat(item.lat)) && !isNaN(parseFloat(item.lon));
+            const daysLeft = calcDaysUntil(item.date, todayIso), safeId = escPmJsAttr(item.id), hasCoord = !isNaN(parseFloat(item.lat)) && !isNaN(parseFloat(item.lon));
+            const ownerGrp = normPmGrp(item.ownerGroup || getActivePmGroup()), safeOwnerGrp = escPmJsAttr(ownerGrp);
+            const grpBadge = isGlobal ? `<span class="bg-teal-50 text-teal-800 border border-teal-200 text-[10px] font-bold px-1.5 py-0.5 rounded">🏢 ${safeEscHtml(ownerGrp)}</span>` : '';
             const pCount = normalizePmPhotoIds(item).length;
             const hasPublicAnnounce = !item.isScadaPinDue && ((item.pub && item.oz) || Boolean(item.pubPlaces));
             const dueBadge = isDone ? '<span class="bg-emerald-100 text-emerald-800 border border-emerald-300 text-[10px] font-bold px-2 py-0.5 rounded-full">✅ เสร็จแล้ว</span>'
                 : (daysLeft < 0 ? `<span class="bg-rose-100 text-rose-700 border border-rose-300 text-[10px] font-extrabold px-2 py-0.5 rounded-full">🚨 เลย ${Math.abs(daysLeft)} วัน</span>`
                 : (daysLeft === 0 ? '<span class="bg-amber-100 text-amber-900 border border-amber-300 text-[10px] font-extrabold px-2 py-0.5 rounded-full">📌 วันนี้</span>' : `<span class="bg-slate-100 text-slate-600 text-[10px] font-bold px-2 py-0.5 rounded-full">อีก ${daysLeft} วัน</span>`));
-            return `<div class="p-3 rounded-2xl border ${isDone ? 'bg-slate-50 border-slate-200 opacity-75' : 'bg-white border-slate-200 shadow-sm'} space-y-1.5 text-xs"><div class="flex items-start justify-between gap-2"><div class="space-y-0.5 min-w-0 flex-1"><div class="flex items-center gap-1 flex-wrap"><span class="border text-[10px] font-bold px-1.5 py-0.5 rounded ${cat.pillCls}">${cat.icon} ${cat.name}</span>${hasCoord ? '<span class="bg-indigo-50 text-indigo-700 border border-indigo-200 text-[10px] font-bold px-1.5 py-0.5 rounded">📍 มีหมุด</span>' : ''}${(!isDone && item.pub && item.oz) ? '<span onclick="openPublicOutageMapPage()" title="คลิกเปิดดูแมพเรดาร์ประชาชน" class="cursor-pointer bg-rose-50 hover:bg-rose-100 text-rose-700 border border-rose-200 text-[10px] font-extrabold px-1.5 py-0.5 rounded">📡 เรดาร์ประชาชน</span>' : ''}${pCount > 0 ? `<span onclick="openPmPhotoLightbox('${safeId}', 0)" class="cursor-pointer bg-violet-50 hover:bg-violet-100 text-violet-700 border border-violet-200 text-[10px] font-bold px-1.5 py-0.5 rounded">📷 ${pCount} รูป</span>` : ''}</div><div ${(!item.isScadaPinDue && allowEdit) ? `onclick="quickEditPmPlanTitle('${safeId}')" title="คลิกเพื่อแก้ข้อความด่วน"` : ''} class="font-extrabold text-slate-800 text-xs sm:text-sm break-words ${(!item.isScadaPinDue && allowEdit) ? 'cursor-pointer hover:text-indigo-700' : ''} ${isDone ? 'line-through' : ''}">${safeEscHtml(item.title)}</div></div><div class="shrink-0 flex items-center gap-1">${dueBadge}${(!item.isScadaPinDue && allowEdit) ? `<button type="button" onclick="quickDeletePmPlanCard('${safeId}')" class="text-slate-300 hover:text-rose-600 font-bold text-sm px-1" title="ลบแผนงาน">&times;</button>` : ''}</div></div><div class="flex flex-wrap items-center gap-1.5 text-[11px] text-slate-600"><span>📅 ${formatThaiDateShort(item.date)} (${safeEscHtml(item.timeSlot || '-')})</span><span>• เตือนล่วงหน้า ${Number(item.notifyDaysBefore ?? 3)} วัน</span><span ${(!item.isScadaPinDue && allowEdit) ? `onclick="openPmPlanFormModal('${safeId}')" title="คลิกเพื่อตั้งเวลาเตือนของงานนี้"` : ''} class="bg-indigo-50 text-indigo-800 border border-indigo-200 px-1.5 py-0.5 rounded font-bold text-[10px] ${(!item.isScadaPinDue && allowEdit) ? 'cursor-pointer hover:bg-indigo-100' : ''}">${safeEscHtml(alCfg.badgeLabel)}</span></div>${item.equipCode ? `<div class="text-[11px] font-bold text-teal-800">⚡ อุปกรณ์: ${safeEscHtml(item.equipCode)} ${item.feeder ? `(${safeEscHtml(item.feeder)})` : ''}</div>` : ''}${item.note ? `<div class="text-[11px] text-slate-500 break-words">📝 ${safeEscHtml(item.note)}</div>` : ''}${item.pubPlaces ? `<div class="text-[11px] text-rose-900 bg-rose-50/80 border border-rose-200 rounded-lg px-2 py-1 break-words">🏘️ <b>พื้นที่ไฟดับ:</b> ${safeEscHtml(item.pubPlaces)}</div>` : ''}${pCount > 0 ? buildPmPhotoStripHtml(item, 'card') : ''}<div class="pt-1.5 border-t border-slate-100 flex flex-wrap items-center justify-between gap-1.5"><div class="flex flex-wrap gap-1">${hasCoord ? `<button type="button" onclick="focusPmPlanPinOnMap('${safeId}')" class="bg-indigo-50 hover:bg-indigo-100 text-indigo-700 border border-indigo-200 px-2 py-1 rounded-lg text-[10px] font-bold">📍 ดูหมุด</button><button type="button" onclick="navigatePmPlanGps('${safeId}')" class="bg-blue-600 hover:bg-blue-700 text-white px-2.5 py-1 rounded-lg text-[10px] font-bold">🗺️ นำทาง</button>` : ''}<button type="button" onclick="shareSinglePmPlanToLine('${safeId}')" class="bg-[#00B900] hover:bg-[#009900] text-white px-2.5 py-1 rounded-lg text-[10px] font-bold">${pCount > 0 ? `💬 LINE (${pCount} รูป)` : '💬 LINE'}</button>${hasPublicAnnounce ? `<button type="button" onclick="openPmPublicAnnounceModal('${safeId}')" class="bg-rose-600 hover:bg-rose-700 text-white px-2.5 py-1 rounded-lg text-[10px] font-extrabold shadow-sm">📢 โพสต์ FB/LINE</button>` : ''}${(!item.isScadaPinDue && allowEdit) ? `<button type="button" onclick="openPmPlanFormModal('${safeId}')" class="bg-amber-50 hover:bg-amber-100 text-amber-800 border border-amber-200 px-2 py-1 rounded-lg text-[10px] font-bold">✏️ แก้ไข/รูป</button>` : ''}</div>${(!item.isScadaPinDue && allowDone) ? `<button type="button" onclick="togglePmPlanCompleteStatus('${safeId}')" class="${isDone ? 'bg-slate-200 text-slate-700' : 'bg-emerald-600 hover:bg-emerald-700 text-white'} px-2.5 py-1 rounded-lg text-[10px] font-extrabold shadow-sm">${isDone ? '↩️ เปิดใหม่' : '✅ เสร็จสิ้น'}</button>` : ''}</div></div>`;
+            return `<div class="p-3 rounded-2xl border ${isDone ? 'bg-slate-50 border-slate-200 opacity-75' : 'bg-white border-slate-200 shadow-sm'} space-y-1.5 text-xs"><div class="flex items-start justify-between gap-2"><div class="space-y-0.5 min-w-0 flex-1"><div class="flex items-center gap-1 flex-wrap">${grpBadge}<span class="border text-[10px] font-bold px-1.5 py-0.5 rounded ${cat.pillCls}">${cat.icon} ${cat.name}</span>${hasCoord ? '<span class="bg-indigo-50 text-indigo-700 border border-indigo-200 text-[10px] font-bold px-1.5 py-0.5 rounded">📍 มีหมุด</span>' : ''}${(!isDone && item.pub && item.oz) ? `<span onclick="openPublicOutageMapPage('${safeOwnerGrp}')" title="คลิกเปิดดูแมพเรดาร์ประชาชน (${safeEscHtml(ownerGrp)})" class="cursor-pointer bg-rose-50 hover:bg-rose-100 text-rose-700 border border-rose-200 text-[10px] font-extrabold px-1.5 py-0.5 rounded">📡 เรดาร์ประชาชน</span>` : ''}${pCount > 0 ? `<span onclick="openPmPhotoLightbox('${safeId}', 0)" class="cursor-pointer bg-violet-50 hover:bg-violet-100 text-violet-700 border border-violet-200 text-[10px] font-bold px-1.5 py-0.5 rounded">📷 ${pCount} รูป</span>` : ''}</div><div ${(!item.isScadaPinDue && allowEdit) ? `onclick="quickEditPmPlanTitle('${safeId}')" title="คลิกเพื่อแก้ข้อความด่วน"` : ''} class="font-extrabold text-slate-800 text-xs sm:text-sm break-words ${(!item.isScadaPinDue && allowEdit) ? 'cursor-pointer hover:text-indigo-700' : ''} ${isDone ? 'line-through' : ''}">${safeEscHtml(item.title)}</div></div><div class="shrink-0 flex items-center gap-1">${dueBadge}${(!item.isScadaPinDue && allowEdit) ? `<button type="button" onclick="quickDeletePmPlanCard('${safeId}')" class="text-slate-300 hover:text-rose-600 font-bold text-sm px-1" title="ลบแผนงาน">&times;</button>` : ''}</div></div><div class="flex flex-wrap items-center gap-1.5 text-[11px] text-slate-600"><span>📅 ${formatThaiDateShort(item.date)} (${safeEscHtml(item.timeSlot || '-')})</span><span>• เตือนล่วงหน้า ${Number(item.notifyDaysBefore ?? 3)} วัน</span><span ${(!item.isScadaPinDue && allowEdit) ? `onclick="openPmPlanFormModal('${safeId}')" title="คลิกเพื่อตั้งเวลาเตือนของงานนี้"` : ''} class="bg-indigo-50 text-indigo-800 border border-indigo-200 px-1.5 py-0.5 rounded font-bold text-[10px] ${(!item.isScadaPinDue && allowEdit) ? 'cursor-pointer hover:bg-indigo-100' : ''}">${safeEscHtml(alCfg.badgeLabel)}</span></div>${item.equipCode ? `<div class="text-[11px] font-bold text-teal-800">⚡ อุปกรณ์: ${safeEscHtml(item.equipCode)} ${item.feeder ? `(${safeEscHtml(item.feeder)})` : ''}</div>` : ''}${item.note ? `<div class="text-[11px] text-slate-500 break-words">📝 ${safeEscHtml(item.note)}</div>` : ''}${item.pubPlaces ? `<div class="text-[11px] text-rose-900 bg-rose-50/80 border border-rose-200 rounded-lg px-2 py-1 break-words">🏘️ <b>พื้นที่ไฟดับ:</b> ${safeEscHtml(item.pubPlaces)}</div>` : ''}${pCount > 0 ? buildPmPhotoStripHtml(item, 'card') : ''}<div class="pt-1.5 border-t border-slate-100 flex flex-wrap items-center justify-between gap-1.5"><div class="flex flex-wrap gap-1">${hasCoord ? `<button type="button" onclick="focusPmPlanPinOnMap('${safeId}')" class="bg-indigo-50 hover:bg-indigo-100 text-indigo-700 border border-indigo-200 px-2 py-1 rounded-lg text-[10px] font-bold">📍 ดูหมุด</button><button type="button" onclick="navigatePmPlanGps('${safeId}')" class="bg-blue-600 hover:bg-blue-700 text-white px-2.5 py-1 rounded-lg text-[10px] font-bold">🗺️ นำทาง</button>` : ''}<button type="button" onclick="shareSinglePmPlanToLine('${safeId}')" class="bg-[#00B900] hover:bg-[#009900] text-white px-2.5 py-1 rounded-lg text-[10px] font-bold">${pCount > 0 ? `💬 LINE (${pCount} รูป)` : '💬 LINE'}</button>${hasPublicAnnounce ? `<button type="button" onclick="openPmPublicAnnounceModal('${safeId}')" class="bg-rose-600 hover:bg-rose-700 text-white px-2.5 py-1 rounded-lg text-[10px] font-extrabold shadow-sm">📢 โพสต์ FB/LINE</button>` : ''}${(!item.isScadaPinDue && allowEdit) ? `<button type="button" onclick="openPmPlanFormModal('${safeId}')" class="bg-amber-50 hover:bg-amber-100 text-amber-800 border border-amber-200 px-2 py-1 rounded-lg text-[10px] font-bold">✏️ แก้ไข/รูป</button>` : ''}</div>${(!item.isScadaPinDue && allowDone) ? `<button type="button" onclick="togglePmPlanCompleteStatus('${safeId}')" class="${isDone ? 'bg-slate-200 text-slate-700' : 'bg-emerald-600 hover:bg-emerald-700 text-white'} px-2.5 py-1 rounded-lg text-[10px] font-extrabold shadow-sm">${isDone ? '↩️ เปิดใหม่' : '✅ เสร็จสิ้น'}</button>` : ''}</div></div>`;
         }).join('');
     }
 
@@ -2283,17 +2765,18 @@ isQuickInlineBoxVisible = false; setPmDesktopModalWidth(desktopModalWidthMode ||
         injectPmModalsDOM(); updatePmSoundAndNotifButtonsUI();
         const modal = document.getElementById('pmAlertPopupModal'), titleEl = document.getElementById('pmAlertPopupTitle'), bodyEl = document.getElementById('pmAlertPopupBody');
         if (!modal || !bodyEl) return;
-        const isLogged = isUserCurrentlyLoggedIn();
+        const isLogged = isUserCurrentlyLoggedIn(), isGlobal = isPmAdminGlobalScope();
         if (titleEl) titleEl.textContent = roundTitle;
         const closeX = document.getElementById('pmAlertPopupCloseX');
         if (closeX) closeX.onclick = () => { isPopupOpenedByForcePreview = false; modal.classList.add('hidden'); };
-        const loggedOutHeader = !isLogged ? `<div class="p-2.5 rounded-xl bg-slate-900 text-amber-300 border border-amber-400/60 text-[11px] font-bold">🔒 แจ้งเตือนอัตโนมัติขณะออกจากระบบ (🏢 ${safeEscHtml(getActivePmGroup())})</div>` : '';
+        const loggedOutHeader = !isLogged ? `<div class="p-2.5 rounded-xl bg-slate-900 text-amber-300 border border-amber-400/60 text-[11px] font-bold">🔒 แจ้งเตือนอัตโนมัติขณะออกจากระบบ (🏢 ${safeEscHtml(getActivePmScopeLabel())})</div>` : '';
         bodyEl.innerHTML = loggedOutHeader + candidates.map(c => {
-            const cat = getCategoryMeta(c.category), alCfg = getPlanEffectiveAlertConfig(c), safeId = String(c.id).replace(/'/g, "\\'"), hasCoord = !isNaN(parseFloat(c.lat)) && !isNaN(parseFloat(c.lon));
+            const cat = getCategoryMeta(c.category), alCfg = getPlanEffectiveAlertConfig(c), safeId = escPmJsAttr(c.id), hasCoord = !isNaN(parseFloat(c.lat)) && !isNaN(parseFloat(c.lon));
             const pCount = normalizePmPhotoIds(c).length;
             const hasPublicAnnounce = !c.isScadaPinDue && ((c.pub && c.oz) || Boolean(c.pubPlaces));
+            const grpTag = isGlobal ? `<span class="bg-teal-50 text-teal-800 border border-teal-200 text-[10px] font-bold px-1.5 py-0.5 rounded mr-1">🏢 ${safeEscHtml(normPmGrp(c.ownerGroup))}</span>` : '';
             const badge = c.daysLeft < 0 ? `<span class="bg-rose-600 text-white text-[10px] font-extrabold px-2 py-0.5 rounded-full">เลยกำหนด ${Math.abs(c.daysLeft)} วัน</span>` : (c.daysLeft === 0 ? `<span class="bg-amber-500 text-slate-950 text-[10px] font-extrabold px-2 py-0.5 rounded-full">📌 วันนี้ (${safeEscHtml(c.timeSlot || '-')})</span>` : `<span class="bg-sky-600 text-white text-[10px] font-bold px-2 py-0.5 rounded-full">อีก ${c.daysLeft} วัน (${formatThaiDateShort(c.date)})</span>`);
-            return `<div class="p-3 bg-white rounded-2xl border border-slate-200 shadow-sm space-y-1.5"><div class="flex items-center justify-between gap-2">${badge}<span class="text-[10px] font-bold text-indigo-700">${safeEscHtml(alCfg.badgeLabel)}</span></div><div class="font-extrabold text-slate-800 text-xs sm:text-sm">${cat.icon} ${safeEscHtml(c.title)}</div>${pCount > 0 ? buildPmPhotoStripHtml(c, 'popup') : ''}<div class="pt-1 flex flex-wrap gap-1.5">${hasCoord && isLogged ? `<button type="button" onclick="focusPmPlanPinOnMap('${safeId}')" class="bg-indigo-50 text-indigo-700 border border-indigo-200 px-2.5 py-1 rounded-lg text-[10px] font-bold">📍 ดูหมุดบนแมพ</button>` : ''}${hasCoord ? `<button type="button" onclick="navigatePmPlanGps('${safeId}')" class="bg-blue-600 text-white px-2.5 py-1 rounded-lg text-[10px] font-bold">🗺️ นำทาง Maps</button>` : ''}<button type="button" onclick="shareSinglePmPlanToLine('${safeId}')" class="bg-[#00B900] text-white px-2.5 py-1 rounded-lg text-[10px] font-bold">${pCount > 0 ? `💬 LINE (${pCount} รูป)` : '💬 LINE'}</button>${hasPublicAnnounce ? `<button type="button" onclick="openPmPublicAnnounceModal('${safeId}')" class="bg-rose-600 text-white px-2.5 py-1 rounded-lg text-[10px] font-extrabold">📢 โพสต์ FB/LINE</button>` : ''}</div></div>`;
+            return `<div class="p-3 bg-white rounded-2xl border border-slate-200 shadow-sm space-y-1.5"><div class="flex items-center justify-between gap-2 flex-wrap"><div>${grpTag}${badge}</div><span class="text-[10px] font-bold text-indigo-700">${safeEscHtml(alCfg.badgeLabel)}</span></div><div class="font-extrabold text-slate-800 text-xs sm:text-sm">${cat.icon} ${safeEscHtml(c.title)}</div>${pCount > 0 ? buildPmPhotoStripHtml(c, 'popup') : ''}<div class="pt-1 flex flex-wrap gap-1.5">${hasCoord && isLogged ? `<button type="button" onclick="focusPmPlanPinOnMap('${safeId}')" class="bg-indigo-50 text-indigo-700 border border-indigo-200 px-2.5 py-1 rounded-lg text-[10px] font-bold">📍 ดูหมุดบนแมพ</button>` : ''}${hasCoord ? `<button type="button" onclick="navigatePmPlanGps('${safeId}')" class="bg-blue-600 text-white px-2.5 py-1 rounded-lg text-[10px] font-bold">🗺️ นำทาง Maps</button>` : ''}<button type="button" onclick="shareSinglePmPlanToLine('${safeId}')" class="bg-[#00B900] text-white px-2.5 py-1 rounded-lg text-[10px] font-bold">${pCount > 0 ? `💬 LINE (${pCount} รูป)` : '💬 LINE'}</button>${hasPublicAnnounce ? `<button type="button" onclick="openPmPublicAnnounceModal('${safeId}')" class="bg-rose-600 text-white px-2.5 py-1 rounded-lg text-[10px] font-extrabold">📢 โพสต์ FB/LINE</button>` : ''}</div></div>`;
         }).join('');
         const calOrLoginBtn = document.getElementById('pmAlertModalCalOrLoginBtn');
         if (calOrLoginBtn) {
@@ -2312,7 +2795,12 @@ isQuickInlineBoxVisible = false; setPmDesktopModalWidth(desktopModalWidthMode ||
             else if (!isPopupOpenedByForcePreview && !hasAnyUnackedActiveAlertNow()) alModal.classList.add('hidden');
         }
         const calModal = document.getElementById('pmCalendarModal');
-        if (calModal && !calModal.classList.contains('hidden')) { injectQuickAddBoxIntoCalendar(); renderPmCalendarGrid(); renderPmSelectedDayList(); }
+        if (calModal && !calModal.classList.contains('hidden')) {
+            injectQuickAddBoxIntoCalendar();
+            renderPmModalAdminBranchBar();
+            renderPmCalendarGrid();
+            renderPmSelectedDayList();
+        }
     }
 
     function copyPmTextSafe(text, successMsg) {
@@ -2337,7 +2825,7 @@ isQuickInlineBoxVisible = false; setPmDesktopModalWidth(desktopModalWidthMode ||
             document.getElementById('pmFallbackPromptTitle').textContent = title; document.getElementById('pmFallbackPromptMsg').textContent = message;
             const inp = document.getElementById('pmFallbackPromptInput'); inp.value = defaultValue || '';
             const submit = () => { modal.classList.add('hidden'); if (typeof onConfirm === 'function') onConfirm(inp.value); };
-            document.getElementById('pmFallbackPromptOk').onclick = submit; inp.onkeydown = e => { if (e.key === 'Enter') submit(); };
+            document.getElementById('pmFallbackPromptOk').onclick = submit; inp.onkeydown = e => { if (e.key === 'Enter' && !e.isComposing) submit(); };
             modal.classList.remove('hidden'); setTimeout(() => inp.focus(), 60);
         };
     }
@@ -2349,7 +2837,7 @@ isQuickInlineBoxVisible = false; setPmDesktopModalWidth(desktopModalWidthMode ||
         const wrap = document.getElementById('pmCustomTimeChipsWrap'); if (!wrap) return;
         tempFormCustomTimes = normalizeCustomTimesArray(tempFormCustomTimes);
         if (!tempFormCustomTimes.length) { wrap.innerHTML = '<span class="text-[10.5px] text-slate-400 italic">ยังไม่ได้เพิ่มเวลาเตือนพิเศษ (เลือกเวลาด้านบนแล้วกด ➕ เพิ่มเวลาเตือน)</span>'; return; }
-        wrap.innerHTML = tempFormCustomTimes.map(t => `<span class="inline-flex items-center gap-1 bg-indigo-600 text-white px-2.5 py-1 rounded-full text-[11px] font-mono font-extrabold shadow-sm">⏰ ${safeEscHtml(t)} น.<button type="button" onclick="removePmCustomTimeChip('${safeEscHtml(t)}')" class="ml-0.5 text-indigo-200 hover:text-white font-bold leading-none">&times;</button></span>`).join('');
+        wrap.innerHTML = tempFormCustomTimes.map(t => `<span class="inline-flex items-center gap-1 bg-indigo-600 text-white px-2.5 py-1 rounded-full text-[11px] font-mono font-extrabold shadow-sm">⏰ ${safeEscHtml(t)} น.<button type="button" onclick="removePmCustomTimeChip('${escPmJsAttr(t)}')" class="ml-0.5 text-indigo-200 hover:text-white font-bold leading-none">&times;</button></span>`).join('');
     }
     function onPmAlertModeChange(modeVal) {
         const showCustom = (modeVal === 'both' || modeVal === 'custom_only');
@@ -2374,12 +2862,24 @@ isQuickInlineBoxVisible = false; setPmDesktopModalWidth(desktopModalWidthMode ||
             if (btn) btn.className = k === validKey ? 'px-2.5 py-1 rounded-lg border-2 border-indigo-600 bg-indigo-50 text-indigo-900 text-[10px] font-extrabold shadow-sm transition' : 'px-2 py-1 rounded-lg border border-slate-200 bg-white text-slate-600 hover:bg-slate-50 text-[10px] font-bold transition opacity-80';
         });
     }
-    function populatePmScadaPinPicker(selectedPinId = '') {
+
+    function populatePmScadaPinPicker(selectedPinId = '', targetGroupOpt = null) {
         const picker = document.getElementById('pmScadaPinPicker'); if (!picker) return;
         try {
-            const pins = JSON.parse(rawGet('elec_labeled_places_list') || '[]'), delMap = JSON.parse(rawGet('elec_deleted_labeled_places_map') || '{}'), { role, explicitGroup } = getEffectiveRoleAndExplicitGroup();
-            const visiblePins = pins.filter(p => p?.id && !delMap[p.id] && ((role === 'admin' && !explicitGroup) || normPmGrp(p.ownerGroup || 'กฟส.บึง') === getActivePmGroup())).sort((a, b) => String(a.name || '').localeCompare(String(b.name || ''), 'th'));
-            picker.innerHTML = `<option value="">-- เลือกอุปกรณ์จากผัง SCADA (${visiblePins.length} จุด) --</option>` + visiblePins.map(p => `<option value="${safeEscHtml(p.id)}" ${p.id === selectedPinId ? 'selected' : ''}>⚡ ${safeEscHtml(p.name)}${p.scadaNode?.fd ? safeEscHtml(` [${p.scadaNode.fd}]`) : ''}</option>`).join('');
+            const pins = JSON.parse(rawGet('elec_labeled_places_list') || '[]');
+            const delMap = JSON.parse(rawGet('elec_deleted_labeled_places_map') || '{}');
+            const targetGrp = normPmGrp(targetGroupOpt || getEditingOrActivePmGroup());
+            const visiblePins = pins.filter(p => {
+                if (!p?.id) return false;
+                const delIso = delMap[p.id];
+                if (delIso) {
+                    const delMs = new Date(delIso).getTime() || 0;
+                    const updMs = new Date(p.updatedAt || 0).getTime() || 0;
+                    if (delMs <= 0 || updMs <= delMs) return false;
+                }
+                return normPmGrp(p.ownerGroup || 'กฟส.บึง') === targetGrp;
+            }).sort((a, b) => String(a.name || '').localeCompare(String(b.name || ''), 'th'));
+            picker.innerHTML = `<option value="">-- เลือกอุปกรณ์จากผัง SCADA ${safeEscHtml(targetGrp)} (${visiblePins.length} จุด) --</option>` + visiblePins.map(p => `<option value="${safeEscHtml(p.id)}" ${p.id === selectedPinId ? 'selected' : ''}>⚡ ${safeEscHtml(p.name)}${p.scadaNode?.fd ? safeEscHtml(` [${p.scadaNode.fd}]`) : ''}</option>`).join('');
         } catch (e) { picker.innerHTML = '<option value="">-- ไม่พบรายการหมุดอุปกรณ์ --</option>'; }
     }
 
@@ -2402,14 +2902,10 @@ isQuickInlineBoxVisible = false; setPmDesktopModalWidth(desktopModalWidthMode ||
     // ตัวแปรจัดการดูดชื่อสถานที่ในกรอบไฟดับ + AI Vision อ่านป้ายแผนที่แยกโควตารายกลุ่ม 100%
     const PM_GROUP_AI_KEY_PREFIX = 'elec_pm_ai_vision_key_v1__';
     const FALLBACK_GEMINI_VISION_MODELS = [
-        'gemini-3.8-flash',
-        'gemini-3.6-flash',
-        'gemini-3.5-flash-lite',
-        'gemini-4-hydrogen',
-        'gemini-3.1-flash-lite',
-        'gemini-3-flash-preview',
+        'gemini-2.5-flash',
         'gemini-2.5-flash-lite',
-        'gemini-2.5-flash'
+        'gemini-3-flash-preview',
+        'gemini-2.0-flash'
     ];
     const resolvedModelsByKeyCache = new Map();
     const unsupportedGeminiModels = new Set();
@@ -2449,15 +2945,13 @@ isQuickInlineBoxVisible = false; setPmDesktopModalWidth(desktopModalWidthMode ||
                 data.models.forEach(m => {
                     if (!Array.isArray(m?.supportedGenerationMethods) || !m.supportedGenerationMethods.includes('generateContent')) return;
                     const id = String(m.name || '').replace(/^models\//, '').trim();
-                    const hydroMatch = id.match(/^gemini-(4)-hydrogen(-preview)?$/i);
                     const flashMatch = id.match(/^gemini-(\d+(?:\.\d+)?)-flash(-lite)?(-preview)?$/i);
-                    if (!hydroMatch && !flashMatch) return;
-                    const ver = parseFloat((hydroMatch || flashMatch)[1]);
-                    if (isNaN(ver) || ver < 2.5) return;
-                    const isLite = Boolean(flashMatch && flashMatch[2]);
-                    const isPreview = Boolean((hydroMatch && hydroMatch[2]) || (flashMatch && flashMatch[3]));
-                    const retiringPenalty = id.toLowerCase() === 'gemini-2.5-flash' ? -25 : 0;
-                    const score = (ver >= 3 ? 1000 : 0) + (ver * 100) + (isPreview ? 0 : 20) + (isLite ? 0 : 15) + retiringPenalty;
+                    if (!flashMatch) return;
+                    const ver = parseFloat(flashMatch[1]);
+                    if (isNaN(ver) || ver < 2.0) return;
+                    const isLite = Boolean(flashMatch[2]);
+                    const isPreview = Boolean(flashMatch[3]);
+                    const score = (ver * 100) + (isPreview ? 0 : 25) + (isLite ? 0 : 15);
                     candidates.push({ id, score });
                 });
                 candidates.sort((a, b) => b.score - a.score);
@@ -2475,8 +2969,8 @@ isQuickInlineBoxVisible = false; setPmDesktopModalWidth(desktopModalWidthMode ||
         return filterUnsupported(FALLBACK_GEMINI_VISION_MODELS);
     }
 
-    function getGroupAiStorageKey(groupName = getActivePmGroup()) {
-        const grp = normPmGrp(groupName || 'กฟส.บึง') || 'กฟส.บึง';
+    function getGroupAiStorageKey(groupNameOpt = null) {
+        const grp = normPmGrp(groupNameOpt || getEditingOrActivePmGroup());
         return `${PM_GROUP_AI_KEY_PREFIX}${grp}`;
     }
 
@@ -2492,8 +2986,8 @@ isQuickInlineBoxVisible = false; setPmDesktopModalWidth(desktopModalWidthMode ||
         } catch (e) {}
     }
 
-    function getCurrentGroupAiApiKey() {
-        const k = getGroupAiStorageKey();
+    function getCurrentGroupAiApiKey(groupNameOpt = null) {
+        const k = getGroupAiStorageKey(groupNameOpt);
         let val = '';
         try { val = localStorage.getItem(k) || ''; } catch (e) {}
         return String(val || rawGet(k) || '').replace(/[^\x21-\x7E]/g, '').trim();
@@ -2506,8 +3000,8 @@ isQuickInlineBoxVisible = false; setPmDesktopModalWidth(desktopModalWidthMode ||
     }
 
     function updateGroupAiKeyButtonsUI() {
-        const hasKey = Boolean(getCurrentGroupAiApiKey());
-        const grp = getActivePmGroup();
+        const grp = getEditingOrActivePmGroup();
+        const hasKey = Boolean(getCurrentGroupAiApiKey(grp));
         const btnMap = document.getElementById('btnConfigGroupAiKeyMap');
         if (btnMap) {
             btnMap.textContent = hasKey ? '🔑 AI: พร้อม' : '🔑 ตั้งคีย์ AI';
@@ -2530,8 +3024,8 @@ isQuickInlineBoxVisible = false; setPmDesktopModalWidth(desktopModalWidthMode ||
         injectPmModalsDOM();
         ensurePmOutageZoneUiInjected();
         pendingRunScanAfterKeySave = Boolean(runScanAfterSave);
-        const grp = getActivePmGroup();
-        const savedKey = getCurrentGroupAiApiKey();
+        const grp = getEditingOrActivePmGroup();
+        const savedKey = getCurrentGroupAiApiKey(grp);
         const grpBadge = document.getElementById('pmAiKeyModalGroupBadge');
         const statusEl = document.getElementById('pmAiKeyCurrentStatus');
         const inp = document.getElementById('pmAiKeyInput');
@@ -2569,7 +3063,7 @@ isQuickInlineBoxVisible = false; setPmDesktopModalWidth(desktopModalWidthMode ||
             inp?.focus();
             return;
         }
-        const grp = getActivePmGroup();
+        const grp = getEditingOrActivePmGroup();
         const storageKey = getGroupAiStorageKey(grp);
         try {
             localStorage.setItem(storageKey, cleanKey);
@@ -2587,7 +3081,7 @@ isQuickInlineBoxVisible = false; setPmDesktopModalWidth(desktopModalWidthMode ||
     }
 
     function clearPmGroupAiKeyFromModal() {
-        const grp = getActivePmGroup();
+        const grp = getEditingOrActivePmGroup();
         const storageKey = getGroupAiStorageKey(grp);
         try {
             localStorage.removeItem(storageKey);
@@ -2646,21 +3140,25 @@ isQuickInlineBoxVisible = false; setPmDesktopModalWidth(desktopModalWidthMode ||
         return out.map(pt => [Number(pt[0].toFixed(5)), Number(pt[1].toFixed(5))]);
     }
 
-    function buildPublicOutageMapShareUrl() {
+    // สร้างลิงก์แมพเรดาร์ประชาชนให้ตรงกับสาขาเจ้าของแผนงานเสมอ ไม่เพี้ยนเมื่อแอดมินดูรวมทุกสาขา
+    function buildPublicOutageMapShareUrl(groupNameOpt = null) {
         const base = new URL('./outage-map.html', window.location.href);
-        const grp = String(getActivePmGroup() || 'กฟส.บึง').trim();
-        const safeGrpParam = /\s/.test(grp) ? encodeURIComponent(grp) : grp;
+        const grp = normPmGrp(groupNameOpt || getEditingOrActivePmGroup());
+        const safeGrpParam = /[?\s&#=%+]/.test(grp) ? encodeURIComponent(grp) : grp;
         return `${base.origin}${base.pathname}?g=${safeGrpParam}`;
     }
 
-    function openPublicOutageMapPage() {
-        window.open(buildPublicOutageMapShareUrl(), '_blank');
+    function openPublicOutageMapPage(groupNameOpt = null) {
+        if (!groupNameOpt && !requirePmTargetBranchForAdmin('เปิดหน้าเว็บแมพเรดาร์แจ้งดับไฟประชาชน')) return;
+        window.open(buildPublicOutageMapShareUrl(groupNameOpt), '_blank');
     }
 
-    function copyPublicOutageMapLink() {
-        const url = buildPublicOutageMapShareUrl();
-        const msg = `📡 แผนที่ตรวจสอบพื้นที่แผนดับไฟล่วงหน้า (${getActivePmGroup()})\nตรวจสอบพิกัดบ้านหรือที่ทำงานของคุณได้ที่:\n${url}`;
-        copyPmTextSafe(msg, '📋 คัดลอกลิงก์แมพแจ้งดับไฟประชาชนแล้ว ส่งเข้า LINE ได้เลย!');
+    function copyPublicOutageMapLink(groupNameOpt = null) {
+        if (!groupNameOpt && !requirePmTargetBranchForAdmin('คัดลอกลิงก์แมพเรดาร์ประชาชน')) return;
+        const targetGrp = normPmGrp(groupNameOpt || getEditingOrActivePmGroup());
+        const url = buildPublicOutageMapShareUrl(targetGrp);
+        const msg = `📡 แผนที่ตรวจสอบพื้นที่แผนดับไฟล่วงหน้า (${targetGrp})\nตรวจสอบพิกัดบ้านหรือที่ทำงานของคุณได้ที่:\n${url}`;
+        copyPmTextSafe(msg, `📋 คัดลอกลิงก์แมพแจ้งดับไฟ (${targetGrp}) แล้ว ส่งเข้า LINE ได้เลย!`);
     }
 
     function haversineMetersPm(lat1, lon1, lat2, lon2) {
@@ -2696,7 +3194,6 @@ isQuickInlineBoxVisible = false; setPmDesktopModalWidth(desktopModalWidthMode ||
         return false;
     }
 
-    // ป้องกันการหั่นชื่อบริษัทที่มี Co., Ltd. / Inc. / Corp. แยกเป็น 2 ป้าย
     function parsePlacesTextToList(rawStr) {
         const seen = new Set();
         const out = [];
@@ -2852,7 +3349,7 @@ isQuickInlineBoxVisible = false; setPmDesktopModalWidth(desktopModalWidthMode ||
     }
 
     function doesTileIntersectZonePm(tx, ty, z, oz) {
-        const pad = 0.28; // เผื่อขอบสำหรับป้ายข้อความที่ยื่นล้ำรอยต่อแผ่น
+        const pad = 0.28;
         const minLon = tileXToLonPm(tx - pad, z);
         const maxLon = tileXToLonPm(tx + 1 + pad, z);
         const maxLat = tileYToLatPm(ty - pad, z);
@@ -2880,10 +3377,9 @@ isQuickInlineBoxVisible = false; setPmDesktopModalWidth(desktopModalWidthMode ||
         return false;
     }
 
-        async function fetchGoogleLabelTileImagePm(tx, ty, z) {
+    async function fetchGoogleLabelTileImagePm(tx, ty, z) {
         const sub = Math.abs(tx + ty) % 4;
         const baseTileUrl = `https://mt${sub}.google.com/vt/lyrs=m&hl=th&x=${tx}&y=${ty}&z=${z}&scale=2`;
-        // แนบ &_ai=1 เฉพาะการยิงตรง เพื่อให้ sw.js ข้าม TILE_CACHE_NAME ไม่ติด Opaque CORS และไม่เบียดแคชแผนที่ออฟไลน์
         const directUrl = `${baseTileUrl}&_ai=1`;
         const candidates = [];
         if (!directGoogleTileCorsBlocked) candidates.push({ url: directUrl, isDirect: true });
@@ -2938,7 +3434,6 @@ isQuickInlineBoxVisible = false; setPmDesktopModalWidth(desktopModalWidthMode ||
             minLon = Math.min(...lons); maxLon = Math.max(...lons);
         }
 
-        // เผื่อขอบรอบกรอบ ~38 เมตร ป้องกันปลายข้อความของหมุดริมเส้นถูกตัดขาดที่ขอบแผ่นภาพ
         const padLatDeg = 38 / 111320;
         const padLonDeg = 38 / (111320 * Math.max(0.2, Math.cos(((minLat + maxLat) * 0.5 * Math.PI) / 180)));
         const qMinLat = minLat - padLatDeg, qMaxLat = maxLat + padLatDeg;
@@ -3159,10 +3654,10 @@ isQuickInlineBoxVisible = false; setPmDesktopModalWidth(desktopModalWidthMode ||
             if (unsupportedGeminiModels.has(`${keyTag}:${modelName}`)) continue;
             const verMatch = modelName.match(/^gemini-(\d+(?:\.\d+)?)/i);
             const majorVer = verMatch ? parseFloat(verMatch[1]) : 2.5;
-            const supportsMinimal = /flash-lite|gemini-3\.6-flash|gemini-3-flash/i.test(modelName);
+            const supportsMinimal = /flash-lite|gemini-3-flash/i.test(modelName);
             const primaryGenCfg = majorVer >= 3
                 ? { ...baseSchemaCfg, thinkingConfig: { thinkingLevel: supportsMinimal ? 'MINIMAL' : 'LOW' } }
-                : { ...baseSchemaCfg, temperature: 0.1, thinkingConfig: { thinkingBudget: 0 } };
+                : (majorVer >= 2.5 ? { ...baseSchemaCfg, temperature: 0.1, thinkingConfig: { thinkingBudget: 0 } } : { ...baseSchemaCfg, temperature: 0.1 });
 
             for (const cfgAttempt of [primaryGenCfg, baseSchemaCfg]) {
                 const ctrl = typeof AbortController !== 'undefined' ? new AbortController() : null;
@@ -3290,7 +3785,8 @@ isQuickInlineBoxVisible = false; setPmDesktopModalWidth(desktopModalWidthMode ||
             return;
         }
 
-        const groupAiKey = skipAiMode ? '' : getCurrentGroupAiApiKey();
+        const activeGrp = getEditingOrActivePmGroup();
+        const groupAiKey = skipAiMode ? '' : getCurrentGroupAiApiKey(activeGrp);
         if (!skipAiMode && !groupAiKey) {
             openPmAiKeyModal(true);
             return;
@@ -3345,9 +3841,14 @@ isQuickInlineBoxVisible = false; setPmDesktopModalWidth(desktopModalWidthMode ||
             try {
                 const pins = JSON.parse(rawGet('elec_labeled_places_list') || '[]');
                 const delMap = JSON.parse(rawGet('elec_deleted_labeled_places_map') || '{}');
-                const activeGrp = getActivePmGroup();
                 pins.forEach(p => {
-                    if (!p?.id || delMap[p.id] || p.scadaNode) return;
+                    if (!p?.id || p.scadaNode) return;
+                    const delIso = delMap[p.id];
+                    if (delIso) {
+                        const delMs = new Date(delIso).getTime() || 0;
+                        const updMs = new Date(p.updatedAt || 0).getTime() || 0;
+                        if (delMs <= 0 || updMs <= delMs) return;
+                    }
                     if (normPmGrp(p.ownerGroup || 'กฟส.บึง') !== activeGrp) return;
                     const la = parseFloat(p.lat), lo = parseFloat(p.lon);
                     if (!isPointInsidePmZone(la, lo, oz)) return;
@@ -3360,7 +3861,6 @@ isQuickInlineBoxVisible = false; setPmDesktopModalWidth(desktopModalWidthMode ||
             if (nomInfo?.village) villages.push(nomInfo.village);
             const adminTail = nomInfo?.adminArea ? [nomInfo.adminArea] : [];
 
-            // แยก ต./อ./จ. ของรอบก่อนไปต่อท้ายสุดเสมอ แม้กดสแกนซ้ำหลายรอบ
             const prevNonAdmin = tempPubPlacesList.filter(x => !isAdminAreaSummaryItemPm(x));
             const prevAdmin = tempPubPlacesList.filter(x => isAdminAreaSummaryItemPm(x));
             const mergedAll = parsePlacesTextToList([
@@ -3402,13 +3902,13 @@ isQuickInlineBoxVisible = false; setPmDesktopModalWidth(desktopModalWidthMode ||
     }
 
     function buildPublicOutageAnnouncementText(item, styleMode = 'facebook') {
-        const branchName = normPmGrp(item.ownerGroup || getActivePmGroup()) || 'กฟส.บึง';
+        const branchName = normPmGrp(item.ownerGroup || getEditingOrActivePmGroup());
         const dateFull = formatThaiDateFull(item.date || getTodayIso());
         const cleanSlot = String(item.timeSlot || '09.00-16.00').replace(/\s*น\.?\s*$/g, '').trim() || '09.00-16.00';
         const causeTxt = String(item.pubNote || item.title || 'ปรับปรุงและบำรุงรักษาระบบจำหน่ายไฟฟ้า').trim();
         const includeRadar = Boolean(item.pub);
         const placesTxt = String(item.pubPlaces || '').trim() || (includeRadar ? 'พื้นที่ตามแนวเขตแผนที่เรดาร์แนบท้าย' : 'พื้นที่บริเวณตามแผนปฏิบัติงาน');
-        const radarUrl = buildPublicOutageMapShareUrl();
+        const radarUrl = buildPublicOutageMapShareUrl(branchName);
 
         if (styleMode === 'line') {
             const lineRows = [
@@ -3456,7 +3956,7 @@ isQuickInlineBoxVisible = false; setPmDesktopModalWidth(desktopModalWidthMode ||
         if (planIdOrDraft === '__FORM_DRAFT__') {
             addManualTempPubPlace();
             currentAnnounceModalItem = {
-                ownerGroup: getActivePmGroup(),
+                ownerGroup: getEditingOrActivePmGroup(),
                 pub: Boolean(tempPubEnabled),
                 title: (document.getElementById('pmTitleInput')?.value || '').trim(),
                 date: (document.getElementById('pmDateInput')?.value || selectedDateIso || getTodayIso()).trim(),
@@ -3649,8 +4149,8 @@ isQuickInlineBoxVisible = false; setPmDesktopModalWidth(desktopModalWidthMode ||
         }
         updateGroupAiKeyButtonsUI();
     }
-    // ===== จบพาทที่ 5 / 6 ของไฟล์ pm-calendar.js =====
-    // ===== เริ่มพาทที่ 6 / 6 ของไฟล์ pm-calendar.js =====
+    // ===== จบพาทที่ 5 / 6 ของไฟล์ pm-calendar.js (v7.8) =====
+        // ===== เริ่มพาทที่ 6 / 6 ของไฟล์ pm-calendar.js (v7.8 — วางต่อจากพาทที่ 5 / 6 จนจบไฟล์) =====
     function togglePmMiniMapFullscreen(forceState) {
         addManualTempPubPlace();
         const wrap = document.getElementById('pmFormMiniMapWrap'), mapCanvas = document.getElementById('pmFormMiniLeafletMap'), fsBtn = document.getElementById('pmMiniMapFsBtn');
@@ -3910,7 +4410,7 @@ isQuickInlineBoxVisible = false; setPmDesktopModalWidth(desktopModalWidthMode ||
             const z = it.oz;
             const style = { color: '#e11d48', weight: 2, dashArray: '5 4', fillColor: '#f43f5e', fillOpacity: 0.16 };
             const lyr = z.t === 'c' ? L.circle(z.c, { ...style, radius: z.r }) : L.polygon(z.p, style);
-            lyr.bindTooltip(`📡 เขตแจ้งดับไฟประชาชน: ${safeEscHtml(it.title)}`, { sticky: true });
+            lyr.bindTooltip(`📡 เขตแจ้งดับไฟ (${safeEscHtml(normPmGrp(it.ownerGroup))}): ${safeEscHtml(it.title)}`, { sticky: true });
             lyr.addTo(calMapZoneLayer);
         });
     }
@@ -4074,6 +4574,7 @@ isQuickInlineBoxVisible = false; setPmDesktopModalWidth(desktopModalWidthMode ||
 
     function openPmPlanFormModal(planId = null, presetDate = null, presetLat = null, presetLon = null, presetScadaPinId = null) {
         if (!canManagePmSchedule()) { safeToast('🔒 กรุณาเข้าสู่ระบบด้วยสิทธิ์แอดมินหรือผู้ใช้งานทั่วไปเพื่อแก้ไขแผนงาน'); return; }
+        if (!planId && !requirePmTargetBranchForAdmin('เพิ่มหมุดแผนงานบำรุงรักษาใหม่')) return;
         injectPmModalsDOM(); ensurePmOutageZoneUiInjected(); loadPmPlansFromStorage(); editingPlanId = planId || null;
         const modal = document.getElementById('pmPlanFormModal'), titleHdr = document.getElementById('pmPlanFormTitle'), delBtn = document.getElementById('pmDeleteBtnInModal'), modeSel = document.getElementById('pmAlertModeSelect');
         if (!modal) return;
@@ -4086,11 +4587,12 @@ isQuickInlineBoxVisible = false; setPmDesktopModalWidth(desktopModalWidthMode ||
         let shouldOpenMiniMap = false;
 
         if (editingPlanId) {
-            const target = pmPlans.find(p => p.id === editingPlanId && !p.pmDeleted); if (!target) return;
-            if (titleHdr) titleHdr.textContent = '✏️ แก้ไขแผนงาน / รูปภาพ / โซนเรดาร์ประชาชน';
-            populatePmScadaPinPicker(target.linkedPinId || ''); selectPmFormPinColor(target.pinColor || 'auto');
+            const target = pmPlans.find(p => p.id === editingPlanId && !p.pmDeleted); if (!target) { editingPlanId = null; return; }
+            const targetGrp = normPmGrp(target.ownerGroup || getActivePmGroup());
+            if (titleHdr) titleHdr.textContent = `✏️ แก้ไขแผนงาน / รูปภาพ / เรดาร์ (${targetGrp})`;
+            populatePmScadaPinPicker(target.linkedPinId || '', targetGrp); selectPmFormPinColor(target.pinColor || 'auto');
             document.getElementById('pmTitleInput').value = target.title || ''; document.getElementById('pmCategorySelect').value = target.category || 'scada';
-            document.getElementById('pmDateInput').value = target.date || getTodayIso(); document.getElementById('pmTimeSlotInput').value = target.timeSlot || '09.00-12.00';
+            document.getElementById('pmDateInput').value = normalizePmDateIso(target.date) || getTodayIso(); document.getElementById('pmTimeSlotInput').value = target.timeSlot || '09.00-12.00';
             document.getElementById('pmNotifyBeforeSelect').value = String(target.notifyDaysBefore ?? 3); document.getElementById('pmRepeatMonthsSelect').value = String(target.repeatMonths ?? 0);
             tempFormCustomTimes = normalizeCustomTimesArray(target.customAlertTimes || []);
             const effMode = target.alertMode || (tempFormCustomTimes.length > 0 ? 'both' : 'standard');
@@ -4115,10 +4617,11 @@ isQuickInlineBoxVisible = false; setPmDesktopModalWidth(desktopModalWidthMode ||
             }
             shouldOpenMiniMap = (window.innerWidth >= 1024) || tempPubEnabled || (hasC && isFormMiniMapOpen);
         } else {
-            if (titleHdr) titleHdr.textContent = (presetLat != null && presetLon != null) ? '📍 ปักหมุดแผนงานใหม่ (จากจุดที่แตะบนแมพ)' : '➕ เพิ่มหมุดแผนงานบำรุงรักษาใหม่';
-            populatePmScadaPinPicker(presetScadaPinId || ''); selectPmFormPinColor('auto');
+            const activeGrp = getActivePmGroup();
+            if (titleHdr) titleHdr.textContent = (presetLat != null && presetLon != null) ? `📍 ปักหมุดแผนงานใหม่ (${activeGrp})` : `➕ เพิ่มหมุดแผนงานบำรุงรักษาใหม่ (${activeGrp})`;
+            populatePmScadaPinPicker(presetScadaPinId || '', activeGrp); selectPmFormPinColor('auto');
             document.getElementById('pmTitleInput').value = ''; document.getElementById('pmCategorySelect').value = presetScadaPinId ? 'scada' : 'tree';
-            document.getElementById('pmDateInput').value = presetDate || selectedDateIso || getTodayIso(); document.getElementById('pmTimeSlotInput').value = '09.00-12.00';
+            document.getElementById('pmDateInput').value = normalizePmDateIso(presetDate) || normalizePmDateIso(selectedDateIso) || getTodayIso(); document.getElementById('pmTimeSlotInput').value = '09.00-12.00';
             document.getElementById('pmNotifyBeforeSelect').value = '3'; document.getElementById('pmRepeatMonthsSelect').value = '0';
             tempFormCustomTimes = []; if (modeSel) modeSel.value = 'standard'; onPmAlertModeChange('standard');
             originalEditingPhotoIds = []; tempFormPhotoIds = [];
@@ -4139,14 +4642,15 @@ isQuickInlineBoxVisible = false; setPmDesktopModalWidth(desktopModalWidthMode ||
         togglePmFormMiniMap(shouldOpenMiniMap);
         setTimeout(() => document.getElementById('pmTitleInput')?.focus(), 80);
     }
-    
+
     function closePmPlanFormModal(skipOrphanClean = false) {
+        const targetOwnerGrp = getEditingOrActivePmGroup();
         const quickAddInp = document.getElementById('pmMapQuickPlaceAddInput');
         if (quickAddInp) quickAddInp.value = '';
         if (!skipOrphanClean && sessionModalUploadedIds.length > 0) {
             const orphans = sessionModalUploadedIds.filter(id => !originalEditingPhotoIds.includes(id));
             sessionModalUploadedIds = [];
-            if (orphans.length > 0) trashUnusedPmPhotoIdsInBackground(orphans);
+            if (orphans.length > 0) trashUnusedPmPhotoIdsInBackground(orphans, targetOwnerGrp);
         } else {
             sessionModalUploadedIds = [];
         }
@@ -4160,10 +4664,12 @@ isQuickInlineBoxVisible = false; setPmDesktopModalWidth(desktopModalWidthMode ||
 
     async function savePmPlanFromModal() {
         if (!canManagePmSchedule()) return;
+        if (!editingPlanId && !requirePmTargetBranchForAdmin('บันทึกหมุดแผนงานใหม่')) return;
         if (isUploadingModalPhotos) { safeToast('⏳ กรุณารออัปโหลดรูปภาพให้เสร็จก่อนกดบันทึกครับ'); return; }
         addManualTempPubPlace();
         const title = (document.getElementById('pmTitleInput')?.value || '').trim(), category = document.getElementById('pmCategorySelect')?.value || 'scada';
-        const pinColor = document.getElementById('pmPinColorInput')?.value || 'auto', dateVal = (document.getElementById('pmDateInput')?.value || '').trim();
+        const pinColor = document.getElementById('pmPinColorInput')?.value || 'auto';
+        const dateVal = normalizePmDateIso(document.getElementById('pmDateInput')?.value || '');
         const timeSlot = (document.getElementById('pmTimeSlotInput')?.value || '').trim() || '09.00-12.00';
         const notifyDaysBefore = parseInt(document.getElementById('pmNotifyBeforeSelect')?.value || '3', 10), repeatMonths = parseInt(document.getElementById('pmRepeatMonthsSelect')?.value || '0', 10);
         const alertMode = document.getElementById('pmAlertModeSelect')?.value || 'standard', rawLinkedPinId = (document.getElementById('pmScadaPinPicker')?.value || '').trim();
@@ -4201,7 +4707,8 @@ isQuickInlineBoxVisible = false; setPmDesktopModalWidth(desktopModalWidthMode ||
         }
 
         loadPmPlansFromStorage();
-        const prevSavedOz = editingPlanId ? normalizePmOutageZone(pmPlans.find(p => p.id === editingPlanId)?.oz) : null;
+        const existingTarget = editingPlanId ? pmPlans.find(p => p.id === editingPlanId) : null;
+        const prevSavedOz = existingTarget ? normalizePmOutageZone(existingTarget.oz) : null;
         const hasDraftPoly = (tempZoneType === 'p' && tempPolyPts.length >= 3);
         let finalOz = null;
         if (tempPubEnabled || prevSavedOz || hasDraftPoly) {
@@ -4221,15 +4728,19 @@ isQuickInlineBoxVisible = false; setPmDesktopModalWidth(desktopModalWidthMode ||
             parsedCoord = getZoneSafeSamplePointPm(finalOz);
         }
 
+        const curUser = (rawGet('elec_app_current_user') || 'admin').trim();
+        const savedOwnerGroup = existingTarget ? normPmGrp(existingTarget.ownerGroup || getActivePmGroup()) : getActivePmGroup();
+
         let linkedPinId = rawLinkedPinId || undefined;
         if (linkedPinId) {
             try {
                 const sp = JSON.parse(rawGet('elec_labeled_places_list') || '[]').find(p => p?.id === linkedPinId);
-                if (!parsedCoord || (sp && !isNaN(parseFloat(sp.lat)) && !isNaN(parseFloat(sp.lon)) && (Math.abs(parseFloat(sp.lat) - parsedCoord.lat) > 0.00015 || Math.abs(parseFloat(sp.lon) - parsedCoord.lon) > 0.00015))) linkedPinId = undefined;
+                const diffBranch = sp && normPmGrp(sp.ownerGroup || 'กฟส.บึง') !== savedOwnerGroup;
+                const movedFar = sp && !isNaN(parseFloat(sp.lat)) && !isNaN(parseFloat(sp.lon)) && parsedCoord && (Math.abs(parseFloat(sp.lat) - parsedCoord.lat) > 0.00015 || Math.abs(parseFloat(sp.lon) - parsedCoord.lon) > 0.00015);
+                if (!parsedCoord || diffBranch || movedFar) linkedPinId = undefined;
             } catch (e) {}
         }
 
-        const curUser = (rawGet('elec_app_current_user') || 'admin').trim(), myGroup = getActivePmGroup();
         const cleanNotify = isNaN(notifyDaysBefore) ? 3 : notifyDaysBefore, cleanRepeat = isNaN(repeatMonths) ? 0 : repeatMonths;
         const gpsLink = parsedCoord ? `https://www.google.com/maps?q=${parsedCoord.lat.toFixed(6)},${parsedCoord.lon.toFixed(6)}` : '';
         const finalPhotoIds = normalizePmPhotoIds(tempFormPhotoIds);
@@ -4243,21 +4754,21 @@ isQuickInlineBoxVisible = false; setPmDesktopModalWidth(desktopModalWidthMode ||
                 const prev = pmPlans[idx];
                 const alertChanged = (prev.date !== dateVal) || ((prev.alertMode || 'standard') !== alertMode) || (Number(prev.notifyDaysBefore ?? 3) !== cleanNotify) || (JSON.stringify(normalizeCustomTimesArray(prev.customAlertTimes || [])) !== JSON.stringify(customAlertTimes));
                 const nextBaseline = alertChanged ? getMinuteFloorIso() : (prev.alertBaselineAt || prev.createdAt || getMinuteFloorIso());
-                pmPlans[idx] = { ...prev, title, category, pinColor, photoIds: finalPhotoIds, oz: finalOz, pub: finalPub, pubNote, pubPlaces, date: dateVal, timeSlot, notifyDaysBefore: cleanNotify, repeatMonths: cleanRepeat, alertMode, customAlertTimes, alertBaselineAt: nextBaseline, linkedPinId, equipCode, feeder, note, lat: parsedCoord ? parsedCoord.lat : null, lon: parsedCoord ? parsedCoord.lon : null, gpsLink, ownerGroup: normPmGrp(prev.ownerGroup || myGroup) || myGroup, updatedBy: curUser, updatedAt: nextPmUpdatedIso(prev.updatedAt) };
+                pmPlans[idx] = { ...prev, title, category, pinColor, photoIds: finalPhotoIds, oz: finalOz, pub: finalPub, pubNote, pubPlaces, date: dateVal, timeSlot, notifyDaysBefore: cleanNotify, repeatMonths: cleanRepeat, alertMode, customAlertTimes, alertBaselineAt: nextBaseline, linkedPinId, equipCode, feeder, note, lat: parsedCoord ? parsedCoord.lat : null, lon: parsedCoord ? parsedCoord.lon : null, gpsLink, ownerGroup: savedOwnerGroup, updatedBy: curUser, updatedAt: nextPmUpdatedIso(prev.updatedAt) };
                 savedRecord = pmPlans[idx];
             }
         } else {
-            const nowIso = nextPmUpdatedIso(safeGetLocMap()[PM_LOC_PREFIX + myGroup]?.updatedAt);
-            savedRecord = { id: 'pm_' + Date.now() + '_' + Math.random().toString(36).slice(2, 6), title, category, pinColor, photoIds: finalPhotoIds, oz: finalOz, pub: finalPub, pubNote, pubPlaces, date: dateVal, timeSlot, notifyDaysBefore: cleanNotify, repeatMonths: cleanRepeat, alertMode, customAlertTimes, alertBaselineAt: getMinuteFloorIso(), createdAt: nowIso, linkedPinId, equipCode, feeder, note, lat: parsedCoord ? parsedCoord.lat : null, lon: parsedCoord ? parsedCoord.lon : null, gpsLink, status: 'pending', ownerGroup: myGroup, createdBy: curUser, updatedBy: curUser, updatedAt: nowIso };
+            const nowIso = nextPmUpdatedIso(safeGetLocMap()[PM_LOC_PREFIX + savedOwnerGroup]?.updatedAt);
+            savedRecord = { id: 'pm_' + Date.now() + '_' + Math.random().toString(36).slice(2, 6), title, category, pinColor, photoIds: finalPhotoIds, oz: finalOz, pub: finalPub, pubNote, pubPlaces, date: dateVal, timeSlot, notifyDaysBefore: cleanNotify, repeatMonths: cleanRepeat, alertMode, customAlertTimes, alertBaselineAt: getMinuteFloorIso(), createdAt: nowIso, linkedPinId, equipCode, feeder, note, lat: parsedCoord ? parsedCoord.lat : null, lon: parsedCoord ? parsedCoord.lon : null, gpsLink, status: 'pending', ownerGroup: savedOwnerGroup, createdBy: curUser, updatedBy: curUser, updatedAt: nowIso };
             pmPlans.push(savedRecord);
         }
         if (savedRecord) preAckPastSlotsForPlanToday(savedRecord);
         const qTitle = document.getElementById('pmQuickTitleInput'); if (qTitle) qTitle.value = '';
         selectedDateIso = dateVal; const [y, m] = dateVal.split('-').map(Number); if (y && m) { viewYear = y; viewMonth = m - 1; }
         currentFilterStatus = 'day'; closePmPlanFormModal(true);
-        await savePmPlansAndSync(true);
+        await savePmPlansAndSync(true, [savedOwnerGroup]);
         renderZonesOnCalendarEmbeddedMap();
-        if (removedOldPhotos.length > 0) trashUnusedPmPhotoIdsInBackground(removedOldPhotos);
+        if (removedOldPhotos.length > 0) trashUnusedPmPhotoIdsInBackground(removedOldPhotos, savedOwnerGroup);
         safeToast(finalPub ? '📡 บันทึกแผนงานและเปิดโซนเรดาร์แจ้งประชาชนเรียบร้อย!' : (parsedCoord ? '📍 บันทึกหมุดแผนงานและรูปภาพเรียบร้อย!' : '✅ บันทึกแผนงานเรียบร้อย!'));
     }
 
@@ -4265,14 +4776,15 @@ isQuickInlineBoxVisible = false; setPmDesktopModalWidth(desktopModalWidthMode ||
         if (!planId || !canManagePmSchedule()) return;
         loadPmPlansFromStorage();
         const target = pmPlans.find(p => p.id === planId && !p.pmDeleted); if (!target) return;
-        safeConfirm(`ต้องการลบแผนงาน "${target.title}" ออกจากปฏิทินและแผนที่ใช่หรือไม่?`, async function () {
+        const ownerGrp = normPmGrp(target.ownerGroup || getActivePmGroup());
+        safeConfirm(`ต้องการลบแผนงาน "${target.title}" (${ownerGrp}) ออกจากปฏิทินและแผนที่ใช่หรือไม่?`, async function () {
             const photosToClean = [...normalizePmPhotoIds(target), ...(closeFormAfter ? sessionModalUploadedIds : [])];
             const idx = pmPlans.findIndex(p => p.id === planId);
-            if (idx !== -1) pmPlans[idx] = { id: pmPlans[idx].id, ownerGroup: normPmGrp(pmPlans[idx].ownerGroup || getActivePmGroup()) || getActivePmGroup(), pmDeleted: true, updatedAt: nextPmUpdatedIso(pmPlans[idx].updatedAt) };
+            if (idx !== -1) pmPlans[idx] = { id: pmPlans[idx].id, ownerGroup: ownerGrp, pmDeleted: true, updatedAt: nextPmUpdatedIso(pmPlans[idx].updatedAt) };
             if (closeFormAfter) closePmPlanFormModal(true);
-            await savePmPlansAndSync(true);
+            await savePmPlansAndSync(true, [ownerGrp]);
             renderZonesOnCalendarEmbeddedMap();
-            if (photosToClean.length > 0) trashUnusedPmPhotoIdsInBackground(photosToClean);
+            if (photosToClean.length > 0) trashUnusedPmPhotoIdsInBackground(photosToClean, ownerGrp);
             safeToast('🗑️ ลบหมุดแผนงานเรียบร้อยแล้ว');
         }, '🗑️ ยืนยันการลบแผนงาน');
     }
@@ -4283,8 +4795,11 @@ isQuickInlineBoxVisible = false; setPmDesktopModalWidth(desktopModalWidthMode ||
         if (!canCompletePmTask()) return;
         loadPmPlansFromStorage();
         const idx = pmPlans.findIndex(p => p.id === planId && !p.pmDeleted); if (idx === -1) return;
-        const plan = pmPlans[idx], nextStatus = plan.status === 'done' ? 'pending' : 'done', nowIso = nextPmUpdatedIso(plan.updatedAt);
-        plan.status = nextStatus; plan.completedAt = nextStatus === 'done' ? nowIso : undefined;
+        const plan = pmPlans[idx], ownerGrp = normPmGrp(plan.ownerGroup || getActivePmGroup());
+        const nextStatus = plan.status === 'done' ? 'pending' : 'done', nowIso = nextPmUpdatedIso(plan.updatedAt);
+        plan.ownerGroup = ownerGrp;
+        plan.status = nextStatus;
+        plan.completedAt = nextStatus === 'done' ? nowIso : undefined;
         plan.completedBy = nextStatus === 'done' ? safeFormatTechName(rawGet('elec_app_current_user') || 'ผู้ปฏิบัติงาน') : undefined;
         if (nextStatus === 'pending') { plan.alertBaselineAt = getMinuteFloorIso(); preAckPastSlotsForPlanToday(plan); }
         plan.updatedAt = nowIso;
@@ -4292,17 +4807,23 @@ isQuickInlineBoxVisible = false; setPmDesktopModalWidth(desktopModalWidthMode ||
         if (nextStatus === 'done' && Number(plan.repeatMonths) > 0 && !plan.spawnedNextCycle) {
             spawnedNextDate = addMonthsToIsoDate(plan.date, Number(plan.repeatMonths)); plan.spawnedNextCycle = true;
             const spawnedIso = nextPmUpdatedIso(nowIso);
-            pmPlans.push({ ...plan, id: 'pm_' + Date.now() + '_' + Math.random().toString(36).slice(2, 6), pub: false, photoIds: normalizePmPhotoIds(plan), date: spawnedNextDate, status: 'pending', alertBaselineAt: getMinuteFloorIso(), createdAt: spawnedIso, completedAt: undefined, completedBy: undefined, spawnedNextCycle: undefined, updatedAt: spawnedIso });
+            pmPlans.push({ ...plan, id: 'pm_' + Date.now() + '_' + Math.random().toString(36).slice(2, 6), ownerGroup: ownerGrp, pub: false, photoIds: normalizePmPhotoIds(plan), date: spawnedNextDate, status: 'pending', alertBaselineAt: getMinuteFloorIso(), createdAt: spawnedIso, completedAt: undefined, completedBy: undefined, spawnedNextCycle: undefined, updatedAt: spawnedIso });
         }
         scadaMapRef?.closePopup(); repairMapRef?.closePopup(); calendarMapInstance?.closePopup();
-        await savePmPlansAndSync(true);
+        await savePmPlansAndSync(true, [ownerGrp]);
         renderZonesOnCalendarEmbeddedMap();
         safeToast(spawnedNextDate ? `✅ เสร็จสิ้น! และปักหมุดรอบถัดไป (${formatThaiDateShort(spawnedNextDate)}) อัตโนมัติแล้ว` : (nextStatus === 'done' ? '✅ บันทึกดำเนินงานเสร็จสิ้นแล้ว' : '↩️ เปิดหมุดแผนงานกลับมาใหม่แล้ว'));
     }
 
     // ========================================================================
-    // 10. นำทาง GPS, ส่งรูปจริงเข้า LINE คู่คัดลอกข้อความ, Excel & นาฬิกาแจ้งเตือน
+    // 10. นำทาง GPS, ส่งรูปจริงเข้า LINE คู่คัดลอกข้อความ, Excel & นาฬิกาแจ้งเตือน GMT+7
     // ========================================================================
+    function openPmLineShareUrlSafe(text) {
+        const lineUrl = 'https://line.me/R/share?text=' + encodeURIComponent(text);
+        const win = window.open(lineUrl, '_blank');
+        if (!win && !(Core && Core.isEmbeddedIframe)) window.location.href = lineUrl;
+    }
+
     function navigatePmPlanGps(itemId) {
         const item = getAllVisibleCalendarItems().find(x => x.id === itemId); if (!item) return;
         const lat = parseFloat(item.lat), lon = parseFloat(item.lon), hasCoord = !isNaN(lat) && !isNaN(lon);
@@ -4370,7 +4891,7 @@ isQuickInlineBoxVisible = false; setPmDesktopModalWidth(desktopModalWidthMode ||
         } catch (err) {
             if (err && err.name === 'AbortError') return;
             copyPmTextSafe(payload.textWithLinks);
-            window.open('https://line.me/R/share?text=' + encodeURIComponent(payload.textWithLinks), '_blank');
+            openPmLineShareUrlSafe(payload.textWithLinks);
         }
     }
 
@@ -4379,17 +4900,18 @@ isQuickInlineBoxVisible = false; setPmDesktopModalWidth(desktopModalWidthMode ||
         closePmLineShareReadyModal();
         if (!payload) return;
         copyPmTextSafe(payload.textWithLinks, '💬 คัดลอกแผนงานพร้อมลิงก์รูปแล้ว กำลังเปิด LINE...');
-        window.open('https://line.me/R/share?text=' + encodeURIComponent(payload.textWithLinks), '_blank');
+        openPmLineShareUrlSafe(payload.textWithLinks);
     }
 
     async function shareSinglePmPlanToLine(itemId) {
         const item = getAllVisibleCalendarItems().find(x => x.id === itemId); if (!item) return;
         const { baseText, textWithLinks } = buildSinglePmPlanShareTexts(item);
         const pIds = normalizePmPhotoIds(item);
+        const itemGrp = normPmGrp(item.ownerGroup || getActivePmGroup());
 
         if (!pIds.length || !isMobileFileSharePreferred()) {
             copyPmTextSafe(textWithLinks, '💬 คัดลอกแผนงานและกำลังเปิดแอป LINE...');
-            window.open('https://line.me/R/share?text=' + encodeURIComponent(textWithLinks), '_blank');
+            openPmLineShareUrlSafe(textWithLinks);
             return;
         }
 
@@ -4399,7 +4921,7 @@ isQuickInlineBoxVisible = false; setPmDesktopModalWidth(desktopModalWidthMode ||
         safeToast(`⏳ กำลังเตรียมรูปภาพ ${pIds.length} รูป ส่งเข้า LINE (คัดลอกข้อความให้แล้ว)...`);
 
         try {
-            const files = await fetchPmPhotoFilesForShare(pIds);
+            const files = await fetchPmPhotoFilesForShare(pIds, itemGrp);
             if (files.length > 0 && typeof navigator.canShare === 'function' && navigator.canShare({ files })) {
                 const shareData = navigator.canShare({ files, text: baseText })
                     ? { files, text: baseText }
@@ -4419,7 +4941,7 @@ isQuickInlineBoxVisible = false; setPmDesktopModalWidth(desktopModalWidthMode ||
                 }
             }
             copyPmTextSafe(textWithLinks, '💬 คัดลอกแผนงานพร้อมลิงก์รูปแล้ว กำลังเปิด LINE...');
-            window.open('https://line.me/R/share?text=' + encodeURIComponent(textWithLinks), '_blank');
+            openPmLineShareUrlSafe(textWithLinks);
         } finally {
             isSharingToLineBusy = false;
         }
@@ -4431,29 +4953,40 @@ isQuickInlineBoxVisible = false; setPmDesktopModalWidth(desktopModalWidthMode ||
         if (list.length === 1 && normalizePmPhotoIds(list[0]).length > 0 && isMobileFileSharePreferred()) {
             return shareSinglePmPlanToLine(list[0].id);
         }
-        const hdr = alerts.length > 0 ? `🔔 สรุปแจ้งเตือนแผนงานบำรุงรักษา (${getActivePmGroup()})\n📅 ณ ${formatThaiDateFull(getTodayIso())}` : `📅 แผนงานบำรุงรักษา (${getActivePmGroup()})\n🗓️ ${formatThaiDateFull(selectedDateIso)}`;
+        const scopeTxt = getActivePmScopeLabel();
+        const isGlobal = isPmAdminGlobalScope();
+        const hdr = alerts.length > 0 ? `🔔 สรุปแจ้งเตือนแผนงานบำรุงรักษา (${scopeTxt})\n📅 ณ ${formatThaiDateFull(getTodayIso())}` : `📅 แผนงานบำรุงรักษา (${scopeTxt})\n🗓️ ${formatThaiDateFull(selectedDateIso)}`;
         const body = list.slice(0, 15).map((it, idx) => {
             const cat = getCategoryMeta(it.category), pIds = normalizePmPhotoIds(it);
+            const gPrefix = isGlobal ? `[${normPmGrp(it.ownerGroup)}] ` : '';
             const dTag = it.daysLeft !== undefined ? (it.daysLeft < 0 ? `[เลย ${Math.abs(it.daysLeft)} วัน] ` : (it.daysLeft === 0 ? '[วันนี้] ' : `[อีก ${it.daysLeft} วัน] `)) : '';
             const gps = (!isNaN(parseFloat(it.lat)) && !isNaN(parseFloat(it.lon))) ? `\n   📍 https://www.google.com/maps?q=${Number(it.lat).toFixed(6)},${Number(it.lon).toFixed(6)}` : '';
             const pics = pIds.length > 0 ? `\n   🖼️ รูป (${pIds.length}): ${pIds.map(fid => getPmPhotoDriveViewUrl(fid)).join(' , ')}` : '';
-            return `${idx + 1}. ${dTag}${cat.icon} ${it.title} (${formatThaiDateShort(it.date)})${gps}${pics}`;
+            return `${idx + 1}. ${gPrefix}${dTag}${cat.icon} ${it.title} (${formatThaiDateShort(it.date)})${gps}${pics}`;
         }).join('\n');
         const full = `${hdr}\n━━━━━━━━━━━━━━━━━━\n${body}`;
         copyPmTextSafe(full, '💬 คัดลอกสรุปแผนงานและกำลังเปิด LINE...');
-        window.open('https://line.me/R/share?text=' + encodeURIComponent(full), '_blank');
+        openPmLineShareUrlSafe(full);
     }
 
     async function exportPmPlansToExcel() {
         const items = getAllVisibleCalendarItems(); if (!items.length) { safeToast('⚠️ ยังไม่มีข้อมูลแผนงานสำหรับส่งออก'); return; }
-        const myGrp = getActivePmGroup(), headers = ['ลำดับ', 'กลุ่มสังกัด', 'วันที่กำหนด', 'เวลาปฏิบัติงาน', 'ประเภทงาน', 'หัวข้อแผนงาน', 'เงื่อนไขเวลาเตือน', 'เตือนล่วงหน้า(วัน)', 'รหัสอุปกรณ์', 'วงจร', 'รายละเอียด', 'พื้นที่แจ้งไฟดับประชาชน', 'สถานะ', 'ผู้ทำเสร็จ', 'ลิงก์พิกัดหมุด', 'ลิงก์รูปภาพประกอบ'];
+        const myGrp = getActivePmGroup();
+        const scopeSlug = (isPmAdminGlobalScope() ? 'All_Branches' : myGrp).replace(/\s+/g, '_');
+        const baseFn = `PM_Schedule_${scopeSlug}_${getTodayIso()}`;
+        const headers = ['ลำดับ', 'กลุ่มสังกัด', 'วันที่กำหนด', 'เวลาปฏิบัติงาน', 'ประเภทงาน', 'หัวข้อแผนงาน', 'เงื่อนไขเวลาเตือน', 'เตือนล่วงหน้า(วัน)', 'รหัสอุปกรณ์', 'วงจร', 'รายละเอียด', 'พื้นที่แจ้งไฟดับประชาชน', 'สถานะ', 'ผู้ทำเสร็จ', 'ลิงก์พิกัดหมุด', 'ลิงก์รูปภาพประกอบ'];
         const rows = items.map((it, i) => {
             const pIds = normalizePmPhotoIds(it);
             return [String(i + 1), normPmGrp(it.ownerGroup || myGrp), formatThaiDateShort(it.date), it.timeSlot || '-', getCategoryMeta(it.category).name, it.title || '-', getPlanEffectiveAlertConfig(it).badgeLabel, String(it.notifyDaysBefore ?? 3), it.equipCode || '-', it.feeder || '-', it.note || '-', it.pubPlaces || '-', it.status === 'done' ? 'เสร็จสิ้นแล้ว' : 'รอดำเนินการ', it.completedBy || '-', (!isNaN(parseFloat(it.lat)) && !isNaN(parseFloat(it.lon))) ? `https://www.google.com/maps?q=${Number(it.lat).toFixed(6)},${Number(it.lon).toFixed(6)}` : '-', pIds.length > 0 ? pIds.map(fid => getPmPhotoDriveViewUrl(fid)).join(' | ') : '-'];
         });
-        const fn = `PM_Schedule_${myGrp.replace(/\s+/g, '_')}_${getTodayIso()}.xlsx`;
-        if ((await loadPmXlsxSafe()) && typeof XLSX !== 'undefined') { const wb = XLSX.utils.book_new(), ws = XLSX.utils.aoa_to_sheet([headers, ...rows]); XLSX.utils.book_append_sheet(wb, ws, 'หมุดแผนงาน_PM'); XLSX.writeFile(wb, fn); safeToast(`📊 ส่งออกไฟล์ Excel (${items.length} แผนงาน) สำเร็จ!`); }
-        else if (Core && typeof Core.downloadCsvFallback === 'function') Core.downloadCsvFallback(headers, rows, fn);
+        if ((await loadPmXlsxSafe()) && typeof XLSX !== 'undefined') {
+            const wb = XLSX.utils.book_new(), ws = XLSX.utils.aoa_to_sheet([headers, ...rows]);
+            XLSX.utils.book_append_sheet(wb, ws, 'หมุดแผนงาน_PM');
+            XLSX.writeFile(wb, `${baseFn}.xlsx`);
+            safeToast(`📊 ส่งออกไฟล์ Excel (${items.length} แผนงาน) สำเร็จ!`);
+        } else if (Core && typeof Core.downloadCsvFallback === 'function') {
+            Core.downloadCsvFallback(headers, rows, `${baseFn}.csv`);
+        }
     }
 
     function updatePmSoundAndNotifButtonsUI() {
@@ -4484,8 +5017,9 @@ isQuickInlineBoxVisible = false; setPmDesktopModalWidth(desktopModalWidthMode ||
         if (isClockTickRunning) return;
         rememberActiveAuthForLoggedOutAlerts();
         if ((Core && Core.isEmbeddedIframe) || !hasRememberedPmSession()) return;
-        const now = new Date(), hr = now.getHours(), min = now.getMinutes(), curMin = hr * 60 + min;
-        const minKey = `${toLocalIsoDate(now)}_${String(hr).padStart(2, '0')}:${String(min).padStart(2, '0')}`;
+        const bkk = getBangkokNowParts(Date.now());
+        const min = bkk.minutes, curMin = bkk.hours * 60 + min;
+        const minKey = `${bkk.isoDate}_${bkk.hhmm}`;
         if (minKey === lastCheckedAlertMinuteKey) return;
         isClockTickRunning = true; lastCheckedAlertMinuteKey = minKey;
         try {
@@ -4507,22 +5041,49 @@ isQuickInlineBoxVisible = false; setPmDesktopModalWidth(desktopModalWidthMode ||
         return openPmCalendarModal(presetDateIso);
     }
 
-        window.addEventListener('storage', e => {
+    window.addEventListener('storage', e => {
         if (e.key === PM_REPEAT_EVERY_MIN_KEY) { isPmRepeatEveryMin = e.newValue !== 'false'; updatePmSoundAndNotifButtonsUI(); }
         else if (e.key === PM_SOUND_KEY) { isPmSoundEnabled = e.newValue !== 'false'; updatePmSoundAndNotifButtonsUI(); }
         else if (e.key && e.key.startsWith(PM_GROUP_AI_KEY_PREFIX)) { resetPmVisionModelCaches(); updateGroupAiKeyButtonsUI(); }
         else if (e.key === PM_ACK_LOG_KEY && !hasAnyUnackedActiveAlertNow()) { isPopupOpenedByForcePreview = false; document.getElementById('pmAlertPopupModal')?.classList.add('hidden'); }
     });
+
+    document.addEventListener('keydown', e => {
+        if (e.key !== 'Escape') return;
+        for (const [mId, fn] of [
+            ['pmLineShareReadyModal', closePmLineShareReadyModal],
+            ['pmPhotoLightboxModal', closePmPhotoLightbox],
+            ['pmPublicAnnounceModal', closePmPublicAnnounceModal],
+            ['pmAiKeyConfigModal', closePmAiKeyModal]
+        ]) {
+            const mEl = document.getElementById(mId);
+            if (mEl && !mEl.classList.contains('hidden')) { e.stopPropagation(); return fn(); }
+        }
+        if (isMiniMapFullscreen) { e.stopPropagation(); return togglePmMiniMapFullscreen(false); }
+        const formEl = document.getElementById('pmPlanFormModal');
+        if (formEl && !formEl.classList.contains('hidden')) { e.stopPropagation(); return closePmPlanFormModal(); }
+        if (pmPinDropModeActive || pmPinMoveTargetId) { e.stopPropagation(); return cancelPmMapInteractiveModes(); }
+        const calEl = document.getElementById('pmCalendarModal');
+        if (calEl && !calEl.classList.contains('hidden')) { e.stopPropagation(); return closePmCalendarModal(); }
+    });
+
     bindLeafletMapHooks();
     if (Core && typeof Core.onRealtimeChange === 'function') {
         Core.onRealtimeChange(keys => {
+            if (!Array.isArray(keys)) return;
+            if (keys.some(k => k === 'elec_app_current_group' || k === 'elec_user_accounts' || k === 'elec_app_current_role')) {
+                renderPmModalAdminBranchBar();
+                updateGroupAiKeyButtonsUI();
+                refreshPmAllViews();
+            }
             if (keys.some(k => k === 'elec_tech_locations_map' || k === PM_STORAGE_KEY)) syncPmPlansFromLocationsMap();
             if (keys.some(k => k === 'elec_labeled_places_list' || k === 'elec_deleted_labeled_places_map')) refreshPmAllViews();
         });
     }
 
-        Object.assign(window, {
-        openPmCalendarModal: _safeOpenPmCalendarModal, closePmCalendarModal, setPmDesktopModalWidth, changePmCalendarMonth, jumpPmCalendarToday,
+    Object.assign(window, {
+        openPmCalendarModal: _safeOpenPmCalendarModal, closePmCalendarModal, onPmModalAdminBranchChange,
+        setPmDesktopModalWidth, changePmCalendarMonth, jumpPmCalendarToday,
         selectPmCalendarDate, setPmListStatusFilter, toggleShowScadaDueOnCalendar, togglePmTechStripCollapse,
         switchCalendarLeftViewMode, fitCalendarEmbeddedMapPins, toggleShowPmPinsOnMaps, cyclePmMapFilterMode,
         togglePmPinDropMode, startMovePmPlanPinOnMap, cancelPmMapInteractiveModes, focusPmPlanPinOnMap,
@@ -4572,17 +5133,20 @@ isQuickInlineBoxVisible = false; setPmDesktopModalWidth(desktopModalWidthMode ||
             }).catch(() => {});
         }
         let lastKnownLoginState = isUserCurrentlyLoggedIn();
-        let lastKnownGroupName = getActivePmGroup();
+        let lastKnownScopeKey = isPmAdminGlobalScope() ? '__ALL__' : getActivePmGroup();
         setInterval(() => {
             ensureSwitchTechTabWrapped();
             const nowLogged = isUserCurrentlyLoggedIn();
-            const nowGrp = getActivePmGroup();
-            if (nowGrp !== lastKnownGroupName) {
-                lastKnownGroupName = nowGrp;
+            const nowScopeKey = isPmAdminGlobalScope() ? '__ALL__' : getActivePmGroup();
+            if (nowScopeKey !== lastKnownScopeKey) {
+                lastKnownScopeKey = nowScopeKey;
+                renderPmModalAdminBranchBar();
                 updateGroupAiKeyButtonsUI();
+                if (nowLogged) refreshPmAllViews();
             }
             if (nowLogged !== lastKnownLoginState) {
                 lastKnownLoginState = nowLogged;
+                renderPmModalAdminBranchBar();
                 updateGroupAiKeyButtonsUI();
                 if (nowLogged) { rememberActiveAuthForLoggedOutAlerts(); syncPmPlansFromLocationsMap(); refreshPmAllViews(); }
                 else { closePmPlanFormModal(); closePmCalendarModal(); closePmPhotoLightbox(); closePmLineShareReadyModal(); closePmPublicAnnounceModal(); closePmAiKeyModal(); document.getElementById('pmFallbackPromptModal')?.classList.add('hidden'); const alBtn = document.getElementById('pmAlertModalCalOrLoginBtn'); if (alBtn) alBtn.textContent = '🔐 ล็อกอินเพื่อจัดการ'; updatePmHeaderBadgesAndStrip(); }
@@ -4597,4 +5161,4 @@ isQuickInlineBoxVisible = false; setPmDesktopModalWidth(desktopModalWidthMode ||
     if (document.readyState === 'loading') window.addEventListener('DOMContentLoaded', bootstrapPmCalendarModule);
     else bootstrapPmCalendarModule();
 })();
-// ==================== จบไฟล์ pm-calendar.js (v7.7) ====================
+// ==================== จบไฟล์ pm-calendar.js (v7.8) ====================
