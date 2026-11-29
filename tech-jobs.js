@@ -1744,6 +1744,12 @@
             const resetMeta = Core.getBranchJobResetMeta?.(branchForReset) || null;
             const resetMs = Number(resetMeta?.lastResetAtMs || 0);
             const resetScope = String(resetMeta?.lastScope || 'all').toLowerCase();
+            const outageCutoffMs = Core.getEffectiveResetCutoffForType
+                ? Core.getEffectiveResetCutoffForType(resetMeta, false)
+                : (resetScope !== 'fault' ? resetMs : 0);
+            const faultCutoffMs = Core.getEffectiveResetCutoffForType
+                ? Core.getEffectiveResetCutoffForType(resetMeta, true)
+                : (resetScope !== 'outage' ? resetMs : 0);
             const nowIso = new Date().toISOString();
 
             const fullLocMap = getTechLocationsMap();
@@ -1778,17 +1784,20 @@
                     );
                     if (!isDirty) return;
 
-                    if (resetMs > 0) {
-                        const inScope = (resetScope === 'all') || (resetScope === 'fault' ? isF : !isF);
+                    const itemMeta = (!targetGrp && isAdmin) ? (Core.getBranchJobResetMeta?.(itemOwnerGrp) || null) : resetMeta;
+                    const typeCutoffMs = Core.getEffectiveResetCutoffForType
+                        ? Core.getEffectiveResetCutoffForType(itemMeta, isF)
+                        : (isF ? faultCutoffMs : outageCutoffMs);
+                    if (typeCutoffMs > 0) {
                         const chk = isF ? { ...it, jobType: 'fault' } : it;
-                        if (inScope && Core.isJobCompletedShared?.(chk, closedReg)) {
+                        if (Core.isJobCompletedShared?.(chk, closedReg)) {
                             const touchMs = Math.max(
                                 getJobCreatedTimeMs(it),
                                 parseTechDateTimeMs(it.editedAt),
                                 parseTechDateTimeMs(it.reopenedAt),
                                 parseTechDateTimeMs(it.techReport?.updatedAt)
                             );
-                            if (touchMs > 0 && touchMs < (resetMs - 1500)) {
+                            if (touchMs > 0 && touchMs < (typeCutoffMs - 1500)) {
                                 dirtyJobKeysForDelta.delete(rk);
                                 return;
                             }
@@ -2001,7 +2010,7 @@
 
                     const curDelAfterSync = getDeletedJobsRegistry();
                     const activeBranchGrp = targetGrp || normTechGrp(getCurrentUserGroup() || 'กฟส.บึง') || 'กฟส.บึง';
-                    const resetMetaNow = Core.getBranchJobResetMeta?.(activeBranchGrp) || null;
+                    const resetMetaNow = targetGrp ? (Core.getBranchJobResetMeta?.(activeBranchGrp) || null) : null;
                     const resetMsNow = Number(resetMetaNow?.lastResetAtMs || 0);
 
                     if (locEntry.closedJobsMap || locEntry.closedReports || resetMsNow > 0) {
@@ -2019,10 +2028,21 @@
                                 delete mergedClosed[ck];
                                 return;
                             }
-                            if (resetMsNow > 0 && !incomingClosed[ck]) {
-                                const repMs = parseTechDateTimeMs(mergedClosed[ck]?.updatedAt);
-                                if (repMs > 0 && repMs < (resetMsNow - 1500) && !dirtyJobKeysForDelta.has(ck)) {
-                                    delete mergedClosed[ck];
+                            if (!incomingClosed[ck] && !data.partialWorkerFailure) {
+                                const entryObj = mergedClosed[ck];
+                                const entryGrp = normTechGrp(entryObj?.ownerGroup || getUserGroupName(entryObj?.inspector || '') || '');
+                                if (!targetGrp && !entryGrp) return;
+                                if (targetGrp && entryGrp && entryGrp !== activeBranchGrp) return;
+                                const effMeta = targetGrp ? resetMetaNow : (Core.getBranchJobResetMeta?.(entryGrp) || null);
+                                const isFKey = entryObj?.jobType ? entryObj.jobType === 'fault' : /^\d{4}-\d{2}-\d{2}T/.test(ck);
+                                const ckCutoffMs = Core.getEffectiveResetCutoffForType
+                                    ? Core.getEffectiveResetCutoffForType(effMeta, isFKey)
+                                    : Number(effMeta?.lastResetAtMs || 0);
+                                if (ckCutoffMs > 0) {
+                                    const repMs = parseTechDateTimeMs(entryObj?.updatedAt);
+                                    if (repMs > 0 && repMs < (ckCutoffMs - 1500) && !dirtyJobKeysForDelta.has(ck)) {
+                                        delete mergedClosed[ck];
+                                    }
                                 }
                             }
                         });
@@ -2086,7 +2106,7 @@
                     }
                 }
 
-                mergeCloudJobsToLocal(data.jobs, true);
+                mergeCloudJobsToLocal(data.jobs, !data.partialWorkerFailure);
                 checkNewIncomingPendingJobs();
                 renderJobCards();
                 updateEquipNavFloatingBanner();
