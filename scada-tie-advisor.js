@@ -1,7 +1,9 @@
 // ============================================================================
-// 🔀⚡ PEA SMART GRID — AUTO TIE-SWITCH & ISOLATION ADVISOR v1.2 (scada-tie-advisor.js)
+// 🔀⚡ PEA SMART GRID — AUTO TIE-SWITCH & ISOLATION ADVISOR v1.4.1 (scada-tie-advisor.js)
 // วิเคราะห์แผนปลดกั้นโซนสายเสีย (หัว-ท้าย) + ค้นหาสวิตช์พ่วง (Tie Switch) จ่ายไฟคืนอัตโนมัติ
-// รองรับล็อกนิรภัยป้าย LOTO, สายปลด (e.off), ประเมินโหลดหม้อแปลง (kVA/A) & จำลองผลบนผัง
+// + อัปเกรดเชิงลึก v1.4.1: Instant Line Redraw on Sim Exit, Multi-Stage Cascaded Breaker Reclose,
+//   Direct Fault-Zone DG/GEN Isolation, Live Cloud LOTO Re-Calc in Sim, Shared Tie Deduplication,
+//   Capture-Phase Click Shield on Map Pick & Camera-Preserving Background Sync
 // ============================================================================
 (function () {
     'use strict';
@@ -13,6 +15,7 @@
     const SOURCE_PIN_TYPES = new Set(['CB', 'RC', 'GEN']);
     const ISOLATING_SW_TYPES = new Set(['CB', 'RC', 'VB', 'VS', 'VSC', 'S', 'DF']);
     const TIE_CAPABLE_TYPES = new Set(['VB', 'VS', 'VSC', 'S', 'RC', 'CB']);
+    const RECLOSER_CAPABLE_TYPES = new Set(['CB', 'RC', 'VB']);
     const DEFAULT_BUS_KV = 22.6;
 
     const escHtml = (s) => String(s ?? '')
@@ -28,13 +31,16 @@
     let isPickingOnMap = false;
     let mapPickCleanupFn = null;
     let selectedFaultEdgeKey = '';
+    let selectedFaultPoint = null;
     let lastAdvisorPlan = null;
     let selectedOptionByIsland = {}; // islandIdx -> optionIdx
     let preSimBackupJson = null;
+    let isApplyingSimPreview = false;
     let lastActiveScopeKey = '';
+    let lastKnownLiveLotoSig = '';
 
     // ========================================================================
-    // 1. ระบบเชื่อมแผนที่ Leaflet, สิทธิ์สาขา และการคัดลอกข้อความลง LINE PC
+    // 1. ระบบเชื่อมแผนที่ Leaflet, สิทธิ์ 40 สาขา และการคัดลอกข้อความลง LINE
     // ========================================================================
     function injectTieAdvisorStyles() {
         if (document.getElementById('peaScadaTieAdvisorCss') || !document.head) return;
@@ -46,6 +52,7 @@
             #labeledInteractiveMap.scada-draw-cursor .leaflet-scadaTieAdvisorPane-pane *,
             #labeledInteractiveMap.scada-move-wire-active .leaflet-scadaTieAdvisorPane-pane *,
             #labeledInteractiveMap.scada-move-pin-active .leaflet-scadaTieAdvisorPane-pane * { pointer-events: none !important; }
+            .pea-tie-sim-float-badge { position: absolute; top: 10px; left: 50%; transform: translateX(-50%); z-index: 445; background: linear-gradient(135deg,rgba(19,78,74,0.96),rgba(15,23,42,0.96)); color: #f0fdfa; border: 1.5px solid #5eead4; padding: 4px 10px 4px 12px; border-radius: 9999px; font-size: 11px; font-weight: 800; box-shadow: 0 4px 14px rgba(15,23,42,0.6); display: flex; align-items: center; gap: 8px; white-space: nowrap; }
         `;
         document.head.appendChild(st);
     }
@@ -60,6 +67,7 @@
             p.style.zIndex = '636';
         }
         tieLayerGroup = L.layerGroup().addTo(capturedMap);
+        updateFloatingTieSimBadge();
         return true;
     }
 
@@ -105,11 +113,42 @@
         return 2 * R * Math.asin(Math.min(1, Math.sqrt(a)));
     }
 
-    function normGrp(raw) {
+    function parseTieDateMs(rawVal) {
+        if (!rawVal || rawVal === true) return 0;
+        if (typeof rawVal === 'number') return isNaN(rawVal) ? 0 : rawVal;
+        const s = String(rawVal).trim();
+        if (!s || s === '-') return 0;
+        const th = s.match(/^(\d{1,2})[\/\-](\d{1,2})[\/\-](\d{4}|\d{2})(?!\d)(?:[,\s|\-]+(?:เวลา\s*)?(\d{1,2})[:.](\d{1,2})(?:[:.](\d{1,2}))?)?/);
+        if (th) {
+            let d = parseInt(th[1], 10) || 1, m = parseInt(th[2], 10) || 1, yr = parseInt(th[3], 10) || 2569;
+            if (m > 12 && d <= 12) { const tmp = d; d = m; m = tmp; }
+            if (yr < 100) yr += (yr >= 45 ? 1957 : 2000);
+            else if (yr > 2400) yr -= 543;
+            const ms = Date.UTC(yr, m - 1, d, parseInt(th[4] || '0', 10), parseInt(th[5] || '0', 10), parseInt(th[6] || '0', 10)) - (7 * 3600 * 1000);
+            if (!isNaN(ms) && ms > 0) return ms;
+        }
+        const t = new Date(s).getTime();
+        return isNaN(t) ? 0 : t;
+    }
+
+    function normGrpRaw(raw) {
         if (typeof window.normalizePeaGroupName === 'function') return window.normalizePeaGroupName(raw) || '';
-        let g = String(raw || '').trim().replace(/\s+/g, ' ');
-        g = g.replace(/^(กฟ[ก-ฮ]{1,2})\.\s+/, '$1.').replace(/^(กฟ[สฟจตอยภผกนฉ])\s+/, '$1.').replace(/^(กฟ[สฟจตอยภผกนฉ])(?![.\s]|[ก-ฮ]\.|$)/, '$1.');
+        let g = String(raw || '').replace(/[\r\n\t]+/g, ' ').trim().replace(/\s+/g, ' ');
+        if (!g || g.toLowerCase() === 'admin' || g.toUpperCase() === 'ALL' || g === '__ADMIN_ALL__') return '';
+        if (/[()[\]{}<>\\\/]/.test(g) || /^\d+$/.test(g)) return '';
+        g = g.replace(/^(กฟ[ก-ฮ]{1,2})\.\s+/, '$1.')
+             .replace(/^(กฟ[สฟจตอยภผกนฉ])\s+/, '$1.')
+             .replace(/^(กฟ[สฟจตอยภผกนฉ])(?![.\s]|[ก-ฮ]\.|$)/, '$1.');
         return g.trim();
+    }
+
+    function getPinOwnerGroup(pin) {
+        if (pin?.ownerGroup && String(pin.ownerGroup).trim()) return normGrpRaw(pin.ownerGroup) || 'กฟส.บึง';
+        if (pin?.ownerUser && typeof window.getUserGroupName === 'function') {
+            const g = window.getUserGroupName(pin.ownerUser);
+            if (g) return normGrpRaw(g) || 'กฟส.บึง';
+        }
+        return 'กฟส.บึง';
     }
 
     function getCurrentScopeKey() {
@@ -118,54 +157,95 @@
             curGrp = (typeof window.getCurrentUserGroup === 'function' ? window.getCurrentUserGroup() : '') ||
                      localStorage.getItem('elec_app_current_group') || '';
         } catch (e) {}
-        const isAdminAll = typeof window.isCurrentUserAdmin === 'function' && window.isCurrentUserAdmin() && !normGrp(curGrp);
-        return isAdminAll ? '__ADMIN_ALL__' : (normGrp(curGrp) || 'กฟส.บึง');
+        const cleanGrp = normGrpRaw(curGrp);
+        const isAdminAll = typeof window.isCurrentUserAdmin === 'function' && window.isCurrentUserAdmin() && !cleanGrp;
+        return isAdminAll ? '__ADMIN_ALL__' : (cleanGrp || 'กฟส.บึง');
+    }
+
+    function getRealUnderlyingPinsJson() {
+        const Core = window.PeaCore;
+        if (preSimBackupJson) return preSimBackupJson;
+        if (Core?.rawStorageGet) return Core.rawStorageGet(STORAGE_KEY_LABELS) || '[]';
+        return localStorage.getItem(STORAGE_KEY_LABELS) || '[]';
     }
 
     function getVisiblePins(overrideRawStr = null) {
+        const Core = window.PeaCore;
         let rawPins = [], delMap = {};
-        try { rawPins = JSON.parse(overrideRawStr ?? (localStorage.getItem(STORAGE_KEY_LABELS) || '[]')); } catch (e) {}
-        try { delMap = JSON.parse(localStorage.getItem(STORAGE_KEY_DELETED) || '{}'); } catch (e) {}
+        try { rawPins = JSON.parse(overrideRawStr ?? getRealUnderlyingPinsJson()); } catch (e) {}
+        try {
+            const delRaw = Core?.rawStorageGet ? Core.rawStorageGet(STORAGE_KEY_DELETED) : localStorage.getItem(STORAGE_KEY_DELETED);
+            delMap = JSON.parse(delRaw || '{}');
+        } catch (e) {}
         if (!Array.isArray(rawPins)) return [];
         const scopeKey = getCurrentScopeKey();
         return rawPins.filter((p) => {
             if (!p?.id || isNaN(parseFloat(p.lat)) || isNaN(parseFloat(p.lon))) return false;
-            const delIso = delMap[p.id];
-            if (delIso && (new Date(p.updatedAt || 0).getTime() || 0) <= (new Date(delIso).getTime() || 0)) return false;
+            const delIso = delMap[p.id] || Core?.ramIndex?.delPinsObj?.[p.id];
+            if (delIso) {
+                const delMs = parseTieDateMs(delIso);
+                const pinMs = parseTieDateMs(p.updatedAt);
+                if (delMs <= 0 || pinMs <= delMs) return false;
+            }
             if (scopeKey === '__ADMIN_ALL__') return true;
-            const fallbackGrp = (p.ownerUser && typeof window.getUserGroupName === 'function') ? window.getUserGroupName(p.ownerUser) : '';
-            return (normGrp(p.ownerGroup || fallbackGrp) || 'กฟส.บึง') === scopeKey;
+            return getPinOwnerGroup(p) === scopeKey;
         });
     }
 
     function getLiveCommittedLotoMap() {
         const lotoMap = new Map();
-        try {
-            const rawStr = window.PeaCore?.rawStorageGet
-                ? window.PeaCore.rawStorageGet(STORAGE_KEY_LABELS)
-                : localStorage.getItem(STORAGE_KEY_LABELS);
-            const list = JSON.parse(rawStr || '[]');
-            (Array.isArray(list) ? list : []).forEach((p) => {
-                if (p?.id && p.scadaNode?.loto && String(p.scadaNode.loto).trim()) {
+        const Core = window.PeaCore;
+        const collectFromList = (arr) => {
+            (Array.isArray(arr) ? arr : []).forEach((p) => {
+                if (!p?.id) return;
+                const updMs = parseTieDateMs(p.updatedAt);
+                const ex = lotoMap.get(p.id);
+                if (ex && updMs > 0 && ex.updMs > updMs) return;
+                if (p.scadaNode?.loto && String(p.scadaNode.loto).trim()) {
                     lotoMap.set(p.id, {
                         loto: String(p.scadaNode.loto).trim(),
-                        lotoBy: String(p.scadaNode.lotoBy || '').trim()
+                        lotoBy: String(p.scadaNode.lotoBy || '').trim(),
+                        updMs
                     });
+                } else if (ex && updMs > ex.updMs) {
+                    lotoMap.delete(p.id);
                 }
             });
+        };
+        try {
+            const rawStr = Core?.rawStorageGet ? Core.rawStorageGet(STORAGE_KEY_LABELS) : localStorage.getItem(STORAGE_KEY_LABELS);
+            collectFromList(JSON.parse(rawStr || '[]'));
+        } catch (e) {}
+        try {
+            const deferredPins = Core?.simSandbox?.deferredCloudLocReg?.electricEquipmentPins;
+            if (Array.isArray(deferredPins)) collectFromList(deferredPins);
         } catch (e) {}
         return lotoMap;
     }
 
-    function loadTxLoadMapByPeaNo() {
+    function buildLiveLotoSignature(lotoMapOpt = null) {
+        const mp = lotoMapOpt || getLiveCommittedLotoMap();
+        if (!mp || mp.size === 0) return '';
+        return Array.from(mp.entries())
+            .sort((a, b) => a[0].localeCompare(b[0]))
+            .map(([id, m]) => `${id}:${m.loto}:${m.lotoBy}`)
+            .join('|');
+    }
+
+    function loadTxLoadMapByBranchAndPeaNo() {
         const map = new Map();
         try {
-            const list = JSON.parse(localStorage.getItem(TX_STORAGE_KEY) || '[]');
+            const Core = window.PeaCore;
+            const rawTx = Core?.rawStorageGet ? Core.rawStorageGet(TX_STORAGE_KEY) : localStorage.getItem(TX_STORAGE_KEY);
+            const list = JSON.parse(rawTx || '[]');
             const scopeKey = getCurrentScopeKey();
             (Array.isArray(list) ? list : []).forEach((r) => {
                 if (!r || r.deleted || !r.peaNo) return;
-                if (scopeKey !== '__ADMIN_ALL__' && (normGrp(r.ownerGroup) || 'กฟส.บึง') !== scopeKey) return;
+                const rGrp = normGrpRaw(r.ownerGroup) || 'กฟส.บึง';
+                if (scopeKey !== '__ADMIN_ALL__' && rGrp !== scopeKey) return;
                 const cleanPea = String(r.peaNo).trim();
+                const scopedKey = `${rGrp}::${cleanPea}`;
+                if (!map.has(scopedKey)) map.set(scopedKey, r);
                 if (!map.has(cleanPea)) map.set(cleanPea, r);
             });
         } catch (e) {}
@@ -180,7 +260,7 @@
                 btnEl.innerHTML = '✅ คัดลอกแล้ว!';
                 clearTimeout(btnEl.__cpTimer);
                 btnEl.__cpTimer = setTimeout(() => {
-                    if (btnEl.dataset.origHtml) btnEl.innerHTML = btnEl.dataset.origHtml;
+                    if (btnEl.dataset.origHtml) btnEl.dataset.origHtml = btnEl.dataset.origHtml;
                 }, 1700);
             }
         };
@@ -199,7 +279,7 @@
     }
 
     // ========================================================================
-    // 2. สร้างโครงข่ายกราฟไฟฟ้า 22kV, แยกแหล่งจ่ายต้นทาง และประเมินโหลดหม้อแปลง
+    // 2. สร้างโครงข่ายกราฟไฟฟ้า 22kV, แยกสถานะ O / F และประเมินโหลดหม้อแปลง
     // ========================================================================
     function getPinEquipType(pin) {
         if (!pin) return 'PIN';
@@ -215,9 +295,27 @@
         return ISOLATING_SW_TYPES.has(getPinEquipType(pin));
     }
 
-    function isPinOpenSwitch(pin) {
+    function getPinSwitchState(pin) {
         const t = getPinEquipType(pin);
-        return (ISOLATING_SW_TYPES.has(t) || t === 'GEN') && String(pin?.scadaNode?.st || 'C').toUpperCase() === 'O';
+        if (!ISOLATING_SW_TYPES.has(t) && t !== 'GEN') return 'C';
+        const st = String(pin?.scadaNode?.st || 'C').toUpperCase();
+        return (st === 'O' || st === 'F') ? st : 'C';
+    }
+
+    function isPinNonConducting(pin) {
+        return getPinSwitchState(pin) !== 'C';
+    }
+
+    function isPinOpenNO(pin) {
+        return getPinSwitchState(pin) === 'O';
+    }
+
+    function isPinTrippedOrFaulted(pin) {
+        return getPinSwitchState(pin) === 'F';
+    }
+
+    function getPinInterlockNote(pin) {
+        return String(pin?.scadaNode?.lk || '').trim();
     }
 
     function hasPinLoto(pin, liveLotoMap = null) {
@@ -267,7 +365,8 @@
         if (!mPea && !mKva && !isNamedTx) return null;
 
         const peaNo = mPea ? mPea[1] : '';
-        const txRec = peaNo ? txRecordMap.get(peaNo) : null;
+        const pGrp = getPinOwnerGroup(pin);
+        const txRec = peaNo ? (txRecordMap.get(`${pGrp}::${peaNo}`) || txRecordMap.get(peaNo)) : null;
         const ratedKva = txRec?.kva ? Number(txRec.kva) : (mKva ? Number(mKva[1]) : 100);
         let demandKva = ratedKva * 0.55;
         if (txRec?.totals) {
@@ -277,7 +376,6 @@
         return { peaNo, ratedKva, demandKva, measured: Boolean(txRec) };
     }
 
-    // คัดแยกหมุดต้นทางจ่ายไฟหลัก (CB, GEN, เบรกเกอร์สถานี F-xx / S-01 หรือ RC ต้นสาย) ออกจาก RC ลูกข่ายกลางสาย
     function detectRootPowerSourceIds(pins, pinMap, adj, edgesMap) {
         const rootIds = new Set();
         const busHubIds = new Set();
@@ -289,7 +387,6 @@
             }
         });
 
-        // รอบที่ 1: หมุด CB, GEN หรือ RC ที่เป็นเบรกเกอร์หน้าสถานีชัดเจน
         pins.forEach((p) => {
             const t = getPinEquipType(p);
             if (t === 'CB' || t === 'GEN') {
@@ -309,32 +406,35 @@
             }
         });
 
-        // รอบที่ 2: วงจรที่ยังไม่มีเบรกเกอร์ต้นทาง ให้เลือก RC ต้นสายเพียง 1 ตัวต่อวงจร (ไม่ดึง RC ปลายสายซ้อน)
-        const coveredFeeders = new Set();
+        const coveredBranchFeeders = new Set();
         rootIds.forEach((id) => {
-            const fd = extractPinFeederCode(pinMap.get(id));
-            if (fd) coveredFeeders.add(fd);
+            const pin = pinMap.get(id);
+            const fd = extractPinFeederCode(pin);
+            if (fd && pin && getPinEquipType(pin) !== 'GEN') {
+                coveredBranchFeeders.add(`${getPinOwnerGroup(pin)}::${fd}`);
+            }
         });
 
-        const rcByFeeder = new Map();
+        const rcByBranchFeeder = new Map();
         pins.forEach((p) => {
             if (getPinEquipType(p) !== 'RC' || rootIds.has(p.id)) return;
             const fd = extractPinFeederCode(p);
-            if (!fd || coveredFeeders.has(fd)) return;
-            if (!rcByFeeder.has(fd)) rcByFeeder.set(fd, []);
-            rcByFeeder.get(fd).push(p);
+            if (!fd) return;
+            const bfKey = `${getPinOwnerGroup(p)}::${fd}`;
+            if (coveredBranchFeeders.has(bfKey)) return;
+            if (!rcByBranchFeeder.has(bfKey)) rcByBranchFeeder.set(bfKey, []);
+            rcByBranchFeeder.get(bfKey).push(p);
         });
-        rcByFeeder.forEach((rcList, fd) => {
+        rcByBranchFeeder.forEach((rcList, bfKey) => {
             rcList.sort((a, b) => {
                 const degA = (adj.get(a.id) || []).filter((nb) => !edgesMap.get(nb.edgeKey)?.isOpenEdge).length;
                 const degB = (adj.get(b.id) || []).filter((nb) => !edgesMap.get(nb.edgeKey)?.isOpenEdge).length;
                 return ((degA <= 1 ? 0 : 1) - (degB <= 1 ? 0 : 1)) || String(a.name || '').localeCompare(String(b.name || ''), 'th');
             });
             rootIds.add(rcList[0].id);
-            coveredFeeders.add(fd);
+            coveredBranchFeeders.add(bfKey);
         });
 
-        // รอบที่ 3: กันเหนียวกรณีกลุ่มสายที่เชื่อมถึงกันไม่ระบุรหัส fd เลย
         const visComp = new Set();
         pins.forEach((p) => {
             if (visComp.has(p.id) || (adj.get(p.id) || []).length === 0) return;
@@ -350,7 +450,7 @@
                     q.push(nb.toId);
                 });
             }
-            if (!comp.some((id) => rootIds.has(id))) {
+            if (!comp.some((id) => rootIds.has(id) && getPinEquipType(pinMap.get(id)) !== 'GEN')) {
                 const rcs = comp.filter((id) => getPinEquipType(pinMap.get(id)) === 'RC').sort((a, b) => {
                     const degA = (adj.get(a) || []).filter((nb) => !edgesMap.get(nb.edgeKey)?.isOpenEdge).length;
                     const degB = (adj.get(b) || []).filter((nb) => !edgesMap.get(nb.edgeKey)?.isOpenEdge).length;
@@ -371,9 +471,10 @@
         pins.forEach((p) => adj.set(p.id, []));
 
         pins.forEach((p) => {
+            const pGrp = getPinOwnerGroup(p);
             (p.scadaLines || []).forEach((e, idx) => {
                 const dst = pinMap.get(e?.to);
-                if (!dst || dst.id === p.id) return;
+                if (!dst || dst.id === p.id || getPinOwnerGroup(dst) !== pGrp) return;
                 const fwdPts = [[Number(p.lat), Number(p.lon)], ...(e.w || []).map((w) => [Number(w[0]), Number(w[1])]), [Number(dst.lat), Number(dst.lon)]];
                 let lenKm = 0;
                 for (let i = 0; i < fwdPts.length - 1; i++) lenKm += haversineKm(fwdPts[i][0], fwdPts[i][1], fwdPts[i + 1][0], fwdPts[i + 1][1]);
@@ -416,6 +517,44 @@
         return { pins, pinMap, adj, edges: Array.from(edgesMap.values()), edgesMap, rootSourceIds };
     }
 
+    function computePhysicalCostFromRoots(pins, pinMap, adj, edgesMap, rootSourceIds) {
+        const bestCost = new Map();
+        const pq = [];
+        pins.forEach((p) => {
+            if (!rootSourceIds.has(p.id)) return;
+            const initCost = getPinEquipType(p) === 'GEN' ? 500 : 0;
+            bestCost.set(p.id, initCost);
+            pq.push({ id: p.id, cost: initCost });
+        });
+
+        while (pq.length > 0) {
+            let minIdx = 0;
+            for (let i = 1; i < pq.length; i++) if (pq[i].cost < pq[minIdx].cost) minIdx = i;
+            const cur = pq[minIdx];
+            pq[minIdx] = pq[pq.length - 1];
+            pq.pop();
+            if (cur.cost > (bestCost.get(cur.id) ?? Infinity) + 1e-6) continue;
+
+            const curPin = pinMap.get(cur.id);
+            const curSt = getPinSwitchState(curPin);
+            const nodePassPenalty = rootSourceIds.has(cur.id)
+                ? 0
+                : (curSt === 'C' ? 0 : (curSt === 'F' ? 1000 : 100000));
+
+            (adj.get(cur.id) || []).forEach((nb) => {
+                const eObj = edgesMap.get(nb.edgeKey);
+                if (!eObj) return;
+                const edgePenalty = eObj.isOpenEdge ? 100000 : 0;
+                const nextCost = cur.cost + nodePassPenalty + edgePenalty + nb.lenKm;
+                if (nextCost < (bestCost.get(nb.toId) ?? Infinity) - 1e-6) {
+                    bestCost.set(nb.toId, nextCost);
+                    pq.push({ id: nb.toId, cost: nextCost });
+                }
+            });
+        }
+        return bestCost;
+    }
+
     function pointToSegmentDistKm(pLat, pLon, aLat, aLon, bLat, bLon) {
         const cosLat = Math.cos(((aLat + bLat) * 0.5 * Math.PI) / 180);
         const px = (pLon - aLon) * cosLat, py = pLat - aLat;
@@ -442,15 +581,38 @@
         return bestEdge ? { edge: bestEdge, point: bestPt, distKm: bestDist } : null;
     }
 
-    function computeEnergizedStateMap(pins, pinMap, adj, edgesMap, rootSourceIds, forcedOpenPinIds, blockedEdgeKeys, faultedNodeIds) {
+    function resolveFaultEdgeFromTopo(faultEdgeKey, faultPoint, edgesMap, edges) {
+        if (faultEdgeKey && edgesMap.has(faultEdgeKey)) return edgesMap.get(faultEdgeKey);
+        if (faultEdgeKey) {
+            const parts = String(faultEdgeKey).split('__');
+            if (parts.length >= 2) {
+                const pairPrefix = `${parts[0]}__${parts[1]}__`;
+                const pairMatches = edges.filter((e) => e.edgeKey.startsWith(pairPrefix));
+                if (pairMatches.length === 1) return pairMatches[0];
+                if (pairMatches.length > 1 && Array.isArray(faultPoint)) {
+                    const subHit = findClosestEdgeToCoord(faultPoint[0], faultPoint[1], pairMatches, 2.0);
+                    if (subHit) return subHit.edge;
+                }
+            }
+        }
+        if (Array.isArray(faultPoint) && faultPoint.length >= 2) {
+            const hit = findClosestEdgeToCoord(faultPoint[0], faultPoint[1], edges, 0.35);
+            if (hit) return hit.edge;
+        }
+        return null;
+    }
+
+    function computeEnergizedStateMap(pins, pinMap, adj, edgesMap, rootSourceIds, forcedOpenPinIds, blockedEdgeKeys, faultedNodeIds, forcedClosedPinIds = null) {
         const energized = new Map();
         const pq = [];
+        const isSimulatedClosed = (p) => {
+            if (!p || forcedOpenPinIds.has(p.id) || faultedNodeIds.has(p.id)) return false;
+            if (forcedClosedPinIds && forcedClosedPinIds.has(p.id)) return true;
+            return !isPinNonConducting(p);
+        };
 
-        const activeSources = pins.filter((p) => {
-            if (!rootSourceIds.has(p.id)) return false;
-            if (forcedOpenPinIds.has(p.id) || faultedNodeIds.has(p.id) || isPinOpenSwitch(p)) return false;
-            return true;
-        }).sort((a, b) => (getPinEquipType(a) === 'GEN' ? 1 : 0) - (getPinEquipType(b) === 'GEN' ? 1 : 0));
+        const activeSources = pins.filter((p) => rootSourceIds.has(p.id) && isSimulatedClosed(p))
+            .sort((a, b) => (getPinEquipType(a) === 'GEN' ? 1 : 0) - (getPinEquipType(b) === 'GEN' ? 1 : 0));
 
         activeSources.forEach((src) => {
             const fd = extractPinFeederCode(src) || src.name;
@@ -467,14 +629,14 @@
 
             const curInfo = energized.get(cur.id);
             const curPin = pinMap.get(cur.id);
-            if (forcedOpenPinIds.has(cur.id) || isPinOpenSwitch(curPin)) continue;
+            if (!isSimulatedClosed(curPin)) continue;
 
             (adj.get(cur.id) || []).forEach((nb) => {
                 if (blockedEdgeKeys.has(nb.edgeKey) || faultedNodeIds.has(nb.toId)) return;
                 const edgeObj = edgesMap.get(nb.edgeKey);
                 if (!edgeObj || edgeObj.isOpenEdge) return;
                 const nbPin = pinMap.get(nb.toId);
-                if (!nbPin || forcedOpenPinIds.has(nb.toId) || isPinOpenSwitch(nbPin)) return;
+                if (!isSimulatedClosed(nbPin)) return;
                 if (rootSourceIds.has(nb.toId) && energized.has(nb.toId)) return;
 
                 const nd = cur.d + nb.lenKm;
@@ -503,35 +665,54 @@
         if (!edges.length) return { error: 'ยังไม่มีเส้นสายไฟในผัง SCADA สำหรับวิเคราะห์สับพ่วง' };
 
         const liveLotoMap = getLiveCommittedLotoMap();
-        const txRecordMap = loadTxLoadMapByPeaNo();
+        lastKnownLiveLotoSig = buildLiveLotoSignature(liveLotoMap);
+        const txRecordMap = loadTxLoadMapByBranchAndPeaNo();
         const baseEnergized = computeEnergizedStateMap(pins, pinMap, adj, edgesMap, rootSourceIds, new Set(), new Set(), new Set());
+        const physCostMap = computePhysicalCostFromRoots(pins, pinMap, adj, edgesMap, rootSourceIds);
 
         let seedEdges = [];
         let seedPassThroughPinId = '';
         let targetTitle = '';
         let markerCoord = faultPoint;
 
-        if (faultEdgeKey && edgesMap.has(faultEdgeKey)) {
-            const er = edgesMap.get(faultEdgeKey);
-            seedEdges.push(er);
-            const uP = pinMap.get(er.uId), vP = pinMap.get(er.vId);
+        const resolvedEdge = (faultEdgeKey || (!faultPinId && faultPoint))
+            ? resolveFaultEdgeFromTopo(faultEdgeKey, faultPoint, edgesMap, edges)
+            : null;
+
+        if (resolvedEdge) {
+            selectedFaultEdgeKey = resolvedEdge.edgeKey;
+            seedEdges.push(resolvedEdge);
+            const uP = pinMap.get(resolvedEdge.uId), vP = pinMap.get(resolvedEdge.vId);
             targetTitle = `สายช่วง ${uP?.name || '-'} ↔ ${vP?.name || '-'}`;
             if (!markerCoord) {
-                const mid = er.pts[Math.floor(er.pts.length / 2)] || er.pts[0];
+                const mid = resolvedEdge.pts[Math.floor(resolvedEdge.pts.length / 2)] || resolvedEdge.pts[0];
                 markerCoord = [mid[0], mid[1]];
             }
+            selectedFaultPoint = markerCoord;
         } else if (faultPinId && pinMap.has(faultPinId)) {
             const fp = pinMap.get(faultPinId);
             markerCoord = markerCoord || [Number(fp.lat), Number(fp.lon)];
             if (isPinIsolatingSwitch(fp) && !faultAtSwitchPole) {
-                const fpDist = baseEnergized.get(fp.id)?.distKm ?? 0;
-                const downNbs = (adj.get(fp.id) || []).filter((nb) => {
-                    const eObj = edgesMap.get(nb.edgeKey);
-                    if (!eObj || eObj.isOpenEdge) return false;
-                    const nbD = baseEnergized.get(nb.toId)?.distKm ?? Infinity;
-                    return nbD >= fpDist - 0.01 && !rootSourceIds.has(nb.toId);
-                });
-                const pickedNbs = downNbs.length > 0 ? downNbs : (adj.get(fp.id) || []).filter((nb) => !edgesMap.get(nb.edgeKey)?.isOpenEdge);
+                const liveFp = baseEnergized.get(fp.id);
+                const fpPhysCost = physCostMap.get(fp.id) ?? 0;
+                const closedNbs = (adj.get(fp.id) || []).filter((nb) => !edgesMap.get(nb.edgeKey)?.isOpenEdge);
+
+                let downNbs = [];
+                if (rootSourceIds.has(fp.id)) {
+                    downNbs = closedNbs.filter((nb) => getPinEquipType(pinMap.get(nb.toId)) !== 'GEN');
+                } else if (liveFp) {
+                    downNbs = closedNbs.filter((nb) => {
+                        const nbLive = baseEnergized.get(nb.toId);
+                        const nbDist = nbLive ? nbLive.distKm : Infinity;
+                        return nbDist >= liveFp.distKm - 0.005 && !rootSourceIds.has(nb.toId);
+                    });
+                } else if (physCostMap.has(fp.id)) {
+                    downNbs = closedNbs.filter((nb) => {
+                        const nbCost = physCostMap.get(nb.toId) ?? Infinity;
+                        return nbCost > fpPhysCost + 1e-5 && !rootSourceIds.has(nb.toId);
+                    });
+                }
+                const pickedNbs = downNbs.length > 0 ? downNbs : closedNbs;
                 seedEdges = pickedNbs.map((nb) => edgesMap.get(nb.edgeKey)).filter(Boolean);
                 targetTitle = `โซนสายด้านหลัง ${fp.name}`;
             } else {
@@ -545,7 +726,7 @@
             return { error: 'ไม่พบช่วงสายที่เชื่อมกับจุดที่เลือก กรุณาแตะเลือกเส้นสายบนแผนที่' };
         }
 
-        // ขั้นที่ 1: ขยายหาขอบเขตโซนสายเสียจนชนสวิตช์ปลดกั้นทุกด้าน (กั้นไม่ให้ข้าม GEN หน้าสถานี)
+        // ขั้นที่ 1: ขยายหาขอบเขตโซนสายเสียจนชนสวิตช์ปลดกั้นทุกด้าน (รวมถึงสั่งปลดกั้นไฟย้อนจาก GEN ที่ต่อตรงในโซนสายเสีย)
         const faultedEdgeKeys = new Set();
         const faultedInteriorNodes = new Set();
         const boundarySwitchIds = new Set();
@@ -556,8 +737,15 @@
 
         const inspectEndpoint = (pid) => {
             const p = pinMap.get(pid);
-            if (!p || getPinEquipType(p) === 'GEN') return;
-            if (pid !== seedPassThroughPinId && isPinOpenSwitch(p)) {
+            if (!p) return;
+            if (getPinEquipType(p) === 'GEN') {
+                if (pid !== seedPassThroughPinId) {
+                    if (isPinNonConducting(p)) alreadyOpenBoundaryIds.add(pid);
+                    else boundarySwitchIds.add(pid);
+                }
+                return;
+            }
+            if (pid !== seedPassThroughPinId && isPinNonConducting(p)) {
                 alreadyOpenBoundaryIds.add(pid);
                 return;
             }
@@ -594,16 +782,17 @@
             if (tx) { faultZoneTxCount++; faultZoneKva += tx.ratedKva; }
         });
 
-        // ขั้นที่ 2: จำลองปลดสวิตช์ขอบเขตทั้งหมดเพื่อแยกสวิตช์กั้นต้นทาง กับ สวิตช์กั้นท้ายทาง
-        const postIsoEnergized = computeEnergizedStateMap(
+        // ขั้นที่ 2: จำลองปลดสวิตช์ขอบเขตเพื่อแยกสวิตช์กั้นต้นทาง / สวิตช์กั้นท้ายทาง / เบรกเกอร์ทริปซ้อนหลายชั้น
+        let postIsoEnergized = computeEnergizedStateMap(
             pins, pinMap, adj, edgesMap, rootSourceIds,
             boundarySwitchIds, faultedEdgeKeys, faultedInteriorNodes
         );
 
         const upstreamSwitches = [];
         const downstreamBoundarySet = new Set();
-        const recloseSourceSwitches = [];
+        const candidateRecloseMap = new Map();
         const lotoBlockedSwitches = [];
+        const damagedBlockedSwitches = [];
 
         const addLotoBlocked = (pinObj, roleLabel) => {
             if (!pinObj || lotoBlockedSwitches.some((x) => x.id === pinObj.id)) return;
@@ -617,61 +806,137 @@
             });
         };
 
+        const addDamagedBlocked = (pinObj, roleLabel) => {
+            if (!pinObj || damagedBlockedSwitches.some((x) => x.id === pinObj.id)) return;
+            damagedBlockedSwitches.push({
+                id: pinObj.id,
+                name: pinObj.name,
+                role: roleLabel,
+                note: getPinInterlockNote(pinObj) || 'สถานะทริป/ฟิวส์ขาด/ชำรุด (F)'
+            });
+        };
+
+        const canReachSubstationOrLiveSource = (startDevId) => {
+            if (rootSourceIds.has(startDevId) && getPinEquipType(pinMap.get(startDevId)) !== 'GEN') return true;
+            const vis = new Set([startDevId, ...Array.from(faultedInteriorNodes), ...Array.from(boundarySwitchIds)]);
+            const q = [startDevId];
+            while (q.length > 0) {
+                const cid = q.shift();
+                for (const nb of (adj.get(cid) || [])) {
+                    if (faultedEdgeKeys.has(nb.edgeKey) || vis.has(nb.toId)) continue;
+                    const eObj = edgesMap.get(nb.edgeKey);
+                    if (!eObj || eObj.isOpenEdge) continue;
+                    const np = pinMap.get(nb.toId);
+                    if (!np) continue;
+                    const npType = getPinEquipType(np);
+                    if (postIsoEnergized.has(np.id) || (rootSourceIds.has(np.id) && npType !== 'GEN')) return true;
+                    if (npType !== 'GEN' && (!isPinNonConducting(np) || (RECLOSER_CAPABLE_TYPES.has(npType) && isPinTrippedOrFaulted(np)))) {
+                        vis.add(nb.toId);
+                        q.push(nb.toId);
+                    }
+                }
+            }
+            return false;
+        };
+
+        // 2.1 สำรวจแยกสวิตช์กั้นต้นทาง และเดินทะลุรีคลอสเซอร์กลางสายที่ทริป ('F') ขึ้นไปเก็บ CB หน้าสถานีครบทุกชั้น
         boundarySwitchIds.forEach((swId) => {
             const swPin = pinMap.get(swId);
             if (!swPin) return;
-            const hasLiveFeedSide = rootSourceIds.has(swId) || (adj.get(swId) || []).some((nb) => {
+            const hasImmediateLiveSide = (rootSourceIds.has(swId) && !isPinNonConducting(swPin)) || (adj.get(swId) || []).some((nb) => {
                 if (faultedEdgeKeys.has(nb.edgeKey) || edgesMap.get(nb.edgeKey)?.isOpenEdge) return false;
                 return postIsoEnergized.has(nb.toId);
             });
 
-            if (hasLiveFeedSide) upstreamSwitches.push(swPin);
-            else downstreamBoundarySet.add(swId);
+            if (hasImmediateLiveSide) {
+                upstreamSwitches.push(swPin);
+                return;
+            }
+
+            const visUp = new Set([swId, ...Array.from(faultedInteriorNodes), ...Array.from(boundarySwitchIds)]);
+            const uq = [swId];
+            const localRecloseCandidates = [];
+            let foundUpstreamSourcePath = false;
+
+            while (uq.length > 0) {
+                const cid = uq.shift();
+                (adj.get(cid) || []).forEach((nb) => {
+                    if (faultedEdgeKeys.has(nb.edgeKey) || visUp.has(nb.toId)) return;
+                    const eObj = edgesMap.get(nb.edgeKey);
+                    if (!eObj || eObj.isOpenEdge) return;
+                    visUp.add(nb.toId);
+                    const np = pinMap.get(nb.toId);
+                    if (!np) return;
+                    const npType = getPinEquipType(np);
+                    if (npType === 'GEN') return;
+
+                    if (postIsoEnergized.has(np.id)) {
+                        foundUpstreamSourcePath = true;
+                    }
+
+                    const isSubstationRoot = rootSourceIds.has(np.id);
+                    if (isSubstationRoot) {
+                        foundUpstreamSourcePath = true;
+                        if (isPinNonConducting(np)) {
+                            if (hasPinLoto(np, liveLotoMap)) addLotoBlocked(np, 'ต้นสาย');
+                            else localRecloseCandidates.push(np);
+                        }
+                    } else if (RECLOSER_CAPABLE_TYPES.has(npType) && isPinTrippedOrFaulted(np)) {
+                        if (hasPinLoto(np, liveLotoMap)) {
+                            addLotoBlocked(np, 'รีคลอสเซอร์ต้นสาย');
+                            if (canReachSubstationOrLiveSource(np.id)) foundUpstreamSourcePath = true;
+                        } else {
+                            localRecloseCandidates.push(np);
+                            uq.push(np.id);
+                        }
+                    } else if (!isPinNonConducting(np)) {
+                        uq.push(np.id);
+                    }
+                });
+            }
+
+            if (foundUpstreamSourcePath) {
+                upstreamSwitches.push(swPin);
+                localRecloseCandidates.forEach((rcPin) => candidateRecloseMap.set(rcPin.id, rcPin));
+            } else {
+                downstreamBoundarySet.add(swId);
+            }
         });
 
-        // หากสวิตช์กั้นต้นทางถูกเปิด 'O' ไว้ก่อนแล้ว ให้แสดงยืนยันในรายการตรวจสอบด้วย
+        // 2.2 หากจุดเสียอยู่ติดหน้าเบรกเกอร์หรือ GEN ที่ปลด/ทริปอยู่ก่อนแล้วโดยไม่มีสวิตช์คั่น ให้แสดงยืนยันห้ามสับ
         if (upstreamSwitches.length === 0 && alreadyOpenBoundaryIds.size > 0) {
             alreadyOpenBoundaryIds.forEach((openSwId) => {
                 const opPin = pinMap.get(openSwId);
                 if (!opPin) return;
-                const hasLiveSide = rootSourceIds.has(openSwId) || (adj.get(openSwId) || []).some((nb) => {
-                    if (faultedEdgeKeys.has(nb.edgeKey) || edgesMap.get(nb.edgeKey)?.isOpenEdge) return false;
-                    return postIsoEnergized.has(nb.toId);
-                });
-                if (hasLiveSide) upstreamSwitches.push(opPin);
-            });
-        } else {
-            upstreamSwitches.forEach((upSw) => {
-                if (rootSourceIds.has(upSw.id)) return;
-                const visUp = new Set([upSw.id, ...Array.from(faultedInteriorNodes)]);
-                const uq = [upSw.id];
-                while (uq.length > 0) {
-                    const cid = uq.shift();
-                    (adj.get(cid) || []).forEach((nb) => {
-                        if (faultedEdgeKeys.has(nb.edgeKey) || visUp.has(nb.toId)) return;
-                        const eObj = edgesMap.get(nb.edgeKey);
-                        if (!eObj || eObj.isOpenEdge) return;
-                        visUp.add(nb.toId);
-                        const np = pinMap.get(nb.toId);
-                        if (!np) return;
-                        if (rootSourceIds.has(np.id) && isPinOpenSwitch(np)) {
-                            if (hasPinLoto(np, liveLotoMap)) addLotoBlocked(np, 'ต้นสาย');
-                            else if (!recloseSourceSwitches.some((x) => x.id === np.id)) recloseSourceSwitches.push(np);
-                        } else if (!isPinOpenSwitch(np)) {
-                            uq.push(nb.toId);
-                        }
-                    });
-                }
+                const isUpstreamProtector = rootSourceIds.has(openSwId) || canReachSubstationOrLiveSource(openSwId);
+                if (isUpstreamProtector) upstreamSwitches.push(opPin);
             });
         }
 
-        // ขั้นที่ 3: ค้นหากลุ่มสายส่วนดีที่ไฟดับหลังปลดกั้น (รองรับทั้งกลุ่มหมุดและช่วงสายสั้นชนสวิตช์ Tie โดยตรง)
+        // 2.3 เรียงลำดับสับจ่ายคืนต้นสายจากหน้าสถานีออกไปกลางสาย (CB ➔ VB) และคัดเฉพาะจุดที่มีไฟเลี้ยงมาถึงจริง
+        let recloseSourceSwitches = Array.from(candidateRecloseMap.values()).sort((a, b) => {
+            const rootDiff = (rootSourceIds.has(a.id) ? 0 : 1) - (rootSourceIds.has(b.id) ? 0 : 1);
+            if (rootDiff !== 0) return rootDiff;
+            return (physCostMap.get(a.id) ?? 999999) - (physCostMap.get(b.id) ?? 999999);
+        });
+
+        if (recloseSourceSwitches.length > 0) {
+            const reclosedIdSet = new Set(recloseSourceSwitches.map((s) => s.id));
+            postIsoEnergized = computeEnergizedStateMap(
+                pins, pinMap, adj, edgesMap, rootSourceIds,
+                boundarySwitchIds, faultedEdgeKeys, faultedInteriorNodes,
+                reclosedIdSet
+            );
+            recloseSourceSwitches = recloseSourceSwitches.filter((s) => postIsoEnergized.has(s.id));
+        }
+
+        // ขั้นที่ 3: ค้นหากลุ่มสายส่วนดีที่ไฟดับหลังปลดกั้น เพื่อหาสวิตช์พ่วง (Tie Switch) จ่ายไฟย้อนคืน
         const visitedHealthy = new Set();
         const visitedHealthyEdges = new Set();
         const restorableIslands = [];
         const deadEndSpurSummary = { txCount: 0, kva: 0, lineKm: 0, pinCount: 0 };
 
-        const evaluateCandidateIsland = (islandNodes, islandEdges, borderingDownstreamSwIds, openSwitchPinCandidates, openEdgeKeyCandidates) => {
+        const evaluateCandidateIsland = (islandNodes, islandEdges, borderingDownstreamSwIds, nonCondSwitchCandidates, openEdgeKeyCandidates) => {
             islandEdges.forEach((ek) => visitedHealthyEdges.add(ek));
             let txCount = 0, ratedKva = 0, demandKva = 0, lineKm = 0;
             islandNodes.forEach((nid) => {
@@ -683,17 +948,22 @@
 
             const validTieOptions = [];
 
-            openSwitchPinCandidates.forEach((tieId) => {
+            nonCondSwitchCandidates.forEach((tieId) => {
                 const tiePin = pinMap.get(tieId);
                 if (!tiePin || !TIE_CAPABLE_TYPES.has(getPinEquipType(tiePin))) return;
                 const tieNbs = adj.get(tieId) || [];
-                // กฎนิรภัย: ห้ามสับสวิตช์ Tie ที่ต่อตรงเข้าโซนสายเสีย หรือติดป้ายห้ามสับไฟ (LOTO) เด็ดขาด
                 const touchesFaultDirectly = tieNbs.some((nb) => faultedEdgeKeys.has(nb.edgeKey) || faultedInteriorNodes.has(nb.toId));
                 if (touchesFaultDirectly) return;
+
                 if (hasPinLoto(tiePin, liveLotoMap)) {
                     addLotoBlocked(tiePin, 'สวิตช์พ่วง');
                     return;
                 }
+                if (isPinTrippedOrFaulted(tiePin)) {
+                    addDamagedBlocked(tiePin, 'สวิตช์พ่วง');
+                    return;
+                }
+                if (!isPinOpenNO(tiePin)) return;
 
                 let bestFeedInfo = null;
                 tieNbs.forEach((nb) => {
@@ -716,6 +986,7 @@
                         tieId: tiePin.id,
                         tieName: tiePin.name,
                         tieType: getPinEquipType(tiePin),
+                        interlock: getPinInterlockNote(tiePin),
                         lat: Number(tiePin.lat),
                         lon: Number(tiePin.lon),
                         backupFeeder: bestFeedInfo.feeder,
@@ -736,6 +1007,7 @@
                 const deadPin = pinMap.get(deadEndId), livePin = pinMap.get(liveSideId);
                 if (hasPinLoto(deadPin, liveLotoMap)) { addLotoBlocked(deadPin, 'จุดปลดสายพ่วง'); return; }
                 if (hasPinLoto(livePin, liveLotoMap)) { addLotoBlocked(livePin, 'จุดปลดสายพ่วง'); return; }
+                if (isPinTrippedOrFaulted(deadPin) || isPinTrippedOrFaulted(livePin)) return;
 
                 const feed = postIsoEnergized.get(liveSideId);
                 if (!feed) return;
@@ -746,6 +1018,7 @@
                     tieId: ek,
                     tieName: `จุดปลดสาย ${deadPin?.name || ''} ↔ ${livePin?.name || ''}`,
                     tieType: 'JUMP',
+                    interlock: getPinInterlockNote(deadPin) || getPinInterlockNote(livePin),
                     lat: Number(midPt[0]),
                     lon: Number(midPt[1]),
                     backupFeeder: feed.feeder || 'วงจรข้างเคียง',
@@ -790,7 +1063,7 @@
         pins.forEach((startPin) => {
             if (visitedHealthy.has(startPin.id)) return;
             if (faultedInteriorNodes.has(startPin.id) || boundarySwitchIds.has(startPin.id)) return;
-            if (postIsoEnergized.has(startPin.id) || isPinOpenSwitch(startPin)) return;
+            if (postIsoEnergized.has(startPin.id) || isPinNonConducting(startPin)) return;
 
             const incidentHealthyEdges = (adj.get(startPin.id) || []).filter((nb) => !faultedEdgeKeys.has(nb.edgeKey));
             if (incidentHealthyEdges.length === 0) return;
@@ -798,7 +1071,7 @@
             const islandNodes = new Set([startPin.id]);
             const islandEdges = new Set();
             const borderingDownstreamSwIds = new Set();
-            const openSwitchPinCandidates = new Set();
+            const nonCondSwitchCandidates = new Set();
             const openEdgeKeyCandidates = new Set();
             const iq = [startPin.id];
             visitedHealthy.add(startPin.id);
@@ -822,8 +1095,8 @@
                         islandEdges.add(nb.edgeKey);
                         return;
                     }
-                    if (isPinOpenSwitch(nbPin)) {
-                        openSwitchPinCandidates.add(nb.toId);
+                    if (isPinNonConducting(nbPin)) {
+                        nonCondSwitchCandidates.add(nb.toId);
                         islandEdges.add(nb.edgeKey);
                         return;
                     }
@@ -838,7 +1111,7 @@
                 });
             }
 
-            evaluateCandidateIsland(islandNodes, islandEdges, borderingDownstreamSwIds, openSwitchPinCandidates, openEdgeKeyCandidates);
+            evaluateCandidateIsland(islandNodes, islandEdges, borderingDownstreamSwIds, nonCondSwitchCandidates, openEdgeKeyCandidates);
         });
 
         // 3.2 สำรวจช่วงสายสั้นจากสวิตช์กั้นท้ายทางที่ลากชนหมุด Tie (O) โดยตรงแบบไม่มีหมุดคั่นกลาง
@@ -851,7 +1124,7 @@
 
                 if (eObj.isOpenEdge) {
                     evaluateCandidateIsland(new Set(), new Set([nb.edgeKey]), new Set([dswId]), new Set(), new Set([nb.edgeKey]));
-                } else if (isPinOpenSwitch(nbPin)) {
+                } else if (isPinNonConducting(nbPin)) {
                     evaluateCandidateIsland(new Set(), new Set([nb.edgeKey]), new Set([dswId]), new Set([nb.toId]), new Set());
                 }
             });
@@ -868,6 +1141,7 @@
             upstreamSwitches,
             recloseSourceSwitches,
             lotoBlockedSwitches,
+            damagedBlockedSwitches,
             restorableIslands,
             deadEndSpurSummary,
             rootSourceIds,
@@ -876,9 +1150,9 @@
     }
 
     // ========================================================================
-    // 4. วาดแผนผังสับ-ปลดบน Leaflet Map และระบบจำลองผล (1-Click Sim Preview)
+    // 4. วาดแผนผังสับ-ปลดบน Leaflet Map และระบบจำลองผล (External Sandbox Preview)
     // ========================================================================
-    function renderAdvisorMapOverlay(plan) {
+    function renderAdvisorMapOverlay(plan, autoFit = true) {
         if (!tieLayerGroup || !capturedMap || !plan) return;
         tieLayerGroup.clearLayers();
         const bounds = [];
@@ -904,6 +1178,7 @@
         const addStepMarker = (pin, badgeTxt, bgHex, borderHex, roleDesc) => {
             const lat = Number(pin.lat), lon = Number(pin.lon);
             bounds.push([lat, lon]);
+            const lkTxt = getPinInterlockNote(pin);
             const ic = L.divIcon({
                 className: '',
                 html: `<div style="background:${bgHex};color:#fff;border:2px solid ${borderHex};border-radius:10px;padding:2px 7px;font-family:'Prompt',sans-serif;font-size:10px;font-weight:900;white-space:nowrap;box-shadow:0 4px 12px rgba(0,0,0,0.55);transform:translate(-50%,-135%);">${escHtml(badgeTxt)}</div>`,
@@ -911,15 +1186,30 @@
             });
             L.marker([lat, lon], { icon: ic, pane: 'scadaTieAdvisorPane' })
                 .addTo(tieLayerGroup)
-                .bindPopup(`<div style="font-family:'Prompt',sans-serif;min-width:205px;" class="text-xs space-y-1"><div class="font-extrabold text-slate-800">${escHtml(badgeTxt)} — ${escHtml(pin.name)}</div><div class="text-[11px] text-slate-600">${escHtml(roleDesc)}</div><a href="https://www.google.com/maps/dir/?api=1&destination=${lat},${lon}&travelmode=driving" target="_blank" rel="noopener" style="display:block;text-align:center;background:#2563eb;color:#fff;padding:4px 8px;border-radius:7px;font-weight:700;text-decoration:none;margin-top:4px;">🚗 นำทางไปสวิตช์นี้</a></div>`);
+                .bindPopup(`<div style="font-family:'Prompt',sans-serif;min-width:210px;" class="text-xs space-y-1"><div class="font-extrabold text-slate-800">${escHtml(badgeTxt)} — ${escHtml(pin.name)}</div><div class="text-[11px] text-slate-600">${escHtml(roleDesc)}</div>${lkTxt ? `<div class="p-1 rounded bg-amber-50 border border-amber-300 text-amber-900 font-bold text-[10px]">⚠️ Interlock: ${escHtml(lkTxt)}</div>` : ''}<a href="https://www.google.com/maps/dir/?api=1&destination=${lat},${lon}&travelmode=driving" target="_blank" rel="noopener" style="display:block;text-align:center;background:#2563eb;color:#fff;padding:4px 8px;border-radius:7px;font-weight:700;text-decoration:none;margin-top:4px;">🚗 นำทางไปสวิตช์นี้</a></div>`);
         };
 
         plan.upstreamSwitches.forEach((sw) => {
-            const lbl = isPinOpenSwitch(sw) ? '🔴 กั้นต้นทาง (ปลดแล้ว)' : '🔴 ปลดกั้นต้นทาง';
-            addStepMarker(sw, lbl, '#dc2626', '#fde047', 'ปลดแยกจุดเสียออกจากสายหลักด้านต้นทาง');
+            const isGen = getPinEquipType(sw) === 'GEN';
+            const nonCond = isPinNonConducting(sw);
+            const lbl = isGen
+                ? (nonCond ? '🔴 กั้น DG/GEN (ปลดแล้ว)' : '🔴 ปลดกั้นไฟย้อน DG/GEN')
+                : (nonCond
+                    ? (isPinTrippedOrFaulted(sw) ? '🔴 กั้นต้นทาง (ทริปอยู่)' : '🔴 กั้นต้นทาง (ปลดแล้ว)')
+                    : '🔴 ปลดกั้นต้นทาง');
+            const desc = isGen
+                ? 'ปลดแยกผู้ผลิตไฟฟ้ารายเล็กออกจากโซนสายเสีย ป้องกันไฟย้อนเข้าจุดชำรุด'
+                : 'ปลดแยกจุดเสียออกจากสายหลักด้านต้นทาง';
+            addStepMarker(sw, lbl, '#dc2626', '#fde047', desc);
+        });
+
+        plan.recloseSourceSwitches.forEach((src) => {
+            addStepMarker(src, '🟢 สับจ่ายคืนต้นสาย', '#0284c7', '#bae6fd', 'สับจ่ายไฟคืนช่วงต้นสายที่ปลอดภัยหลังปลดกั้นจุดเสียแล้ว');
         });
 
         const drawnDownSw = new Set();
+        const groupedTieMarkers = new Map();
+
         plan.restorableIslands.forEach((isl, islIdx) => {
             isl.islandEdges.forEach((ek) => {
                 const pts = plan.edgesMap.get(ek)?.pts;
@@ -936,71 +1226,119 @@
             const optIdx = selectedOptionByIsland[islIdx] || 0;
             const chosenTie = isl.tieOptions[optIdx] || isl.tieOptions[0];
             if (chosenTie) {
-                bounds.push([chosenTie.lat, chosenTie.lon]);
-                const tieIc = L.divIcon({
-                    className: '',
-                    html: `<div style="position:relative;display:inline-block;transform:translate(-50%,-135%);"><div style="background:#059669;color:#fff;border:2px solid #6ee7b7;border-radius:10px;padding:2px 8px;font-family:'Prompt',sans-serif;font-size:10.5px;font-weight:900;white-space:nowrap;box-shadow:0 4px 14px rgba(5,150,105,0.75);">🟢 สับพ่วง (${escHtml(chosenTie.backupFeeder)})</div></div>`,
-                    iconSize: [0, 0], iconAnchor: [0, 0]
-                });
-                L.marker([chosenTie.lat, chosenTie.lon], { icon: tieIc, pane: 'scadaTieAdvisorPane' })
-                    .addTo(tieLayerGroup)
-                    .bindPopup(`<div style="font-family:'Prompt',sans-serif;min-width:215px;" class="text-xs space-y-1"><div class="font-extrabold text-emerald-700">🟢 สับพ่วง: ${escHtml(chosenTie.tieName)}</div><div class="text-[11px] text-slate-600">รับไฟจาก: <b>${escHtml(chosenTie.backupFeeder)}</b> (${escHtml(chosenTie.backupSourceName)})<br>โหลดที่รับพ่วง: ~${isl.ratedKva.toLocaleString()} kVA (~${isl.estAmp22kV} A)</div><a href="https://www.google.com/maps/dir/?api=1&destination=${chosenTie.lat},${chosenTie.lon}&travelmode=driving" target="_blank" rel="noopener" style="display:block;text-align:center;background:#059669;color:#fff;padding:4px 8px;border-radius:7px;font-weight:700;text-decoration:none;margin-top:4px;">🚗 นำทางไปจุดสับพ่วง</a></div>`);
+                const tieKey = `${chosenTie.mode}__${chosenTie.tieId}`;
+                if (!groupedTieMarkers.has(tieKey)) {
+                    groupedTieMarkers.set(tieKey, { chosenTie, sumKva: 0, sumAmp: 0 });
+                }
+                const g = groupedTieMarkers.get(tieKey);
+                g.sumKva += isl.ratedKva;
+                g.sumAmp = Number((g.sumAmp + isl.estAmp22kV).toFixed(1));
             }
         });
 
-        if (bounds.length >= 2) capturedMap.fitBounds(bounds, { padding: [48, 48], maxZoom: 16 });
-        else if (bounds.length === 1) capturedMap.setView(bounds[0], 15);
+        groupedTieMarkers.forEach(({ chosenTie, sumKva, sumAmp }) => {
+            bounds.push([chosenTie.lat, chosenTie.lon]);
+            const tieIc = L.divIcon({
+                className: '',
+                html: `<div style="position:relative;display:inline-block;transform:translate(-50%,-135%);"><div style="background:#059669;color:#fff;border:2px solid #6ee7b7;border-radius:10px;padding:2px 8px;font-family:'Prompt',sans-serif;font-size:10.5px;font-weight:900;white-space:nowrap;box-shadow:0 4px 14px rgba(5,150,105,0.75);">🟢 สับพ่วง (${escHtml(chosenTie.backupFeeder)})</div></div>`,
+                iconSize: [0, 0], iconAnchor: [0, 0]
+            });
+            L.marker([chosenTie.lat, chosenTie.lon], { icon: tieIc, pane: 'scadaTieAdvisorPane' })
+                .addTo(tieLayerGroup)
+                .bindPopup(`<div style="font-family:'Prompt',sans-serif;min-width:215px;" class="text-xs space-y-1"><div class="font-extrabold text-emerald-700">🟢 สับพ่วง: ${escHtml(chosenTie.tieName)}</div><div class="text-[11px] text-slate-600">รับไฟจาก: <b>${escHtml(chosenTie.backupFeeder)}</b> (${escHtml(chosenTie.backupSourceName)})<br>โหลดที่รับพ่วง: ~${sumKva.toLocaleString()} kVA (~${sumAmp} A)</div>${chosenTie.interlock ? `<div class="p-1 rounded bg-amber-50 border border-amber-300 text-amber-900 font-bold text-[10px]">⚠️ Interlock: ${escHtml(chosenTie.interlock)}</div>` : ''}<a href="https://www.google.com/maps/dir/?api=1&destination=${chosenTie.lat},${chosenTie.lon}&travelmode=driving" target="_blank" rel="noopener" style="display:block;text-align:center;background:#059669;color:#fff;padding:4px 8px;border-radius:7px;font-weight:700;text-decoration:none;margin-top:4px;">🚗 นำทางไปจุดสับพ่วง</a></div>`);
+        });
+
+        if (autoFit) {
+            if (bounds.length >= 2) capturedMap.fitBounds(bounds, { padding: [48, 48], maxZoom: 16 });
+            else if (bounds.length === 1) capturedMap.setView(bounds[0], 15);
+        }
+    }
+
+    function updateFloatingTieSimBadge() {
+        const mapEl = document.getElementById('labeledInteractiveMap');
+        let bdg = document.getElementById('scadaTieSimFloatingBadge');
+        if (preSimBackupJson && mapEl?.parentElement) {
+            if (!bdg) {
+                bdg = document.createElement('div');
+                bdg.id = 'scadaTieSimFloatingBadge';
+                bdg.className = 'pea-tie-sim-float-badge';
+                bdg.innerHTML = `<span>🧪 จำลองสับพ่วงบนผังอยู่ (ไม่กระทบผังจริง)</span><button type="button" onclick="restoreTieAdvisorSimPreview()" class="bg-amber-400 hover:bg-amber-300 text-slate-950 px-2.5 py-0.5 rounded-full text-[10.5px] font-extrabold shadow">↩️ คืนค่าผังปกติ</button>`;
+                if (typeof L !== 'undefined' && L.DomEvent) {
+                    L.DomEvent.disableClickPropagation(bdg);
+                    L.DomEvent.disableScrollPropagation(bdg);
+                }
+                mapEl.parentElement.appendChild(bdg);
+            }
+        } else if (bdg) {
+            bdg.remove();
+        }
+    }
+
+    function forceScadaEngineFullRedraw() {
+        const Core = window.PeaCore;
+        window.__onScadaPinsSynced?.();
+        Core?.notifyStorageUpdated?.([STORAGE_KEY_LABELS, 'elec_app_current_role']);
+        if (typeof window.renderLabeledPlacesList === 'function') window.renderLabeledPlacesList(true);
+        if (typeof window.onScadaLineWeightChange === 'function') {
+            const curW = parseFloat(localStorage.getItem('elec_scada_line_weight') || '1.8') || 1.8;
+            window.onScadaLineWeightChange(curW);
+        }
     }
 
     function syncSimSandboxResetIfExited() {
-        if (preSimBackupJson && !window.PeaCore?.simSandbox?.active) {
+        if (preSimBackupJson && window.PeaCore?.simSandbox && !window.PeaCore.simSandbox.active) {
             preSimBackupJson = null;
             document.getElementById('btnRestoreTieSim')?.classList.add('hidden');
+            updateFloatingTieSimBadge();
         }
     }
 
-    function previewTieAdvisorInSim() {
-        if (!lastAdvisorPlan) return window.showToast?.('⚠️ กรุณาคำนวณแผนสับพ่วงก่อนจำลองผล');
+    function previewTieAdvisorInSim(silentToast = false) {
+        if (!lastAdvisorPlan) return !silentToast && window.showToast?.('⚠️ กรุณาคำนวณแผนสับพ่วงก่อนจำลองผล');
+        const Core = window.PeaCore;
         syncSimSandboxResetIfExited();
 
+        if (document.getElementById('scadaSimDashboardPanel') && typeof window.toggleScadaSimMode === 'function') {
+            window.toggleScadaSimMode(false, true);
+        }
+
         if (!preSimBackupJson) {
-            preSimBackupJson = window.PeaCore?.rawStorageGet
-                ? (window.PeaCore.rawStorageGet(STORAGE_KEY_LABELS) || '[]')
+            preSimBackupJson = Core?.rawStorageGet
+                ? (Core.rawStorageGet(STORAGE_KEY_LABELS) || '[]')
                 : (localStorage.getItem(STORAGE_KEY_LABELS) || '[]');
         }
 
-        if (!window.PeaCore?.simSandbox?.active) {
-            const simBtn = document.getElementById('btnToggleScadaSimMode');
-            if (simBtn) simBtn.click();
-            if (!window.PeaCore?.simSandbox?.active && window.PeaCore?.enterSimSandbox) {
-                try { window.PeaCore.enterSimSandbox(JSON.parse(preSimBackupJson)); } catch (e) {}
-            }
-        }
-
+        isApplyingSimPreview = true;
         try {
             const liveLotoMap = getLiveCommittedLotoMap();
             const workingPins = JSON.parse(preSimBackupJson);
             const pinById = new Map(workingPins.map((p) => [p?.id, p]));
 
-            // อัปเดตป้าย LOTO ล่าสุดจากผังจริงเข้าสู่ผังซ้อม เพื่อห้ามสับทับจุดที่มีช่างแขวนป้าย
             liveLotoMap.forEach((meta, pid) => {
                 const p = pinById.get(pid);
                 if (p) {
-                    p.scadaNode = Object.assign({}, p.scadaNode || { t: 'VS' }, { loto: meta.loto, lotoBy: meta.lotoBy });
+                    const fallbackT = getPinEquipType(p) === 'CB' ? 'RC' : (getPinEquipType(p) === 'PIN' ? 'VS' : getPinEquipType(p));
+                    p.scadaNode = Object.assign({}, p.scadaNode || { t: fallbackT }, { loto: meta.loto, lotoBy: meta.lotoBy });
                 }
             });
 
+            const recloseIdSet = new Set(lastAdvisorPlan.recloseSourceSwitches.map((s) => s.id));
             const setPinSwitchState = (pid, stateCode) => {
                 const p = pinById.get(pid);
                 if (!p) return;
-                if (stateCode === 'C' && hasPinLoto(p, liveLotoMap)) return;
-                const curSt = String(p.scadaNode?.st || 'C').toUpperCase();
-                if (curSt === stateCode) return;
-                p.scadaNode = Object.assign({}, p.scadaNode || { t: 'VS' }, { st: stateCode });
+                if (stateCode === 'C' && (hasPinLoto(p, liveLotoMap) || (!recloseIdSet.has(pid) && isPinTrippedOrFaulted(p)))) {
+                    return;
+                }
+                const curSt = getPinSwitchState(p);
+                if (curSt === stateCode && p.scadaNode) return;
+                const fallbackT = getPinEquipType(p) === 'CB' ? 'RC' : (getPinEquipType(p) === 'PIN' ? 'VS' : getPinEquipType(p));
+                p.scadaNode = Object.assign({}, p.scadaNode || { t: fallbackT }, { st: stateCode });
                 p.updatedAt = new Date().toISOString();
             };
 
-            lastAdvisorPlan.upstreamSwitches.forEach((sw) => setPinSwitchState(sw.id, 'O'));
+            lastAdvisorPlan.upstreamSwitches.forEach((sw) => {
+                if (!isPinNonConducting(sw)) setPinSwitchState(sw.id, 'O');
+            });
             lastAdvisorPlan.recloseSourceSwitches.forEach((src) => setPinSwitchState(src.id, 'C'));
 
             lastAdvisorPlan.restorableIslands.forEach((isl, islIdx) => {
@@ -1018,38 +1356,79 @@
                             delete ln.off;
                             ln.manualNO = false;
                             if (String(ln.st || '').toUpperCase() === 'O') ln.st = 'oh';
+                            op.updatedAt = new Date().toISOString();
                         }
                     });
                 }
             });
 
-            localStorage.setItem(STORAGE_KEY_LABELS, JSON.stringify(workingPins));
-            window.PeaCore?.notifyStorageUpdated?.([STORAGE_KEY_LABELS]);
-            if (typeof window.renderLabeledPlacesList === 'function') window.renderLabeledPlacesList();
+            const workingJson = JSON.stringify(workingPins);
+            if (!Core?.simSandbox?.active && typeof Core?.enterSimSandbox === 'function') {
+                Core.enterSimSandbox(workingPins);
+            } else if (Core?.simSandbox) {
+                Core.simSandbox.active = true;
+                Core.simSandbox.workingJson = workingJson;
+                Core.refreshRamPinsIndex?.(workingPins);
+            }
+            localStorage.setItem(STORAGE_KEY_LABELS, workingJson);
+
+            forceScadaEngineFullRedraw();
             document.getElementById('btnRestoreTieSim')?.classList.remove('hidden');
-            window.showToast?.('🧪 จำลองสับ-ปลดและจ่ายไฟพ่วงบนผังแล้ว (โหมดซ้อมปลอดภัย ไม่กระทบคลาวด์)');
+            updateFloatingTieSimBadge();
+            if (!silentToast) {
+                window.showToast?.('🧪 จำลองสับ-ปลดและจ่ายไฟพ่วงบนผังแล้ว (โหมดซ้อมปลอดภัย ไม่กระทบคลาวด์)');
+            }
         } catch (e) {
-            window.showToast?.('⚠️ ไม่สามารถจำลองสถานะสวิตช์ได้');
+            if (!silentToast) window.showToast?.('⚠️ ไม่สามารถจำลองสถานะสวิตช์ได้');
+        } finally {
+            isApplyingSimPreview = false;
         }
     }
 
-    function restoreTieAdvisorSimPreview() {
-        if (window.PeaCore?.simSandbox?.active) {
-            if (typeof window.toggleScadaSimMode === 'function') {
-                window.toggleScadaSimMode(false);
-            } else {
-                const simBtn = document.getElementById('btnToggleScadaSimMode');
-                if (simBtn) simBtn.click();
-            }
-            if (window.PeaCore?.simSandbox?.active) window.PeaCore.exitSimSandbox(null);
-        } else if (preSimBackupJson) {
-            localStorage.setItem(STORAGE_KEY_LABELS, preSimBackupJson);
-        }
+    function restoreTieAdvisorSimPreview(silent = false) {
+        const Core = window.PeaCore;
+        const backupStr = preSimBackupJson;
         preSimBackupJson = null;
-        window.PeaCore?.notifyStorageUpdated?.([STORAGE_KEY_LABELS]);
-        if (typeof window.renderLabeledPlacesList === 'function') window.renderLabeledPlacesList();
-        document.getElementById('btnRestoreTieSim')?.classList.add('hidden');
-        window.showToast?.('↩️ คืนค่าสถานะสวิตช์กลับสู่ผังปกติเรียบร้อยแล้ว');
+
+        isApplyingSimPreview = true;
+        try {
+            if (Core?.simSandbox?.active && typeof Core.exitSimSandbox === 'function') {
+                Core.exitSimSandbox(null);
+            } else if (backupStr) {
+                localStorage.setItem(STORAGE_KEY_LABELS, backupStr);
+            }
+            document.getElementById('btnRestoreTieSim')?.classList.add('hidden');
+            updateFloatingTieSimBadge();
+            forceScadaEngineFullRedraw();
+        } finally {
+            isApplyingSimPreview = false;
+        }
+        if (!silent) window.showToast?.('↩️ คืนค่าสถานะสวิตช์และสีสายไฟกลับสู่ผังปกติเรียบร้อยแล้ว');
+    }
+
+    // ตรวจจับการแขวน/ปลดป้าย LOTO สดจากหน้างานและคำนวณแผนใหม่ทันทีโดยไม่ดึงมุมกล้องผู้ใช้งาน
+    function checkLiveLotoChangesAndRefresh() {
+        const curSig = buildLiveLotoSignature();
+        if (curSig === lastKnownLiveLotoSig) return false;
+        lastKnownLiveLotoSig = curSig;
+        if (!lastAdvisorPlan) return false;
+
+        const pinId = document.getElementById('scadaTieFaultPinSelect')?.value || '';
+        const faultAtPole = document.getElementById('scadaTieFaultScopeSelect')?.value === 'AT_PIN';
+        if (!pinId && !selectedFaultEdgeKey && !selectedFaultPoint) return false;
+
+        const updated = pinId
+            ? analyzeSwitchingPlanForTarget({ faultPinId: pinId, faultAtSwitchPole: faultAtPole })
+            : analyzeSwitchingPlanForTarget({ faultEdgeKey: selectedFaultEdgeKey, faultPoint: selectedFaultPoint || lastAdvisorPlan.markerCoord });
+        if (!updated.error) {
+            lastAdvisorPlan = updated;
+            renderAdvisorMapOverlay(updated, false);
+            renderAdvisorResultPanel(updated);
+            if (preSimBackupJson) previewTieAdvisorInSim(true);
+            window.showToast?.('🔒 อัปเดตด่วน: พบการเปลี่ยนแปลงป้ายล็อก LOTO จากหน้างาน ระบบปรับแผนสับพ่วงใหม่ให้แล้ว');
+            return true;
+        }
+        return false;
     }
 
     // ========================================================================
@@ -1061,31 +1440,40 @@
         let stepNo = 1;
 
         plan.upstreamSwitches.forEach((sw) => {
-            const alreadyOpen = isPinOpenSwitch(sw);
+            const isGen = getPinEquipType(sw) === 'GEN';
+            const nonCond = isPinNonConducting(sw);
+            const stText = isPinTrippedOrFaulted(sw) ? 'ทริป/ฟิวส์ขาดอยู่แล้ว' : 'ปลดอยู่แล้ว';
             steps.push({
                 no: stepNo++,
                 action: 'OPEN',
-                badge: alreadyOpen ? '🔴 ตรวจสอบปลดกั้นต้นทาง (ปลดอยู่แล้ว)' : '🔴 สั่งปลด (กั้นต้นทาง)',
+                badge: isGen
+                    ? (nonCond ? `🔴 ตรวจสอบปลดกั้น DG/GEN (${stText})` : '🔴 สั่งปลดกั้นไฟย้อน DG/GEN')
+                    : (nonCond ? `🔴 ตรวจสอบปลดกั้นต้นทาง (${stText})` : '🔴 สั่งปลด (กั้นต้นทาง)'),
                 pinId: sw.id,
                 name: sw.name,
+                interlock: getPinInterlockNote(sw),
                 lat: Number(sw.lat),
                 lon: Number(sw.lon),
-                note: plan.rootSourceIds?.has(sw.id)
-                    ? 'ปลดต้นทางแยกช่วงสายที่ชำรุด'
-                    : 'ปลดแยกโซนสายเสียเพื่อให้ช่วงต้นสายจ่ายไฟได้ตามปกติ'
+                note: isGen
+                    ? 'ปลดแยกผู้ผลิตไฟฟ้ารายเล็ก (DG/GEN) ออกจากโซนสายเสีย ป้องกันไฟย้อนเข้าจุดชำรุด'
+                    : (plan.rootSourceIds?.has(sw.id)
+                        ? 'ปลดต้นทางแยกช่วงสายที่ชำรุด (ห้ามสับคืนจนกว่าจะซ่อมเสร็จ)'
+                        : 'ปลดแยกโซนสายเสียเพื่อให้ช่วงต้นสายจ่ายไฟได้ตามปกติ')
             });
         });
 
         plan.recloseSourceSwitches.forEach((src) => {
+            const wasTripped = isPinTrippedOrFaulted(src);
             steps.push({
                 no: stepNo++,
                 action: 'CLOSE_SRC',
-                badge: '🟢 สับจ่ายคืนต้นสาย',
+                badge: wasTripped ? '🟢 ตรวจสอบรีเลย์ & สับจ่ายคืนต้นสาย' : '🟢 สับจ่ายคืนต้นสาย',
                 pinId: src.id,
                 name: src.name,
+                interlock: getPinInterlockNote(src),
                 lat: Number(src.lat),
                 lon: Number(src.lon),
-                note: 'จ่ายไฟคืนช่วงต้นสายที่ปลอดภัย (หลังปลดกั้นจุดเสียแล้ว)'
+                note: 'จ่ายไฟคืนช่วงต้นสายที่ปลอดภัย (ทำหลังปลดสวิตช์กั้นจุดเสียเรียบร้อยแล้วเท่านั้น)'
             });
         });
 
@@ -1100,6 +1488,7 @@
                     badge: '🔴 สั่งปลด (กั้นท้ายทาง)',
                     pinId: dsw.id,
                     name: dsw.name,
+                    interlock: getPinInterlockNote(dsw),
                     lat: Number(dsw.lat),
                     lon: Number(dsw.lon),
                     note: `กั้นโซนสายเสียก่อนรับไฟพ่วงย้อนเข้า ${isl.zoneLabel}`
@@ -1107,18 +1496,33 @@
             });
         });
 
+        // ยุบรวมคำสั่งสับพ่วงกรณีหลายโซนย่อยเลือกสวิตช์พ่วง 3 ทางตัวเดียวกัน ไม่ให้สั่งสับซ้ำซ้อน
+        const groupedTieSteps = new Map();
         plan.restorableIslands.forEach((isl, islIdx) => {
             const chosen = isl.tieOptions[selectedOptionByIsland[islIdx] || 0] || isl.tieOptions[0];
             if (!chosen) return;
-            const loadNote = isl.txCount > 0
-                ? ` • คืนไฟหม้อแปลง ${isl.txCount} เครื่อง (~${isl.ratedKva.toLocaleString()} kVA / ~${isl.estAmp22kV} A)`
-                : ` • คืนไฟสายยาว ${isl.lineKm} กม.`;
+            const tieKey = `${chosen.mode}__${chosen.tieId}`;
+            if (!groupedTieSteps.has(tieKey)) {
+                groupedTieSteps.set(tieKey, { chosen, islands: [] });
+            }
+            groupedTieSteps.get(tieKey).islands.push(isl);
+        });
+
+        groupedTieSteps.forEach(({ chosen, islands }) => {
+            const sumTx = islands.reduce((s, x) => s + x.txCount, 0);
+            const sumKva = islands.reduce((s, x) => s + x.ratedKva, 0);
+            const sumAmp = Number(islands.reduce((s, x) => s + x.estAmp22kV, 0).toFixed(1));
+            const sumKm = Number(islands.reduce((s, x) => s + x.lineKm, 0).toFixed(2));
+            const loadNote = sumTx > 0
+                ? ` • คืนไฟหม้อแปลง ${sumTx} เครื่อง (~${sumKva.toLocaleString()} kVA / ~${sumAmp} A)`
+                : ` • คืนไฟสายยาว ${sumKm} กม.`;
             steps.push({
                 no: stepNo++,
                 action: 'CLOSE_TIE',
                 badge: `🟢 สั่งสับพ่วง (${chosen.backupFeeder})`,
                 pinId: chosen.mode === 'pin' ? chosen.tieId : '',
                 name: chosen.tieName,
+                interlock: chosen.interlock || '',
                 lat: chosen.lat,
                 lon: chosen.lon,
                 note: `รับไฟจาก ${chosen.backupFeeder} (${chosen.backupSourceName} ระยะ ${chosen.backupDistKm} กม.)${loadNote}`
@@ -1132,24 +1536,30 @@
         if (!lastAdvisorPlan) return '';
         const p = lastAdvisorPlan;
         const steps = buildSwitchingOrderSteps(p);
-        if (!steps.length && !p.lotoBlockedSwitches?.length) return '';
+        if (!steps.length && !p.lotoBlockedSwitches?.length && !p.damagedBlockedSwitches?.length) return '';
 
+        const scopeKey = getCurrentScopeKey();
+        const scopeLabel = scopeKey === '__ADMIN_ALL__' ? 'ทุกสาขา' : scopeKey;
         const lines = [
-            `🔀 แผนลำดับสับ-ปลดสวิตช์พ่วงจ่ายไฟคืน (22kV)`,
+            `🔀 แผนลำดับสับ-ปลดสวิตช์พ่วงจ่ายไฟคืน (${scopeLabel})`,
             `⚡ จุดเกิดเหตุ : ${p.targetTitle}`,
             `⚠️ กฎความปลอดภัย : ต้องปลดกั้นหัว-ท้ายโซนสายเสียให้ครบก่อนสับพ่วงเสมอ`
         ];
         if (p.lotoBlockedSwitches?.length) {
             lines.push(`🔒 ห้ามสับทับป้าย LOTO : ${p.lotoBlockedSwitches.map((x) => `${x.name} (${x.reason})`).join(', ')}`);
         }
+        if (p.damagedBlockedSwitches?.length) {
+            lines.push(`🚫 ข้ามสวิตช์ชำรุด/ทริป (F) : ${p.damagedBlockedSwitches.map((x) => x.name).join(', ')}`);
+        }
         lines.push(`━━━━━━━━━━━━━━━━━━`);
 
         steps.forEach((s) => {
             lines.push(
                 `ขั้นที่ ${s.no}) ${s.badge} : ${s.name}`,
-                `   ↳ ${s.note}`,
-                `   📍 https://www.google.com/maps?q=${s.lat},${s.lon}`
+                `   ↳ ${s.note}`
             );
+            if (s.interlock) lines.push(`   ⚠️ คำเตือน Interlock : ${s.interlock}`);
+            lines.push(`   📍 https://www.google.com/maps?q=${s.lat},${s.lon}`);
         });
         if (p.faultZoneTxCount > 0 || p.deadEndSpurSummary.txCount > 0) {
             const unresTx = p.faultZoneTxCount + p.deadEndSpurSummary.txCount;
@@ -1174,6 +1584,10 @@
             ? `<div class="px-2.5 py-1.5 rounded-lg bg-red-950/90 border border-red-400/70 text-[10.5px] text-red-200 font-bold">🔒 <b>ระบบล็อกนิรภัยข้ามสวิตช์ติดป้าย LOTO อัตโนมัติ:</b> ${plan.lotoBlockedSwitches.map((x) => `${escHtml(x.name)} ("${escHtml(x.reason)}"${x.by ? ` • ${escHtml(x.by)}` : ''})`).join(', ')}</div>`
             : '';
 
+        const damagedWarnHtml = plan.damagedBlockedSwitches?.length
+            ? `<div class="px-2.5 py-1.5 rounded-lg bg-rose-950/80 border border-amber-400/60 text-[10.5px] text-amber-200 font-bold">🚫 <b>ข้ามสวิตช์พ่วงสถานะทริป/ชำรุด (F) อัตโนมัติ:</b> ${plan.damagedBlockedSwitches.map((x) => `${escHtml(x.name)} (${escHtml(x.note)})`).join(', ')}</div>`
+            : '';
+
         const altSelectorsHtml = plan.restorableIslands.map((isl, islIdx) => {
             if (isl.tieOptions.length <= 1) return '';
             const curOpt = selectedOptionByIsland[islIdx] || 0;
@@ -1196,12 +1610,13 @@
             : '';
 
         const stepsHtml = steps.length > 0
-            ? `<div class="space-y-1 max-h-40 overflow-y-auto pr-0.5">` + steps.map((s) => {
+            ? `<div class="space-y-1 max-h-44 overflow-y-auto pr-0.5">` + steps.map((s) => {
                 const rowBorder = s.action.startsWith('CLOSE') ? 'border-emerald-400/60 bg-emerald-950/40' : 'border-rose-400/50 bg-slate-950/90';
                 const badgeCol = s.action.startsWith('CLOSE') ? 'text-emerald-300' : 'text-rose-300';
+                const lkSpan = s.interlock ? `<div class="text-[10px] text-amber-300 font-bold truncate">⚠️ Interlock: ${escHtml(s.interlock)}</div>` : '';
                 return `<div class="flex items-center justify-between gap-1.5 px-2.5 py-1.5 rounded-lg border ${rowBorder} text-[10.5px] text-white">` +
-                    `<button type="button" onclick="zoomToTieAdvisorStepPin(${s.lat},${s.lon})" class="flex-1 min-w-0 text-left truncate"><b class="${badgeCol}">ขั้นที่ ${s.no} • ${escHtml(s.badge)}:</b> <b>${escHtml(s.name)}</b> <span class="text-slate-300">(${escHtml(s.note)})</span></button>` +
-                    `<a href="https://www.google.com/maps/dir/?api=1&destination=${s.lat},${s.lon}&travelmode=driving" target="_blank" rel="noopener" class="shrink-0 bg-blue-600 hover:bg-blue-500 text-white px-2 py-0.5 rounded text-[9.5px] font-bold whitespace-nowrap">🚗 ไปจุดนี้</a>` +
+                    `<button type="button" onclick="zoomToTieAdvisorStepPin(${Number(s.lat)},${Number(s.lon)})" class="flex-1 min-w-0 text-left"><div class="truncate"><b class="${badgeCol}">ขั้นที่ ${s.no} • ${escHtml(s.badge)}:</b> <b>${escHtml(s.name)}</b> <span class="text-slate-300">(${escHtml(s.note)})</span></div>${lkSpan}</button>` +
+                    `<a href="https://www.google.com/maps/dir/?api=1&destination=${Number(s.lat)},${Number(s.lon)}&travelmode=driving" target="_blank" rel="noopener" class="shrink-0 bg-blue-600 hover:bg-blue-500 text-white px-2 py-0.5 rounded text-[9.5px] font-bold whitespace-nowrap">🚗 ไปจุดนี้</a>` +
                     `</div>`;
             }).join('') + `</div>`
             : `<div class="p-2 rounded-lg bg-amber-950/80 border border-amber-400/40 text-[11px] text-amber-200">⚠️ ไม่พบสวิตช์ปลดกั้นรอบจุดที่เลือก กรุณาตรวจสอบการเชื่อมสายหรือประเภทหมุดสวิตช์ในผัง</div>`;
@@ -1218,6 +1633,7 @@
             `<button type="button" onclick="shareTieAdvisorOrderToLine()" class="bg-[#00B900] hover:bg-[#009900] text-white px-2.5 py-1 rounded-lg text-[10px] font-extrabold whitespace-nowrap">💬 ส่งเข้า LINE</button>` +
             `</div></div>` +
             lotoWarnHtml +
+            damagedWarnHtml +
             altSelectorsHtml +
             noTieNotice +
             stepsHtml +
@@ -1232,6 +1648,8 @@
         const pinSel = document.getElementById('scadaTieFaultPinSelect');
         if (!pinSel) return;
 
+        const scopeKey = getCurrentScopeKey();
+        const isGlobal = scopeKey === '__ADMIN_ALL__';
         const { pins, adj } = buildNetworkTopology(preSimBackupJson);
         const wiredPins = pins.filter((p) => (adj.get(p.id) || []).length > 0 && getPinEquipType(p) !== 'GEN');
 
@@ -1255,8 +1673,11 @@
         const pinHtml = `<option value="">-- เลือกสวิตช์/หมุดใกล้จุดชำรุด หรือกด 👆 แตะบนแผนที่ --</option>` +
             filtered.map((p) => {
                 const t = getPinEquipType(p);
+                const st = getPinSwitchState(p);
+                const stTag = st === 'F' ? ' [ทริป!]' : (st === 'O' ? ' [ปลด]' : '');
+                const grpPrefix = isGlobal ? `(${getPinOwnerGroup(p)}) ` : '';
                 const icon = SOURCE_PIN_TYPES.has(t) ? '■' : (ISOLATING_SW_TYPES.has(t) ? '⚡' : '📍');
-                return `<option value="${escHtml(p.id)}">${icon} [${escHtml(t)}] ${escHtml(p.name)}</option>`;
+                return `<option value="${escHtml(p.id)}">${icon} ${escHtml(grpPrefix)}[${escHtml(t)}] ${escHtml(p.name)}${stTag}</option>`;
             }).join('');
 
         if (pinSel.__lastHtml !== pinHtml) {
@@ -1277,6 +1698,24 @@
         }
     }
 
+    // ดักกลืน Event click ที่เบราว์เซอร์ยิงตามหลัง pointerup ทันที ไม่ให้ไปเปิดบอลลูนแก้ไขสายหรือหมุดของ scada-engine ซ้อน
+    function suppressNextMapClickOnce(mapEl) {
+        if (!mapEl) return;
+        let cleanupTimer = null;
+        const blocker = (ev) => {
+            if (cleanupTimer) clearTimeout(cleanupTimer);
+            window.removeEventListener('click', blocker, true);
+            if (!mapEl.contains(ev.target)) return;
+            ev.stopPropagation();
+            if (typeof ev.stopImmediatePropagation === 'function') ev.stopImmediatePropagation();
+            ev.preventDefault();
+        };
+        window.addEventListener('click', blocker, true);
+        cleanupTimer = setTimeout(() => {
+            window.removeEventListener('click', blocker, true);
+        }, 450);
+    }
+
     function startTieAdvisorMapPickMode() {
         tryDiscoverMap();
         syncSimSandboxResetIfExited();
@@ -1288,6 +1727,7 @@
         window.toggleScadaWireMoveMode?.(false);
         window.toggleScadaPinMoveMode?.(false);
         window.cancelPmMapInteractiveModes?.();
+        capturedMap.closePopup?.();
 
         isPickingOnMap = true;
         mapEl.classList.add('pea-tie-pick-cursor');
@@ -1309,7 +1749,11 @@
                 return;
             }
             if (!downPt || Math.hypot(ev.clientX - downPt.x, ev.clientY - downPt.y) > 8) return;
-            if (ev.target.closest?.('.leaflet-control-container, .leaflet-popup-pane')) return;
+            if (ev.target.closest?.('.leaflet-control-container, .leaflet-popup-pane, #scadaTieSimFloatingBadge')) return;
+
+            suppressNextMapClickOnce(mapEl);
+            capturedMap.closePopup?.();
+
             const ll = capturedMap.mouseEventToLatLng(ev);
             if (!ll) return;
             const { edges } = buildNetworkTopology(preSimBackupJson);
@@ -1320,14 +1764,16 @@
             }
             stopMapPickMode();
             selectedFaultEdgeKey = hit.edge.edgeKey;
+            selectedFaultPoint = hit.point;
             const pinSel = document.getElementById('scadaTieFaultPinSelect');
             if (pinSel) pinSel.value = '';
             selectedOptionByIsland = {};
             const res = analyzeSwitchingPlanForTarget({ faultEdgeKey: hit.edge.edgeKey, faultPoint: hit.point });
             if (res.error) return window.showToast?.('⚠️ ' + res.error);
             lastAdvisorPlan = res;
-            renderAdvisorMapOverlay(res);
+            renderAdvisorMapOverlay(res, true);
             renderAdvisorResultPanel(res);
+            if (preSimBackupJson) previewTieAdvisorInSim(true);
         };
 
         mapEl.addEventListener('pointerdown', onDown, true);
@@ -1338,15 +1784,20 @@
         };
     }
 
+    function parseStreetViewCoordAttr(attrStr) {
+        const m = String(attrStr || '').match(/openFaultStreetView\(\s*['"]?(-?\d+(?:\.\d+)?)['"]?\s*,\s*['"]?(-?\d+(?:\.\d+)?)['"]?\s*\)/);
+        return m ? [parseFloat(m[1]), parseFloat(m[2])] : null;
+    }
+
     async function importFaultToTieAdvisor(candLat = null, candLon = null) {
         syncSimSandboxResetIfExited();
         let targetLat = Number(candLat), targetLon = Number(candLon);
-        if (!candLat || isNaN(targetLat) || isNaN(targetLon)) {
+        if (candLat == null || isNaN(targetLat) || isNaN(targetLon)) {
             const svBtn = document.querySelector('#scadaFaultResultBox button[onclick*="openFaultStreetView"]');
-            const m = String(svBtn?.getAttribute('onclick') || '').match(/openFaultStreetView\(\s*(-?\d+\.\d+)\s*,\s*(-?\d+\.\d+)\s*\)/);
-            if (m) {
-                targetLat = parseFloat(m[1]);
-                targetLon = parseFloat(m[2]);
+            const pair = parseStreetViewCoordAttr(svBtn?.getAttribute('onclick'));
+            if (pair) {
+                targetLat = pair[0];
+                targetLon = pair[1];
             }
         }
 
@@ -1362,14 +1813,16 @@
         if (!hit) return window.showToast?.('⚠️ ไม่พบเส้นสายไฟบริเวณจุดคาดการณ์ฟอลต์');
 
         selectedFaultEdgeKey = hit.edge.edgeKey;
+        selectedFaultPoint = hit.point;
         const pinSel = document.getElementById('scadaTieFaultPinSelect');
         if (pinSel) pinSel.value = '';
         selectedOptionByIsland = {};
         const res = analyzeSwitchingPlanForTarget({ faultEdgeKey: hit.edge.edgeKey, faultPoint: hit.point });
         if (res.error) return window.showToast?.('⚠️ ' + res.error);
         lastAdvisorPlan = res;
-        renderAdvisorMapOverlay(res);
+        renderAdvisorMapOverlay(res, true);
         renderAdvisorResultPanel(res);
+        if (preSimBackupJson) previewTieAdvisorInSim(true);
         window.showToast?.('🔀 สร้างแผนปลดกั้นและสับพ่วงจากจุดคาดการณ์ฟอลต์เรียบร้อย!');
     }
 
@@ -1378,25 +1831,26 @@
         syncSimSandboxResetIfExited();
         const pinId = document.getElementById('scadaTieFaultPinSelect')?.value || '';
         const faultAtPole = document.getElementById('scadaTieFaultScopeSelect')?.value === 'AT_PIN';
-        if (!pinId && !selectedFaultEdgeKey) {
+        if (!pinId && !selectedFaultEdgeKey && !selectedFaultPoint) {
             return window.showToast?.('⚠️ กรุณาเลือกสวิตช์/หมุดจากรายการ หรือกด "👆 แตะจุดเสียบนแผนที่" ก่อนครับ');
         }
         selectedOptionByIsland = {};
         const res = pinId
             ? analyzeSwitchingPlanForTarget({ faultPinId: pinId, faultAtSwitchPole: faultAtPole })
-            : analyzeSwitchingPlanForTarget({ faultEdgeKey: selectedFaultEdgeKey });
+            : analyzeSwitchingPlanForTarget({ faultEdgeKey: selectedFaultEdgeKey, faultPoint: selectedFaultPoint });
         if (res.error) return window.showToast?.('⚠️ ' + res.error);
         lastAdvisorPlan = res;
-        renderAdvisorMapOverlay(res);
+        renderAdvisorMapOverlay(res, true);
         renderAdvisorResultPanel(res);
+        if (preSimBackupJson) previewTieAdvisorInSim(true);
     }
 
     function selectTieAdvisorAltOption(islandIdx, optionIdx) {
         selectedOptionByIsland[islandIdx] = optionIdx;
         if (lastAdvisorPlan) {
-            renderAdvisorMapOverlay(lastAdvisorPlan);
+            renderAdvisorMapOverlay(lastAdvisorPlan, true);
             renderAdvisorResultPanel(lastAdvisorPlan);
-            if (preSimBackupJson) previewTieAdvisorInSim();
+            if (preSimBackupJson) previewTieAdvisorInSim(true);
         }
     }
 
@@ -1422,10 +1876,12 @@
     function clearTieAdvisorOverlay(silent = false) {
         stopMapPickMode();
         syncSimSandboxResetIfExited();
-        if (preSimBackupJson) restoreTieAdvisorSimPreview();
+        if (preSimBackupJson) restoreTieAdvisorSimPreview(true);
+        updateFloatingTieSimBadge();
         tieLayerGroup?.clearLayers();
         lastAdvisorPlan = null;
         selectedFaultEdgeKey = '';
+        selectedFaultPoint = null;
         selectedOptionByIsland = {};
         const pinSel = document.getElementById('scadaTieFaultPinSelect');
         if (pinSel) pinSel.value = '';
@@ -1439,6 +1895,7 @@
 
     function onTieAdvisorTargetSelectChange() {
         selectedFaultEdgeKey = '';
+        selectedFaultPoint = null;
         if (document.getElementById('scadaTieFaultPinSelect')?.value) {
             runScadaTieAdvisorAnalysis();
         }
@@ -1450,7 +1907,6 @@
         }
     }
 
-    // ผูกระบบสลับพับแผงอัตโนมัติ (Accordion) ไม่ให้แผงฟอลต์กับแผงสับพ่วงกางซ้อนกันจนบังแผนที่บนมือถือ
     function hookFaultPanelAccordion() {
         if (typeof window.toggleScadaFaultLocatorPanel === 'function' && !window.toggleScadaFaultLocatorPanel.__tieAccordionHooked) {
             const origToggleFault = window.toggleScadaFaultLocatorPanel;
@@ -1483,6 +1939,7 @@
             if (window.PeaIdbStore?.isHydrating?.()) await window.PeaIdbStore.ready;
             populateTieTargetDropdowns();
         }
+        updateFloatingTieSimBadge();
         setTimeout(() => capturedMap?.invalidateSize?.(), 60);
     }
 
@@ -1542,17 +1999,17 @@
         faultBox.__tieObserverAttached = true;
 
         const injectQuickTieBtns = () => {
-            if (faultBox.querySelector('.pea-quick-tie-btn')) return;
             const svBtns = faultBox.querySelectorAll('button[onclick*="openFaultStreetView"]');
             svBtns.forEach((svBtn) => {
-                const m = String(svBtn.getAttribute('onclick') || '').match(/openFaultStreetView\(\s*(-?\d+\.\d+)\s*,\s*(-?\d+\.\d+)\s*\)/);
-                if (!m) return;
+                if (svBtn.parentElement?.querySelector('.pea-quick-tie-btn')) return;
+                const pair = parseStreetViewCoordAttr(svBtn.getAttribute('onclick'));
+                if (!pair) return;
                 const tieBtn = document.createElement('button');
                 tieBtn.type = 'button';
                 tieBtn.className = 'pea-quick-tie-btn shrink-0 bg-teal-600 hover:bg-teal-500 text-white px-1.5 py-1 rounded text-[9.5px] font-extrabold whitespace-nowrap';
                 tieBtn.title = 'วางแผนปลดกั้นและสับสวิตช์พ่วงสำหรับจุดนี้';
                 tieBtn.textContent = '🔀 พ่วงไฟ';
-                tieBtn.onclick = () => importFaultToTieAdvisor(parseFloat(m[1]), parseFloat(m[2]));
+                tieBtn.onclick = () => importFaultToTieAdvisor(pair[0], pair[1]);
                 svBtn.parentElement?.appendChild(tieBtn);
             });
         };
@@ -1583,21 +2040,31 @@
     });
 
     window.PeaCore?.onRealtimeChange?.((keys) => {
+        if (isApplyingSimPreview) return;
         syncSimSandboxResetIfExited();
         if (!Array.isArray(keys)) return;
-        if (keys.includes(STORAGE_KEY_LABELS) || keys.includes(STORAGE_KEY_DELETED)) {
+        if (keys.includes('elec_app_current_group') || keys.includes('elec_app_current_role')) {
+            const curScope = getCurrentScopeKey();
+            if (lastActiveScopeKey && curScope !== lastActiveScopeKey) {
+                clearTieAdvisorOverlay(true);
+                if (panelOpen) populateTieTargetDropdowns();
+                lastActiveScopeKey = curScope;
+                return;
+            }
+        }
+        if (keys.includes(STORAGE_KEY_LABELS) || keys.includes(STORAGE_KEY_DELETED) || keys.includes(TX_STORAGE_KEY)) {
+            if (checkLiveLotoChangesAndRefresh()) return;
             if (panelOpen && !preSimBackupJson) populateTieTargetDropdowns();
-            // หากกำลังเปิดแผนสับพ่วงอยู่แล้วมีคนแขวน/ปลดป้าย LOTO สด ให้คำนวณเตือนใหม่ทันที
             if (lastAdvisorPlan && !preSimBackupJson) {
                 const pinId = document.getElementById('scadaTieFaultPinSelect')?.value || '';
                 const faultAtPole = document.getElementById('scadaTieFaultScopeSelect')?.value === 'AT_PIN';
-                if (pinId || selectedFaultEdgeKey) {
+                if (pinId || selectedFaultEdgeKey || selectedFaultPoint) {
                     const updated = pinId
                         ? analyzeSwitchingPlanForTarget({ faultPinId: pinId, faultAtSwitchPole: faultAtPole })
-                        : analyzeSwitchingPlanForTarget({ faultEdgeKey: selectedFaultEdgeKey, faultPoint: lastAdvisorPlan.markerCoord });
+                        : analyzeSwitchingPlanForTarget({ faultEdgeKey: selectedFaultEdgeKey, faultPoint: selectedFaultPoint || lastAdvisorPlan.markerCoord });
                     if (!updated.error) {
                         lastAdvisorPlan = updated;
-                        renderAdvisorMapOverlay(updated);
+                        renderAdvisorMapOverlay(updated, false);
                         renderAdvisorResultPanel(updated);
                     }
                 }
@@ -1625,6 +2092,7 @@
     function initTieAdvisorModule() {
         if (!document.getElementById('techMainApp')) return;
         lastActiveScopeKey = getCurrentScopeKey();
+        lastKnownLiveLotoSig = buildLiveLotoSignature();
         injectTieAdvisorStyles();
         hookLeafletMap();
         hookFaultPanelAccordion();
@@ -1644,12 +2112,14 @@
             hookRoleChangeCleanup();
             syncSimSandboxResetIfExited();
             observeFaultLocatorResultBox();
+            checkLiveLotoChangesAndRefresh();
             const curScope = getCurrentScopeKey();
             let isLogged = false;
             try { isLogged = localStorage.getItem('elec_app_logged_in') === 'true'; } catch (e) {}
             if (!isLogged || (lastActiveScopeKey && curScope !== lastActiveScopeKey)) {
                 clearTieAdvisorOverlay(true);
                 if (!isLogged && panelOpen) toggleScadaTieAdvisorPanel(false);
+                if (isLogged && panelOpen) populateTieTargetDropdowns();
             }
             lastActiveScopeKey = curScope;
         }, 2000);
@@ -1658,4 +2128,4 @@
     if (document.readyState === 'loading') window.addEventListener('DOMContentLoaded', initTieAdvisorModule);
     else initTieAdvisorModule();
 })();
-// ==================== จบไฟล์ scada-tie-advisor.js (v1.2 Final) ====================
+// ==================== จบไฟล์ scada-tie-advisor.js (v1.4.1) ====================
