@@ -1,10 +1,26 @@
 // ============================================================================
-// ⚡ PEA SMART GRID — SERVICE WORKER v175 (sw.js)
+// ⚡ PEA SMART GRID — SERVICE WORKER v180 (sw.js)
 // เปลี่ยนเฉพาะเลข CACHE_NAME บรรทัดเดียว บังคับอัปเดต HTML/JS ทะลุแคชทุกเครื่องอัตโนมัติ
+// + อัปเกรดเชิงลึก v180 (สมบูรณ์ครบทุกจุด):
+//   1) Native Response Preservation + 512B Stream Peek (100% V8 JS Bytecode Cache)
+//   2) Explicit CORS Fetch for Firebase/CDN/Google Fonts (Caches 200 OK + PDF-Ready)
+//   3) Offline-Gated & 350ms-Deferred Tile LRU Promotion (Zero iOS WebKit Grey Tiles)
+//   4) Focus-First notificationclick Before navigate() (Preserves User Activation)
+//   5) End-to-End Install Timeout + Two-Stage Fetch Timeout (No Mixed-Version Torn JS)
+//   6) Strict Main-App Whitelist (index/page2) & Normalized Pretty-URL Tab Matching
+//   7) Same-Origin Dynamic API (?action= / /api/) Bypass & Manifest-Only Shell Rule
+//   8) Legacy Opaque Poison Filter During Version-Upgrade Install Fallback
+//   9) Full FCM snake_case (fcm_options.link) Support & Sanitized Non-Empty Push Tag
 // ============================================================================
-const CACHE_NAME = 'pea-smart-tools-v178';
+const CACHE_NAME = 'pea-smart-tools-v180';
 const TILE_CACHE_NAME = 'pea-map-tiles-v2';
-const MAX_TILE_CACHE_ENTRIES = 120;
+const FONT_CACHE_NAME = 'pea-fonts-v1';
+
+const MAX_TILE_CACHE_ENTRIES = 300;
+const MAX_FONT_CACHE_ENTRIES = 40;
+const INSTALL_CONCURRENCY = 4;
+const SHELL_TTFB_TIMEOUT_MS = 4500;
+const SHELL_BODY_TIMEOUT_MS = 15000;
 
 const APP_SHELL_ASSETS = [
     './',
@@ -70,10 +86,23 @@ const STATIC_CDN_HOSTS = [
     'unpkg.com',
     'cdn.jsdelivr.net',
     'cdnjs.cloudflare.com',
-    'fonts.googleapis.com',
-    'fonts.gstatic.com',
     'www.gstatic.com'
 ];
+
+// โฮสต์ภายนอกที่รองรับ CORS มาตรฐาน (ดึงด้วย mode: 'cors' เพื่อให้ได้ status 200 แท้ ไม่ติด opaque)
+const CORS_CAPABLE_EXTERNAL_HOSTS = [
+    'unpkg.com',
+    'cdn.jsdelivr.net',
+    'cdnjs.cloudflare.com',
+    'www.gstatic.com',
+    'fonts.googleapis.com',
+    'fonts.gstatic.com'
+];
+
+// อนุญาตโหมดสำรอง no-cors เฉพาะโฮสต์ที่อาจ Redirect ข้ามเวอร์ชันโดยไม่แนบ CORS เท่านั้น
+const NO_CORS_ALLOWED_CDN_HOSTS = new Set([
+    'cdn.tailwindcss.com'
+]);
 
 const MAP_TILE_HOST_RE = /^(?:(?:mt|khms)\d?\.google\.com|(?:[a-z0-9-]+\.)?tile\.openstreetmap\.org|(?:[a-z0-9-]+\.)?basemaps\.cartocdn\.com|server\.arcgisonline\.com)$/i;
 
@@ -89,6 +118,8 @@ const BYPASS_HOSTS = [
     'fcmregistrations.googleapis.com',
     'firebasedatabase.app',
     'firebaseio.com',
+    'connectivitycheck.gstatic.com',
+    'clients3.google.com',
     'broker.emqx.io',
     'broker.hivemq.com',
     'mqtt.eclipseprojects.io',
@@ -106,32 +137,149 @@ const BYPASS_HOSTS = [
     'wsrv.nl'
 ];
 
-let isTrimmingTiles = false;
+const trimmingCaches = new Set();
 
-async function fetchWithTimeout(resource, options = {}, timeoutMs = 8000) {
-    if (typeof AbortController === 'undefined') return fetch(resource, options);
+// ============================================================================
+// 1. ฟังก์ชันช่วยเหลือ: คิวโหลด, ตรวจสตรีม 512B ปลอดภาระ RAM & จัดการแคช
+// ============================================================================
+async function withAbortTimeout(timeoutMs, taskFn) {
+    if (typeof AbortController === 'undefined') {
+        return taskFn(undefined);
+    }
     const ctrl = new AbortController();
     const timer = setTimeout(() => ctrl.abort(), timeoutMs);
     try {
-        return await fetch(resource, { ...options, signal: ctrl.signal });
+        return await taskFn(ctrl.signal);
     } finally {
         clearTimeout(timer);
     }
 }
 
+async function runWithConcurrency(items, limit, workerFn) {
+    const list = Array.from(items || []);
+    if (!list.length) return;
+    let cursor = 0;
+    const workers = Array.from({ length: Math.min(limit, list.length) }, async () => {
+        while (cursor < list.length) {
+            const idx = cursor++;
+            await workerFn(list[idx], idx);
+        }
+    });
+    await Promise.all(workers);
+}
+
+function shortTagHash(str) {
+    const s = String(str || '');
+    let h = 2166136261;
+    for (let i = 0; i < s.length; i++) {
+        h ^= s.charCodeAt(i);
+        h = Math.imul(h, 16777619);
+    }
+    return (h >>> 0).toString(36);
+}
+
+function isCorsCapableExternalHost(hostname) {
+    return CORS_CAPABLE_EXTERNAL_HOSTS.some((h) => hostname === h || hostname.endsWith('.' + h));
+}
+
+async function fetchExternalSmart(req, urlObj, extraInit = {}) {
+    if (req.mode === 'cors' || req.mode === 'same-origin') {
+        return fetch(req, extraInit);
+    }
+    if (isCorsCapableExternalHost(urlObj.hostname)) {
+        try {
+            return await fetch(urlObj.href, {
+                mode: 'cors',
+                credentials: 'omit',
+                ...extraInit
+            });
+        } catch (err) {
+            if (!NO_CORS_ALLOWED_CDN_HOSTS.has(urlObj.hostname)) throw err;
+        }
+    }
+    return fetch(req, extraInit);
+}
+
 function isValidAssetResponse(pathname, res, destination = '') {
-    if (!res || res.type === 'opaque') return true;
+    if (!res) return false;
+    if (res.type === 'opaque') return true;
+    if (res.headers.get('content-length') === '0') return false;
+
     const ct = (res.headers.get('content-type') || '').toLowerCase();
     const isNonHtmlDest = ['script', 'style', 'image', 'font', 'manifest', 'audio', 'video'].includes(destination);
-    const isNonHtmlExt = /\.(?:js|mjs|json|webmanifest|css|png|jpe?g|gif|svg|webp|ico|woff2?|ttf)$/i.test(pathname);
+    const isNonHtmlExt = /\.(?:js|mjs|json|webmanifest|css|png|jpe?g|gif|svg|webp|ico|woff2?|ttf|otf)$/i.test(pathname);
     if ((isNonHtmlDest || isNonHtmlExt) && ct.includes('text/html')) {
+        return false;
+    }
+    if (destination === 'image' && ct && !ct.startsWith('image/') && !ct.includes('octet-stream')) {
         return false;
     }
     return true;
 }
 
+function isValidNonHtmlSampleBytes(pathname, sampleUint8, totalReadBytes, destination = '') {
+    if (!sampleUint8 || sampleUint8.byteLength === 0) return false;
+    try {
+        const headSample = new TextDecoder('utf-8')
+            .decode(sampleUint8)
+            .replace(/^\uFEFF/, '')
+            .trimStart();
+        if (!headSample && totalReadBytes < 512) return false;
+        if (headSample && /^(?:<!doctype\s+html|<html[\s>]|<head[\s>]|<body[\s>])/i.test(headSample)) {
+            return false;
+        }
+        if (headSample && (/\.(?:json|webmanifest)$/i.test(pathname) || destination === 'manifest') &&
+            !headSample.startsWith('{') && !headSample.startsWith('[')) {
+            return false;
+        }
+    } catch (e) {}
+    return true;
+}
+
+// แง้มอ่านเฉพาะ 512 ไบต์แรกบน clone แล้วปิดสตรีมทันที เพื่อให้ไฟล์ต้นฉบับคงค่า response.url สำหรับ V8 Bytecode Cache
+async function peekNonHtmlStreamValid(pathname, res, destination = '') {
+    if (!isValidAssetResponse(pathname, res, destination)) return false;
+    const clone = res.clone();
+    if (!clone.body || typeof clone.body.getReader !== 'function') {
+        const buf = await clone.arrayBuffer();
+        return isValidShellPayload(pathname, res, buf, destination);
+    }
+    const reader = clone.body.getReader();
+    const chunks = [];
+    let totalBytes = 0;
+    try {
+        while (totalBytes < 512) {
+            const { value, done } = await reader.read();
+            if (done) break;
+            if (value && value.byteLength > 0) {
+                chunks.push(value);
+                totalBytes += value.byteLength;
+            }
+        }
+    } finally {
+        reader.cancel().catch(() => {});
+    }
+    if (totalBytes === 0) return false;
+    const sampleLen = Math.min(512, totalBytes);
+    const merged = new Uint8Array(sampleLen);
+    let offset = 0;
+    for (let i = 0; i < chunks.length && offset < sampleLen; i++) {
+        const slice = chunks[i].subarray(0, sampleLen - offset);
+        merged.set(slice, offset);
+        offset += slice.byteLength;
+    }
+    return isValidNonHtmlSampleBytes(pathname, merged, totalBytes, destination);
+}
+
 function isValidShellPayload(pathname, res, buf, destination = '') {
     if (!isValidAssetResponse(pathname, res, destination)) return false;
+    if (!buf || buf.byteLength === 0) return false;
+
+    if (/\.(?:js|mjs|css|json|webmanifest)$/i.test(pathname) || ['script', 'style', 'manifest'].includes(destination)) {
+        const sample = new Uint8Array(buf, 0, Math.min(512, buf.byteLength));
+        return isValidNonHtmlSampleBytes(pathname, sample, buf.byteLength, destination);
+    }
+
     const baseDirPath = self.location.pathname.replace(/[^/]*$/, '');
     const isMainHtml = pathname === baseDirPath ||
                        /(?:^\/$|\/(?:index|page2)(?:\.html)?$|^\.\/$|^\.\/(?:index|page2)(?:\.html)?$)/i.test(pathname);
@@ -139,7 +287,7 @@ function isValidShellPayload(pathname, res, buf, destination = '') {
     const isMeterHtml = /(?:\/meter-form(?:\.html)?$|^\.\/meter-form\.html$)/i.test(pathname);
     const isTxLoadHtml = /(?:\/tx-load-form(?:\.html)?$|^\.\/tx-load-form\.html$)/i.test(pathname);
 
-    if ((isMainHtml || isOutageHtml || isMeterHtml || isTxLoadHtml) && buf) {
+    if (isMainHtml || isOutageHtml || isMeterHtml || isTxLoadHtml) {
         try {
             const text = new TextDecoder('utf-8').decode(buf);
             if (isMainHtml && !/(?:pea-idb-store|shared-core|main-app|tech-jobs|scada-engine|scada-fault-locator|scada-tie-advisor|pm-calendar|pea-live-voice)\.js/i.test(text)) {
@@ -153,7 +301,7 @@ function isValidShellPayload(pathname, res, buf, destination = '') {
     return true;
 }
 
-async function cleanRedirectedResponse(res, preReadBuffer = null) {
+async function buildCleanResponseFromBuffer(res, preReadBuffer = null) {
     const buf = preReadBuffer !== null ? preReadBuffer : await res.arrayBuffer();
     const cleanHeaders = new Headers(res.headers);
     cleanHeaders.delete('content-encoding');
@@ -167,8 +315,8 @@ async function cleanRedirectedResponse(res, preReadBuffer = null) {
 }
 
 async function trimCacheEntries(cacheName, maxItems) {
-    if (isTrimmingTiles) return;
-    isTrimmingTiles = true;
+    if (trimmingCaches.has(cacheName)) return;
+    trimmingCaches.add(cacheName);
     try {
         const cache = await caches.open(cacheName);
         const keys = await cache.keys();
@@ -178,36 +326,104 @@ async function trimCacheEntries(cacheName, maxItems) {
         }
     } catch (e) {
     } finally {
-        isTrimmingTiles = false;
+        trimmingCaches.delete(cacheName);
     }
 }
 
+// เลื่อนลำดับแผ่นแผนที่ที่ใช้บ่อยไปท้ายคิวหลังวาดภาพเสร็จแล้ว 350ms (งดทำเมื่อออฟไลน์ ป้องกันแผ่นแผนที่แหว่งบน iOS)
+async function promoteTileLruEntry(cacheName, req, clonedRes) {
+    await new Promise((r) => setTimeout(r, 350));
+    if ((self.navigator && self.navigator.onLine === false) || trimmingCaches.has(cacheName)) return;
+    trimmingCaches.add(cacheName);
+    try {
+        const cache = await caches.open(cacheName);
+        await cache.delete(req);
+        await cache.put(req, clonedRes);
+    } catch (e) {
+    } finally {
+        trimmingCaches.delete(cacheName);
+    }
+}
+
+// บังคับล็อกเฉพาะ URL ภายใน Origin เดียวกันเท่านั้น ป้องกัน Open Redirect ข้ามโดเมน
 function resolveAppTargetUrl(rawUrl) {
     const baseDirPath = self.location.pathname.replace(/[^/]*$/, '');
     const baseDir = self.location.origin + baseDirPath;
+    const fallbackHref = new URL('./index.html?openPm=1', baseDir).href;
+
     let rel = String(rawUrl || './index.html?openPm=1').trim();
-    if (/^https?:\/\//i.test(rel)) return rel;
-    if (rel.startsWith('/') && !rel.startsWith(baseDirPath)) {
-        rel = './' + rel.replace(/^\/+/, '');
+    if (!rel || rel.startsWith('//')) return fallbackHref;
+
+    try {
+        if (/^[a-zA-Z][a-zA-Z\d+\-.]*:/.test(rel)) {
+            const parsedAbs = new URL(rel);
+            return parsedAbs.origin === self.location.origin ? parsedAbs.href : fallbackHref;
+        }
+        if (rel.startsWith('/') && !rel.startsWith(baseDirPath)) {
+            rel = './' + rel.replace(/^\/+/, '');
+        }
+        const resolved = new URL(rel, baseDir);
+        return resolved.origin === self.location.origin ? resolved.href : fallbackHref;
+    } catch (e) {
+        return fallbackHref;
     }
-    return new URL(rel, baseDir).href;
 }
 
+function normalizeAppRouteKey(rawUrl) {
+    const baseDirPath = self.location.pathname.replace(/[^/]*$/, '');
+    try {
+        const u = new URL(rawUrl, self.location.origin + baseDirPath);
+        if (u.origin !== self.location.origin) return '';
+        let p = u.pathname;
+        const baseNoSlash = baseDirPath.length > 1 ? baseDirPath.replace(/\/$/, '') : '';
+        if (p === baseDirPath || (baseNoSlash && p === baseNoSlash) || p === baseDirPath + 'index' || p === baseDirPath + 'index.html') {
+            return (baseDirPath + 'index.html').toLowerCase();
+        }
+        if (!/\.[a-z0-9]+$/i.test(p) && !p.endsWith('/')) {
+            p = p + '.html';
+        }
+        return p.toLowerCase();
+    } catch (e) {
+        return '';
+    }
+}
+
+function isMainAppRouteKey(routeKey) {
+    const baseDirLower = self.location.pathname.replace(/[^/]*$/, '').toLowerCase();
+    return routeKey === baseDirLower + 'index.html' || routeKey === baseDirLower + 'page2.html';
+}
+
+function buildOfflineFallbackResponse() {
+    const html = '<!DOCTYPE html><html lang="th"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>ออฟไลน์ — PEA Smart Grid</title><style>body{font-family:sans-serif;background:#0f172a;color:#f8fafc;display:flex;align-items:center;justify-content:center;min-height:100vh;margin:0;padding:20px;text-align:center}.card{max-width:380px;background:#1e293b;border:1px solid #334155;border-radius:16px;padding:24px}button{margin-top:16px;background:#f59e0b;color:#0f172a;border:0;border-radius:10px;padding:10px 18px;font-weight:700;cursor:pointer}</style></head><body><div class="card"><h3>📡 ขณะนี้ไม่มีสัญญาณอินเทอร์เน็ต</h3><p style="font-size:14px;color:#cbd5e1">หน้านี้ยังไม่ได้ถูกบันทึกไว้ในแคชออฟไลน์ กรุณาเชื่อมต่ออินเทอร์เน็ตแล้วลองใหม่อีกครั้ง</p><button onclick="location.reload()">ลองโหลดใหม่</button></div></body></html>';
+    return new Response(html, {
+        status: 503,
+        statusText: 'Service Unavailable (Offline)',
+        headers: { 'Content-Type': 'text/html; charset=utf-8', 'Cache-Control': 'no-store' }
+    });
+}
+
+// ============================================================================
+// 2. ติดตั้งและเปิดใช้งาน Service Worker (คุ้มกัน Timeout ตลอดการอ่านเนื้อไฟล์)
+// ============================================================================
 self.addEventListener('install', (event) => {
     event.waitUntil(
         (async () => {
             try {
                 const cache = await caches.open(CACHE_NAME);
                 const localAssets = APP_SHELL_ASSETS.filter((u) => u.startsWith('./'));
+                const requiredLocals = localAssets.filter((u) => REQUIRED_LOCAL_SHELL.has(u));
+                const optionalLocals = localAssets.filter((u) => !REQUIRED_LOCAL_SHELL.has(u));
                 const externalAssets = APP_SHELL_ASSETS.filter((u) => !u.startsWith('./'));
 
-                await Promise.all(
-                    localAssets.map(async (assetUrl) => {
-                        const isRequired = REQUIRED_LOCAL_SHELL.has(assetUrl);
-                        const fetchUrl = `${assetUrl}${assetUrl.includes('?') ? '&' : '?'}_sw=${encodeURIComponent(CACHE_NAME)}`;
-                        const cleanPath = assetUrl.split('?')[0];
-                        try {
-                            let res = await fetchWithTimeout(fetchUrl, { cache: 'no-store' }, 10000);
+                const cacheLocalAsset = async (assetUrl, isRequired) => {
+                    const fetchUrl = `${assetUrl}${assetUrl.includes('?') ? '&' : '?'}_sw=${encodeURIComponent(CACHE_NAME)}`;
+                    const cleanPath = assetUrl.split('?')[0];
+                    const isImageAsset = /\.(?:png|jpe?g|gif|svg|webp|ico)$/i.test(cleanPath);
+                    const isHtmlAsset = cleanPath === './' || /\.html$/i.test(cleanPath) || cleanPath.endsWith('/');
+
+                    try {
+                        await withAbortTimeout(15000, async (signal) => {
+                            const res = await fetch(fetchUrl, { cache: 'no-store', signal });
                             if (!res || res.status !== 200) {
                                 if (!isRequired && res && res.status === 404) return;
                                 throw new Error(`HTTP ${res ? res.status : 'ERR'}: ${assetUrl}`);
@@ -215,52 +431,90 @@ self.addEventListener('install', (event) => {
                             if (res.redirected && res.url && new URL(res.url).origin !== self.location.origin) {
                                 throw new Error(`Cross-origin redirect blocked: ${assetUrl}`);
                             }
-                            const buf = await res.clone().arrayBuffer();
+
+                            if (isImageAsset) {
+                                if (!isValidAssetResponse(cleanPath, res, 'image')) {
+                                    throw new Error(`Invalid image response: ${assetUrl}`);
+                                }
+                                const finalImgRes = res.redirected ? await buildCleanResponseFromBuffer(res) : res;
+                                await cache.put(assetUrl, finalImgRes);
+                                return;
+                            }
+
+                            if (!isHtmlAsset && !res.redirected) {
+                                const validStream = await peekNonHtmlStreamValid(cleanPath, res, '');
+                                if (!validStream) throw new Error(`Invalid asset stream blocked: ${assetUrl}`);
+                                await cache.put(assetUrl, res);
+                                return;
+                            }
+
+                            const buf = await res.arrayBuffer();
                             if (!isValidShellPayload(cleanPath, res, buf, '')) {
                                 throw new Error(`Invalid payload blocked: ${assetUrl}`);
                             }
-                            if (res.redirected) {
-                                res = await cleanRedirectedResponse(res, buf);
-                            }
-                            await cache.put(assetUrl, res);
-                        } catch (err) {
-                            if (isRequired) throw err;
-                            const prevLocal = await caches.match(assetUrl, { ignoreSearch: true, ignoreVary: true }).catch(() => null);
-                            if (prevLocal) {
-                                await cache.put(assetUrl, prevLocal).catch(() => {});
-                            }
+                            const cleanRes = await buildCleanResponseFromBuffer(res, buf);
+                            await cache.put(assetUrl, cleanRes);
+                        });
+                    } catch (err) {
+                        if (isRequired) throw err;
+                        const prevLocal = await caches.match(assetUrl, { ignoreSearch: true, ignoreVary: true }).catch(() => null);
+                        if (prevLocal && prevLocal.status === 200) {
+                            await cache.put(assetUrl, prevLocal).catch(() => {});
                         }
-                    })
-                );
+                    }
+                };
 
-                await Promise.allSettled(
-                    externalAssets.map(async (assetUrl) => {
-                        const cleanPath = assetUrl.split('?')[0];
-                        const destHint = /\.css$/i.test(cleanPath) ? 'style' : 'script';
-                        try {
-                            let res = await fetchWithTimeout(assetUrl, { cache: 'reload' }, 8000);
+                // ขั้นที่ 1: โหลดไฟล์ระบบหลักที่จำเป็นก่อนด้วยคิว 4 เธรด
+                await runWithConcurrency(requiredLocals, INSTALL_CONCURRENCY, (u) => cacheLocalAsset(u, true));
+
+                // ขั้นที่ 2: โหลดหน้าเสริมและรูปไอคอน
+                await runWithConcurrency(optionalLocals, INSTALL_CONCURRENCY, (u) => cacheLocalAsset(u, false));
+
+                // ขั้นที่ 3: โหลดไลบรารี CDN ด้วยโหมด CORS แท้ และกรองไม่นำไฟล์ opaque เสียจากเวอร์ชันเก่ามาใช้ซ้ำ
+                await runWithConcurrency(externalAssets, INSTALL_CONCURRENCY, async (assetUrl) => {
+                    const cleanPath = assetUrl.split('?')[0];
+                    const destHint = /\.css$/i.test(cleanPath) ? 'style' : 'script';
+                    let urlObj = null;
+                    try { urlObj = new URL(assetUrl); } catch (e) { return; }
+                    const hostName = urlObj.hostname;
+
+                    try {
+                        const savedOk = await withAbortTimeout(12000, async (signal) => {
+                            const fetchOpts = isCorsCapableExternalHost(hostName)
+                                ? { mode: 'cors', credentials: 'omit', cache: 'reload', signal }
+                                : { cache: 'reload', signal };
+                            const res = await fetch(assetUrl, fetchOpts);
                             if (res && res.status === 200) {
-                                const buf = await res.clone().arrayBuffer();
-                                if (!isValidShellPayload(cleanPath, res, buf, destHint)) return;
-                                if (res.redirected) res = await cleanRedirectedResponse(res, buf);
-                                await cache.put(assetUrl, res).catch(() => {});
-                                return;
+                                const valid = res.redirected
+                                    ? isValidShellPayload(cleanPath, res, await res.clone().arrayBuffer(), destHint)
+                                    : await peekNonHtmlStreamValid(cleanPath, res, destHint);
+                                if (!valid) return false;
+                                const finalRes = res.redirected ? await buildCleanResponseFromBuffer(res) : res;
+                                await cache.put(assetUrl, finalRes).catch(() => {});
+                                return true;
                             }
-                        } catch (err) {}
+                            return false;
+                        });
+                        if (savedOk) return;
+                    } catch (err) {}
 
-                        const prevCached = await caches.match(assetUrl, { ignoreVary: true }).catch(() => null);
-                        if (prevCached) {
-                            await cache.put(assetUrl, prevCached).catch(() => {});
-                            return;
-                        }
+                    const prevCached = await caches.match(assetUrl, { ignoreVary: true }).catch(() => null);
+                    if (prevCached && (prevCached.status === 200 || (prevCached.type === 'opaque' && NO_CORS_ALLOWED_CDN_HOSTS.has(hostName)))) {
+                        await cache.put(assetUrl, prevCached).catch(() => {});
+                        return;
+                    }
+
+                    if (NO_CORS_ALLOWED_CDN_HOSTS.has(hostName)) {
                         try {
-                            const opaqueRes = await fetchWithTimeout(assetUrl, { mode: 'no-cors', cache: 'reload' }, 5000);
-                            if (opaqueRes && (opaqueRes.status === 200 || opaqueRes.type === 'opaque')) {
-                                await cache.put(assetUrl, opaqueRes).catch(() => {});
-                            }
+                            await withAbortTimeout(8000, async (signal) => {
+                                const opaqueRes = await fetch(assetUrl, { mode: 'no-cors', cache: 'reload', signal });
+                                if (opaqueRes && (opaqueRes.status === 200 || opaqueRes.type === 'opaque')) {
+                                    await cache.put(assetUrl, opaqueRes).catch(() => {});
+                                }
+                            });
                         } catch (e) {}
-                    })
-                );
+                    }
+                });
 
                 await self.skipWaiting();
             } catch (installErr) {
@@ -272,17 +526,28 @@ self.addEventListener('install', (event) => {
 });
 
 self.addEventListener('activate', (event) => {
+    const keepCaches = new Set([CACHE_NAME, TILE_CACHE_NAME, FONT_CACHE_NAME]);
     event.waitUntil(
-        caches.keys().then((keys) =>
-            Promise.all(
-                keys.map((key) => (key !== CACHE_NAME && key !== TILE_CACHE_NAME ? caches.delete(key) : null))
-            )
-        )
-        .then(() => trimCacheEntries(TILE_CACHE_NAME, MAX_TILE_CACHE_ENTRIES))
-        .then(() => self.clients.claim())
+        caches.keys()
+            .then((keys) => Promise.all(keys.map((key) => (!keepCaches.has(key) ? caches.delete(key) : null))))
+            .then(() => Promise.all([
+                trimCacheEntries(TILE_CACHE_NAME, MAX_TILE_CACHE_ENTRIES),
+                trimCacheEntries(FONT_CACHE_NAME, MAX_FONT_CACHE_ENTRIES)
+            ]))
+            .then(() => self.clients.claim())
     );
 });
 
+self.addEventListener('message', (event) => {
+    const msg = event.data;
+    if (msg === 'SKIP_WAITING' || msg?.type === 'SKIP_WAITING') {
+        self.skipWaiting();
+    }
+});
+
+// ============================================================================
+// 3. จัดการคำขอเครือข่าย (Fetch Routing)
+// ============================================================================
 self.addEventListener('fetch', (event) => {
     const req = event.request;
     if (req.method !== 'GET') return;
@@ -293,19 +558,31 @@ self.addEventListener('fetch', (event) => {
     if (!url.protocol.startsWith('http')) return;
     if (/\/sw\.js$/i.test(url.pathname)) return;
     if (BYPASS_HOSTS.some((host) => url.hostname.includes(host))) return;
+    // ข้ามคำขอ API ไดนามิกบนโดเมนเดียวกัน และลิงก์เช็กเน็ตของ gstatic
+    if (url.searchParams.has('action') || /\/api(?:\/|$)/i.test(url.pathname)) return;
+    if (url.hostname === 'www.gstatic.com' && !/^\/firebasejs\//i.test(url.pathname)) return;
 
-    // 1. แผ่นแผนที่ (Google / OSM / CartoDB / Esri): Cache-First + คุมโควตา 120 แผ่น (ข้ามแผ่นภาพสแกน AI)
+    // ------------------------------------------------------------------------
+    // หมวด 1: แผ่นแผนที่ (Cache-First + เลื่อนคิว LRU ปลอดภาพแหว่ง + ข้ามภาพสแกน AI)
+    // ------------------------------------------------------------------------
     if (MAP_TILE_HOST_RE.test(url.hostname)) {
         if (url.searchParams.has('_ai') || url.searchParams.get('scale') === '2') return;
         event.respondWith(
             caches.open(TILE_CACHE_NAME).then(async (tileCache) => {
                 const cachedTile = await tileCache.match(req, { ignoreVary: true });
                 if (cachedTile && !(cachedTile.type === 'opaque' && req.mode === 'cors')) {
+                    const canPromoteLru = (!self.navigator || self.navigator.onLine !== false) &&
+                                          !trimmingCaches.has(TILE_CACHE_NAME) &&
+                                          Math.random() < 0.2;
+                    if (canPromoteLru) {
+                        const lruCopy = cachedTile.clone();
+                        event.waitUntil(promoteTileLruEntry(TILE_CACHE_NAME, req, lruCopy));
+                    }
                     return cachedTile;
                 }
                 try {
                     const res = await fetch(req);
-                    if (res && (res.status === 200 || res.type === 'opaque')) {
+                    if (res && (res.status === 200 || res.type === 'opaque') && isValidAssetResponse(url.pathname, res, 'image')) {
                         const copy = res.clone();
                         event.waitUntil(
                             tileCache.put(req, copy)
@@ -325,12 +602,69 @@ self.addEventListener('fetch', (event) => {
         return;
     }
 
-    // 2. ไฟล์ระบบ HTML / JS / CSS / JSON: รองรับทั้ง URL ปกติและ Pretty URLs (/page2, /outage-map, /meter-form, /tx-load-form) + Timeout 5 วิ
+    // ------------------------------------------------------------------------
+    // หมวด 2: ฟอนต์ไทยและ Google Fonts (ดึงแบบ CORS 200 OK เก็บใน FONT_CACHE_NAME รองรับ PDF)
+    // ------------------------------------------------------------------------
+    const isGoogleFontCss = url.hostname === 'fonts.googleapis.com';
+    const isFontBinary = url.hostname === 'fonts.gstatic.com' ||
+                         (url.origin === self.location.origin && /\.(?:woff2?|ttf|otf)$/i.test(url.pathname));
+
+    if (isGoogleFontCss || isFontBinary) {
+        event.respondWith(
+            caches.open(FONT_CACHE_NAME).then(async (fontCache) => {
+                const cachedFont = await fontCache.match(req, { ignoreVary: true });
+                if (cachedFont && !(cachedFont.type === 'opaque' && req.mode === 'cors')) {
+                    if (isGoogleFontCss || cachedFont.type === 'opaque') {
+                        event.waitUntil(
+                            fetchExternalSmart(req, url).then(async (fresh) => {
+                                if (fresh && fresh.status === 200 && isValidAssetResponse(url.pathname, fresh, isGoogleFontCss ? 'style' : 'font')) {
+                                    const cleanFresh = fresh.redirected ? await buildCleanResponseFromBuffer(fresh) : fresh;
+                                    await fontCache.put(req, cleanFresh);
+                                }
+                            }).catch(() => {})
+                        );
+                    }
+                    return cachedFont;
+                }
+                try {
+                    let res = await fetchExternalSmart(req, url);
+                    if (res && (res.status === 200 || res.type === 'opaque') && isValidAssetResponse(url.pathname, res, isGoogleFontCss ? 'style' : 'font')) {
+                        if (res.redirected && res.type !== 'opaque') {
+                            res = await buildCleanResponseFromBuffer(res);
+                        }
+                        const copy = res.clone();
+                        event.waitUntil(
+                            fontCache.put(req, copy)
+                                .then(() => trimCacheEntries(FONT_CACHE_NAME, MAX_FONT_CACHE_ENTRIES))
+                                .catch(() => {})
+                        );
+                    }
+                    return res;
+                } catch (err) {
+                    if (cachedFont && !(cachedFont.type === 'opaque' && req.mode === 'cors')) return cachedFont;
+                    return Response.error();
+                }
+            }).catch(() => fetch(req).catch(() => Response.error()))
+        );
+        return;
+    }
+
+    // ------------------------------------------------------------------------
+    // หมวด 3: ไฟล์ระบบ HTML / JS / CSS / Manifest (Two-Stage Timeout + V8 Bytecode Cache)
+    // ------------------------------------------------------------------------
+    const baseDirPath = self.location.pathname.replace(/[^/]*$/, '');
+    const baseNoSlash = baseDirPath.length > 1 ? baseDirPath.replace(/\/$/, '') : '';
+
+    if (baseNoSlash && url.pathname === baseNoSlash && req.mode === 'navigate') {
+        event.respondWith(Response.redirect(url.origin + baseDirPath + url.search + url.hash, 302));
+        return;
+    }
+
+    const isManifestFile = /\/manifest(?:-[a-z0-9_-]+)?\.json$/i.test(url.pathname) || /\.webmanifest$/i.test(url.pathname);
     const isAppShellFile = url.origin === self.location.origin &&
-        (req.mode === 'navigate' || /\.(?:html|js|mjs|css|json|webmanifest)$/i.test(url.pathname) || url.pathname.endsWith('/'));
+        (req.mode === 'navigate' || /\.(?:html|js|mjs|css)$/i.test(url.pathname) || isManifestFile || url.pathname.endsWith('/'));
 
     if (isAppShellFile) {
-        const baseDirPath = self.location.pathname.replace(/[^/]*$/, '');
         const cleanCacheKey = url.origin + url.pathname;
         const isPage2Route = /\/page2(?:\.html)?$/i.test(url.pathname);
         const isOutageMapRoute = /\/outage-map(?:\.html)?$/i.test(url.pathname);
@@ -363,44 +697,79 @@ self.addEventListener('fetch', (event) => {
                 } catch (e) {}
 
                 const ctrl = cachedFallback && typeof AbortController !== 'undefined' ? new AbortController() : null;
-                const timer = ctrl ? setTimeout(() => ctrl.abort(), 5000) : null;
+                let timer = ctrl ? setTimeout(() => ctrl.abort(), SHELL_TTFB_TIMEOUT_MS) : null;
 
                 try {
                     let netRes;
+                    let verifyPathname = url.pathname;
+
                     if (req.mode === 'navigate') {
                         netRes = await fetch(req.url, { cache: 'no-store', signal: ctrl ? ctrl.signal : undefined });
+                        if (netRes && netRes.status === 404 && mirrorKey && mirrorKey !== cleanCacheKey && mirrorKey.endsWith('.html')) {
+                            if (timer) {
+                                clearTimeout(timer);
+                                timer = setTimeout(() => ctrl.abort(), SHELL_TTFB_TIMEOUT_MS);
+                            }
+                            const htmlFallbackRes = await fetch(mirrorKey + url.search, {
+                                cache: 'no-store',
+                                signal: ctrl ? ctrl.signal : undefined
+                            }).catch(() => null);
+                            if (htmlFallbackRes && htmlFallbackRes.ok) {
+                                netRes = htmlFallbackRes;
+                                verifyPathname = new URL(mirrorKey).pathname;
+                            }
+                        }
                     } else {
                         const bustUrl = new URL(req.url);
                         bustUrl.searchParams.set('_sw', CACHE_NAME);
                         netRes = await fetch(bustUrl.href, { cache: 'no-cache', signal: ctrl ? ctrl.signal : undefined });
                     }
 
+                    // เมื่อเซิร์ฟเวอร์เริ่มตอบ Header กลับมาแล้ว ให้ขยายเวลาโหลดเนื้อไฟล์ ป้องกันการตัดสายไฟล์ใหญ่กลางคัน
+                    if (timer) {
+                        clearTimeout(timer);
+                        timer = null;
+                    }
+
                     if (netRes && netRes.redirected && netRes.url) {
-                        let resOrigin = self.location.origin;
-                        try { resOrigin = new URL(netRes.url).origin; } catch (e) {}
-                        if (resOrigin !== self.location.origin) {
-                            if (timer) clearTimeout(timer);
+                        let resUrlObj = null;
+                        try { resUrlObj = new URL(netRes.url); } catch (e) {}
+                        if (!resUrlObj || resUrlObj.origin !== self.location.origin) {
                             return cachedFallback || Response.redirect(netRes.url, 302);
                         }
-                        const cleanReqUrl = req.url.split('#')[0];
-                        const cleanResUrl = netRes.url.split('#')[0];
-                        if (req.mode === 'navigate' && cleanResUrl && cleanResUrl !== cleanReqUrl) {
-                            if (timer) clearTimeout(timer);
-                            return Response.redirect(netRes.url, 302);
+                        if (req.mode === 'navigate' && resUrlObj.pathname !== verifyPathname) {
+                            return Response.redirect(resUrlObj.href, 302);
                         }
                     }
 
                     if (netRes && netRes.ok) {
-                        const buf = await netRes.clone().arrayBuffer();
-                        if (timer) clearTimeout(timer);
+                        const isHtmlDoc = req.mode === 'navigate' || /\.html$/i.test(verifyPathname) || verifyPathname.endsWith('/');
+                        let finalRes;
 
-                        if (!isValidShellPayload(url.pathname, netRes, buf, req.destination)) {
-                            return cachedFallback || Response.error();
+                        if (!isHtmlDoc && !netRes.redirected) {
+                            // ตรวจเฉพาะหัวไฟล์ 512B แล้วปลดตัวจับเวลาทันที เพื่อให้เบราว์เซอร์สตรีม Response แท้และสร้าง V8 Bytecode Cache
+                            if (ctrl) timer = setTimeout(() => ctrl.abort(), SHELL_BODY_TIMEOUT_MS);
+                            const validStream = await peekNonHtmlStreamValid(verifyPathname, netRes, req.destination);
+                            if (timer) {
+                                clearTimeout(timer);
+                                timer = null;
+                            }
+                            if (!validStream) {
+                                return cachedFallback || Response.error();
+                            }
+                            finalRes = netRes;
+                        } else {
+                            if (ctrl) timer = setTimeout(() => ctrl.abort(), SHELL_BODY_TIMEOUT_MS);
+                            const buf = await netRes.arrayBuffer();
+                            if (timer) {
+                                clearTimeout(timer);
+                                timer = null;
+                            }
+                            if (!isValidShellPayload(verifyPathname, netRes, buf, req.destination)) {
+                                return cachedFallback || (req.mode === 'navigate' ? buildOfflineFallbackResponse() : Response.error());
+                            }
+                            finalRes = await buildCleanResponseFromBuffer(netRes, buf);
                         }
-
-                        const finalRes = netRes.redirected
-                            ? await cleanRedirectedResponse(netRes, buf)
-                            : netRes;
 
                         if (cache && finalRes.status === 200) {
                             const copyMain = finalRes.clone();
@@ -415,11 +784,10 @@ self.addEventListener('fetch', (event) => {
                         return finalRes;
                     }
 
-                    if (timer) clearTimeout(timer);
-                    if (netRes && (netRes.status >= 500 || netRes.status === 429 || netRes.status === 408) && cachedFallback) {
+                    if (netRes && (netRes.status >= 500 || netRes.status === 429 || netRes.status === 408 || (netRes.status === 404 && mirrorKey)) && cachedFallback) {
                         return cachedFallback;
                     }
-                    return netRes || cachedFallback || Response.error();
+                    return netRes || cachedFallback || (req.mode === 'navigate' ? buildOfflineFallbackResponse() : Response.error());
                 } catch (err) {
                     if (timer) clearTimeout(timer);
                     if (cachedFallback) return cachedFallback;
@@ -433,11 +801,11 @@ self.addEventListener('fetch', (event) => {
                             fallbackPage = await cache.match('./tx-load-form.html', { ignoreSearch: true, ignoreVary: true });
                         } else if (isPage2Route) {
                             fallbackPage = await cache.match('./page2.html', { ignoreSearch: true, ignoreVary: true });
-                        } else {
+                        } else if (isRootOrIndex) {
                             fallbackPage = await cache.match('./index.html', { ignoreSearch: true, ignoreVary: true }) ||
                                            await cache.match('./', { ignoreSearch: true, ignoreVary: true });
                         }
-                        return fallbackPage || Response.error();
+                        return fallbackPage || buildOfflineFallbackResponse();
                     }
                     return Response.error();
                 }
@@ -446,31 +814,60 @@ self.addEventListener('fetch', (event) => {
         return;
     }
 
-    // 3. ไฟล์ Static ในเว็บตัวเอง และ CDN ไลบรารีมาตรฐาน
+    // ------------------------------------------------------------------------
+    // หมวด 4: ไฟล์รูป Static ในเว็บตัวเอง และไลบรารี CDN (ดึง CORS 200 OK สำหรับ Firebase/CDN)
+    // ------------------------------------------------------------------------
     const isSameOriginStatic = url.origin === self.location.origin;
     const isStaticCdn = STATIC_CDN_HOSTS.some((host) => url.hostname === host || url.hostname.endsWith('.' + host));
     if (!isSameOriginStatic && !isStaticCdn) return;
 
     event.respondWith(
         caches.open(CACHE_NAME).then(async (cache) => {
-            const cached = await cache.match(req, { ignoreVary: true }) ||
-                           (isSameOriginStatic ? await cache.match(req, { ignoreSearch: true, ignoreVary: true }) : null);
-            if (cached && !(cached.type === 'opaque' && req.mode === 'cors')) {
-                return cached;
+            const exactCached = await cache.match(req, { ignoreVary: true });
+            if (exactCached && !(exactCached.type === 'opaque' && req.mode === 'cors')) {
+                if (exactCached.type === 'opaque') {
+                    event.waitUntil(
+                        fetchExternalSmart(req, url).then(async (fresh) => {
+                            if (fresh && fresh.status === 200 && isValidAssetResponse(url.pathname, fresh, req.destination)) {
+                                const cleanFresh = fresh.redirected ? await buildCleanResponseFromBuffer(fresh) : fresh;
+                                await cache.put(req, cleanFresh);
+                            } else if (fresh && fresh.type === 'opaque' && NO_CORS_ALLOWED_CDN_HOSTS.has(url.hostname)) {
+                                await cache.put(req, fresh);
+                            }
+                        }).catch(() => {})
+                    );
+                }
+                return exactCached;
             }
+
             try {
-                let res = await fetch(req);
-                if (res && (res.status === 200 || res.type === 'opaque') && isValidAssetResponse(url.pathname, res, req.destination)) {
+                let res = isSameOriginStatic ? await fetch(req) : await fetchExternalSmart(req, url);
+                const canCacheStandard = res && res.status === 200 && isValidAssetResponse(url.pathname, res, req.destination);
+                const canCacheOpaque = res && res.type === 'opaque' && (isSameOriginStatic || NO_CORS_ALLOWED_CDN_HOSTS.has(url.hostname));
+
+                if (canCacheStandard || canCacheOpaque) {
                     if (res.redirected && res.type !== 'opaque') {
-                        res = await cleanRedirectedResponse(res);
+                        res = await buildCleanResponseFromBuffer(res);
                     }
                     const copy = res.clone();
                     event.waitUntil(cache.put(req, copy).catch(() => {}));
+                    return res;
+                }
+
+                if (res && (res.status >= 500 || res.status === 429 || res.status === 408) && isSameOriginStatic) {
+                    const fallbackStatic = await cache.match(req, { ignoreSearch: true, ignoreVary: true });
+                    if (fallbackStatic && !(fallbackStatic.type === 'opaque' && req.mode === 'cors')) return fallbackStatic;
                 }
                 return res;
             } catch (err) {
-                if (cached && !(cached.type === 'opaque' && req.mode === 'cors')) {
-                    return cached;
+                if (exactCached && !(exactCached.type === 'opaque' && req.mode === 'cors')) {
+                    return exactCached;
+                }
+                if (isSameOriginStatic) {
+                    const offlineAnyVer = await cache.match(req, { ignoreSearch: true, ignoreVary: true });
+                    if (offlineAnyVer && !(offlineAnyVer.type === 'opaque' && req.mode === 'cors')) {
+                        return offlineAnyVer;
+                    }
                 }
                 return Response.error();
             }
@@ -478,62 +875,151 @@ self.addEventListener('fetch', (event) => {
     );
 });
 
-self.addEventListener('push', (event) => {
-    let payload = {};
-    try {
-        const raw = event.data ? event.data.json() : {};
-        payload = {
-            ...(raw.notification || {}),
-            ...(raw.data || {}),
-            ...(!raw.notification && !raw.data ? raw : {})
-        };
-    } catch (e) {
-        payload = { body: event.data ? event.data.text() : '' };
-    }
+// ============================================================================
+// 4. ระบบรับแจ้งเตือน Web Push ขณะปิดแอป และจับคู่หน้าต่างเป้าหมายอย่างแม่นยำ
+// ============================================================================
+function assignNonEmptyPushFields(target, source) {
+    if (!source || typeof source !== 'object') return target;
+    Object.entries(source).forEach(([k, v]) => {
+        if (v !== undefined && v !== null && String(v).trim() !== '') {
+            target[k] = v;
+        }
+    });
+    return target;
+}
 
-    const title = payload.title || '🔔 แจ้งเตือนแผนงานบำรุงรักษา (PM)';
+function parsePushEventPayload(event) {
+    let raw = {};
+    try {
+        raw = event.data ? event.data.json() : {};
+    } catch (e) {
+        return {
+            merged: { body: event.data ? event.data.text() : '' },
+            rawLink: ''
+        };
+    }
+    if (!raw || typeof raw !== 'object') return { merged: {}, rawLink: '' };
+
+    const merged = {};
+    if (!raw.notification && !raw.data && !raw.webpush) {
+        assignNonEmptyPushFields(merged, raw);
+    }
+    assignNonEmptyPushFields(merged, raw.notification);
+    assignNonEmptyPushFields(merged, raw.webpush?.notification);
+    assignNonEmptyPushFields(merged, raw.data);
+
+    const rawLink = String(
+        merged.url ||
+        merged.link ||
+        raw?.fcmOptions?.link ||
+        raw?.fcm_options?.link ||
+        raw?.webpush?.fcm_options?.link ||
+        merged.click_action ||
+        ''
+    ).trim();
+
+    return { merged, rawLink };
+}
+
+self.addEventListener('push', (event) => {
+    const { merged: payload, rawLink } = parsePushEventPayload(event);
+
+    const title = String(payload.title || '🔔 แจ้งเตือนแผนงานบำรุงรักษา (PM)');
+    const body = String(payload.body || 'มีแผนงานบำรุงรักษาถึงกำหนด แตะเพื่อเปิดดูรายละเอียด');
+    const targetUrl = resolveAppTargetUrl(rawLink || './index.html?openPm=1');
     const iconUrl = resolveAppTargetUrl(payload.icon || './icon-main-192.png');
     const badgeUrl = resolveAppTargetUrl(payload.badge || './icon-main-192.png');
+
+    const itemId = String(payload.id || payload.planId || '').trim();
+    const rawTag = String(payload.tag || '').trim();
+    const dedupTag = rawTag ||
+        (itemId ? `pea-pm-${itemId}` : `pea-pm-${shortTagHash((payload.group || '') + '|' + title + '|' + body)}`);
+
+    const notifData = {
+        ...payload,
+        url: targetUrl,
+        id: itemId,
+        group: String(payload.group || '')
+    };
+
     const options = {
-        body: payload.body || 'มีแผนงานบำรุงรักษาถึงกำหนด แตะเพื่อเปิดดูรายละเอียด',
+        body,
         icon: iconUrl,
         badge: badgeUrl,
-        tag: payload.tag || 'pea-pm-summary-push',
+        tag: dedupTag,
         renotify: true,
         requireInteraction: true,
         vibrate: [220, 100, 220],
-        data: { url: payload.url || './index.html?openPm=1' }
+        data: notifData
     };
 
-    event.waitUntil(self.registration.showNotification(title, options));
+    event.waitUntil(
+        self.registration.showNotification(title, options).catch(() =>
+            self.registration.showNotification(title, {
+                body,
+                tag: dedupTag,
+                data: notifData
+            }).catch(() => {})
+        )
+    );
 });
 
 self.addEventListener('notificationclick', (event) => {
     event.notification.close();
     const baseDir = self.location.origin + self.location.pathname.replace(/[^/]*$/, '');
-    const targetFullUrl = resolveAppTargetUrl(event.notification.data?.url);
-    const standaloneRe = /(?:outage-map|meter-form|tx-load-form)(?:\.html)?(?:$|[?#])/i;
-    const isTargetStandalone = standaloneRe.test(targetFullUrl);
-    const cleanTargetBase = targetFullUrl.split(/[?#]/)[0];
+    const notifData = (event.notification.data && typeof event.notification.data === 'object')
+        ? event.notification.data
+        : {};
+    const targetFullUrl = resolveAppTargetUrl(notifData.url);
+    const targetUrlObj = new URL(targetFullUrl);
+    const targetRouteKey = normalizeAppRouteKey(targetFullUrl);
+    const targetIsMainApp = isMainAppRouteKey(targetRouteKey);
+    const shouldOpenPmModal = targetIsMainApp && targetUrlObj.searchParams.get('openPm') === '1';
 
     event.waitUntil(
-        self.clients.matchAll({ type: 'window', includeUncontrolled: true }).then((clientList) => {
-            const appClients = clientList.filter((c) =>
-                c.url.startsWith(baseDir) &&
-                c.frameType !== 'nested' &&
-                (isTargetStandalone ? c.url.split(/[?#]/)[0] === cleanTargetBase : !standaloneRe.test(c.url))
-            );
+        (async () => {
+            const clientList = await self.clients.matchAll({ type: 'window', includeUncontrolled: true }).catch(() => []);
+            const appClients = clientList.filter((c) => {
+                if (!c.url || !c.url.startsWith(baseDir) || c.frameType === 'nested') return false;
+                const clientRouteKey = normalizeAppRouteKey(c.url);
+                if (!clientRouteKey) return false;
+                return targetIsMainApp ? isMainAppRouteKey(clientRouteKey) : (clientRouteKey === targetRouteKey);
+            });
             const topClient = appClients.find((c) => c.focused) ||
                               appClients.find((c) => c.visibilityState === 'visible') ||
                               appClients[0];
+
             if (topClient && 'focus' in topClient) {
-                topClient.postMessage({ type: 'OPEN_PM_FROM_PUSH', url: targetFullUrl });
-                return topClient.focus().catch(() =>
-                    self.clients.openWindow ? self.clients.openWindow(targetFullUrl) : null
-                );
+                try {
+                    let activeClient = topClient;
+                    // 1) ปลุกหน้าต่างขึ้นหน้าสุดทันทีขณะที่สิทธิ์ User Activation ยังไม่หมดอายุ
+                    const focusedClient = await topClient.focus();
+                    if (focusedClient) activeClient = focusedClient;
+
+                    // 2) ลิงก์ปฏิทิน PM บนหน้าหลัก: ส่งข้อความปลุกหน้าต่างปฏิทินทันทีโดยไม่ต้องรีโหลดหน้า
+                    if (shouldOpenPmModal) {
+                        activeClient.postMessage({
+                            type: 'OPEN_PM_FROM_PUSH',
+                            url: targetFullUrl,
+                            data: notifData
+                        });
+                        return;
+                    }
+
+                    // 3) หน้าฟอร์มแยกหรือลิงก์พารามิเตอร์อื่น: สั่ง navigate โดยดัก catch แยกไม่ให้เปิดแท็บซ้ำ
+                    if (activeClient.url !== targetFullUrl && typeof activeClient.navigate === 'function') {
+                        await activeClient.navigate(targetFullUrl).catch(() => null);
+                    }
+                    return;
+                } catch (err) {
+                    // หาก focus() ล้มเหลวเพราะแท็บเดิมถูกระบบปฏิบัติการปิดคืนหน่วยความจำไปแล้ว ให้เปิดหน้าต่างใหม่ด้านล่าง
+                }
             }
-            return self.clients.openWindow ? self.clients.openWindow(targetFullUrl) : null
-        })
+
+            if (self.clients.openWindow) {
+                await self.clients.openWindow(targetFullUrl).catch(() => null);
+            }
+        })()
     );
 });
-// ==================== จบไฟล์ sw.js (v175) ====================
+// ==================== จบไฟล์ sw.js (v180) ====================
