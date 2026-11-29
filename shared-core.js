@@ -1,27 +1,38 @@
 // ============================================================================
-// ⚡ PEA SMART GRID — SHARED CORE ENGINE v6.8 (shared-core.js)
-// ระบบแกนกลางร่วมสำหรับ index.html และ page2.html (เชื่อม IndexedDB v2.2 + AES-GCM 256-bit MQTT)
-// พาทที่ 1 / 2 : Config, Group Normalization, RBAC, UI Modals, Storage Bus & Registry Sync
+// ⚡ PEA SMART GRID — SHARED CORE ENGINE v6.9.8 (shared-core.js)
+// ระบบแกนกลางร่วมสำหรับ index.html, page2.html และ meter-form.html (Multi-Node 40 กฟส. + 500 Cap)
+// + อัปเกรดสถาปัตยกรรมเชิงลึกครบทุกจุด: Strict Cross-Branch Loc/PM/Backup Isolation, GMT+7 Strict Time,
+//   Cross-Branch Meter Link Safe, Scoped Multi-Branch Job Hashes, Login Busy Retry & Shield Fix
+// พาทที่ 1 / 3 : Config, Multi-Node URL Router, RBAC, Modals, GMT+7 Time & 500-Cap Pending Lock
 // ============================================================================
 (function () {
     'use strict';
 
     const CLOUD_USER_API_URL = "https://script.google.com/macros/s/AKfycbzLEIlMtJ2u9U8XsSCAbta_Df2mmhzlNN-O2ZKrxH4RiN8-DTyw8bIIn2PCzl9eokpI/exec";
-    const INACTIVITY_TIMEOUT_MS = 60 * 60 * 1000;
-        const MAX_REGISTRY_AGE_MS = 35 * 24 * 60 * 60 * 1000;
-    const MAX_OUTAGE_RETENTION_MS = 365 * 24 * 60 * 60 * 1000;
+    const ASSIGNED_WORKER_API_KEY = 'elec_assigned_worker_api_url';
+    const GROUP_NODES_MAP_KEY = 'elec_group_nodes_route_map';
+    const LEGACY_GROUP_NODES_MAP_KEY = 'elec_group_nodes_map';
 
+    const MAX_JOBS_PER_TYPE = 500;              // เพดานใบงานล่าสุดประเภทละ 500 รายการ (สงวนงานรอแก้ไข/เดินทางไว้ครบ 100% ก่อนเสมอ)
+    const MAX_CLOSED_REGISTRY_ENTRIES = 650;    // รองรับทะเบียนงานเสร็จสิ้นสอดคล้องเพดาน 500 ใบ
+    const MAX_DELETED_REGISTRY_ENTRIES = 1100;  // รองรับสัญญาณล้างยอดรายเดือนครบทุกใบไม่ตกหล่น
+
+    const INACTIVITY_TIMEOUT_MS = 60 * 60 * 1000;
+    const MAX_REGISTRY_AGE_MS = 35 * 24 * 60 * 60 * 1000;
+    const MAX_OUTAGE_RETENTION_MS = 365 * 24 * 60 * 60 * 1000;
     const MAX_STALE_LOC_AGE_MS = 14 * 24 * 60 * 60 * 1000;
     const ONLINE_THRESHOLD_MS = 180 * 1000;
+
     const CHANNEL_NAME = 'pea_smart_grid_hyper_v4';
     const SHORT_LINK_CACHE_KEY = 'elec_resolved_shortlinks_cache_v2';
     const SHORT_URL_REGEX = /(?:https?:\/\/)?(?:maps\.app\.goo\.gl|goo\.gl\/maps)\/[A-Za-z0-9_-]+(?:\?[^\s"'<>]*)?/i;
     const LAST_GROUP_SESSION_KEY = 'elec_last_logged_group_name';
     const SHEET_CACHE_STORAGE_KEY = 'elec_sheet_cache_by_group_v3';
-    const SHEET_DISK_CACHE_MAX_CHARS = 180000;
+
     const REGISTRY_LOC_KEY = '__NAV_CANCEL_REGISTRY__';
     const PM_LOC_PREFIX = '__PM_SCHEDULE__';
     const CALIB_LOC_PREFIX = '__FAULT_CALIB__';
+    const JOB_RESET_META_PREFIX = '__JOB_RESET_META__';
     const MQTT_SECRET_STORAGE_KEY = 'elec_mqtt_secret_key';
 
     const isEmbeddedIframe = (window.self !== window.top);
@@ -52,6 +63,12 @@
     const nativeRemoveItem = Storage.prototype.removeItem;
     const nativeFetch = window.fetch;
 
+    // ล้างแคชดิสก์รุ่นเก่าที่ไม่ได้อ่านใช้งานออกทันทีตอนโหลดหน้าเว็บ เพื่อคืนพื้นที่ localStorage ~640 KB
+    try {
+        nativeRemoveItem.call(localStorage, 'elec_sheet_cache_2k');
+        nativeRemoveItem.call(localStorage, SHEET_CACHE_STORAGE_KEY);
+    } catch (e) {}
+
     let cachedAccountsStr = '';
     let cachedParsedAccounts = [];
     let isGroupViewFilterActive = false;
@@ -60,16 +77,49 @@
     let inFlightCloudGetCount = 0;
     let allowWriteUntilMs = 0;
     let forceManualGet = false;
-    let recentLogoutAuthCache = { user: '', token: '', ts: 0 };
+    let recentLogoutAuthCache = { user: '', token: '', workerUrl: '', ts: 0 };
+    let sharedCloudWriteChain = Promise.resolve();
     const sheetMemoryCacheMap = new Map();
+    const scopeSyncStateMap = new Map();
+    const knownSessionGasUrls = new Set([CLOUD_USER_API_URL.split('?')[0]]);
 
-    // ป้องกันป๊อปอัปแก้ไขบัญชี/ตำบลจมหลังหน้าต่างหลักใน index.html และ page2.html
+    const simSandbox = {
+        active: false, committing: false, bypassRead: false,
+        workingJson: '[]', deferredCloudLocReg: null
+    };
+
+    const ramIndex = {
+        pinsRaw: null, pinsList: [], pinsById: new Map(), hasBackboneSwitches: false,
+        delPinsRaw: null, delPinsObj: {}, knownPinUpdatedMs: new Map(),
+        pendingJsonImportMap: new Map(), topoEpoch: 1
+    };
+
+    const mqttSentPinMetaMap = new Map();
+    const mqttSentDelPinMap = new Map();
+    const mqttSentJobSigMap = new Map();
+    const lastAppliedResetMsMap = new Map();
+
+    // คิวเขียนขึ้น Cloud แบบรวมศูนย์ (ใช้ร่วมกันทั้ง Core Engine และ Concurrency Shield ป้องกัน GAS Lock ชนกัน)
+    function enqueueSharedCloudWrite(taskFn) {
+        const nextInQueue = sharedCloudWriteChain.then(taskFn, taskFn);
+        sharedCloudWriteChain = nextInQueue.catch(() => {});
+        return nextInQueue;
+    }
+
+    function decodeUrlQueryParam(rawStr) {
+        if (!rawStr) return '';
+        const plusReplaced = String(rawStr).replace(/\+/g, ' ');
+        try { return decodeURIComponent(plusReplaced); } catch (e) { return plusReplaced; }
+    }
+
+    // ป้องกันป๊อปอัปแก้ไขบัญชี/ตำบล/ล้างยอดรายเดือนจมหลังหน้าต่างหลัก
     function injectCoreModalZIndexFixes() {
         if (document.getElementById('peaCoreZIndexFixCss') || !document.head) return;
         const st = document.createElement('style');
         st.id = 'peaCoreZIndexFixCss';
         st.textContent = `
             #onlineUsersModal, #techOnlineModal { z-index: 1280 !important; }
+            #monthlyResetArchiveModal { z-index: 1460 !important; }
             #customUserEditModal, #customTambonEditModal { z-index: 1470 !important; }
             #customAlertModal, #customConfirmModal, #customPromptModal { z-index: 1480 !important; }
         `;
@@ -94,8 +144,8 @@
                 nativeSetItem.call(localStorage, 'elec_closed_jobs_registry', JSON.stringify(pruneClosedRegistryMap(reg)));
                 nativeSetItem.call(localStorage, key, val);
             } catch (e) {
-                if (key !== SHEET_CACHE_STORAGE_KEY && typeof showToast === 'function') {
-                    showToast('⚠️ ความจำเบราว์เซอร์เต็ม กรุณาสำรองข้อมูลออกเป็นไฟล์');
+                if (typeof showToast === 'function') {
+                    showToast('⚠️ ความจำเบราว์เซอร์เต็ม กรุณาส่งออก Excel หรือสำรองข้อมูล');
                 }
             }
         }
@@ -104,16 +154,166 @@
     function isSystemLocRegistryKey(k, itemObj) {
         if (!k) return true;
         const s = String(k);
-        return s === REGISTRY_LOC_KEY || s.startsWith(PM_LOC_PREFIX) || s.startsWith(CALIB_LOC_PREFIX) || Boolean(itemObj && itemObj.isSystemRegistry);
+        return s === REGISTRY_LOC_KEY ||
+               s.startsWith(PM_LOC_PREFIX) ||
+               s.startsWith(CALIB_LOC_PREFIX) ||
+               s.startsWith(JOB_RESET_META_PREFIX) ||
+               Boolean(itemObj && itemObj.isSystemRegistry);
     }
 
     // ========================================================================
-    // 1. ระบบจัดมาตรฐานกลุ่มสังกัด (กฟส.), รหัสพนักงาน/ชื่อเต็ม และสิทธิ์การใช้งาน (RBAC)
+    // 1. ระบบ Multi-Node URL Router (รองรับ 40 กฟส.), จัดมาตรฐานชื่อกลุ่ม & RBAC
     // ========================================================================
-    function getActiveCloudApiUrl() {
-        const custom = (rawStorageGet('elec_cloud_user_api_url') || '').trim();
-        if (custom && custom.startsWith('https://script.google.com/')) return custom;
+    function isValidGasExecUrl(urlStr) {
+        const s = String(urlStr || '').trim();
+        return /^https:\/\/script\.google\.com\/(?:a\/macros\/[^\/]+\/|macros\/)s\/[A-Za-z0-9_-]+\/exec\b/i.test(s);
+    }
+
+    function getMasterCloudApiUrl() {
+        const customMaster = (rawStorageGet('elec_cloud_user_api_url') || '').trim();
+        if (isValidGasExecUrl(customMaster)) return customMaster;
         return CLOUD_USER_API_URL;
+    }
+
+    function readCachedGroupNodesMap() {
+        try {
+            const primary = rawStorageGet(GROUP_NODES_MAP_KEY);
+            if (primary) return JSON.parse(primary) || {};
+            const legacy = rawStorageGet(LEGACY_GROUP_NODES_MAP_KEY);
+            if (legacy) return JSON.parse(legacy) || {};
+        } catch (e) {}
+        return {};
+    }
+
+    function writeCachedGroupNodesMap(mapObj) {
+        if (!mapObj || typeof mapObj !== 'object') return;
+        const jsonStr = JSON.stringify(mapObj);
+        rawStorageSet(GROUP_NODES_MAP_KEY, jsonStr);
+        rawStorageSet(LEGACY_GROUP_NODES_MAP_KEY, jsonStr);
+    }
+
+    function syncServerNodeRoutingMeta(dataObj, isFromLogin = false, fallbackGroupOpt = '') {
+        if (!dataObj || typeof dataObj !== 'object') return;
+        const masterClean = getMasterCloudApiUrl().split('?')[0];
+        knownSessionGasUrls.add(masterClean);
+
+        if (dataObj.groupNodes && typeof dataObj.groupNodes === 'object') {
+            try {
+                const prevMap = readCachedGroupNodesMap();
+                Object.values(prevMap || {}).forEach(v => {
+                    if (v?.customWebAppUrl) knownSessionGasUrls.add(String(v.customWebAppUrl).split('?')[0].trim());
+                });
+                Object.values(dataObj.groupNodes).forEach(v => {
+                    if (v?.customWebAppUrl) knownSessionGasUrls.add(String(v.customWebAppUrl).split('?')[0].trim());
+                });
+                writeCachedGroupNodesMap(dataObj.groupNodes);
+            } catch (e) {}
+        }
+
+        const tUrl = String(dataObj.targetApiUrl || '').trim();
+        if (isValidGasExecUrl(tUrl)) knownSessionGasUrls.add(tUrl.split('?')[0]);
+
+        // ซ่อมแผนที่โหนดรายสาขาทันทีเมื่อได้รับสัญญาณ wrongNode (รองรับทั้ง Admin และ User)
+        if (dataObj.wrongNode === true) {
+            const targetGrp = normalizePeaGroupName(dataObj.group || fallbackGroupOpt || getCurrentUserGroup());
+            if (targetGrp) {
+                try {
+                    const map = readCachedGroupNodesMap();
+                    const prevUrl = map?.[targetGrp]?.customWebAppUrl;
+                    if (prevUrl) knownSessionGasUrls.add(String(prevUrl).split('?')[0].trim());
+                    if (isValidGasExecUrl(tUrl) && tUrl.split('?')[0] !== masterClean) {
+                        map[targetGrp] = { ...(map[targetGrp] || {}), customWebAppUrl: tUrl };
+                    } else if (map[targetGrp]) {
+                        delete map[targetGrp].customWebAppUrl;
+                    }
+                    writeCachedGroupNodesMap(map);
+                } catch (e) {}
+            }
+        }
+
+        const role = (rawStorageGet('elec_app_current_role') || dataObj?.user?.role || 'user').split('::')[0].trim();
+        if (role !== 'admin') {
+            if (isFromLogin || dataObj.wrongNode === true) {
+                if (isValidGasExecUrl(tUrl)) rawStorageSet(ASSIGNED_WORKER_API_KEY, tUrl);
+                else nativeRemoveItem.call(localStorage, ASSIGNED_WORKER_API_KEY);
+            } else if (tUrl && isValidGasExecUrl(tUrl)) {
+                rawStorageSet(ASSIGNED_WORKER_API_KEY, tUrl);
+            }
+        } else if (isFromLogin) {
+            nativeRemoveItem.call(localStorage, ASSIGNED_WORKER_API_KEY);
+        }
+    }
+
+    function updateGroupNodesCache(nodesMapObj) {
+        if (nodesMapObj && typeof nodesMapObj === 'object') {
+            syncServerNodeRoutingMeta({ groupNodes: nodesMapObj }, false);
+        }
+    }
+
+    function getWorkerUrlForGroupFromCache(groupName) {
+        const cleanGrp = normalizePeaGroupName(groupName);
+        if (!cleanGrp) return '';
+        const map = readCachedGroupNodesMap();
+        const customUrl = String(map?.[cleanGrp]?.customWebAppUrl || '').trim();
+        return isValidGasExecUrl(customUrl) ? customUrl : '';
+    }
+
+    // คืนลิงก์ API ของสาขาที่ระบุโดยตรง (หากไม่มี Worker แยก จะกลับไปที่ Master เสมอ ไม่ปนกับสาขาอื่นบนแถบหัวเว็บ)
+    function getApiUrlForGroup(groupName) {
+        const cleanGrp = normalizePeaGroupName(groupName);
+        if (!cleanGrp) return getMasterCloudApiUrl();
+        const workerUrl = getWorkerUrlForGroupFromCache(cleanGrp);
+        if (workerUrl) return workerUrl;
+        const role = (rawStorageGet('elec_app_current_role') || 'user').trim();
+        if (role !== 'admin' && cleanGrp === normalizePeaGroupName(getCurrentUserGroup())) {
+            const assigned = (rawStorageGet(ASSIGNED_WORKER_API_KEY) || '').trim();
+            if (isValidGasExecUrl(assigned)) return assigned;
+        }
+        return getMasterCloudApiUrl();
+    }
+
+    function getActiveCloudApiUrl(forceMaster = false) {
+        const masterUrl = getMasterCloudApiUrl();
+        if (forceMaster) return masterUrl;
+
+        if (rawStorageGet('elec_app_logged_in') === 'true') {
+            const role = (rawStorageGet('elec_app_current_role') || 'user').trim();
+            if (role !== 'admin') {
+                return getApiUrlForGroup(getCurrentUserGroup());
+            }
+            const adminSelGrp = normalizePeaGroupName(rawStorageGet('elec_app_current_group') || '');
+            return adminSelGrp ? getApiUrlForGroup(adminSelGrp) : masterUrl;
+        }
+
+        // รองรับจังหวะกำลังกด Logout ที่ยิงอัปเดตสถานะออฟไลน์ภายใน 5 วินาทีสุดท้าย
+        if (recentLogoutAuthCache.workerUrl && (Date.now() - recentLogoutAuthCache.ts < 5000)) {
+            return recentLogoutAuthCache.workerUrl;
+        }
+        return masterUrl;
+    }
+
+    // ตรวจสอบว่า URL ที่ส่งเข้า fetch เป็นหนึ่งในโหนดของระบบ PEA Smart Grid (รวมถึงลิงก์โหนดเดิมที่เพิ่งถูกย้าย)
+    function isKnownPeaGasBaseUrl(urlOrBase) {
+        const clean = String(urlOrBase || '').split('?')[0].trim();
+        if (!clean) return false;
+        if (knownSessionGasUrls.has(clean)) return true;
+        if (clean === CLOUD_USER_API_URL.split('?')[0]) return true;
+        if (clean === getMasterCloudApiUrl().split('?')[0]) return true;
+        if (clean === getActiveCloudApiUrl(false).split('?')[0]) return true;
+        const assigned = (rawStorageGet(ASSIGNED_WORKER_API_KEY) || '').split('?')[0].trim();
+        if (assigned && clean === assigned) {
+            knownSessionGasUrls.add(clean);
+            return true;
+        }
+        if (recentLogoutAuthCache.workerUrl && clean === recentLogoutAuthCache.workerUrl.split('?')[0].trim()) return true;
+        const map = readCachedGroupNodesMap();
+        for (const v of Object.values(map || {})) {
+            if (v?.customWebAppUrl && String(v.customWebAppUrl).split('?')[0].trim() === clean) {
+                knownSessionGasUrls.add(clean);
+                return true;
+            }
+        }
+        return false;
     }
 
     function normalizePeaGroupName(rawGrp) {
@@ -196,21 +396,78 @@
     function parseAccountRecord(rawAcc) {
         const rawRole = String(rawAcc?.role || 'user');
         const parts = rawRole.split('::');
-        const parsed = {
-            username: normalizeUsernameFormat(rawAcc?.username || ''),
+        const normUser = normalizeUsernameFormat(rawAcc?.username || '');
+        const origToken = rawAcc?.sessionToken !== undefined ? String(rawAcc.sessionToken) : (parts[1] || '');
+        const isLogged = rawStorageGet('elec_app_logged_in') === 'true';
+        const isAdmin = isLogged && (rawStorageGet('elec_app_current_role') || '').trim() === 'admin';
+        const curUser = isLogged ? (rawStorageGet('elec_app_current_user') || '') : '';
+        const localToken = isLogged ? (rawStorageGet('elec_app_session_token') || '') : '';
+        const isMe = Boolean(curUser && isUsernameMatchingAccount(curUser, normUser));
+
+        let effectiveToken = origToken;
+        if (isLogged) {
+            if (isMe && localToken) effectiveToken = localToken;
+            else if (!isAdmin) effectiveToken = '';
+        }
+
+        return {
+            username: normUser,
             password: String(rawAcc?.password || '').trim(),
             role: parts[0] || 'user',
-            sessionToken: rawAcc?.sessionToken !== undefined ? rawAcc.sessionToken : (parts[1] || ''),
+            sessionToken: effectiveToken,
             displayName: rawAcc?.displayName !== undefined ? String(rawAcc.displayName).trim() : (parts[2] || '').trim()
         };
-        if (rawStorageGet('elec_app_logged_in') === 'true') {
-            const curUser = rawStorageGet('elec_app_current_user') || '';
-            const localToken = rawStorageGet('elec_app_session_token') || '';
-            if (curUser && localToken && isUsernameMatchingAccount(curUser, parsed.username)) {
-                parsed.sessionToken = localToken;
+    }
+
+    function sanitizeUserAccountsForStorage(accountsArr, explicitRoleOpt = undefined, ownPwdHashOpt = '') {
+        if (!Array.isArray(accountsArr)) return [];
+        const isLogged = explicitRoleOpt !== 'guest' && rawStorageGet('elec_app_logged_in') === 'true';
+        const effRole = explicitRoleOpt !== undefined
+            ? explicitRoleOpt
+            : (isLogged ? (rawStorageGet('elec_app_current_role') || 'user').trim() : 'guest');
+        const curUser = isLogged ? (rawStorageGet('elec_app_current_user') || '').trim() : '';
+        const localToken = isLogged ? (rawStorageGet('elec_app_session_token') || '').trim() : '';
+
+        return accountsArr.map(rawAcc => {
+            const rawRoleStr = String(rawAcc?.role || 'user');
+            const hadPackedRole = rawRoleStr.includes('::');
+            const rawParts = rawRoleStr.split('::');
+            const baseRole = rawParts[0] || 'user';
+            const origSessionToken = rawAcc?.sessionToken !== undefined ? String(rawAcc.sessionToken) : (rawParts[1] || '');
+            const dispName = rawAcc?.displayName !== undefined ? String(rawAcc.displayName).trim() : (rawParts[2] || '').trim();
+            const normUser = normalizeUsernameFormat(rawAcc?.username || '');
+            const rawPwd = String(rawAcc?.password || '').trim();
+            const isMe = Boolean(curUser && isUsernameMatchingAccount(curUser, normUser));
+
+            // สิทธิ์ Admin ต้องคง sessionToken และรหัสผ่านของบัญชีอื่นไว้ครบ เพื่อไม่ให้ saveUsers ล้างเซสชันช่างทั้งองค์กร
+            if (effRole === 'admin') {
+                const keepToken = isMe ? (localToken || origSessionToken) : origSessionToken;
+                return {
+                    ...rawAcc,
+                    username: normUser,
+                    password: rawPwd,
+                    role: hadPackedRole ? `${baseRole}::${keepToken}::${dispName}` : baseRole,
+                    sessionToken: keepToken,
+                    displayName: dispName
+                };
             }
-        }
-        return parsed;
+
+            let safeOwnPwd = '';
+            if (isMe) {
+                if (ownPwdHashOpt) safeOwnPwd = `sha256:${ownPwdHashOpt}`;
+                else if (/^sha256[:$]/i.test(rawPwd)) safeOwnPwd = rawPwd;
+            } else if (!isLogged && /^sha256[:$]/i.test(rawPwd)) {
+                safeOwnPwd = rawPwd;
+            }
+            const safeToken = isMe ? localToken : '';
+            return {
+                username: normUser,
+                password: safeOwnPwd,
+                role: hadPackedRole ? `${baseRole}::${safeToken}::${dispName}` : baseRole,
+                sessionToken: safeToken,
+                displayName: dispName
+            };
+        });
     }
 
     function getParsedUserAccounts() {
@@ -248,12 +505,18 @@
     function getValidSystemGroupsSet() {
         const set = new Set();
         getParsedUserAccounts().forEach(a => { const g = getUserGroupName(a.username); if (g) set.add(g); });
+        const nodes = readCachedGroupNodesMap();
+        Object.keys(nodes || {}).forEach(g => { const ng = normalizePeaGroupName(g); if (ng) set.add(ng); });
         return set;
     }
 
     function getCurrentUserGroup() {
         const curUser = rawStorageGet('elec_app_current_user') || '';
         const role = (rawStorageGet('elec_app_current_role') || 'user').trim();
+        // แอดมินยึดตามสาขาที่เลือกจากแถบสลับสาขาเป็นหลัก (ค่าว่าง = ดูรวมทุกสาขา) แม้รหัสแอดมินมีชื่อ กฟส. ต่อท้าย
+        if (role === 'admin') {
+            return normalizePeaGroupName(rawStorageGet('elec_app_current_group') || '');
+        }
         const direct = getUserGroupName(curUser);
         if (direct) return direct;
         const saved = normalizePeaGroupName(rawStorageGet('elec_app_current_group') || '');
@@ -262,13 +525,10 @@
         const matched = getParsedUserAccounts().find(a => isUsernameMatchingAccount(curUser, a.username) || (baseId && getUserBaseId(a.username) === baseId));
         const fromAcc = matched ? getUserGroupName(matched.username) : '';
         if (fromAcc) return fromAcc;
-        if (role !== 'admin') {
-            const lastGrp = normalizePeaGroupName(rawStorageGet(LAST_GROUP_SESSION_KEY) || '');
-            if (lastGrp && lastGrp !== '__ADMIN_ALL__') return lastGrp;
-            const validGroups = Array.from(getValidSystemGroupsSet());
-            return validGroups.length === 1 ? validGroups[0] : 'กฟส.บึง';
-        }
-        return '';
+        const lastGrp = normalizePeaGroupName(rawStorageGet(LAST_GROUP_SESSION_KEY) || '');
+        if (lastGrp && lastGrp !== '__ADMIN_ALL__') return lastGrp;
+        const validGroups = Array.from(getValidSystemGroupsSet());
+        return validGroups.length === 1 ? validGroups[0] : 'กฟส.บึง';
     }
 
     function getJobGroupName(job) {
@@ -299,7 +559,11 @@
         return r === 'admin' || r === 'user';
     }
     function canCurrentUserSeeJob(job) {
-        if ((rawStorageGet('elec_app_current_role') || 'user') === 'admin') return true;
+        if ((rawStorageGet('elec_app_current_role') || 'user') === 'admin') {
+            const selGrp = normalizePeaGroupName(rawStorageGet('elec_app_current_group') || '');
+            if (!selGrp) return true;
+            return selGrp === normalizePeaGroupName(getJobGroupName(job) || 'กฟส.บึง');
+        }
         const myGrp = normalizePeaGroupName(getCurrentUserGroup() || 'กฟส.บึง');
         return myGrp === normalizePeaGroupName(getJobGroupName(job) || 'กฟส.บึง');
     }
@@ -320,7 +584,7 @@
     }
 
     // ========================================================================
-    // 2. กล่องแจ้งเตือนมาตรฐาน (z-[1480] ไม่ถูกบัง) & ส่งออกตารางคืนแรมปลอดภัย
+    // 2. กล่องแจ้งเตือนมาตรฐาน (z-[1480]) & เครื่องมือส่งออกไฟล์ตาราง
     // ========================================================================
     function showToast(msg) {
         const t = document.getElementById('toast');
@@ -386,13 +650,28 @@
         if (navigator.clipboard && window.isSecureContext) navigator.clipboard.writeText(text).then(() => showToast(successMsg)).catch(() => fallbackCopy(text, successMsg));
         else fallbackCopy(text, successMsg);
     }
+
+    let coreXlsxLoadingPromise = null;
     function ensureXlsxLibraryLoaded() {
-        return new Promise((resolve) => {
-            if (typeof XLSX !== 'undefined') return resolve(true);
-            const s = document.createElement('script'); s.src = 'https://cdn.jsdelivr.net/npm/xlsx@0.18.5/dist/xlsx.full.min.js';
-            s.onload = () => resolve(true); s.onerror = () => resolve(false); document.head.appendChild(s);
+        if (typeof XLSX !== 'undefined') return Promise.resolve(true);
+        if (coreXlsxLoadingPromise) return coreXlsxLoadingPromise;
+        const tryLoad = (url) => new Promise((resolve) => {
+            const s = document.createElement('script');
+            const timer = setTimeout(() => { s.onload = s.onerror = null; resolve(false); }, 8000);
+            s.src = url; s.async = true;
+            s.onload = () => { clearTimeout(timer); resolve(typeof XLSX !== 'undefined'); };
+            s.onerror = () => { clearTimeout(timer); resolve(false); };
+            document.head.appendChild(s);
         });
+        coreXlsxLoadingPromise = (async () => {
+            if (await tryLoad('https://cdn.jsdelivr.net/npm/xlsx@0.18.5/dist/xlsx.full.min.js')) return true;
+            if (await tryLoad('https://cdnjs.cloudflare.com/ajax/libs/xlsx/0.18.5/xlsx.full.min.js')) return true;
+            coreXlsxLoadingPromise = null;
+            return false;
+        })();
+        return coreXlsxLoadingPromise;
     }
+
     function downloadCsvFallback(headers, rows, filename) {
         const esc = (v) => `"${String(v ?? '').replace(/"/g, '""')}"`;
         const csv = '\uFEFF' + [headers.map(esc).join(','), ...rows.map(r => r.map(esc).join(','))].join('\r\n');
@@ -404,21 +683,245 @@
     }
 
     // ========================================================================
-    // 3. ระบบ Storage Bus รวมศูนย์, Single-Pass RAM Index, IndexedDB Stats & Sandbox
+    // 3. ระบบตรวจสอบสถานะใบงาน, เวลา GMT+7 แม่นยำ & เพดาน 500 ใบแบบล็อกงานค้าง
     // ========================================================================
-    const simSandbox = {
-        active: false, committing: false, bypassRead: false,
-        workingJson: '[]', deferredCloudLocReg: null
-    };
+    function isAutoGeneratedFakeClosure(rep) {
+        if (!rep) return false;
+        if (rep.realCause === 'ปิดงานโดยผู้ใช้งานทั่วไป' && rep.actionTaken === 'ดำเนินการเสร็จสิ้นจากระบบหลัก') return true;
+        return rep.status === 'แก้ไขเสร็จสิ้น (ปิดงานแล้ว)' || rep.updatedAt === '1970-01-01T00:00:00.000Z';
+    }
 
-    const ramIndex = {
-        pinsRaw: null, pinsList: [], pinsById: new Map(), hasBackboneSwitches: false,
-        delPinsRaw: null, delPinsObj: {}, knownPinUpdatedMs: new Map(),
-        pendingJsonImportMap: new Map(), topoEpoch: 1
-    };
+    // คำนวณเวลาไทยยึด GMT+7 ตายตัวตรงกับ Code.gs 100% รองรับมิลลิวินาที .SSS และไม่เพี้ยนตาม Timezone เครื่อง
+    function parseThaiOrIsoDateMs(rawVal) {
+        if (!rawVal || rawVal === true) return 0;
+        if (typeof rawVal === 'number') return isNaN(rawVal) ? 0 : rawVal;
+        const s = String(rawVal).trim();
+        if (!s || s === '-') return 0;
+        if (/^\d{10,15}$/.test(s)) {
+            const numTs = s.length === 10 ? Number(s) * 1000 : Number(s);
+            return (!isNaN(numTs) && numTs > 0) ? numTs : 0;
+        }
+        const th = s.match(/^(\d{1,2})[\/\-](\d{1,2})[\/\-](\d{4}|\d{2})(?!\d)(?:[,\s|\-]+(?:เวลา\s*)?(\d{1,2})[:.](\d{1,2})(?:[:.](\d{1,2})(?:\.(\d+))?)?)?/);
+        if (th) {
+            let d = parseInt(th[1], 10) || 1;
+            let m = parseInt(th[2], 10) || 1;
+            if (m > 12 && d <= 12) { const tmp = d; d = m; m = tmp; }
+            let yr = parseInt(th[3], 10) || 2569;
+            if (yr < 100) yr += (yr >= 45 ? 1957 : 2000);
+            else if (yr > 2400) yr -= 543;
+            let hr = parseInt(th[4] || '0', 10);
+            if (/\bPM\b/i.test(s) && hr < 12) hr += 12;
+            else if (/\bAM\b/i.test(s) && hr === 12) hr = 0;
+            const msSub = th[7] ? parseInt((th[7] + '00').substring(0, 3), 10) : 0;
+            const ms = Date.UTC(
+                yr, m - 1, d,
+                hr, parseInt(th[5] || '0', 10), parseInt(th[6] || '0', 10), msSub || 0
+            ) - (7 * 3600 * 1000);
+            if (!isNaN(ms) && ms > 0) return ms;
+        }
+        const isoNoTz = s.match(/^(\d{4})-(\d{1,2})-(\d{1,2})(?:[T\s](\d{1,2})[:.](\d{1,2})(?:[:.](\d{1,2})(?:\.(\d{1,3}))?)?)?$/);
+        if (isoNoTz) {
+            let yr2 = parseInt(isoNoTz[1], 10);
+            if (yr2 > 2400) yr2 -= 543;
+            const msSub2 = isoNoTz[7] ? parseInt((isoNoTz[7] + '00').substring(0, 3), 10) : 0;
+            const ms2 = Date.UTC(
+                yr2, (parseInt(isoNoTz[2], 10) || 1) - 1, parseInt(isoNoTz[3], 10) || 1,
+                parseInt(isoNoTz[4] || '0', 10), parseInt(isoNoTz[5] || '0', 10), parseInt(isoNoTz[6] || '0', 10), msSub2 || 0
+            ) - (7 * 3600 * 1000);
+            if (!isNaN(ms2) && ms2 > 0) return ms2;
+        }
+        const t = new Date(s).getTime();
+        return isNaN(t) ? 0 : t;
+    }
 
-    const mqttSentPinMetaMap = new Map();
+    function parseJobTimeMs(item) {
+        if (!item) return 0;
+        if (item.createdAtMs && Number(item.createdAtMs) > 0) return Number(item.createdAtMs);
+        if (item.timestamp) { const t = parseThaiOrIsoDateMs(item.timestamp); if (t > 0) return t; }
+        if (item.dateTimeSaved) { const d = parseThaiOrIsoDateMs(item.dateTimeSaved); if (d > 0) return d; }
+        return 0;
+    }
 
+    function isJobCompletedShared(item, closedRegOpt = null) {
+        if (!item || typeof item !== 'object' || item.jobType === 'tech_loc' || item.dateTimeSaved === 'TECH_LOC_REGISTRY') {
+            return false;
+        }
+        const rk = item.jobType === 'fault' ? (item.timestamp || '') : (item.dateTimeSaved || item.timestamp || '');
+        const directRep = (item.techReport && !isAutoGeneratedFakeClosure(item.techReport)) ? item.techReport : null;
+        const regRep = (!directRep && rk && closedRegOpt && closedRegOpt[rk] && !isAutoGeneratedFakeClosure(closedRegOpt[rk]))
+            ? closedRegOpt[rk]
+            : null;
+        const rep = directRep || regRep;
+
+        const reopenMs = parseThaiOrIsoDateMs(item.reopenedAt);
+        if (reopenMs > 0) {
+            const repMs = rep ? parseThaiOrIsoDateMs(rep.updatedAt) : 0;
+            if (!rep || repMs <= 0 || reopenMs > repMs) return false;
+        }
+        if (rep && String(rep.status || '').includes('เสร็จสิ้น')) return true;
+        if (!reopenMs && typeof item.formattedText === 'string' &&
+            item.formattedText.includes('--- 🛠️ ผลตรวจสอบหน้างาน ---') &&
+            item.formattedText.includes('เสร็จสิ้น')) {
+            return true;
+        }
+        return false;
+    }
+
+    function isExpiredOutageJob(item, isFaultJob = false, closedRegOpt = null) {
+        if (!item || isFaultJob || item.jobType === 'fault' || item.jobType === 'tech_loc') return false;
+        // กฎนิรภัย: ห้ามลบใบงานที่ยังไม่แก้ไขเสร็จสิ้นเด็ดขาด
+        if (!isJobCompletedShared(item, closedRegOpt)) return false;
+        const ms = parseJobTimeMs(item);
+        return ms > 0 && (Date.now() - ms > MAX_OUTAGE_RETENTION_MS);
+    }
+
+    // สงวนใบงานที่รอแก้ไข/กำลังเดินทางไว้ครบ 100% ก่อนเสมอ แล้วเติมงานเสร็จสิ้นล่าสุดจนครบเพดาน 500 ใบ
+    function capJobsListPreservePending(jobsArr, isFaultJob = false, closedRegOpt = null, maxCap = MAX_JOBS_PER_TYPE) {
+        if (!Array.isArray(jobsArr)) return [];
+        const effClosed = closedRegOpt || JSON.parse(rawStorageGet('elec_closed_jobs_registry') || '{}');
+        const pending = [];
+        const completed = [];
+
+        jobsArr.forEach(it => {
+            if (!it || isExpiredOutageJob(it, isFaultJob, effClosed)) return;
+            const tagged = isFaultJob ? { ...it, jobType: 'fault' } : it;
+            if (isJobCompletedShared(tagged, effClosed)) completed.push(it);
+            else pending.push(it);
+        });
+
+        const byNewest = (a, b) => parseJobTimeMs(b) - parseJobTimeMs(a);
+        pending.sort(byNewest);
+        completed.sort(byNewest);
+
+        const remainSlots = Math.max(0, (Number(maxCap) || MAX_JOBS_PER_TYPE) - pending.length);
+        const combined = pending.concat(completed.slice(0, remainSlots));
+        combined.sort(byNewest);
+        return combined;
+    }
+
+    function makeScopedJobSigKey(groupName, isFault, rawKey) {
+        if (!rawKey) return '';
+        const cleanGrp = normalizePeaGroupName(groupName || 'กฟส.บึง') || 'กฟส.บึง';
+        return `${cleanGrp}::${isFault ? 'F_' : 'O_'}${rawKey}`;
+    }
+
+    // ล้างเฉพาะใบงานที่แก้ไขเสร็จสิ้นก่อนเวลา Reset ออกจากเครื่องอัตโนมัติ พร้อมกวาด closedReg กำพร้าอย่างปลอดภัย
+    function applyJobResetMetaToLocalStorage(resetMetaObj) {
+        if (!resetMetaObj || typeof resetMetaObj !== 'object') return false;
+        const resetMs = Number(resetMetaObj.lastResetAtMs || 0);
+        if (resetMs <= 0) return false;
+
+        const targetGrp = normalizePeaGroupName(resetMetaObj.group || getCurrentUserGroup() || 'กฟส.บึง') || 'กฟส.บึง';
+        const scope = String(resetMetaObj.lastScope || 'all').toLowerCase();
+        let closedReg = {};
+        try { closedReg = JSON.parse(rawStorageGet('elec_closed_jobs_registry') || '{}') || {}; } catch (e) {}
+
+        let outChanged = false;
+        let fltChanged = false;
+        let closedChanged = false;
+        const survivingJobKeys = new Set();
+
+        const sweepStorageKey = (sk, isFault) => {
+            let arr = [];
+            try { arr = JSON.parse(rawStorageGet(sk) || '[]'); } catch (e) { return false; }
+            if (!Array.isArray(arr) || !arr.length) return false;
+
+            const skipScope = (scope === 'outage' && isFault) || (scope === 'fault' && !isFault);
+            if (skipScope) {
+                arr.forEach(it => {
+                    const rk = isFault ? it?.timestamp : it?.dateTimeSaved;
+                    if (rk) survivingJobKeys.add(rk);
+                });
+                return false;
+            }
+
+            const kept = arr.filter(it => {
+                if (!it) return false;
+                const rk = isFault ? it.timestamp : it.dateTimeSaved;
+                const itemGrp = normalizePeaGroupName(getJobGroupName(it) || 'กฟส.บึง') || 'กฟส.บึง';
+                if (itemGrp !== targetGrp) {
+                    if (rk) survivingJobKeys.add(rk);
+                    return true;
+                }
+
+                const checkObj = isFault ? { ...it, jobType: 'fault' } : it;
+                if (!isJobCompletedShared(checkObj, closedReg)) {
+                    if (rk) survivingJobKeys.add(rk);
+                    return true;
+                }
+
+                const rep = it.techReport || (rk ? closedReg[rk] : null);
+                const latestTouchMs = Math.max(
+                    parseJobTimeMs(it),
+                    parseThaiOrIsoDateMs(it.editedAt),
+                    parseThaiOrIsoDateMs(it.reopenedAt),
+                    parseThaiOrIsoDateMs(rep?.updatedAt),
+                    Number(it.restoredAtMs || 0)
+                );
+                if (latestTouchMs > 0 && latestTouchMs < (resetMs - 1500)) {
+                    if (rk && closedReg[rk]) {
+                        delete closedReg[rk];
+                        closedChanged = true;
+                    }
+                    mqttSentJobSigMap.delete(makeScopedJobSigKey(itemGrp, isFault, rk));
+                    return false;
+                }
+                if (rk) survivingJobKeys.add(rk);
+                return true;
+            });
+
+            if (kept.length !== arr.length) {
+                rawStorageSet(sk, JSON.stringify(kept));
+                return true;
+            }
+            return false;
+        };
+
+        outChanged = sweepStorageKey('elecReportsComplete_all', false);
+        fltChanged = sweepStorageKey('fault_reports_all', true);
+
+        Object.keys(closedReg).forEach(ck => {
+            if (survivingJobKeys.has(ck)) return;
+            const entry = closedReg[ck];
+            const entryGrp = normalizePeaGroupName(entry?.ownerGroup || getUserGroupName(entry?.inspector || '') || '');
+            if (isCurrentUserAdmin()) {
+                if (!entryGrp || entryGrp !== targetGrp) return;
+            } else if (entryGrp && entryGrp !== targetGrp) {
+                return;
+            }
+            const isFKey = entry?.jobType ? entry.jobType === 'fault' : /^\d{4}-\d{2}-\d{2}T/.test(ck);
+            if (scope === 'outage' && isFKey) return;
+            if (scope === 'fault' && !isFKey) return;
+            const repMs = parseThaiOrIsoDateMs(entry?.updatedAt);
+            if (repMs > 0 && repMs < (resetMs - 1500)) {
+                delete closedReg[ck];
+                closedChanged = true;
+            }
+        });
+
+        if (closedChanged) {
+            rawStorageSet('elec_closed_jobs_registry', JSON.stringify(pruneClosedRegistryMap(closedReg)));
+        }
+        if (outChanged || fltChanged || closedChanged) {
+            invalidateSheetCaches();
+            if (outChanged) scheduleRealtimeRefresh('elecReportsComplete_all');
+            if (fltChanged) scheduleRealtimeRefresh('fault_reports_all');
+            if (closedChanged) scheduleRealtimeRefresh('elec_closed_jobs_registry');
+            return true;
+        }
+        return false;
+    }
+
+    function getBranchJobResetMeta(groupNameOpt) {
+        const grp = normalizePeaGroupName(groupNameOpt || getCurrentUserGroup() || 'กฟส.บึง') || 'กฟส.บึง';
+        const locMap = getTechLocationsMap();
+        return locMap[JOB_RESET_META_PREFIX + grp] || null;
+    }
+    // ===== จบพาทที่ 1 / 3 ของไฟล์ shared-core.js (v6.9.8) =====
+        // ===== เริ่มพาทที่ 2 / 3 ของไฟล์ shared-core.js (v6.9.8 — วางต่อจากพาทที่ 1) =====
+    // ========================================================================
+    // 4. ระบบ Storage Bus รวมศูนย์, Single-Pass RAM Index, IndexedDB Stats & Sandbox
+    // ========================================================================
     function seedMqttPinBaseline(pinsArr) {
         if (!Array.isArray(pinsArr) || simSandbox.active) return;
         mqttSentPinMetaMap.clear();
@@ -431,6 +934,14 @@
         });
     }
 
+    function seedMqttDelPinBaseline(delObj) {
+        if (!delObj || typeof delObj !== 'object' || simSandbox.active) return;
+        mqttSentDelPinMap.clear();
+        Object.entries(delObj).forEach(([pid, iso]) => {
+            if (pid && iso) mqttSentDelPinMap.set(pid, String(iso));
+        });
+    }
+
     function updateRamPinsFromList(list, jsonStr) {
         ramIndex.pinsRaw = jsonStr;
         ramIndex.pinsList = Array.isArray(list) ? list : [];
@@ -440,7 +951,7 @@
         ramIndex.pinsList.forEach(p => {
             if (!p || !p.id) return;
             ramIndex.pinsById.set(p.id, p);
-            const ms = new Date(p.updatedAt || 0).getTime() || 0;
+            const ms = parseThaiOrIsoDateMs(p.updatedAt);
             if (ms > (ramIndex.knownPinUpdatedMs.get(p.id) || 0)) ramIndex.knownPinUpdatedMs.set(p.id, ms);
             const t = p.scadaNode?.t;
             if (t === 'RC' || t === 'CB' || t === 'VB' || t === 'VS' || t === 'VSC' || t === 'S' || t === 'GEN') {
@@ -473,7 +984,7 @@
 
     function slimGroupBackupsJson(rawStr) {
         try {
-            if (!rawStr || rawStr.length <= 16000) return rawStr;
+            if (!rawStr || rawStr.length <= 16000) return rawStr || '{}';
             const mapObj = JSON.parse(rawStr);
             Object.keys(mapObj).forEach(grp => {
                 const b = mapObj[grp];
@@ -488,6 +999,25 @@
             });
             return JSON.stringify(mapObj);
         } catch (e) { return '{}'; }
+    }
+
+    // คัดกรองก้อนข้อมูลสำรองเฉพาะสาขาเป้าหมาย ป้องกันการสลับสาขาแล้วเผลอส่งคำสั่งล้างแท็บ Backups ของสาขาอื่น
+    function filterBackupsJsonForGroup(rawBkStr, groupName) {
+        const cleanGrp = normalizePeaGroupName(groupName);
+        const slimmed = slimGroupBackupsJson(rawBkStr || '{}');
+        if (!cleanGrp) return slimmed;
+        try {
+            const mapObj = JSON.parse(slimmed || '{}');
+            const scoped = {};
+            Object.keys(mapObj || {}).forEach(bkGrp => {
+                if ((normalizePeaGroupName(bkGrp) || bkGrp) === cleanGrp && mapObj[bkGrp]) {
+                    scoped[cleanGrp] = mapObj[bkGrp];
+                }
+            });
+            return JSON.stringify(scoped);
+        } catch (e) {
+            return '{}';
+        }
     }
 
     function trimAuditLogsForSheetQuota(logsArr) {
@@ -507,100 +1037,103 @@
         const now = Date.now();
         const entries = Object.entries(rawMap)
             .map(([jk, v]) => {
-                const ts = typeof v === 'number' ? v : (/^\d+$/.test(String(v || '')) ? Number(v) : (v === true ? now : (new Date(v || 0).getTime() || 0)));
+                const ts = typeof v === 'number' ? v : (/^\d+$/.test(String(v || '')) ? Number(v) : (v === true ? now : parseThaiOrIsoDateMs(v)));
                 return [jk, ts];
             })
             .filter(([jk, ts]) => Boolean(jk) && ts > 0 && (now - ts < MAX_REGISTRY_AGE_MS))
             .sort((a, b) => b[1] - a[1])
-            .slice(0, 300);
+            .slice(0, MAX_DELETED_REGISTRY_ENTRIES);
         return Object.fromEntries(entries);
+    }
+
+    function extractLocItemBranchGroup(k, v) {
+        const s = String(k || '');
+        if (s.startsWith(PM_LOC_PREFIX)) return normalizePeaGroupName(s.slice(PM_LOC_PREFIX.length) || v?.group);
+        if (s.startsWith(CALIB_LOC_PREFIX)) return normalizePeaGroupName(s.slice(CALIB_LOC_PREFIX.length) || v?.group);
+        if (s.startsWith(JOB_RESET_META_PREFIX)) return normalizePeaGroupName(s.slice(JOB_RESET_META_PREFIX.length) || v?.group);
+        const directGrp = normalizePeaGroupName(v?.group || getUserGroupName(s) || getUserGroupName(v?.username));
+        if (directGrp) return directGrp;
+
+        const curUser = (rawStorageGet('elec_app_current_user') || '').trim();
+        if (curUser && (isUsernameMatchingAccount(s, curUser) || (v?.username && isUsernameMatchingAccount(v.username, curUser)))) {
+            const myGrp = normalizePeaGroupName(getCurrentUserGroup());
+            if (myGrp) return myGrp;
+        }
+
+        const accounts = getParsedUserAccounts();
+        if (accounts.length > 0) {
+            const baseCandidate = getUserBaseId(v?.username || s);
+            const matched = accounts.find(a =>
+                (s && isUsernameMatchingAccount(s, a.username)) ||
+                (v?.username && isUsernameMatchingAccount(v.username, a.username)) ||
+                (baseCandidate && getUserBaseId(a.username) === baseCandidate)
+            );
+            if (matched) {
+                const accGrp = getUserGroupName(matched.username);
+                if (accGrp) return accGrp;
+            }
+        }
+        return '';
     }
 
     function pruneTechLocationsForSheetQuota(locMapObj) {
         if (!locMapObj || typeof locMapObj !== 'object') return {};
         const now = Date.now();
+        const isLogged = rawStorageGet('elec_app_logged_in') === 'true';
+        const isAdmin = isLogged && (rawStorageGet('elec_app_current_role') || 'user').trim() === 'admin';
+        const strictBranch = (isLogged && !isAdmin)
+            ? (normalizePeaGroupName(getCurrentUserGroup() || 'กฟส.บึง') || 'กฟส.บึง')
+            : '';
+        const hasLoadedAccounts = getParsedUserAccounts().length > 0;
         const out = {};
         Object.entries(locMapObj).forEach(([k, v]) => {
             if (!k || !v || typeof v !== 'object') return;
+            if (k === REGISTRY_LOC_KEY) { out[k] = v; return; }
+            if (strictBranch) {
+                const resolvedGrp = extractLocItemBranchGroup(k, v);
+                if (resolvedGrp && resolvedGrp !== strictBranch) return;
+                if (!resolvedGrp && hasLoadedAccounts && strictBranch !== 'กฟส.บึง') return;
+            }
             if (isSystemLocRegistryKey(k, v)) { out[k] = v; return; }
-            const seenMs = new Date(v.lastSeenAt || v.updatedAt || 0).getTime() || 0;
+            const seenMs = parseThaiOrIsoDateMs(v.lastSeenAt || v.updatedAt);
             if (seenMs > 0 && (now - seenMs > MAX_STALE_LOC_AGE_MS) && v.isOnline === false) return;
             out[k] = v;
         });
-        if (JSON.stringify(out).length > 40000) {
+        if (JSON.stringify(out).length > 42000) {
             const techKeys = Object.keys(out).filter(k => !isSystemLocRegistryKey(k, out[k]))
-                .sort((a, b) => (new Date(out[a]?.lastSeenAt || 0).getTime() || 0) - (new Date(out[b]?.lastSeenAt || 0).getTime() || 0));
-            while (techKeys.length > 15 && JSON.stringify(out).length > 40000) {
+                .sort((a, b) => parseThaiOrIsoDateMs(out[a]?.lastSeenAt) - parseThaiOrIsoDateMs(out[b]?.lastSeenAt));
+            while (techKeys.length > 15 && JSON.stringify(out).length > 42000) {
                 delete out[techKeys.shift()];
             }
         }
         return out;
     }
 
-        function parseThaiOrIsoDateMs(rawVal) {
-        if (!rawVal) return 0;
-        if (typeof rawVal === 'number') return isNaN(rawVal) ? 0 : rawVal;
-        const s = String(rawVal).trim();
-        if (!s || s === '-') return 0;
-        const th = s.match(/^(\d{1,2})[\/\-](\d{1,2})[\/\-](\d{4})(?:\s+(\d{1,2})[:.](\d{1,2})(?:[:.](\d{1,2}))?)?/);
-        if (th) {
-            let yr = parseInt(th[3], 10) || 2569;
-            if (yr > 2400) yr -= 543;
-            const ms = new Date(
-                yr, (parseInt(th[2], 10) || 1) - 1, parseInt(th[1], 10) || 1,
-                parseInt(th[4] || '0', 10), parseInt(th[5] || '0', 10), parseInt(th[6] || '0', 10)
-            ).getTime();
-            if (!isNaN(ms) && ms > 0) return ms;
-        }
-        const isoD = s.match(/^(\d{4})-(\d{1,2})-(\d{1,2})$/);
-        if (isoD) {
-            let yr2 = parseInt(isoD[1], 10);
-            if (yr2 > 2400) yr2 -= 543;
-            const ms2 = new Date(yr2, parseInt(isoD[2], 10) - 1, parseInt(isoD[3], 10)).getTime();
-            if (!isNaN(ms2) && ms2 > 0) return ms2;
-        }
-        const t = new Date(s).getTime();
-        return isNaN(t) ? 0 : t;
-    }
-
-    function parseJobTimeMs(item) {
-        if (!item) return 0;
-        if (item.createdAtMs && Number(item.createdAtMs) > 0) return Number(item.createdAtMs);
-        if (item.timestamp) { const t = parseThaiOrIsoDateMs(item.timestamp); if (t > 0) return t; }
-        if (item.dateTimeSaved) { const d = parseThaiOrIsoDateMs(item.dateTimeSaved); if (d > 0) return d; }
-        return 0;
-    }
-
-    function isExpiredOutageJob(item, isFaultJob = false) {
-        if (!item || isFaultJob || item.jobType === 'fault' || item.jobType === 'tech_loc') return false;
-        const ms = parseJobTimeMs(item);
-        return ms > 0 && (Date.now() - ms > MAX_OUTAGE_RETENTION_MS);
-    }
-
-    function sanitizePinsBeforeWrite(rawValStr, updateRamNow = false) {
+    function sanitizePinsBeforeWrite(rawValStr, updateRamNow = false, allowStorageMutation = true, defaultGroupOpt = '') {
         try {
             const parsed = JSON.parse(rawValStr);
             if (!Array.isArray(parsed)) return rawValStr;
             refreshRamDelPinsIndex();
             const delMap = { ...(ramIndex.delPinsObj || {}) };
             const isLogged = rawStorageGet('elec_app_logged_in') === 'true';
-            const isAdmin = isLogged && (rawStorageGet('elec_app_current_role') || 'user') === 'admin';
+            const isAdmin = isLogged && (rawStorageGet('elec_app_current_role') || 'user').trim() === 'admin';
             const activeMyGrp = (isLogged && !isAdmin) ? (normalizePeaGroupName(getCurrentUserGroup() || 'กฟส.บึง') || 'กฟส.บึง') : '';
+            const fallbackPinGrp = normalizePeaGroupName(defaultGroupOpt || getCurrentUserGroup() || 'กฟส.บึง') || 'กฟส.บึง';
             let delMapChanged = false;
 
             const byId = new Map();
             parsed.forEach(p => {
                 if (!p || !p.id) return;
-                p.ownerGroup = normalizePeaGroupName(p.ownerGroup || (p.ownerUser ? getUserGroupName(p.ownerUser) : '') || 'กฟส.บึง') || 'กฟส.บึง';
+                p.ownerGroup = normalizePeaGroupName(p.ownerGroup || (p.ownerUser ? getUserGroupName(p.ownerUser) : '') || fallbackPinGrp) || 'กฟส.บึง';
                 if (activeMyGrp && p.ownerGroup !== activeMyGrp) return;
 
-                const pMs = new Date(p.updatedAt || 0).getTime() || 0;
+                const pMs = parseThaiOrIsoDateMs(p.updatedAt);
                 if (!simSandbox.active && delMap[p.id]) {
-                    const dMs = new Date(delMap[p.id]).getTime() || 0;
+                    const dMs = parseThaiOrIsoDateMs(delMap[p.id]);
                     if (pMs > dMs) { delete delMap[p.id]; delMapChanged = true; }
                     else return;
                 }
-                if (ramIndex.pendingJsonImportMap.size > 0) {
+                if (allowStorageMutation && ramIndex.pendingJsonImportMap.size > 0) {
                     const locK = `LOC:${String(p.name || '').trim().toLowerCase()}__${Number(p.lat || 0).toFixed(5)}__${Number(p.lon || 0).toFixed(5)}`;
                     const ov = ramIndex.pendingJsonImportMap.get('ID:' + p.id) || ramIndex.pendingJsonImportMap.get(locK);
                     if (ov) {
@@ -613,10 +1146,10 @@
                     p.pinColor = p.scadaNode?.col ? hexToClosestPinColorKey(p.scadaNode.col) : 'green';
                 }
                 const ex = byId.get(p.id);
-                if (!ex || pMs >= (new Date(ex.updatedAt || 0).getTime() || 0)) byId.set(p.id, p);
+                if (!ex || pMs >= parseThaiOrIsoDateMs(ex.updatedAt)) byId.set(p.id, p);
             });
 
-            if (delMapChanged && !simSandbox.active) {
+            if (allowStorageMutation && delMapChanged && !simSandbox.active) {
                 const delStr = JSON.stringify(delMap);
                 rawStorageSet('elec_deleted_labeled_places_map', delStr);
                 ramIndex.delPinsRaw = delStr;
@@ -626,7 +1159,7 @@
             const list = Array.from(byId.values());
             const seenLocKeys = new Map();
             list.forEach(p => {
-                const grp = p.ownerGroup || 'กฟส.บึง';
+                const grp = p.ownerGroup || fallbackPinGrp;
                 const lat5 = Number(p.lat || 0).toFixed(5), lon5 = Number(p.lon || 0).toFixed(5);
                 let locK = `${grp}__${String(p.name || '').trim().toLowerCase()}__${lat5}__${lon5}`;
                 if (seenLocKeys.has(locK) && seenLocKeys.get(locK) !== p.id) {
@@ -651,7 +1184,9 @@
             if (simSandbox.active && !simSandbox.bypassRead && key === 'elec_labeled_places_list') return simSandbox.workingJson;
             if (isGroupViewFilterActive && (key === 'elecReportsComplete_all' || key === 'fault_reports_all')) {
                 const raw = nativeGetItem.call(this, key);
-                if ((nativeGetItem.call(this, 'elec_app_current_role') || 'user') === 'admin') return raw;
+                const isAdmin = (nativeGetItem.call(this, 'elec_app_current_role') || 'user') === 'admin';
+                const adminSelGrp = isAdmin ? normalizePeaGroupName(nativeGetItem.call(this, 'elec_app_current_group') || '') : '';
+                if (isAdmin && !adminSelGrp) return raw;
                 try { return JSON.stringify(JSON.parse(raw || '[]').filter(canCurrentUserSeeJob)); } catch (e) { return raw; }
             }
         }
@@ -662,18 +1197,20 @@
         if (this !== localStorage || typeof value !== 'string') return nativeSetItem.apply(this, arguments);
 
         if (simSandbox.active && !simSandbox.committing && key === 'elec_labeled_places_list') {
-            if (inFlightCloudGetCount > 0) return;
-            simSandbox.workingJson = sanitizePinsBeforeWrite(value, true);
+            simSandbox.workingJson = sanitizePinsBeforeWrite(value, true, true);
             return;
         }
 
-        const prevVal = LOCAL_WATCHED_KEYS.has(key) ? rawStorageGet(key) : null;
+        const prevVal = (LOCAL_WATCHED_KEYS.has(key) || key === 'elec_app_current_group') ? rawStorageGet(key) : null;
 
         if (!isInternalSanitizing) {
             isInternalSanitizing = true;
             try {
-                if (key === 'elec_labeled_places_list') {
-                    value = sanitizePinsBeforeWrite(value, true);
+                if (key === 'elec_user_accounts') {
+                    cachedAccountsStr = '';
+                    value = JSON.stringify(sanitizeUserAccountsForStorage(JSON.parse(value || '[]')));
+                } else if (key === 'elec_labeled_places_list') {
+                    value = sanitizePinsBeforeWrite(value, true, true);
                 } else if (key === 'elec_deleted_labeled_places_map') {
                     const prevDel = JSON.parse(rawStorageGet('elec_deleted_labeled_places_map') || '{}');
                     const nextDel = JSON.parse(value || '{}');
@@ -681,19 +1218,19 @@
                     Object.keys(nextDel).forEach(id => {
                         if (!prevDel[id]) {
                             const pinMs = ramIndex.knownPinUpdatedMs.get(id) || 0;
-                            const delMs = new Date(nextDel[id] || 0).getTime() || 0;
+                            const delMs = parseThaiOrIsoDateMs(nextDel[id]);
                             if (pinMs > 0 && delMs <= pinMs) nextDel[id] = new Date(pinMs + 500).toISOString();
                         }
                     });
                     const entries = Object.entries(nextDel)
-                        .filter(([id, iso]) => { if (!id) return false; const t = new Date(iso).getTime(); return isNaN(t) || (now - t <= MAX_REGISTRY_AGE_MS); })
-                        .sort((a, b) => (new Date(b[1] || 0).getTime() || 0) - (new Date(a[1] || 0).getTime() || 0))
+                        .filter(([id, iso]) => { if (!id) return false; const t = parseThaiOrIsoDateMs(iso); return t <= 0 || (now - t <= MAX_REGISTRY_AGE_MS); })
+                        .sort((a, b) => parseThaiOrIsoDateMs(b[1]) - parseThaiOrIsoDateMs(a[1]))
                         .slice(0, 2000);
                     const cleanDelObj = Object.fromEntries(entries);
                     value = JSON.stringify(cleanDelObj);
                     if (!simSandbox.active) {
                         const curPins = ramIndex.pinsRaw ? ramIndex.pinsList : JSON.parse(rawStorageGet('elec_labeled_places_list') || '[]');
-                        const surviving = curPins.filter(p => p?.id && (!cleanDelObj[p.id] || (new Date(p.updatedAt || 0).getTime() || 0) > (new Date(cleanDelObj[p.id]).getTime() || 0)));
+                        const surviving = curPins.filter(p => p?.id && (!cleanDelObj[p.id] || parseThaiOrIsoDateMs(p.updatedAt) > parseThaiOrIsoDateMs(cleanDelObj[p.id])));
                         if (surviving.length !== curPins.length) {
                             const sStr = JSON.stringify(surviving);
                             rawStorageSet('elec_labeled_places_list', sStr);
@@ -705,20 +1242,25 @@
                 } else if (key === 'elec_cloud_group_backups_map') {
                     value = slimGroupBackupsJson(value);
                 } else if (key === 'elec_deleted_jobs_registry') {
+                    const closedRegSnap = JSON.parse(rawStorageGet('elec_closed_jobs_registry') || '{}');
                     const mergedDelJobs = pruneDeletedJobsMap({ ...JSON.parse(rawStorageGet('elec_deleted_jobs_registry') || '{}'), ...JSON.parse(value || '{}') });
                     value = JSON.stringify(mergedDelJobs);
                     ['elecReportsComplete_all', 'fault_reports_all'].forEach(sk => {
                         const isF = (sk === 'fault_reports_all');
                         const curArr = JSON.parse(rawStorageGet(sk) || '[]');
                         const nextArr = curArr.filter(it => {
-                            if (!it || isExpiredOutageJob(it, isF)) return false;
+                            if (!it || isExpiredOutageJob(it, isF, closedRegSnap)) return false;
                             const jk = isF ? it.timestamp : it.dateTimeSaved;
                             if (!jk || !mergedDelJobs[jk]) return true;
                             const delMs = Number(mergedDelJobs[jk]) || 0;
                             const revMs = Math.max(Number(it.restoredAtMs || 0), parseThaiOrIsoDateMs(it.editedAt), parseThaiOrIsoDateMs(it.reopenedAt));
                             return delMs > 0 && revMs > delMs;
                         });
-                        if (nextArr.length !== curArr.length) rawStorageSet(sk, JSON.stringify(nextArr));
+                        if (nextArr.length !== curArr.length) {
+                            rawStorageSet(sk, JSON.stringify(nextArr));
+                            scheduleRealtimeRefresh(sk);
+                            if (!isApplyingRemotePacket) broadcastSameDevice(sk);
+                        }
                     });
                 } else if (key === 'elec_tech_locations_map') {
                     const curUser = (rawStorageGet('elec_app_current_user') || '').trim();
@@ -731,32 +1273,50 @@
                     value = JSON.stringify(locObj);
                 } else if (key === 'elecReportsComplete_all' || key === 'fault_reports_all') {
                     const isF = (key === 'fault_reports_all');
-                    const arr = JSON.parse(value || '[]').filter(it => it && !isExpiredOutageJob(it, isF));
                     const closedReg = JSON.parse(rawStorageGet('elec_closed_jobs_registry') || '{}');
+                    const delJobsReg = JSON.parse(rawStorageGet('elec_deleted_jobs_registry') || '{}');
                     let closedDirty = false;
-                    arr.forEach(item => {
+                    let delDirty = false;
+                    const rawArr = JSON.parse(value || '[]').filter(Boolean);
+                    rawArr.forEach(item => {
                         item.ownerGroup = getJobGroupName(item);
                         const jk = isF ? item.timestamp : item.dateTimeSaved;
+                        if (jk && delJobsReg[jk]) {
+                            const revMs = Math.max(Number(item.restoredAtMs || 0), parseThaiOrIsoDateMs(item.editedAt), parseThaiOrIsoDateMs(item.reopenedAt));
+                            if (revMs > Number(delJobsReg[jk] || 0)) {
+                                delete delJobsReg[jk];
+                                delDirty = true;
+                            }
+                        }
                         if (item.reopenedAt) {
-                            const rMs = new Date(item.reopenedAt).getTime() || 0;
-                            const repMs = new Date(item.techReport?.updatedAt || 0).getTime() || 0;
+                            const rMs = parseThaiOrIsoDateMs(item.reopenedAt);
+                            const repMs = parseThaiOrIsoDateMs(item.techReport?.updatedAt);
                             if (item.techReport) { if (repMs > rMs) delete item.reopenedAt; else delete item.techReport; }
                             if (!item.techReport) {
                                 if (item.formattedText && item.formattedText.includes('--- 🛠️ ผลตรวจสอบหน้างาน ---')) item.formattedText = item.formattedText.split('\n\n--- 🛠️ ผลตรวจสอบหน้างาน ---')[0];
-                                if (jk && closedReg[jk] && rMs >= (new Date(closedReg[jk]?.updatedAt || 0).getTime() || 0)) { delete closedReg[jk]; closedDirty = true; }
+                                if (jk && closedReg[jk] && rMs >= parseThaiOrIsoDateMs(closedReg[jk]?.updatedAt)) { delete closedReg[jk]; closedDirty = true; }
                             }
                         }
                     });
                     if (closedDirty) rawStorageSet('elec_closed_jobs_registry', JSON.stringify(closedReg));
-                    value = JSON.stringify(arr);
+                    if (delDirty) rawStorageSet('elec_deleted_jobs_registry', JSON.stringify(pruneDeletedJobsMap(delJobsReg)));
+                    const cappedArr = capJobsListPreservePending(rawArr, isF, closedReg, MAX_JOBS_PER_TYPE);
+                    value = JSON.stringify(cappedArr);
                 }
-
             } catch (e) {} finally { isInternalSanitizing = false; }
         }
 
         rawStorageSet(key, value);
         if (key === 'elec_labeled_places_list') refreshRamPinsIndex();
         else if (key === 'elec_deleted_labeled_places_map') refreshRamDelPinsIndex();
+        else if (key === 'elec_app_current_group' && prevVal !== value) {
+            invalidateSheetCaches();
+            if (rawStorageGet('elec_app_logged_in') === 'true') connectMqttLiveBus(true);
+            if (!isApplyingRemotePacket) {
+                broadcastSameDevice(key);
+                scheduleRealtimeRefresh(key);
+            }
+        }
 
         if (!isApplyingRemotePacket && LOCAL_WATCHED_KEYS.has(key) && prevVal !== value) {
             broadcastSameDevice(key);
@@ -765,18 +1325,32 @@
     };
 
     Storage.prototype.removeItem = function (key) {
+        const isLogoutRemove = (this === localStorage) && (key === 'elec_app_logged_in' || key === 'elec_app_session_token');
         if (this === localStorage) {
-            if (key === 'elec_app_current_user' || key === 'elec_app_session_token') {
+            if (key === 'elec_app_current_user' || key === 'elec_app_session_token' || key === 'elec_app_logged_in') {
                 const u = (rawStorageGet('elec_app_current_user') || recentLogoutAuthCache.user || '').trim();
                 const t = (rawStorageGet('elec_app_session_token') || recentLogoutAuthCache.token || '').trim();
-                if (u && t) recentLogoutAuthCache = { user: u, token: t, ts: Date.now() };
-            }
-            if (key === 'elec_app_logged_in' || key === 'elec_app_session_token') {
-                try { nativeRemoveItem.call(localStorage, MQTT_SECRET_STORAGE_KEY); } catch (e) {}
-                clearMqttKeyAndDisconnect();
+                const w = (rawStorageGet(ASSIGNED_WORKER_API_KEY) || recentLogoutAuthCache.workerUrl || '').trim();
+                if (u && t) recentLogoutAuthCache = { user: u, token: t, workerUrl: w, ts: Date.now() };
             }
         }
         const res = nativeRemoveItem.apply(this, arguments);
+        if (isLogoutRemove) {
+            try {
+                nativeRemoveItem.call(localStorage, MQTT_SECRET_STORAGE_KEY);
+                nativeRemoveItem.call(localStorage, ASSIGNED_WORKER_API_KEY);
+                const rawAccStr = rawStorageGet('elec_user_accounts');
+                if (rawAccStr) {
+                    cachedAccountsStr = '';
+                    rawStorageSet('elec_user_accounts', JSON.stringify(sanitizeUserAccountsForStorage(JSON.parse(rawAccStr), 'guest', '')));
+                }
+            } catch (e) {}
+            scopeSyncStateMap.clear();
+            mqttSentJobSigMap.clear();
+            mqttSentDelPinMap.clear();
+            lastAppliedResetMsMap.clear();
+            clearMqttKeyAndDisconnect();
+        }
         if (key === 'elec_labeled_places_list') { ramIndex.pinsRaw = null; refreshRamPinsIndex(); }
         else if (key === 'elec_deleted_labeled_places_map') { ramIndex.delPinsRaw = null; refreshRamDelPinsIndex(); }
         return res;
@@ -841,14 +1415,8 @@
     }
 
     // ========================================================================
-    // 4. ทะเบียนงานที่ปิด/ลบแล้ว, พิกัดช่าง, สเกลฟอลต์ & ซิงค์แผนงาน PM
+    // 5. ทะเบียนงานที่ปิด/ลบแล้ว (รองรับเพดาน 500 ใบ), พิกัดช่าง & ซิงค์แผนงาน PM
     // ========================================================================
-    function isAutoGeneratedFakeClosure(rep) {
-        if (!rep) return false;
-        if (rep.realCause === 'ปิดงานโดยผู้ใช้งานทั่วไป' && rep.actionTaken === 'ดำเนินการเสร็จสิ้นจากระบบหลัก') return true;
-        return rep.status === 'แก้ไขเสร็จสิ้น (ปิดงานแล้ว)' || rep.updatedAt === '1970-01-01T00:00:00.000Z';
-    }
-
     function getReopenedTimestampsMap() {
         const map = new Map();
         try {
@@ -857,7 +1425,7 @@
                 JSON.parse(rawStorageGet(sk) || '[]').forEach(it => {
                     const jk = isF ? it?.timestamp : it?.dateTimeSaved;
                     if (!jk || !it?.reopenedAt) return;
-                    const rMs = new Date(it.reopenedAt).getTime() || 0, repMs = new Date(it.techReport?.updatedAt || 0).getTime() || 0;
+                    const rMs = parseThaiOrIsoDateMs(it.reopenedAt), repMs = parseThaiOrIsoDateMs(it.techReport?.updatedAt);
                     if (rMs > repMs) map.set(jk, rMs);
                 });
             });
@@ -870,13 +1438,13 @@
         const now = Date.now(), reopenedMap = getReopenedTimestampsMap();
         const entries = Object.entries(rawMap).filter(([jk, val]) => {
             if (!val || typeof val !== 'object' || isAutoGeneratedFakeClosure(val)) return false;
-            const t = val.updatedAt ? new Date(val.updatedAt).getTime() : now;
-            if (isNaN(t) || (now - t > MAX_REGISTRY_AGE_MS)) return false;
+            const t = val.updatedAt ? parseThaiOrIsoDateMs(val.updatedAt) : now;
+            if (t <= 0 || (now - t > MAX_REGISTRY_AGE_MS)) return false;
             const rMs = reopenedMap.get(jk) || 0;
             return !(rMs > 0 && rMs >= t);
         });
-        entries.sort((a, b) => (new Date(b[1]?.updatedAt || 0).getTime() || 0) - (new Date(a[1]?.updatedAt || 0).getTime() || 0));
-        return Object.fromEntries(entries.slice(0, 300));
+        entries.sort((a, b) => parseThaiOrIsoDateMs(b[1]?.updatedAt) - parseThaiOrIsoDateMs(a[1]?.updatedAt));
+        return Object.fromEntries(entries.slice(0, MAX_CLOSED_REGISTRY_ENTRIES));
     }
 
     function getClosedJobsRegistry() {
@@ -891,7 +1459,18 @@
     function saveClosedJobToRegistry(jobKey, reportObj) {
         if (!jobKey) return;
         const reg = getClosedJobsRegistry();
-        reg[jobKey] = reportObj || { status: 'แก้ไขเสร็จสิ้น (จ่ายไฟคืนแล้ว)', realCause: '-', actionTaken: 'ปิดงานเรียบร้อย', finishTime: new Date().toLocaleTimeString('th-TH', { hour: '2-digit', minute: '2-digit' }) + ' น.', inspector: formatTechDisplayName(rawStorageGet('elec_app_current_user') || 'ผู้ใช้งาน'), updatedAt: new Date().toISOString() };
+        const myGrp = normalizePeaGroupName(getCurrentUserGroup() || 'กฟส.บึง') || 'กฟส.บึง';
+        reg[jobKey] = reportObj
+            ? { ...reportObj, ownerGroup: normalizePeaGroupName(reportObj.ownerGroup || myGrp) || myGrp }
+            : {
+                status: 'แก้ไขเสร็จสิ้น (จ่ายไฟคืนแล้ว)',
+                realCause: '-',
+                actionTaken: 'ปิดงานเรียบร้อย',
+                finishTime: new Date().toLocaleTimeString('th-TH', { hour: '2-digit', minute: '2-digit' }) + ' น.',
+                inspector: formatTechDisplayName(rawStorageGet('elec_app_current_user') || 'ผู้ใช้งาน'),
+                ownerGroup: myGrp,
+                updatedAt: new Date().toISOString()
+            };
         syncClosedRegistryObject(reg);
     }
 
@@ -917,30 +1496,39 @@
         if (!cloudLocs || typeof cloudLocs !== 'object') return;
         const localMap = getTechLocationsMap();
         const curUser = (rawStorageGet('elec_app_current_user') || '').trim();
+        const isAdmin = isCurrentUserAdmin();
+        const myGrp = !isAdmin ? (normalizePeaGroupName(getCurrentUserGroup() || 'กฟส.บึง') || 'กฟส.บึง') : '';
+        const hasLoadedAccounts = getParsedUserAccounts().length > 0;
         const gpsDisabledLocal = rawStorageGet('elec_tech_gps_enabled') === 'false' || isEmbeddedIframe || isViewerRole();
         const nowMs = Date.now(), RECENT_PM_MS = 7 * 24 * 60 * 60 * 1000;
+        const resetMetasToApply = [];
 
         Object.keys(cloudLocs).forEach(uKey => {
             const cItem = cloudLocs[uKey];
             if (!cItem || typeof cItem !== 'object') return;
+            if (!isAdmin && uKey !== REGISTRY_LOC_KEY) {
+                const resolvedGrp = extractLocItemBranchGroup(uKey, cItem);
+                if (resolvedGrp && resolvedGrp !== myGrp) return;
+                if (!resolvedGrp && hasLoadedAccounts && myGrp !== 'กฟส.บึง') return;
+            }
             if (uKey.startsWith(PM_LOC_PREFIX)) {
                 const lItem = localMap[uKey];
                 const mergedPlans = { ...(lItem?.pmPlansMap || {}) };
                 Object.entries(cItem.pmPlansMap || {}).forEach(([pid, pObj]) => {
                     if (!pObj?.id) return;
                     const exP = mergedPlans[pid];
-                    const cUpd = new Date(pObj.updatedAt || 0).getTime() || 0, lUpd = exP ? (new Date(exP.updatedAt || 0).getTime() || 0) : -1;
+                    const cUpd = parseThaiOrIsoDateMs(pObj.updatedAt), lUpd = exP ? parseThaiOrIsoDateMs(exP.updatedAt) : -1;
                     if (!exP || cUpd > lUpd || (cUpd === lUpd && pObj.pmDeleted && !exP.pmDeleted)) mergedPlans[pid] = pObj;
                 });
-                const validEntries = Object.entries(mergedPlans).filter(([, p]) => p?.id && !(p.pmDeleted && (nowMs - (new Date(p.updatedAt || 0).getTime() || 0)) > MAX_REGISTRY_AGE_MS));
-                const recentTrans = validEntries.filter(([, p]) => (p.pmDeleted || p.status === 'done') && (nowMs - (new Date(p.updatedAt || 0).getTime() || 0)) <= RECENT_PM_MS)
-                    .sort((a, b) => (new Date(b[1]?.updatedAt || 0).getTime() || 0) - (new Date(a[1]?.updatedAt || 0).getTime() || 0)).slice(0, 15);
+                const validEntries = Object.entries(mergedPlans).filter(([, p]) => p?.id && !(p.pmDeleted && (nowMs - parseThaiOrIsoDateMs(p.updatedAt)) > MAX_REGISTRY_AGE_MS));
+                const recentTrans = validEntries.filter(([, p]) => (p.pmDeleted || p.status === 'done') && (nowMs - parseThaiOrIsoDateMs(p.updatedAt)) <= RECENT_PM_MS)
+                    .sort((a, b) => parseThaiOrIsoDateMs(b[1]?.updatedAt) - parseThaiOrIsoDateMs(a[1]?.updatedAt)).slice(0, 15);
                 const rSet = new Set(recentTrans.map(([id]) => id));
                 const restEntries = validEntries.filter(([id]) => !rSet.has(id)).sort((a, b) => {
                     const pa = a[1], pb = b[1], rk = x => (!x.pmDeleted && x.status !== 'done') ? 0 : (x.pmDeleted ? 1 : 2);
-                    return (rk(pa) - rk(pb)) || String(pa.date || '').localeCompare(String(pb.date || '')) || ((new Date(pb.updatedAt || 0).getTime() || 0) - (new Date(pa.updatedAt || 0).getTime() || 0));
+                    return (rk(pa) - rk(pb)) || String(pa.date || '').localeCompare(String(pb.date || '')) || (parseThaiOrIsoDateMs(pb.updatedAt) - parseThaiOrIsoDateMs(pa.updatedAt));
                 });
-                const cT = new Date(cItem.updatedAt || cItem.lastSeenAt || 0).getTime() || 0, lT = new Date(lItem?.updatedAt || lItem?.lastSeenAt || 0).getTime() || 0;
+                const cT = parseThaiOrIsoDateMs(cItem.updatedAt || cItem.lastSeenAt), lT = parseThaiOrIsoDateMs(lItem?.updatedAt || lItem?.lastSeenAt);
                 const bestIso = (cT >= lT ? (cItem.updatedAt || cItem.lastSeenAt) : (lItem?.updatedAt || lItem?.lastSeenAt)) || new Date().toISOString();
                 localMap[uKey] = { ...(lItem || {}), ...cItem, pmPlansMap: Object.fromEntries([...recentTrans, ...restEntries].slice(0, 60)), lastSeenAt: bestIso, updatedAt: bestIso };
                 return;
@@ -951,19 +1539,34 @@
                 Object.entries(cItem.calibMap || {}).forEach(([cid, cRec]) => {
                     if (!cid || !cRec || typeof cRec !== 'object') return;
                     const exC = mergedCalib[cid];
-                    const cUpd = new Date(cRec.updatedAt || 0).getTime() || 0, lUpd = exC ? (new Date(exC.updatedAt || 0).getTime() || 0) : -1;
+                    const cUpd = parseThaiOrIsoDateMs(cRec.updatedAt), lUpd = exC ? parseThaiOrIsoDateMs(exC.updatedAt) : -1;
                     if (!exC || cUpd > lUpd || (cUpd === lUpd && cRec.deleted && !exC.deleted)) mergedCalib[cid] = cRec;
                 });
-                const cT = new Date(cItem.updatedAt || 0).getTime() || 0, lT = new Date(lItem?.updatedAt || 0).getTime() || 0;
+                const cT = parseThaiOrIsoDateMs(cItem.updatedAt), lT = parseThaiOrIsoDateMs(lItem?.updatedAt);
                 const bestIso = (cT >= lT ? cItem.updatedAt : lItem?.updatedAt) || new Date().toISOString();
                 localMap[uKey] = { ...(lItem || {}), ...cItem, calibMap: mergedCalib, updatedAt: bestIso, lastSeenAt: bestIso };
                 return;
             }
+            if (uKey.startsWith(JOB_RESET_META_PREFIX)) {
+                const lItem = localMap[uKey];
+                const cRst = Number(cItem.lastResetAtMs || parseThaiOrIsoDateMs(cItem.updatedAt));
+                const lRst = Number(lItem?.lastResetAtMs || parseThaiOrIsoDateMs(lItem?.updatedAt));
+                const winner = (cRst >= lRst)
+                    ? { ...(lItem || {}), ...cItem, isSystemRegistry: true }
+                    : { ...cItem, ...(lItem || {}), isSystemRegistry: true };
+                localMap[uKey] = winner;
+                const winMs = Number(winner.lastResetAtMs || 0);
+                if (winMs > (lastAppliedResetMsMap.get(uKey) || 0)) {
+                    lastAppliedResetMsMap.set(uKey, winMs);
+                    resetMetasToApply.push(winner);
+                }
+                return;
+            }
             if (gpsDisabledLocal && curUser && !isSystemLocRegistryKey(uKey, cItem) && (isSameTechPerson(uKey, curUser) || isSameTechPerson(cItem.username, curUser))) return;
             const lItem = localMap[uKey];
-            const cTime = Math.max(new Date(cItem.lastSeenAt || 0).getTime() || 0, new Date(cItem.updatedAt || 0).getTime() || 0);
-            const lTime = Math.max(new Date(lItem?.lastSeenAt || 0).getTime() || 0, new Date(lItem?.updatedAt || 0).getTime() || 0);
-            const getEqNavMs = (nav) => !nav ? 0 : Math.max(Number(nav.departTimestamp || 0) || 0, new Date(nav.updatedAt || 0).getTime() || 0, Number(nav.cancelledAtMs || 0) || 0);
+            const cTime = Math.max(parseThaiOrIsoDateMs(cItem.lastSeenAt), parseThaiOrIsoDateMs(cItem.updatedAt));
+            const lTime = Math.max(parseThaiOrIsoDateMs(lItem?.lastSeenAt), parseThaiOrIsoDateMs(lItem?.updatedAt));
+            const getEqNavMs = (nav) => !nav ? 0 : Math.max(Number(nav.departTimestamp || 0) || 0, parseThaiOrIsoDateMs(nav.updatedAt), Number(nav.cancelledAtMs || 0) || 0);
             const exNavT = getEqNavMs(lItem?.activeEquipNav), inNavT = getEqNavMs(cItem?.activeEquipNav);
             if (!lItem || cTime >= lTime) {
                 localMap[uKey] = (exNavT > inNavT && lItem?.activeEquipNav) ? { ...cItem, activeEquipNav: lItem.activeEquipNav } : cItem;
@@ -972,6 +1575,7 @@
             }
         });
         localStorage.setItem('elec_tech_locations_map', JSON.stringify(localMap));
+        resetMetasToApply.forEach(rm => applyJobResetMetaToLocalStorage(rm));
     }
 
     function cleanReopenedAndCancelledJobsInStorage() {
@@ -984,12 +1588,12 @@
                 list.forEach(item => {
                     if (!item) return;
                     const k = isF ? item.timestamp : item.dateTimeSaved, cancelIso = (k && cancelJobMap[k]) ? cancelJobMap[k] : (item.navCancelledAt || '');
-                    if (cancelIso && item.techNav && (new Date(cancelIso).getTime() || 0) >= (new Date(item.techNav.updatedAt || 0).getTime() || 0)) { delete item.techNav; item.navCancelledAt = cancelIso; listChanged = true; }
+                    if (cancelIso && item.techNav && parseThaiOrIsoDateMs(cancelIso) >= parseThaiOrIsoDateMs(item.techNav.updatedAt)) { delete item.techNav; item.navCancelledAt = cancelIso; listChanged = true; }
                     if (!item.reopenedAt) return;
-                    const rMs = new Date(item.reopenedAt).getTime() || 0;
-                    if (item.techReport && rMs >= (new Date(item.techReport.updatedAt || 0).getTime() || 0)) { delete item.techReport; listChanged = true; }
+                    const rMs = parseThaiOrIsoDateMs(item.reopenedAt);
+                    if (item.techReport && rMs >= parseThaiOrIsoDateMs(item.techReport.updatedAt)) { delete item.techReport; listChanged = true; }
                     if (!item.techReport) {
-                        if (k && closedReg[k] && rMs >= (new Date(closedReg[k]?.updatedAt || 0).getTime() || 0)) { delete closedReg[k]; regChanged = true; }
+                        if (k && closedReg[k] && rMs >= parseThaiOrIsoDateMs(closedReg[k]?.updatedAt)) { delete closedReg[k]; regChanged = true; }
                         if (item.formattedText && item.formattedText.includes('--- 🛠️ ผลตรวจสอบหน้างาน ---')) { item.formattedText = item.formattedText.split('\n\n--- 🛠️ ผลตรวจสอบหน้างาน ---')[0]; listChanged = true; }
                     }
                 });
@@ -998,17 +1602,16 @@
             if (regChanged) syncClosedRegistryObject(closedReg);
         } catch (e) {}
     }
-    // ===== จบพาทที่ 1 / 2 ของไฟล์ shared-core.js (v6.8) =====
-       // ===== เริ่มพาทที่ 2 / 2 ของไฟล์ shared-core.js (v6.8 — วางต่อจากพาทที่ 1 / 2 จนจบไฟล์) =====
+
     // ========================================================================
-    // 5. ท่อซิงค์เรียลไทม์เข้ารหัส AES-GCM (256-bit) ผูกกับ mqttKey จาก Code.gs
+    // 6. ท่อซิงค์เรียลไทม์เข้ารหัส AES-GCM (256-bit) รองรับเพดาน 500 ใบแบบแยกสาขาแม่นยำ
     // ========================================================================
     const WS_BROKERS = [
         'wss://broker.emqx.io:8084/mqtt',
         'wss://broker.hivemq.com:8884/mqtt',
         'wss://mqtt.eclipseprojects.io:443/mqtt'
     ];
-    const MQTT_MAX_SKEW_MS = 5 * 60 * 1000; // ป้องกันการดักแพ็กเก็ตเก่ามายิงซ้ำ (Anti-Replay 5 นาที)
+    const MQTT_MAX_SKEW_MS = 5 * 60 * 1000;
     const seenMqttNoncesMap = new Map();
 
     let mqttClient = null;
@@ -1026,31 +1629,99 @@
     let cachedAesKeySource = '';
     let cachedAesCryptoKeyPromise = null;
 
-    const syncedJobHashes = new Map();
-    let lastCloudTechLocSnapshot = null;
-    let hasLocalEquipMutation = false;
-    let lastBackupsHash = '';
-    let lastPinsHash = '';
-    let lastDelPinsHash = '';
-    let lastAuditLogsHash = '';
-    let lastSyncedLocalPinsStr = null;
-    let lastSyncedLocalDelPinsStr = null;
-    let lastSyncedLocalAuditStr = null;
-    let lastSyncedLocalBackupsStr = null;
-    let hasFirstBaseline = false;
-    let pendingPostTask = null;
-    let pendingPostWaiters = [];
+    const pendingPostQueueByGroup = new Map();
     let isPostWorkerRunning = false;
+    let inFlightPostGroupKey = '';
 
     let localBroadcastCh = null;
     try { if ('BroadcastChannel' in window) localBroadcastCh = new BroadcastChannel(CHANNEL_NAME); } catch (e) {}
 
+    function buildSyncScopeSig(explicitGroupOpt = undefined) {
+        const logged = rawStorageGet('elec_app_logged_in') === 'true';
+        if (!logged) return '__LOGGED_OUT__';
+        const u = (rawStorageGet('elec_app_current_user') || '').trim();
+        const r = (rawStorageGet('elec_app_current_role') || 'user').trim();
+        const g = explicitGroupOpt !== undefined
+            ? normalizePeaGroupName(explicitGroupOpt)
+            : normalizePeaGroupName(getCurrentUserGroup());
+        const api = g ? getApiUrlForGroup(g).split('?')[0] : getActiveCloudApiUrl(false).split('?')[0];
+        return `${u}::${r}::${g}::${api}`;
+    }
+
+    function getOrCreateScopeState(scopeSigOpt = undefined) {
+        const sig = scopeSigOpt || buildSyncScopeSig();
+        if (!scopeSyncStateMap.has(sig)) {
+            if (scopeSyncStateMap.size >= 15) {
+                const oldestKey = scopeSyncStateMap.keys().next().value;
+                scopeSyncStateMap.delete(oldestKey);
+            }
+            scopeSyncStateMap.set(sig, {
+                syncedJobHashes: new Map(),
+                syncedDeletedJobKeys: new Map(),
+                lastCloudTechLocSnapshot: null,
+                hasFirstBaseline: false,
+                hasLocalEquipMutation: false,
+                equipMutationSeq: 0,
+                lastPinsHash: '',
+                lastDelPinsHash: '',
+                lastAuditLogsHash: '',
+                lastBackupsHash: '',
+                lastSyncedLocalPinsStr: null,
+                lastSyncedLocalDelPinsStr: null,
+                lastSyncedLocalAuditStr: null,
+                lastSyncedLocalBackupsStr: null
+            });
+        }
+        return scopeSyncStateMap.get(sig);
+    }
+
+    function getSafePostMessageTargetOrigin() {
+        return (window.location.origin && window.location.origin !== 'null') ? window.location.origin : '*';
+    }
+
+    function sendSafeFramePostMessage(msg) {
+        const targetOrigin = getSafePostMessageTargetOrigin();
+        try {
+            if (window.parent && window.parent !== window) window.parent.postMessage(msg, targetOrigin);
+            document.getElementById('leftBrowserIframe')?.contentWindow?.postMessage(msg, targetOrigin);
+        } catch (e) {}
+    }
+
+    function seedMqttJobBaseline() {
+        try {
+            mqttSentJobSigMap.clear();
+            ['elecReportsComplete_all', 'fault_reports_all'].forEach(sk => {
+                const isF = (sk === 'fault_reports_all');
+                const kf = isF ? 'timestamp' : 'dateTimeSaved';
+                const arr = JSON.parse(rawStorageGet(sk) || '[]');
+                if (!Array.isArray(arr)) return;
+                arr.forEach(it => {
+                    if (it && it[kf]) {
+                        const jGrp = normalizePeaGroupName(getJobGroupName(it) || 'กฟส.บึง') || 'กฟส.บึง';
+                        mqttSentJobSigMap.set(makeScopedJobSigKey(jGrp, isF, it[kf]), JSON.stringify(it));
+                    }
+                });
+            });
+        } catch (e) {}
+    }
+
     function snapshotCleanLocalEquipStrings() {
         if (rawStorageGet('elec_tech_has_pending_push') === 'true' || simSandbox.active) return;
-        lastSyncedLocalPinsStr = rawStorageGet('elec_labeled_places_list') || '[]';
-        lastSyncedLocalDelPinsStr = rawStorageGet('elec_deleted_labeled_places_map') || '{}';
-        lastSyncedLocalAuditStr = rawStorageGet('elec_deleted_equip_audit_logs') || '[]';
-        lastSyncedLocalBackupsStr = rawStorageGet('elec_cloud_group_backups_map') || '{}';
+        const grp = normalizePeaGroupName(getCurrentUserGroup() || '');
+        const st = getOrCreateScopeState(buildSyncScopeSig(grp));
+        let pinsStr = rawStorageGet('elec_labeled_places_list') || '[]';
+        let auditStr = rawStorageGet('elec_deleted_equip_audit_logs') || '[]';
+        const rawBkStr = rawStorageGet('elec_cloud_group_backups_map') || '{}';
+        if (grp) {
+            try {
+                pinsStr = JSON.stringify(JSON.parse(pinsStr || '[]').filter(p => p && normalizePeaGroupName(p.ownerGroup || 'กฟส.บึง') === grp));
+                auditStr = JSON.stringify(JSON.parse(auditStr || '[]').filter(l => l && normalizePeaGroupName(l.ownerGroup || 'กฟส.บึง') === grp));
+            } catch (e) {}
+        }
+        st.lastSyncedLocalPinsStr = pinsStr;
+        st.lastSyncedLocalDelPinsStr = rawStorageGet('elec_deleted_labeled_places_map') || '{}';
+        st.lastSyncedLocalAuditStr = auditStr;
+        st.lastSyncedLocalBackupsStr = grp ? filterBackupsJsonForGroup(rawBkStr, grp) : slimGroupBackupsJson(rawBkStr);
     }
 
     function hashString(str) {
@@ -1107,10 +1778,7 @@
             if (broadcastToPeers) {
                 const syncMsg = { type: 'PEA_MQTT_KEY_SYNC', sender: MY_PEER_ID, ts: Date.now() };
                 try { localBroadcastCh?.postMessage(syncMsg); } catch (e) {}
-                try {
-                    if (window.parent && window.parent !== window) window.parent.postMessage(syncMsg, '*');
-                    document.getElementById('leftBrowserIframe')?.contentWindow?.postMessage(syncMsg, '*');
-                } catch (e) {}
+                sendSafeFramePostMessage(syncMsg);
             }
         }
         if (rawStorageGet('elec_app_logged_in') === 'true' && (!mqttClient || prevKey !== cleanKey)) {
@@ -1149,7 +1817,6 @@
         return cachedAesCryptoKeyPromise;
     }
 
-    // เข้ารหัส AES-256-GCM พร้อมผูก AAD (ผู้ส่ง + เวลา + ชื่อคีย์) ป้องกันการดักอ่านและแก้ไขแพ็กเก็ต 100%
     async function encryptMqttPayloadAesGcm(plainStr, ts, pktKey) {
         const cryptoKey = await getAesGcmCryptoKey();
         if (!cryptoKey) return null;
@@ -1172,7 +1839,6 @@
         }
     }
 
-    // ถอดรหัส AES-256-GCM + ตรวจสอบป้าย Auth Tag 128-bit + ป้องกันการยิงแพ็กเก็ตซ้ำ (Anti-Replay)
     async function decryptMqttPayloadAesGcm(pkt) {
         if (!pkt || typeof pkt.d !== 'string' || !pkt.d.startsWith('ENC2_') || !pkt.p || !pkt.t || !pkt.k) return null;
         const now = Date.now();
@@ -1183,7 +1849,7 @@
         if (!cryptoKey) return null;
         try {
             const rawBytes = base64ToUint8(pkt.d.slice(5));
-            if (rawBytes.byteLength <= 28) return null; // ต้องมีอย่างน้อย 12-byte IV + 16-byte GCM Auth Tag
+            if (rawBytes.byteLength <= 28) return null;
 
             const iv = rawBytes.subarray(0, 12);
             const nonceId = `${pkt.p}_${uint8ToBase64(iv)}`;
@@ -1200,8 +1866,13 @@
             seenMqttNoncesMap.set(nonceId, now);
             if (seenMqttNoncesMap.size > 600) {
                 for (const [nk, seenAt] of seenMqttNoncesMap.entries()) {
-                    if (now - seenAt > MQTT_MAX_SKEW_MS || seenMqttNoncesMap.size > 450) seenMqttNoncesMap.delete(nk);
-                    if (seenMqttNoncesMap.size <= 450) break;
+                    if (now - seenAt > MQTT_MAX_SKEW_MS) seenMqttNoncesMap.delete(nk);
+                }
+                if (seenMqttNoncesMap.size > 1200) {
+                    for (const nk of seenMqttNoncesMap.keys()) {
+                        seenMqttNoncesMap.delete(nk);
+                        if (seenMqttNoncesMap.size <= 900) break;
+                    }
                 }
             }
             return new TextDecoder('utf-8').decode(plainBuf);
@@ -1215,6 +1886,7 @@
             cipher: 'AES-256-GCM (WebCrypto 128-bit Auth Tag)',
             hasServerKey: hasValidMqttSecret(),
             mqttConnected: Boolean(mqttClient && mqttClient.connected),
+            activeNodeUrl: getActiveCloudApiUrl(false),
             broker: WS_BROKERS[brokerFallbackIdx % WS_BROKERS.length]
         };
     }
@@ -1222,14 +1894,19 @@
     function ensureMySessionTokenSyncedInUsers(usersArr) {
         if (!Array.isArray(usersArr) || rawStorageGet('elec_app_logged_in') !== 'true') return usersArr;
         const curUser = (rawStorageGet('elec_app_current_user') || '').trim(); if (!curUser) return usersArr;
+        const isAdmin = isCurrentUserAdmin();
         let localToken = rawStorageGet('elec_app_session_token') || '';
         if (!localToken) { localToken = 'sess_' + Date.now(); rawStorageSet('elec_app_session_token', localToken); }
         usersArr.forEach(u => {
-            if (!u?.username || !isUsernameMatchingAccount(curUser, u.username)) return;
-            u.sessionToken = localToken;
-            if (typeof u.role === 'string' && u.role.includes('::')) { const parts = u.role.split('::'); parts[1] = localToken; u.role = parts.join('::'); }
+            if (!u?.username) return;
+            if (isUsernameMatchingAccount(curUser, u.username)) {
+                u.sessionToken = localToken;
+                if (typeof u.role === 'string' && u.role.includes('::')) { const parts = u.role.split('::'); parts[1] = localToken; u.role = parts.join('::'); }
+            } else if (!isAdmin) {
+                u.sessionToken = '';
+            }
         });
-        return usersArr;
+        return sanitizeUserAccountsForStorage(usersArr);
     }
 
     function scheduleRealtimeRefresh(changedKey) {
@@ -1239,8 +1916,20 @@
             uiRefreshRaf = null;
             const keys = Array.from(pendingRefreshKeys);
             pendingRefreshKeys.clear();
-            if (keys.includes('elec_labeled_places_list')) { refreshRamPinsIndex(); seedMqttPinBaseline(ramIndex.pinsList); }
-            if (keys.includes('elec_deleted_labeled_places_map')) refreshRamDelPinsIndex();
+            const hasPendingPinMqtt = Boolean(debounceMqttTimers['elec_labeled_places_list'] || debounceMqttTimers['elec_deleted_labeled_places_map']);
+            if (keys.includes('elec_labeled_places_list')) {
+                refreshRamPinsIndex();
+                if (!hasPendingPinMqtt) seedMqttPinBaseline(ramIndex.pinsList);
+            }
+            if (keys.includes('elec_deleted_labeled_places_map')) {
+                refreshRamDelPinsIndex();
+                if (!hasPendingPinMqtt) seedMqttDelPinBaseline(ramIndex.delPinsObj);
+            }
+            if (keys.includes('elecReportsComplete_all') || keys.includes('fault_reports_all')) {
+                if (!debounceMqttTimers['elecReportsComplete_all'] && !debounceMqttTimers['fault_reports_all']) {
+                    seedMqttJobBaseline();
+                }
+            }
             if (keys.includes('elec_user_accounts')) cachedAccountsStr = '';
             realtimeSubscribers.forEach(fn => { try { fn(keys); } catch (e) {} });
             keys.forEach(k => {
@@ -1251,20 +1940,23 @@
 
     function isPinIncomingStrictlyNewer(inPin, exPin) {
         if (!exPin) return true;
-        const inMs = new Date(inPin.updatedAt || 0).getTime() || 0;
-        const exMs = new Date(exPin.updatedAt || 0).getTime() || 0;
+        const inMs = parseThaiOrIsoDateMs(inPin.updatedAt);
+        const exMs = parseThaiOrIsoDateMs(exPin.updatedAt);
         if (inMs > exMs) return true;
         if (inMs === exMs && JSON.stringify(inPin) !== JSON.stringify(exPin)) return true;
         return false;
     }
 
-        function applyIncomingPinDeltaPacket(deltaJsonStr) {
+    function applyIncomingPinDeltaPacket(deltaJsonStr) {
         if (!deltaJsonStr) return;
         isApplyingRemotePacket = true;
         try {
             const d = JSON.parse(deltaJsonStr);
             const isAdmin = (rawStorageGet('elec_app_current_role') || 'user') === 'admin';
-            const myGrp = normalizePeaGroupName(getCurrentUserGroup() || 'กฟส.บึง') || 'กฟส.บึง';
+            const myGrp = isAdmin
+                ? normalizePeaGroupName(getCurrentUserGroup())
+                : (normalizePeaGroupName(getCurrentUserGroup() || 'กฟส.บึง') || 'กฟส.บึง');
+            const curSt = getOrCreateScopeState(buildSyncScopeSig(myGrp));
             refreshRamDelPinsIndex();
             const curDel = { ...(ramIndex.delPinsObj || {}) };
             let delChanged = false;
@@ -1272,7 +1964,11 @@
             if (d?.deletedMap && typeof d.deletedMap === 'object') {
                 Object.entries(d.deletedMap).forEach(([pid, iso]) => {
                     if (!pid || !iso) return;
-                    if (!curDel[pid] || String(iso) > String(curDel[pid])) { curDel[pid] = iso; delChanged = true; }
+                    if (!curDel[pid] || parseThaiOrIsoDateMs(iso) > parseThaiOrIsoDateMs(curDel[pid])) {
+                        curDel[pid] = iso;
+                        delChanged = true;
+                    }
+                    mqttSentDelPinMap.set(pid, String(curDel[pid]));
                 });
             }
             if (delChanged) localStorage.setItem('elec_deleted_labeled_places_map', JSON.stringify(curDel));
@@ -1284,8 +1980,8 @@
             const pinMap = new Map();
             curPins.forEach(p => {
                 if (!p?.id) return;
-                const pMs = new Date(p.updatedAt || 0).getTime() || 0;
-                if (curDel[p.id] && pMs <= (new Date(curDel[p.id]).getTime() || 0)) return;
+                const pMs = parseThaiOrIsoDateMs(p.updatedAt);
+                if (curDel[p.id] && pMs <= parseThaiOrIsoDateMs(curDel[p.id])) return;
                 pinMap.set(p.id, p);
             });
 
@@ -1295,8 +1991,9 @@
                     if (!p?.id) return;
                     const pGrp = normalizePeaGroupName(p.ownerGroup || 'กฟส.บึง') || 'กฟส.บึง';
                     if (!isAdmin && pGrp !== myGrp) return;
-                    const pMs = new Date(p.updatedAt || 0).getTime() || 0;
-                    if (curDel[p.id] && pMs <= (new Date(curDel[p.id]).getTime() || 0)) return;
+                    if (isAdmin && myGrp && pGrp !== myGrp) return;
+                    const pMs = parseThaiOrIsoDateMs(p.updatedAt);
+                    if (curDel[p.id] && pMs <= parseThaiOrIsoDateMs(curDel[p.id])) return;
                     if (isPinIncomingStrictlyNewer(p, pinMap.get(p.id))) {
                         pinMap.set(p.id, p);
                         pinsChanged = true;
@@ -1304,14 +2001,15 @@
                 });
             }
 
-            // ขณะเปิดโหมดซ้อม: อัปเดตผังจริงเบื้องหลังและส่งต่อป้าย LOTO เข้าจอซ้อมทันทีใน 0.2 วินาที
             if (simSandbox.active) {
                 if (pinsChanged) {
-                    const cleanRealStr = sanitizePinsBeforeWrite(JSON.stringify(Array.from(pinMap.values())), false);
+                    const cleanRealStr = sanitizePinsBeforeWrite(JSON.stringify(Array.from(pinMap.values())), false, false, myGrp);
                     rawStorageSet('elec_labeled_places_list', cleanRealStr);
-                    lastSyncedLocalPinsStr = cleanRealStr;
+                    curSt.lastSyncedLocalPinsStr = myGrp
+                        ? JSON.stringify(JSON.parse(cleanRealStr || '[]').filter(p => p && normalizePeaGroupName(p.ownerGroup || 'กฟส.บึง') === myGrp))
+                        : cleanRealStr;
                 }
-                if (delChanged) lastSyncedLocalDelPinsStr = rawStorageGet('elec_deleted_labeled_places_map') || '{}';
+                if (delChanged) curSt.lastSyncedLocalDelPinsStr = rawStorageGet('elec_deleted_labeled_places_map') || '{}';
                 if ((pinsChanged || delChanged) && typeof window.__mergeCloudEquipRegistry === 'function') {
                     window.__mergeCloudEquipRegistry({
                         electricEquipmentPins: Array.from(pinMap.values()),
@@ -1329,9 +2027,48 @@
                 invalidateSheetCaches();
                 scheduleRealtimeRefresh('elec_labeled_places_list');
             } else if (delChanged) {
+                seedMqttDelPinBaseline(ramIndex.delPinsObj);
                 snapshotCleanLocalEquipStrings();
                 invalidateSheetCaches();
                 scheduleRealtimeRefresh('elec_deleted_labeled_places_map');
+            }
+        } catch (e) {} finally { isApplyingRemotePacket = false; }
+    }
+
+    function applyIncomingJobResetPacket(resetJsonStr) {
+        if (!resetJsonStr) return;
+        isApplyingRemotePacket = true;
+        try {
+            const meta = JSON.parse(resetJsonStr);
+            if (!meta || !meta.lastResetAtMs) return;
+
+            if (Array.isArray(meta.clearedKeys) && meta.clearedKeys.length > 0) {
+                const delReg = getDeletedJobsRegistry(), closedReg = getClosedJobsRegistry();
+                const rstMs = Number(meta.lastResetAtMs) || Date.now();
+                meta.clearedKeys.forEach(rk => {
+                    if (rk) {
+                        delReg[rk] = Math.max(Number(delReg[rk] || 0), rstMs);
+                        delete closedReg[rk];
+                    }
+                });
+                localStorage.setItem('elec_deleted_jobs_registry', JSON.stringify(delReg));
+                syncClosedRegistryObject(closedReg);
+                scheduleRealtimeRefresh('elecReportsComplete_all');
+                scheduleRealtimeRefresh('fault_reports_all');
+            }
+            delete meta.clearedKeys;
+
+            const grp = normalizePeaGroupName(meta.group || getCurrentUserGroup() || 'กฟส.บึง') || 'กฟส.บึง';
+            const locMap = getTechLocationsMap();
+            const metaKey = JOB_RESET_META_PREFIX + grp;
+            const incRstMs = Number(meta.lastResetAtMs);
+            const prevMs = Number(locMap[metaKey]?.lastResetAtMs || 0);
+            if (incRstMs >= prevMs) {
+                locMap[metaKey] = { ...(locMap[metaKey] || {}), ...meta, isSystemRegistry: true, group: grp };
+                lastAppliedResetMsMap.set(metaKey, incRstMs);
+                localStorage.setItem('elec_tech_locations_map', JSON.stringify(locMap));
+                applyJobResetMetaToLocalStorage(locMap[metaKey]);
+                scheduleRealtimeRefresh('elec_tech_locations_map');
             }
         } catch (e) {} finally { isApplyingRemotePacket = false; }
     }
@@ -1342,13 +2079,14 @@
             try { applyIncomingPinDeltaPacket(JSON.stringify({ upserted: JSON.parse(incomingValStr || '[]') })); } catch (e) {}
             return;
         }
-        if (simSandbox.active && key === 'elec_labeled_places_list') return;
         isApplyingRemotePacket = true;
         try {
             const curStr = rawStorageGet(key);
             if (curStr === incomingValStr) return;
             const isAdmin = (rawStorageGet('elec_app_current_role') || 'user') === 'admin';
-            const myGrp = normalizePeaGroupName(getCurrentUserGroup() || 'กฟส.บึง') || 'กฟส.บึง';
+            const myGrp = isAdmin
+                ? normalizePeaGroupName(getCurrentUserGroup())
+                : (normalizePeaGroupName(getCurrentUserGroup() || 'กฟส.บึง') || 'กฟส.บึง');
 
             if (key === 'elecReportsComplete_all' || key === 'fault_reports_all') {
                 const isFault = (key === 'fault_reports_all'), kField = isFault ? 'timestamp' : 'dateTimeSaved';
@@ -1357,38 +2095,91 @@
                 let closedChanged = false;
                 const map = new Map();
 
-                JSON.parse(curStr || '[]').forEach(it => { if (it?.[kField] && !delReg[it[kField]] && canCurrentUserSeeJob(it)) map.set(it[kField], it); });
+                JSON.parse(curStr || '[]').forEach(it => {
+                    if (it?.[kField] && !delReg[it[kField]] && (isAdmin || canCurrentUserSeeJob(it))) {
+                        const jGrp = normalizePeaGroupName(getJobGroupName(it) || 'กฟส.บึง') || 'กฟส.บึง';
+                        map.set(makeScopedJobSigKey(jGrp, isFault, it[kField]), it);
+                    }
+                });
                 JSON.parse(incomingValStr || '[]').forEach(inItem => {
                     if (!inItem?.[kField] || delReg[inItem[kField]]) return;
                     if (inItem.techReport && isAutoGeneratedFakeClosure(inItem.techReport)) delete inItem.techReport;
-                    inItem.ownerGroup = getJobGroupName(inItem);
-                    if (!canCurrentUserSeeJob(inItem)) return;
-                    const id = inItem[kField], ex = map.get(id);
-                    if (!ex) { map.set(id, inItem); return; }
+                    const itemOwnerGrp = normalizePeaGroupName(getJobGroupName(inItem) || 'กฟส.บึง') || 'กฟส.บึง';
+                    inItem.ownerGroup = itemOwnerGrp;
+                    if (!isAdmin && !canCurrentUserSeeJob(inItem)) return;
 
-                    const bestRep = (inItem.techReport?.updatedAt || '') >= (ex.techReport?.updatedAt || '') ? (inItem.techReport || ex.techReport) : ex.techReport;
-                    const latestReopen = (inItem.reopenedAt || '') >= (ex.reopenedAt || '') ? inItem.reopenedAt : ex.reopenedAt;
-                    const validRep = (latestReopen && (!bestRep?.updatedAt || latestReopen > bestRep.updatedAt)) ? undefined : bestRep;
-                    if (!validRep && latestReopen && closedReg[id] && latestReopen >= (closedReg[id]?.updatedAt || '')) { delete closedReg[id]; closedChanged = true; }
+                    const rawId = inItem[kField];
+                    const scopedJobKey = makeScopedJobSigKey(itemOwnerGrp, isFault, rawId);
 
-                    const cancelIso = cancelJobMap[id] || ((inItem.navCancelledAt || '') >= (ex.navCancelledAt || '') ? inItem.navCancelledAt : ex.navCancelledAt) || '';
-                    let bestNav = (inItem.techNav?.updatedAt || '') >= (ex.techNav?.updatedAt || '') ? (inItem.techNav || ex.techNav) : ex.techNav;
-                    if ((validRep && String(validRep.status || '').includes('เสร็จสิ้น')) || (cancelIso && (!bestNav?.updatedAt || cancelIso >= bestNav.updatedAt))) bestNav = undefined;
+                    const itemResetMeta = getBranchJobResetMeta(itemOwnerGrp);
+                    const resetMs = Number(itemResetMeta?.lastResetAtMs || 0);
+                    const resetScope = String(itemResetMeta?.lastScope || 'all').toLowerCase();
+                    if (resetMs > 0 && !map.has(scopedJobKey)) {
+                        const inScope = (resetScope === 'all') || (resetScope === 'fault' ? isFault : !isFault);
+                        const chk = isFault ? { ...inItem, jobType: 'fault' } : inItem;
+                        if (inScope && isJobCompletedShared(chk, closedReg)) {
+                            const touchMs = Math.max(parseJobTimeMs(inItem), parseThaiOrIsoDateMs(inItem.editedAt), parseThaiOrIsoDateMs(inItem.techReport?.updatedAt));
+                            if (touchMs > 0 && touchMs < (resetMs - 1500)) return;
+                        }
+                    }
 
-                    const baseCore = (ex.editedAt || '') > (inItem.editedAt || '') ? { ...inItem, ...ex } : { ...ex, ...inItem };
+                    const ex = map.get(scopedJobKey);
+                    if (!ex) {
+                        map.set(scopedJobKey, inItem);
+                        mqttSentJobSigMap.set(scopedJobKey, JSON.stringify(inItem));
+                        return;
+                    }
+
+                    const inRepMs = parseThaiOrIsoDateMs(inItem.techReport?.updatedAt);
+                    const exRepMs = parseThaiOrIsoDateMs(ex.techReport?.updatedAt);
+                    const bestRep = inRepMs >= exRepMs ? (inItem.techReport || ex.techReport) : ex.techReport;
+                    const bestRepMs = parseThaiOrIsoDateMs(bestRep?.updatedAt);
+
+                    const inReopenMs = parseThaiOrIsoDateMs(inItem.reopenedAt);
+                    const exReopenMs = parseThaiOrIsoDateMs(ex.reopenedAt);
+                    const latestReopen = inReopenMs >= exReopenMs ? inItem.reopenedAt : ex.reopenedAt;
+                    const latestReopenMs = Math.max(inReopenMs, exReopenMs);
+
+                    const validRep = (latestReopenMs > 0 && (bestRepMs <= 0 || latestReopenMs > bestRepMs)) ? undefined : bestRep;
+                    if (!validRep && latestReopenMs > 0 && closedReg[rawId] && latestReopenMs >= parseThaiOrIsoDateMs(closedReg[rawId]?.updatedAt)) {
+                        delete closedReg[rawId];
+                        closedChanged = true;
+                    }
+
+                    const inCancelMs = parseThaiOrIsoDateMs(inItem.navCancelledAt);
+                    const exCancelMs = parseThaiOrIsoDateMs(ex.navCancelledAt);
+                    const cancelIso = cancelJobMap[rawId] || (inCancelMs >= exCancelMs ? inItem.navCancelledAt : ex.navCancelledAt) || '';
+                    const cancelMs = parseThaiOrIsoDateMs(cancelIso);
+
+                    const inNavMs = parseThaiOrIsoDateMs(inItem.techNav?.updatedAt);
+                    const exNavMs = parseThaiOrIsoDateMs(ex.techNav?.updatedAt);
+                    let bestNav = inNavMs >= exNavMs ? (inItem.techNav || ex.techNav) : ex.techNav;
+                    const bestNavMs = parseThaiOrIsoDateMs(bestNav?.updatedAt);
+
+                    if ((validRep && String(validRep.status || '').includes('เสร็จสิ้น')) || (cancelMs > 0 && (bestNavMs <= 0 || cancelMs >= bestNavMs))) {
+                        bestNav = undefined;
+                    }
+
+                    const exEditMs = parseThaiOrIsoDateMs(ex.editedAt);
+                    const inEditMs = parseThaiOrIsoDateMs(inItem.editedAt);
+                    const baseCore = exEditMs > inEditMs ? { ...inItem, ...ex } : { ...ex, ...inItem };
                     let fmtText = baseCore.formattedText || '';
                     if (!validRep && fmtText.includes('--- 🛠️ ผลตรวจสอบหน้างาน ---')) fmtText = fmtText.split('\n\n--- 🛠️ ผลตรวจสอบหน้างาน ---')[0];
 
-                    const merged = { ...baseCore, formattedText: fmtText, ownerGroup: getJobGroupName(baseCore), techReport: validRep, reopenedAt: latestReopen || undefined, navCancelledAt: cancelIso || undefined };
+                    const merged = { ...baseCore, formattedText: fmtText, ownerGroup: itemOwnerGrp, techReport: validRep, reopenedAt: latestReopen || undefined, navCancelledAt: cancelIso || undefined };
                     if (!validRep) delete merged.techReport;
                     if (bestNav) merged.techNav = bestNav; else delete merged.techNav;
-                    map.set(id, merged);
+                    map.set(scopedJobKey, merged);
+                    mqttSentJobSigMap.set(scopedJobKey, JSON.stringify(merged));
                 });
-                const sorted = Array.from(map.values()).sort((a, b) => parseJobTimeMs(b) - parseJobTimeMs(a));
-                localStorage.setItem(key, JSON.stringify(sorted.slice(0, 300)));
+
+                const capped = capJobsListPreservePending(Array.from(map.values()), isFault, closedReg, MAX_JOBS_PER_TYPE);
+                localStorage.setItem(key, JSON.stringify(capped));
                 if (closedChanged) { syncClosedRegistryObject(closedReg); scheduleRealtimeRefresh('elec_closed_jobs_registry'); }
             } else if (key === 'elec_deleted_labeled_places_map') {
-                localStorage.setItem(key, JSON.stringify({ ...JSON.parse(curStr || '{}'), ...JSON.parse(incomingValStr || '{}') }));
+                const mergedDel = { ...JSON.parse(curStr || '{}'), ...JSON.parse(incomingValStr || '{}') };
+                localStorage.setItem(key, JSON.stringify(mergedDel));
+                seedMqttDelPinBaseline(ramIndex.delPinsObj);
                 snapshotCleanLocalEquipStrings();
                 scheduleRealtimeRefresh('elec_labeled_places_list');
             } else if (key === 'elec_labeled_places_list') {
@@ -1397,8 +2188,8 @@
                 const pinMap = new Map();
                 curArr.forEach(p => {
                     if (!p?.id) return;
-                    const pMs = new Date(p.updatedAt || 0).getTime() || 0;
-                    if (delEquip[p.id] && pMs <= (new Date(delEquip[p.id]).getTime() || 0)) return;
+                    const pMs = parseThaiOrIsoDateMs(p.updatedAt);
+                    if (delEquip[p.id] && pMs <= parseThaiOrIsoDateMs(delEquip[p.id])) return;
                     pinMap.set(p.id, p);
                 });
                 let changed = pinMap.size !== curArr.length;
@@ -1406,8 +2197,9 @@
                     if (!p?.id) return;
                     const pGrp = normalizePeaGroupName(p.ownerGroup || 'กฟส.บึง') || 'กฟส.บึง';
                     if (!isAdmin && pGrp !== myGrp) return;
-                    const pMs = new Date(p.updatedAt || 0).getTime() || 0;
-                    if (delEquip[p.id] && pMs <= (new Date(delEquip[p.id]).getTime() || 0)) return;
+                    if (isAdmin && myGrp && pGrp !== myGrp) return;
+                    const pMs = parseThaiOrIsoDateMs(p.updatedAt);
+                    if (delEquip[p.id] && pMs <= parseThaiOrIsoDateMs(delEquip[p.id])) return;
                     if (isPinIncomingStrictlyNewer(p, pinMap.get(p.id))) { pinMap.set(p.id, p); changed = true; }
                 });
                 if (!changed) return;
@@ -1416,8 +2208,13 @@
                 snapshotCleanLocalEquipStrings();
             } else if (key === 'elec_deleted_equip_audit_logs') {
                 const logMap = new Map();
-                [...JSON.parse(curStr || '[]'), ...JSON.parse(incomingValStr || '[]')].forEach(l => {
-                    if (l?.logId && (isAdmin || normalizePeaGroupName(l.ownerGroup || 'กฟส.บึง') === myGrp)) logMap.set(l.logId, l);
+                JSON.parse(curStr || '[]').forEach(l => {
+                    const lGrp = normalizePeaGroupName(l?.ownerGroup || 'กฟส.บึง') || 'กฟส.บึง';
+                    if (l?.logId && (isAdmin || lGrp === myGrp)) logMap.set(l.logId, l);
+                });
+                JSON.parse(incomingValStr || '[]').forEach(l => {
+                    const lGrp = normalizePeaGroupName(l?.ownerGroup || 'กฟส.บึง') || 'กฟส.บึง';
+                    if (l?.logId && ((isAdmin && !myGrp) || lGrp === myGrp)) logMap.set(l.logId, l);
                 });
                 localStorage.setItem(key, JSON.stringify(Array.from(logMap.values())));
                 snapshotCleanLocalEquipStrings();
@@ -1427,7 +2224,20 @@
                 cachedAccountsStr = '';
                 localStorage.setItem(key, JSON.stringify(ensureMySessionTokenSyncedInUsers(JSON.parse(incomingValStr || '[]'))));
             } else if (key === 'elec_closed_jobs_registry') {
-                syncClosedRegistryObject({ ...JSON.parse(curStr || '{}'), ...JSON.parse(incomingValStr || '{}') });
+                const curClosed = JSON.parse(curStr || '{}');
+                const incClosed = JSON.parse(incomingValStr || '{}');
+                const mergedClosed = { ...curClosed };
+                Object.entries(incClosed).forEach(([jk, repObj]) => {
+                    if (!jk || !repObj) return;
+                    if (!isAdmin) {
+                        const rGrp = normalizePeaGroupName(repObj.ownerGroup || getUserGroupName(repObj.inspector || '') || '');
+                        if (rGrp && rGrp !== myGrp) return;
+                    }
+                    if (!mergedClosed[jk] || parseThaiOrIsoDateMs(repObj.updatedAt) >= parseThaiOrIsoDateMs(mergedClosed[jk]?.updatedAt)) {
+                        mergedClosed[jk] = repObj;
+                    }
+                });
+                syncClosedRegistryObject(mergedClosed);
             } else if (key === 'elec_deleted_jobs_registry' || key === 'elec_active_equip_nav_map_v2' || key.includes('cancelled')) {
                 localStorage.setItem(key, JSON.stringify({ ...JSON.parse(curStr || '{}'), ...JSON.parse(incomingValStr || '{}') }));
             } else {
@@ -1442,15 +2252,18 @@
     }
 
     // ========================================================================
-    // 6. Write Gate, Sandbox, Same-Device Bus & MQTT AES-GCM Engine
+    // 7. Write Gate, Sandbox, Same-Device Bus & MQTT AES-GCM Engine
     // ========================================================================
     function unlockCloudWrite(durationMs = 20000) {
         allowWriteUntilMs = Math.max(allowWriteUntilMs, Date.now() + (Number(durationMs) || 20000));
     }
 
+    function isCloudWriteUnlocked() {
+        return Date.now() <= allowWriteUntilMs;
+    }
+
     function invalidateSheetCaches() {
         sheetMemoryCacheMap.clear();
-        try { nativeRemoveItem.call(localStorage, SHEET_CACHE_STORAGE_KEY); } catch (e) {}
     }
 
     function forceCloudRead() {
@@ -1522,17 +2335,14 @@
         }
     }
 
-    function broadcastSameDevice(key) {
-        const msg = { type: 'PEA_SAME_DEVICE_KV', sender: MY_PEER_ID, key, ts: Date.now() };
+    function broadcastSameDevice(key, extraMeta = null) {
+        const msg = { type: 'PEA_SAME_DEVICE_KV', sender: MY_PEER_ID, key, extraMeta, ts: Date.now() };
         try { localBroadcastCh?.postMessage(msg); } catch (e) {}
-        try {
-            if (window.parent && window.parent !== window) window.parent.postMessage(msg, '*');
-            document.getElementById('leftBrowserIframe')?.contentWindow?.postMessage(msg, '*');
-        } catch (e) {}
+        sendSafeFramePostMessage(msg);
     }
 
     function handleSameDeviceMsg(msg) {
-        if (!msg || msg.sender === MY_PEER_ID) return;
+        if (!msg || typeof msg !== 'object' || msg.sender === MY_PEER_ID) return;
         if (msg.type === 'PEA_MQTT_KEY_SYNC') {
             cachedAesKeySource = '';
             cachedAesCryptoKeyPromise = null;
@@ -1541,33 +2351,52 @@
             }
             return;
         }
+        if (msg.type === 'PEA_JOB_RESET_BROADCAST' && msg.resetMeta) {
+            applyIncomingJobResetPacket(JSON.stringify(msg.resetMeta));
+            return;
+        }
         if (msg.type === 'PEA_SAME_DEVICE_KV' && msg.key) {
+            if (msg.key === 'elec_app_current_group') {
+                invalidateSheetCaches();
+                if (rawStorageGet('elec_app_logged_in') === 'true') connectMqttLiveBus(true);
+            }
             scheduleRealtimeRefresh(msg.key);
         }
     }
     if (localBroadcastCh) localBroadcastCh.onmessage = (e) => handleSameDeviceMsg(e.data);
-    window.addEventListener('message', (e) => handleSameDeviceMsg(e.data));
+    window.addEventListener('message', (e) => {
+        if (window.location.origin && window.location.origin !== 'null' && e.origin !== window.location.origin) return;
+        const iframeWin = document.getElementById('leftBrowserIframe')?.contentWindow;
+        const isTrustedFrame = (e.source === window) ||
+            (window.parent && window.parent !== window && e.source === window.parent) ||
+            Boolean(iframeWin && e.source === iframeWin);
+        if (!isTrustedFrame) return;
+        handleSameDeviceMsg(e.data);
+    });
 
-    function getMqttTopicPair() {
+    function getMqttTopicPair(explicitGroupOpt = undefined) {
         const secret = getStoredMqttSecretB64();
-        const orgSeed = `${getActiveCloudApiUrl()}::AES256GCM::${secret}`;
+        const orgSeed = `${getMasterCloudApiUrl()}::AES256GCM::${secret}`;
         const orgHashA = hashString(orgSeed).toString(36);
         const orgHashB = hashString(secret + '::TOPIC_SALT_V68').toString(36);
-        const grp = normalizePeaGroupName(getCurrentUserGroup() || 'กฟส.บึง') || 'กฟส.บึง';
+        const rawGrp = explicitGroupOpt !== undefined ? explicitGroupOpt : getCurrentUserGroup();
+        const grp = normalizePeaGroupName(rawGrp || 'กฟส.บึง') || 'กฟส.บึง';
         const grpHash = hashString(`${grp}::${secret.slice(0, 12)}`).toString(36);
         return {
             globalTopic: `pea_sg_v68/${orgHashA}_${orgHashB}/ALL`,
-            groupTopic: `pea_sg_v68/${orgHashA}_${orgHashB}/G_${grpHash}`
+            groupTopic: `pea_sg_v68/${orgHashA}_${orgHashB}/G_${grpHash}`,
+            wildcardTopic: `pea_sg_v68/${orgHashA}_${orgHashB}/+`
         };
     }
 
     function connectMqttLiveBus(forceResubscribe = false) {
         if (typeof mqtt === 'undefined' || typeof mqtt.connect !== 'function') return;
-        // เชื่อมต่อเฉพาะเมื่อล็อกอินแล้วและได้รับกุญแจ mqttKey จาก Code.gs แล้วเท่านั้น
         if (rawStorageGet('elec_app_logged_in') !== 'true' || !hasValidMqttSecret()) return;
 
+        const isAdminAllMode = isCurrentUserAdmin() && !normalizePeaGroupName(getCurrentUserGroup());
         const topics = getMqttTopicPair();
-        const authSig = `${brokerFallbackIdx}::${topics.globalTopic}::${topics.groupTopic}`;
+        const subList = isAdminAllMode ? [topics.wildcardTopic] : [topics.globalTopic, topics.groupTopic];
+        const authSig = `${brokerFallbackIdx}::${subList.join('|')}`;
         if (mqttClient && lastMqttAuthSig === authSig && !forceResubscribe) return;
         lastMqttAuthSig = authSig;
 
@@ -1585,7 +2414,7 @@
             });
             mqttClient.on('connect', () => {
                 consecutiveMqttErrors = 0;
-                [topics.globalTopic, topics.groupTopic].forEach(tp => {
+                subList.forEach(tp => {
                     mqttClient.subscribe(tp, { qos: 0 }, (err) => { if (!err) activeSubscribedTopics.add(tp); });
                 });
             });
@@ -1598,7 +2427,8 @@
                     const plain = await decryptMqttPayloadAesGcm(pkt);
                     if (plain === null) return;
                     if (pkt.k === '__PIN_DELTA__') applyIncomingPinDeltaPacket(plain);
-                    else if (LOCAL_WATCHED_KEYS.has(pkt.k)) applyIncomingLivePacket(pkt.k, plain);
+                    else if (pkt.k === '__JOB_RESET_META__') applyIncomingJobResetPacket(plain);
+                    else if (SYNC_KEYS.has(pkt.k)) applyIncomingLivePacket(pkt.k, plain);
                 }).catch(() => {});
             });
             mqttClient.on('error', () => {
@@ -1614,62 +2444,193 @@
         } catch (e) {}
     }
 
+    async function broadcastJobResetOverMqtt(resetMetaObj) {
+        if (!resetMetaObj) return;
+        const msg = { type: 'PEA_JOB_RESET_BROADCAST', sender: MY_PEER_ID, resetMeta: resetMetaObj, ts: Date.now() };
+        try { localBroadcastCh?.postMessage(msg); } catch (e) {}
+        sendSafeFramePostMessage(msg);
+
+        if (!mqttClient || !mqttClient.connected || !hasValidMqttSecret()) return;
+        const ts = Date.now();
+        const targetGrp = normalizePeaGroupName(resetMetaObj.group || getCurrentUserGroup() || 'กฟส.บึง') || 'กฟส.บึง';
+        const topics = getMqttTopicPair(targetGrp);
+        const plainStr = JSON.stringify(resetMetaObj);
+        const enc = await encryptMqttPayloadAesGcm(plainStr, ts, '__JOB_RESET_META__');
+        if (enc && mqttClient?.connected) {
+            mqttClient.publish(topics.groupTopic, JSON.stringify({ v: 2, p: MY_PEER_ID, t: ts, k: '__JOB_RESET_META__', d: enc }));
+        }
+    }
+
     function broadcastDeltaOverMqtt(key, value) {
-        if (key === 'elec_labeled_places_list' || key === 'elec_deleted_labeled_places_map' || key === 'elec_deleted_equip_audit_logs') {
-            hasLocalEquipMutation = true;
+        if (!isApplyingRemotePacket && (key === 'elec_labeled_places_list' || key === 'elec_deleted_labeled_places_map' || key === 'elec_deleted_equip_audit_logs')) {
+            const curSt = getOrCreateScopeState(buildSyncScopeSig());
+            curSt.hasLocalEquipMutation = true;
+            curSt.equipMutationSeq++;
             unlockCloudWrite(25000);
         }
         if (!SYNC_KEYS.has(key) || simSandbox.active || isViewerRole()) return;
         clearTimeout(debounceMqttTimers[key]);
         debounceMqttTimers[key] = setTimeout(async () => {
+            delete debounceMqttTimers[key];
             if (!mqttClient || !mqttClient.connected || simSandbox.active || !hasValidMqttSecret()) return;
-            const ts = Date.now(), topics = getMqttTopicPair();
-            const targetTopic = key === 'elec_user_accounts' ? topics.globalTopic : topics.groupTopic;
+            const ts = Date.now();
+            const activeGrp = normalizePeaGroupName(getCurrentUserGroup());
+            const isAdminAllMode = isCurrentUserAdmin() && !activeGrp;
+            const baseTopics = getMqttTopicPair();
 
             if (key === 'elec_labeled_places_list' || key === 'elec_deleted_labeled_places_map') {
                 refreshRamPinsIndex(); refreshRamDelPinsIndex();
-                const upserted = [], deletedMap = {}, stagedMeta = [];
+                const byPinBranch = new Map();
+                const getBucket = (bucketKey) => {
+                    if (!byPinBranch.has(bucketKey)) {
+                        byPinBranch.set(bucketKey, { upserted: [], deletedMap: {}, stagedMeta: [], stagedDeletes: [] });
+                    }
+                    return byPinBranch.get(bucketKey);
+                };
+
                 ramIndex.pinsList.forEach(p => {
                     if (!p?.id) return;
                     const sig = JSON.stringify(p);
                     if (mqttSentPinMetaMap.get(p.id)?.sig !== sig) {
-                        upserted.push(p);
-                        stagedMeta.push([p.id, { sig, grp: normalizePeaGroupName(p.ownerGroup || 'กฟส.บึง') || 'กฟส.บึง' }]);
+                        const pGrp = normalizePeaGroupName(p.ownerGroup || activeGrp || 'กฟส.บึง') || 'กฟส.บึง';
+                        const b = getBucket(pGrp);
+                        b.upserted.push(p);
+                        b.stagedMeta.push([p.id, { sig, grp: pGrp }]);
                     }
                 });
-                const stagedDeletes = [];
-                Object.entries(ramIndex.delPinsObj || {}).forEach(([pid, iso]) => {
-                    if (mqttSentPinMetaMap.has(pid) || key === 'elec_deleted_labeled_places_map') {
-                        deletedMap[pid] = iso;
-                        stagedDeletes.push(pid);
-                    }
-                });
-                if (!upserted.length && !Object.keys(deletedMap).length) return;
-                const deltaStr = JSON.stringify({ upserted, deletedMap });
-                if (deltaStr.length > 130000) return;
 
-                const enc = await encryptMqttPayloadAesGcm(deltaStr, ts, '__PIN_DELTA__');
-                if (!enc || !mqttClient?.connected) return;
-                stagedMeta.forEach(([id, meta]) => mqttSentPinMetaMap.set(id, meta));
-                stagedDeletes.forEach(pid => mqttSentPinMetaMap.delete(pid));
-                mqttClient.publish(targetTopic, JSON.stringify({ v: 2, p: MY_PEER_ID, t: ts, k: '__PIN_DELTA__', d: enc }));
+                Object.entries(ramIndex.delPinsObj || {}).forEach(([pid, iso]) => {
+                    const isoStr = String(iso || '');
+                    if (!pid || !isoStr) return;
+                    if (mqttSentPinMetaMap.has(pid) || mqttSentDelPinMap.get(pid) !== isoStr) {
+                        const knownGrp = normalizePeaGroupName(mqttSentPinMetaMap.get(pid)?.grp || activeGrp);
+                        const bucketKey = knownGrp || (isAdminAllMode ? '__GLOBAL__' : 'กฟส.บึง');
+                        const b = getBucket(bucketKey);
+                        b.deletedMap[pid] = isoStr;
+                        b.stagedDeletes.push([pid, isoStr]);
+                    }
+                });
+
+                for (const [bKey, bucket] of byPinBranch.entries()) {
+                    if (!bucket.upserted.length && !Object.keys(bucket.deletedMap).length) continue;
+                    const deltaStr = JSON.stringify({ upserted: bucket.upserted, deletedMap: bucket.deletedMap });
+                    if (deltaStr.length > 130000) continue;
+
+                    const enc = await encryptMqttPayloadAesGcm(deltaStr, ts, '__PIN_DELTA__');
+                    if (!enc || !mqttClient?.connected) continue;
+                    bucket.stagedMeta.forEach(([id, meta]) => mqttSentPinMetaMap.set(id, meta));
+                    bucket.stagedDeletes.forEach(([pid, isoStr]) => {
+                        mqttSentPinMetaMap.delete(pid);
+                        mqttSentDelPinMap.set(pid, isoStr);
+                    });
+                    const destTopic = bKey === '__GLOBAL__' ? baseTopics.globalTopic : getMqttTopicPair(bKey).groupTopic;
+                    mqttClient.publish(destTopic, JSON.stringify({ v: 2, p: MY_PEER_ID, t: ts, k: '__PIN_DELTA__', d: enc }));
+                }
                 return;
             }
 
-            const curVal = value ?? rawStorageGet(key) ?? '';
-            if (!curVal || curVal.length > 130000) return;
+            if (key === 'elecReportsComplete_all' || key === 'fault_reports_all') {
+                const isF = (key === 'fault_reports_all');
+                const kf = isF ? 'timestamp' : 'dateTimeSaved';
+                let allJobs = [];
+                try { allJobs = JSON.parse(value ?? rawStorageGet(key) ?? '[]'); } catch (e) { return; }
+                if (!Array.isArray(allJobs) || !allJobs.length) return;
+
+                const byJobBranch = new Map();
+                allJobs.forEach(it => {
+                    const rk = it?.[kf];
+                    if (!rk) return;
+                    const jGrp = normalizePeaGroupName(getJobGroupName(it) || activeGrp || 'กฟส.บึง') || 'กฟส.บึง';
+                    const sigKey = makeScopedJobSigKey(jGrp, isF, rk);
+                    const sig = JSON.stringify(it);
+                    if (mqttSentJobSigMap.get(sigKey) !== sig) {
+                        const touchMs = Math.max(
+                            parseJobTimeMs(it),
+                            parseThaiOrIsoDateMs(it.editedAt),
+                            parseThaiOrIsoDateMs(it.techReport?.updatedAt),
+                            parseThaiOrIsoDateMs(it.techNav?.updatedAt)
+                        );
+                        if (!byJobBranch.has(jGrp)) byJobBranch.set(jGrp, []);
+                        byJobBranch.get(jGrp).push({ sigKey, it, sig, touchMs });
+                    }
+                });
+                if (!byJobBranch.size) return;
+
+                for (const [jGrp, changedPairs] of byJobBranch.entries()) {
+                    changedPairs.sort((a, b) => b.touchMs - a.touchMs);
+                    let batch = changedPairs.slice(0, 30);
+                    let deltaJobsStr = JSON.stringify(batch.map(x => x.it));
+                    while (deltaJobsStr.length > 120000 && batch.length > 1) {
+                        batch = batch.slice(0, Math.max(1, Math.floor(batch.length / 2)));
+                        deltaJobsStr = JSON.stringify(batch.map(x => x.it));
+                    }
+                    if (deltaJobsStr.length > 130000) continue;
+
+                    const encJobs = await encryptMqttPayloadAesGcm(deltaJobsStr, ts, key);
+                    if (!encJobs || !mqttClient?.connected) continue;
+                    batch.forEach(x => mqttSentJobSigMap.set(x.sigKey, x.sig));
+                    mqttClient.publish(getMqttTopicPair(jGrp).groupTopic, JSON.stringify({ v: 2, p: MY_PEER_ID, t: ts, k: key, d: encJobs }));
+                }
+                return;
+            }
+
+            let curVal = value ?? rawStorageGet(key) ?? '';
+            if (!curVal) return;
+
+            if (curVal.length > 120000 && (key === 'elec_closed_jobs_registry' || key === 'elec_deleted_jobs_registry')) {
+                try {
+                    const obj = JSON.parse(curVal);
+                    const sortedEntries = Object.entries(obj).sort((a, b) => {
+                        const tA = typeof a[1] === 'number' ? a[1] : parseThaiOrIsoDateMs(a[1]?.updatedAt || a[1]);
+                        const tB = typeof b[1] === 'number' ? b[1] : parseThaiOrIsoDateMs(b[1]?.updatedAt || b[1]);
+                        return tB - tA;
+                    });
+                    curVal = JSON.stringify(Object.fromEntries(sortedEntries.slice(0, key === 'elec_closed_jobs_registry' ? 120 : 350)));
+                } catch (e) {}
+            }
+            if (curVal.length > 130000) return;
+
+            if (isAdminAllMode && key !== 'elec_deleted_jobs_registry' && key !== 'elec_cancelled_equip_nav_map' && key !== 'elec_cancelled_job_nav_map') {
+                if (key === 'elec_closed_jobs_registry') return;
+                const adminOwnGrp = normalizePeaGroupName(getUserGroupName(rawStorageGet('elec_app_current_user') || ''));
+                if (!adminOwnGrp) return;
+                let scopedVal = curVal;
+                if (key === 'elec_tech_locations_map') {
+                    try {
+                        const rawMap = JSON.parse(curVal || '{}');
+                        const slimmed = {};
+                        Object.entries(rawMap).forEach(([lk, lv]) => {
+                            if (lk === REGISTRY_LOC_KEY || (extractLocItemBranchGroup(lk, lv) || '') === adminOwnGrp) {
+                                slimmed[lk] = lv;
+                            }
+                        });
+                        scopedVal = JSON.stringify(slimmed);
+                    } catch (e) { return; }
+                } else if (key === 'elec_deleted_equip_audit_logs') {
+                    try {
+                        const filteredLogs = JSON.parse(curVal || '[]').filter(l => (normalizePeaGroupName(l?.ownerGroup || '') || '') === adminOwnGrp);
+                        scopedVal = JSON.stringify(filteredLogs);
+                    } catch (e) { return; }
+                }
+                if (!scopedVal || scopedVal.length > 130000) return;
+                const encOwn = await encryptMqttPayloadAesGcm(scopedVal, ts, key);
+                if (encOwn && mqttClient?.connected) {
+                    mqttClient.publish(getMqttTopicPair(adminOwnGrp).groupTopic, JSON.stringify({ v: 2, p: MY_PEER_ID, t: ts, k: key, d: encOwn }));
+                }
+                return;
+            }
+
             const enc = await encryptMqttPayloadAesGcm(curVal, ts, key);
             if (!enc || !mqttClient?.connected) return;
-            mqttClient.publish(targetTopic, JSON.stringify({ v: 2, p: MY_PEER_ID, t: ts, k: key, d: enc }));
+            const generalDestTopic = isAdminAllMode ? baseTopics.globalTopic : baseTopics.groupTopic;
+            mqttClient.publish(generalDestTopic, JSON.stringify({ v: 2, p: MY_PEER_ID, t: ts, k: key, d: enc }));
         }, 180);
     }
-
+    // ===== จบพาทที่ 2 / 3 ของไฟล์ shared-core.js (v6.9.8) =====
+        // ===== เริ่มพาทที่ 3 / 3 ของไฟล์ shared-core.js (v6.9.8 — วางต่อจากพาทที่ 2 จนจบไฟล์) =====
     // ========================================================================
-    // 7. Smart Fetch Interceptor — ตัวดักรับ mqttKey, สร้าง patchDelta & คิวส่งข้อมูล
+    // 8. Smart Fetch Interceptor — Strict Branch Isolation, Late Delta & Self-Heal
     // ========================================================================
-    let activeSyncScopeSig = '';
-    const syncedDeletedJobKeys = new Map();
-
     function canonicalizeForJobHash(val) {
         if (val === null || typeof val !== 'object') return val;
         if (Array.isArray(val)) return val.map(canonicalizeForJobHash);
@@ -1690,24 +2651,32 @@
         return hashString(JSON.stringify(canonicalizeForJobHash(norm)));
     }
 
-    function ensureSyncScopeFresh() {
-        const logged = rawStorageGet('elec_app_logged_in') === 'true';
-        const sig = logged ? `${rawStorageGet('elec_app_current_user') || ''}::${rawStorageGet('elec_app_current_role') || ''}::${getCurrentUserGroup()}` : '__LOGGED_OUT__';
-        if (sig === activeSyncScopeSig) return;
-        activeSyncScopeSig = sig;
-        syncedJobHashes.clear();
-        syncedDeletedJobKeys.clear();
-        lastCloudTechLocSnapshot = null;
-        hasFirstBaseline = false;
-        lastPinsHash = ''; lastDelPinsHash = ''; lastAuditLogsHash = ''; lastBackupsHash = '';
-        lastSyncedLocalPinsStr = null; lastSyncedLocalDelPinsStr = null; lastSyncedLocalAuditStr = null; lastSyncedLocalBackupsStr = null;
+    function extractRawJobKeyFromScopedKey(scopedKey) {
+        const s = String(scopedKey || '');
+        const sepIdx = s.indexOf('::');
+        const tail = sepIdx !== -1 ? s.slice(sepIdx + 2) : s;
+        return tail.replace(/^[FO]_/, '');
+    }
+
+    function ensureSyncScopeFresh(explicitGroupOpt = undefined) {
+        const sig = buildSyncScopeSig(explicitGroupOpt);
+        if (sig === '__LOGGED_OUT__') {
+            scopeSyncStateMap.clear();
+            return null;
+        }
+        return getOrCreateScopeState(sig);
     }
 
     function getActiveAuthCredentialsForFetch() {
         const curUser = (rawStorageGet('elec_app_current_user') || '').trim();
         const curTok = (rawStorageGet('elec_app_session_token') || '').trim();
         if (curUser && curTok) {
-            recentLogoutAuthCache = { user: curUser, token: curTok, ts: Date.now() };
+            recentLogoutAuthCache = {
+                user: curUser,
+                token: curTok,
+                workerUrl: (rawStorageGet(ASSIGNED_WORKER_API_KEY) || '').trim(),
+                ts: Date.now()
+            };
             return { user: curUser, token: curTok };
         }
         if (recentLogoutAuthCache.user && recentLogoutAuthCache.token && (Date.now() - recentLogoutAuthCache.ts < 5000)) {
@@ -1716,98 +2685,204 @@
         return { user: '', token: '' };
     }
 
-    function handleServerUnauthorizedIfNeeded(parsedJson) {
+    function handleServerUnauthorizedIfNeeded(parsedJson, fallbackGroupOpt = '') {
         if (parsedJson?.mqttKey) applyServerMqttKey(parsedJson.mqttKey);
+        if (parsedJson?.groupNodes || parsedJson?.targetApiUrl || parsedJson?.wrongNode) {
+            syncServerNodeRoutingMeta(parsedJson, false, fallbackGroupOpt);
+        }
         if (!parsedJson || parsedJson.unauthorized !== true) return;
         if (rawStorageGet('elec_app_logged_in') !== 'true') return;
-        ['elec_app_logged_in', 'elec_app_session_token', MQTT_SECRET_STORAGE_KEY].forEach(k => nativeRemoveItem.call(localStorage, k));
+        ['elec_app_logged_in', 'elec_app_session_token', MQTT_SECRET_STORAGE_KEY, ASSIGNED_WORKER_API_KEY].forEach(k => localStorage.removeItem(k));
+        recentLogoutAuthCache = { user: '', token: '', workerUrl: '', ts: 0 };
+        scopeSyncStateMap.clear();
         clearMqttKeyAndDisconnect();
         if (typeof window.checkLoginStatus === 'function') window.checkLoginStatus();
         if (typeof window.checkTechAuth === 'function') window.checkTechAuth();
         showToast('🔒 เซสชันหมดอายุหรือรหัสผ่านมีการเปลี่ยนแปลง กรุณาเข้าสู่ระบบใหม่');
     }
 
-    function buildScopedSheetUrl(rawUrl) {
-        ensureSyncScopeFresh();
-        const u = String(rawUrl || '');
+    // รองรับโหมด omitAutoGroup เพื่อไม่ให้แอบเติม &group=กฟส.บึง ไปทับพารามิเตอร์ grp/office ของใบรายงานมิเตอร์ข้ามสาขา
+    function buildScopedSheetUrl(rawUrl, explicitGroupOpt = undefined, omitAutoGroup = false) {
+        if (!omitAutoGroup) ensureSyncScopeFresh(explicitGroupOpt);
+        let u = String(rawUrl || '');
         const role = (rawStorageGet('elec_app_current_role') || 'user').trim();
-        const grp = getCurrentUserGroup();
+        const grp = explicitGroupOpt !== undefined ? explicitGroupOpt : getCurrentUserGroup();
         const auth = getActiveAuthCredentialsForFetch();
+
+        if (explicitGroupOpt !== undefined && /[?&]group=[^&#]*/.test(u)) {
+            u = u.replace(/([?&])group=[^&#]*/, `$1group=${encodeURIComponent(grp)}`);
+        }
+
         const sep = u.includes('?') ? '&' : '?';
         const extras = [];
-        if (!/[?&]group=/.test(u)) extras.push(`group=${encodeURIComponent(grp)}`);
-        if (!/[?&]role=/.test(u)) extras.push(`role=${encodeURIComponent(role)}`);
+        if (!omitAutoGroup && !/[?&]group=/.test(u)) extras.push(`group=${encodeURIComponent(grp)}`);
+        if (!omitAutoGroup && !/[?&]role=/.test(u)) extras.push(`role=${encodeURIComponent(role)}`);
         if (auth.user && !/[?&]authUser=/.test(u)) extras.push(`authUser=${encodeURIComponent(auth.user)}`);
         if (auth.token && !/[?&]authToken=/.test(u)) extras.push(`authToken=${encodeURIComponent(auth.token)}`);
         return extras.length ? `${u}${sep}${extras.join('&')}` : u;
     }
 
-    function buildPatchDeltaFromSaveJobs(bodyObj) {
-        ensureSyncScopeFresh();
+    // ถ่ายภาพข้อมูลของสาขา ณ จังหวะเรียก saveJobs เพื่อนำไปคำนวณ Delta ตอนถึงคิวจริง (ป้องกัน ABA Race Condition)
+    function captureSaveJobsSnapshot(bodyObj) {
         const role = (rawStorageGet('elec_app_current_role') || 'user').trim();
-        const rawGrp = bodyObj.group !== undefined ? bodyObj.group : getCurrentUserGroup();
+        const rawGrp = bodyObj?.group !== undefined ? bodyObj.group : getCurrentUserGroup();
         const grp = normalizePeaGroupName(rawGrp) || (role === 'admin' ? '' : 'กฟส.บึง');
-        const rawJobs = Array.isArray(bodyObj.jobs) ? bodyObj.jobs : [];
-        const locIn = rawJobs.find(j => j && j.jobType === 'tech_loc') || {};
-        const upsertedJobs = [], nextJobHashes = new Map(), restoredMap = new Map();
+        const scopeSig = buildSyncScopeSig(grp);
+        const st = getOrCreateScopeState(scopeSig);
 
+        const rawJobs = Array.isArray(bodyObj?.jobs) ? bodyObj.jobs : [];
+        const locIn = rawJobs.find(j => j && j.jobType === 'tech_loc') || {};
+        const restoredMap = new Map();
         ['elecReportsComplete_all', 'fault_reports_all'].forEach(sk => {
             const isF = (sk === 'fault_reports_all');
             try {
                 JSON.parse(rawStorageGet(sk) || '[]').forEach(it => {
-                    const rk = isF ? it?.timestamp : it?.dateTimeSaved;
-                    if (rk && it?.restoredAtMs) restoredMap.set((isF ? 'F_' : 'O_') + rk, Number(it.restoredAtMs));
+                    if (!it) return;
+                    const itGrp = normalizePeaGroupName(getJobGroupName(it) || 'กฟส.บึง') || 'กฟส.บึง';
+                    if (grp && itGrp !== grp) return;
+                    const rk = isF ? it.timestamp : it.dateTimeSaved;
+                    if (rk && it.restoredAtMs) {
+                        restoredMap.set(makeScopedJobSigKey(itGrp, isF, rk), Number(it.restoredAtMs));
+                    }
                 });
             } catch (e) {}
         });
 
-        rawJobs.forEach(j => {
-            if (!j || j.jobType === 'tech_loc' || isExpiredOutageJob(j, j.jobType === 'fault')) return;
+        let pinsStr = rawStorageGet('elec_labeled_places_list') || '[]';
+        let auditStr = rawStorageGet('elec_deleted_equip_audit_logs') || '[]';
+        const rawBkStr = rawStorageGet('elec_cloud_group_backups_map') || '{}';
+        if (grp) {
+            try {
+                pinsStr = JSON.stringify(JSON.parse(pinsStr || '[]').filter(p => p && normalizePeaGroupName(p.ownerGroup || 'กฟส.บึง') === grp));
+            } catch (e) {}
+            try {
+                auditStr = JSON.stringify(JSON.parse(auditStr || '[]').filter(l => l && normalizePeaGroupName(l.ownerGroup || 'กฟส.บึง') === grp));
+            } catch (e) {}
+        }
+        const bkStr = grp ? filterBackupsJsonForGroup(rawBkStr, grp) : slimGroupBackupsJson(rawBkStr);
 
-            const rk = j.jobType === 'fault' ? j.timestamp : j.dateTimeSaved;
-            if (!rk) return;
-            const uk = (j.jobType === 'fault' ? 'F_' : 'O_') + rk;
-            const restMs = j.restoredAtMs || restoredMap.get(uk) || 0;
-            const jobOut = restMs ? { ...j, restoredAtMs: restMs } : j;
-            const h = computeCanonicalJobHash(j);
-            nextJobHashes.set(uk, h);
-            if (restMs || !hasFirstBaseline || syncedJobHashes.get(uk) !== h) upsertedJobs.push(jobOut);
+        const rawClosedSnap = locIn.closedJobsMap || getClosedJobsRegistry();
+        const filteredClosedSnap = {};
+        Object.entries(rawClosedSnap || {}).forEach(([jk, rep]) => {
+            if (!jk || !rep) return;
+            const repGrp = normalizePeaGroupName(rep.ownerGroup || getUserGroupName(rep.inspector || '') || '');
+            if (grp && repGrp && repGrp !== grp) return;
+            filteredClosedSnap[jk] = rep;
         });
 
-        const delReg = { ...getDeletedJobsRegistry(), ...(locIn.deletedJobsMap || {}) };
-        const cloudDelMap = lastCloudTechLocSnapshot?.deletedJobsMap || {};
+        return {
+            scopeSig,
+            role,
+            group: grp,
+            mutSeq: st.equipMutationSeq,
+            sandboxActive: simSandbox.active,
+            writeUnlocked: isCloudWriteUnlocked(),
+            pinsStr,
+            delPinsStr: rawStorageGet('elec_deleted_labeled_places_map') || '{}',
+            auditStr,
+            bkStr,
+            techLocationsSnap: locIn.techLocations || getTechLocationsMap(),
+            closedRegSnap: filteredClosedSnap,
+            delRegSnap: { ...getDeletedJobsRegistry(), ...(locIn.deletedJobsMap || {}) },
+            clearedAuditTs: parseInt(rawStorageGet('elec_cleared_audit_logs_ts') || '0', 10) || 0,
+            restoredMap
+        };
+    }
+
+    function buildPatchDeltaFromSaveJobs(bodyObj, snapOpt = null) {
+        const snap = snapOpt || captureSaveJobsSnapshot(bodyObj);
+        const st = getOrCreateScopeState(snap.scopeSig);
+        const mutSeqAtBuild = snap.mutSeq;
+        const role = snap.role;
+        const grp = snap.group;
+        const isAdminAllScope = (role === 'admin' && !grp);
+        const rawJobs = Array.isArray(bodyObj?.jobs) ? bodyObj.jobs : [];
+        const locIn = rawJobs.find(j => j && j.jobType === 'tech_loc') || {};
+        const closedRegSnap = snap.closedRegSnap;
+        const restoredMap = snap.restoredMap;
+        const upsertedJobs = [], nextJobHashes = new Map();
+
+        const restoredRawKeysSet = new Set();
+        restoredMap.forEach((_ms, sk) => restoredRawKeysSet.add(extractRawJobKeyFromScopedKey(sk)));
+
+        const syncedRawKeysSet = new Set();
+        st.syncedJobHashes.forEach((_h, sk) => syncedRawKeysSet.add(extractRawJobKeyFromScopedKey(sk)));
+
+        const delReg = snap.delRegSnap;
+        const cloudDelMap = st.lastCloudTechLocSnapshot?.deletedJobsMap || {};
         const removedJobKeys = Object.keys(delReg).filter(rk => {
+            if (restoredRawKeysSet.has(rk)) return false;
             const ts = Number(delReg[rk] || 0);
-            if (syncedJobHashes.has('O_' + rk) || syncedJobHashes.has('F_' + rk)) return true;
-            const knownTs = Math.max(Number(cloudDelMap[rk] || 0), Number(syncedDeletedJobKeys.get(rk) || 0));
-            return !hasFirstBaseline || knownTs <= 0 || ts > knownTs;
+            if (syncedRawKeysSet.has(rk)) return true;
+            const knownTs = Math.max(Number(cloudDelMap[rk] || 0), Number(st.syncedDeletedJobKeys.get(rk) || 0));
+            return !st.hasFirstBaseline || knownTs <= 0 || ts > knownTs;
+        });
+        const removedKeySet = new Set(removedJobKeys);
+
+        rawJobs.forEach(j => {
+            if (!j || j.jobType === 'tech_loc' || isExpiredOutageJob(j, j.jobType === 'fault', closedRegSnap)) return;
+
+            const jobGrp = normalizePeaGroupName(getJobGroupName(j) || 'กฟส.บึง') || 'กฟส.บึง';
+            if (grp && jobGrp !== grp) return;
+
+            const isF = (j.jobType === 'fault');
+            const rk = isF ? j.timestamp : j.dateTimeSaved;
+            if (!rk || removedKeySet.has(rk)) return;
+            const scopedKey = makeScopedJobSigKey(jobGrp, isF, rk);
+            const restMs = j.restoredAtMs || restoredMap.get(scopedKey) || 0;
+            const jobOut = restMs ? { ...j, ownerGroup: jobGrp, restoredAtMs: restMs } : { ...j, ownerGroup: jobGrp };
+            const h = computeCanonicalJobHash(jobOut);
+            nextJobHashes.set(scopedKey, h);
+            if (restMs || !st.hasFirstBaseline || st.syncedJobHashes.get(scopedKey) !== h) upsertedJobs.push(jobOut);
         });
 
-        const pinsStr = simSandbox.active ? (lastSyncedLocalPinsStr || '[]') : (rawStorageGet('elec_labeled_places_list') || '[]');
-        const delPinsStr = rawStorageGet('elec_deleted_labeled_places_map') || '{}';
-        const auditStr = rawStorageGet('elec_deleted_equip_audit_logs') || '[]';
-        const bkStr = slimGroupBackupsJson(rawStorageGet('elec_cloud_group_backups_map') || '{}');
+        const pinsStr = snap.pinsStr;
+        const delPinsStr = snap.delPinsStr;
+        const auditStr = snap.auditStr;
+        const bkStr = snap.bkStr;
 
         const pHash = `${hashString(pinsStr)}_${pinsStr.length}`;
         const dpHash = `${hashString(delPinsStr)}_${delPinsStr.length}`;
         const auHash = `${hashString(auditStr)}_${auditStr.length}`;
         const bkHash = `${hashString(bkStr)}_${bkStr.length}`;
         const emptyBkHash = `${hashString('{}')}_2`;
+        const isSandbox = Boolean(snap.sandboxActive);
 
-        const keepPins = Boolean((hasFirstBaseline && pHash === lastPinsHash && pinsStr === lastSyncedLocalPinsStr) || (!hasFirstBaseline && !hasLocalEquipMutation && pinsStr === '[]'));
-        const keepDelPins = Boolean((hasFirstBaseline && dpHash === lastDelPinsHash && delPinsStr === lastSyncedLocalDelPinsStr) || (!hasFirstBaseline && !hasLocalEquipMutation && delPinsStr === '{}'));
-        const keepAudit = Boolean((hasFirstBaseline && auHash === lastAuditLogsHash && auditStr === lastSyncedLocalAuditStr) || (!hasFirstBaseline && !hasLocalEquipMutation && auditStr === '[]'));
+        // ในโหมดดูรวมทุกสาขา (ALL) จะข้ามการส่งหมุดเฉพาะตอนไม่ได้แก้ไขหมุด (!hasLocalEquipMutation) แต่หากแก้ไขหมุดจริงจะส่งทันทีแม้เพิ่งเปิดหน้าเว็บ
+        const adminSkipIdleEquip = Boolean(isAdminAllScope && !st.hasLocalEquipMutation);
+        const keepPins = Boolean(
+            isSandbox ||
+            adminSkipIdleEquip ||
+            (!st.hasFirstBaseline && !st.hasLocalEquipMutation && pinsStr === '[]') ||
+            (st.hasFirstBaseline && pHash === st.lastPinsHash && pinsStr === st.lastSyncedLocalPinsStr)
+        );
+        const keepDelPins = Boolean(
+            isSandbox ||
+            adminSkipIdleEquip ||
+            (st.hasFirstBaseline && dpHash === st.lastDelPinsHash && delPinsStr === st.lastSyncedLocalDelPinsStr) ||
+            (!st.hasFirstBaseline && !st.hasLocalEquipMutation && delPinsStr === '{}')
+        );
+        const keepAudit = Boolean(
+            isSandbox ||
+            adminSkipIdleEquip ||
+            (!st.hasFirstBaseline && !st.hasLocalEquipMutation && auditStr === '[]') ||
+            (st.hasFirstBaseline && auHash === st.lastAuditLogsHash && auditStr === st.lastSyncedLocalAuditStr)
+        );
         const parsedBk = JSON.parse(bkStr || '{}');
-        const hadNonEmptyBk = Boolean((lastSyncedLocalBackupsStr && lastSyncedLocalBackupsStr !== '{}') || (lastBackupsHash && lastBackupsHash !== emptyBkHash));
-        const keepBk = Boolean((hasFirstBaseline && bkHash === lastBackupsHash && bkStr === lastSyncedLocalBackupsStr) || (Object.keys(parsedBk).length === 0 && !(hasFirstBaseline && hadNonEmptyBk)));
+        const hadNonEmptyBk = Boolean((st.lastSyncedLocalBackupsStr && st.lastSyncedLocalBackupsStr !== '{}') || (st.lastBackupsHash && st.lastBackupsHash !== emptyBkHash));
+        const keepBk = Boolean(
+            (isAdminAllScope && Object.keys(parsedBk).length === 0) ||
+            (st.hasFirstBaseline && bkHash === st.lastBackupsHash && bkStr === st.lastSyncedLocalBackupsStr) ||
+            (Object.keys(parsedBk).length === 0 && !(st.hasFirstBaseline && hadNonEmptyBk && snap.writeUnlocked))
+        );
 
         const techLocDelta = {
-            ...(lastCloudTechLocSnapshot || {}), ...locIn,
+            ...(st.lastCloudTechLocSnapshot || {}), ...locIn,
             id: 'TECH_LOC_REGISTRY', jobType: 'tech_loc', dateTimeSaved: 'TECH_LOC_REGISTRY',
-            techLocations: locIn.techLocations || getTechLocationsMap(),
-            closedJobsMap: locIn.closedJobsMap || getClosedJobsRegistry(),
+            techLocations: snap.techLocationsSnap,
+            closedJobsMap: closedRegSnap,
             deletedJobsMap: delReg,
-            clearedAuditLogsTimestamp: parseInt(rawStorageGet('elec_cleared_audit_logs_ts') || '0', 10) || 0,
+            clearedAuditLogsTimestamp: snap.clearedAuditTs,
             updatedAt: new Date().toISOString()
         };
 
@@ -1823,6 +2898,8 @@
         return {
             payload: { action: 'patchDelta', group: grp, upsertedJobs, removedJobKeys, techLocDelta },
             meta: {
+                scopeSig: snap.scopeSig,
+                mutSeqAtBuild,
                 nextJobHashes, removedJobKeys, delReg, pHash, dpHash, auHash, bkHash,
                 sentPinsStr: keepPins ? null : pinsStr,
                 sentDelPinsStr: keepDelPins ? null : delPinsStr,
@@ -1834,24 +2911,41 @@
 
     async function nativePostWithBackoff(url, payloadObj, maxRetries = 3) {
         let attempt = 0;
+        let currentUrl = url;
+        let healedWrongNode = false;
         while (true) {
             try {
-                const res = await nativeFetch.call(window, url, {
+                const res = await nativeFetch.call(window, currentUrl, {
                     method: 'POST',
                     headers: { 'Content-Type': 'text/plain;charset=utf-8' },
                     body: JSON.stringify(payloadObj)
                 });
                 const resText = await res.text();
+                const trimmed = String(resText || '').trim();
                 let isBusy = [408, 429, 500, 502, 503, 504].includes(res.status);
                 if (!isBusy) {
-                    try {
-                        const j = JSON.parse(resText);
-                        if (j && (j.busy === true || j.retryable === true || j.code === 'SERVER_BUSY' || j.skippedBusyRam === true)) {
-                            isBusy = !payloadObj?.ramOnly;
-                        } else if (j && j.status === 'error' && /server busy|lock timeout|too many|service invoked/i.test(String(j.message || ''))) {
+                    if (!trimmed || trimmed.startsWith('<')) {
+                        if (/too many|service invoked|temporarily unavailable|server error|exceeded/i.test(trimmed)) {
                             isBusy = !payloadObj?.ramOnly;
                         }
-                    } catch (e) {}
+                    } else {
+                        try {
+                            const j = JSON.parse(trimmed);
+                            if (j && j.wrongNode === true && !healedWrongNode) {
+                                healedWrongNode = true;
+                                const explicitGrp = payloadObj?.group ?? payloadObj?.ownerGroup ?? payloadObj?.record?.ownerGroup;
+                                const targetGrp = explicitGrp !== undefined ? normalizePeaGroupName(explicitGrp) : getCurrentUserGroup();
+                                syncServerNodeRoutingMeta(j, false, targetGrp);
+                                currentUrl = buildScopedSheetUrl(getApiUrlForGroup(targetGrp), targetGrp);
+                                continue;
+                            }
+                            if (j && (j.busy === true || j.retryable === true || j.code === 'SERVER_BUSY' || j.skippedBusyRam === true)) {
+                                isBusy = !payloadObj?.ramOnly;
+                            } else if (j && j.status === 'error' && /server busy|lock timeout|too many|service invoked/i.test(String(j.message || ''))) {
+                                isBusy = !payloadObj?.ramOnly;
+                            }
+                        } catch (e) {}
+                    }
                 }
                 if (!isBusy || attempt >= maxRetries || navigator.onLine === false) {
                     return { res, resText };
@@ -1870,56 +2964,272 @@
     }
 
     async function drainCloudPostWorker() {
-        if (isPostWorkerRunning || !pendingPostTask) return;
+        if (isPostWorkerRunning || pendingPostQueueByGroup.size === 0) return;
         isPostWorkerRunning = true;
         try {
-            while (pendingPostTask) {
-                const task = pendingPostTask, waiters = pendingPostWaiters;
-                pendingPostTask = null; pendingPostWaiters = [];
+            while (pendingPostQueueByGroup.size > 0) {
+                const firstKey = pendingPostQueueByGroup.keys().next().value;
+                const task = pendingPostQueueByGroup.get(firstKey);
+                pendingPostQueueByGroup.delete(firstKey);
+                if (!task) continue;
+                const waiters = task.waiters || [];
+                inFlightPostGroupKey = firstKey;
+
                 try {
-                    const { res, resText } = await nativePostWithBackoff(task.url, task.payload, 3);
-                    let ok = res.ok;
+                    const { res, resText, built } = await enqueueSharedCloudWrite(async () => {
+                        const b = buildPatchDeltaFromSaveJobs(task.bodyObj, task.snap);
+                        const targetDeltaBase = b.payload.group
+                            ? getApiUrlForGroup(b.payload.group)
+                            : (b.meta.scopeSig.includes('::admin::') ? getMasterCloudApiUrl() : getActiveCloudApiUrl(false));
+                        const targetDeltaUrl = buildScopedSheetUrl(targetDeltaBase, b.payload.group);
+                        const postOut = await nativePostWithBackoff(targetDeltaUrl, b.payload, 3);
+                        return { ...postOut, built: b };
+                    });
+
+                    let ok = false;
                     try {
                         const j = JSON.parse(resText);
-                        handleServerUnauthorizedIfNeeded(j);
-                        if (j?.status === 'ok' && j?.ok !== false && !j?.skippedQuota && !j?.skippedBusyRam) ok = true;
-                        else if (j?.status === 'error' || j?.ok === false || j?.skippedBusyRam) ok = false;
-                    } catch (e) {}
-                    if (ok && task.meta) {
-                        task.meta.nextJobHashes.forEach((h, k) => syncedJobHashes.set(k, h));
-                        (task.meta.removedJobKeys || []).forEach(rk => {
-                            syncedDeletedJobKeys.set(rk, Number(task.meta.delReg?.[rk] || Date.now()));
-                            syncedJobHashes.delete('O_' + rk);
-                            syncedJobHashes.delete('F_' + rk);
-                        });
-                        if (task.meta.sentPinsStr !== null) { lastPinsHash = task.meta.pHash; lastSyncedLocalPinsStr = task.meta.sentPinsStr; }
-                        if (task.meta.sentDelPinsStr !== null) { lastDelPinsHash = task.meta.dpHash; lastSyncedLocalDelPinsStr = task.meta.sentDelPinsStr; }
-                        if (task.meta.sentAuditStr !== null) { lastAuditLogsHash = task.meta.auHash; lastSyncedLocalAuditStr = task.meta.sentAuditStr; }
-                        if (task.meta.sentBkStr !== null) { lastBackupsHash = task.meta.bkHash; lastSyncedLocalBackupsStr = task.meta.sentBkStr; }
-                        hasLocalEquipMutation = false;
-                        hasFirstBaseline = true;
-                        invalidateSheetCaches();
+                        handleServerUnauthorizedIfNeeded(j, built?.payload?.group || '');
+                        if (j?.status === 'ok' && j?.ok !== false && j?.patched !== false && !j?.skippedQuota && !j?.skippedBusyRam) {
+                            ok = true;
+                        }
+                    } catch (e) {
+                        ok = false;
                     }
+                    if (ok && built?.meta && scopeSyncStateMap.has(built.meta.scopeSig)) {
+                        const st = scopeSyncStateMap.get(built.meta.scopeSig);
+                        built.meta.nextJobHashes.forEach((h, k) => st.syncedJobHashes.set(k, h));
+                        if (built.meta.removedJobKeys?.length > 0) {
+                            const rmSet = new Set(built.meta.removedJobKeys);
+                            built.meta.removedJobKeys.forEach(rk => {
+                                st.syncedDeletedJobKeys.set(rk, Number(built.meta.delReg?.[rk] || Date.now()));
+                            });
+                            Array.from(st.syncedJobHashes.keys()).forEach(sk => {
+                                if (rmSet.has(extractRawJobKeyFromScopedKey(sk))) {
+                                    st.syncedJobHashes.delete(sk);
+                                }
+                            });
+                        }
+                        if (built.meta.sentPinsStr !== null) { st.lastPinsHash = built.meta.pHash; st.lastSyncedLocalPinsStr = built.meta.sentPinsStr; }
+                        if (built.meta.sentDelPinsStr !== null) { st.lastDelPinsHash = built.meta.dpHash; st.lastSyncedLocalDelPinsStr = built.meta.sentDelPinsStr; }
+                        if (built.meta.sentAuditStr !== null) { st.lastAuditLogsHash = built.meta.auHash; st.lastSyncedLocalAuditStr = built.meta.sentAuditStr; }
+                        if (built.meta.sentBkStr !== null) { st.lastBackupsHash = built.meta.bkHash; st.lastSyncedLocalBackupsStr = built.meta.sentBkStr; }
+                        if (st.equipMutationSeq === built.meta.mutSeqAtBuild) st.hasLocalEquipMutation = false;
+                        st.hasFirstBaseline = true;
+                    }
+                    if (ok) invalidateSheetCaches();
                     waiters.forEach(w => w.resolve(new Response(resText, { status: res.status || 200, headers: { 'Content-Type': 'application/json' } })));
                 } catch (err) {
                     waiters.forEach(w => w.reject(err));
+                } finally {
+                    inFlightPostGroupKey = '';
                 }
             }
         } finally {
             isPostWorkerRunning = false;
+            inFlightPostGroupKey = '';
+            if (pendingPostQueueByGroup.size > 0) drainCloudPostWorker();
         }
     }
 
-    window.fetch = async function (input, init) {
-        const rawUrl = typeof input === 'string' ? input : (input?.url || '');
+    // 🧹 ฟังก์ชันกลางสำหรับสั่งล้างเฉพาะใบงานที่เสร็จสิ้นแล้วบนเซิร์ฟเวอร์และซิงค์ทุกเครื่องทันที
+    async function resetCompletedJobsOnServer(opts = {}) {
+        if (rawStorageGet('elec_app_logged_in') !== 'true' || isViewerRole()) {
+            throw new Error('ไม่มีสิทธิ์ดำเนินการล้างยอดใบงาน');
+        }
+        const role = (rawStorageGet('elec_app_current_role') || 'user').trim();
+        if (role !== 'admin' && role !== 'user') {
+            throw new Error('เฉพาะแอดมินหรือเจ้าหน้าที่ศูนย์สั่งการเท่านั้นที่ล้างยอดได้');
+        }
+
+        const targetGrp = normalizePeaGroupName(opts.group || getCurrentUserGroup() || 'กฟส.บึง') || 'กฟส.บึง';
+        const scope = ['all', 'outage', 'fault'].includes(String(opts.scope || '').toLowerCase())
+            ? String(opts.scope).toLowerCase()
+            : 'all';
+        const now = new Date();
+        const defaultYm = `${now.getFullYear() + 543}-${String(now.getMonth() + 1).padStart(2, '0')}`;
+        const monthKey = String(opts.monthKey || defaultYm).trim();
+
+        unlockCloudWrite(30000);
+        const baseEndpoint = getApiUrlForGroup(targetGrp);
+        const reqUrl = buildScopedSheetUrl(baseEndpoint, targetGrp);
+
+        const { resText } = await enqueueSharedCloudWrite(() => nativePostWithBackoff(reqUrl, {
+            action: 'resetCompletedJobs',
+            group: targetGrp,
+            scope,
+            monthKey
+        }, 3));
+
+        let data = null;
+        try {
+            data = JSON.parse(resText || '{}');
+        } catch (parseErr) {
+            throw new Error('เซิร์ฟเวอร์หนาแน่นหรือตอบกลับผิดรูปแบบ กรุณารอสักครู่แล้วลองใหม่อีกครั้ง');
+        }
+        handleServerUnauthorizedIfNeeded(data, targetGrp);
+        if (data?.status !== 'ok' || !data?.reset) {
+            throw new Error(data?.message || 'ล้างยอดใบงานบนเซิร์ฟเวอร์ไม่สำเร็จ');
+        }
+
+        const resetNowMs = Number(data?.resetMeta?.lastResetAtMs || Date.now());
+        const closedReg = getClosedJobsRegistry();
+        const delReg = getDeletedJobsRegistry();
+        const st = getOrCreateScopeState(buildSyncScopeSig(targetGrp));
+
+        const purgeLocalDone = (sk, isFault) => {
+            if (scope === 'outage' && isFault) return;
+            if (scope === 'fault' && !isFault) return;
+            const kf = isFault ? 'timestamp' : 'dateTimeSaved';
+            const arr = JSON.parse(rawStorageGet(sk) || '[]');
+            const kept = [];
+            arr.forEach(it => {
+                if (!it) return;
+                const itGrp = normalizePeaGroupName(getJobGroupName(it) || 'กฟส.บึง') || 'กฟส.บึง';
+                const chk = isFault ? { ...it, jobType: 'fault' } : it;
+                if (itGrp === targetGrp && isJobCompletedShared(chk, closedReg)) {
+                    const rk = it[kf];
+                    if (rk) {
+                        const scopedK = makeScopedJobSigKey(itGrp, isFault, rk);
+                        delReg[rk] = resetNowMs;
+                        delete closedReg[rk];
+                        st.syncedJobHashes.delete(scopedK);
+                        mqttSentJobSigMap.delete(scopedK);
+                        st.syncedDeletedJobKeys.set(rk, resetNowMs);
+                    }
+                    return;
+                }
+                kept.push(it);
+            });
+            rawStorageSet(sk, JSON.stringify(kept));
+        };
+
+        purgeLocalDone('elecReportsComplete_all', false);
+        purgeLocalDone('fault_reports_all', true);
+        if (Array.isArray(data.clearedJobKeys)) {
+            data.clearedJobKeys.forEach(rk => {
+                if (rk) {
+                    delReg[rk] = Math.max(Number(delReg[rk] || 0), resetNowMs);
+                    delete closedReg[rk];
+                }
+            });
+        }
+        rawStorageSet('elec_deleted_jobs_registry', JSON.stringify(pruneDeletedJobsMap(delReg)));
+        rawStorageSet('elec_closed_jobs_registry', JSON.stringify(pruneClosedRegistryMap(closedReg)));
+
+        if (data.resetMeta) {
+            const locMap = getTechLocationsMap();
+            const metaKey = JOB_RESET_META_PREFIX + targetGrp;
+            locMap[metaKey] = { ...data.resetMeta, isSystemRegistry: true, group: targetGrp };
+            lastAppliedResetMsMap.set(metaKey, resetNowMs);
+            rawStorageSet('elec_tech_locations_map', JSON.stringify(locMap));
+            broadcastJobResetOverMqtt({
+                ...locMap[metaKey],
+                clearedKeys: Array.isArray(data.clearedJobKeys) ? data.clearedJobKeys.slice(0, 600) : []
+            });
+        }
+
+        invalidateSheetCaches();
+        notifyStorageUpdated(['elecReportsComplete_all', 'fault_reports_all', 'elec_closed_jobs_registry', 'elec_deleted_jobs_registry', 'elec_tech_locations_map']);
+        return data;
+    }
+
+    window.fetch = async function(input, init) {
+        const rawUrl = typeof input === 'string' ? input : (input instanceof URL ? input.href : (input?.url || ''));
         if (!rawUrl.includes('script.google.com')) return nativeFetch.apply(window, arguments);
-
+        
         const method = (init?.method || 'GET').toUpperCase();
-        const scopedUrl = buildScopedSheetUrl(rawUrl);
-        const cacheKey = `${getCurrentUserGroup() || '__ADMIN__'}::${rawStorageGet('elec_app_current_role') || 'user'}`;
-
+        let targetRawUrl = rawUrl;
+        let reqInit = init;
+        const masterBase = getMasterCloudApiUrl().split('?')[0];
+        const activeBase = getActiveCloudApiUrl(false).split('?')[0];
+        const isOurGasEndpoint = isKnownPeaGasBaseUrl(targetRawUrl);
+        
+        const userModalEl = document.getElementById('userManageModal');
+        const isAdminUserModalSync = method === 'GET' &&
+            isOurGasEndpoint &&
+            !/[?&]action=/i.test(targetRawUrl) &&
+            isCurrentUserAdmin() &&
+            Boolean(userModalEl && !userModalEl.classList.contains('hidden'));
+        
+        const isMasterOnlyGet = method === 'GET' && isOurGasEndpoint && (/[?&]action=getUsers\b/i.test(targetRawUrl) || isAdminUserModalSync);
+        const isPublicCrossBranchGet = method === 'GET' && /[?&]action=(?:getJob|getPublicOutages)\b/i.test(targetRawUrl);
+        let isMasterOnlyPost = false;
+        let isPublicCrossBranchPost = false;
+        let isPinnedNodePost = false;
+        let hasExplicitBodyGroup = false;
+        let explicitBodyGroup = '';
+        
+        if (method === 'POST' && typeof reqInit?.body === 'string') {
+            try {
+                const preBody = JSON.parse(reqInit.body);
+                if (['saveUsers', 'verifyLogin', 'verifyPassword', 'verifyUserPassword', 'login'].includes(preBody?.action)) {
+                    isMasterOnlyPost = true;
+                    const qPart = rawUrl.includes('?') ? rawUrl.slice(rawUrl.indexOf('?')) : '';
+                    targetRawUrl = masterBase + qPart;
+                    if (preBody.action === 'saveUsers' && Array.isArray(preBody.users)) {
+                        const packedUsers = preBody.users.map(u => {
+                            if (!u || typeof u !== 'object') return u;
+                            const parts = String(u.role || 'user').split('::');
+                            const baseR = (parts[0] || 'user').trim();
+                            const tok = u.sessionToken !== undefined ? String(u.sessionToken) : (parts[1] || '');
+                            const disp = u.displayName !== undefined ? String(u.displayName).trim() : (parts[2] || '').trim();
+                            return { ...u, username: normalizeUsernameFormat(u.username || ''), role: `${baseR}::${tok}::${disp}` };
+                        });
+                        reqInit = Object.assign({}, reqInit, { body: JSON.stringify({ ...preBody, users: packedUsers }) });
+                    }
+                } else if (preBody?.action === 'saveMeterState') {
+                    isPublicCrossBranchPost = true;
+                } else if (preBody?.localNodeOnly === true) {
+                    isPinnedNodePost = true;
+                    hasExplicitBodyGroup = Boolean(preBody?.group);
+                    explicitBodyGroup = normalizePeaGroupName(preBody?.group || '');
+                } else {
+                    const rawBodyGrp = preBody?.group ?? preBody?.ownerGroup ?? preBody?.record?.ownerGroup;
+                    if (rawBodyGrp !== undefined) {
+                        hasExplicitBodyGroup = true;
+                        explicitBodyGroup = normalizePeaGroupName(rawBodyGrp);
+                    }
+                }
+            } catch (e) {}
+        }
+        
+        const urlGrpMatch = targetRawUrl.match(/[?&]group=([^&#]*)/i);
+        const hasExplicitUrlGroup = Boolean(urlGrpMatch);
+        const explicitUrlGroup = urlGrpMatch ? normalizePeaGroupName(decodeUrlQueryParam(urlGrpMatch[1] || '')) : '';
+        
+        if (isAdminUserModalSync && !/[?&]action=getUsers\b/i.test(targetRawUrl)) {
+            targetRawUrl += (targetRawUrl.includes('?') ? '&' : '?') + 'action=getUsers';
+        }
+        if (isMasterOnlyGet) {
+            const qPart = targetRawUrl.includes('?') ? targetRawUrl.slice(targetRawUrl.indexOf('?')) : '';
+            targetRawUrl = masterBase + qPart;
+        } else if (!isMasterOnlyPost && !isPublicCrossBranchGet && !isPublicCrossBranchPost && !isPinnedNodePost && isOurGasEndpoint) {
+            let desiredBase = activeBase;
+            if (hasExplicitBodyGroup) {
+                desiredBase = explicitBodyGroup ? getApiUrlForGroup(explicitBodyGroup).split('?')[0] : (isCurrentUserAdmin() ? masterBase : activeBase);
+            } else if (hasExplicitUrlGroup) {
+                desiredBase = explicitUrlGroup ? getApiUrlForGroup(explicitUrlGroup).split('?')[0] : (isCurrentUserAdmin() ? masterBase : activeBase);
+            }
+            const curBase = targetRawUrl.split('?')[0];
+            if (desiredBase && desiredBase !== curBase) {
+                targetRawUrl = desiredBase + targetRawUrl.slice(curBase.length);
+            }
+        }
+        
+        const omitAutoGroup = Boolean(
+            isPublicCrossBranchGet ||
+            isPublicCrossBranchPost ||
+            isMasterOnlyGet ||
+            isMasterOnlyPost ||
+            (isPinnedNodePost && !hasExplicitBodyGroup)
+        );
+        const scopedUrl = buildScopedSheetUrl(targetRawUrl, hasExplicitBodyGroup ? explicitBodyGroup : undefined, omitAutoGroup);
+        const effectiveCacheGrp = hasExplicitUrlGroup ? explicitUrlGroup : getCurrentUserGroup();
+        const cacheKey = `${effectiveCacheGrp || '__ADMIN__'}::${rawStorageGet('elec_app_current_role') || 'user'}::${scopedUrl.split('?')[0]}`;
+        
         if (method === 'GET') {
-            const isSpecialGetAction = /[?&]action=(?:listTxLoads|getJob)\b/i.test(rawUrl);
+            const isSpecialGetAction = /[?&]action=(?!getJobs\b)[^&#]+/i.test(targetRawUrl);
             if (!isSpecialGetAction) {
                 const mem = sheetMemoryCacheMap.get(cacheKey);
                 if (!forceManualGet && mem && (Date.now() - mem.ts < 3500)) {
@@ -1929,37 +3239,83 @@
             }
             inFlightCloudGetCount++;
             try {
-                const res = await nativeFetch.call(window, scopedUrl, init);
-                const text = await res.text();
+                let res = await nativeFetch.call(window, scopedUrl, reqInit);
+                let text = await res.text();
+                try {
+                    const firstCheck = JSON.parse(text);
+                    if (firstCheck?.wrongNode === true && !isPublicCrossBranchGet) {
+                        syncServerNodeRoutingMeta(firstCheck, false, effectiveCacheGrp);
+                        const healedGetBase = (effectiveCacheGrp ? getApiUrlForGroup(effectiveCacheGrp) : getActiveCloudApiUrl(false)).split('?')[0];
+                        const origQuery = targetRawUrl.includes('?') ? targetRawUrl.slice(targetRawUrl.indexOf('?')) : '';
+                        const healedGetUrl = buildScopedSheetUrl(healedGetBase + origQuery, hasExplicitUrlGroup ? explicitUrlGroup : undefined, omitAutoGroup);
+                        res = await nativeFetch.call(window, healedGetUrl, reqInit);
+                        text = await res.text();
+                    }
+                } catch (e) {}
+                
                 let sanitizedCacheText = text;
                 try {
                     const data = JSON.parse(text);
-                    handleServerUnauthorizedIfNeeded(data);
+                    handleServerUnauthorizedIfNeeded(data, effectiveCacheGrp);
                     if (data?.mqttKey) {
                         applyServerMqttKey(data.mqttKey);
-                        const diskCopy = { ...data };
-                        delete diskCopy.mqttKey;
-                        sanitizedCacheText = JSON.stringify(diskCopy);
+                        const memCopy = { ...data };
+                        delete memCopy.mqttKey;
+                        sanitizedCacheText = JSON.stringify(memCopy);
                     }
                     if (!isSpecialGetAction && data?.status === 'ok' && Array.isArray(data.jobs)) {
+                        const st = getOrCreateScopeState(buildSyncScopeSig(effectiveCacheGrp));
+                        const gQueueKey = effectiveCacheGrp || '__ADMIN_ALL__';
                         data.jobs.forEach(j => {
                             if (!j || j.jobType === 'tech_loc') return;
-                            const rk = j.jobType === 'fault' ? j.timestamp : j.dateTimeSaved;
-                            if (rk) syncedJobHashes.set((j.jobType === 'fault' ? 'F_' : 'O_') + rk, computeCanonicalJobHash(j));
+                            const isF = (j.jobType === 'fault');
+                            const rk = isF ? j.timestamp : j.dateTimeSaved;
+                            if (rk) {
+                                const jGrp = normalizePeaGroupName(getJobGroupName(j) || effectiveCacheGrp || 'กฟส.บึง') || 'กฟส.บึง';
+                                st.syncedJobHashes.set(makeScopedJobSigKey(jGrp, isF, rk), computeCanonicalJobHash(j));
+                            }
                         });
                         const locReg = data.jobs.find(j => j && j.jobType === 'tech_loc');
                         if (locReg) {
-                            lastCloudTechLocSnapshot = locReg;
+                            st.lastCloudTechLocSnapshot = locReg;
                             if (simSandbox.active) simSandbox.deferredCloudLocReg = locReg;
-                            const canSyncClean = !hasLocalEquipMutation && !pendingPostTask && !isPostWorkerRunning;
-                            if (Array.isArray(locReg.electricEquipmentPins)) { const s = JSON.stringify(locReg.electricEquipmentPins); lastPinsHash = `${hashString(s)}_${s.length}`; if (canSyncClean && lastSyncedLocalPinsStr === null) lastSyncedLocalPinsStr = s; }
-                            if (locReg.deletedElectricEquipmentMap) { const s = JSON.stringify(locReg.deletedElectricEquipmentMap); lastDelPinsHash = `${hashString(s)}_${s.length}`; if (canSyncClean && lastSyncedLocalDelPinsStr === null) lastSyncedLocalDelPinsStr = s; }
-                            if (Array.isArray(locReg.deletedEquipAuditLogs)) { const s = JSON.stringify(locReg.deletedEquipAuditLogs); lastAuditLogsHash = `${hashString(s)}_${s.length}`; if (canSyncClean && lastSyncedLocalAuditStr === null) lastSyncedLocalAuditStr = s; }
-                            if (locReg.cloudGroupBackups) { const s = slimGroupBackupsJson(JSON.stringify(locReg.cloudGroupBackups)); lastBackupsHash = `${hashString(s)}_${s.length}`; if (!pendingPostTask && !isPostWorkerRunning) lastSyncedLocalBackupsStr = s; }
-                            hasFirstBaseline = true;
+                            const hasPendingForGrp = pendingPostQueueByGroup.has(gQueueKey) || (isPostWorkerRunning && inFlightPostGroupKey === gQueueKey);
+                            const canSyncClean = !st.hasLocalEquipMutation && !hasPendingForGrp && rawStorageGet('elec_tech_has_pending_push') !== 'true';
+                            if (Array.isArray(locReg.electricEquipmentPins)) {
+                                let normPinsStr = sanitizePinsBeforeWrite(JSON.stringify(locReg.electricEquipmentPins), false, false, effectiveCacheGrp);
+                                if (effectiveCacheGrp) {
+                                    try {
+                                        normPinsStr = JSON.stringify(JSON.parse(normPinsStr || '[]').filter(p => p && normalizePeaGroupName(p.ownerGroup || 'กฟส.บึง') === effectiveCacheGrp));
+                                    } catch (e) {}
+                                }
+                                st.lastPinsHash = `${hashString(normPinsStr)}_${normPinsStr.length}`;
+                                if (canSyncClean) st.lastSyncedLocalPinsStr = normPinsStr;
+                            }
+                            if (locReg.deletedElectricEquipmentMap) {
+                                const s = JSON.stringify(locReg.deletedElectricEquipmentMap);
+                                st.lastDelPinsHash = `${hashString(s)}_${s.length}`;
+                                if (canSyncClean) st.lastSyncedLocalDelPinsStr = s;
+                            }
+                            if (Array.isArray(locReg.deletedEquipAuditLogs)) {
+                                let normLogs = locReg.deletedEquipAuditLogs;
+                                if (effectiveCacheGrp) {
+                                    normLogs = normLogs.filter(l => l && normalizePeaGroupName(l.ownerGroup || 'กฟส.บึง') === effectiveCacheGrp);
+                                }
+                                const s = JSON.stringify(trimAuditLogsForSheetQuota(normLogs));
+                                st.lastAuditLogsHash = `${hashString(s)}_${s.length}`;
+                                if (canSyncClean) st.lastSyncedLocalAuditStr = s;
+                            }
+                            if (locReg.cloudGroupBackups) {
+                                const rawCloudBkStr = JSON.stringify(locReg.cloudGroupBackups);
+                                const s = effectiveCacheGrp ?
+                                    filterBackupsJsonForGroup(rawCloudBkStr, effectiveCacheGrp) :
+                                    slimGroupBackupsJson(rawCloudBkStr);
+                                st.lastBackupsHash = `${hashString(s)}_${s.length}`;
+                                if (!hasPendingForGrp) st.lastSyncedLocalBackupsStr = s;
+                            }
+                            st.hasFirstBaseline = true;
                         }
                         sheetMemoryCacheMap.set(cacheKey, { ts: Date.now(), text: sanitizedCacheText });
-                        if (sanitizedCacheText.length <= SHEET_DISK_CACHE_MAX_CHARS) rawStorageSet(SHEET_CACHE_STORAGE_KEY, sanitizedCacheText);
                     }
                 } catch (e) {}
                 return new Response(text, { status: res.status || 200, headers: { 'Content-Type': 'application/json' } });
@@ -1967,54 +3323,112 @@
                 inFlightCloudGetCount = Math.max(0, inFlightCloudGetCount - 1);
             }
         }
-
-        if (method === 'POST' && typeof init?.body === 'string') {
+        
+        if (method === 'POST' && typeof reqInit?.body === 'string') {
             try {
-                const bodyObj = JSON.parse(init.body);
+                const bodyObj = JSON.parse(reqInit.body);
                 if (['verifyLogin', 'verifyPassword', 'verifyUserPassword', 'login', 'saveUsers', 'resolveShortUrl'].includes(bodyObj?.action)) {
                     if (bodyObj.action === 'saveUsers') invalidateSheetCaches();
-                    const authRes = await nativeFetch.call(window, scopedUrl, init);
-                    try { handleServerUnauthorizedIfNeeded(await authRes.clone().json()); } catch (e) {}
+                    let authRes = await nativeFetch.call(window, scopedUrl, reqInit);
+                    try {
+                        const aJson = await authRes.clone().json();
+                        if (aJson?.wrongNode === true && bodyObj?.action === 'resolveShortUrl') {
+                            syncServerNodeRoutingMeta(aJson, false, getCurrentUserGroup());
+                            authRes = await nativeFetch.call(window, buildScopedSheetUrl(getActiveCloudApiUrl(false)), reqInit);
+                        }
+                        handleServerUnauthorizedIfNeeded(await authRes.clone().json(), getCurrentUserGroup());
+                    } catch (e) {}
                     return authRes;
                 }
-                if (isViewerRole() && bodyObj?.action !== 'listTxLoads') {
+                if (isViewerRole() && bodyObj?.action !== 'listTxLoads' && bodyObj?.action !== 'getJobPhotoBase64' && bodyObj?.action !== 'pmPushUnregister') {
                     return new Response(JSON.stringify({ status: 'ok', skippedViewer: true }), { status: 200, headers: { 'Content-Type': 'application/json' } });
                 }
-                if (bodyObj?.action === 'patchDelta') {
-                    const res = await nativeFetch.call(window, scopedUrl, init);
-                    try { handleServerUnauthorizedIfNeeded(await res.clone().json()); } catch (e) {}
+                if (bodyObj?.action === 'patchDelta' || bodyObj?.action === 'resetCompletedJobs') {
+                    let res = await nativeFetch.call(window, scopedUrl, reqInit);
+                    const retryGrp = hasExplicitBodyGroup ? explicitBodyGroup : getCurrentUserGroup();
+                    try {
+                        const j = await res.clone().json();
+                        if (j?.wrongNode === true) {
+                            syncServerNodeRoutingMeta(j, false, retryGrp);
+                            const retryBase = retryGrp ? getApiUrlForGroup(retryGrp) : getActiveCloudApiUrl(false);
+                            res = await nativeFetch.call(window, buildScopedSheetUrl(retryBase, retryGrp), reqInit);
+                        }
+                        handleServerUnauthorizedIfNeeded(await res.clone().json(), retryGrp);
+                    } catch (e) {}
                     invalidateSheetCaches();
                     return res;
                 }
                 if (bodyObj?.action === 'saveJobs') {
-                    const built = buildPatchDeltaFromSaveJobs(bodyObj);
+                    const snap = captureSaveJobsSnapshot(bodyObj);
+                    const groupQueueKey = snap.group || '__ADMIN_ALL__';
+                    
                     return new Promise((resolve, reject) => {
-                        if (pendingPostTask) {
-                            const mapU = new Map();
-                            [...(pendingPostTask.payload.upsertedJobs || []), ...built.payload.upsertedJobs].forEach(j => {
-                                const rk = j.jobType === 'fault' ? j.timestamp : j.dateTimeSaved;
-                                if (rk) mapU.set((j.jobType === 'fault' ? 'F_' : 'O_') + rk, j);
+                        const existingEntry = pendingPostQueueByGroup.get(groupQueueKey);
+                        if (existingEntry) {
+                            const mergedRestored = new Map([...existingEntry.snap.restoredMap, ...snap.restoredMap]);
+                            snap.restoredMap = mergedRestored;
+                            snap.writeUnlocked = Boolean(existingEntry.snap.writeUnlocked || snap.writeUnlocked);
+                            
+                            const mergedDelReg = { ...(existingEntry.snap.delRegSnap || {}), ...(snap.delRegSnap || {}) };
+                            mergedRestored.forEach((restMs, scopedKey) => {
+                                const rk = extractRawJobKeyFromScopedKey(scopedKey);
+                                if (rk && mergedDelReg[rk] && restMs > Number(mergedDelReg[rk] || 0)) {
+                                    delete mergedDelReg[rk];
+                                }
                             });
-                            built.payload.upsertedJobs = Array.from(mapU.values());
-                            built.payload.removedJobKeys = Array.from(new Set([...(pendingPostTask.payload.removedJobKeys || []), ...built.payload.removedJobKeys]));
-                            built.meta.removedJobKeys = built.payload.removedJobKeys;
-                            built.meta.nextJobHashes = new Map([...pendingPostTask.meta.nextJobHashes, ...built.meta.nextJobHashes]);
+                            snap.delRegSnap = mergedDelReg;
+                            
+                            const mergedJobsMap = new Map();
+                            [...(existingEntry.bodyObj.jobs || []), ...(bodyObj.jobs || [])].forEach(j => {
+                                if (!j) return;
+                                if (j.jobType === 'tech_loc') {
+                                    const prevLoc = mergedJobsMap.get('__TECH_LOC__') || {};
+                                    mergedJobsMap.set('__TECH_LOC__', { ...prevLoc, ...j });
+                                    return;
+                                }
+                                const jGrp = normalizePeaGroupName(getJobGroupName(j) || 'กฟส.บึง') || 'กฟส.บึง';
+                                if (snap.group && jGrp !== snap.group) return;
+                                const isF = (j.jobType === 'fault');
+                                const rk = isF ? j.timestamp : j.dateTimeSaved;
+                                if (!rk || mergedDelReg[rk]) return;
+                                mergedJobsMap.set(makeScopedJobSigKey(jGrp, isF, rk), j);
+                            });
+                            
+                            pendingPostQueueByGroup.set(groupQueueKey, {
+                                bodyObj: { ...bodyObj, group: snap.group, jobs: Array.from(mergedJobsMap.values()) },
+                                snap,
+                                waiters: [...existingEntry.waiters, { resolve, reject }]
+                            });
+                        } else {
+                            pendingPostQueueByGroup.set(groupQueueKey, {
+                                bodyObj: { ...bodyObj, group: snap.group },
+                                snap,
+                                waiters: [{ resolve, reject }]
+                            });
                         }
-                        pendingPostTask = { url: scopedUrl, payload: built.payload, meta: built.meta };
-                        pendingPostWaiters.push({ resolve, reject });
                         drainCloudPostWorker();
                     });
                 }
             } catch (e) {}
         }
-
-        const fallbackRes = await nativeFetch.call(window, scopedUrl, init);
-        try { handleServerUnauthorizedIfNeeded(await fallbackRes.clone().json()); } catch (e) {}
+        
+        let fallbackRes = await nativeFetch.call(window, scopedUrl, reqInit);
+        const fGrp = hasExplicitBodyGroup ? explicitBodyGroup : getCurrentUserGroup();
+        try {
+            const fJson = await fallbackRes.clone().json();
+            if (fJson?.wrongNode === true && !isPublicCrossBranchPost && !isPinnedNodePost) {
+                syncServerNodeRoutingMeta(fJson, false, fGrp);
+                const fBase = fGrp ? getApiUrlForGroup(fGrp) : getActiveCloudApiUrl(false);
+                fallbackRes = await nativeFetch.call(window, buildScopedSheetUrl(fBase, fGrp, omitAutoGroup), reqInit);
+                handleServerUnauthorizedIfNeeded(await fallbackRes.clone().json(), fGrp);
+            } else if (!isPinnedNodePost) {
+                handleServerUnauthorizedIfNeeded(fJson, fGrp);
+            }
+        } catch (e) {}
         return fallbackRes;
     };
-
     // ========================================================================
-    // 8. Server Auth (SHA-256 + mqttKey Sync), Online Presence, Geo & ShortLink
+    // 9. Server Auth (Master Login + Busy Retry + Multi-Node Switch), Presence & Geo
     // ========================================================================
     async function computeSha256Hex(str) {
         if (!window.crypto?.subtle) return '';
@@ -2027,33 +3441,87 @@
         return (accountsList || []).find(acc => {
             if (!isUsernameMatchingAccount(uInput, acc.username)) return false;
             const stored = String(acc.password || '').trim(), cleanStored = stored.replace(/^sha256[:$]/i, '').toLowerCase();
-            return stored === pwdPlain || (pwdHash && cleanStored === pwdHash);
+            return (stored !== '' && stored === pwdPlain) || Boolean(pwdHash && cleanStored === pwdHash);
         }) || null;
     }
 
     async function verifyLoginOnServer(username, password) {
         const normU = normalizeUsernameFormat(username), pwd = String(password || '').trim();
         const sessToken = `sess_${Date.now()}_${Math.random().toString(36).slice(2, 7)}`;
-        const res = await nativeFetch.call(window, getActiveCloudApiUrl(), {
-            method: 'POST', headers: { 'Content-Type': 'text/plain;charset=utf-8' },
-            body: JSON.stringify({ action: 'verifyLogin', username: normU, rawUsername: String(username || '').trim(), password: pwd, sessionToken: sessToken })
+        const loginPayloadStr = JSON.stringify({
+            action: 'verifyLogin',
+            username: normU,
+            rawUsername: String(username || '').trim(),
+            password: pwd,
+            sessionToken: sessToken
         });
-        const data = await res.json();
-        if (Array.isArray(data?.users) && data.users.length > 0) {
-            cachedAccountsStr = '';
-            rawStorageSet('elec_user_accounts', JSON.stringify(data.users.map(parseAccountRecord)));
+
+        let data = null;
+        let wasServerBusy = false;
+
+        for (let attempt = 0; attempt < 3; attempt++) {
+            try {
+                const res = await nativeFetch.call(window, getMasterCloudApiUrl(), {
+                    method: 'POST',
+                    headers: { 'Content-Type': 'text/plain;charset=utf-8' },
+                    body: loginPayloadStr
+                });
+                const rawTxt = (await res.text()).trim();
+                const isHttpBusy = [408, 429, 500, 502, 503, 504].includes(res.status);
+                if (!isHttpBusy && rawTxt && !rawTxt.startsWith('<')) {
+                    const parsed = JSON.parse(rawTxt);
+                    if (parsed?.busy === true || parsed?.code === 'SERVER_BUSY') {
+                        wasServerBusy = true;
+                        data = parsed;
+                    } else {
+                        wasServerBusy = false;
+                        data = parsed;
+                        break;
+                    }
+                } else {
+                    wasServerBusy = true;
+                }
+            } catch (netOrParseErr) {
+                if (navigator.onLine === false) break;
+                wasServerBusy = true;
+            }
+            if (attempt < 2) {
+                await new Promise(r => setTimeout(r, (1200 * (attempt + 1)) + Math.floor(Math.random() * 500)));
+            }
         }
+
+        if (!data || wasServerBusy) {
+            const localFallback = await matchAccountLocally(normU, pwd, getParsedUserAccounts());
+            if (!localFallback) {
+                return {
+                    status: 'error',
+                    busy: wasServerBusy,
+                    authenticated: false,
+                    message: wasServerBusy
+                        ? '⏳ ขณะนี้มีผู้เข้าสู่ระบบพร้อมกันจำนวนมาก กรุณารอสักครู่แล้วกดเข้าสู่ระบบอีกครั้ง'
+                        : 'เซิร์ฟเวอร์หนาแน่นหรือไม่สามารถเชื่อมต่อได้ กรุณาลองใหม่อีกครั้ง'
+                };
+            }
+            data = { authenticated: true, user: localFallback };
+        }
+
+        const rawIncomingUsers = Array.isArray(data?.users) ? data.users : null;
         let authedUser = (data?.authenticated && data?.user) ? parseAccountRecord(data.user) : null;
         if (data?.authenticated === undefined) {
-            authedUser = await matchAccountLocally(normU, pwd, getParsedUserAccounts());
+            const candidatesForMatch = rawIncomingUsers ? rawIncomingUsers.map(parseAccountRecord) : getParsedUserAccounts();
+            authedUser = await matchAccountLocally(normU, pwd, candidatesForMatch);
         }
-        if (!authedUser) return { status: 'ok', authenticated: false };
+        if (!authedUser) return { status: 'ok', authenticated: false, rateLimited: Boolean(data?.rateLimited), message: data?.message || '' };
 
         const canonUser = normalizeUsernameFormat(authedUser.username);
         const role = (authedUser.role || 'user').split('::')[0] || 'user';
-        const grp = normalizePeaGroupName(data?.user?.group || getUserGroupName(canonUser)) || (role !== 'admin' ? 'กฟส.บึง' : '');
+        const grp = role === 'admin'
+            ? ''
+            : (normalizePeaGroupName(data?.user?.group || getUserGroupName(canonUser)) || 'กฟส.บึง');
         const finalToken = data?.user?.sessionToken || sessToken;
+        const ownPwdHash = role !== 'admin' ? await computeSha256Hex(pwd) : '';
 
+        scopeSyncStateMap.clear();
         rawStorageSet('elec_app_logged_in', 'true');
         rawStorageSet('elec_app_current_user', canonUser);
         rawStorageSet('elec_app_current_role', role);
@@ -2061,32 +3529,86 @@
         rawStorageSet(LAST_GROUP_SESSION_KEY, grp || '__ADMIN_ALL__');
         rawStorageSet('elec_app_session_token', finalToken);
         rawStorageSet('elec_app_last_active', String(Date.now()));
+
+        if (rawIncomingUsers && rawIncomingUsers.length > 0) {
+            cachedAccountsStr = '';
+            rawStorageSet('elec_user_accounts', JSON.stringify(sanitizeUserAccountsForStorage(rawIncomingUsers, role, ownPwdHash)));
+        }
+
+        if (role !== 'admin') {
+            isApplyingRemotePacket = true;
+            try {
+                const cleanedPinsStr = sanitizePinsBeforeWrite(rawStorageGet('elec_labeled_places_list') || '[]', true, true, grp);
+                rawStorageSet('elec_labeled_places_list', cleanedPinsStr);
+                seedMqttPinBaseline(ramIndex.pinsList);
+                const cleanedOut = JSON.parse(rawStorageGet('elecReportsComplete_all') || '[]').filter(canCurrentUserSeeJob);
+                const cleanedFlt = JSON.parse(rawStorageGet('fault_reports_all') || '[]').filter(canCurrentUserSeeJob);
+                rawStorageSet('elecReportsComplete_all', JSON.stringify(cleanedOut));
+                rawStorageSet('fault_reports_all', JSON.stringify(cleanedFlt));
+                seedMqttJobBaseline();
+            } catch (e) {} finally {
+                isApplyingRemotePacket = false;
+            }
+            scheduleRealtimeRefresh('elec_labeled_places_list');
+        }
+
+        syncServerNodeRoutingMeta(data, true, grp);
         if (data?.mqttKey) applyServerMqttKey(data.mqttKey);
         invalidateSheetCaches();
+        ensureSyncScopeFresh(grp);
         connectMqttLiveBus(true);
-        return { status: 'ok', authenticated: true, user: { username: canonUser, role, group: grp, displayName: authedUser.displayName || '' } };
+        return {
+            status: 'ok',
+            authenticated: true,
+            targetApiUrl: getActiveCloudApiUrl(false),
+            groupNodes: data?.groupNodes,
+            user: { username: canonUser, role, group: grp, sessionToken: finalToken, displayName: authedUser.displayName || '' }
+        };
     }
 
+    // ยืนยันรหัสผ่านซ้ำใน RAM ผ่าน verifyUserPassword (ตรวจทั้งรหัสตัวเองและแอดมินในคำขอเดียว ไม่ไปล็อกบัญชี admin กลาง)
     async function verifyPasswordOnServer(typedPassword) {
         const pwd = String(typedPassword || '').trim();
         if (!pwd) return false;
         const curUser = normalizeUsernameFormat(rawStorageGet('elec_app_current_user') || '');
-        const candidates = curUser && curUser.toLowerCase() !== 'admin' ? [curUser, 'admin'] : ['admin'];
-        for (const u of candidates) {
+        const masterUrl = getMasterCloudApiUrl();
+
+        if (rawStorageGet('elec_app_logged_in') === 'true' && rawStorageGet('elec_app_session_token')) {
             try {
-                const res = await nativeFetch.call(window, getActiveCloudApiUrl(), {
-                    method: 'POST', headers: { 'Content-Type': 'text/plain;charset=utf-8' },
-                    body: JSON.stringify({ action: 'verifyLogin', username: u, rawUsername: u, password: pwd, checkOnly: true })
+                const res = await nativeFetch.call(window, buildScopedSheetUrl(masterUrl, '', true), {
+                    method: 'POST',
+                    headers: { 'Content-Type': 'text/plain;charset=utf-8' },
+                    body: JSON.stringify({ action: 'verifyUserPassword', username: curUser, password: pwd })
                 });
                 const d = await res.json();
-                if (d?.mqttKey) applyServerMqttKey(d.mqttKey);
-                if (d?.authenticated === true) return true;
-                if (d?.authenticated === undefined && await matchAccountLocally(u, pwd, getParsedUserAccounts())) return true;
+                handleServerUnauthorizedIfNeeded(d, '');
+                if (d?.rateLimited === true) {
+                    showToast('⚠️ กรอกรหัสผ่านผิดเกินกำหนด กรุณารอ 5 นาที');
+                    return false;
+                }
+                if (d?.verified === true || d?.authenticated === true) return true;
+                if (d?.status === 'ok' && d?.verified === false) return false;
             } catch (e) {
-                if (await matchAccountLocally(u, pwd, getParsedUserAccounts())) return true;
+                const candidates = curUser && curUser.toLowerCase() !== 'admin' ? [curUser, 'admin'] : ['admin'];
+                for (const u of candidates) {
+                    if (await matchAccountLocally(u, pwd, getParsedUserAccounts())) return true;
+                }
+                return false;
             }
         }
-        return false;
+
+        const targetUser = curUser || 'admin';
+        try {
+            const res = await nativeFetch.call(window, masterUrl, {
+                method: 'POST',
+                headers: { 'Content-Type': 'text/plain;charset=utf-8' },
+                body: JSON.stringify({ action: 'verifyLogin', username: targetUser, rawUsername: targetUser, password: pwd, checkOnly: true })
+            });
+            const d = await res.json();
+            if (d?.mqttKey) applyServerMqttKey(d.mqttKey);
+            if (d?.authenticated === true) return true;
+        } catch (e) {}
+        return Boolean(await matchAccountLocally(targetUser, pwd, getParsedUserAccounts()));
     }
 
     function updateUserOnlineHeartbeat(currentPageLabel = '💻 หน้าหลัก', coordsObj = null, gpsEnabled = false) {
@@ -2094,7 +3616,7 @@
         const curUser = normalizeUsernameFormat(rawStorageGet('elec_app_current_user') || '');
         if (!curUser) return;
         const role = (rawStorageGet('elec_app_current_role') || 'user').trim();
-        const grp = normalizePeaGroupName(getCurrentUserGroup());
+        const grp = role === 'admin' ? normalizePeaGroupName(getUserGroupName(curUser)) : normalizePeaGroupName(getCurrentUserGroup());
         const nowIso = new Date().toISOString();
         const locMap = getTechLocationsMap();
         const prev = locMap[curUser] || {};
@@ -2117,7 +3639,7 @@
         return accounts.map(acc => {
             const isMe = Boolean(isLogged && curUser && isUsernameMatchingAccount(curUser, acc.username));
             const locEntry = Object.entries(locMap).find(([k, v]) => !isSystemLocRegistryKey(k, v) && (isUsernameMatchingAccount(k, acc.username) || isUsernameMatchingAccount(v?.username, acc.username)))?.[1] || null;
-            const lastSeenMs = isMe ? now : (locEntry ? (new Date(locEntry.lastSeenAt || locEntry.updatedAt || 0).getTime() || 0) : 0);
+            const lastSeenMs = isMe ? now : (locEntry ? parseThaiOrIsoDateMs(locEntry.lastSeenAt || locEntry.updatedAt) : 0);
             const diffMs = lastSeenMs ? Math.max(0, now - lastSeenMs) : Infinity;
             const isOnline = isMe || Boolean(locEntry && locEntry.isOnline !== false && lastSeenMs > 0 && diffMs <= ONLINE_THRESHOLD_MS);
             return {
@@ -2172,11 +3694,22 @@
 
         let found = null;
         try {
-            const res = await nativeFetch.call(window, getActiveCloudApiUrl(), {
+            const reqBody = JSON.stringify({ action: 'resolveShortUrl', url: shortUrl });
+            const curGrp = getCurrentUserGroup();
+            let res = await nativeFetch.call(window, buildScopedSheetUrl(getActiveCloudApiUrl(false), undefined, true), {
                 method: 'POST', headers: { 'Content-Type': 'text/plain;charset=utf-8' },
-                body: JSON.stringify({ action: 'resolveShortUrl', url: shortUrl })
+                body: reqBody
             });
-            const d = await res.json();
+            let d = await res.json();
+            if (d?.wrongNode === true) {
+                syncServerNodeRoutingMeta(d, false, curGrp);
+                res = await nativeFetch.call(window, buildScopedSheetUrl(getActiveCloudApiUrl(false), undefined, true), {
+                    method: 'POST', headers: { 'Content-Type': 'text/plain;charset=utf-8' },
+                    body: reqBody
+                });
+                d = await res.json();
+            }
+            handleServerUnauthorizedIfNeeded(d, curGrp);
             found = (d?.lat && d?.lon) ? deepParseCoords(`${d.lat},${d.lon}`) : deepParseCoords(d?.resolvedUrl || d?.url || d?.html || '');
         } catch (e) {}
         if (!found) {
@@ -2206,18 +3739,26 @@
     }, 30000);
 
     window.PeaCore = {
-        REGISTRY_LOC_KEY, isEmbeddedIframe, simSandbox, ramIndex,
+        REGISTRY_LOC_KEY, JOB_RESET_META_PREFIX, MAX_JOBS_PER_TYPE,
+        isEmbeddedIframe, simSandbox, ramIndex,
         rawStorageGet, rawStorageSet, refreshRamPinsIndex, refreshRamDelPinsIndex,
-        unlockCloudWrite, forceCloudRead, invalidateSheetCaches, onRealtimeChange, notifyStorageUpdated,
+        unlockCloudWrite, isCloudWriteUnlocked, enqueueCloudWrite: enqueueSharedCloudWrite,
+        forceCloudRead, invalidateSheetCaches, onRealtimeChange, notifyStorageUpdated,
         createTrailingAsyncQueue, enterSimSandbox, exitSimSandbox,
         verifyLoginOnServer, verifyPasswordOnServer, updateUserOnlineHeartbeat, getAccountsOnlineStatusList,
         cleanReopenedAndCancelledJobsInStorage, runWithGroupViewFilter, getStorageUsageStats, cleanTemporaryCacheSafe,
-        downloadCsvFallback, calcHaversineKm, deepParseCoords, resolveGoogleShortLinkUniversal,
-        getMqttSecurityStatus
+        ensureXlsxLoaded: ensureXlsxLibraryLoaded, downloadCsvFallback,
+        calcHaversineKm, deepParseCoords, resolveGoogleShortLinkUniversal,
+        getMqttSecurityStatus,
+        isJobCompletedShared, capJobsListPreservePending, getBranchJobResetMeta,
+        applyJobResetMetaToLocalStorage, resetCompletedJobsOnServer,
+        getMasterCloudApiUrl, getWorkerUrlForGroupFromCache, getApiUrlForGroup, updateGroupNodesCache
     };
 
     Object.assign(window, {
-        CLOUD_USER_API_URL, getActiveCloudApiUrl, normalizePeaGroupName, stripPeaGroupSuffix,
+        CLOUD_USER_API_URL, MAX_JOBS_PER_TYPE,
+        getActiveCloudApiUrl, getMasterCloudApiUrl, getApiUrlForGroup, updateGroupNodesCache,
+        normalizePeaGroupName, stripPeaGroupSuffix,
         getUserGroupName, getUserBaseId, normalizeUsernameFormat, isUsernameMatchingAccount,
         parseAccountRecord, getParsedUserAccounts, formatTechDisplayName, isSameTechPerson,
         getValidSystemGroupsSet, getCurrentUserGroup, getJobGroupName,
@@ -2225,7 +3766,7 @@
         escapeHtmlStr, hexToClosestPinColorKey, showToast, showCustomAlert, showCustomConfirm, showCustomPrompt,
         copyTextToClipboard, copyTechText: copyTextToClipboard,
         ensureXlsxLibraryLoaded, ensureXlsxLoaded: ensureXlsxLibraryLoaded, ensureTechXlsxLoaded: ensureXlsxLibraryLoaded,
-        downloadCsvFallback, isAutoGeneratedFakeClosure,
+        downloadCsvFallback, isAutoGeneratedFakeClosure, isJobCompletedShared, capJobsListPreservePending,
         getClosedJobsRegistry, getClosedReportsRegistry: getClosedJobsRegistry,
         syncClosedRegistryObject, saveClosedReportsRegistry: syncClosedRegistryObject, saveClosedJobToRegistry,
         getDeletedJobsRegistry, recordDeletedJobToRegistry, syncDeletedRegistryObject,
@@ -2234,12 +3775,14 @@
 
     refreshRamDelPinsIndex();
     refreshRamPinsIndex();
+    seedMqttDelPinBaseline(ramIndex.delPinsObj);
     seedMqttPinBaseline(ramIndex.pinsList);
+    seedMqttJobBaseline();
     connectMqttLiveBus(false);
 })();
 
 // ============================================================================
-// 🛡️ PEA CONCURRENCY SHIELD: Write Queue + Exponential Backoff + Button Cooldown
+// 🛡️ PEA CONCURRENCY SHIELD: Unified Write Queue + Exponential Backoff + Button Cooldown
 // ============================================================================
 (function () {
     'use strict';
@@ -2251,10 +3794,10 @@
     const BUTTON_COOLDOWN_MS = 3500;
 
     const QUEUED_DIRECT_WRITE_ACTIONS = new Set([
-        'patchDelta', 'saveTxLoad', 'deleteTxLoad', 'deleteTxPdf', 'saveMeterState', 'saveUsers', 'uploadJobPhoto', 'uploadTxPdf'
+        'patchDelta', 'resetCompletedJobs', 'saveTxLoad', 'deleteTxLoad', 'deleteTxPdf', 'saveMeterState', 'saveUsers', 'uploadJobPhoto', 'uploadTxPdf'
     ]);
     const DIRECT_RETRY_POST_ACTIONS = new Set([
-        'patchDelta', 'saveTxLoad', 'deleteTxLoad', 'deleteTxPdf', 'saveMeterState', 'saveUsers', 'uploadJobPhoto', 'uploadTxPdf'
+        'patchDelta', 'resetCompletedJobs', 'saveTxLoad', 'deleteTxLoad', 'deleteTxPdf', 'saveMeterState', 'saveUsers', 'uploadJobPhoto', 'uploadTxPdf'
     ]);
 
     const SUBMIT_BTN_SELECTOR = [
@@ -2262,6 +3805,7 @@
         '#deleteActivePdfBtn',
         '#saveEquipPinSubmitBtn',
         '#confirmClearEquipSubmitBtn',
+        '#confirmMonthlyResetExportBtn',
         '#techLoginBtn',
         'button[onclick*="saveAndCopyFault"]',
         'button[onclick*="generateOutageMessage"]',
@@ -2272,13 +3816,27 @@
     ].join(', ');
 
     const origFetch = window.fetch.bind(window);
-    let writeQueueChain = Promise.resolve();
+    let fallbackQueueChain = Promise.resolve();
     let recentClickedBtn = null;
     let recentClickAtMs = 0;
     let recentClickWasEnabled = true;
 
+    function enqueueUnifiedWrite(taskFn) {
+        if (typeof window.PeaCore?.enqueueCloudWrite === 'function') {
+            return window.PeaCore.enqueueCloudWrite(taskFn);
+        }
+        const nextInQueue = fallbackQueueChain.then(taskFn, taskFn);
+        fallbackQueueChain = nextInQueue.catch(() => {});
+        return nextInQueue;
+    }
+
     function sleepMs(ms) {
         return new Promise(resolve => setTimeout(resolve, ms));
+    }
+
+    function decodeShieldParam(rawStr) {
+        const s = String(rawStr || '').replace(/\+/g, ' ');
+        try { return decodeURIComponent(s); } catch (e) { return s; }
     }
 
     function isGasEndpoint(urlStr) {
@@ -2286,7 +3844,9 @@
     }
 
     function inspectRequestMeta(input, init) {
-        const urlStr = typeof input === 'string' ? input : (input && input.url ? input.url : String(input || ''));
+        const urlStr = typeof input === 'string'
+            ? input
+            : (input instanceof URL ? input.href : (input && input.url ? input.url : String(input || '')));
         const method = String((init && init.method) || 'GET').toUpperCase();
         if (!isGasEndpoint(urlStr)) return { isGas: false };
 
@@ -2300,10 +3860,10 @@
             } catch (e) {}
         } else if (method === 'GET') {
             const mAct = urlStr.match(/[?&]action=([^&#]+)/i);
-            if (mAct) action = decodeURIComponent(mAct[1]);
+            if (mAct) action = decodeShieldParam(mAct[1]).trim();
         }
 
-        const isSpecialOneShotGet = method === 'GET' && (action === 'listTxLoads' || action === 'getJob');
+        const isSpecialOneShotGet = method === 'GET' && (action === 'listTxLoads' || action === 'getJob' || action === 'getUsers');
         const maxRetries = (method === 'POST' && !isRamOnly && DIRECT_RETRY_POST_ACTIONS.has(action))
             ? ((action === 'uploadJobPhoto' || action === 'uploadTxPdf') ? 2 : MAX_RETRIES)
             : (isSpecialOneShotGet ? 2 : 0);
@@ -2324,7 +3884,11 @@
         if ([408, 429, 500, 502, 503, 504].includes(res.status)) return true;
         if (res.status === 200) {
             try {
-                const data = await res.clone().json();
+                const rawTxt = (await res.clone().text()).trim();
+                if (!rawTxt || rawTxt.startsWith('<')) {
+                    return /too many|service invoked|temporarily unavailable|server error|exceeded/i.test(rawTxt);
+                }
+                const data = JSON.parse(rawTxt);
                 if (data && (data.busy === true || data.retryable === true || data.code === 'SERVER_BUSY')) {
                     return true;
                 }
@@ -2338,6 +3902,7 @@
 
     async function executeFetchWithBackoff(input, init, meta) {
         let attempt = 0;
+        const limitRetries = Number(meta.maxRetries) || 0;
         while (true) {
             const reqInit = init ? Object.assign({}, init) : undefined;
             if (meta.method === 'POST' && !meta.isRamOnly && (attempt > 0 || DIRECT_RETRY_POST_ACTIONS.has(meta.action))) {
@@ -2345,11 +3910,11 @@
             }
             try {
                 const res = await origFetch(input, reqInit);
-                if (!meta.shouldRetry || attempt >= meta.maxRetries || !(await isRetryableServerResponse(res))) {
+                if (!meta.shouldRetry || attempt >= limitRetries || !(await isRetryableServerResponse(res))) {
                     return res;
                 }
             } catch (netErr) {
-                if (!meta.shouldRetry || attempt >= meta.maxRetries || navigator.onLine === false) {
+                if (!meta.shouldRetry || attempt >= limitRetries || navigator.onLine === false) {
                     throw netErr;
                 }
             }
@@ -2359,7 +3924,7 @@
             const waitMs = (BASE_DELAY_MS * Math.pow(2, attempt - 1)) + jitterMs;
 
             if (meta.method === 'POST' && typeof window.showToast === 'function') {
-                window.showToast(`⏳ คิวเซิร์ฟเวอร์หนาแน่น ระบบกำลังส่งซ้ำอัตโนมัติ (รอบที่ ${attempt}/${meta.maxRetries})...`);
+                window.showToast(`⏳ คิวเซิร์ฟเวอร์หนาแน่น ระบบกำลังส่งซ้ำอัตโนมัติ (รอบที่ ${attempt}/${limitRetries})...`);
             }
             await sleepMs(waitMs);
         }
@@ -2392,15 +3957,7 @@
         if (!meta.isGas) return origFetch(input, init);
 
         const runTask = () => executeFetchWithBackoff(input, init, meta);
-        let taskPromise;
-
-        if (meta.shouldQueue) {
-            const nextInQueue = writeQueueChain.then(runTask, runTask);
-            writeQueueChain = nextInQueue.catch(() => {});
-            taskPromise = nextInQueue;
-        } else {
-            taskPromise = runTask();
-        }
+        const taskPromise = meta.shouldQueue ? enqueueUnifiedWrite(runTask) : runTask();
 
         if (meta.method === 'POST' && !meta.isRamOnly && recentClickedBtn && (Date.now() - recentClickAtMs < 1500)) {
             lockButtonWithCooldown(recentClickedBtn, taskPromise, recentClickWasEnabled);
@@ -2433,4 +3990,4 @@
         }, 850);
     }, true);
 })();
-// ==================== จบไฟล์ shared-core.js (v6.8) ==================== 
+// ==================== จบไฟล์ shared-core.js (v6.9.8) ====================
