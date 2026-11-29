@@ -1,7 +1,13 @@
 // ============================================================================
-// 💾 PEA SMART GRID — HYBRID RAM + INDEXEDDB STORAGE ENGINE v2.2 (pea-idb-store.js)
+// 💾 PEA SMART GRID — HYBRID RAM + INDEXEDDB STORAGE ENGINE v2.4.1 (pea-idb-store.js)
 // ซิงค์คีย์ CA + แผนงาน PM + ประวัติวัดโหลดหม้อแปลง + สเกลฟอลต์ 22kV
 // รองรับโหมดจำลองสับพ่วง (scada-tie-advisor.js / simSandbox) 100% ทุกขนาดผังข้อมูล
+// + อัปเกรดเชิงลึก v2.4.1 (สมบูรณ์ครบทุกจุด):
+//   1) Track In-Flight IDB Jobs (inFlightJobMap) for Zero-Loss Pagehide Flush
+//   2) Decouple ramTsMap vs physTsMap & Defer Offload Disk-Meta Until IDB Commit
+//   3) Tri-State IDB Read ('ok' | 'missing' | 'error') + Auto Late-Hydrate Retry
+//   4) Atomic Cross-Tab Read-Modify-Merge on META_TS_KEY (No Lost Tombstones)
+//   5) Strict Sandbox Bypass Isolation (corePreloaded) & Tiered Proportional Eviction
 // ============================================================================
 (function () {
     'use strict';
@@ -10,21 +16,60 @@
     const STORE_NAME = 'kv_store';
     const OFFLOAD_MARKER = '__PEA_IDB_OFFLOAD__';
     const META_TS_KEY = '__pea_idb_phys_ts_map__';
+    const LAST_CLEAR_SESSION_KEY = '__pea_idb_last_clear_ts__';
+    const LEGACY_CA_MIGRATED_KEY = '__pea_idb_ca_migrated_v1__';
     const SYNC_CHANNEL = 'pea_idb_kv_sync_v1';
     const PENDING_PUSH_KEY = 'elec_tech_has_pending_push';
     const ACTIVE_NAV_KEY = 'elec_scada_active_map_nav';
     const BC_INLINE_MAX_CHARS = 4000000;
-    const IDB_OPEN_TIMEOUT_MS = 2500;
+    const IDB_OPEN_TIMEOUT_MS = 3500;
+    const IDB_OP_TIMEOUT_MS = 4000;
+    const IDB_HYDRATE_TIMEOUT_MS = 8000;
+    const IDB_HARD_SAFETY_CAP_MS = 16000;
 
+    // กำหนดเพดานตัวอักษร UTF-16 ให้สมดุล เหลือพื้นที่ว่างใน localStorage มากกว่า 2.5 MB เสมอสำหรับโทเคนล็อกอิน พิกัดช่าง และดราฟต์
     const OFFLOAD_LIMITS = {
-        elec_auto_backup_snapshot: 50000,
-        elec_app_auto_backup_snapshot: 50000,
-        elec_cloud_group_backups_map: 100000,
-        elec_labeled_places_list: 450000,
-        elec_tx_load_records_v1: 2500000, // เก็บแบบ Mirrored (RAM+IDB+LS) เพื่อให้หน้าฟอร์มแยกอ่านตรงได้ และย้ายลง IDB อัตโนมัติเมื่อโควตาเต็ม
-        elec_scada_22kv_feeder_calib_v1: 500000,
-        default: 400000
+        elec_auto_backup_snapshot: 40000,
+        elec_app_auto_backup_snapshot: 40000,
+        elec_cloud_group_backups_map: 60000,
+        elec_tx_load_records_v1: 180000,
+        elec_labeled_places_list: 250000,
+        elec_scada_22kv_feeder_calib_v1: 120000,
+        overdue_ca_list: 180000,
+        default: 180000
     };
+
+    // ลำดับความสำคัญในการย้ายข้อมูลลง IndexedDB เมื่อพื้นที่ตึง (1 = ย้ายก่อน เช่น Snapshot สำรอง, 4 = คงไว้ท้ายสุด)
+    const EVICTION_PRIORITY = {
+        elec_auto_backup_snapshot: 1,
+        elec_app_auto_backup_snapshot: 1,
+        elec_cloud_group_backups_map: 1,
+        faultHistory: 2,
+        outageHistory: 2,
+        elec_deleted_equip_audit_logs: 2,
+        overdue_ca_list: 2,
+        elec_ca_overdue_list: 2,
+        elec_tx_load_records_v1: 2,
+        elec_scada_22kv_feeder_calib_v1: 2,
+        elec_pm_calendar_plans_v1: 3,
+        elecReportsComplete_all: 3,
+        fault_reports_all: 3,
+        elec_labeled_places_list: 4,
+        elec_deleted_labeled_places_map: 4
+    };
+
+    const DISPOSABLE_QUOTA_KEYS = [
+        'elec_sheet_cache_2k',
+        'elec_sheet_cache_by_group_v3',
+        'elec_resolved_shortlinks_cache_v2',
+        'elec_job_shortlink_coords_cache_v1'
+    ];
+
+    const EQUIP_KEYS = new Set([
+        'elec_labeled_places_list',
+        'elec_deleted_labeled_places_map',
+        'elec_deleted_equip_audit_logs'
+    ]);
 
     const MANAGED_KEYS = new Set([
         'elec_labeled_places_list',
@@ -67,32 +112,125 @@
     const rawRem = Storage.prototype.removeItem;
     const rawClr = Storage.prototype.clear;
 
+    // รองรับกรณีบางหน้าวาง shared-core.js ก่อน pea-idb-store.js
+    const corePreloaded = Boolean(
+        window.PeaCore &&
+        typeof window.PeaCore.rawStorageGet === 'function' &&
+        typeof window.PeaCore.rawStorageSet === 'function'
+    );
+    const origCoreRawGet = corePreloaded ? window.PeaCore.rawStorageGet.bind(window.PeaCore) : null;
+    const origCoreRawSet = corePreloaded ? window.PeaCore.rawStorageSet.bind(window.PeaCore) : null;
+
+    function safeSessionGet(k) {
+        try { return window.sessionStorage.getItem(k); } catch (e) { return null; }
+    }
+    function safeSessionSet(k, v) {
+        try { window.sessionStorage.setItem(k, String(v)); } catch (e) {}
+    }
+
+    function physGet(key) {
+        return origCoreRawGet ? origCoreRawGet(key) : rawGet.call(window.localStorage, key);
+    }
+
+    function physSet(key, val) {
+        const sVal = String(val ?? '');
+        if (origCoreRawSet) {
+            origCoreRawSet(key, sVal);
+            if (origCoreRawGet(key) !== sVal) {
+                throw new Error('QuotaExceededError');
+            }
+            return;
+        }
+        rawSet.call(window.localStorage, key, sVal);
+    }
+
+    function physRem(key) {
+        rawRem.call(window.localStorage, key);
+    }
+
+    function freeDisposableLocalStorageSpace(excludeKey) {
+        let freed = 0;
+        DISPOSABLE_QUOTA_KEYS.forEach((dk) => {
+            if (dk !== excludeKey) {
+                try {
+                    const ex = physGet(dk);
+                    if (ex) {
+                        freed += ex.length + dk.length;
+                        physRem(dk);
+                    }
+                } catch (e) {}
+            }
+        });
+        return freed;
+    }
+
     const ramCache = new Map();
+    const ramTsMap = new Map();
     const keyVersionMap = new Map();
     const bootPhysicalState = new Map();
     const pendingPreReadyOps = new Map();
     const hydratingOffloadedKeys = new Set();
+    const lateRetryPendingKeys = new Set();
     const hydratedKeys = new Set();
-    const inFlightKeys = new Set();
+    const inFlightJobMap = new Map();
     const dirtyWriteQueue = new Map();
+    const externalBackupTimers = new Map();
     const senderId = 'tab_' + Date.now() + '_' + Math.random().toString(36).slice(2, 7);
 
     let physTsMap = {};
     let lastMonotonicTs = 0;
     let clearEpoch = 0;
+    let pendingClearPromise = null;
     let dbInst = null;
     let dbOpenPromise = null;
     let isDbReady = false;
+    let idbUnavailable = false;
+    let isRunningCoreChain = false;
+    let isBypassingSandboxWrite = false;
     let bc = null;
 
     try {
         if ('BroadcastChannel' in window) bc = new BroadcastChannel(SYNC_CHANNEL);
     } catch (e) {}
 
-    try {
-        physTsMap = JSON.parse(rawGet.call(window.localStorage, META_TS_KEY) || '{}') || {};
-    } catch (e) {
-        physTsMap = {};
+    function mergePhysTsMaps(baseMap, incomingMap) {
+        const out = Object.assign({}, baseMap || {});
+        Object.entries(incomingMap || {}).forEach(([k, v]) => {
+            if (!k) return;
+            const incNum = Number(v) || 0;
+            const exNum = Number(out[k]) || 0;
+            const incAbs = Math.abs(incNum);
+            const exAbs = Math.abs(exNum);
+            if (incAbs > exAbs || (incAbs === exAbs && incNum < exNum)) {
+                out[k] = incNum;
+            }
+        });
+        return out;
+    }
+
+    function reloadPhysTsMapFromDisk() {
+        try {
+            const parsed = JSON.parse(physGet(META_TS_KEY) || '{}');
+            if (parsed && typeof parsed === 'object') {
+                physTsMap = mergePhysTsMaps(physTsMap, parsed);
+            }
+        } catch (e) {}
+        return physTsMap;
+    }
+    reloadPhysTsMapFromDisk();
+
+    function getDiskAbsTs(key) {
+        return Math.abs(Number(physTsMap[key]) || 0);
+    }
+
+    function getRamAbsTs(key) {
+        return Math.abs(Number(ramTsMap.get(key)) || 0);
+    }
+
+    function isKeyMarkedDeletedInMeta(key) {
+        const ramSigned = Number(ramTsMap.get(key)) || 0;
+        if (ramSigned !== 0) return ramSigned < 0;
+        return (Number(physTsMap[key]) || 0) < 0;
     }
 
     function nextWriteTs() {
@@ -106,19 +244,45 @@
         return nextVer;
     }
 
-    function savePhysTs(key, ts) {
-        physTsMap[key] = ts;
+    // ผสานข้อมูล META_TS_KEY จากดิสก์ก่อนเขียนทุกครั้ง ป้องกันหลายแท็บเขียนทับเวลาหรือ Tombstone ของกันและกัน
+    function savePhysTs(key, signedTs) {
+        let diskMap = {};
         try {
-            rawSet.call(window.localStorage, META_TS_KEY, JSON.stringify(physTsMap));
-        } catch (e) {}
+            diskMap = JSON.parse(physGet(META_TS_KEY) || '{}') || {};
+        } catch (e) {
+            diskMap = {};
+        }
+        physTsMap = mergePhysTsMaps(diskMap, physTsMap);
+        const sigNum = Number(signedTs) || 0;
+        const prevAbs = Math.abs(Number(physTsMap[key]) || 0);
+        const nextAbs = Math.abs(sigNum);
+        if (nextAbs > prevAbs || (nextAbs === prevAbs && sigNum <= (Number(physTsMap[key]) || 0))) {
+            physTsMap[key] = sigNum;
+        }
+        if (nextAbs > lastMonotonicTs) lastMonotonicTs = nextAbs;
+        const serialized = JSON.stringify(physTsMap);
+        try {
+            physSet(META_TS_KEY, serialized);
+        } catch (e) {
+            freeDisposableLocalStorageSpace(META_TS_KEY);
+            try { physSet(META_TS_KEY, serialized); } catch (e2) {}
+        }
     }
 
     function isOffloadMarker(val) {
         return typeof val === 'string' && val.startsWith(OFFLOAD_MARKER);
     }
 
+    function parseMarkerTs(val) {
+        if (typeof val !== 'string' || !val.startsWith(OFFLOAD_MARKER + ':')) return 0;
+        return Number(val.slice(OFFLOAD_MARKER.length + 1)) || 0;
+    }
+
+    const CORE_DIRECT_FILTERED_KEYS = new Set(['elecReportsComplete_all', 'fault_reports_all']);
+
     function shouldOffloadKey(key, valStr) {
-        if (!valStr) return false;
+        if (!valStr || idbUnavailable) return false;
+        if (corePreloaded && CORE_DIRECT_FILTERED_KEYS.has(key) && valStr.length < 1800000) return false;
         const limit = OFFLOAD_LIMITS[key] || OFFLOAD_LIMITS.default;
         return valStr.length >= limit;
     }
@@ -131,24 +295,37 @@
         return null;
     }
 
-    // อ่านสถานะเริ่มต้นจาก localStorage เข้า RAM ทันทีที่โหลดสคริปต์ (0ms)
+    // อ่านสถานะเริ่มต้นจาก localStorage เข้า RAM ทันทีที่โหลดสคริปต์ (0ms) โดยแยกเวลาของ RAM ออกจากดิสก์ชัดเจน
+    const lastSessionClearTs = Number(safeSessionGet(LAST_CLEAR_SESSION_KEY) || 0) || 0;
     MANAGED_KEYS.forEach((key) => {
         try {
-            const physVal = rawGet.call(window.localStorage, key);
+            const physVal = physGet(key);
+            const rawMetaTs = Number(physTsMap[key]) || 0;
             bootPhysicalState.set(key, physVal);
-            if (isOffloadMarker(physVal) || (physVal === null && physTsMap[key])) {
+            if (isOffloadMarker(physVal) || (physVal === null && rawMetaTs > 0 && rawMetaTs > lastSessionClearTs)) {
                 hydratingOffloadedKeys.add(key);
                 ramCache.set(key, EMPTY_FALLBACK[key] ?? '[]');
-            } else if (physVal !== null) {
+                ramTsMap.set(key, 0);
+            } else if (physVal !== null && rawMetaTs >= 0) {
                 ramCache.set(key, physVal);
+                ramTsMap.set(key, rawMetaTs);
+            } else if (rawMetaTs < 0) {
+                ramTsMap.set(key, rawMetaTs);
             }
         } catch (e) {}
     });
 
+    // ========================================================================
+    // 1. ชั้นเชื่อมต่อ IndexedDB แบบแยกสถานะ ('ok' | 'missing' | 'error')
+    // ========================================================================
     function ensureDbOpen() {
         if (dbInst) return Promise.resolve(dbInst);
+        if (idbUnavailable) return Promise.resolve(null);
         if (dbOpenPromise) return dbOpenPromise;
-        if (!('indexedDB' in window)) return Promise.resolve(null);
+        if (!('indexedDB' in window)) {
+            idbUnavailable = true;
+            return Promise.resolve(null);
+        }
 
         dbOpenPromise = new Promise((resolve) => {
             let settled = false;
@@ -165,6 +342,7 @@
             try {
                 req = indexedDB.open(DB_NAME, 1);
             } catch (e) {
+                idbUnavailable = true;
                 return finish(null);
             }
             req.onupgradeneeded = (ev) => {
@@ -172,7 +350,10 @@
                 if (!db.objectStoreNames.contains(STORE_NAME)) db.createObjectStore(STORE_NAME);
             };
             req.onblocked = () => finish(null);
-            req.onerror = () => finish(null);
+            req.onerror = () => {
+                idbUnavailable = true;
+                finish(null);
+            };
             req.onsuccess = (ev) => {
                 const openedDb = ev.target.result;
                 openedDb.onversionchange = () => {
@@ -194,75 +375,160 @@
     }
 
     async function idbPutEnvelope(key, valStr, ts) {
+        if (pendingClearPromise) await pendingClearPromise;
         const db = dbInst || await ensureDbOpen();
         if (!db) return false;
         return new Promise((resolve) => {
+            let done = false;
+            const finish = (ok) => {
+                if (done) return;
+                done = true;
+                clearTimeout(timer);
+                resolve(ok);
+            };
+            const timer = setTimeout(() => finish(false), IDB_OP_TIMEOUT_MS);
             try {
                 const tx = db.transaction(STORE_NAME, 'readwrite');
-                tx.objectStore(STORE_NAME).put({ __peaIdbEnv: 1, ts, val: valStr }, key);
-                tx.oncomplete = () => resolve(true);
-                tx.onerror = () => resolve(false);
-                tx.onabort = () => resolve(false);
+                tx.oncomplete = () => finish(true);
+                tx.onerror = () => finish(false);
+                tx.onabort = () => finish(false);
+                const req = tx.objectStore(STORE_NAME).put({ __peaIdbEnv: 1, ts, val: valStr }, key);
+                req.onerror = () => finish(false);
             } catch (e) {
-                resolve(false);
+                finish(false);
             }
         });
     }
 
-    async function idbGetEnvelope(key) {
+    async function idbGetEnvelopeDetailed(key) {
+        if (pendingClearPromise) await pendingClearPromise;
         const db = dbInst || await ensureDbOpen();
-        if (!db) return null;
+        if (!db) return { status: 'error', env: null };
         return new Promise((resolve) => {
+            let done = false;
+            const finish = (resObj) => {
+                if (done) return;
+                done = true;
+                clearTimeout(timer);
+                resolve(resObj);
+            };
+            const timer = setTimeout(() => finish({ status: 'error', env: null }), IDB_OP_TIMEOUT_MS);
             try {
                 const tx = db.transaction(STORE_NAME, 'readonly');
+                tx.onabort = () => finish({ status: 'error', env: null });
+                tx.onerror = () => finish({ status: 'error', env: null });
                 const req = tx.objectStore(STORE_NAME).get(key);
-                req.onsuccess = () => resolve(unwrapIdbRecord(req.result));
-                req.onerror = () => resolve(null);
+                req.onsuccess = () => {
+                    if (req.result === undefined || req.result === null) {
+                        finish({ status: 'missing', env: null });
+                        return;
+                    }
+                    const unwrapped = unwrapIdbRecord(req.result);
+                    finish(unwrapped ? { status: 'ok', env: unwrapped } : { status: 'missing', env: null });
+                };
+                req.onerror = () => finish({ status: 'error', env: null });
             } catch (e) {
-                resolve(null);
+                finish({ status: 'error', env: null });
             }
         });
     }
 
     async function idbDelete(key) {
+        if (pendingClearPromise) await pendingClearPromise;
         const db = dbInst || await ensureDbOpen();
         if (!db) return false;
         return new Promise((resolve) => {
+            let done = false;
+            const finish = (ok) => {
+                if (done) return;
+                done = true;
+                clearTimeout(timer);
+                resolve(ok);
+            };
+            const timer = setTimeout(() => finish(false), IDB_OP_TIMEOUT_MS);
             try {
                 const tx = db.transaction(STORE_NAME, 'readwrite');
+                tx.oncomplete = () => finish(true);
+                tx.onerror = () => finish(false);
+                tx.onabort = () => finish(false);
                 tx.objectStore(STORE_NAME).delete(key);
-                tx.oncomplete = () => resolve(true);
-                tx.onerror = () => resolve(false);
-                tx.onabort = () => resolve(false);
             } catch (e) {
-                resolve(false);
+                finish(false);
             }
         });
     }
 
-    async function idbClearAll() {
-        const db = dbInst || await ensureDbOpen();
-        if (!db) return;
-        try {
-            const tx = db.transaction(STORE_NAME, 'readwrite');
-            tx.objectStore(STORE_NAME).clear();
-        } catch (e) {}
+    function idbClearAll() {
+        const runClear = async () => {
+            const db = dbInst || await ensureDbOpen();
+            if (!db) return false;
+            return new Promise((resolve) => {
+                let done = false;
+                const finish = (ok) => {
+                    if (done) return;
+                    done = true;
+                    clearTimeout(timer);
+                    resolve(ok);
+                };
+                const timer = setTimeout(() => finish(false), IDB_OP_TIMEOUT_MS);
+                try {
+                    const tx = db.transaction(STORE_NAME, 'readwrite');
+                    tx.oncomplete = () => finish(true);
+                    tx.onerror = () => finish(false);
+                    tx.onabort = () => finish(false);
+                    tx.objectStore(STORE_NAME).clear();
+                } catch (e) {
+                    finish(false);
+                }
+            });
+        };
+        const p = (pendingClearPromise ? pendingClearPromise.then(runClear) : runClear()).finally(() => {
+            if (pendingClearPromise === p) pendingClearPromise = null;
+        });
+        pendingClearPromise = p;
+        return p;
     }
 
-        function parseIdbDateMs(val) {
-        if (!val) return 0;
+    // ========================================================================
+    // 2. ตัวแปลงเวลาไทย GMT+7 แท้, ตัวกรอง Tombstone & การผสานข้อมูลแยกสาขา
+    // ========================================================================
+    function parseIdbDateMs(val) {
+        if (!val || val === true) return 0;
         if (typeof val === 'number') return isNaN(val) ? 0 : val;
         const s = String(val).trim();
         if (!s || s === '-') return 0;
-        const th = s.match(/^(\d{1,2})[\/\-](\d{1,2})[\/\-](\d{4})(?:\s+(\d{1,2})[:.](\d{1,2})(?:[:.](\d{1,2}))?)?/);
+        if (/^\d{10,15}$/.test(s)) {
+            const numTs = s.length === 10 ? Number(s) * 1000 : Number(s);
+            return (!isNaN(numTs) && numTs > 0) ? numTs : 0;
+        }
+        const th = s.match(/^(\d{1,2})[\/\-](\d{1,2})[\/\-](\d{4}|\d{2})(?!\d)(?:[,\s|\-]+(?:เวลา\s*)?(\d{1,2})[:.](\d{1,2})(?:[:.](\d{1,2})(?:\.(\d+))?)?)?/);
         if (th) {
+            let d = parseInt(th[1], 10) || 1;
+            let m = parseInt(th[2], 10) || 1;
+            if (m > 12 && d <= 12) { const tmp = d; d = m; m = tmp; }
             let yr = parseInt(th[3], 10) || 2569;
-            if (yr > 2400) yr -= 543;
-            const ms = new Date(
-                yr, (parseInt(th[2], 10) || 1) - 1, parseInt(th[1], 10) || 1,
-                parseInt(th[4] || '0', 10), parseInt(th[5] || '0', 10), parseInt(th[6] || '0', 10)
-            ).getTime();
+            if (yr < 100) yr += (yr >= 45 ? 1957 : 2000);
+            else if (yr > 2400) yr -= 543;
+            let hr = parseInt(th[4] || '0', 10);
+            if (/\bPM\b/i.test(s) && hr < 12) hr += 12;
+            else if (/\bAM\b/i.test(s) && hr === 12) hr = 0;
+            const msSub = th[7] ? parseInt((th[7] + '00').substring(0, 3), 10) : 0;
+            const ms = Date.UTC(
+                yr, m - 1, d,
+                hr, parseInt(th[5] || '0', 10), parseInt(th[6] || '0', 10), msSub || 0
+            ) - (7 * 3600 * 1000);
             if (!isNaN(ms) && ms > 0) return ms;
+        }
+        const isoNoTz = s.match(/^(\d{4})-(\d{1,2})-(\d{1,2})(?:[T\s](\d{1,2})[:.](\d{1,2})(?:[:.](\d{1,2})(?:\.(\d{1,3}))?)?)?$/);
+        if (isoNoTz) {
+            let yr2 = parseInt(isoNoTz[1], 10);
+            if (yr2 > 2400) yr2 -= 543;
+            const msSub2 = isoNoTz[7] ? parseInt((isoNoTz[7] + '00').substring(0, 3), 10) : 0;
+            const ms2 = Date.UTC(
+                yr2, (parseInt(isoNoTz[2], 10) || 1) - 1, parseInt(isoNoTz[3], 10) || 1,
+                parseInt(isoNoTz[4] || '0', 10), parseInt(isoNoTz[5] || '0', 10), parseInt(isoNoTz[6] || '0', 10), msSub2 || 0
+            ) - (7 * 3600 * 1000);
+            if (!isNaN(ms2) && ms2 > 0) return ms2;
         }
         const ms = new Date(s).getTime();
         return isNaN(ms) ? 0 : ms;
@@ -278,11 +544,20 @@
             parseIdbDateMs(obj.reopenedAt),
             parseIdbDateMs(obj.deletedAt),
             parseIdbDateMs(obj.savedAt),
+            parseIdbDateMs(obj.createdAt),
             Number(obj.restoredAtMs || 0) || 0,
             Number(obj.createdAtMs || 0) || 0,
+            Number(obj.ts || 0) || 0,
             parseIdbDateMs(obj.timestamp),
             parseIdbDateMs(obj.dateTimeSaved)
         );
+    }
+
+    function getMapEntryRecencyMs(entryVal) {
+        if (entryVal === null || entryVal === undefined) return -1;
+        if (typeof entryVal === 'object') return getItemRecencyMs(entryVal);
+        if (entryVal === true) return 1;
+        return parseIdbDateMs(entryVal);
     }
 
     function filterDeletedPinsJson(pinsJsonStr, delMapJsonStr) {
@@ -295,7 +570,9 @@
                 if (!p || !p.id) return false;
                 const dIso = delMap[p.id];
                 if (!dIso) return true;
-                return (new Date(p.updatedAt || 0).getTime() || 0) > (new Date(dIso).getTime() || 0);
+                const delMs = parseIdbDateMs(dIso);
+                if (delMs <= 0) return false;
+                return parseIdbDateMs(p.updatedAt) > delMs;
             });
             return filtered.length !== pins.length ? JSON.stringify(filtered) : pinsJsonStr;
         } catch (e) {
@@ -306,7 +583,7 @@
     function filterDeletedJobsJson(jobsJsonStr, isFault) {
         if (!jobsJsonStr) return jobsJsonStr;
         try {
-            const delRaw = rawGet.call(window.localStorage, 'elec_deleted_jobs_registry');
+            const delRaw = physGet('elec_deleted_jobs_registry');
             if (!delRaw || delRaw === '{}') return jobsJsonStr;
             const jobs = JSON.parse(jobsJsonStr);
             const delMap = JSON.parse(delRaw);
@@ -316,8 +593,9 @@
                 const jk = isFault ? it.timestamp : it.dateTimeSaved;
                 if (!jk || !delMap[jk]) return true;
                 const delMs = parseIdbDateMs(delMap[jk]);
+                if (delMs <= 0) return false;
                 const revMs = Math.max(Number(it.restoredAtMs || 0) || 0, parseIdbDateMs(it.editedAt), parseIdbDateMs(it.reopenedAt));
-                return delMs > 0 && revMs > delMs;
+                return revMs > delMs;
             });
             return filtered.length !== jobs.length ? JSON.stringify(filtered) : jobsJsonStr;
         } catch (e) {
@@ -336,8 +614,14 @@
                 }
                 const map = new Map();
                 const getKey = (it) => {
-                    const explicitId = it?.id || it?.recordId || it?.jobId || it?.logId || it?.uid || it?.timestamp || it?.dateTimeSaved;
-                    return explicitId ? `id_${explicitId}` : `raw_${JSON.stringify(it)}`;
+                    const explicitUniqueId = it?.id || it?.recordId || it?.jobId || it?.logId || it?.uid;
+                    if (explicitUniqueId) return `id_${explicitUniqueId}`;
+                    const timeKey = it?.timestamp || it?.dateTimeSaved;
+                    if (timeKey) {
+                        const grp = String(it?.ownerGroup || it?.peaGroup || it?.group || '').trim();
+                        return grp ? `job_${grp}::${timeKey}` : `job_${timeKey}`;
+                    }
+                    return `raw_${JSON.stringify(it)}`;
                 };
                 idbData.forEach((it) => map.set(getKey(it), it));
                 ramData.forEach((it) => {
@@ -348,12 +632,31 @@
                 return JSON.stringify(Array.from(map.values()));
             }
             if (idbData && typeof idbData === 'object' && !Array.isArray(idbData) && ramData && typeof ramData === 'object' && !Array.isArray(ramData)) {
-                return JSON.stringify({ ...idbData, ...ramData });
+                const mergedObj = Object.assign({}, idbData);
+                Object.entries(ramData).forEach(([k, incVal]) => {
+                    if (!k) return;
+                    if (!(k in mergedObj)) {
+                        mergedObj[k] = incVal;
+                        return;
+                    }
+                    const exVal = mergedObj[k];
+                    const incMs = getMapEntryRecencyMs(incVal);
+                    const exMs = getMapEntryRecencyMs(exVal);
+                    const incDeleted = Boolean(incVal && typeof incVal === 'object' && incVal.deleted);
+                    const exDeleted = Boolean(exVal && typeof exVal === 'object' && exVal.deleted);
+                    if (incMs > exMs || (incMs === exMs && (incDeleted || !exDeleted))) {
+                        mergedObj[k] = incVal;
+                    }
+                });
+                return JSON.stringify(mergedObj);
             }
         } catch (e) {}
         return idbStr;
     }
 
+    // ========================================================================
+    // 3. การแจ้งเตือน UI, ซิงค์ข้ามแท็บปลอด Write Storm & กู้คืน BFCache บนมือถือ
+    // ========================================================================
     function dispatchSyntheticStorageEvent(key, newVal) {
         let ev = null;
         try {
@@ -372,12 +675,10 @@
         if (!keysArr || !keysArr.length) return;
         const simActive = Boolean(window.PeaCore?.simSandbox?.active);
 
-        const hasEquipUpdate = keysArr.some((k) =>
-            k === 'elec_labeled_places_list' ||
-            k === 'elec_deleted_labeled_places_map' ||
-            k === 'elec_deleted_equip_audit_logs'
-        );
-        if (hasEquipUpdate && !simActive) {
+        const notifyKeys = simActive ? keysArr.filter((k) => !EQUIP_KEYS.has(k)) : keysArr;
+        const hasEquipUpdate = notifyKeys.some((k) => EQUIP_KEYS.has(k));
+
+        if (hasEquipUpdate) {
             try {
                 window.PeaCore?.refreshRamDelPinsIndex?.();
                 const parsed = JSON.parse(ramCache.get('elec_labeled_places_list') || '[]');
@@ -385,101 +686,207 @@
             } catch (e) {}
         }
 
-        if (typeof window.PeaCore?.notifyStorageUpdated === 'function') {
-            window.PeaCore.notifyStorageUpdated(keysArr);
-        } else {
-            keysArr.forEach((key) => dispatchSyntheticStorageEvent(key, ramCache.get(key) ?? null));
+        const hasCoreNotifier = typeof window.PeaCore?.notifyStorageUpdated === 'function';
+        if (notifyKeys.length > 0) {
+            if (hasCoreNotifier) {
+                window.PeaCore.notifyStorageUpdated(notifyKeys);
+            } else {
+                notifyKeys.forEach((key) => dispatchSyntheticStorageEvent(key, ramCache.get(key) ?? null));
+            }
         }
 
-        if (hasEquipUpdate && !simActive) {
+        if (hasEquipUpdate) {
             window.refreshFaultSourceOptions?.();
             window.onTieAdvisorFeederFilterChange?.();
             if (isInitialBoot) {
-                if (rawGet.call(window.localStorage, 'elec_app_logged_in') === 'true' && typeof window.__onScadaRoleUpdated === 'function') {
+                if (physGet('elec_app_logged_in') === 'true' && typeof window.__onScadaRoleUpdated === 'function') {
                     window.__onScadaRoleUpdated();
                 } else {
                     window.renderLabeledPlacesList?.(true);
                 }
             }
         }
-        if (keysArr.some((k) => k === 'elecReportsComplete_all' || k === 'fault_reports_all' || k === 'faultHistory' || k === 'outageHistory')) {
-            window.loadFaultHistory?.();
-            window.loadOutageHistory?.();
-            window.autoFillJobNo?.(false);
-            window.renderJobCards?.();
-        }
-        if (keysArr.includes('overdue_ca_list') || keysArr.includes('elec_ca_overdue_list')) {
-            window.reloadOverdueCaFromStorage?.();
-            window.syncCaAndStripBadges?.();
-            const rawCa = ramCache.get('overdue_ca_list') || ramCache.get('elec_ca_overdue_list') || '[]';
-            try {
-                const cnt = String(JSON.parse(rawCa).length);
-                document.querySelectorAll('#caCountBadge').forEach((el) => { el.textContent = cnt; });
-            } catch (e) {}
-            window.renderCaModalList?.();
+
+        if (!hasCoreNotifier) {
+            if (notifyKeys.some((k) => k === 'elecReportsComplete_all' || k === 'fault_reports_all' || k === 'faultHistory' || k === 'outageHistory')) {
+                window.loadFaultHistory?.();
+                window.loadOutageHistory?.();
+                window.autoFillJobNo?.(false);
+                window.renderJobCards?.();
+            }
+            if (notifyKeys.includes('overdue_ca_list') || notifyKeys.includes('elec_ca_overdue_list')) {
+                window.reloadOverdueCaFromStorage?.();
+                window.syncCaAndStripBadges?.();
+                const rawCa = ramCache.get('overdue_ca_list') || ramCache.get('elec_ca_overdue_list') || '[]';
+                try {
+                    const cnt = String(JSON.parse(rawCa).length);
+                    document.querySelectorAll('#caCountBadge').forEach((el) => { el.textContent = cnt; });
+                } catch (e) {}
+                window.renderCaModalList?.();
+            }
         }
     }
 
-    async function reloadSingleKeyFromIdb(key, minTs = 0) {
+    async function reloadSingleKeyFromIdb(key, minTs = 0, isBootRetry = false) {
         const verBefore = keyVersionMap.get(key) || 0;
-        const env = await idbGetEnvelope(key);
-        if ((keyVersionMap.get(key) || 0) !== verBefore) return;
-        if (env && (!minTs || env.ts >= minTs) && env.val !== ramCache.get(key)) {
-            if (env.ts) physTsMap[key] = env.ts;
-            hydratingOffloadedKeys.delete(key);
-            ramCache.set(key, env.val);
-            triggerAppRefreshForKeys([key], false);
+        const res = await idbGetEnvelopeDetailed(key);
+        if ((keyVersionMap.get(key) || 0) !== verBefore) return false;
+        if (res.status !== 'ok' || !res.env) return false;
+
+        const env = res.env;
+        const curRamSigned = Number(ramTsMap.get(key)) || 0;
+        if (curRamSigned < 0 && env.ts > 0 && env.ts <= Math.abs(curRamSigned)) return false;
+        if (minTs && env.ts > 0 && env.ts < minTs) return false;
+        if (env.ts > 0 && curRamSigned > 0 && env.ts < curRamSigned) return false;
+
+        let nextVal = env.val;
+        if (isBootRetry) {
+            if (key === 'elec_labeled_places_list') {
+                nextVal = filterDeletedPinsJson(nextVal, ramCache.get('elec_deleted_labeled_places_map'));
+            } else if (key === 'elecReportsComplete_all' || key === 'fault_reports_all') {
+                nextVal = filterDeletedJobsJson(nextVal, key === 'fault_reports_all');
+            }
         }
+
+        const effTs = env.ts || minTs || getDiskAbsTs(key) || Date.now();
+        const changed = nextVal !== ramCache.get(key);
+        ramTsMap.set(key, effTs);
+        if (env.ts && env.ts > getDiskAbsTs(key)) physTsMap[key] = env.ts;
+        lateRetryPendingKeys.delete(key);
+        hydratingOffloadedKeys.delete(key);
+
+        if (changed) {
+            bumpKeyVersion(key);
+            ramCache.set(key, nextVal);
+            triggerAppRefreshForKeys([key], isBootRetry);
+        }
+        return true;
     }
 
-    // ซิงค์ข้ามหน้าจอแยก (index.html <-> page2.html <-> tx-load-form.html)
+    // ดึงซ้ำเบื้องหลังอัตโนมัติกรณีเปิดแอปบนมือถือที่ดิสก์ตื่นช้าจนติด Timeout รอบแรก
+    function scheduleLateHydrateRetry(key, attempt = 1) {
+        lateRetryPendingKeys.add(key);
+        setTimeout(async () => {
+            if ((keyVersionMap.get(key) || 0) > 0) {
+                lateRetryPendingKeys.delete(key);
+                hydratingOffloadedKeys.delete(key);
+                return;
+            }
+            const ok = await reloadSingleKeyFromIdb(key, 0, true);
+            if (!ok && attempt < 3 && (keyVersionMap.get(key) || 0) === 0) {
+                scheduleLateHydrateRetry(key, attempt + 1);
+            } else {
+                lateRetryPendingKeys.delete(key);
+                hydratingOffloadedKeys.delete(key);
+            }
+        }, 1200 * attempt);
+    }
+
+    function scheduleExternalStorageBackup(key, valStr, diskTsAtEvent) {
+        if (!isDbReady || !dbInst || idbUnavailable) return;
+        if (externalBackupTimers.has(key)) clearTimeout(externalBackupTimers.get(key));
+        const expectedVer = keyVersionMap.get(key) || 0;
+        const timer = setTimeout(() => {
+            externalBackupTimers.delete(key);
+            if ((keyVersionMap.get(key) || 0) !== expectedVer || ramCache.get(key) !== valStr) return;
+            reloadPhysTsMapFromDisk();
+            if (getDiskAbsTs(key) > diskTsAtEvent) {
+                ramTsMap.set(key, getDiskAbsTs(key));
+                return;
+            }
+            const ts = nextWriteTs();
+            ramTsMap.set(key, ts);
+            savePhysTs(key, ts);
+            dirtyWriteQueue.set(key, { op: 'set', valStr, ts, ver: expectedVer, epoch: clearEpoch, offload: shouldOffloadKey(key, valStr) });
+            flushKeyWriteQueue(key);
+        }, 250);
+        externalBackupTimers.set(key, timer);
+    }
+
     window.addEventListener('storage', function (e) {
         if (!e || e.isTrusted === false) return;
         if (e.key === null) {
             clearEpoch++;
             hydratingOffloadedKeys.clear();
+            lateRetryPendingKeys.clear();
             dirtyWriteQueue.clear();
             ramCache.clear();
+            ramTsMap.clear();
+            physTsMap = {};
             return;
         }
         if (e.key === META_TS_KEY && e.newValue) {
-            try { physTsMap = JSON.parse(e.newValue) || physTsMap; } catch (err) {}
+            try {
+                const incMeta = JSON.parse(e.newValue);
+                if (incMeta && typeof incMeta === 'object') {
+                    physTsMap = mergePhysTsMaps(physTsMap, incMeta);
+                }
+            } catch (err) {}
             return;
         }
         if (!MANAGED_KEYS.has(e.key)) return;
+
+        e.stopImmediatePropagation();
+
         if (isOffloadMarker(e.newValue)) {
-            e.stopImmediatePropagation();
-            if (!bc) reloadSingleKeyFromIdb(e.key);
+            reloadPhysTsMapFromDisk();
+            const targetTs = Math.max(getDiskAbsTs(e.key), parseMarkerTs(e.newValue));
+            if (!bc) reloadSingleKeyFromIdb(e.key, targetTs, false);
             return;
         }
+
         if (e.newValue === null) {
-            e.stopImmediatePropagation();
-            const verBefore = keyVersionMap.get(e.key) || 0;
-            idbGetEnvelope(e.key).then((env) => {
-                if ((keyVersionMap.get(e.key) || 0) !== verBefore) return;
-                const curPhys = rawGet.call(window.localStorage, e.key);
-                if (isOffloadMarker(curPhys) || env) {
-                    if (env && env.val !== ramCache.get(e.key)) {
-                        ramCache.set(e.key, env.val);
-                        triggerAppRefreshForKeys([e.key], false);
-                    }
-                } else if (curPhys === null) {
-                    hydratingOffloadedKeys.delete(e.key);
+            reloadPhysTsMapFromDisk();
+            const curPhys = physGet(e.key);
+            if (isOffloadMarker(curPhys)) {
+                const targetTs = Math.max(getDiskAbsTs(e.key), parseMarkerTs(curPhys));
+                if (!bc) reloadSingleKeyFromIdb(e.key, targetTs, false);
+                return;
+            }
+            const rawDiskSigned = Number(physTsMap[e.key]) || 0;
+            if (curPhys === null && rawDiskSigned <= 0) {
+                const delAbs = Math.abs(rawDiskSigned);
+                if (delAbs > 0 && getRamAbsTs(e.key) > delAbs) return;
+                bumpKeyVersion(e.key);
+                pendingPreReadyOps.delete(e.key);
+                lateRetryPendingKeys.delete(e.key);
+                hydratingOffloadedKeys.delete(e.key);
+                ramTsMap.set(e.key, rawDiskSigned < 0 ? rawDiskSigned : -nextWriteTs());
+                if (ramCache.has(e.key)) {
                     ramCache.delete(e.key);
                     triggerAppRefreshForKeys([e.key], false);
                 }
-            });
+            }
             return;
         }
-        const ts = nextWriteTs();
-        const ver = bumpKeyVersion(e.key);
+
+        const diskTsBefore = getDiskAbsTs(e.key);
+        reloadPhysTsMapFromDisk();
+        const diskTsNow = getDiskAbsTs(e.key);
+        const curRamAbs = getRamAbsTs(e.key);
+
+        // หากข้อมูลใน RAM ของแท็บนี้ใหม่กว่าบนดิสก์ (เช่น เพิ่งรับ Offload ผ่าน BroadcastChannel) ห้ามนำสตริงเก่ามาทับ
+        if (curRamAbs > 0 && diskTsNow > 0 && diskTsNow < curRamAbs) {
+            return;
+        }
+
+        if (ramCache.get(e.key) === e.newValue) {
+            if (diskTsNow > curRamAbs) ramTsMap.set(e.key, diskTsNow);
+            lateRetryPendingKeys.delete(e.key);
+            hydratingOffloadedKeys.delete(e.key);
+            return;
+        }
+
+        bumpKeyVersion(e.key);
         pendingPreReadyOps.delete(e.key);
+        lateRetryPendingKeys.delete(e.key);
         hydratingOffloadedKeys.delete(e.key);
         ramCache.set(e.key, e.newValue);
-        // บันทึกข้อมูลที่เขียนมาจากแท็บฟอร์มแยก (เช่น tx-load-form.html) ลง IndexedDB อัตโนมัติ
-        if (isDbReady && dbInst) {
-            dirtyWriteQueue.set(e.key, { op: 'set', valStr: e.newValue, ts, ver, epoch: clearEpoch, offload: shouldOffloadKey(e.key, e.newValue) });
-            flushKeyWriteQueue(e.key);
+        if (diskTsNow > 0) ramTsMap.set(e.key, diskTsNow);
+        triggerAppRefreshForKeys([e.key], false);
+
+        if (diskTsNow <= diskTsBefore) {
+            scheduleExternalStorageBackup(e.key, e.newValue, diskTsNow);
         }
     }, true);
 
@@ -487,24 +894,33 @@
         bc.onmessage = function (ev) {
             const msg = ev?.data;
             if (!msg || msg.senderId === senderId || !MANAGED_KEYS.has(msg.key)) return;
+            const curRamAbs = getRamAbsTs(msg.key);
+
             if (msg.type === 'IDB_KV_SET') {
-                const curTs = Number(physTsMap[msg.key]) || 0;
-                if (msg.ts && curTs > msg.ts) return;
+                if (msg.ts && curRamAbs > msg.ts) return;
                 bumpKeyVersion(msg.key);
                 pendingPreReadyOps.delete(msg.key);
-                if (msg.ts) physTsMap[msg.key] = msg.ts;
+                lateRetryPendingKeys.delete(msg.key);
                 hydratingOffloadedKeys.delete(msg.key);
+                if (msg.ts) {
+                    ramTsMap.set(msg.key, msg.ts);
+                    if (msg.ts >= getDiskAbsTs(msg.key)) physTsMap[msg.key] = msg.ts;
+                }
                 if (ramCache.get(msg.key) === msg.valStr) return;
                 ramCache.set(msg.key, msg.valStr);
                 triggerAppRefreshForKeys([msg.key], false);
             } else if (msg.type === 'IDB_KV_RELOAD') {
-                const curTs = Number(physTsMap[msg.key]) || 0;
-                if (msg.ts && curTs > msg.ts) return;
-                reloadSingleKeyFromIdb(msg.key, msg.ts || 0);
+                if (msg.ts && curRamAbs > msg.ts) return;
+                reloadSingleKeyFromIdb(msg.key, msg.ts || 0, false);
             } else if (msg.type === 'IDB_KV_REM') {
+                const remTs = Number(msg.ts) || nextWriteTs();
+                if (curRamAbs > remTs) return;
                 bumpKeyVersion(msg.key);
                 pendingPreReadyOps.delete(msg.key);
+                lateRetryPendingKeys.delete(msg.key);
                 hydratingOffloadedKeys.delete(msg.key);
+                ramTsMap.set(msg.key, -remTs);
+                physTsMap[msg.key] = -remTs;
                 if (!ramCache.has(msg.key)) return;
                 ramCache.delete(msg.key);
                 triggerAppRefreshForKeys([msg.key], false);
@@ -512,35 +928,165 @@
         };
     }
 
+    // ซิงค์ข้อมูลที่เปลี่ยนไปขณะเพจถูกแช่แข็งใน BFCache บนจอมือถือ โดยเทียบเวลาจริงของ ramTsMap กับดิสก์
+    function resyncStaleKeysFromDiskAndIdb() {
+        if (!isDbReady) return;
+        reloadPhysTsMapFromDisk();
+        const changedKeys = [];
+
+        MANAGED_KEYS.forEach((key) => {
+            if (dirtyWriteQueue.has(key) || inFlightJobMap.has(key) || pendingPreReadyOps.has(key)) return;
+            const rawDiskSigned = Number(physTsMap[key]) || 0;
+            const rawRamSigned = Number(ramTsMap.get(key)) || 0;
+            const diskAbs = Math.abs(rawDiskSigned);
+            const ramAbs = Math.abs(rawRamSigned);
+            const curPhys = physGet(key);
+
+            if (rawDiskSigned < 0) {
+                if (diskAbs > ramAbs || (diskAbs === ramAbs && ramCache.has(key))) {
+                    bumpKeyVersion(key);
+                    ramCache.delete(key);
+                    ramTsMap.set(key, rawDiskSigned);
+                    changedKeys.push(key);
+                }
+                return;
+            }
+            if (curPhys === null && rawDiskSigned === 0) {
+                if (ramCache.has(key) && rawRamSigned === 0) {
+                    bumpKeyVersion(key);
+                    ramCache.delete(key);
+                    ramTsMap.delete(key);
+                    changedKeys.push(key);
+                }
+                return;
+            }
+            if (isOffloadMarker(curPhys)) {
+                const targetTs = Math.max(rawDiskSigned, parseMarkerTs(curPhys));
+                if (targetTs > rawRamSigned || !ramCache.has(key)) {
+                    reloadSingleKeyFromIdb(key, targetTs, false);
+                }
+                return;
+            }
+            if (typeof curPhys === 'string' && curPhys !== ramCache.get(key)) {
+                if (rawDiskSigned > ramAbs || (rawDiskSigned === 0 && ramAbs === 0)) {
+                    bumpKeyVersion(key);
+                    ramCache.set(key, curPhys);
+                    ramTsMap.set(key, rawDiskSigned || nextWriteTs());
+                    changedKeys.push(key);
+                }
+            }
+        });
+
+        if (changedKeys.length > 0) {
+            triggerAppRefreshForKeys(changedKeys, false);
+        }
+    }
+
+    // ========================================================================
+    // 4. ระบบคิวเขียนลงดิสก์ (inFlightJobMap), อพยพโควตาตามลำดับ & Flush ก่อนปิดเพจ
+    // ========================================================================
+    function emergencyOffloadHeavyManagedKeys(excludeKey, requiredChars = 65536) {
+        const needChars = Math.max(8192, Number(requiredChars) || 65536);
+        let freedChars = freeDisposableLocalStorageSpace(excludeKey);
+        if (freedChars >= needChars) return freedChars;
+
+        if (idbUnavailable) {
+            ['elec_auto_backup_snapshot', 'elec_app_auto_backup_snapshot'].forEach((bk) => {
+                if (bk !== excludeKey) {
+                    try {
+                        const exBk = physGet(bk);
+                        if (exBk) {
+                            freedChars += exBk.length;
+                            physRem(bk);
+                        }
+                    } catch (e) {}
+                }
+            });
+            return freedChars;
+        }
+
+        const candidates = [];
+        MANAGED_KEYS.forEach((mk) => {
+            if (mk === excludeKey) return;
+            if (corePreloaded && CORE_DIRECT_FILTERED_KEYS.has(mk)) return;
+            const curPhys = physGet(mk);
+            if (!curPhys || isOffloadMarker(curPhys)) return;
+            const ramVal = ramCache.has(mk) ? ramCache.get(mk) : curPhys;
+            if (ramVal && curPhys.length >= 2000) {
+                candidates.push({
+                    key: mk,
+                    valStr: ramVal,
+                    len: curPhys.length,
+                    prio: EVICTION_PRIORITY[mk] || 3
+                });
+            }
+        });
+
+        candidates.sort((a, b) => (a.prio - b.prio) || (b.len - a.len));
+
+        const ts = nextWriteTs();
+        for (let i = 0; i < candidates.length; i++) {
+            if (freedChars >= needChars) break;
+            const { key: mk, valStr, len } = candidates[i];
+            ramCache.set(mk, valStr);
+            ramTsMap.set(mk, ts);
+            const ver = bumpKeyVersion(mk);
+            const markerVal = bc ? OFFLOAD_MARKER : `${OFFLOAD_MARKER}:${ts}`;
+            try {
+                physRem(mk);
+                physSet(mk, markerVal);
+                savePhysTs(mk, ts);
+                freedChars += Math.max(0, len - markerVal.length);
+            } catch (e) {}
+            dirtyWriteQueue.set(mk, { op: 'set', valStr, ts, ver, epoch: clearEpoch, offload: true });
+            flushKeyWriteQueue(mk);
+        }
+        return freedChars;
+    }
+
     async function flushKeyWriteQueue(key) {
-        if (inFlightKeys.has(key)) return;
-        inFlightKeys.add(key);
+        if (inFlightJobMap.has(key)) return;
+        inFlightJobMap.set(key, null);
         try {
             while (dirtyWriteQueue.has(key)) {
                 const job = dirtyWriteQueue.get(key);
                 dirtyWriteQueue.delete(key);
-                if (job.epoch !== clearEpoch || (keyVersionMap.get(key) || 0) !== job.ver) continue;
+                if (!job || job.epoch !== clearEpoch || (keyVersionMap.get(key) || 0) !== job.ver) continue;
+
+                inFlightJobMap.set(key, job);
 
                 if (job.op === 'del') {
                     await idbDelete(key);
+                    inFlightJobMap.set(key, null);
                     continue;
                 }
 
                 const ok = await idbPutEnvelope(key, job.valStr, job.ts);
-                if (job.epoch !== clearEpoch) { await idbClearAll(); continue; }
-                if (!ramCache.has(key)) { await idbDelete(key); continue; }
-                if ((keyVersionMap.get(key) || 0) !== job.ver || dirtyWriteQueue.has(key)) continue;
+                if (job.epoch !== clearEpoch) {
+                    inFlightJobMap.set(key, null);
+                    continue;
+                }
+                if (!ramCache.has(key)) {
+                    await idbDelete(key);
+                    inFlightJobMap.set(key, null);
+                    continue;
+                }
+                if ((keyVersionMap.get(key) || 0) !== job.ver || dirtyWriteQueue.has(key)) {
+                    inFlightJobMap.set(key, null);
+                    continue;
+                }
 
                 if (ok && job.offload) {
-                    const curPhys = rawGet.call(window.localStorage, key);
+                    const curPhys = physGet(key);
+                    const markerVal = bc ? OFFLOAD_MARKER : `${OFFLOAD_MARKER}:${job.ts}`;
                     if (!isOffloadMarker(curPhys) || !bc) {
-                        const markerVal = bc ? OFFLOAD_MARKER : `${OFFLOAD_MARKER}:${job.ts}`;
                         try {
-                            rawSet.call(window.localStorage, key, markerVal);
+                            physSet(key, markerVal);
                         } catch (e) {
+                            emergencyOffloadHeavyManagedKeys(key, markerVal.length + 4096);
                             try {
-                                rawRem.call(window.localStorage, key);
-                                rawSet.call(window.localStorage, key, markerVal);
+                                physRem(key);
+                                physSet(key, markerVal);
                             } catch (e2) {}
                         }
                     }
@@ -550,38 +1096,63 @@
                     }
                 } else if (!ok && job.offload) {
                     try {
-                        rawSet.call(window.localStorage, key, job.valStr);
+                        physSet(key, job.valStr);
                         savePhysTs(key, job.ts);
-                    } catch (e) {}
+                    } catch (e) {
+                        emergencyOffloadHeavyManagedKeys(key, job.valStr.length + 8192);
+                        try { physSet(key, job.valStr); savePhysTs(key, job.ts); } catch (e2) {}
+                    }
                 }
+                inFlightJobMap.set(key, null);
             }
         } finally {
-            inFlightKeys.delete(key);
+            inFlightJobMap.delete(key);
             if (dirtyWriteQueue.has(key)) flushKeyWriteQueue(key);
+        }
+    }
+
+    function persistDirectNoIdbFallback(key, valStr, ts, broadcast = true) {
+        const writeTs = ts || nextWriteTs();
+        ramTsMap.set(key, writeTs);
+        try {
+            if (physGet(key) !== valStr) physSet(key, valStr);
+            savePhysTs(key, writeTs);
+        } catch (quotaErr) {
+            emergencyOffloadHeavyManagedKeys(key, valStr.length + 8192);
+            try { physSet(key, valStr); savePhysTs(key, writeTs); } catch (e2) {}
+        }
+        if (broadcast && bc && valStr.length <= BC_INLINE_MAX_CHARS) {
+            try { bc.postMessage({ type: 'IDB_KV_SET', key, valStr, ts: writeTs, senderId }); } catch (e) {}
         }
     }
 
     function persistManagedKeyPhysical(key, valStr, ts, ver, broadcast = true) {
         const writeTs = ts || nextWriteTs();
+        ramTsMap.set(key, writeTs);
+
+        if (idbUnavailable) {
+            persistDirectNoIdbFallback(key, valStr, writeTs, broadcast);
+            return;
+        }
+
         const writeVer = ver || (keyVersionMap.get(key) || bumpKeyVersion(key));
         let offload = shouldOffloadKey(key, valStr);
 
+        // อัปเดต META_TS_KEY บนดิสก์ทันทีเฉพาะเมื่อเขียนลง localStorage สำเร็จแล้วเท่านั้น (ส่วนโหมด Offload จะอัปเดตพร้อม OFFLOAD_MARKER หลังเขียนลง IDB เสร็จ)
         if (!offload) {
             try {
-                if (rawGet.call(window.localStorage, key) !== valStr) {
-                    rawSet.call(window.localStorage, key, valStr);
+                if (physGet(key) !== valStr) {
+                    physSet(key, valStr);
                 }
                 savePhysTs(key, writeTs);
             } catch (quotaErr) {
-                offload = true;
-                ['elec_auto_backup_snapshot', 'elec_app_auto_backup_snapshot', 'elec_cloud_group_backups_map', 'elec_tx_load_records_v1'].forEach((bkKey) => {
-                    if (key !== bkKey && ramCache.has(bkKey)) {
-                        const bkStr = ramCache.get(bkKey);
-                        const bkVer = bumpKeyVersion(bkKey);
-                        dirtyWriteQueue.set(bkKey, { op: 'set', valStr: bkStr, ts: writeTs, ver: bkVer, epoch: clearEpoch, offload: true });
-                        flushKeyWriteQueue(bkKey);
-                    }
-                });
+                emergencyOffloadHeavyManagedKeys(key, valStr.length + 8192);
+                try {
+                    physSet(key, valStr);
+                    savePhysTs(key, writeTs);
+                } catch (e2) {
+                    offload = true;
+                }
             }
         }
 
@@ -593,25 +1164,101 @@
         flushKeyWriteQueue(key);
     }
 
-    function enqueueKeyDelete(key, ver) {
-        dirtyWriteQueue.set(key, { op: 'del', ts: nextWriteTs(), ver, epoch: clearEpoch });
+    function enqueueKeyDelete(key, ver, delTs) {
+        if (idbUnavailable) return;
+        dirtyWriteQueue.set(key, { op: 'del', ts: delTs || nextWriteTs(), ver, epoch: clearEpoch });
         flushKeyWriteQueue(key);
     }
 
-    // รองรับโหมดซ้อมสับ-ปลด (simSandbox ของ shared-core.js และ scada-tie-advisor.js) ทั้งขาอ่านและขาเขียน
+    // กวาดส่งทั้งงานที่กำลังรอเขียนใน inFlightJobMap และใน dirtyWriteQueue ทันทีเมื่อผู้ใช้สลับหรือปิดหน้าจอ
+    function emergencyFlushOnPageHide() {
+        pendingPreReadyOps.forEach((preOp, key) => {
+            if ((keyVersionMap.get(key) || 0) !== preOp.ver) return;
+            if (preOp.op === 'del') {
+                savePhysTs(key, -preOp.ts);
+                try { physRem(key); } catch (e) {}
+                return;
+            }
+            if (preOp.op === 'set' && !isOffloadMarker(bootPhysicalState.get(key))) {
+                try {
+                    physSet(key, preOp.valStr);
+                    savePhysTs(key, preOp.ts);
+                } catch (e) {
+                    emergencyOffloadHeavyManagedKeys(key, preOp.valStr.length + 8192);
+                    try {
+                        physSet(key, preOp.valStr);
+                        savePhysTs(key, preOp.ts);
+                    } catch (e2) {}
+                }
+            }
+        });
+
+        const pendingKeys = new Set([...inFlightJobMap.keys(), ...dirtyWriteQueue.keys()]);
+        if (pendingKeys.size === 0) return;
+
+        pendingKeys.forEach((key) => {
+            const job = dirtyWriteQueue.get(key) || inFlightJobMap.get(key);
+            if (!job || job.epoch !== clearEpoch || (keyVersionMap.get(key) || 0) !== job.ver) return;
+
+            if (dbInst && !idbUnavailable) {
+                try {
+                    const tx = dbInst.transaction(STORE_NAME, 'readwrite');
+                    const store = tx.objectStore(STORE_NAME);
+                    if (job.op === 'del') {
+                        store.delete(key);
+                    } else {
+                        store.put({ __peaIdbEnv: 1, ts: job.ts, val: job.valStr }, key);
+                        if (job.offload) {
+                            const markerVal = bc ? OFFLOAD_MARKER : `${OFFLOAD_MARKER}:${job.ts}`;
+                            if (!isOffloadMarker(physGet(key)) || !bc) {
+                                try {
+                                    physSet(key, markerVal);
+                                } catch (e) {
+                                    freeDisposableLocalStorageSpace(key);
+                                    try { physRem(key); physSet(key, markerVal); } catch (e2) {}
+                                }
+                            }
+                            savePhysTs(key, job.ts);
+                        }
+                    }
+                } catch (e) {
+                    if (job.op === 'set' && job.valStr.length < 1500000) {
+                        try { physSet(key, job.valStr); savePhysTs(key, job.ts); } catch (e2) {}
+                    }
+                }
+            } else if (job.op === 'set' && job.valStr.length < 1500000) {
+                try { physSet(key, job.valStr); savePhysTs(key, job.ts); } catch (e) {}
+            }
+        });
+
+        dirtyWriteQueue.clear();
+    }
+
+    // ========================================================================
+    // 5. ดักจับ Storage Prototype รองรับ simSandbox และแยก Bypass ไม่รั่วข้ามโหมด
+    // ========================================================================
     const idbGetItemFn = function (key) {
         if (this === window.localStorage) {
             if (key === PENDING_PUSH_KEY && hydratingOffloadedKeys.size > 0) return null;
             if (key === 'elec_labeled_places_list' &&
-                Storage.prototype.getItem === idbGetItemFn &&
-                window.localStorage.getItem === idbGetItemFn &&
+                (corePreloaded || (Storage.prototype.getItem === idbGetItemFn && window.localStorage.getItem === idbGetItemFn)) &&
                 window.PeaCore?.simSandbox?.active &&
+                !window.PeaCore.simSandbox.bypassRead &&
                 typeof window.PeaCore.simSandbox.workingJson === 'string') {
                 return window.PeaCore.simSandbox.workingJson;
             }
+            if (corePreloaded && !isRunningCoreChain && CORE_DIRECT_FILTERED_KEYS.has(key)) {
+                const ramVal = ramCache.get(key);
+                const curPhys = physGet(key);
+                if (curPhys !== null && !isOffloadMarker(curPhys) && (!ramCache.has(key) || curPhys === ramVal)) {
+                    const filteredOrRaw = rawGet.call(this, key);
+                    if (filteredOrRaw !== null && !isOffloadMarker(filteredOrRaw)) return filteredOrRaw;
+                }
+            }
             if (MANAGED_KEYS.has(key)) {
                 if (ramCache.has(key)) return ramCache.get(key);
-                const v = rawGet.call(this, key);
+                if (isKeyMarkedDeletedInMeta(key)) return null;
+                const v = physGet(key);
                 return isOffloadMarker(v) ? (EMPTY_FALLBACK[key] ?? null) : v;
             }
         }
@@ -619,35 +1266,85 @@
     };
 
     const idbSetItemFn = function (key, value) {
-        if (this !== window.localStorage || !MANAGED_KEYS.has(key)) {
+        if (this !== window.localStorage) {
             return rawSet.call(this, key, value);
         }
-        const valStr = String(value ?? '');
+        if (!MANAGED_KEYS.has(key)) {
+            const sVal = String(value ?? '');
+            try {
+                return rawSet.call(this, key, sVal);
+            } catch (quotaErr) {
+                emergencyOffloadHeavyManagedKeys(key, sVal.length + 8192);
+                return rawSet.call(this, key, sVal);
+            }
+        }
+
+        let valStr = String(value ?? '');
         if (isOffloadMarker(valStr)) return;
-        if (key === 'elec_labeled_places_list' &&
-            Storage.prototype.setItem === idbSetItemFn &&
-            window.localStorage.setItem === idbSetItemFn &&
-            window.PeaCore?.simSandbox?.active) {
+
+        const isSandboxProtectedPinKey = Boolean(
+            key === 'elec_labeled_places_list' &&
+            window.PeaCore?.simSandbox?.active &&
+            !window.PeaCore.simSandbox.committing
+        );
+
+        if (isSandboxProtectedPinKey &&
+            !isBypassingSandboxWrite &&
+            (corePreloaded || (Storage.prototype.setItem === idbSetItemFn && window.localStorage.setItem === idbSetItemFn))) {
             window.PeaCore.simSandbox.workingJson = valStr;
             return;
         }
         if (hydratingOffloadedKeys.has(key) && (valStr === '[]' || valStr === '{}' || valStr === '')) return;
         if ((key === 'elec_auto_backup_snapshot' || key === 'elec_app_auto_backup_snapshot') && hydratingOffloadedKeys.size > 0) return;
 
+        // กั้นไม่ให้คำสั่ง Bypass เขียนผังจริงรั่วเข้าไปชนตัวดัก simSandbox ของ shared-core กรณีโหลดก่อน
+        if (corePreloaded && !isRunningCoreChain && !isBypassingSandboxWrite && !isSandboxProtectedPinKey) {
+            isRunningCoreChain = true;
+            try {
+                if (!shouldOffloadKey(key, valStr)) {
+                    rawSet.call(this, key, valStr);
+                    const afterSanitize = physGet(key);
+                    if (typeof afterSanitize === 'string' && !isOffloadMarker(afterSanitize)) {
+                        valStr = afterSanitize;
+                    }
+                }
+            } catch (e) {
+                emergencyOffloadHeavyManagedKeys(key, valStr.length + 8192);
+            } finally {
+                isRunningCoreChain = false;
+            }
+        }
+
+        if (key === 'overdue_ca_list') {
+            try { physSet(LEGACY_CA_MIGRATED_KEY, '1'); } catch (e) {}
+            if (ramCache.has('elec_ca_overdue_list') || physGet('elec_ca_overdue_list') !== null) {
+                const legVer = bumpKeyVersion('elec_ca_overdue_list');
+                const legDelTs = nextWriteTs();
+                ramCache.delete('elec_ca_overdue_list');
+                ramTsMap.set('elec_ca_overdue_list', -legDelTs);
+                savePhysTs('elec_ca_overdue_list', -legDelTs);
+                try { physRem('elec_ca_overdue_list'); } catch (e) {}
+                if (isDbReady && !idbUnavailable) enqueueKeyDelete('elec_ca_overdue_list', legVer, legDelTs);
+            }
+        }
+
         const ts = nextWriteTs();
         const ver = bumpKeyVersion(key);
+        lateRetryPendingKeys.delete(key);
         ramCache.set(key, valStr);
+        ramTsMap.set(key, ts);
 
-        if (!hydratedKeys.has(key) || !dbInst) {
+        if (!isDbReady || !hydratedKeys.has(key)) {
             pendingPreReadyOps.set(key, { op: 'set', valStr, ts, ver });
             if (!isOffloadMarker(bootPhysicalState.get(key)) && !shouldOffloadKey(key, valStr)) {
                 try {
-                    rawSet.call(this, key, valStr);
+                    physSet(key, valStr);
                     savePhysTs(key, ts);
                 } catch (e) {}
             }
             if (bc && valStr.length <= BC_INLINE_MAX_CHARS) {
-                try { bc.postMessage({ type: 'IDB_KV_SET', key, valStr, ts, senderId }); } catch (e) {} }
+                try { bc.postMessage({ type: 'IDB_KV_SET', key, valStr, ts, senderId }); } catch (e) {}
+            }
             return;
         }
 
@@ -662,17 +1359,22 @@
         if (this === window.localStorage) {
             if (key === ACTIVE_NAV_KEY && hydratingOffloadedKeys.has('elec_labeled_places_list')) return;
             if (MANAGED_KEYS.has(key)) {
+                const delTs = nextWriteTs();
                 const ver = bumpKeyVersion(key);
+                lateRetryPendingKeys.delete(key);
                 hydratingOffloadedKeys.delete(key);
                 ramCache.delete(key);
-                delete physTsMap[key];
-                try { rawSet.call(window.localStorage, META_TS_KEY, JSON.stringify(physTsMap)); } catch (e) {}
-                if (!hydratedKeys.has(key) || !dbInst) {
-                    pendingPreReadyOps.set(key, { op: 'del', ts: nextWriteTs(), ver });
-                } else {
-                    enqueueKeyDelete(key, ver);
+                ramTsMap.set(key, -delTs);
+                savePhysTs(key, -delTs);
+                if (key === 'overdue_ca_list') {
+                    try { physSet(LEGACY_CA_MIGRATED_KEY, '1'); } catch (e) {}
                 }
-                if (bc) { try { bc.postMessage({ type: 'IDB_KV_REM', key, senderId }); } catch (e) {} }
+                if (!isDbReady || !hydratedKeys.has(key)) {
+                    pendingPreReadyOps.set(key, { op: 'del', ts: delTs, ver });
+                } else {
+                    enqueueKeyDelete(key, ver, delTs);
+                }
+                if (bc) { try { bc.postMessage({ type: 'IDB_KV_REM', key, ts: delTs, senderId }); } catch (e) {} }
             }
         }
         return rawRem.call(this, key);
@@ -680,24 +1382,44 @@
 
     Storage.prototype.clear = function () {
         if (this === window.localStorage) {
+            const clrTs = nextWriteTs();
             clearEpoch++;
+            safeSessionSet(LAST_CLEAR_SESSION_KEY, clrTs);
             MANAGED_KEYS.forEach(bumpKeyVersion);
+            lateRetryPendingKeys.clear();
             hydratingOffloadedKeys.clear();
             pendingPreReadyOps.clear();
             dirtyWriteQueue.clear();
             ramCache.clear();
+            ramTsMap.clear();
             physTsMap = {};
             idbClearAll();
         }
         return rawClr.call(this);
     };
 
-    async function hydrateAllManagedKeys() {
+    // ========================================================================
+    // 6. การ Hydrate ต้นบูตแบบตรวจสถานะ Tri-State ไม่เขียนค่าว่างทับเมื่อดิสก์ช้า
+    // ========================================================================
+    async function hydrateAllManagedKeysCore() {
+        const bootEpoch = clearEpoch;
         const db = await ensureDbOpen();
+        if (bootEpoch !== clearEpoch) return false;
+
         if (!db) {
-            MANAGED_KEYS.forEach((k) => hydratedKeys.add(k));
-            isDbReady = true;
+            idbUnavailable = true;
+            MANAGED_KEYS.forEach((k) => {
+                hydratedKeys.add(k);
+                const preOp = pendingPreReadyOps.get(k);
+                pendingPreReadyOps.delete(k);
+                if (preOp?.op === 'set' && (keyVersionMap.get(k) || 0) === preOp.ver) {
+                    persistDirectNoIdbFallback(k, preOp.valStr, preOp.ts, false);
+                } else if (preOp?.op === 'del' && (keyVersionMap.get(k) || 0) === preOp.ver) {
+                    try { physRem(k); } catch (e) {}
+                }
+            });
             hydratingOffloadedKeys.clear();
+            isDbReady = true;
             return false;
         }
 
@@ -705,30 +1427,49 @@
             'elec_deleted_labeled_places_map',
             ...Array.from(MANAGED_KEYS).filter((k) => k !== 'elec_deleted_labeled_places_map')
         ];
-        const envMap = new Map();
+        const resMap = new Map();
         await Promise.all(orderedKeys.map(async (k) => {
-            envMap.set(k, await idbGetEnvelope(k));
+            resMap.set(k, await idbGetEnvelopeDetailed(k));
         }));
 
+        if (bootEpoch !== clearEpoch) return false;
+
+        const clearFloorTs = Number(safeSessionGet(LAST_CLEAR_SESSION_KEY) || 0) || 0;
         const updatedKeys = new Set();
+
         orderedKeys.forEach((key) => {
-            const env = envMap.get(key);
+            const readRes = resMap.get(key) || { status: 'error', env: null };
+            const env = readRes.env;
             const bootPhys = bootPhysicalState.get(key);
+            const rawBootMetaTs = Number(physTsMap[key]) || 0;
             const latestPreOp = pendingPreReadyOps.get(key);
-            const receivedLiveExternalSync = (keyVersionMap.get(key) || 0) > 0 && !latestPreOp;
+            const curVer = keyVersionMap.get(key) || 0;
+
             pendingPreReadyOps.delete(key);
             hydratedKeys.add(key);
-            hydratingOffloadedKeys.delete(key);
 
-            if (receivedLiveExternalSync) return;
+            if ((latestPreOp && curVer !== latestPreOp.ver) || (!latestPreOp && curVer > 0)) {
+                hydratingOffloadedKeys.delete(key);
+                return;
+            }
 
             if (latestPreOp?.op === 'del') {
-                enqueueKeyDelete(key, latestPreOp.ver);
+                hydratingOffloadedKeys.delete(key);
+                enqueueKeyDelete(key, latestPreOp.ver, latestPreOp.ts);
+                return;
+            }
+
+            const deletedBeforeBoot = rawBootMetaTs < 0 && (!env?.ts || env.ts <= Math.abs(rawBootMetaTs));
+            const clearedBeforeBoot = bootPhys === null && !rawBootMetaTs && clearFloorTs > 0 && (!env?.ts || env.ts <= clearFloorTs);
+            if (!latestPreOp && (deletedBeforeBoot || clearedBeforeBoot)) {
+                hydratingOffloadedKeys.delete(key);
+                if (env) enqueueKeyDelete(key, bumpKeyVersion(key), Math.abs(rawBootMetaTs) || clearFloorTs);
                 return;
             }
 
             if (isOffloadMarker(bootPhys) || bootPhys === null) {
-                if (env && env.val.length > 0) {
+                if (readRes.status === 'ok' && env && env.val.length > 0) {
+                    hydratingOffloadedKeys.delete(key);
                     let merged = latestPreOp?.op === 'set' ? mergeOffloadedJson(key, env.val, latestPreOp.valStr) : env.val;
                     if (key === 'elec_labeled_places_list') {
                         merged = filterDeletedPinsJson(merged, ramCache.get('elec_deleted_labeled_places_map'));
@@ -736,91 +1477,204 @@
                         merged = filterDeletedJobsJson(merged, key === 'fault_reports_all');
                     }
 
+                    const effTs = latestPreOp?.ts || Math.max(Math.abs(rawBootMetaTs), env.ts || 0) || nextWriteTs();
                     const ver = bumpKeyVersion(key);
                     ramCache.set(key, merged);
-                    const needSyncDisk = merged !== env.val || (shouldOffloadKey(key, merged) !== isOffloadMarker(bootPhys));
+                    ramTsMap.set(key, effTs);
+
+                    const wantOffload = shouldOffloadKey(key, merged);
+                    const diskMatches = wantOffload ? isOffloadMarker(bootPhys) : (bootPhys === merged);
+                    const needSyncDisk = (merged !== env.val) || !diskMatches;
+
                     if (needSyncDisk) {
-                        persistManagedKeyPhysical(key, merged, nextWriteTs(), ver, Boolean(latestPreOp));
+                        persistManagedKeyPhysical(key, merged, effTs, ver, Boolean(latestPreOp));
+                    } else if (effTs > getDiskAbsTs(key)) {
+                        savePhysTs(key, effTs);
                     }
                     updatedKeys.add(key);
                 } else if (latestPreOp?.op === 'set') {
+                    hydratingOffloadedKeys.delete(key);
                     persistManagedKeyPhysical(key, latestPreOp.valStr, latestPreOp.ts, latestPreOp.ver, true);
-                } else if (isOffloadMarker(bootPhys)) {
-                    try { rawSet.call(window.localStorage, key, EMPTY_FALLBACK[key] ?? '[]'); } catch (e) {}
+                } else if (readRes.status === 'error' && (isOffloadMarker(bootPhys) || rawBootMetaTs > 0)) {
+                    // ดิสก์ตอบสนองช้าชั่วคราว: ห้ามเขียน '[]' ทับ OFFLOAD_MARKER และตั้งคิวดึงซ้ำเบื้องหลังอัตโนมัติ
+                    scheduleLateHydrateRetry(key, 1);
+                } else {
+                    hydratingOffloadedKeys.delete(key);
+                    if (isOffloadMarker(bootPhys) && readRes.status === 'missing') {
+                        const fallbackEmpty = EMPTY_FALLBACK[key] ?? '[]';
+                        const emptyTs = nextWriteTs();
+                        ramCache.set(key, fallbackEmpty);
+                        ramTsMap.set(key, emptyTs);
+                        try { physSet(key, fallbackEmpty); savePhysTs(key, emptyTs); } catch (e) {}
+                    }
                 }
             } else if (typeof bootPhys === 'string') {
-                const physTs = Number(physTsMap[key]) || 0;
-                const finalVal = latestPreOp?.op === 'set'
+                hydratingOffloadedKeys.delete(key);
+                const physTs = Math.max(0, rawBootMetaTs);
+                let finalVal = latestPreOp?.op === 'set'
                     ? latestPreOp.valStr
-                    : ((env && env.ts > physTs && env.val && env.val !== bootPhys) ? env.val : bootPhys);
+                    : ((readRes.status === 'ok' && env && env.ts > physTs && env.val && env.val !== bootPhys) ? env.val : bootPhys);
+
+                if (key === 'elec_labeled_places_list') {
+                    finalVal = filterDeletedPinsJson(finalVal, ramCache.get('elec_deleted_labeled_places_map'));
+                } else if (key === 'elecReportsComplete_all' || key === 'fault_reports_all') {
+                    finalVal = filterDeletedJobsJson(finalVal, key === 'fault_reports_all');
+                }
+
+                const effTs = latestPreOp?.ts || Math.max(physTs, env?.ts || 0) || nextWriteTs();
                 const ver = bumpKeyVersion(key);
                 ramCache.set(key, finalVal);
+                ramTsMap.set(key, effTs);
                 if (finalVal !== bootPhys) updatedKeys.add(key);
 
-                if (!env || env.val !== finalVal || finalVal !== bootPhys || shouldOffloadKey(key, finalVal)) {
-                    persistManagedKeyPhysical(
-                        key,
-                        finalVal,
-                        latestPreOp?.ts || Math.max(physTs, env?.ts || 0) || nextWriteTs(),
-                        ver,
-                        Boolean(latestPreOp)
-                    );
+                if (readRes.status !== 'error' && (!env || env.val !== finalVal || finalVal !== bootPhys || shouldOffloadKey(key, finalVal))) {
+                    persistManagedKeyPhysical(key, finalVal, effTs, ver, Boolean(latestPreOp));
                 }
+            } else {
+                hydratingOffloadedKeys.delete(key);
             }
         });
 
-        // เชื่อมข้อมูล CA จากคีย์เดิม (ถ้ามี) เข้าสู่คีย์หลัก overdue_ca_list อัตโนมัติ
-        const mainCa = ramCache.get('overdue_ca_list');
+        // ย้ายข้อมูล CA จากคีย์รุ่นเก่าเข้า overdue_ca_list เพียงครั้งเดียวเฉพาะเมื่อยังไม่เคยตั้งค่าคีย์หลักมาก่อน
+        const alreadyMigratedCa = physGet(LEGACY_CA_MIGRATED_KEY) === '1';
+        const mainCaRead = resMap.get('overdue_ca_list');
+        const hadMainCaEver = bootPhysicalState.get('overdue_ca_list') !== null || Boolean(mainCaRead?.env) || mainCaRead?.status === 'error' || isKeyMarkedDeletedInMeta('overdue_ca_list');
         const legacyCa = ramCache.get('elec_ca_overdue_list');
-        if ((!mainCa || mainCa === '[]') && legacyCa && legacyCa !== '[]') {
+        if (!alreadyMigratedCa && !hadMainCaEver && legacyCa && legacyCa !== '[]') {
             const ts = nextWriteTs(), ver = bumpKeyVersion('overdue_ca_list');
             ramCache.set('overdue_ca_list', legacyCa);
+            ramTsMap.set('overdue_ca_list', ts);
             persistManagedKeyPhysical('overdue_ca_list', legacyCa, ts, ver, false);
+            try { physSet(LEGACY_CA_MIGRATED_KEY, '1'); } catch (e) {}
+            const legVer = bumpKeyVersion('elec_ca_overdue_list');
+            ramCache.delete('elec_ca_overdue_list');
+            ramTsMap.set('elec_ca_overdue_list', -ts);
+            savePhysTs('elec_ca_overdue_list', -ts);
+            try { physRem('elec_ca_overdue_list'); } catch (e) {}
+            enqueueKeyDelete('elec_ca_overdue_list', legVer, ts);
             updatedKeys.add('overdue_ca_list');
+        } else if (hadMainCaEver && !alreadyMigratedCa && mainCaRead?.status !== 'error') {
+            try { physSet(LEGACY_CA_MIGRATED_KEY, '1'); } catch (e) {}
         }
 
-        hydratingOffloadedKeys.clear();
+        if (lateRetryPendingKeys.size === 0) {
+            hydratingOffloadedKeys.clear();
+        }
         isDbReady = true;
 
         if (updatedKeys.size > 0) triggerAppRefreshForKeys(Array.from(updatedKeys), true);
-        if (rawGet.call(window.localStorage, PENDING_PUSH_KEY) === 'true') {
+        if (physGet(PENDING_PUSH_KEY) === 'true' && hydratingOffloadedKeys.size === 0) {
             setTimeout(() => window.pushAllJobsToCloud?.(true), 300);
         }
         return true;
     }
 
-    const readyPromise = hydrateAllManagedKeys();
+    function hydrateAllManagedKeysSafe() {
+        let guardTimer = null;
+        let safetyCapTimer = null;
+
+        const corePromise = hydrateAllManagedKeysCore()
+            .catch(() => false)
+            .finally(() => {
+                if (guardTimer) clearTimeout(guardTimer);
+                MANAGED_KEYS.forEach((k) => hydratedKeys.add(k));
+                if (lateRetryPendingKeys.size === 0) {
+                    if (safetyCapTimer) clearTimeout(safetyCapTimer);
+                    hydratingOffloadedKeys.clear();
+                }
+                isDbReady = true;
+            });
+
+        const timeoutGuard = new Promise((resolve) => {
+            guardTimer = setTimeout(() => {
+                isDbReady = true;
+                resolve(false);
+            }, IDB_HYDRATE_TIMEOUT_MS);
+        });
+
+        safetyCapTimer = setTimeout(() => {
+            MANAGED_KEYS.forEach((k) => hydratedKeys.add(k));
+            lateRetryPendingKeys.clear();
+            hydratingOffloadedKeys.clear();
+            isDbReady = true;
+        }, IDB_HARD_SAFETY_CAP_MS);
+
+        return Promise.race([corePromise, timeoutGuard]);
+    }
+
+    const readyPromise = hydrateAllManagedKeysSafe();
+
+    // ========================================================================
+    // 7. เกราะกั้น Cloud Fetch เฉพาะจุด (ไม่หน่วงแผ่นแผนที่/CDN) & ผูก PeaCore ครบขาอ่าน-เขียน
+    // ========================================================================
+    function shouldDelayFetchUntilHydrated(input, init) {
+        if (isDbReady && hydratingOffloadedKeys.size === 0) return false;
+        const method = String(init?.method || (typeof input === 'object' && input?.method) || 'GET').toUpperCase();
+        if (method !== 'GET' && method !== 'HEAD') return true;
+        const urlStr = typeof input === 'string' ? input : String(input?.url || input || '');
+        if (!urlStr) return false;
+        if (/script\.google\.com|googleusercontent\.com|\.workers\.dev|[?&]action=/i.test(urlStr)) return true;
+        const cfgApi = physGet('elec_cloud_user_api_url') || physGet('elec_cloud_api_url') || '';
+        if (cfgApi && urlStr.startsWith(cfgApi.split('?')[0])) return true;
+        return false;
+    }
 
     function ensureFetchBootGuarded() {
-        if (typeof window.fetch !== 'function' || window.fetch.__peaIdbOuterGuarded) return;
+        if (typeof window.fetch !== 'function' || window.fetch.__peaIdbTopGuard === true) return;
         const prevFetch = window.fetch;
-        const bootSafeFetch = function () {
-            if (!isDbReady || hydratingOffloadedKeys.size > 0) {
+        const bootSafeFetch = function (input, init) {
+            if (shouldDelayFetchUntilHydrated(input, init)) {
                 const args = arguments;
                 return readyPromise.then(() => prevFetch.apply(window, args));
             }
             return prevFetch.apply(window, arguments);
         };
-        bootSafeFetch.__peaIdbOuterGuarded = true;
+        bootSafeFetch.__peaIdbTopGuard = true;
         window.fetch = bootSafeFetch;
-    };
+    }
     ensureFetchBootGuarded();
 
     function attachPostCoreGuards() {
         ensureFetchBootGuarded();
 
-        // ป้องกัน PeaCore.rawStorageGet คืนค่า "__PEA_IDB_OFFLOAD__" ตอนที่ scada-tie-advisor.js หรือโหมดซ้อมดึงผังจริงก่อนจำลองสับพ่วง
-        if (window.PeaCore && typeof window.PeaCore.rawStorageGet === 'function' && !window.PeaCore.rawStorageGet.__peaIdbGuarded) {
-            const origRawGet = window.PeaCore.rawStorageGet;
-            const safeRawGet = function (key) {
-                if (MANAGED_KEYS.has(key) && ramCache.has(key)) {
-                    return ramCache.get(key);
-                }
-                const v = origRawGet.call(window.PeaCore, key);
-                return isOffloadMarker(v) ? (EMPTY_FALLBACK[key] ?? null) : v;
-            };
-            safeRawGet.__peaIdbGuarded = true;
-            window.PeaCore.rawStorageGet = safeRawGet;
+        if (window.PeaCore) {
+            if (typeof window.PeaCore.rawStorageGet === 'function' && !window.PeaCore.rawStorageGet.__peaIdbGuarded) {
+                const origRawGet = window.PeaCore.rawStorageGet;
+                const safeRawGet = function (key) {
+                    if (MANAGED_KEYS.has(key)) {
+                        if (ramCache.has(key)) return ramCache.get(key);
+                        if (isKeyMarkedDeletedInMeta(key)) return null;
+                    }
+                    const v = origRawGet.call(window.PeaCore, key);
+                    return isOffloadMarker(v) ? (EMPTY_FALLBACK[key] ?? null) : v;
+                };
+                safeRawGet.__peaIdbGuarded = true;
+                window.PeaCore.rawStorageGet = safeRawGet;
+            }
+
+            if (typeof window.PeaCore.rawStorageSet === 'function' && !window.PeaCore.rawStorageSet.__peaIdbGuarded) {
+                const origRawSet = window.PeaCore.rawStorageSet;
+                const safeRawSet = function (key, val) {
+                    if (MANAGED_KEYS.has(key)) {
+                        isBypassingSandboxWrite = true;
+                        try {
+                            idbSetItemFn.call(window.localStorage, key, val);
+                        } finally {
+                            isBypassingSandboxWrite = false;
+                        }
+                        return;
+                    }
+                    const sVal = String(val ?? '');
+                    try {
+                        origRawSet.call(window.PeaCore, key, sVal);
+                    } catch (e) {
+                        emergencyOffloadHeavyManagedKeys(key, sVal.length + 8192);
+                        origRawSet.call(window.PeaCore, key, sVal);
+                    }
+                };
+                safeRawSet.__peaIdbGuarded = true;
+                window.PeaCore.rawStorageSet = safeRawSet;
+            }
         }
 
         if (typeof window.pushAllJobsToCloud === 'function' && !window.pushAllJobsToCloud.__idbGuarded) {
@@ -833,32 +1687,52 @@
             window.pushAllJobsToCloud = guardedPush;
         }
     }
+
+    attachPostCoreGuards();
     setTimeout(attachPostCoreGuards, 0);
     if (document.readyState === 'loading') window.addEventListener('DOMContentLoaded', attachPostCoreGuards);
     else attachPostCoreGuards();
     window.addEventListener('load', attachPostCoreGuards);
 
+    window.addEventListener('pagehide', emergencyFlushOnPageHide);
+    window.addEventListener('pageshow', (ev) => {
+        if (ev && ev.persisted) resyncStaleKeysFromDiskAndIdb();
+    });
+    document.addEventListener('visibilitychange', () => {
+        if (document.visibilityState === 'visible') resyncStaleKeysFromDiskAndIdb();
+    });
+
     window.PeaIdbStore = {
         ready: readyPromise,
         isHydrating: () => !isDbReady || hydratingOffloadedKeys.size > 0,
         getCommittedItem: (key) => {
-            if (MANAGED_KEYS.has(key) && ramCache.has(key)) return ramCache.get(key);
-            const v = rawGet.call(window.localStorage, key);
+            if (MANAGED_KEYS.has(key)) {
+                if (ramCache.has(key)) return ramCache.get(key);
+                if (isKeyMarkedDeletedInMeta(key)) return null;
+            }
+            const v = physGet(key);
             return isOffloadMarker(v) ? (EMPTY_FALLBACK[key] ?? null) : v;
         },
+        resyncNow: resyncStaleKeysFromDiskAndIdb,
         getStats() {
             const report = {};
             MANAGED_KEYS.forEach((k) => {
                 const ram = ramCache.get(k) || '';
-                const phys = rawGet.call(window.localStorage, k);
+                const phys = physGet(k);
+                const modeLabel = isKeyMarkedDeletedInMeta(k)
+                    ? 'Deleted (Tombstone)'
+                    : (isOffloadMarker(phys)
+                        ? 'IndexedDB (Offloaded)'
+                        : (idbUnavailable ? 'LocalStorage Only (IDB Unavailable)' : 'Mirrored (IDB + LocalStorage)'));
                 report[k] = {
                     sizeKB: Number((ram.length / 1024).toFixed(1)),
-                    mode: isOffloadMarker(phys) ? 'IndexedDB (Offloaded)' : 'Mirrored (IDB + LocalStorage)',
-                    lastUpdatedTs: physTsMap[k] || 0
+                    mode: modeLabel,
+                    ramTs: getRamAbsTs(k),
+                    lastUpdatedTs: Math.max(getDiskAbsTs(k), getRamAbsTs(k))
                 };
             });
             return report;
         }
     };
 })();
-// ==================== จบไฟล์ pea-idb-store.js (v2.2) ====================
+// ==================== จบไฟล์ pea-idb-store.js (v2.4.1) ====================
