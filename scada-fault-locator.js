@@ -1,6 +1,9 @@
 // ============================================================================
-// ⚡ PEA SMART GRID — HIGH-PRECISION LINE DISTANCE CALCULATOR v3.5 (scada-fault-locator.js)
-// พาทที่ 1 / 2 : ระบบอิมพีแดนซ์ 22kV + คิดสาย UG ในสถานี 150 ม. ทุกวงจร + CB/RC ทุกตัวเป็นต้นทางจ่ายไฟ
+// ⚡ PEA SMART GRID — HIGH-PRECISION LINE DISTANCE CALCULATOR v3.6.2 (scada-fault-locator.js)
+// ระบบอิมพีแดนซ์ 22kV + คิดสาย UG ในสถานี 150 ม. ทุกวงจร + Hybrid CB/RC ต้นทางจ่ายไฟ
+// + อัปเกรดเชิงลึก v3.6.2: Pass-Through Tripped ('F') Devices + Bonus Scoring, Single-Winner
+//   Connected Feeder Root, Downstream-Only FI Clamping, Raw-Grid Sandbox Read & Direct Calib Sync
+// พาทที่ 1 / 2 : Config, GMT+7 Helpers, 40-Branch Calib Sync, 22kV Symmetrical Physics & Graph Engine
 // ============================================================================
 (function () {
     'use strict';
@@ -46,7 +49,40 @@
     const safeSessionGet = (k) => { try { return window.sessionStorage.getItem(k); } catch (e) { return null; } };
     const safeSessionSet = (k, v) => { try { window.sessionStorage.setItem(k, v); } catch (e) {} };
     const escapeRe = (s) => String(s ?? '').replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
-    const escHtml = (s) => String(s ?? '').replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;');
+    const escHtml = (s) => String(s ?? '')
+        .replace(/&/g, '&amp;')
+        .replace(/</g, '&lt;')
+        .replace(/>/g, '&gt;')
+        .replace(/"/g, '&quot;')
+        .replace(/'/g, '&#39;');
+    const escJsAttr = (s) => escHtml(
+        String(s ?? '')
+            .replace(/\\/g, '\\\\')
+            .replace(/'/g, "\\'")
+            .replace(/\r/g, '\\r')
+            .replace(/\n/g, '\\n')
+            .replace(/\u2028/g, '\\u2028')
+            .replace(/\u2029/g, '\\u2029')
+    );
+    const getSafePostOrigin = () => (window.location.origin && window.location.origin !== 'null') ? window.location.origin : '*';
+
+    function parseFaultDateMs(rawVal) {
+        if (!rawVal || rawVal === true) return 0;
+        if (typeof rawVal === 'number') return isNaN(rawVal) ? 0 : rawVal;
+        const s = String(rawVal).trim();
+        if (!s || s === '-') return 0;
+        const th = s.match(/^(\d{1,2})[\/\-](\d{1,2})[\/\-](\d{4}|\d{2})(?!\d)(?:[,\s|\-]+(?:เวลา\s*)?(\d{1,2})[:.](\d{1,2})(?:[:.](\d{1,2}))?)?/);
+        if (th) {
+            let d = parseInt(th[1], 10) || 1, m = parseInt(th[2], 10) || 1, yr = parseInt(th[3], 10) || 2569;
+            if (m > 12 && d <= 12) { const tmp = d; d = m; m = tmp; }
+            if (yr < 100) yr += (yr >= 45 ? 1957 : 2000);
+            else if (yr > 2400) yr -= 543;
+            const ms = Date.UTC(yr, m - 1, d, parseInt(th[4] || '0', 10), parseInt(th[5] || '0', 10), parseInt(th[6] || '0', 10)) - (7 * 3600 * 1000);
+            if (!isNaN(ms) && ms > 0) return ms;
+        }
+        const t = new Date(s).getTime();
+        return isNaN(t) ? 0 : t;
+    }
 
     let faultBc = null;
     try { if ('BroadcastChannel' in window) faultBc = new BroadcastChannel(FAULT_BRIDGE_CH); } catch (e) {}
@@ -66,22 +102,77 @@
     let lastClearedPktTs = 0;
 
     // ========================================================================
-    // 1. ระบบจัดเก็บค่าตั้งต้น, อิมพีแดนซ์สาย UG สถานี 150 ม. & ซิงค์สเกลวงจรข้ามเครื่อง
+    // 1. ระบบจัดเก็บค่าตั้งต้น, อิมพีแดนซ์สาย UG สถานี 150 ม. & ซิงค์สเกล 40 กฟส.
     // ========================================================================
-    function normGrp(raw) {
+    function rawGetFault(key) {
+        const Core = window.PeaCore;
+        return Core && typeof Core.rawStorageGet === 'function' ? Core.rawStorageGet(key) : localStorage.getItem(key);
+    }
+
+    function normGrpRaw(raw) {
         if (typeof window.normalizePeaGroupName === 'function') return window.normalizePeaGroupName(raw) || '';
-        let g = String(raw || '').trim().replace(/\s+/g, ' ');
-        g = g.replace(/^(กฟ[ก-ฮ]{1,2})\.\s+/, '$1.').replace(/^(กฟ[สฟจตอยภผกนฉ])\s+/, '$1.').replace(/^(กฟ[สฟจตอยภผกนฉ])(?![.\s]|[ก-ฮ]\.|$)/, '$1.');
+        let g = String(raw || '').replace(/[\r\n\t]+/g, ' ').trim().replace(/\s+/g, ' ');
+        if (!g || g.toLowerCase() === 'admin' || g.toUpperCase() === 'ALL' || g === '__ADMIN_ALL__') return '';
+        if (/[()[\]{}<>\\\/]/.test(g) || /^\d+$/.test(g)) return '';
+        g = g.replace(/^(กฟ[ก-ฮ]{1,2})\.\s+/, '$1.')
+             .replace(/^(กฟ[สฟจตอยภผกนฉ])\s+/, '$1.')
+             .replace(/^(กฟ[สฟจตอยภผกนฉ])(?![.\s]|[ก-ฮ]\.|$)/, '$1.');
         return g.trim();
+    }
+
+    function normGrp(raw) {
+        return normGrpRaw(raw) || 'กฟส.บึง';
+    }
+
+    function getPinOwnerGroup(pin) {
+        if (pin?.ownerGroup && String(pin.ownerGroup).trim()) return normGrp(pin.ownerGroup);
+        if (pin?.ownerUser && typeof window.getUserGroupName === 'function') {
+            const g = window.getUserGroupName(pin.ownerUser);
+            if (g) return normGrp(g);
+        }
+        return 'กฟส.บึง';
     }
 
     function getCurrentBranchForCalib() {
         let curGrp = '';
         try {
             curGrp = (typeof window.getCurrentUserGroup === 'function' ? window.getCurrentUserGroup() : '') ||
-                     localStorage.getItem('elec_app_current_group') || '';
+                     rawGetFault('elec_app_current_group') || '';
         } catch (e) {}
-        return normGrp(curGrp) || 'กฟส.บึง';
+        return normGrp(curGrp);
+    }
+
+    function getFaultApiUrlForGroup(groupName) {
+        const Core = window.PeaCore;
+        const cleanGrp = normGrpRaw(groupName);
+        if (cleanGrp) {
+            if (typeof window.getApiUrlForGroup === 'function') {
+                const u = String(window.getApiUrlForGroup(cleanGrp) || '').trim();
+                if (u) return u;
+            }
+            if (typeof Core?.getWorkerUrlForGroupFromCache === 'function') {
+                const w = String(Core.getWorkerUrlForGroupFromCache(cleanGrp) || '').trim();
+                if (w) return w;
+            }
+        }
+        return (
+            (typeof window.getActiveCloudApiUrl === 'function' ? window.getActiveCloudApiUrl(false) : '') ||
+            rawGetFault('elec_cloud_user_api_url') ||
+            rawGetFault('elec_cloud_api_url') ||
+            window.CLOUD_API_URL ||
+            ''
+        ).trim();
+    }
+
+    function getFaultAuthPayloadFields() {
+        const authUser = String(rawGetFault('elec_app_current_user') || '').trim();
+        const tokenVal = String(
+            rawGetFault('elec_app_session_token') ||
+            rawGetFault('elec_app_auth_token') ||
+            rawGetFault('elec_tech_session_token') ||
+            ''
+        ).trim();
+        return { authUser, authToken: tokenVal, sessionToken: tokenVal };
     }
 
     function loadCalcPrefs() {
@@ -113,7 +204,6 @@
         } catch (e) {}
     }
 
-    // คำนวณเวกเตอร์อิมพีแดนซ์ของสายเคเบิลใต้ดิน (UG 240 ตร.มม.) ภายในสถานีไฟฟ้า (ค่ามาตรฐาน 150 เมตร = 0.15 กม.)
     function getStationExitUgVector(ugMeters = DEFAULT_STATION_UG_METERS) {
         const km = Math.max(0, (Number(ugMeters) || 0) / 1000);
         const ug = PEA_22KV_CABLES.UG240;
@@ -127,7 +217,6 @@
         };
     }
 
-    // หากเส้นสายแรกที่ออกจากต้นทางในผังมีการระบุป้าย UG ไว้เองแล้ว จะหักลบให้โดยไม่คิดซ้ำซ้อน แต่ถ้าไม่ได้ระบุจะบวกสาย UG ในสถานีครบ 150 เมตรอัตโนมัติ
     function computeEffectiveStationUgVector(rootPinId, adjGraph, stationUgEnabled = true) {
         if (!stationUgEnabled) return getStationExitUgVector(0);
         const nbs = (adjGraph && rootPinId && adjGraph.get(rootPinId)) ? adjGraph.get(rootPinId) : [];
@@ -151,8 +240,8 @@
         Object.entries(mapB || {}).forEach(([k, inc]) => {
             if (!k || !inc || typeof inc !== 'object') return;
             const ex = merged[k];
-            const incMs = new Date(inc.updatedAt || 0).getTime() || 0;
-            const exMs = ex ? (new Date(ex.updatedAt || 0).getTime() || 0) : -1;
+            const incMs = parseFaultDateMs(inc.updatedAt);
+            const exMs = ex ? parseFaultDateMs(ex.updatedAt) : -1;
             if (!ex || incMs > exMs || (incMs === exMs && inc.deleted && !ex.deleted)) {
                 merged[k] = inc;
             }
@@ -162,7 +251,7 @@
 
     function pullCloudCalibIntoLocal() {
         try {
-            const locMap = JSON.parse(localStorage.getItem(STORAGE_KEY_TECH_LOC) || '{}') || {};
+            const locMap = JSON.parse(rawGetFault(STORAGE_KEY_TECH_LOC) || '{}') || {};
             const myScope = getCurrentScopeKey();
             const myBranch = getCurrentBranchForCalib();
             let localMap = loadLocalCalibMap();
@@ -170,7 +259,7 @@
 
             Object.entries(locMap).forEach(([k, v]) => {
                 if (!k.startsWith(CLOUD_CALIB_PREFIX) || !v?.calibMap || typeof v.calibMap !== 'object') return;
-                const shardGrp = normGrp(k.slice(CLOUD_CALIB_PREFIX.length)) || normGrp(v.group) || 'กฟส.บึง';
+                const shardGrp = normGrpRaw(k.slice(CLOUD_CALIB_PREFIX.length)) || normGrpRaw(v.group) || 'กฟส.บึง';
                 if (myScope !== '__ADMIN_ALL__' && shardGrp !== myBranch) return;
                 const next = mergeCalibMaps(localMap, v.calibMap);
                 if (JSON.stringify(next) !== JSON.stringify(localMap)) {
@@ -182,7 +271,7 @@
             if (changed) {
                 localStorage.setItem(FEEDER_CALIB_KEY, JSON.stringify(localMap));
                 const srcId = document.getElementById('scadaFaultSourceSelect')?.value || '';
-                if (srcId) updateCalibBadgeUI(srcId);
+                if (srcId && typeof updateCalibBadgeUI === 'function') updateCalibBadgeUI(srcId);
             }
             return localMap;
         } catch (e) {
@@ -190,9 +279,10 @@
         }
     }
 
-        function pushCalibMapToCloud(branchGrp, updatedCalibMap) {
-        if (typeof window.isViewerRole === 'function' && window.isViewerRole()) return;
-        const targetGrp = normGrp(branchGrp) || getCurrentBranchForCalib();
+    function pushCalibMapToCloud(branchGrp, updatedCalibMap) {
+        const Core = window.PeaCore;
+        if ((typeof window.isViewerRole === 'function' && window.isViewerRole()) || Core?.simSandbox?.active) return;
+        const targetGrp = normGrp(branchGrp || getCurrentBranchForCalib());
         const regKey = CLOUD_CALIB_PREFIX + targetGrp;
         const nowIso = new Date().toISOString();
 
@@ -200,15 +290,17 @@
         const nowMs = Date.now();
         Object.entries(updatedCalibMap || {}).forEach(([k, rec]) => {
             if (!k || !rec || typeof rec !== 'object') return;
-            const rMs = new Date(rec.updatedAt || 0).getTime() || 0;
+            const rMs = parseFaultDateMs(rec.updatedAt);
             if (rec.deleted && rMs > 0 && (nowMs - rMs > 35 * 86400000)) return;
-            if ((rec.ownerGroup || targetGrp) !== targetGrp) return;
+            if (normGrp(rec.ownerGroup || targetGrp) !== targetGrp) return;
             compactCalib[k] = rec;
         });
 
         const regEntry = {
             isSystemRegistry: true,
+            username: '',
             group: targetGrp,
+            isOnline: false,
             gpsDisabled: true,
             lat: null,
             lon: null,
@@ -218,22 +310,26 @@
         };
 
         try {
-            const locMap = JSON.parse(localStorage.getItem(STORAGE_KEY_TECH_LOC) || '{}') || {};
+            const locMap = JSON.parse(rawGetFault(STORAGE_KEY_TECH_LOC) || '{}') || {};
             locMap[regKey] = regEntry;
-            window.PeaCore?.unlockCloudWrite?.(20000);
+            Core?.unlockCloudWrite?.(20000);
             localStorage.setItem(STORAGE_KEY_TECH_LOC, JSON.stringify(locMap));
         } catch (e) {}
 
-        const apiUrl = typeof window.getActiveCloudApiUrl === 'function' ? window.getActiveCloudApiUrl() : '';
-        if (apiUrl && localStorage.getItem('elec_app_logged_in') === 'true' && navigator.onLine !== false) {
-            window.PeaCore?.unlockCloudWrite?.(20000);
+        const apiUrl = getFaultApiUrlForGroup(targetGrp);
+        if (apiUrl && rawGetFault('elec_app_logged_in') === 'true' && navigator.onLine !== false) {
+            Core?.unlockCloudWrite?.(20000);
             fetch(apiUrl, {
                 method: 'POST',
                 headers: { 'Content-Type': 'text/plain;charset=utf-8' },
                 body: JSON.stringify({
+                    ...getFaultAuthPayloadFields(),
                     action: 'patchDelta',
                     group: targetGrp,
+                    _pmDirectShardSync: true,
                     forceSheetWrite: true,
+                    upsertedJobs: [],
+                    removedJobKeys: [],
                     techLocDelta: {
                         id: 'TECH_LOC_REGISTRY',
                         jobType: 'tech_loc',
@@ -249,16 +345,36 @@
             }).catch(() => {});
         }
     }
+
+    // ดึงค่าเทียบสเกลประจำวงจร พร้อมสืบทอดค่าจาก CB/RC ต้นวงจรเดียวกันเมื่อเลือกสวิตช์ลูกข่ายกลางสาย
     function getSourceCalibRecord(sourcePinId) {
         if (!sourcePinId) return null;
         const map = pullCloudCalibIntoLocal();
+        const pins = getVisibleScadaPins();
+        const sp = pins.find((p) => p.id === sourcePinId);
+        const ownerGrp = sp ? getPinOwnerGroup(sp) : getCurrentBranchForCalib();
+        const makeNameKey = (pinObj) => pinObj?.name ? ('NAME::' + ownerGrp + '::' + String(pinObj.name).trim().toUpperCase()) : '';
+
         let rec = map[sourcePinId];
+        let matchedPin = sp || null;
         if (!rec) {
-            const pins = getVisibleScadaPins();
-            const sp = pins.find((p) => p.id === sourcePinId);
-            const ownerGrp = normGrp(sp?.ownerGroup) || getCurrentBranchForCalib();
-            const nameKey = sp?.name ? ('NAME::' + ownerGrp + '::' + String(sp.name).trim().toUpperCase()) : '';
+            const nameKey = makeNameKey(sp);
             if (nameKey && map[nameKey]) rec = map[nameKey];
+        }
+        if (!rec && sp) {
+            const sFd = extractPinFeederCode(sp);
+            if (sFd) {
+                const parentBrk = pins.find((p) => {
+                    if (!p || p.id === sp.id || !isSubstationBreakerOrSourceNode(p)) return false;
+                    if (getPinOwnerGroup(p) !== ownerGrp || extractPinFeederCode(p) !== sFd) return false;
+                    const pRec = map[p.id] || map[makeNameKey(p)];
+                    return Boolean(pRec && !pRec.deleted && typeof pRec.factor === 'number' && !isNaN(pRec.factor));
+                });
+                if (parentBrk) {
+                    rec = map[parentBrk.id] || map[makeNameKey(parentBrk)];
+                    matchedPin = parentBrk;
+                }
+            }
         }
         if (!rec || rec.deleted || typeof rec.factor !== 'number' || isNaN(rec.factor)) return null;
         return {
@@ -266,13 +382,15 @@
             refName: rec.refName || '',
             refAmp: rec.refAmp || 0,
             syncedBy: rec.syncedBy || '',
-            updatedAt: rec.updatedAt || ''
+            updatedAt: rec.updatedAt || '',
+            calibPinId: matchedPin?.id || sourcePinId,
+            inheritedFromName: (matchedPin && sp && matchedPin.id !== sp.id) ? (matchedPin.name || '') : ''
         };
     }
 
     function saveSourceCalibRecord(sourcePinId, sourcePinObj, recObjOrNull) {
-        if (!sourcePinId) return;
-        const ownerGrp = normGrp(sourcePinObj?.ownerGroup) || getCurrentBranchForCalib();
+        if (!sourcePinId || window.PeaCore?.simSandbox?.active) return;
+        const ownerGrp = sourcePinObj ? getPinOwnerGroup(sourcePinObj) : getCurrentBranchForCalib();
         const nowIso = new Date().toISOString();
         const map = pullCloudCalibIntoLocal();
         const nameKey = sourcePinObj?.name ? ('NAME::' + ownerGrp + '::' + String(sourcePinObj.name).trim().toUpperCase()) : '';
@@ -406,7 +524,7 @@
     }
 
     // ========================================================================
-    // 3. เชื่อมแผนที่ Leaflet, กำหนด CB/RC ทุกตัวเป็นต้นทางจ่ายไฟ & คัดกรองจุดรวมสถานี
+    // 3. เชื่อมแผนที่ Leaflet & ระบบต้นทาง Hybrid (CB/RC ต้นทาง + แยกวงจรอัตโนมัติ)
     // ========================================================================
     function injectFaultLocatorStyles() {
         if (document.getElementById('peaScadaFaultLocatorCss') || !document.head) return;
@@ -417,7 +535,8 @@
             #labeledInteractiveMap.scada-draw-cursor .leaflet-scadaFaultLocatorPane-pane *,
             #labeledInteractiveMap.scada-move-wire-active .leaflet-scadaFaultLocatorPane-pane *,
             #labeledInteractiveMap.scada-move-pin-active .leaflet-scadaFaultLocatorPane-pane * { pointer-events: none !important; }
-            body.role-viewer-readonly .fault-calib-write-only { display: none !important; }
+            body.role-viewer-readonly .fault-calib-write-only,
+            body.scada-sim-active .fault-calib-write-only { display: none !important; }
         `;
         document.head.appendChild(st);
     }
@@ -432,7 +551,7 @@
             p.style.zIndex = '635';
         }
         faultLayerGroup = L.layerGroup().addTo(capturedMap);
-        checkPendingFaultPacket();
+        if (typeof checkPendingFaultPacket === 'function') checkPendingFaultPacket();
         return true;
     }
 
@@ -458,8 +577,10 @@
             L.Map.addInitHook(function () { setTimeout(() => attachMapInstance(this), 0); });
             ['invalidateSize', 'setView', 'fitBounds'].forEach((fn) => {
                 const orig = L.Map.prototype[fn];
-                if (typeof orig !== 'function') return;
-                L.Map.prototype[fn] = function () { attachMapInstance(this); return orig.apply(this, arguments); };
+                if (typeof orig !== 'function' || orig.__peaFaultWrapped) return;
+                const wrapped = function () { attachMapInstance(this); return orig.apply(this, arguments); };
+                wrapped.__peaFaultWrapped = true;
+                L.Map.prototype[fn] = wrapped;
             });
         }
         tryDiscoverExistingMap();
@@ -525,24 +646,36 @@
 
     function getCurrentScopeKey() {
         let curGrp = '';
-        try { curGrp = (typeof window.getCurrentUserGroup === 'function' ? window.getCurrentUserGroup() : '') || localStorage.getItem('elec_app_current_group') || ''; } catch (e) {}
-        const isAdminAll = typeof window.isCurrentUserAdmin === 'function' && window.isCurrentUserAdmin() && !normGrp(curGrp);
-        return isAdminAll ? '__ADMIN_ALL__' : (normGrp(curGrp) || 'กฟส.บึง');
+        try {
+            curGrp = (typeof window.getCurrentUserGroup === 'function' ? window.getCurrentUserGroup() : '') ||
+                     rawGetFault('elec_app_current_group') || '';
+        } catch (e) {}
+        const cleanGrp = normGrpRaw(curGrp);
+        const isAdminAll = typeof window.isCurrentUserAdmin === 'function' && window.isCurrentUserAdmin() && !cleanGrp;
+        return isAdminAll ? '__ADMIN_ALL__' : (cleanGrp || 'กฟส.บึง');
     }
 
+    // อ่านข้อมูลผังจริงผ่าน rawGetFault เสมอ เพื่อไม่ให้สวิตช์ที่ถูกจำลองปลดในโหมดซ้อมพ่วงไฟ (simSandbox) มาขวางเส้นวัดระยะฟอลต์
     function getVisibleScadaPins() {
+        const Core = window.PeaCore;
         let rawPins = [], delMap = {};
-        try { rawPins = JSON.parse(localStorage.getItem(STORAGE_KEY_LABELS) || '[]'); } catch (e) {}
-        try { delMap = JSON.parse(localStorage.getItem(STORAGE_KEY_DELETED) || '{}'); } catch (e) {}
+        try { rawPins = JSON.parse(rawGetFault(STORAGE_KEY_LABELS) || '[]'); } catch (e) {}
+        try {
+            const delRaw = rawGetFault(STORAGE_KEY_DELETED);
+            delMap = JSON.parse(delRaw || '{}');
+        } catch (e) {}
         if (!Array.isArray(rawPins)) return [];
         const scopeKey = getCurrentScopeKey();
         return rawPins.filter((p) => {
             if (!p?.id || isNaN(parseFloat(p.lat)) || isNaN(parseFloat(p.lon))) return false;
-            const delIso = delMap[p.id];
-            if (delIso && (new Date(p.updatedAt || 0).getTime() || 0) <= (new Date(delIso).getTime() || 0)) return false;
+            const delIso = delMap[p.id] || Core?.ramIndex?.delPinsObj?.[p.id];
+            if (delIso) {
+                const delMs = parseFaultDateMs(delIso);
+                const pinMs = parseFaultDateMs(p.updatedAt);
+                if (delMs <= 0 || pinMs <= delMs) return false;
+            }
             if (scopeKey === '__ADMIN_ALL__') return true;
-            const fallbackGrp = (p.ownerUser && typeof window.getUserGroupName === 'function') ? window.getUserGroupName(p.ownerUser) : '';
-            return (normGrp(p.ownerGroup || fallbackGrp) || 'กฟส.บึง') === scopeKey;
+            return getPinOwnerGroup(p) === scopeKey;
         });
     }
 
@@ -566,7 +699,7 @@
         return m ? m[1].toUpperCase() : '';
     }
 
-    // กำหนดให้ทุกหมุดที่เป็น CB, RC หรือ GEN เป็นต้นทางจ่ายไฟทั้งหมด ไม่ว่าจะใช้รหัสหรือชื่ออะไร
+    // ยึดสัญลักษณ์ ■ เบรกเกอร์ต้นทาง (CB / RC) และ GEN เป็นกลุ่มต้นทางจ่ายไฟ
     function isSubstationBreakerOrSourceNode(pin) {
         if (!pin) return false;
         const eqT = String(pin.scadaNode?.t || 'PIN').toUpperCase();
@@ -595,7 +728,7 @@
                 const nbP = pinMap.get(nb.toId);
                 if (nbP && isSubstationBreakerOrSourceNode(nbP)) {
                     breakerCount++;
-                    connectedBreakerFeeders.add(extractPinFeederCode(nbP) || nbP.id);
+                    connectedBreakerFeeders.add(`${getPinOwnerGroup(nbP)}::${extractPinFeederCode(nbP) || nbP.id}`);
                 }
             });
             if (breakerCount >= 2 && connectedBreakerFeeders.size >= 2) {
@@ -603,6 +736,134 @@
             }
         });
         return hubIds;
+    }
+
+    // คัดผู้ชนะหัววงจรหน้าสถานีเพียง 1 หมุดต่อกลุ่มสายที่เชื่อมถึงกัน (ป้องกัน CB ในสถานีกับหมุด Riser VS-101 บล็อกกันเอง และไม่ให้หมุดลอยได้คะแนนต้นสาย)
+    function detectTrueFeederRootIds(pins, pinMap, fullPhysAdj, busbarHubIds) {
+        const trueRoots = new Set();
+        const hubs = busbarHubIds || new Set();
+        const byBranchFeeder = new Map();
+        const allBreakers = pins.filter((p) => p && isSubstationBreakerOrSourceNode(p) && String(p.scadaNode?.t || '').toUpperCase() !== 'GEN');
+
+        pins.forEach((p) => {
+            if (!p) return;
+            if (hubs.has(p.id)) {
+                trueRoots.add(p.id);
+                return;
+            }
+            if (!isSubstationBreakerOrSourceNode(p)) return;
+            const eqT = String(p.scadaNode?.t || 'PIN').toUpperCase();
+            if (eqT === 'GEN') {
+                trueRoots.add(p.id);
+                return;
+            }
+            const fd = extractPinFeederCode(p);
+            if (!fd) {
+                trueRoots.add(p.id);
+                return;
+            }
+            const bfKey = `${getPinOwnerGroup(p)}::${fd}`;
+            if (!byBranchFeeder.has(bfKey)) byBranchFeeder.set(bfKey, []);
+            byBranchFeeder.get(bfKey).push(p);
+        });
+
+        byBranchFeeder.forEach((groupPins) => {
+            if (groupPins.length === 1) {
+                trueRoots.add(groupPins[0].id);
+                return;
+            }
+
+            const groupPinIdSet = new Set(groupPins.map((p) => p.id));
+            const assigned = new Set();
+            const components = [];
+
+            groupPins.forEach((startPin) => {
+                if (assigned.has(startPin.id)) return;
+                const startNbs = fullPhysAdj.get(startPin.id) || [];
+                if (startNbs.length === 0) {
+                    assigned.add(startPin.id);
+                    components.push([startPin]);
+                    return;
+                }
+                const compMembers = [];
+                const vis = new Set([startPin.id]);
+                const q = [startPin.id];
+                const srcFd = extractPinFeederCode(startPin);
+                const srcGrp = getPinOwnerGroup(startPin);
+
+                while (q.length > 0) {
+                    const cur = q.shift();
+                    if (groupPinIdSet.has(cur) && !assigned.has(cur)) {
+                        assigned.add(cur);
+                        const memberPin = pinMap.get(cur);
+                        if (memberPin) compMembers.push(memberPin);
+                    }
+                    (fullPhysAdj.get(cur) || []).forEach((nb) => {
+                        if (vis.has(nb.toId) || hubs.has(nb.toId)) return;
+                        const nbP = pinMap.get(nb.toId);
+                        if (!nbP || getPinOwnerGroup(nbP) !== srcGrp) return;
+                        if (isSubstationBreakerOrSourceNode(nbP)) {
+                            const nbFd = extractPinFeederCode(nbP);
+                            if (nbFd && srcFd && nbFd !== srcFd) return;
+                        }
+                        vis.add(nb.toId);
+                        q.push(nb.toId);
+                    });
+                }
+                if (compMembers.length > 0) components.push(compMembers);
+            });
+
+            const wiredComps = components.filter((c) => c.some((p) => (fullPhysAdj.get(p.id) || []).length > 0));
+            const targetComps = wiredComps.length > 0 ? wiredComps : [groupPins];
+
+            targetComps.forEach((compPins) => {
+                if (compPins.length === 1) {
+                    trueRoots.add(compPins[0].id);
+                    return;
+                }
+                const scored = compPins.map((p) => {
+                    const pGrp = getPinOwnerGroup(p);
+                    const pFd = extractPinFeederCode(p);
+                    const nbs = fullPhysAdj.get(p.id) || [];
+                    const deg = nbs.length;
+                    if (deg === 0) return { p, score: -100, minClusterDist: 999, deg: 99 };
+
+                    const nearHub = nbs.some((nb) => hubs.has(nb.toId) && (nb.groundKm ?? nb.lenKm ?? 0) <= 0.85);
+                    let minClusterDist = 999;
+                    allBreakers.forEach((other) => {
+                        if (other.id === p.id || getPinOwnerGroup(other) !== pGrp) return;
+                        if (extractPinFeederCode(other) === pFd) return;
+                        const d = haversineKm(Number(p.lat), Number(p.lon), Number(other.lat), Number(other.lon));
+                        if (d < minClusterDist) minClusterDist = d;
+                    });
+                    const nearStationCluster = minClusterDist <= 0.65;
+                    const isTrueEndTerminal = deg === 1;
+                    const isOpenSw = String(p.scadaNode?.st || 'C').toUpperCase() === 'O';
+                    const nm = String(p.name || '');
+                    const isExplicitCb = (String(p.scadaNode?.t || '').toUpperCase() === 'CB' && !/VS-|RC-/i.test(nm)) ||
+                        /\(\s*CB\b|\b[A-Z]{2,4}\d{0,2}(?:CB|F)-?0*\d+\b/i.test(nm);
+
+                    const score =
+                        (nearHub ? 40 : 0) +
+                        (isTrueEndTerminal ? 25 : 0) +
+                        (nearStationCluster ? 15 : 0) +
+                        (isExplicitCb ? 8 : 0) -
+                        (isOpenSw ? 12 : 0);
+
+                    return { p, score, minClusterDist, deg };
+                });
+
+                scored.sort((a, b) =>
+                    (b.score - a.score) ||
+                    (a.minClusterDist - b.minClusterDist) ||
+                    (a.deg - b.deg) ||
+                    String(a.p.name || '').localeCompare(String(b.p.name || ''), 'th')
+                );
+                trueRoots.add(scored[0].p.id);
+            });
+        });
+
+        return trueRoots;
     }
 
     function resolveBranchFeederCode(hubId, firstNextId, edgeFd, pinMap, adj) {
@@ -699,7 +960,7 @@
     }
 
     // ========================================================================
-    // 4. ประเมินสายกิ่ง 50/95 อัตโนมัติ + ชดเชย X1 สายเคเบิลมุดดิน + กราฟสายส่ง
+    // 4. ประเมินสายกิ่ง 50/95 อัตโนมัติ + ชดเชย X1 สายเคเบิลมุดดิน + กราฟสายส่งแยกสาขา
     // ========================================================================
     function parseExplicitEdgeCable(edgeObj) {
         if (!edgeObj) return null;
@@ -725,10 +986,11 @@
         if (!autoLateralEnabled) {
             rawEdges.forEach((re) => {
                 re.cabProf = re.explicitCab || fallbackCab;
+                re.isAutoLateral = false;
                 re.slackFactor = re.cabProf.isUg ? UG_SLACK_FACTOR : 1.0;
                 re.elecLenKm = re.groundLenKm * re.slackFactor;
-                re.x1Ratio = 1.0;
-                re.relayLenKm = re.elecLenKm;
+                re.x1Ratio = (re.cabProf.x1 || refX1) / refX1;
+                re.relayLenKm = re.elecLenKm * re.x1Ratio;
             });
             return;
         }
@@ -851,7 +1113,7 @@
             re.behindDf = Boolean(behindDfNode.has(re.uId) || behindDfNode.has(re.vId) || pinMap.get(re.uId)?.scadaNode?.t === 'DF' || pinMap.get(re.vId)?.scadaNode?.t === 'DF');
             re.slackFactor = chosen.isUg ? UG_SLACK_FACTOR : OVERHEAD_SAG_FACTOR;
             re.elecLenKm = re.groundLenKm * re.slackFactor;
-            re.x1Ratio = chosen.x1 / refX1;
+            re.x1Ratio = (chosen.x1 || refX1) / refX1;
             re.relayLenKm = re.elecLenKm * re.x1Ratio;
         });
     }
@@ -862,9 +1124,10 @@
         pins.forEach((p) => { adj.set(p.id, []); fullPhysAdj.set(p.id, []); });
 
         pins.forEach((p) => {
+            const pGrp = getPinOwnerGroup(p);
             (p.scadaLines || []).forEach((e, idx) => {
                 const dst = pinMap.get(e?.to);
-                if (!dst || dst.id === p.id) return;
+                if (!dst || dst.id === p.id || getPinOwnerGroup(dst) !== pGrp) return;
                 const fwdPts = [[Number(p.lat), Number(p.lon)], ...(e.w || []).map((w) => [Number(w[0]), Number(w[1])]), [Number(dst.lat), Number(dst.lon)]];
                 let groundLenKm = 0;
                 for (let i = 0; i < fwdPts.length - 1; i++) groundLenKm += haversineKm(fwdPts[i][0], fwdPts[i][1], fwdPts[i + 1][0], fwdPts[i + 1][1]);
@@ -877,8 +1140,9 @@
                     rawPhysEdges.push({ uId: p.id, vId: dst.id, groundLenKm, explicitCab, edge: e });
                 }
 
-                                const isBypassedWire = Boolean(bypassOpenSet && (bypassOpenSet.has(p.id) || bypassOpenSet.has(dst.id)));
-                if (stopAtOpenSwitch && !isBypassedWire && (Boolean(e.off) || e.manualNO === true || e.st === 'O')) return;
+                const isBypassedWire = Boolean(bypassOpenSet && (bypassOpenSet.has(p.id) || bypassOpenSet.has(dst.id)));
+                const eSt = String(e.st || '').toUpperCase();
+                if (stopAtOpenSwitch && !isBypassedWire && (Boolean(e.off) || e.manualNO === true || eSt === 'O')) return;
                 if (seenActiveGeom.has(geomSig)) return;
                 seenActiveGeom.add(geomSig);
 
@@ -908,11 +1172,12 @@
         });
 
         const busbarHubIds = detectSubstationBusbarHubIds(pins, pinMap, fullPhysAdj);
-        return { adj, fullPhysAdj, physicalEdges: rawActiveEdges, busbarHubIds };
+        const trueRootIds = detectTrueFeederRootIds(pins, pinMap, fullPhysAdj, busbarHubIds);
+        return { adj, fullPhysAdj, physicalEdges: rawActiveEdges, busbarHubIds, trueRootIds };
     }
 
     // ========================================================================
-    // 5. เรขาคณิตตัดเส้นสาย, คำนวณสายต้นน้ำ + บวกสาย UG ในสถานี 150 ม. ทุกวงจรจ่ายไฟ
+    // 5. เรขาคณิตตัดเส้นสาย, กั้นข้ามวงจร (Cross-Feeder Block) & คิด UG สถานี 150 ม.
     // ========================================================================
     function resolveRealDestinationName(startToId, fromId, pinMap, adj, allPins) {
         const firstPin = pinMap.get(startToId);
@@ -969,14 +1234,34 @@
         return out;
     }
 
-    function isBarrierTerminalNode(pin, sourcePin, stopAtOpenSwitch, bypassOpenSet = null, busbarHubIds = null, transitHubIds = null) {
+    function isPassableSameFeederSubBreaker(pin, sourcePin, trueRootIds) {
+        if (!pin || !sourcePin || pin.id === sourcePin.id) return false;
+        if (!isSubstationBreakerOrSourceNode(pin)) return false;
+        if (String(pin.scadaNode?.t || '').toUpperCase() === 'GEN') return false;
+        if (trueRootIds && trueRootIds.has(pin.id)) return false;
+        const pFd = extractPinFeederCode(pin);
+        const sFd = extractPinFeederCode(sourcePin);
+        return Boolean(pFd && sFd && pFd === sFd && getPinOwnerGroup(pin) === getPinOwnerGroup(sourcePin));
+    }
+
+    // กั้นเฉพาะจุดปลดแบ่งเขต ('O') เท่านั้น ส่วนอุปกรณ์สถานะ 'F' (ทริป/ฟิวส์ขาด) ยอมให้วัดระยะทะลุเข้าไปหาจุดเสียด้านหลังได้
+    function isBarrierTerminalNode(pin, sourcePin, stopAtOpenSwitch, bypassOpenSet = null, busbarHubIds = null, transitHubIds = null, trueRootIds = null) {
         if (!pin || !sourcePin || pin.id === sourcePin.id) return false;
         if (transitHubIds && transitHubIds.has(pin.id)) return false;
         if (busbarHubIds && busbarHubIds.has(pin.id)) return true;
-        if (isSubstationBreakerOrSourceNode(pin)) return true;
-        if (bypassOpenSet && bypassOpenSet.has(pin.id)) return false;
-        const eqT = pin.scadaNode?.t || 'PIN';
-        return Boolean(stopAtOpenSwitch && SWITCHABLE_TYPES.has(eqT) && (pin.scadaNode?.st || 'C') === 'O');
+
+        const isBypassed = Boolean(bypassOpenSet && bypassOpenSet.has(pin.id));
+        const eqT = String(pin.scadaNode?.t || 'PIN').toUpperCase();
+        const st = String(pin.scadaNode?.st || 'C').toUpperCase();
+
+        if (isSubstationBreakerOrSourceNode(pin)) {
+            if (isPassableSameFeederSubBreaker(pin, sourcePin, trueRootIds)) {
+                return Boolean(stopAtOpenSwitch && !isBypassed && st === 'O');
+            }
+            return true;
+        }
+        if (isBypassed) return false;
+        return Boolean(stopAtOpenSwitch && SWITCHABLE_TYPES.has(eqT) && st === 'O');
     }
 
     function isNodeOnAncestorChain(nodeId, targetAncestorId, parentMap) {
@@ -1047,10 +1332,10 @@
             out.push({ lat: incomingReporterCoords.lat, lon: incomingReporterCoords.lon, label: 'พิกัดแจ้งเหตุในฟอร์ม TR/TL', isPrimary: true });
         }
         let jobs = [], closedReg = {}, delReg = {}, shortCache = {};
-        try { jobs = JSON.parse(localStorage.getItem('elecReportsComplete_all') || '[]'); } catch (e) {}
-        try { closedReg = JSON.parse(localStorage.getItem('elec_closed_jobs_registry') || '{}'); } catch (e) {}
-        try { delReg = JSON.parse(localStorage.getItem('elec_deleted_jobs_registry') || '{}'); } catch (e) {}
-        try { shortCache = JSON.parse(localStorage.getItem(SHORT_LINK_CACHE_KEY) || '{}'); } catch (e) {}
+        try { jobs = JSON.parse(rawGetFault('elecReportsComplete_all') || '[]'); } catch (e) {}
+        try { closedReg = JSON.parse(rawGetFault('elec_closed_jobs_registry') || '{}'); } catch (e) {}
+        try { delReg = JSON.parse(rawGetFault('elec_deleted_jobs_registry') || '{}'); } catch (e) {}
+        try { shortCache = JSON.parse(rawGetFault(SHORT_LINK_CACHE_KEY) || '{}'); } catch (e) {}
         if (!Array.isArray(jobs)) return out;
 
         const nowMs = Date.now();
@@ -1062,18 +1347,10 @@
             if (typeof window.canCurrentUserSeeJob === 'function' && !window.canCurrentUserSeeJob(j)) return;
 
             const rep = j.techReport || (j.dateTimeSaved ? closedReg[j.dateTimeSaved] : null);
-            const isClosed = Boolean(rep && String(rep.status || '').includes('เสร็จสิ้น') && (!j.reopenedAt || String(rep.updatedAt || '') >= String(j.reopenedAt)));
+            const isClosed = Boolean(rep && String(rep.status || '').includes('เสร็จสิ้น') && (!j.reopenedAt || parseFaultDateMs(rep.updatedAt) >= parseFaultDateMs(j.reopenedAt)));
             if (isClosed) return;
 
-            let jobMs = Number(j.createdAtMs || 0);
-            if (!jobMs && j.dateTimeSaved) {
-                const p = String(j.dateTimeSaved).trim().split(/\s+/), dp = (p[0] || '').split('/');
-                if (dp.length === 3) {
-                    let yr = parseInt(dp[2], 10) || 2569; if (yr > 2400) yr -= 543;
-                    const tp = (p[1] || '00:00').split(/[:.]/);
-                    jobMs = new Date(yr, (parseInt(dp[1], 10) || 1) - 1, parseInt(dp[0], 10) || 1, parseInt(tp[0], 10) || 0, parseInt(tp[1], 10) || 0).getTime() || 0;
-                }
-            }
+            const jobMs = Number(j.createdAtMs || 0) || parseFaultDateMs(j.dateTimeSaved);
             if (jobMs > 0 && Math.abs(nowMs - jobMs) > MAX_AGE_MS) return;
 
             const rawGps = String(j.gps || '').trim();
@@ -1093,11 +1370,11 @@
     function getHistoricalFaultHotspots() {
         const hotspots = [];
         let outJobs = [], fltJobs = [], closedReg = {}, delReg = {}, shortCache = {};
-        try { outJobs = JSON.parse(localStorage.getItem('elecReportsComplete_all') || '[]'); } catch (e) {}
-        try { fltJobs = JSON.parse(localStorage.getItem('fault_reports_all') || '[]'); } catch (e) {}
-        try { closedReg = JSON.parse(localStorage.getItem('elec_closed_jobs_registry') || '{}'); } catch (e) {}
-        try { delReg = JSON.parse(localStorage.getItem('elec_deleted_jobs_registry') || '{}'); } catch (e) {}
-        try { shortCache = JSON.parse(localStorage.getItem(SHORT_LINK_CACHE_KEY) || '{}'); } catch (e) {}
+        try { outJobs = JSON.parse(rawGetFault('elecReportsComplete_all') || '[]'); } catch (e) {}
+        try { fltJobs = JSON.parse(rawGetFault('fault_reports_all') || '[]'); } catch (e) {}
+        try { closedReg = JSON.parse(rawGetFault('elec_closed_jobs_registry') || '{}'); } catch (e) {}
+        try { delReg = JSON.parse(rawGetFault('elec_deleted_jobs_registry') || '{}'); } catch (e) {}
+        try { shortCache = JSON.parse(rawGetFault(SHORT_LINK_CACHE_KEY) || '{}'); } catch (e) {}
 
         const parseCoordsFn = window.deepParseCoords || (() => null);
         const mvCauseRe = /ฟิวส์แรงสูง|Drop\s*Out|กิ่งไม้|ต้นไม้|สัตว์|งู|กระรอก|นก|อีกา|ลูกถ้วย|สายขาด|สายแรงสูง|เสาหัก|ฟ้าผ่า/i;
@@ -1109,19 +1386,7 @@
             if (rk && delReg[rk]) return;
             if (typeof window.canCurrentUserSeeJob === 'function' && !window.canCurrentUserSeeJob(j)) return;
 
-            let jMs = Number(j.createdAtMs || 0);
-            if (!jMs) {
-                const rawDt = String(j.timestamp || j.dateTimeSaved || '').trim();
-                const thM = rawDt.match(/^(\d{1,2})[\/\-](\d{1,2})[\/\-](\d{4})(?:\s+(\d{1,2})[:.](\d{1,2}))?/);
-                if (thM) {
-                    let yr = parseInt(thM[3], 10) || 2569;
-                    if (yr > 2400) yr -= 543;
-                    jMs = new Date(yr, (parseInt(thM[2], 10) || 1) - 1, parseInt(thM[1], 10) || 1, parseInt(thM[4] || '0', 10), parseInt(thM[5] || '0', 10)).getTime() || 0;
-                } else if (rawDt) {
-                    const parsedT = new Date(rawDt).getTime();
-                    jMs = isNaN(parsedT) ? 0 : parsedT;
-                }
-            }
+            const jMs = Number(j.createdAtMs || 0) || parseFaultDateMs(rk);
             if (jMs > 0 && Math.abs(nowMs - jMs) < 2 * 3600000) return;
 
             const rep = j.techReport || (rk ? closedReg[rk] : null);
@@ -1142,17 +1407,20 @@
         return hotspots.slice(0, 80);
     }
 
-    function computeUpstreamFilterAndVector(sourcePinId, pins, pinMap, activeAdj, fullPhysAdj, busbarHubIds = null, transitHubIds = null, stationUgEnabled = true) {
+    function computeUpstreamFilterAndVector(sourcePinId, pins, pinMap, activeAdj, fullPhysAdj, busbarHubIds = null, transitHubIds = null, stationUgEnabled = true, trueRootIds = null) {
         const zeroVec = { r1: 0, x1: 0, r0: 0, x0: 0 };
         const srcPin = pinMap.get(sourcePinId);
         const hubs = busbarHubIds || new Set();
         const transits = transitHubIds || new Set();
+        const roots = trueRootIds || detectTrueFeederRootIds(pins, pinMap, fullPhysAdj, hubs);
+
         if (!srcPin) {
             return { blockedNodes: new Set(), blockedStartNeighbors: new Set(), upstreamVec: zeroVec, upstreamKm: 0, stationUgKm: 0, parentBrkId: '', parentBrkName: '' };
         }
 
-        // ทุกหมุดที่เป็น CB / RC / GEN คือต้นทางจ่ายไฟทั้งหมด และบวกค่าสาย UG ในสถานี 150 ม. (0.15 กม.) เข้าเป็นฐานของทุกวงจรจ่ายไฟอัตโนมัติ
-        if (isSubstationBreakerOrSourceNode(srcPin) || hubs.has(sourcePinId)) {
+        const isTrueRootSource = hubs.has(sourcePinId) || (isSubstationBreakerOrSourceNode(srcPin) && roots.has(sourcePinId));
+
+        if (isTrueRootSource) {
             const stUg = computeEffectiveStationUgVector(sourcePinId, fullPhysAdj, stationUgEnabled);
             const blockedNodes = new Set(), blockedStartNeighbors = new Set();
             if (!hubs.has(sourcePinId)) {
@@ -1160,7 +1428,7 @@
                     if (transits.has(nb.toId)) return;
                     const nbP = pinMap.get(nb.toId);
                     if (!nbP) return;
-                    if (hubs.has(nb.toId) || isSubstationBreakerOrSourceNode(nbP)) {
+                    if (hubs.has(nb.toId) || (isSubstationBreakerOrSourceNode(nbP) && !isPassableSameFeederSubBreaker(nbP, srcPin, roots))) {
                         blockedNodes.add(nb.toId);
                         blockedStartNeighbors.add(nb.toId);
                     }
@@ -1182,6 +1450,8 @@
             };
         }
 
+        const isRootStopNode = (uId, uPin) => hubs.has(uId) || (isSubstationBreakerOrSourceNode(uPin) && roots.has(uId));
+
         const runDijkstra = (adjGraph, startId, ignoreOpenSw, skipNodeId = null) => {
             const dMap = new Map([[startId, 0]]), vMap = new Map([[startId, { ...zeroVec }]]), vis = new Set(), pq = [{ id: startId, d: 0 }];
             while (pq.length > 0) {
@@ -1190,15 +1460,15 @@
                 if (vis.has(u)) continue;
                 vis.add(u);
                 if (u !== startId) {
-                    const uP = pinMap.get(u), eqT = uP?.scadaNode?.t || 'PIN', st = uP?.scadaNode?.st || 'C';
-                    if (isSubstationBreakerOrSourceNode(uP) || hubs.has(u)) continue;
+                    const uP = pinMap.get(u), eqT = String(uP?.scadaNode?.t || 'PIN').toUpperCase(), st = String(uP?.scadaNode?.st || 'C').toUpperCase();
+                    if (isRootStopNode(u, uP)) continue;
                     if (!ignoreOpenSw && SWITCHABLE_TYPES.has(eqT) && st === 'O') continue;
                 }
                 const uVec = vMap.get(u) || zeroVec;
                 (adjGraph.get(u) || []).forEach((nb) => {
                     if (nb.toId === skipNodeId) return;
-                    const nbP = pinMap.get(nb.toId), nbT = nbP?.scadaNode?.t || 'PIN', nbSt = nbP?.scadaNode?.st || 'C';
-                    if (!ignoreOpenSw && !isSubstationBreakerOrSourceNode(nbP) && !hubs.has(nb.toId) && SWITCHABLE_TYPES.has(nbT) && nbSt === 'O') return;
+                    const nbP = pinMap.get(nb.toId), nbT = String(nbP?.scadaNode?.t || 'PIN').toUpperCase(), nbSt = String(nbP?.scadaNode?.st || 'C').toUpperCase();
+                    if (!ignoreOpenSw && !isRootStopNode(nb.toId, nbP) && SWITCHABLE_TYPES.has(nbT) && nbSt === 'O') return;
                     const nd = du + nb.lenKm;
                     if (nd < (dMap.get(nb.toId) ?? Infinity)) {
                         dMap.set(nb.toId, nd);
@@ -1215,7 +1485,8 @@
         };
 
         const srcFd = extractPinFeederCode(srcPin);
-        const allPowerSources = pins.filter((p) => p.id !== sourcePinId && (isSubstationBreakerOrSourceNode(p) || hubs.has(p.id)));
+        const srcGrp = getPinOwnerGroup(srcPin);
+        const allPowerSources = pins.filter((p) => p.id !== sourcePinId && getPinOwnerGroup(p) === srcGrp && isRootStopNode(p.id, p));
         const isCompatibleRoot = (b, strictSameFeeder) => {
             const bFd = extractPinFeederCode(b);
             if (strictSameFeeder) return Boolean(srcFd && bFd && bFd === srcFd);
@@ -1253,7 +1524,8 @@
         }
 
         rootPool.sort((a, b) => {
-            const aClosed = (a.scadaNode?.st || 'C') !== 'O' ? 1 : 0, bClosed = (b.scadaNode?.st || 'C') !== 'O' ? 1 : 0;
+            const aClosed = String(a.scadaNode?.st || 'C').toUpperCase() !== 'O' ? 1 : 0;
+            const bClosed = String(b.scadaNode?.st || 'C').toUpperCase() !== 'O' ? 1 : 0;
             const aFd = (srcFd && extractPinFeederCode(a) === srcFd) ? 1 : 0;
             const bFd = (srcFd && extractPinFeederCode(b) === srcFd) ? 1 : 0;
             return (bFd - aFd) || (bClosed - aClosed) || ((resFromSrc.dMap.get(a.id) ?? Infinity) - (resFromSrc.dMap.get(b.id) ?? Infinity));
@@ -1276,7 +1548,10 @@
         (useGraph.get(sourcePinId) || []).forEach((nb) => {
             if (transits.has(nb.toId)) return;
             const nbDist = withoutSrc.dMap.get(nb.toId);
-            if (nbDist !== undefined && nbDist + nb.lenKm <= srcDistFromBrk + 0.02) { blockedStartNeighbors.add(nb.toId); blockedNodes.add(nb.toId); }
+            if (nbDist !== undefined && nbDist + nb.lenKm <= srcDistFromBrk + 0.02) {
+                blockedStartNeighbors.add(nb.toId);
+                blockedNodes.add(nb.toId);
+            }
         });
         const hasDownstreamLeft = (activeAdj.get(sourcePinId) || []).some((nb) => !blockedStartNeighbors.has(nb.toId));
         return hasDownstreamLeft
@@ -1303,19 +1578,21 @@
         }
         return { hit: true, deltaElecKm: (lo + hi) / 2 };
     }
-    // ===== จบพาทที่ 1 / 2 ของไฟล์ scada-fault-locator.js (v3.5) =====
-        // ===== เริ่มพาทที่ 2 / 2 ของไฟล์ scada-fault-locator.js (v3.5 — วางต่อจากพาทที่ 1 / 2 จนจบไฟล์) =====
+    // ===== จบพาทที่ 1 / 2 ของไฟล์ scada-fault-locator.js (v3.6.2) =====
+        // ===== เริ่มพาทที่ 2 / 2 ของไฟล์ scada-fault-locator.js (v3.6.2 — วางต่อจากพาทที่ 1 / 2 จนจบไฟล์) =====
     // ========================================================================
     // 6. แกนประมวลผลคำนวณระยะสายหลัก + รวมสาย UG สถานี 150 ม. ทั้งโหมดกระแสและรีเลย์
     // ========================================================================
     function collectValidWiredPinIds(pins) {
-        const pinIdSet = new Set(pins.map((p) => p.id));
+        const pinById = new Map(pins.map((p) => [p.id, p]));
         const wiredIds = new Set();
         pins.forEach((p) => {
+            const pGrp = getPinOwnerGroup(p);
             (p.scadaLines || []).forEach((l) => {
-                if (l?.to && l.to !== p.id && pinIdSet.has(l.to)) {
+                const dst = l?.to ? pinById.get(l.to) : null;
+                if (dst && dst.id !== p.id && getPinOwnerGroup(dst) === pGrp) {
                     wiredIds.add(p.id);
-                    wiredIds.add(l.to);
+                    wiredIds.add(dst.id);
                 }
             });
         });
@@ -1326,12 +1603,13 @@
         const rawPin = pins.find((p) => p.id === sourcePinId);
         if (!rawPin || wiredIds.has(sourcePinId)) return rawPin || null;
 
+        const rawGrp = getPinOwnerGroup(rawPin);
         const cleanName = String(rawPin.name || '').trim().toLowerCase();
         const codeMatch = cleanName.match(/\b([a-z]{2,4}\d{1,2}(?:s|cb|rc|vb|vs|vsc|f)-\d+)\b/i);
         const coreCode = codeMatch ? codeMatch[1].toLowerCase() : cleanName;
         const rawFd = extractPinFeederCode(rawPin);
 
-        const wiredCandidates = pins.filter((p) => p.id !== sourcePinId && wiredIds.has(p.id) && !isNodeTTap(p, pins));
+        const wiredCandidates = pins.filter((p) => p.id !== sourcePinId && getPinOwnerGroup(p) === rawGrp && wiredIds.has(p.id) && !isNodeTTap(p, pins));
         const exactTwin = wiredCandidates.find((p) => {
             const pName = String(p.name || '').trim().toLowerCase();
             return pName === cleanName || (coreCode.length >= 4 && pName.includes(coreCode));
@@ -1363,11 +1641,24 @@
         const bypassOpenSet = new Set([effectiveSourceId, mustPassId, bypassIsolateId].filter(Boolean));
         const tripStatus = filterOpts.tripStatus || 'AUTO';
 
-        const { adj, fullPhysAdj, physicalEdges, busbarHubIds } = buildScadaGraphs(pins, pinMap, stopAtOpenSwitch, ampCalcCfg?.cableKey || 'SAC185', autoLateral, bypassOpenSet);
+        const { adj, fullPhysAdj, physicalEdges, busbarHubIds, trueRootIds } = buildScadaGraphs(pins, pinMap, stopAtOpenSwitch, ampCalcCfg?.cableKey || 'SAC185', autoLateral, bypassOpenSet);
         const { transitHubIds, blockedHubExitPairs } = buildTransitHubsAndFeederGate(effectiveSourceId, pinMap, adj, busbarHubIds);
 
         if (mustPassId && !busbarHubIds.has(mustPassId)) transitHubIds.add(mustPassId);
         if (bypassIsolateId && !busbarHubIds.has(bypassIsolateId)) transitHubIds.add(bypassIsolateId);
+
+        // กั้นเฉพาะจุดปลดแบ่งเขต ('O') หรือสถานีวงจรอื่น ส่วนอุปกรณ์กลางสายสถานะ 'F' (ทริป/ฟิวส์ขาด) ยอมให้วิ่งทะลุไปหาจุดเสียด้านหลังได้
+        const isTraceBarrier = (pinObj) => {
+            if (!pinObj || pinObj.id === effectiveSourceId) return false;
+            return isBarrierTerminalNode(pinObj, srcPin, stopAtOpenSwitch, bypassOpenSet, busbarHubIds, transitHubIds, trueRootIds);
+        };
+
+        const isMidTrippedPin = (p) => {
+            if (!p || p.id === effectiveSourceId) return false;
+            const eqT = String(p.scadaNode?.t || 'PIN').toUpperCase();
+            const st = String(p.scadaNode?.st || 'C').toUpperCase();
+            return SWITCHABLE_TYPES.has(eqT) && st === 'F';
+        };
 
         const lockedFd = filterOpts._lockedFeederCode || '';
         if (lockedFd && !extractPinFeederCode(srcPin)) {
@@ -1386,7 +1677,7 @@
         }
 
         const startEdges = adj.get(effectiveSourceId) || [];
-        if (startEdges.length > 0 && startEdges.every((nb) => isBarrierTerminalNode(pinMap.get(nb.toId), srcPin, stopAtOpenSwitch, bypassOpenSet, busbarHubIds, transitHubIds))) {
+        if (startEdges.length > 0 && startEdges.every((nb) => isTraceBarrier(pinMap.get(nb.toId)))) {
             const srcFd = extractPinFeederCode(srcPin) || lockedFd;
             startEdges.forEach((nb) => {
                 transitHubIds.add(nb.toId);
@@ -1400,7 +1691,7 @@
             });
         }
 
-        const upInfo = computeUpstreamFilterAndVector(effectiveSourceId, pins, pinMap, adj, fullPhysAdj, busbarHubIds, transitHubIds, stationUg);
+        const upInfo = computeUpstreamFilterAndVector(effectiveSourceId, pins, pinMap, adj, fullPhysAdj, busbarHubIds, transitHubIds, stationUg, trueRootIds);
         const upFilter = downstreamOnly ? upInfo : { blockedNodes: new Set(), blockedStartNeighbors: new Set() };
         const useUpstreamZ = !ampCalcCfg || ampCalcCfg.sourceKey !== 'IDEAL_ZERO';
         const stUgOnlyVec = stationUg ? getStationExitUgVector((upInfo.stationUgKm || 0) * 1000) : { r1: 0, x1: 0, r0: 0, x0: 0 };
@@ -1414,18 +1705,22 @@
         const maxOriginAmp = ampCalcCfg ? Math.round(calcFaultCurrentAtVector(initVec, ampCalcCfg.faultType, srcBus, ampCalcCfg.rfOhm, busKv, calFactor)) : 0;
         const allowClampAtRoot = !useUpstreamZ || upInfo.upstreamKm <= 0.05;
 
-        // กรณีเลือกสวิตช์ลูกข่าย (VS/VB/S/DF) แล้วกรอกกระแสสูงเกินพิกัดจุดนั้น ให้ถอยกลับไปเริ่มวัดจากต้นทาง CB/RC ของวงจรให้อัตโนมัติ
+        // กรณีเลือกสวิตช์ลูกข่าย (VS/VB/S/DF หรือหมุดย่อย) แล้วกรอกกระแสสูงเกินพิกัดจุดนั้น ให้ถอยกลับไปเริ่มวัดจากต้นทาง CB/RC ของวงจรพร้อมดึงสเกลวงจรต้นทางอัตโนมัติ
         if (useMultiCableAmp && !allowClampAtRoot && ampCalcCfg.ampVal > maxOriginAmp && upInfo.parentBrkId && upInfo.parentBrkId !== effectiveSourceId && !filterOpts._autoSteppedBack) {
             const origFd = extractPinFeederCode(srcPin);
+            const parentCalRec = getSourceCalibRecord(upInfo.parentBrkId);
+            const steppedAmpCfg = parentCalRec
+                ? Object.assign({}, ampCalcCfg, { calFactor: parentCalRec.factor, calRec: parentCalRec })
+                : ampCalcCfg;
             const steppedOpts = Object.assign({}, filterOpts, {
                 mustPassId: '',
                 _autoSteppedBack: true,
                 _stepBackTargetId: effectiveSourceId,
                 _lockedFeederCode: origFd
             });
-            let steppedRes = traceFaultLocations(upInfo.parentBrkId, targetKm, tolKm, stopAtOpenSwitch, true, ampCalcCfg, steppedOpts);
+            let steppedRes = traceFaultLocations(upInfo.parentBrkId, targetKm, tolKm, stopAtOpenSwitch, true, steppedAmpCfg, steppedOpts);
             if ((!steppedRes || !steppedRes.candidates?.length) && stopAtOpenSwitch) {
-                steppedRes = traceFaultLocations(upInfo.parentBrkId, targetKm, tolKm, false, true, ampCalcCfg, steppedOpts);
+                steppedRes = traceFaultLocations(upInfo.parentBrkId, targetKm, tolKm, false, true, steppedAmpCfg, steppedOpts);
             }
             if (steppedRes && !steppedRes.error && steppedRes.candidates?.length > 0) {
                 steppedRes.autoSteppedBackInfo = {
@@ -1438,10 +1733,11 @@
             }
         }
 
-        // ชดเชยค่ารีแอกแตนซ์ของสาย UG ในสถานี 150 ม. สำหรับโหมดระบุระยะทางจากรีเลย์ (กม.)
+        // ชดเชยค่ารีแอกแตนซ์ของสาย UG ในสถานี 150 ม. สำหรับโหมดระบุระยะทางจากรีเลย์ (กม.) เฉพาะที่หัววงจรต้นทาง
         const defaultCabKey = ampCalcCfg?.cableKey || document.getElementById('scadaFaultCableSelect')?.value || 'SAC185';
         const refCabForRelay = PEA_22KV_CABLES[defaultCabKey] || PEA_22KV_CABLES.SAC185;
-        const ugRelayEqKm = (!useMultiCableAmp && stationUg && upInfo.stationUgKm > 0 && (isSubstationBreakerOrSourceNode(srcPin) || busbarHubIds.has(effectiveSourceId)))
+        const isRootForRelayUg = busbarHubIds.has(effectiveSourceId) || (isSubstationBreakerOrSourceNode(srcPin) && trueRootIds.has(effectiveSourceId));
+        const ugRelayEqKm = (!useMultiCableAmp && stationUg && upInfo.stationUgKm > 0 && isRootForRelayUg)
             ? (upInfo.stationUgKm * (PEA_22KV_CABLES.UG240.x1 / (refCabForRelay.x1 || 0.345)))
             : 0;
         const initRelayKm = (ugRelayEqKm > 0 && targetKm > ugRelayEqKm + 0.02) ? ugRelayEqKm : 0;
@@ -1452,6 +1748,7 @@
         const vecMap = new Map([[effectiveSourceId, { ...initVec }]]);
         const parentMap = new Map();
         const behindDfMap = new Map([[effectiveSourceId, srcPin.scadaNode?.t === 'DF']]);
+        const trippedAncestorMap = new Map([[effectiveSourceId, null]]);
         const visited = new Set(), pq = [{ id: effectiveSourceId, cost: 0 }];
 
         while (pq.length > 0) {
@@ -1461,18 +1758,20 @@
             visited.add(u);
 
             if (u !== effectiveSourceId && notPassSet.has(u)) continue;
-            if (isBarrierTerminalNode(pinMap.get(u), srcPin, stopAtOpenSwitch, bypassOpenSet, busbarHubIds, transitHubIds)) continue;
+            const uPin = pinMap.get(u);
+            if (isTraceBarrier(uPin)) continue;
 
             const uElec = elecDist.get(u) || 0;
             const uRelay = relayDist.get(u) || 0;
             const uGround = groundDist.get(u) || 0;
             const uVec = vecMap.get(u) || initVec;
             const uBehindDf = Boolean(behindDfMap.get(u));
+            const uTrippedPin = isMidTrippedPin(uPin) ? uPin : (trippedAncestorMap.get(u) || null);
 
             (adj.get(u) || []).forEach((nb) => {
                 if ((u === effectiveSourceId && upFilter.blockedStartNeighbors.has(nb.toId)) || upFilter.blockedNodes.has(nb.toId)) return;
                 if (blockedHubExitPairs.has(`${u}__${nb.toId}`)) return;
-                if (isBarrierTerminalNode(pinMap.get(nb.toId), srcPin, stopAtOpenSwitch, bypassOpenSet, busbarHubIds, transitHubIds)) return;
+                if (isTraceBarrier(pinMap.get(nb.toId))) return;
 
                 const nextElec = uElec + nb.lenKm;
                 const nextRelay = uRelay + nb.relayKm;
@@ -1488,6 +1787,7 @@
                         r0: uVec.r0 + nb.cabProf.r0 * nb.lenKm, x0: uVec.x0 + nb.cabProf.x0 * nb.lenKm
                     });
                     behindDfMap.set(nb.toId, uBehindDf || pinMap.get(nb.toId)?.scadaNode?.t === 'DF');
+                    trippedAncestorMap.set(nb.toId, uTrippedPin);
                     parentMap.set(nb.toId, { prevId: u, segElecKm: nb.lenKm, segRelayKm: nb.relayKm, segGroundKm: nb.groundKm, pts: nb.pts });
                     pq.push({ id: nb.toId, cost: nextCost });
                 }
@@ -1503,8 +1803,9 @@
             if (blockedHubExitPairs.has(`${fromId}__${toId}`)) return;
 
             const dstPin = pinMap.get(toId);
-            if (toId !== effectiveSourceId && !transitHubIds.has(toId) && (busbarHubIds.has(toId) || isSubstationBreakerOrSourceNode(dstPin))) {
-                return;
+            if (toId !== effectiveSourceId && !transitHubIds.has(toId)) {
+                if (busbarHubIds.has(toId)) return;
+                if (isSubstationBreakerOrSourceNode(dstPin) && !isPassableSameFeederSubBreaker(dstPin, srcPin, trueRootIds)) return;
             }
 
             const duElec = elecDist.get(fromId);
@@ -1576,7 +1877,12 @@
                 x0: uVec.x0 + edgeRecord.cabProf.x0 * hitDeltaElecKm
             };
 
-            let refPin = pinMap.get(fromId), refOffsetGroundKm = hitDeltaGroundKm, walkId = fromId, guard = 0;
+            const fromPinObj = pinMap.get(fromId);
+            const activeTrippedPin = (isMidTrippedPin(fromPinObj) && parentMap.get(fromId)?.prevId !== toId)
+                ? fromPinObj
+                : (trippedAncestorMap.get(fromId) || null);
+
+            let refPin = fromPinObj, refOffsetGroundKm = hitDeltaGroundKm, walkId = fromId, guard = 0;
             while (isNodeTTap(refPin, pins) && parentMap.has(walkId) && guard++ < 40) {
                 const pInfo = parentMap.get(walkId);
                 refOffsetGroundKm += pInfo.segGroundKm;
@@ -1602,6 +1908,7 @@
                 spec: specTxt,
                 isAutoLateral: Boolean(edgeRecord.isAutoLateral),
                 isBehindDf,
+                trippedPinName: activeTrippedPin ? (activeTrippedPin.name || '') : '',
                 vecAtHit,
                 nearbyLandmark,
                 tolZonePath: tolGround > 0 ? slicePolylineBetweenGroundKm(pts, Math.max(0, hitDeltaGroundKm - tolGround), Math.min(fullGroundKm, hitDeltaGroundKm + tolGround)) : []
@@ -1610,8 +1917,8 @@
 
         physicalEdges.forEach((er) => {
             if (upFilter.blockedNodes.has(er.uId) || upFilter.blockedNodes.has(er.vId)) return;
-            const hasU = elecDist.has(er.uId) && !notPassSet.has(er.uId) && !isBarrierTerminalNode(pinMap.get(er.uId), srcPin, stopAtOpenSwitch, bypassOpenSet, busbarHubIds, transitHubIds);
-            const hasV = elecDist.has(er.vId) && !notPassSet.has(er.vId) && !isBarrierTerminalNode(pinMap.get(er.vId), srcPin, stopAtOpenSwitch, bypassOpenSet, busbarHubIds, transitHubIds);
+            const hasU = elecDist.has(er.uId) && !notPassSet.has(er.uId) && !isTraceBarrier(pinMap.get(er.uId));
+            const hasV = elecDist.has(er.vId) && !notPassSet.has(er.vId) && !isTraceBarrier(pinMap.get(er.vId));
             const L = er.elecLenKm;
             if (hasU && hasV) {
                 const du = elecDist.get(er.uId), dv = elecDist.get(er.vId);
@@ -1622,30 +1929,67 @@
             else if (!hasU && hasV) evaluateDirectedSpan(er.vId, er.uId, er.revPts, er.groundLenKm, L, L, er);
         });
 
+        // กรณีระยะคำนวณสั้นกว่าจุดเห็นฟอลต์ (FI) ที่ระบุ ให้บีบโซนไปเริ่มฝั่งท้ายน้ำหลังตัว FI เท่านั้น (ไม่ชี้ถอยหลังกลับสถานี)
         let clampedToMustPass = false;
         if (rawCandidates.length === 0 && mustPassId && elecDist.has(mustPassId) && !notPassSet.has(mustPassId)) {
             const mpPin = pinMap.get(mustPassId);
-            const mpOut = (adj.get(mustPassId) || []).filter((nb) => !upFilter.blockedNodes.has(nb.toId) && !blockedHubExitPairs.has(`${mustPassId}__${nb.toId}`));
+            const mpElec = elecDist.get(mustPassId) ?? 0;
+            const mpParentId = parentMap.get(mustPassId)?.prevId || '';
+            const mpOut = (adj.get(mustPassId) || []).filter((nb) => {
+                if (nb.toId === effectiveSourceId || nb.toId === mpParentId) return false;
+                if (upFilter.blockedNodes.has(nb.toId) || blockedHubExitPairs.has(`${mustPassId}__${nb.toId}`)) return false;
+                if (isNodeOnAncestorChain(mustPassId, nb.toId, parentMap)) return false;
+                const nbPin = pinMap.get(nb.toId);
+                if (!transitHubIds.has(nb.toId)) {
+                    if (busbarHubIds.has(nb.toId)) return false;
+                    if (isSubstationBreakerOrSourceNode(nbPin) && !isPassableSameFeederSubBreaker(nbPin, srcPin, trueRootIds)) return false;
+                }
+                const nbElec = elecDist.get(nb.toId);
+                if (nbElec !== undefined && nbElec < mpElec - 1e-4) return false;
+                return true;
+            });
+
             if (mpOut.length > 0 && mpPin) {
                 clampedToMustPass = true;
+                let walkCur = mustPassId, walkGuard = 0;
+                while (parentMap.has(walkCur) && walkGuard++ < 200) {
+                    const pStep = parentMap.get(walkCur);
+                    if (pStep.pts?.length >= 2) tracedSegments.push(pStep.pts);
+                    walkCur = pStep.prevId;
+                }
+
+                const mpTrippedPin = isMidTrippedPin(mpPin) ? mpPin : (trippedAncestorMap.get(mustPassId) || null);
+                const mpVec = vecMap.get(mustPassId) || initVec;
+
                 mpOut.slice(0, 2).forEach((nb) => {
                     const isBracketedByNotPass = notPassSet.has(nb.toId);
                     const stepG = isBracketedByNotPass ? (nb.groundKm * 0.5) : Math.min(0.15, nb.groundKm * 0.5);
+                    const segSlack = nb.groundKm > 1e-6 ? (nb.lenKm / nb.groundKm) : OVERHEAD_SAG_FACTOR;
+                    const segX1Ratio = nb.lenKm > 1e-6 ? (nb.relayKm / nb.lenKm) : 1.0;
+                    const stepElec = stepG * segSlack;
                     const sl = slicePolylineUpToGroundKm(nb.pts, stepG);
+                    if (sl.path.length >= 2) tracedSegments.push(sl.path);
                     const candLat = Number(sl.point[0].toFixed(6)), candLon = Number(sl.point[1].toFixed(6));
+                    const clampVec = {
+                        r1: mpVec.r1 + nb.cabProf.r1 * stepElec,
+                        x1: mpVec.x1 + nb.cabProf.x1 * stepElec,
+                        r0: mpVec.r0 + nb.cabProf.r0 * stepElec,
+                        x0: mpVec.x0 + nb.cabProf.x0 * stepElec
+                    };
                     rawCandidates.push({
                         lat: candLat, lon: candLon,
                         fromId: mustPassId, toId: nb.toId,
-                        totalActualKm: Number((elecDist.get(mustPassId) + stepG).toFixed(2)),
+                        totalActualKm: Number((mpElec + stepElec).toFixed(2)),
                         totalGroundKm: Number(((groundDist.get(mustPassId) || 0) + stepG).toFixed(2)),
-                        totalRelayEqKm: Number(((relayDist.get(mustPassId) || 0) + stepG).toFixed(2)),
+                        totalRelayEqKm: Number(((relayDist.get(mustPassId) || 0) + stepElec * segX1Ratio).toFixed(2)),
                         refPinName: mpPin.name,
                         refOffsetMeters: Math.round(stepG * 1000),
                         towardName: resolveRealDestinationName(nb.toId, mustPassId, pinMap, adj, pins),
                         spec: nb.cabProf.short,
                         isAutoLateral: false,
                         isBehindDf: Boolean(behindDfMap.get(mustPassId)),
-                        vecAtHit: vecMap.get(mustPassId) || initVec,
+                        trippedPinName: mpTrippedPin ? (mpTrippedPin.name || '') : '',
+                        vecAtHit: clampVec,
                         nearbyLandmark: findNearbyLandmarkPin(candLat, candLon, pins, mpPin.name),
                         tolZonePath: slicePolylineBetweenGroundKm(nb.pts, 0, isBracketedByNotPass ? nb.groundKm : Math.min(nb.groundKm, 0.35)),
                         clampedByFi: true,
@@ -1683,6 +2027,11 @@
                 }
             }
 
+            if (c.trippedPinName) {
+                score += 15;
+                reasons.push(`💥 อยู่ท้ายอุปกรณ์สถานะทริป/ฟิวส์ขาด (${c.trippedPinName})`);
+            }
+
             if (mustPassId) {
                 score += 14;
                 reasons.push(`📟 ผ่านจุดเห็นฟอลต์ (${pinMap.get(mustPassId)?.name || 'FI'})`);
@@ -1701,7 +2050,7 @@
                 if (!c.isBehindDf && !c.isAutoLateral) {
                     score += 14;
                     reasons.push('⚡ สายเมนหลักสอดคล้องเหตุ T/L');
-                } else if (c.isBehindDf) {
+                } else if (c.isBehindDf && !c.trippedPinName) {
                     score -= 12;
                 }
             }
@@ -1790,7 +2139,7 @@
         const chipsHtml = Array.from(excludedNotPassIds).map((id) => {
             const p = pinMap.get(id);
             if (!p) return '';
-            const safeId = String(id).replace(/'/g, "\\'");
+            const safeId = escJsAttr(id);
             return `<span class="inline-flex items-center gap-1 bg-rose-950/90 text-rose-200 border border-rose-400/50 px-2 py-0.5 rounded-full text-[10px] font-bold">🚫 ${escHtml(p.name)} <button type="button" onclick="removeFaultExcludedNotPassPin('${safeId}')" class="text-amber-300 hover:text-white font-extrabold ml-0.5">✕</button></span>`;
         }).filter(Boolean);
 
@@ -1881,7 +2230,7 @@
 
         const clearPkt = { type: 'SCADA_CLEAR_FAULT_LOCATOR', ts: Date.now() };
         try { faultBc?.postMessage(clearPkt); } catch (e) {}
-        try { document.getElementById('leftBrowserIframe')?.contentWindow?.postMessage(clearPkt, '*'); } catch (e) {}
+        try { document.getElementById('leftBrowserIframe')?.contentWindow?.postMessage(clearPkt, getSafePostOrigin()); } catch (e) {}
         if (!silent) window.showToast?.('🧹 ล้างค่าระยะฟอลต์เรียบร้อยแล้ว');
     }
 
@@ -1905,16 +2254,28 @@
         const isoSel = document.getElementById('scadaFaultBypassIsolateSelect');
         const calRefSel = document.getElementById('scadaCalibRefPinSelect');
 
-        const filteredPins = allCandidates.filter((p) => p.id !== srcId && p.scadaNode?.t !== 'GEN');
+        const isGlobal = getCurrentScopeKey() === '__ADMIN_ALL__';
+        const srcPinObj = allCandidates.find((p) => p.id === srcId);
+        const srcGrp = srcPinObj ? getPinOwnerGroup(srcPinObj) : null;
+
+        const filteredPins = allCandidates.filter((p) => {
+            if (p.id === srcId || String(p.scadaNode?.t || '').toUpperCase() === 'GEN') return false;
+            if (srcGrp && getPinOwnerGroup(p) !== srcGrp) return false;
+            return true;
+        });
+
         const switchOpts = filteredPins.map((p) => {
             const t = p.scadaNode?.t || 'หมุด';
-            const openTag = (p.scadaNode?.st === 'O') ? ' (ปลด O)' : '';
-            return `<option value="${escHtml(p.id)}">[${escHtml(t)}] ${escHtml(p.name)}${openTag}</option>`;
+            const st = String(p.scadaNode?.st || 'C').toUpperCase();
+            const stTag = st === 'O' ? ' (ปลด O)' : (st === 'F' ? ' (ทริป F)' : '');
+            const grpPrefix = (isGlobal && !srcGrp) ? `(${getPinOwnerGroup(p)}) ` : '';
+            return `<option value="${escHtml(p.id)}">${escHtml(grpPrefix)}[${escHtml(t)}] ${escHtml(p.name)}${stTag}</option>`;
         }).join('');
 
-        const openSwitchCandidates = filteredPins.filter((p) => SWITCHABLE_TYPES.has(p.scadaNode?.t || ''));
+        const openSwitchCandidates = filteredPins.filter((p) => SWITCHABLE_TYPES.has(String(p.scadaNode?.t || '').toUpperCase()));
         const isoOpts = openSwitchCandidates.map((p) => {
-            const stTag = p.scadaNode?.st === 'O' ? '🔓 ปลดอยู่ • ' : '';
+            const st = String(p.scadaNode?.st || 'C').toUpperCase();
+            const stTag = st === 'O' ? '🔓 ปลดอยู่ • ' : (st === 'F' ? '💥 ทริปอยู่ • ' : '');
             return `<option value="${escHtml(p.id)}">${stTag}[${escHtml(p.scadaNode?.t)}] ${escHtml(p.name)}</option>`;
         }).join('');
 
@@ -1956,7 +2317,7 @@
         updateCalibBadgeUI(srcId);
     }
 
-    // จัดให้หมุด CB และ RC ทุกตัวเป็นกลุ่มต้นทางจ่ายไฟหลักทั้งหมดโดยไม่แบ่งแยกรหัสชื่อ
+    // คงหมุด ■ เบรกเกอร์ต้นทาง (CB / RC) ทุกตัวไว้ในกลุ่มต้นทางบนสุดตามมาตรฐานผังเดิม
     function populateFaultSourceDropdown(preferFeeder = '', preferDevice = '', preferStation = '', preferIsolate = '') {
         const sel = document.getElementById('scadaFaultSourceSelect');
         if (!sel) return { unmatchedDeviceHint: '', matchedMustPassPin: null, matchedIsolatePin: null };
@@ -1967,6 +2328,7 @@
         }
 
         const pins = getVisibleScadaPins();
+        const isGlobal = getCurrentScopeKey() === '__ADMIN_ALL__';
         const prevVal = sel.value;
         const wiredIds = collectValidWiredPinIds(pins);
         const requireWired = wiredIds.size > 0;
@@ -1987,12 +2349,14 @@
         const byName = (a, b) => String(a.name || '').localeCompare(String(b.name || ''), 'th');
         sourceBreakers.sort(byName);
         switches.sort(byName);
+        wiredPlainPins.sort(byName);
 
+        const grpTag = (p) => isGlobal ? `(${escHtml(getPinOwnerGroup(p))}) ` : '';
         const allCandidates = [...sourceBreakers, ...switches, ...wiredPlainPins];
         const opts = [
-            ...sourceBreakers.map((b) => `<option value="${escHtml(b.id)}">■ [${escHtml(b.scadaNode?.t || 'CB')}] ${escHtml(b.name)}${b.scadaNode?.fd ? ` (${escHtml(b.scadaNode.fd)})` : ''}</option>`),
-            ...switches.map((s) => `<option value="${escHtml(s.id)}">${s.scadaNode?.t === 'VB' ? '▣' : '⚡'} [${escHtml(s.scadaNode?.t)}] ${escHtml(s.name)}</option>`),
-            ...wiredPlainPins.map((wp) => `<option value="${escHtml(wp.id)}">📍 [หมุด] ${escHtml(wp.name)}</option>`)
+            ...sourceBreakers.map((b) => `<option value="${escHtml(b.id)}">■ ${grpTag(b)}[${escHtml(b.scadaNode?.t || 'CB')}] ${escHtml(b.name)}${b.scadaNode?.fd ? ` (${escHtml(b.scadaNode.fd)})` : ''}</option>`),
+            ...switches.map((s) => `<option value="${escHtml(s.id)}">${s.scadaNode?.t === 'VB' ? '▣' : '⚡'} ${grpTag(s)}[${escHtml(s.scadaNode?.t)}] ${escHtml(s.name)}</option>`),
+            ...wiredPlainPins.map((wp) => `<option value="${escHtml(wp.id)}">📍 ${grpTag(wp)}[หมุด] ${escHtml(wp.name)}</option>`)
         ];
         const nextOptsHtml = opts.length ? opts.join('') : '<option value="">-- ยังไม่มีหมุดที่เชื่อมสายไฟในผัง --</option>';
 
@@ -2009,7 +2373,7 @@
             }
         }
 
-                let matchedFeederBreaker = null;
+        let matchedFeederBreaker = null;
         if (preferFeeder || preferStation) {
             const numM = String(preferFeeder).match(/(\d+)\s*$/), fNum = numM ? parseInt(numM[1], 10) : null;
             const cleanFd = String(preferFeeder).trim().toUpperCase().replace(/\s+/g, '');
@@ -2053,19 +2417,25 @@
             }).filter((x) => x.score >= 45).sort((a, b) => b.score - a.score);
             if (scored.length > 0) matchedFeederBreaker = scored[0].b;
         }
+
         let unmatchedDeviceHint = '';
         let matchedMustPassPin = null;
-        const devPin = findMatchingPinByTextHint(preferDevice, allCandidates);
+        const scopedCandidatePool = matchedFeederBreaker
+            ? allCandidates.filter((p) => getPinOwnerGroup(p) === getPinOwnerGroup(matchedFeederBreaker))
+            : allCandidates;
+        const devPin = findMatchingPinByTextHint(preferDevice, scopedCandidatePool) || findMatchingPinByTextHint(preferDevice, allCandidates);
         if (preferDevice && preferDevice.trim().length >= 2 && !devPin) {
             unmatchedDeviceHint = preferDevice.trim();
         }
-        const matchedIsolatePin = findMatchingPinByTextHint(preferIsolate, allCandidates);
+        const matchedIsolatePin = findMatchingPinByTextHint(preferIsolate, scopedCandidatePool) || findMatchingPinByTextHint(preferIsolate, allCandidates);
 
-        if (devPin && isSubstationBreakerOrSourceNode(devPin) && (!matchedFeederBreaker || extractPinFeederCode(devPin) === extractPinFeederCode(matchedFeederBreaker))) {
+        if (devPin && isSubstationBreakerOrSourceNode(devPin) && (!matchedFeederBreaker || (getPinOwnerGroup(devPin) === getPinOwnerGroup(matchedFeederBreaker) && extractPinFeederCode(devPin) === extractPinFeederCode(matchedFeederBreaker)))) {
             sel.value = devPin.id;
         } else if (matchedFeederBreaker) {
             sel.value = matchedFeederBreaker.id;
-            if (devPin && devPin.id !== matchedFeederBreaker.id) matchedMustPassPin = devPin;
+            if (devPin && devPin.id !== matchedFeederBreaker.id && getPinOwnerGroup(devPin) === getPinOwnerGroup(matchedFeederBreaker)) {
+                matchedMustPassPin = devPin;
+            }
         } else if (devPin) {
             sel.value = devPin.id;
         } else if (prevVal && allCandidates.some((p) => p.id === prevVal) && sel.value !== prevVal) {
@@ -2091,9 +2461,9 @@
         const resolved = resolveWiredTwinSourcePin(srcId, pins, wiredIds);
         if (!resolved) return { upstreamVec: { r1: 0, x1: 0, r0: 0, x0: 0 }, upstreamKm: 0, stationUgKm: 0, parentBrkId: '', parentBrkName: '' };
         const pinMap = new Map(pins.map((p) => [p.id, p]));
-        const { adj, fullPhysAdj, busbarHubIds } = buildScadaGraphs(pins, pinMap, stopOpen, cableKey, autoLateral, new Set([resolved.id]));
+        const { adj, fullPhysAdj, busbarHubIds, trueRootIds } = buildScadaGraphs(pins, pinMap, stopOpen, cableKey, autoLateral, new Set([resolved.id]));
         const { transitHubIds } = buildTransitHubsAndFeederGate(resolved.id, pinMap, adj, busbarHubIds);
-        return computeUpstreamFilterAndVector(resolved.id, pins, pinMap, adj, fullPhysAdj, busbarHubIds, transitHubIds, stationUg);
+        return computeUpstreamFilterAndVector(resolved.id, pins, pinMap, adj, fullPhysAdj, busbarHubIds, transitHubIds, stationUg, trueRootIds);
     }
 
     function readPage2AmpCalcConfig(updateKmPreview = false) {
@@ -2108,13 +2478,17 @@
         saveCalcPrefs({ faultType, cableKey, sourceKey, busKv, autoLateral, stationUg });
 
         const srcId = document.getElementById('scadaFaultSourceSelect')?.value || '';
-        const calRec = getSourceCalibRecord(srcId);
-        const calFactor = calRec ? calRec.factor : 1.0;
+        let calRec = getSourceCalibRecord(srcId);
 
         if (isNaN(ampRaw) || ampRaw <= 0) return null;
 
         const stopOpen = document.getElementById('scadaFaultStopOpenChk')?.checked !== false;
         const upQuick = getSelectedSourceUpstreamQuick(srcId, cableKey, stopOpen, autoLateral, stationUg);
+        if (!calRec && upQuick.parentBrkId) {
+            calRec = getSourceCalibRecord(upQuick.parentBrkId);
+        }
+        const calFactor = calRec ? calRec.factor : 1.0;
+
         const baseVec = sourceKey !== 'IDEAL_ZERO'
             ? upQuick.upstreamVec
             : (stationUg ? getStationExitUgVector((upQuick.stationUgKm || 0) * 1000) : null);
@@ -2144,13 +2518,14 @@
         onFaultAmpParamsChanged(false);
     }
 
-    function onFaultFilterPinsChanged() {
+    // แยกพารามิเตอร์ triggerSearch เพื่อป้องกันการคำนวณซ้ำซ้อนจังหวะสลับหมุดต้นสายอัตโนมัติ
+    function onFaultFilterPinsChanged(triggerSearch = true) {
         const srcId = document.getElementById('scadaFaultSourceSelect')?.value || '';
         const pins = getVisibleScadaPins();
         const wiredIds = collectValidWiredPinIds(pins);
         const wiredList = wiredIds.size > 0 ? pins.filter((p) => wiredIds.has(p.id)) : pins;
         populateFilterAndCalibDropdowns(wiredList, srcId);
-        onFaultAmpParamsChanged(Boolean(lastFaultResult));
+        onFaultAmpParamsChanged(Boolean(triggerSearch !== false && lastFaultResult));
     }
 
     function onFaultAmpParamsChanged(triggerSearch = false) {
@@ -2202,7 +2577,18 @@
     function updateCalibBadgeUI(srcId) {
         const btn = document.getElementById('btnFaultToggleCalib');
         const statusEl = document.getElementById('scadaCalibStatusText');
-        const rec = getSourceCalibRecord(srcId);
+        let rec = getSourceCalibRecord(srcId);
+        let fallbackParentName = '';
+        if (!rec && srcId) {
+            const cableKey = document.getElementById('scadaFaultCableSelect')?.value || 'SAC185';
+            const stopOpen = document.getElementById('scadaFaultStopOpenChk')?.checked !== false;
+            const autoLat = document.getElementById('scadaFaultAutoLateralChk')?.checked !== false;
+            const upQ = getSelectedSourceUpstreamQuick(srcId, cableKey, stopOpen, autoLat, true);
+            if (upQ.parentBrkId) {
+                rec = getSourceCalibRecord(upQ.parentBrkId);
+                if (rec) fallbackParentName = upQ.parentBrkName || '';
+            }
+        }
         if (btn) {
             btn.textContent = rec ? `☁️ เทียบสเกลแล้ว (x${rec.factor.toFixed(2)})` : '🎯 เทียบสเกลวงจร';
             btn.className = rec
@@ -2211,8 +2597,10 @@
         }
         if (statusEl) {
             const byTxt = rec?.syncedBy ? ` • โดย ${rec.syncedBy}` : '';
+            const inhName = rec?.inheritedFromName || fallbackParentName;
+            const inhTxt = inhName ? ` [สืบทอดจากต้นสาย ${inhName}]` : '';
             statusEl.textContent = rec
-                ? `✅ ซิงค์สเกลวงจรร่วมทั้งสาขาแล้ว: ตัวคูณ x${rec.factor.toFixed(3)} (อ้างอิงจุด "${rec.refName}" ที่กระแส ${rec.refAmp} A${byTxt})`
+                ? `✅ ซิงค์สเกลวงจรร่วมทั้งสาขาแล้ว${inhTxt}: ตัวคูณ x${rec.factor.toFixed(3)} (อ้างอิงจุด "${rec.refName}" ที่กระแส ${rec.refAmp} A${byTxt})`
                 : 'ℹ️ เลือกหมุดที่เคยเกิดฟอลต์จริงบนสายนี้ + กรอกกระแสที่อ่านได้ ระบบจะจำค่า Z จริงและซิงค์ให้ทุกเครื่องในสาขาอัตโนมัติ';
         }
     }
@@ -2228,6 +2616,9 @@
     function saveFaultFeederCalibration() {
         if (typeof window.isViewerRole === 'function' && window.isViewerRole()) {
             return window.showToast?.('🔒 สิทธิ์ผู้สำรวจไม่สามารถบันทึกแก้ไขค่าเทียบสเกลได้');
+        }
+        if (window.PeaCore?.simSandbox?.active) {
+            return window.showToast?.('🧪 ไม่สามารถบันทึกค่าเทียบสเกลขณะอยู่ในโหมดจำลองสับ-ปลดได้');
         }
         const srcId = document.getElementById('scadaFaultSourceSelect')?.value || '';
         const refPinId = document.getElementById('scadaCalibRefPinSelect')?.value || '';
@@ -2259,26 +2650,43 @@
 
         const pins = getVisibleScadaPins();
         const refPin = pins.find((p) => p.id === refPinId);
-        const rawUser = localStorage.getItem('elec_app_current_user') || '';
+        const rawUser = rawGetFault('elec_app_current_user') || '';
         const cleanUser = typeof window.formatTechDisplayName === 'function' ? window.formatTechDisplayName(rawUser) : rawUser;
 
-        saveSourceCalibRecord(probe.srcPin.id, probe.srcPin, {
+        const upQ = getSelectedSourceUpstreamQuick(probe.srcPin.id, cableKey, false, autoLateral, stationUg);
+        const saveTargetPin = (upQ.parentBrkId && pins.find((p) => p.id === upQ.parentBrkId)) || probe.srcPin;
+
+        saveSourceCalibRecord(saveTargetPin.id, saveTargetPin, {
             factor: Number(rawFactor.toFixed(4)),
             refName: refPin?.name || refPinId,
             refAmp: realAmp,
             syncedBy: cleanUser
         });
-        updateCalibBadgeUI(probe.srcPin.id);
+        updateCalibBadgeUI(srcId);
         onFaultAmpParamsChanged(true);
-        window.showToast?.(`☁️ บันทึกและซิงค์สเกลวงจรให้ทุกเครื่องสำเร็จ (x${rawFactor.toFixed(3)})!`);
+        window.showToast?.(`☁️ บันทึกและซิงค์สเกลวงจร (${getPinOwnerGroup(saveTargetPin)}) สำเร็จ (x${rawFactor.toFixed(3)})!`);
     }
 
     function clearFaultFeederCalibration() {
         if (typeof window.isViewerRole === 'function' && window.isViewerRole()) return;
+        if (window.PeaCore?.simSandbox?.active) {
+            return window.showToast?.('🧪 ไม่สามารถล้างค่าเทียบสเกลขณะอยู่ในโหมดจำลองสับ-ปลดได้');
+        }
         const srcId = document.getElementById('scadaFaultSourceSelect')?.value || '';
         if (!srcId) return;
-        const srcPin = getVisibleScadaPins().find((p) => p.id === srcId);
-        saveSourceCalibRecord(srcId, srcPin, null);
+        const pins = getVisibleScadaPins();
+        let curRec = getSourceCalibRecord(srcId);
+        if (!curRec) {
+            const upQ = getSelectedSourceUpstreamQuick(srcId, 'SAC185', false, true, true);
+            if (upQ.parentBrkId) curRec = getSourceCalibRecord(upQ.parentBrkId);
+        }
+        const targetId = curRec?.calibPinId || srcId;
+        const targetPin = pins.find((p) => p.id === targetId) || pins.find((p) => p.id === srcId);
+        saveSourceCalibRecord(targetId, targetPin, null);
+        if (targetId !== srcId) {
+            const curPin = pins.find((p) => p.id === srcId);
+            saveSourceCalibRecord(srcId, curPin, null);
+        }
         updateCalibBadgeUI(srcId);
         onFaultAmpParamsChanged(Boolean(lastFaultResult));
         window.showToast?.('🧹 รีเซ็ตค่าเทียบสเกลของวงจรนี้กลับเป็นค่ามาตรฐานแล้ว');
@@ -2301,7 +2709,7 @@
                 id: `fault_cand_${idx + 1}`,
                 name: `🎯 จุดคาดการณ์ #${idx + 1} (${c.confidencePct}% • เลย ${c.refPinName} ${offTxt})`,
                 note: `ระยะสาย ${c.totalActualKm.toFixed(2)} กม. มุ่งหน้า ${c.towardName}`,
-                lat: c.lat, lon: c.lon, ownerGroup: lastFaultResult.srcPin?.ownerGroup || ''
+                lat: c.lat, lon: c.lon, ownerGroup: lastFaultResult.srcPin ? getPinOwnerGroup(lastFaultResult.srcPin) : ''
             }, route);
         }
         window.open(mapsUrl, '_blank', 'noopener');
@@ -2362,10 +2770,11 @@
         });
         if (res.error) return window.showToast?.('⚠️ ' + res.error);
         lastFaultResult = res;
+        const activeAmpCfg = res.ampCalcCfg || ampCfg;
 
         if ((res.redirectedFromUnwired || res.autoSteppedBackInfo) && sel && Array.from(sel.options).some((o) => o.value === res.srcPin.id)) {
             sel.value = res.srcPin.id;
-            onFaultAmpParamsChanged(false);
+            onFaultFilterPinsChanged(false);
         }
         const fdFilterEl = document.getElementById('scadaFeederFilterSelect');
         if (fdFilterEl && fdFilterEl.value !== 'ALL' && fdFilterEl.value !== (res.srcPin?.scadaNode?.fd || '')) {
@@ -2385,7 +2794,8 @@
         });
 
         res.candidates.forEach((c, idx) => {
-            bounds.push([c.lat, c.lon]);
+            const numLat = Number(c.lat), numLon = Number(c.lon);
+            bounds.push([numLat, numLon]);
             const isTopPick = idx === 0 && res.candidates.length > 1;
             const zoneColor = isTopPick ? '#10b981' : '#ef4444';
             if (c.tolZonePath?.length >= 2) {
@@ -2393,7 +2803,7 @@
             }
             const badgeNo = idx + 1;
             const offsetStr = c.refOffsetMeters >= 1000 ? `${(c.refOffsetMeters / 1000).toFixed(2)} กม.` : `${c.refOffsetMeters} เมตร`;
-            const ampTag = (ampCfg && ampCfg.useAmpSolver !== false) ? ` • ${ampCfg.ampVal.toLocaleString()} A` : '';
+            const ampTag = (activeAmpCfg && activeAmpCfg.useAmpSolver !== false) ? ` • ${activeAmpCfg.ampVal.toLocaleString()} A` : '';
             const badgeBg = isTopPick ? '#059669' : '#dc2626';
             const badgePrefix = isTopPick ? '⭐' : '🎯';
             const nearHtml = c.nearbyLandmark
@@ -2408,17 +2818,17 @@
                 html: `<div style="position:relative;width:44px;height:40px;display:flex;align-items:center;justify-content:center;"><div style="position:absolute;inset:0;border-radius:9999px;background:${isTopPick ? 'rgba(16,185,129,0.34)' : 'rgba(239,68,68,0.32)'};border:2px solid ${zoneColor};animation:peaFaultTargetPulse 1.2s infinite ease-out;"></div><div style="position:relative;z-index:2;background:${badgeBg};color:#fff;border:2px solid #fde047;border-radius:9999px;padding:1px 6px;font-size:10.5px;font-weight:900;white-space:nowrap;box-shadow:0 3px 10px rgba(0,0,0,0.55);">${badgePrefix}#${badgeNo}</div></div>`,
                 iconSize: [44, 40], iconAnchor: [22, 20], popupAnchor: [0, -16]
             });
-            L.marker([c.lat, c.lon], { icon, pane: 'scadaFaultLocatorPane' }).addTo(faultLayerGroup).bindPopup(
+            L.marker([numLat, numLon], { icon, pane: 'scadaFaultLocatorPane' }).addTo(faultLayerGroup).bindPopup(
                 `<div style="font-family:'Prompt',sans-serif;min-width:265px;" class="space-y-1.5 text-xs">` +
                 `<div style="background:${badgeBg};" class="text-white px-2.5 py-1 rounded-lg font-extrabold flex justify-between items-center gap-2"><span>${badgePrefix} จุดคาดการณ์ #${badgeNo} (${c.confidencePct}%)</span><span>${c.totalActualKm.toFixed(2)} กม.${escHtml(ampTag)}</span></div>` +
                 `<div class="font-bold text-slate-800">📍 เลย <u>${escHtml(c.refPinName)}</u> ไป ${offsetStr}</div>` +
                 `<div class="text-[11px] text-slate-600">➡️ มุ่งหน้า: <b>${escHtml(c.towardName)}</b> (${escHtml(c.spec)})</div>` +
                 nearHtml +
                 reasonHtml +
-                `<div class="text-[10px] text-slate-400">พิกัด: ${c.lat}, ${c.lon} (ระยะถนน/ผัง ${c.totalGroundKm.toFixed(2)} กม.${res.stationUgMeters > 0 ? ` • รวมคิด UG สถานี ${res.stationUgMeters} ม.` : ''})</div>` +
+                `<div class="text-[10px] text-slate-400">พิกัด: ${numLat}, ${numLon} (ระยะถนน/ผัง ${c.totalGroundKm.toFixed(2)} กม.${res.stationUgMeters > 0 ? ` • รวมคิด UG สถานี ${res.stationUgMeters} ม.` : ''})</div>` +
                 `<div class="pt-1 grid grid-cols-2 gap-1">` +
                 `<button type="button" onclick="navigateToFaultCandidate(${idx})" style="background:#2563eb;color:#fff;padding:5px 6px;border-radius:8px;font-weight:700;font-size:10.5px;white-space:nowrap;">🚗 นำทาง Maps</button>` +
-                `<button type="button" onclick="openFaultStreetView(${c.lat},${c.lon})" style="background:#d97706;color:#fff;padding:5px 6px;border-radius:8px;font-weight:700;font-size:10.5px;white-space:nowrap;">🛣️ ส่องเสาจริง</button>` +
+                `<button type="button" onclick="openFaultStreetView(${numLat},${numLon})" style="background:#d97706;color:#fff;padding:5px 6px;border-radius:8px;font-weight:700;font-size:10.5px;white-space:nowrap;">🛣️ ส่องเสาจริง</button>` +
                 `<button type="button" onclick="copyFaultLocatorReport(this)" style="background:#334155;color:#fde047;border:1px solid rgba(251,191,36,0.55);padding:5px 6px;border-radius:8px;font-weight:700;font-size:10.5px;white-space:nowrap;">📋 คัดลอก</button>` +
                 `<button type="button" onclick="shareFaultLocatorReportToLine()" style="background:#00B900;color:#fff;padding:5px 6px;border-radius:8px;font-weight:700;font-size:10.5px;white-space:nowrap;">💬 ส่งเข้า LINE</button>` +
                 `</div></div>`
@@ -2430,22 +2840,22 @@
             resBox.classList.remove('hidden');
             const diagNotices = [];
             if (res.autoSteppedBackInfo) {
-                diagNotices.push(`<div class="px-2 py-1 bg-cyan-950/80 border border-cyan-400/50 rounded-lg text-[10.5px] text-cyan-200">🔄 <b>ถอยกลับต้นสายอัตโนมัติ:</b> กระแส ${ampCfg.ampVal.toLocaleString()} A เกิดก่อนถึงสวิตช์ <b>${escHtml(res.autoSteppedBackInfo.fromPinName)}</b> (~${res.autoSteppedBackInfo.fromMaxAmp.toLocaleString()} A) ระบบจึงเริ่มวัดจากต้นวงจร <b>${escHtml(res.autoSteppedBackInfo.toBrkName)}</b> ให้ทันที</div>`);
+                diagNotices.push(`<div class="px-2 py-1 bg-cyan-950/80 border border-cyan-400/50 rounded-lg text-[10.5px] text-cyan-200">🔄 <b>ถอยกลับต้นสายอัตโนมัติ:</b> กระแส ${activeAmpCfg.ampVal.toLocaleString()} A เกิดก่อนถึงสวิตช์ <b>${escHtml(res.autoSteppedBackInfo.fromPinName)}</b> (~${res.autoSteppedBackInfo.fromMaxAmp.toLocaleString()} A) ระบบจึงเริ่มวัดจากต้นวงจร <b>${escHtml(res.autoSteppedBackInfo.toBrkName)}</b> ให้ทันที</div>`);
             }
             if (res.impliedRfOhm !== null) {
                 const rfDesc = res.impliedRfOhm < 0.8
                     ? 'ลัดวงจรโดยตรง (สายขาดช็อตโครง/ลูกถ้วยแตก)'
                     : (res.impliedRfOhm <= 4.0 ? 'ความต้านทานแฝงปานกลาง (กิ่งไม้สด/สัตว์/อาร์ก)' : 'ความต้านทานดินสูง (กิ่งไม้พาดสาย/สายตกพื้นแห้ง)');
                 diagNotices.push(`<div class="px-2 py-1 bg-sky-950/75 border border-sky-400/40 rounded-lg text-[10.5px] text-sky-200">🔍 <b>วิเคราะห์ความต้านทานจุดฟอลต์:</b> ประมาณ <b>~${res.impliedRfOhm} Ω</b> — ${escHtml(rfDesc)}</div>`);
-            } else if (ampCfg?.faultType === 'LG' && ampCfg.useAmpSolver !== false && (ampCfg.rfOhm || 0) === 0) {
+            } else if (activeAmpCfg?.faultType === 'LG' && activeAmpCfg.useAmpSolver !== false && (activeAmpCfg.rfOhm || 0) === 0) {
                 diagNotices.push(`<div class="px-2 py-1 bg-amber-950/70 border border-amber-400/40 rounded-lg text-[10px] text-amber-200">🟠 <b>ฟอลต์ลงดิน 1 เฟส:</b> เส้นปะสีส้มก่อนถึงจุดหมายคือ<b>โซนเผื่อกิ่งไม้แตะสาย (0–2.5 Ω)</b> แนะนำไล่สายตั้งแต่ต้นเส้นปะสีส้ม</div>`);
             }
 
             if (res.candidates.length === 0) {
                 if (res.exceededMidSwitchAmp) {
-                    resBox.innerHTML = `<div class="p-2 bg-amber-950/80 border border-amber-400/50 rounded-xl text-amber-200 text-[11px]">⚠️ กระแส <b>${ampCfg.ampVal.toLocaleString()} A</b> สูงกว่ากระแสลัดวงจรสูงสุด ณ จุด <b>${escHtml(res.srcPin.name)}</b> (~${res.maxOriginAmp.toLocaleString()} A) จุดเกิดเหตุอยู่<b>ฝั่งต้นสายก่อนถึงสวิตช์นี้</b> (แนะนำเปลี่ยนต้นทางเป็น ■ CB/RC)</div>`;
+                    resBox.innerHTML = `<div class="p-2 bg-amber-950/80 border border-amber-400/50 rounded-xl text-amber-200 text-[11px]">⚠️ กระแส <b>${activeAmpCfg.ampVal.toLocaleString()} A</b> สูงกว่ากระแสลัดวงจรสูงสุด ณ จุด <b>${escHtml(res.srcPin.name)}</b> (~${res.maxOriginAmp.toLocaleString()} A) จุดเกิดเหตุอยู่<b>ฝั่งต้นสายก่อนถึงสวิตช์นี้</b> (แนะนำเปลี่ยนต้นทางเป็น ■ CB/RC)</div>`;
                 } else {
-                    const endAmpNote = (ampCfg && isFinite(res.minEndFaultAmp)) ? ` (กระแสลัดวงจรต่ำสุดที่ปลายผังคือ ~${Math.round(res.minEndFaultAmp).toLocaleString()} A)` : '';
+                    const endAmpNote = (activeAmpCfg && isFinite(res.minEndFaultAmp)) ? ` (กระแสลัดวงจรต่ำสุดที่ปลายผังคือ ~${Math.round(res.minEndFaultAmp).toLocaleString()} A)` : '';
                     const filterHint = (res.mustPassPin || res.excludedPinsList?.length) ? ' หรือเกิดจากตัวกรองจุดผ่าน/ไม่ผ่านที่เลือกไว้' : '';
                     resBox.innerHTML = res.maxReachKm <= 0.001
                         ? `<div class="p-2 bg-amber-950/80 border border-amber-400/50 rounded-xl text-amber-200 text-[11px]">⚠️ หมุด <b>${escHtml(res.srcPin.name)}</b> ยังไม่ได้ลากเส้นสายไฟเชื่อมเข้าผัง (หากมีหมุดชื่อซ้ำ กรุณาเลือกตัวที่มีรหัสวงจรกำกับ)</div>`
@@ -2455,8 +2865,8 @@
             } else {
                 const ugHeadNote = res.stationUgMeters > 0 ? ` • รวม UG สถานี ${res.stationUgMeters} ม.` : '';
                 const upNote = res.upstreamKm > 0.05 ? ` • สายต้นน้ำ ${res.upstreamKm.toFixed(2)} กม.` : '';
-                const headTxt = (ampCfg && ampCfg.useAmpSolver !== false)
-                    ? `🎯 จัดอันดับ ${res.candidates.length} จุดคาดการณ์ จากกระแส ${ampCfg.ampVal.toLocaleString()} A${ugHeadNote}${upNote}`
+                const headTxt = (activeAmpCfg && activeAmpCfg.useAmpSolver !== false)
+                    ? `🎯 จัดอันดับ ${res.candidates.length} จุดคาดการณ์ จากกระแส ${activeAmpCfg.ampVal.toLocaleString()} A${ugHeadNote}${upNote}`
                     : `🎯 จัดอันดับ ${res.candidates.length} จุดคาดการณ์ตามระยะรีเลย์ (${effectiveKm.toFixed(2)} กม.${ugHeadNote})`;
                 resBox.innerHTML = `${diagNotices.join('')}` +
                     `<div class="flex flex-wrap items-center justify-between gap-1.5 text-[11px] text-rose-200 font-bold">` +
@@ -2470,7 +2880,7 @@
                         const offTxt = c.refOffsetMeters >= 1000 ? `${(c.refOffsetMeters / 1000).toFixed(2)} กม.` : `${c.refOffsetMeters} ม.`;
                         const topCls = (i === 0 && res.candidates.length > 1) ? 'border-emerald-400/80 bg-emerald-950/50' : 'border-rose-400/40 bg-slate-950/90';
                         const nearShort = c.nearbyLandmark ? ` • ใกล้ ${c.nearbyLandmark.name}` : (c.reasons?.[0] ? ` • ${c.reasons[0]}` : '');
-                        return `<div class="flex items-center gap-1 rounded-lg border ${topCls} pr-1"><button type="button" onclick="zoomToFaultCandidate(${i})" class="flex-1 min-w-0 text-left px-2 py-1.5 text-[10px] text-white truncate"><b class="${i === 0 ? 'text-emerald-300' : 'text-amber-300'}">${i === 0 && res.candidates.length > 1 ? '⭐' : '#'}${i + 1} [${c.confidencePct}%]</b> เลย ${escHtml(c.refPinName)} (${offTxt}) ➔ ${escHtml(c.towardName)}${escHtml(nearShort)}</button><button type="button" onclick="openFaultStreetView(${c.lat},${c.lon})" title="ส่องเสาไฟจริงบน Google Street View" class="shrink-0 bg-amber-600/85 hover:bg-amber-500 text-white px-1.5 py-1 rounded text-[9.5px] font-bold">🛣️</button></div>`;
+                        return `<div class="flex items-center gap-1 rounded-lg border ${topCls} pr-1"><button type="button" onclick="zoomToFaultCandidate(${i})" class="flex-1 min-w-0 text-left px-2 py-1.5 text-[10px] text-white truncate"><b class="${i === 0 ? 'text-emerald-300' : 'text-amber-300'}">${i === 0 && res.candidates.length > 1 ? '⭐' : '#'}${i + 1} [${c.confidencePct}%]</b> เลย ${escHtml(c.refPinName)} (${offTxt}) ➔ ${escHtml(c.towardName)}${escHtml(nearShort)}</button><button type="button" onclick="openFaultStreetView(${Number(c.lat)},${Number(c.lon)})" title="ส่องเสาไฟจริงบน Google Street View" class="shrink-0 bg-amber-600/85 hover:bg-amber-500 text-white px-1.5 py-1 rounded text-[9.5px] font-bold">🛣️</button></div>`;
                     }).join('') + `</div>`;
             }
         }
@@ -2491,6 +2901,7 @@
     function buildFaultLocatorReportText() {
         if (!lastFaultResult?.candidates?.length) return '';
         const r = lastFaultResult, ac = r.ampCalcCfg;
+        const srcBranch = r.srcPin ? getPinOwnerGroup(r.srcPin) : getCurrentBranchForCalib();
         const ugReportTag = r.stationUgMeters > 0 ? ` • รวมสาย UG ในสถานี ${r.stationUgMeters} ม.` : '';
         const metricLine = (ac && ac.useAmpSolver !== false)
             ? `⚡ คำนวณจากกระแส : ${ac.ampVal.toLocaleString()} A (${getFaultTypeLabelThai(ac.faultType)} @ ${ac.busKv}kV${ugReportTag}${ac.rfOhm > 0 ? ` • ดิน ${ac.rfOhm} Ω` : ''})`
@@ -2498,7 +2909,7 @@
         const fiLine = r.mustPassPin ? `📟 ผ่านจุดเห็นฟอลต์ : ${r.mustPassPin.name}` : '';
         const isoLine = r.bypassIsolatePin ? `🔓 โซนหลังสวิตช์ปลด : ${r.bypassIsolatePin.name}` : '';
         const lines = [
-            `🎯 รายงานจุดคาดการณ์ตามแนวสาย 22kV (v3.5)`,
+            `🎯 รายงานจุดคาดการณ์ตามแนวสาย 22kV (${srcBranch})`,
             `⚡ ต้นทางจ่ายไฟ : ${r.srcPin.name}${r.srcPin.scadaNode?.fd ? ` (${r.srcPin.scadaNode.fd})` : ''}`,
             metricLine,
             fiLine,
@@ -2535,6 +2946,9 @@
 
     async function toggleScadaFaultLocatorPanel(forceOpen) {
         panelOpen = typeof forceOpen === 'boolean' ? forceOpen : !panelOpen;
+        if (panelOpen && typeof window.toggleScadaTieAdvisorPanel === 'function' && !document.getElementById('scadaTieAdvisorPanel')?.classList.contains('hidden')) {
+            await window.toggleScadaTieAdvisorPanel(false);
+        }
         document.getElementById('scadaFaultLocatorPanel')?.classList.toggle('hidden', !panelOpen);
         const btn = document.getElementById('btnToggleFaultLocator');
         if (btn) btn.className = panelOpen
@@ -2555,10 +2969,13 @@
         const simBtn = document.getElementById('btnToggleScadaSimMode');
         if (simBtn?.parentElement) {
             const btn = document.createElement('button');
-            btn.type = 'button'; btn.id = 'btnToggleFaultLocator'; btn.onclick = () => toggleScadaFaultLocatorPanel();
+            btn.type = 'button';
+            btn.id = 'btnToggleFaultLocator';
+            btn.onclick = () => window.toggleScadaFaultLocatorPanel();
             btn.className = 'bg-rose-900/90 hover:bg-rose-800 text-rose-100 border border-rose-400/50 px-2.5 py-1 rounded-xl text-[11px] font-extrabold shadow';
             btn.innerHTML = '🎯 วัดระยะ/กระแสฟอลต์';
-            simBtn.parentElement.insertBefore(btn, simBtn);
+            const tieBtn = document.getElementById('btnToggleTieAdvisor');
+            simBtn.parentElement.insertBefore(btn, tieBtn || simBtn);
         }
 
         const prefs = loadCalcPrefs();
@@ -2572,7 +2989,7 @@
         pnl.innerHTML =
             `<div class="p-2.5 rounded-xl bg-gradient-to-r from-rose-950/90 via-slate-900 to-slate-900 border border-rose-400/40 space-y-2">` +
             `<div class="grid grid-cols-2 sm:grid-cols-12 gap-1.5 items-center">` +
-            `<select id="scadaFaultSourceSelect" onchange="onFaultFilterPinsChanged()" class="col-span-2 sm:col-span-4 px-2.5 py-1.5 rounded-lg bg-slate-800 text-amber-300 border border-slate-600 text-xs font-bold"></select>` +
+            `<select id="scadaFaultSourceSelect" onchange="onFaultFilterPinsChanged(true)" class="col-span-2 sm:col-span-4 px-2.5 py-1.5 rounded-lg bg-slate-800 text-amber-300 border border-slate-600 text-xs font-bold"></select>` +
             `<input type="number" step="0.01" min="0.05" inputmode="decimal" id="scadaFaultKmInput" placeholder="ระยะรีเลย์ กม. (เช่น 4.35)" oninput="onFaultKmManualInput()" onkeydown="if(event.key==='Enter'&&!event.isComposing){event.preventDefault();executeFaultDistanceSearch(0,'km');}" class="col-span-1 sm:col-span-3 px-2.5 py-1.5 rounded-lg bg-slate-800 text-white border border-slate-600 text-xs font-bold">` +
             `<select id="scadaFaultTolSelect" class="col-span-1 sm:col-span-2 px-2.5 py-1.5 rounded-lg bg-slate-800 text-slate-200 border border-slate-600 text-[11px] font-bold"><option value="0.15">เผื่อ ±150 ม.</option><option value="0.30">เผื่อ ±300 ม.</option><option value="0">จุดเป๊ะ</option></select>` +
             `<div class="col-span-2 sm:col-span-3 flex gap-1"><button type="button" onclick="executeFaultDistanceSearch(0,'auto')" class="flex-1 bg-rose-600 hover:bg-rose-500 text-white py-1.5 px-2 rounded-lg text-[11px] font-extrabold shadow whitespace-nowrap">🔍 คำนวณจุด</button><button type="button" onclick="resetFaultLocatorInputs(false)" class="bg-slate-700 hover:bg-slate-600 text-amber-300 border border-slate-500/60 py-1.5 px-2.5 rounded-lg text-[11px] font-extrabold whitespace-nowrap" title="ล้างค่าที่กรอกและหมุดบนแผนที่">🧹 ล้างค่า</button></div></div>` +
@@ -2703,8 +3120,7 @@
 
         for (let attempt = 0; attempt < 25; attempt++) {
             if (mySeq !== activePacketApplySeq) return;
-            let loggedIn = false;
-            try { loggedIn = localStorage.getItem('elec_app_logged_in') === 'true'; } catch (e) {}
+            const loggedIn = rawGetFault('elec_app_logged_in') === 'true';
             if (!loggedIn) { await new Promise((r) => setTimeout(r, 250)); continue; }
 
             window.switchTechMainTab?.('map');
@@ -2712,7 +3128,7 @@
             if (injectPage2ToolbarLocatorUI() && document.getElementById('scadaFaultKmInput')) {
                 if (window.PeaIdbStore?.isHydrating?.()) await window.PeaIdbStore.ready;
                 pullCloudCalibIntoLocal();
-                await toggleScadaFaultLocatorPanel(true);
+                await window.toggleScadaFaultLocatorPanel(true);
 
                 excludedNotPassIds.clear();
                 renderExcludedNotPassChips();
@@ -2776,8 +3192,7 @@
         if (dz && !dz.classList.contains('hidden') && dist115) dist115.value = val;
     }
 
-        function injectIndexTab1QuickLocatorBar() {
-        // ปิดการแสดงกล่อง "คำนวณจุดฟอลต์ 22kV:" ในแท็บ TR/TL หน้าหลัก (คงไว้เฉพาะปุ่มคำนวณในหน้าผัง SCADA)
+    function injectIndexTab1QuickLocatorBar() {
         document.getElementById('tab1FaultLocatorQuickBox')?.remove();
         if (typeof window.resetFaultForm === 'function' && !window.resetFaultForm.__faultKmHooked) {
             const origReset = window.resetFaultForm;
@@ -2844,9 +3259,13 @@
         if (typeof window.openScadaDiagramWorkspace === 'function') window.openScadaDiagramWorkspace();
         else window.open('page2.html?tab=map', '_blank');
 
+        const safeOrigin = getSafePostOrigin();
         setTimeout(() => {
             const ifr = document.getElementById('leftBrowserIframe');
-            const sendToFrame = () => { try { faultBc?.postMessage(pkt); } catch (e) {} try { ifr?.contentWindow?.postMessage(pkt, '*'); } catch (e) {} };
+            const sendToFrame = () => {
+                try { faultBc?.postMessage(pkt); } catch (e) {}
+                try { ifr?.contentWindow?.postMessage(pkt, safeOrigin); } catch (e) {}
+            };
             if (ifr) {
                 if (ifr.__faultLoadHandler) ifr.removeEventListener('load', ifr.__faultLoadHandler);
                 ifr.__faultLoadHandler = () => setTimeout(sendToFrame, 250);
@@ -2858,8 +3277,7 @@
 
     function syncAuthScopeState() {
         const curScope = getCurrentScopeKey();
-        let isLogged = false;
-        try { isLogged = localStorage.getItem('elec_app_logged_in') === 'true'; } catch (e) {}
+        const isLogged = rawGetFault('elec_app_logged_in') === 'true';
         const scopeChanged = Boolean(lastActiveScopeKey && curScope !== lastActiveScopeKey);
         const loginChanged = (isLogged !== lastKnownLoggedState);
 
@@ -2867,7 +3285,7 @@
             excludedNotPassIds.clear();
             renderExcludedNotPassChips();
             clearFaultLocatorOverlay();
-            if (!isLogged && panelOpen) toggleScadaFaultLocatorPanel(false);
+            if (!isLogged && panelOpen) window.toggleScadaFaultLocatorPanel(false);
         }
         lastActiveScopeKey = curScope;
         lastKnownLoggedState = isLogged;
@@ -2897,6 +3315,10 @@
     if (faultBc) faultBc.onmessage = (ev) => handleIncomingLocatorMessage(ev?.data);
     window.PeaCore?.onRealtimeChange?.((keys) => {
         if (!Array.isArray(keys)) return;
+        if (keys.includes('elec_app_current_group') || keys.includes('elec_app_current_role')) {
+            syncAuthScopeState();
+            return;
+        }
         if (keys.includes(STORAGE_KEY_TECH_LOC)) pullCloudCalibIntoLocal();
         if (panelOpen && (keys.includes(STORAGE_KEY_LABELS) || keys.includes(STORAGE_KEY_DELETED))) {
             populateFaultSourceDropdown();
@@ -2909,9 +3331,9 @@
         }
     });
 
-        Object.assign(window, {
+    Object.assign(window, {
         toggleScadaFaultLocatorPanel, executeFaultDistanceSearch, clearFaultLocatorOverlay,
-        openScadaFaultLocatorPanel: () => { injectPage2ToolbarLocatorUI(); return toggleScadaFaultLocatorPanel(true); },
+        openScadaFaultLocatorPanel: () => { injectPage2ToolbarLocatorUI(); return window.toggleScadaFaultLocatorPanel(true); },
         runScadaFaultLocatorSearch: () => { injectPage2ToolbarLocatorUI(); return executeFaultDistanceSearch(0, 'auto'); },
         openScadaFaultLocatorFromTab1: triggerFaultLocatorFromMainForm,
         resetFaultLocatorInputs, clearQuickFaultLocatorFromMainForm,
@@ -2926,7 +3348,7 @@
 
     function initFaultLocatorModule() {
         lastActiveScopeKey = getCurrentScopeKey();
-        try { lastKnownLoggedState = localStorage.getItem('elec_app_logged_in') === 'true'; } catch (e) {}
+        lastKnownLoggedState = rawGetFault('elec_app_logged_in') === 'true';
         pullCloudCalibIntoLocal();
         injectFaultLocatorStyles(); hookLeafletInstance(); hookRoleChangeCleanup(); injectIndexTab1QuickLocatorBar();
         if (document.getElementById('techMainApp')) {
@@ -2942,4 +3364,4 @@
     if (document.readyState === 'loading') window.addEventListener('DOMContentLoaded', initFaultLocatorModule);
     else initFaultLocatorModule();
 })();
-// ==================== จบไฟล์ scada-fault-locator.js (v3.5) ====================
+// ==================== จบไฟล์ scada-fault-locator.js (v3.6.2) ====================
