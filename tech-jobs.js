@@ -1,12 +1,16 @@
 // ============================================================================
-// 🛠️⚡ PEA SMART GRID — TECH WORKFORCE & REPAIR JOBS ENGINE v6.5 (tech-jobs.js)
+// 🛠️⚡ PEA SMART GRID — TECH WORKFORCE & REPAIR JOBS ENGINE v6.9 (tech-jobs.js)
 // ระบบจัดการใบงานซ่อม นำทางเรียลไทม์ สั่งปิดงานด้วยเสียง และส่งค่าเข้าใบมิเตอร์อัตโนมัติ (page2.html)
-// พาทที่ 1 / 2 : Global State, Meter Form Bridge, Auth, Sound, GPS, Nav & Cloud Merge
+// รองรับ Multi-Node 40 กฟส. + เพดาน 500 ใบงาน (ล็อกงานค้าง 100%) + ซิงค์ล้างยอดงานเสร็จสิ้นเป็น 0
+// พาทที่ 1 / 3 : Global State, Strict GMT+7 Time, Meter Form Bridge, Auth, Sound & GPS
 // ============================================================================
 (function () {
     'use strict';
 
     const Core = window.PeaCore;
+    const MAX_TECH_JOBS_CAP = Number(Core?.MAX_JOBS_PER_TYPE) || 500;
+    const TECH_CARDS_PAGE_SIZE = 80; // แบ่งวาดการ์ดทีละ 80 ใบเพื่อให้มือถือลื่นไหลแม้สะสมครบ 500 ใบ
+
     const VIEWER_LOCK_MSG = '🔒 สิทธิ์ผู้สำรวจ: ดูข้อมูลอย่างเดียว ไม่สามารถเพิ่ม แก้ไข หรือลบข้อมูลได้';
     const LEGACY_GOOGLE_METER_LINK = 'https://docs.google.com/forms/d/e/1FAIpQLSfBsBdIcZRKR5N9I4rCuBLEhIIWIuKCsiUbsa83DmKnNUPZZQ/viewform?pli=1&pli=1';
     const SHORT_URL_COORD_CACHE_KEY = 'elec_job_shortlink_coords_cache_v1';
@@ -15,6 +19,8 @@
     const CANCELLED_JOB_NAV_KEY = 'elec_cancelled_job_nav_map';
     const CANCELLED_EQUIP_NAV_KEY = 'elec_cancelled_equip_nav_map';
     const PM_LOC_PREFIX = '__PM_SCHEDULE__';
+    const CALIB_LOC_PREFIX = '__FAULT_CALIB__';
+    const JOB_RESET_META_PREFIX = Core?.JOB_RESET_META_PREFIX || '__JOB_RESET_META__';
     const MAX_CANCEL_NAV_AGE_MS = 7 * 24 * 60 * 60 * 1000;
     const MAX_EQUIP_NAV_AGE_MS = 6 * 60 * 60 * 1000;
 
@@ -29,6 +35,7 @@
     };
 
     // ประกาศตัวแปรสถานะทั้งหมดไว้ต้น IIFE ป้องกัน Temporal Dead Zone (TDZ) 100%
+    let authSessionEpoch = 0;
     let lastTechLoginTimestamp = 0;
     let currentEditingJobKey = null;
     let currentEditingJobType = 'outage';
@@ -37,7 +44,16 @@
     let isSyncingNow = false;
     let syncTickCounter = 0;
     let lastIdleHeartbeatWriteMs = 0;
+    let lastCloudSyncDoneAtMs = 0;
+    let busyRetryTimerId = null;
+    let lastObservedTechResetMs = 0;
     let lastRenderedCardsSignature = '';
+    let techVisibleCardLimit = TECH_CARDS_PAGE_SIZE;
+
+    let lastPushedPinsSignature = '';
+    const dirtyJobKeysForDelta = new Set();
+    const runtimeWorkerUrlOverrides = {};
+    let pushAllJobsToCloud = async () => false;
 
     let sharedTechAudioCtx = null;
     let isSoundAlertEnabled = localStorage.getItem('elec_tech_sound_enabled') !== 'false';
@@ -61,6 +77,9 @@
     let autoSubmitVoiceTimer = null;
     let isSubmittingTechReport = false;
     let hasBootstrappedTechJobs = false;
+    let modalStagedPhotos = [];
+    let initialModalPhotoIds = new Set();
+    let xlsxLoadingPromise = null;
 
     let repairJobsMap = null;
     let repairJobsMarkersLayer = null;
@@ -76,15 +95,162 @@
     let suppressMapAutoFitUntilMs = 0;
     let isUpgradingShortLinks = false;
 
-    function normTechGrp(raw) {
-        if (typeof window.normalizePeaGroupName === 'function') return window.normalizePeaGroupName(raw);
-        return String(raw || '').trim().replace(/\s+/g, ' ').replace(/^(กฟ[สฟจตอ])\.?\s+/, '$1.').replace(/^(กฟ[สฟจตอ])(?![.\s])/, '$1.');
+    // ========================================================================
+    // 0. ฟังก์ชันพื้นฐานจัดการเวลา GMT+7, การกรองสาขา & แนบสิทธิ์ Multi-Node
+    // ========================================================================
+    function markJobDirtyForPush(rawKey) {
+        if (rawKey) dirtyJobKeysForDelta.add(String(rawKey));
+        localStorage.setItem('elec_tech_has_pending_push', 'true');
     }
 
-        const CALIB_LOC_PREFIX = '__FAULT_CALIB__';
+    function normTechGrp(raw) {
+        if (typeof window.normalizePeaGroupName === 'function') return window.normalizePeaGroupName(raw);
+        let g = String(raw || '').trim().replace(/\s+/g, ' ');
+        if (!g || g.toLowerCase() === 'admin' || g.toUpperCase() === 'ALL' || g === '__ADMIN_ALL__') return '';
+        g = g.replace(/^(กฟ[ก-ฮ]{1,2})\.\s+/, '$1.').replace(/^(กฟ[สฟจตอยภผกนฉ])\s+/, '$1.').replace(/^(กฟ[สฟจตอยภผกนฉ])(?![.\s]|[ก-ฮ]\.|$)/, '$1.');
+        return g.trim();
+    }
+
+    function isJobVisibleInCurrentTechView(item) {
+        if (!item || !canCurrentUserSeeJob(item)) return false;
+        if (isCurrentUserAdmin()) {
+            const selGrp = normTechGrp(localStorage.getItem('elec_app_current_group') || '');
+            if (selGrp) {
+                const itemGrp = normTechGrp(getJobGroupName(item) || 'กฟส.บึง') || 'กฟส.บึง';
+                return itemGrp === selGrp;
+            }
+        }
+        return true;
+    }
+
+    function getStoredTechAuthPair() {
+        return {
+            authUser: (localStorage.getItem('elec_app_current_user') || '').trim(),
+            authToken: (localStorage.getItem('elec_app_session_token') || '').trim()
+        };
+    }
+
+    function resolveTechApiUrlForBranch(branchOpt = '') {
+        const cleanBr = normTechGrp(branchOpt || '');
+        const baseApi = getActiveCloudApiUrl(false);
+        if (!cleanBr) {
+            const myBr = !isCurrentUserAdmin() ? normTechGrp(getCurrentUserGroup() || '') : normTechGrp(localStorage.getItem('elec_app_current_group') || '');
+            if (myBr && runtimeWorkerUrlOverrides[myBr]) return runtimeWorkerUrlOverrides[myBr];
+            return baseApi;
+        }
+        if (runtimeWorkerUrlOverrides[cleanBr]) return runtimeWorkerUrlOverrides[cleanBr];
+        const cachedWorker = Core.getWorkerUrlForGroupFromCache?.(cleanBr);
+        if (cachedWorker && /^https:\/\/script\.google\.com\//i.test(cachedWorker)) {
+            return cachedWorker;
+        }
+        return baseApi;
+    }
+
+    function handleCloudNodeRoutingSignals(data, requestedBranch = '') {
+        if (!data || typeof data !== 'object') return 'ok';
+        if (data.groupNodes && typeof data.groupNodes === 'object') {
+            try { localStorage.setItem('elec_group_nodes_map', JSON.stringify(data.groupNodes)); } catch (e) {}
+            Core.updateGroupNodesCache?.(data.groupNodes);
+            Object.entries(data.groupNodes).forEach(([g, info]) => {
+                const ng = normTechGrp(g);
+                if (ng && info?.customWebAppUrl) runtimeWorkerUrlOverrides[ng] = String(info.customWebAppUrl).trim();
+            });
+        }
+        if (data.targetApiUrl && /^https:\/\/script\.google\.com\//i.test(data.targetApiUrl)) {
+            const br = normTechGrp(requestedBranch || getCurrentUserGroup() || localStorage.getItem('elec_app_current_group') || '');
+            if (br) runtimeWorkerUrlOverrides[br] = String(data.targetApiUrl).trim();
+        }
+        if (data.unauthorized === true) {
+            if (localStorage.getItem('elec_app_logged_in') === 'true' && (Date.now() - lastTechLoginTimestamp > 5000)) {
+                authSessionEpoch++;
+                stopRealtimeGpsWatch();
+                ['elec_app_logged_in', 'elec_app_session_token'].forEach(k => localStorage.removeItem(k));
+                checkTechAuth();
+                showToast('🔒 เซสชันหมดอายุหรือสิทธิ์ถูกเปลี่ยนแปลง กรุณาเข้าสู่ระบบใหม่');
+            }
+            return 'unauthorized';
+        }
+        if (data.wrongNode === true) {
+            Core.invalidateSheetCaches?.();
+            return 'wrongNode';
+        }
+        if (data.busy === true || data.code === 'SERVER_BUSY') {
+            scheduleShortBusyRetry();
+            return 'busy';
+        }
+        return 'ok';
+    }
+
+    function scheduleShortBusyRetry() {
+        if (busyRetryTimerId) return;
+        busyRetryTimerId = setTimeout(() => {
+            busyRetryTimerId = null;
+            if (localStorage.getItem('elec_app_logged_in') !== 'true' || !navigator.onLine) return;
+            if (localStorage.getItem('elec_tech_has_pending_push') === 'true' && !isViewerRole()) {
+                pushAllJobsToCloud(true);
+            } else {
+                syncJobsFromCloud(true);
+            }
+        }, 3200 + Math.floor(Math.random() * 1800));
+    }
+
+    // แปลงเวลาทุกชนิดให้ยึดเขตเวลาไทย GMT+7 ตรงกับ Code.gs 100% ป้องกันบั๊กเทียบ String ISO ผิดพลาด
+    function parseTechDateTimeMs(rawStr) {
+        if (!rawStr || rawStr === true) return 0;
+        if (typeof rawStr === 'number') return isNaN(rawStr) ? 0 : rawStr;
+        const s = String(rawStr).trim();
+        if (!s || s === '-') return 0;
+        if (/^\d{11,15}$/.test(s)) return Number(s);
+
+        const th = s.match(/^(\d{1,2})[\/\-](\d{1,2})[\/\-](\d{4})(?:\s+(\d{1,2})[:.](\d{1,2})(?:[:.](\d{1,2}))?(?:\.(\d+))?)?/);
+        if (th) {
+            let yr = parseInt(th[3], 10) || 2569;
+            if (yr > 2400) yr -= 543;
+            const msSub = th[7] ? parseInt((th[7] + '00').substring(0, 3), 10) : 0;
+            const ms = Date.UTC(
+                yr, (parseInt(th[2], 10) || 1) - 1, parseInt(th[1], 10) || 1,
+                parseInt(th[4] || '0', 10), parseInt(th[5] || '0', 10), parseInt(th[6] || '0', 10), msSub || 0
+            ) - (7 * 3600 * 1000);
+            if (!isNaN(ms) && ms > 0) return ms;
+        }
+
+        const noTzIso = s.match(/^(\d{4})-(\d{1,2})-(\d{1,2})(?:[T\s](\d{1,2}):(\d{1,2})(?::(\d{1,2})(?:\.(\d{1,3}))?)?)?$/);
+        if (noTzIso) {
+            let yr2 = parseInt(noTzIso[1], 10);
+            if (yr2 > 2400) yr2 -= 543;
+            const msPart = noTzIso[7] ? parseInt((noTzIso[7] + '00').substring(0, 3), 10) : 0;
+            const ms2 = Date.UTC(
+                yr2, (parseInt(noTzIso[2], 10) || 1) - 1, parseInt(noTzIso[3], 10) || 1,
+                parseInt(noTzIso[4] || '0', 10), parseInt(noTzIso[5] || '0', 10), parseInt(noTzIso[6] || '0', 10), msPart || 0
+            ) - (7 * 3600 * 1000);
+            if (!isNaN(ms2) && ms2 > 0) return ms2;
+        }
+
+        const t = new Date(s).getTime();
+        return isNaN(t) ? 0 : t;
+    }
+
+    function isTsAtLeast(tsA, tsB) {
+        const msA = parseTechDateTimeMs(tsA);
+        const msB = parseTechDateTimeMs(tsB);
+        if (msA > 0 || msB > 0) return msA >= msB;
+        return String(tsA || '').trim() >= String(tsB || '').trim();
+    }
+
+    function isTsAfter(tsA, tsB) {
+        const msA = parseTechDateTimeMs(tsA);
+        const msB = parseTechDateTimeMs(tsB);
+        if (msA > 0 || msB > 0) return msA > msB;
+        return String(tsA || '').trim() > String(tsB || '').trim();
+    }
 
     function isSysRegistryLoc(k, loc) {
-        return !k || k === Core.REGISTRY_LOC_KEY || String(k).startsWith(PM_LOC_PREFIX) || String(k).startsWith(CALIB_LOC_PREFIX) || Boolean(loc && loc.isSystemRegistry);
+        return !k ||
+               k === Core.REGISTRY_LOC_KEY ||
+               String(k).startsWith(PM_LOC_PREFIX) ||
+               String(k).startsWith(CALIB_LOC_PREFIX) ||
+               String(k).startsWith(JOB_RESET_META_PREFIX) ||
+               Boolean(loc && loc.isSystemRegistry);
     }
 
     function escJsAttr(s) {
@@ -174,7 +340,7 @@
         };
     }
 
-        function makeTechShortJobId(dateTimeSaved) {
+    function makeTechShortJobId(dateTimeSaved) {
         const s = String(dateTimeSaved || '').trim();
         if (!s || s === '-') return '';
         const m = s.match(/^(\d{1,2})\/(\d{1,2})\/(\d{4})\s+(\d{1,2})[:.](\d{1,2})(?:[:.](\d{1,2}))?(?:\.(\d+))?$/);
@@ -191,16 +357,32 @@
         }
         return 'k' + (h >>> 0).toString(36);
     }
-    
-        function generateRandomTechMeterKey() {
+
+    function generateRandomTechMeterKey() {
         const chars = 'abcdefghjkmnpqrstuvwxyz23456789';
         const arr = new Uint8Array(6);
         if (window.crypto?.getRandomValues) window.crypto.getRandomValues(arr);
-        else
-            for (let i = 0; i < 6; i++) arr[i] = Math.floor(Math.random() * 256);
+        else for (let i = 0; i < 6; i++) arr[i] = Math.floor(Math.random() * 256);
         return Array.from(arr, b => chars[b % chars.length]).join('');
     }
-    
+
+    // สร้างรหัสเข้าถึงใบมิเตอร์อัตโนมัติและสั่งซิงค์ขึ้น Cloud ทันทีหากใบงานยังไม่มี meterKey (ป้องกันลิงก์เปิดต่อแล้วติด Forbidden)
+    function ensureOutageJobHasMeterKey(jobKey) {
+        if (!jobKey || isViewerRole()) return null;
+        const list = JSON.parse(localStorage.getItem('elecReportsComplete_all') || '[]');
+        const idx = list.findIndex(i => i?.dateTimeSaved === jobKey);
+        if (idx === -1) return null;
+        const item = list[idx];
+        if (!item.meterKey || item.meterKey === '-') {
+            item.meterKey = generateRandomTechMeterKey();
+            localStorage.setItem('elecReportsComplete_all', JSON.stringify(list));
+            markJobDirtyForPush(jobKey);
+            Core.unlockCloudWrite(15000);
+            pushAllJobsToCloud(true);
+        }
+        return item;
+    }
+
     function buildTechMeterFormUrl(item, jobKey, liveOverrides = null, forExternalLine = false) {
         const baseUrl = getTechMeterFormBaseUrl();
         if (!baseUrl || /docs\.google\.com\/forms/i.test(baseUrl)) return baseUrl || 'meter-form.html';
@@ -209,7 +391,7 @@
         const grp = normTechGrp(getJobGroupName(item) || getCurrentUserGroup() || 'กฟส.บึง') || 'กฟส.บึง';
         const mKey = (item?.meterKey && item.meterKey !== '-') ? String(item.meterKey).trim() : '';
         const keyParam = mKey ? `&k=${encodeURIComponent(mKey)}` : '';
-        
+
         let grpParam = '';
         if (grp !== 'กฟส.บึง') {
             try {
@@ -219,7 +401,7 @@
                 grpParam = '&grp=' + btoa(bin).replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, '');
             } catch (e) {}
         }
-        
+
         if (liveOverrides && Object.values(liveOverrides).some(v => v && String(v).trim())) {
             const effRep = getEffectiveJobReport(item, jobKey, readClosedReg()) || {};
             const addrMeta = extractTechMeterMetaFromText(item?.address || '');
@@ -252,19 +434,29 @@
         const extParam = forExternalLine ? '&openExternalBrowser=1' : '';
         return shortId ? `${cleanBase}?i=${shortId}${keyParam}${grpParam}${extParam}` : cleanBase;
     }
-    
+
     function openTechMeterFormByKey(key, jobType = 'outage') {
         if (isViewerRole()) { showToast(VIEWER_LOCK_MSG); return; }
-        const sk = jobType === 'fault' ? 'fault_reports_all' : 'elecReportsComplete_all';
-        const item = JSON.parse(localStorage.getItem(sk) || '[]').find(i => (jobType === 'fault' ? i?.timestamp : i?.dateTimeSaved) === key);
+        let item = null;
+        if (jobType === 'outage') {
+            item = ensureOutageJobHasMeterKey(key);
+        } else {
+            item = JSON.parse(localStorage.getItem('fault_reports_all') || '[]').find(i => i?.timestamp === key);
+        }
         if (!item) { showToast('⚠️ ไม่พบข้อมูลใบงานนี้'); return; }
         window.open(buildTechMeterFormUrl(item, key, null), '_blank');
     }
-    
+
     function openTechMeterFormFromModal() {
         if (isViewerRole()) { showToast(VIEWER_LOCK_MSG); return; }
-        const sk = currentEditingJobType === 'fault' ? 'fault_reports_all' : 'elecReportsComplete_all';
-        const item = JSON.parse(localStorage.getItem(sk) || '[]').find(i => (currentEditingJobType === 'fault' ? i?.timestamp : i?.dateTimeSaved) === currentEditingJobKey) || {};
+        let item = null;
+        if (currentEditingJobType === 'outage' && currentEditingJobKey) {
+            item = ensureOutageJobHasMeterKey(currentEditingJobKey);
+        } else {
+            const sk = currentEditingJobType === 'fault' ? 'fault_reports_all' : 'elecReportsComplete_all';
+            item = JSON.parse(localStorage.getItem(sk) || '[]').find(i => (currentEditingJobType === 'fault' ? i?.timestamp : i?.dateTimeSaved) === currentEditingJobKey);
+        }
+        item = item || {};
         const liveOverrides = {
             realCause: (document.getElementById('techCauseInput')?.value || '').trim(),
             actionTaken: (document.getElementById('techActionInput')?.value || '').trim(),
@@ -273,18 +465,18 @@
         };
         window.open(buildTechMeterFormUrl(item, currentEditingJobKey, liveOverrides), '_blank');
     }
-    
+
     function pruneNavCancelMap(rawObj, keepIso = false) {
         if (!rawObj || typeof rawObj !== 'object') return {};
         const now = Date.now();
         const entries = Object.entries(rawObj)
             .map(([k, v]) => {
-                const ms = typeof v === 'number' ? v : (/^\d+$/.test(String(v || '')) ? Number(v) : (new Date(v || 0).getTime() || 0));
+                const ms = parseTechDateTimeMs(v);
                 return [k, v, ms];
             })
             .filter(([k, , ms]) => Boolean(k) && ms > 0 && (now - ms <= MAX_CANCEL_NAV_AGE_MS))
             .sort((a, b) => b[2] - a[2])
-            .slice(0, 150)
+            .slice(0, 250)
             .map(([k, v, ms]) => [k, keepIso ? (typeof v === 'string' && v.includes('T') ? v : new Date(ms).toISOString()) : ms]);
         return Object.fromEntries(entries);
     }
@@ -300,7 +492,7 @@
         return fallbackMatch ? fallbackMatch[0].replace(/[^\d+]/g, '') : '';
     }
 
-        function normalizeCoordPairToMapsUrl(rawVal) {
+    function normalizeCoordPairToMapsUrl(rawVal) {
         const s = String(rawVal || '').trim();
         if (!s || s === '-') return s;
         if (/^https?:\/\//i.test(s)) return s;
@@ -317,11 +509,11 @@
         }
         return s;
     }
-    
+
     function getEffectiveJobReport(item, jobKey, closedReg) {
         if (item?.techReport && !isAutoGeneratedFakeClosure(item.techReport)) return item.techReport;
         const cRep = jobKey ? closedReg[jobKey] : null;
-        if (cRep && !isAutoGeneratedFakeClosure(cRep) && (!item?.reopenedAt || (cRep.updatedAt && cRep.updatedAt > item.reopenedAt))) {
+        if (cRep && !isAutoGeneratedFakeClosure(cRep) && (!item?.reopenedAt || (cRep.updatedAt && isTsAfter(cRep.updatedAt, item.reopenedAt)))) {
             return cRep;
         }
         return null;
@@ -351,7 +543,7 @@
     });
 
     // ========================================================================
-    // 1. ระบบล็อกอินหน้าช่าง, จัดการสิทธิ์ (RBAC) & สถานะออนไลน์สำหรับ Admin
+    // 1. ระบบล็อกอินหน้าช่าง, สลับสาขาแอดมิน (40 กฟส.) & สถานะออนไลน์
     // ========================================================================
     function syncTechLoginVisibility() {
         const loginEl = document.getElementById('techLoginScreen');
@@ -363,6 +555,7 @@
         if (!isLogged) {
             const eqBanner = document.getElementById('pea-equip-nav-banner');
             if (eqBanner) eqBanner.style.display = 'none';
+            document.getElementById('techAdminBranchBar')?.remove();
         } else if (repairJobsMap) {
             setTimeout(() => repairJobsMap.invalidateSize(), 120);
         }
@@ -380,6 +573,66 @@
             return;
         }
         window.location.href = 'index.html';
+    }
+
+    function getAllKnownBranchesForTechAdmin() {
+        const set = new Set(['กฟส.บึง']);
+        getParsedUserAccounts().forEach(a => { const g = normTechGrp(getUserGroupName(a.username)); if (g) set.add(g); });
+        getValidSystemGroupsSet().forEach(g => { const ng = normTechGrp(g); if (ng) set.add(ng); });
+        try {
+            const gMap = JSON.parse(localStorage.getItem('elec_group_nodes_map') || '{}');
+            Object.keys(gMap || {}).forEach(g => { const ng = normTechGrp(g); if (ng) set.add(ng); });
+        } catch (e) {}
+        return Array.from(set).sort((a, b) => a.localeCompare(b, 'th'));
+    }
+
+    function onTechAdminBranchChange(selectedGrp) {
+        if (!isCurrentUserAdmin()) return;
+        const clean = normTechGrp(selectedGrp || '');
+        localStorage.setItem('elec_app_current_group', clean);
+        Core.invalidateSheetCaches?.();
+        cachedCloudJobs = [];
+        hasLoadedCloudBaseline = false;
+        knownPendingJobKeys.clear();
+        hasInitializedPendingBaseline = false;
+        techVisibleCardLimit = TECH_CARDS_PAGE_SIZE;
+        lastRenderedCardsSignature = '';
+        lastRepairJobsSignature = '';
+        lastAutoFittedCoordsSig = '';
+        renderJobCards(true);
+        syncJobsFromCloud(false);
+        showToast(clean ? `🏢 สลับมุมมองหน้าช่างเป็น: ${clean}` : '👑 แสดงข้อมูลรวมทุกสาขาทั้งหมด');
+    }
+
+    function injectTechAdminBranchBar() {
+        const existing = document.getElementById('techAdminBranchBar');
+        if (!isCurrentUserAdmin() || localStorage.getItem('elec_app_logged_in') !== 'true') {
+            existing?.remove();
+            return;
+        }
+        const topGradientBox = document.querySelector('#techMainApp .bg-gradient-to-r');
+        if (!topGradientBox) return;
+
+        let bar = existing;
+        if (!bar) {
+            bar = document.createElement('div');
+            bar.id = 'techAdminBranchBar';
+            bar.className = 'mt-2 bg-slate-900/40 border border-amber-300/40 rounded-xl px-2.5 py-1.5 flex items-center justify-between gap-2 text-xs';
+            topGradientBox.appendChild(bar);
+        }
+
+        const groups = getAllKnownBranchesForTechAdmin();
+        const curSel = normTechGrp(localStorage.getItem('elec_app_current_group') || '');
+        const sig = `${curSel}::${groups.join('|')}`;
+        if (bar.dataset.sig !== sig) {
+            bar.dataset.sig = sig;
+            const opts = `<option value="" ${!curSel ? 'selected' : ''}>👑 มุมมองแอดมิน: รวมทุกสาขาทั้งหมด</option>` +
+                groups.map(g => {
+                    const ext = Boolean(runtimeWorkerUrlOverrides[g] || Core.getWorkerUrlForGroupFromCache?.(g));
+                    return `<option value="${escapeHtmlStr(g)}" ${curSel === g ? 'selected' : ''}>🏢 ${escapeHtmlStr(g)}${ext ? ' (โหนดแยก)' : ''}</option>`;
+                }).join('');
+            bar.innerHTML = `<span class="text-[11px] font-bold text-amber-200 shrink-0">🏢 สาขา:</span><select onchange="onTechAdminBranchChange(this.value)" class="flex-1 min-w-0 px-2 py-1 rounded-lg bg-white text-slate-800 font-bold text-xs border border-amber-300 focus:outline-none">${opts}</select>`;
+        }
     }
 
     function updateRoleNavigationUI() {
@@ -427,6 +680,8 @@
                 }
             }
         }
+        injectTechAdminBranchBar();
+        if (typeof injectTechResetArchiveButton === 'function') injectTechResetArchiveButton();
         updateTechOnlineCountUI();
         if (typeof window.__onScadaRoleUpdated === 'function') window.__onScadaRoleUpdated();
     }
@@ -466,7 +721,7 @@
         let modal = document.getElementById('techOnlineModal');
         if (!modal) {
             modal = document.createElement('div'); modal.id = 'techOnlineModal';
-            modal.className = 'fixed inset-0 bg-slate-900/60 hidden z-[190] flex items-center justify-center p-3 backdrop-blur-sm';
+            modal.className = 'fixed inset-0 bg-slate-900/60 hidden z-[1280] flex items-center justify-center p-3 backdrop-blur-sm';
             modal.innerHTML = `<div class="bg-white rounded-2xl shadow-2xl w-full max-w-md overflow-hidden flex flex-col max-h-[85vh]"><div class="px-4 py-3 bg-gradient-to-r from-teal-700 to-emerald-600 text-white flex justify-between items-center"><h3 class="font-bold text-sm flex items-center gap-2"><span class="w-2.5 h-2.5 rounded-full bg-emerald-300 animate-ping"></span><span>สถานะผู้ใช้งานออนไลน์ (เฉพาะ Admin)</span></h3><button type="button" onclick="document.getElementById('techOnlineModal').classList.add('hidden')" class="text-white/80 hover:text-white text-xl font-bold leading-none">&times;</button></div><div class="px-4 py-2 bg-emerald-50 border-b border-emerald-100 flex justify-between items-center text-[11px] text-emerald-800 font-semibold"><span id="techOnlineSummaryText">กำลังตรวจสอบ...</span><button type="button" onclick="syncJobsFromCloud(false)" class="text-teal-700 hover:underline font-bold">🔄 ซิงค์สถานะ</button></div><div id="techOnlineListContainer" class="p-3.5 overflow-y-auto space-y-2 flex-1 bg-slate-50"></div><div class="p-3 bg-white border-t flex justify-end"><button type="button" onclick="document.getElementById('techOnlineModal').classList.add('hidden')" class="px-4 py-1.5 bg-slate-100 hover:bg-slate-200 text-slate-700 rounded-xl text-xs font-bold transition">ปิดหน้าต่าง</button></div></div>`;
             document.body.appendChild(modal);
         }
@@ -491,8 +746,6 @@
         }).join('');
     }
 
-    let authSessionEpoch = 0;
-
     async function handleTechLogin() {
         const u = document.getElementById('techUsername')?.value.trim() || '';
         const p = document.getElementById('techPassword')?.value.trim() || '';
@@ -506,10 +759,12 @@
             const data = await Core.verifyLoginOnServer(u, p);
             if (data?.status === 'ok' && data.authenticated && data.user) {
                 lastTechLoginTimestamp = Date.now();
+                handleCloudNodeRoutingSignals(data, data.user.group || '');
                 if (document.getElementById('techUsername')) document.getElementById('techUsername').value = '';
                 if (document.getElementById('techPassword')) document.getElementById('techPassword').value = '';
                 cachedCloudJobs = [];
                 hasLoadedCloudBaseline = false;
+                techVisibleCardLimit = TECH_CARDS_PAGE_SIZE;
                 lastRenderedCardsSignature = '';
                 lastRepairJobsSignature = '';
                 lastAutoFittedCoordsSig = '';
@@ -518,11 +773,11 @@
                 checkTechAuth();
                 await syncJobsFromCloud(false);
                 initTechGpsTracker();
-                renderJobCards();
+                renderJobCards(true);
                 setTimeout(upgradeRepairJobsShortLinks, 800);
                 showToast(`🔓 ยินดีต้อนรับคุณ ${formatTechDisplayName(data.user.username)}`);
             } else {
-                showToast('❌ รหัสพนักงานหรือรหัสผ่านไม่ถูกต้อง');
+                showToast(data?.message || '❌ รหัสพนักงานหรือรหัสผ่านไม่ถูกต้อง');
             }
         } catch (err) {
             showToast('⚠️ ไม่สามารถเชื่อมต่อเซิร์ฟเวอร์ตรวจสอบรหัสผ่านได้');
@@ -533,13 +788,18 @@
 
     function handleTechLogout() {
         authSessionEpoch++;
-        if (typeof window.toggleScadaSimMode === 'function' && Core.simSandbox.active) window.toggleScadaSimMode(false, true);
+        if (busyRetryTimerId) { clearTimeout(busyRetryTimerId); busyRetryTimerId = null; }
+        if (typeof window.toggleScadaSimMode === 'function' && Core.simSandbox?.active) window.toggleScadaSimMode(false, true);
         if (isRepairMapFullscreen && typeof toggleRepairJobsMapFullscreen === 'function') toggleRepairJobsMapFullscreen();
         if (typeof window.__stopScadaMapRoute === 'function') { try { window.__stopScadaMapRoute(true); } catch (e) {} }
+
+        // เก็บข้อมูลยืนยันตัวตนก่อนล้าง localStorage เพื่อให้ Beacon ออฟไลน์ผ่านการตรวจสิทธิ์ของ Code.gs
         const curUser = (localStorage.getItem('elec_app_current_user') || '').trim();
+        const wasToken = (localStorage.getItem('elec_app_session_token') || '').trim();
         const curGrp = normTechGrp(getCurrentUserGroup() || 'กฟส.บึง') || 'กฟส.บึง';
         const wasRole = localStorage.getItem('elec_app_current_role') || 'user';
         const wasViewer = isViewerRole();
+        const activeLogoutEndpoint = resolveTechApiUrlForBranch(curGrp);
 
         stopActiveVoiceSession();
         stopRealtimeGpsWatch();
@@ -550,37 +810,60 @@
         lastKnownTechCoords = null;
         cachedCloudJobs = [];
         hasLoadedCloudBaseline = false;
+        techVisibleCardLimit = TECH_CARDS_PAGE_SIZE;
         knownPendingJobKeys.clear();
         hasInitializedPendingBaseline = false;
         lastRenderedCardsSignature = '';
         lastRepairJobsSignature = '';
         lastAutoFittedCoordsSig = '';
 
-        let snapshotLocs = null;
+        const logoutOnlyLocs = {};
         if (curUser) {
             const locMap = getTechLocationsMap(), nowIso = new Date().toISOString();
             Object.keys(locMap).forEach(k => {
                 if (!isSysRegistryLoc(k, locMap[k]) && (isSameTechPerson(k, curUser) || isSameTechPerson(locMap[k]?.username, curUser))) {
-                    locMap[k] = { ...locMap[k], isOnline: false, gpsDisabled: true, lat: null, lon: null, lastSeenAt: nowIso, updatedAt: nowIso };
+                    const offEntry = { ...locMap[k], isOnline: false, gpsDisabled: true, lat: null, lon: null, lastSeenAt: nowIso, updatedAt: nowIso };
+                    locMap[k] = offEntry;
+                    logoutOnlyLocs[k] = offEntry;
                 }
             });
             localStorage.setItem('elec_tech_locations_map', JSON.stringify(locMap));
-            snapshotLocs = locMap;
         }
 
         if (typeof updateMyTechMarkerOnRepairMap === 'function') updateMyTechMarkerOnRepairMap();
         checkTechAuth();
         showToast('🔒 ออกจากระบบเรียบร้อยแล้ว');
 
-        if (curUser && snapshotLocs && navigator.onLine && !wasViewer) {
+        if (curUser && wasToken && Object.keys(logoutOnlyLocs).length > 0 && navigator.onLine && !wasViewer && activeLogoutEndpoint) {
             const nowIso = new Date().toISOString();
-            const targetUrl = `${getActiveCloudApiUrl()}?group=${encodeURIComponent(curGrp)}&role=${encodeURIComponent(wasRole)}`;
+            const sep = activeLogoutEndpoint.includes('?') ? '&' : '?';
+            const targetUrl = `${activeLogoutEndpoint}${sep}group=${encodeURIComponent(curGrp)}&role=${encodeURIComponent(wasRole)}&authUser=${encodeURIComponent(curUser)}&authToken=${encodeURIComponent(wasToken)}`;
             Core.unlockCloudWrite(15000);
             fetch(targetUrl, {
-                method: 'POST', headers: { 'Content-Type': 'text/plain;charset=utf-8' },
+                method: 'POST',
+                keepalive: true,
+                headers: { 'Content-Type': 'text/plain;charset=utf-8' },
                 body: JSON.stringify({
-                    action: 'patchDelta', group: curGrp, upsertedJobs: [], removedJobKeys: [],
-                    techLocDelta: { id: 'TECH_LOC_REGISTRY', jobType: 'tech_loc', dateTimeSaved: 'TECH_LOC_REGISTRY', techLocations: snapshotLocs, _keepBackups: true, _keepPins: true, _keepDelPins: true, _keepAuditLogs: true, updatedAt: nowIso }
+                    action: 'patchDelta',
+                    group: curGrp,
+                    authUser: curUser,
+                    authToken: wasToken,
+                    ramOnly: true,
+                    upsertedJobs: [],
+                    removedJobKeys: [],
+                    techLocDelta: {
+                        id: 'TECH_LOC_REGISTRY',
+                        jobType: 'tech_loc',
+                        dateTimeSaved: 'TECH_LOC_REGISTRY',
+                        techLocations: logoutOnlyLocs,
+                        closedJobsMap: {},
+                        deletedJobsMap: {},
+                        _keepBackups: true,
+                        _keepPins: true,
+                        _keepDelPins: true,
+                        _keepAuditLogs: true,
+                        updatedAt: nowIso
+                    }
                 })
             }).catch(() => {});
         }
@@ -652,7 +935,7 @@
 
         outages.forEach(item => {
             const jk = item?.dateTimeSaved;
-            if (!jk || delReg[jk] || !canCurrentUserSeeJob(item)) return;
+            if (!jk || delReg[jk] || !isJobVisibleInCurrentTechView(item)) return;
             const rep = getEffectiveJobReport(item, jk, closedReg);
             if (rep && String(rep.status || '').includes('เสร็จสิ้น')) return;
             const k = 'O_' + jk; currentKeys.add(k);
@@ -663,7 +946,7 @@
         });
         faults.forEach(item => {
             const jk = item?.timestamp;
-            if (!jk || delReg[jk] || !canCurrentUserSeeJob(item)) return;
+            if (!jk || delReg[jk] || !isJobVisibleInCurrentTechView(item)) return;
             const rep = getEffectiveJobReport(item, jk, closedReg);
             if (rep && String(rep.status || '').includes('เสร็จสิ้น')) return;
             const k = 'F_' + jk; currentKeys.add(k);
@@ -769,7 +1052,7 @@
                 recordCurrentTechGpsLocation(pos.coords.latitude, pos.coords.longitude);
                 resumeMyActiveJobNavWatchIfNeeded();
                 renderJobCards();
-                pushAllJobsToCloud(true);
+                pushAllJobsToCloud(false);
                 if (showFeedback) showToast('🟢 จับพิกัด GPS ปัจจุบันสำเร็จ!');
             },
             () => { if (showFeedback) showToast('⚠️ ไม่สามารถดึงพิกัดได้ กรุณาเปิด Location ในเครื่อง'); },
@@ -784,6 +1067,7 @@
     }
 
     function captureCurrentTechGpsForModal() {
+        cancelVoiceAutoSubmit();
         const gpsInput = document.getElementById('techGpsInput');
         if (!navigator.geolocation) { showToast('⚠️ เบราว์เซอร์ไม่รองรับการดึงพิกัด GPS'); return; }
         showToast('⏳ กำลังดึงพิกัด GPS ปัจจุบัน...');
@@ -818,12 +1102,16 @@
         }
         const textBlob = `${item.techReport?.fieldGps || ''} ${item.gps || ''} ${item.address || ''} ${item.area || ''} ${item.weather || ''}`.trim();
         if (!textBlob) return null;
-                const direct = deepParseCoords(textBlob, false);
-        if (direct) return { lat: parseFloat(direct.lat), lon: parseFloat(direct.lon), isApproxTambon: false };
-        const mLbl = textBlob.match(/(?:lat(?:itude)?|ละติจูด)\s*[:：=]?\s*(-?\d{1,3}\.\d{3,})[\s,;\/|]*(?:long(?:itude)?|lon|lng|ลองจิจูด)\s*[:：=]?\s*\+?(-?\d{1,3}\.\d{3,})/i);
-        if (mLbl) return { lat: parseFloat(mLbl[1]), lon: parseFloat(mLbl[2]), isApproxTambon: false };
 
+        const direct = deepParseCoords(textBlob, false);
         if (direct) return { lat: parseFloat(direct.lat), lon: parseFloat(direct.lon), isApproxTambon: false };
+
+        const mLbl = textBlob.match(/(?:lat(?:itude)?|ละติจูด)\s*[:：=]?\s*(-?\d{1,3}\.\d{3,})[\s,;\/|]*(?:long(?:itude)?|lon|lng|ลองจิจูด)\s*[:：=]?\s*\+?(-?\d{1,3}\.\d{3,})/i);
+        if (mLbl) {
+            let la = parseFloat(mLbl[1]), lo = parseFloat(mLbl[2]);
+            if (la >= 95 && la <= 108 && lo >= 4 && lo <= 23) { const t = la; la = lo; lo = t; }
+            return { lat: la, lon: lo, isApproxTambon: false };
+        }
 
         const shortMatch = textBlob.match(/(?:https?:\/\/)?(?:maps\.app\.goo\.gl|goo\.gl\/maps)\/[A-Za-z0-9_-]+/i);
         if (shortMatch) {
@@ -858,7 +1146,7 @@
         Object.entries(locMap).forEach(([k, loc]) => {
             if (isSysRegistryLoc(k, loc) || !loc || loc.isOnline === false || loc.gpsDisabled || isNaN(parseFloat(loc.lat)) || isNaN(parseFloat(loc.lon)) || !loc.username) return;
             if (!isGpsTrackingEnabled && curUser && isSameTechPerson(loc.username, curUser)) return;
-            const seenMs = new Date(loc.lastSeenAt || loc.updatedAt || 0).getTime() || 0;
+            const seenMs = parseTechDateTimeMs(loc.lastSeenAt || loc.updatedAt);
             if (seenMs <= 0 || (nowMs - seenMs) > 180000) return;
             const accMatch = accounts.find(a => isUsernameMatchingAccount(loc.username, a.username));
             const effRole = accMatch ? accMatch.role : (loc.role || 'tech');
@@ -897,6 +1185,32 @@
         } catch (e) {}
         return calculateInstantRouteFallback(startCoord, destCoord);
     }
+    // ===== จบพาทที่ 1 / 3 ของไฟล์ tech-jobs.js (v6.9) =====
+        // ===== เริ่มพาทที่ 2 / 3 ของไฟล์ tech-jobs.js (v6.9 — วางต่อจากพาทที่ 1) =====
+    const dirtyTechLocKeys = new Set();
+
+    function buildAuthedTechRequestUrl(branchOpt = '', includeCacheBust = false) {
+        const rawUrl = resolveTechApiUrlForBranch(branchOpt);
+        if (!rawUrl) return '';
+        const { authUser, authToken } = getStoredTechAuthPair();
+        const role = localStorage.getItem('elec_app_current_role') || 'user';
+        const grp = isCurrentUserAdmin()
+            ? normTechGrp(branchOpt || localStorage.getItem('elec_app_current_group') || '')
+            : (normTechGrp(branchOpt || getCurrentUserGroup() || 'กฟส.บึง') || 'กฟส.บึง');
+        try {
+            const u = new URL(rawUrl, window.location.origin);
+            if (grp) u.searchParams.set('group', grp);
+            else u.searchParams.delete('group');
+            if (role) u.searchParams.set('role', role);
+            if (authUser) u.searchParams.set('authUser', authUser);
+            if (authToken) u.searchParams.set('authToken', authToken);
+            if (includeCacheBust) u.searchParams.set('t', String(Date.now()));
+            return u.toString();
+        } catch (e) {
+            const sep = rawUrl.includes('?') ? '&' : '?';
+            return `${rawUrl}${sep}group=${encodeURIComponent(grp)}${includeCacheBust ? '&t=' + Date.now() : ''}`;
+        }
+    }
 
     function stopRealtimeGpsWatch(onlyIfJobKey = null) {
         if (onlyIfJobKey && activeNavJobKey && activeNavJobKey !== onlyIfJobKey) return;
@@ -921,7 +1235,8 @@
         if (!item) { stopRealtimeGpsWatch(); return; }
         const rep = getEffectiveJobReport(item, activeNavJobKey, readClosedReg());
         const cancelIso = getCancelledJobNavMap()[activeNavJobKey] || item.navCancelledAt || '';
-        if (!item.techNav || (rep && String(rep.status || '').includes('เสร็จสิ้น')) || (cancelIso && cancelIso >= (item.techNav.updatedAt || ''))) {
+        const navRefTs = item.techNav?.updatedAt || item.techNav?.departTimestamp || 0;
+        if (!item.techNav || (rep && String(rep.status || '').includes('เสร็จสิ้น')) || (cancelIso && isTsAtLeast(cancelIso, navRefTs))) {
             stopRealtimeGpsWatch();
         }
     }
@@ -1015,12 +1330,13 @@
                 const item = list[idx], closedReg = readClosedReg(), cancelMap = getCancelledJobNavMap();
                 const rep = getEffectiveJobReport(item, key, closedReg);
                 const cancelIso = cancelMap[key] || item.navCancelledAt || '';
-                if (!item.techNav || (rep && String(rep.status || '').includes('เสร็จสิ้น')) || (cancelIso && cancelIso >= (item.techNav.updatedAt || ''))) {
+                const curNavRef = item.techNav?.updatedAt || item.techNav?.departTimestamp || 0;
+                if (!item.techNav || (rep && String(rep.status || '').includes('เสร็จสิ้น')) || (cancelIso && isTsAtLeast(cancelIso, curNavRef))) {
                     stopRealtimeGpsWatch(key);
                     return;
                 }
 
-                const prevNav = item.techNav, prevNavMs = prevNav.updatedAt ? (new Date(prevNav.updatedAt).getTime() || 0) : 0;
+                const prevNav = item.techNav, prevNavMs = parseTechDateTimeMs(prevNav.updatedAt);
                 const finishNowMs = Math.max(Date.now(), prevNavMs + 500);
                 const etaMs = finishNowMs + (routeInfo.durationMin * 60000), etaDate = new Date(etaMs);
                 const etaTimeStr = `${String(etaDate.getHours()).padStart(2, '0')}.${String(etaDate.getMinutes()).padStart(2, '0')} น.`;
@@ -1033,9 +1349,9 @@
                     statusText: routeInfo.isArrived ? '📍 ถึงจุดเกิดเหตุแล้ว (กำลังตรวจสอบ)' : `อีกประมาณ ${routeInfo.durationMin} นาทีถึง (ถึง ~${etaTimeStr})`,
                     updatedAt: new Date(finishNowMs).toISOString(), needsMainSync: true
                 };
-                        localStorage.setItem(storageKey, JSON.stringify(list));
-        markJobDirtyForPush(key);
- updateLiveNavDomElements();
+                localStorage.setItem(storageKey, JSON.stringify(list));
+                markJobDirtyForPush(key);
+                updateLiveNavDomElements();
                 Core.unlockCloudWrite(25000);
                 if (routeInfo.isArrived) { showToast('📍 คุณเดินทางถึงจุดเกิดเหตุแล้ว!'); stopRealtimeGpsWatch(key); }
                 await pushAllJobsToCloud(true);
@@ -1072,11 +1388,11 @@
 
         const item = list[idx];
         const maxPrevRefMs = Math.max(
-            prevCancelIso ? (new Date(prevCancelIso).getTime() || 0) : 0,
-            item.navCancelledAt ? (new Date(item.navCancelledAt).getTime() || 0) : 0,
-            item.techNav?.updatedAt ? (new Date(item.techNav.updatedAt).getTime() || 0) : 0,
-            item.techReport?.updatedAt ? (new Date(item.techReport.updatedAt).getTime() || 0) : 0,
-            item.reopenedAt ? (new Date(item.reopenedAt).getTime() || 0) : 0
+            parseTechDateTimeMs(prevCancelIso),
+            parseTechDateTimeMs(item.navCancelledAt),
+            parseTechDateTimeMs(item.techNav?.updatedAt),
+            parseTechDateTimeMs(item.techReport?.updatedAt),
+            parseTechDateTimeMs(item.reopenedAt)
         );
         cachedCloudJobs.forEach(cj => { if ((cj.jobType === 'fault' ? cj.timestamp : cj.dateTimeSaved) === key) delete cj.navCancelledAt; });
 
@@ -1106,7 +1422,7 @@
         item.ownerGroup = normTechGrp(getJobGroupName(item) || myGroup || 'กฟส.บึง') || 'กฟส.บึง';
 
         localStorage.setItem(storageKey, JSON.stringify(list));
-        localStorage.setItem('elec_tech_has_pending_push', 'true');
+        markJobDirtyForPush(key);
         switchStatusTab('traveling');
         const hasValidUrl = Boolean(cleanLink && /^https?:\/\//i.test(cleanLink));
         showToast(hasValidUrl ? '🚗 บันทึกสถานะเดินทางและกำลังเปิด Google Maps...' : '🚗 บันทึกสถานะกำลังเดินทางไปหน้างานแล้ว!');
@@ -1125,7 +1441,7 @@
         const idx = list.findIndex(i => (jobType === 'outage' ? i.dateTimeSaved : i.timestamp) === key);
         if (idx === -1) return;
 
-        const prevNavMs = list[idx]?.techNav?.updatedAt ? (new Date(list[idx].techNav.updatedAt).getTime() || 0) : 0;
+        const prevNavMs = parseTechDateTimeMs(list[idx]?.techNav?.updatedAt);
         const safeCancelIso = new Date(Math.max(Date.now(), prevNavMs > 0 ? prevNavMs + 2000 : 0)).toISOString();
         recentlyCancelledNavKeys.set(key, { ts: Date.now(), iso: safeCancelIso });
 
@@ -1144,7 +1460,7 @@
 
     function formatRealtimeNavHtml(nav) {
         if (!nav) return '';
-        const nowMs = Date.now(), isGpsFresh = nav.updatedAt && (nowMs - new Date(nav.updatedAt).getTime() < 45000);
+        const nowMs = Date.now(), isGpsFresh = nav.updatedAt && (nowMs - parseTechDateTimeMs(nav.updatedAt) < 45000);
         const liveBadge = isGpsFresh
             ? `<span class="inline-flex items-center gap-1 bg-emerald-100 text-emerald-700 text-[9px] font-bold px-1.5 py-0.5 rounded-full"><span class="w-1.5 h-1.5 rounded-full bg-emerald-500 animate-ping"></span>GPS สด</span>`
             : `<span class="inline-flex items-center gap-1 bg-blue-100 text-blue-700 text-[9px] font-bold px-1.5 py-0.5 rounded-full">⏱️ เรียลไทม์</span>`;
@@ -1173,31 +1489,12 @@
     }
 
     // ========================================================================
-    // 5. ระบบซิงค์ใบงานกับ Google Sheets (รองรับวันที่เลขหลักเดียว + เทียบเวลาพิกัดแม่นยำ)
+    // 5. ระบบซิงค์ใบงานกับ Google Sheets (รองรับเพดาน 500 ใบ + ล็อกงานค้าง 100%)
     // ========================================================================
     function getShiftCycleTodayIso() {
         const cyc = new Date();
         if (cyc.getHours() * 60 + cyc.getMinutes() < 30) cyc.setDate(cyc.getDate() - 1);
         return `${cyc.getFullYear()}-${String(cyc.getMonth() + 1).padStart(2, '0')}-${String(cyc.getDate()).padStart(2, '0')}`;
-    }
-
-        function parseTechDateTimeMs(rawStr) {
-        if (!rawStr) return 0;
-        if (typeof rawStr === 'number') return isNaN(rawStr) ? 0 : rawStr;
-        const s = String(rawStr).trim();
-        if (!s || s === '-') return 0;
-        const th = s.match(/^(\d{1,2})[\/\-](\d{1,2})[\/\-](\d{4})(?:\s+(\d{1,2})[:.](\d{1,2})(?:[:.](\d{1,2}))?)?/);
-        if (th) {
-            let yr = parseInt(th[3], 10) || 2569;
-            if (yr > 2400) yr -= 543;
-            const ms = new Date(
-                yr, (parseInt(th[2], 10) || 1) - 1, parseInt(th[1], 10) || 1,
-                parseInt(th[4] || '0', 10), parseInt(th[5] || '0', 10), parseInt(th[6] || '0', 10)
-            ).getTime();
-            if (!isNaN(ms) && ms > 0) return ms;
-        }
-        const t = new Date(s).getTime();
-        return isNaN(t) ? 0 : t;
     }
 
     function getJobCreatedTimeMs(item) {
@@ -1265,8 +1562,8 @@
                     if (tr.fieldGps && tr.fieldGps !== '-') {
                         const normFieldGps = normalizeCoordPairToMapsUrl(tr.fieldGps);
                         if (normFieldGps !== tr.fieldGps) { tr.fieldGps = normFieldGps; changed = true; }
-                        const edMs = item.editedAt ? (new Date(item.editedAt).getTime() || 0) : 0;
-                        const trMs = tr.updatedAt ? (new Date(tr.updatedAt).getTime() || 0) : 0;
+                        const edMs = parseTechDateTimeMs(item.editedAt);
+                        const trMs = parseTechDateTimeMs(tr.updatedAt);
                         if ((!item.gps || item.gps === '-' || trMs >= edMs) && item.gps !== tr.fieldGps) {
                             item.gps = tr.fieldGps; changed = true;
                         }
@@ -1287,11 +1584,27 @@
         } catch (e) {}
     }
 
+    function pickNewestTimestampStr(candidates) {
+        let bestStr = '';
+        let bestMs = -1;
+        (candidates || []).forEach(c => {
+            const s = String(c || '').trim();
+            if (!s) return;
+            const ms = parseTechDateTimeMs(s);
+            if (ms > bestMs || (ms === bestMs && s > bestStr)) {
+                bestMs = ms;
+                bestStr = s;
+            }
+        });
+        return bestStr;
+    }
+
     function mergeCloudJobsToLocal(cloudJobs, pruneStale = false) {
         Core.cleanReopenedAndCancelledJobsInStorage();
         rescueFalselyClosedRecentJobs();
         const delReg = getDeletedJobsRegistry(), closedMap = readClosedReg(), localJobCancelMap = getCancelledJobNavMap();
         const now = Date.now(), isAdmin = isCurrentUserAdmin();
+        const adminSelGrp = isAdmin ? normTechGrp(localStorage.getItem('elec_app_current_group') || '') : '';
 
         const mergeItem = (existing, cJob) => {
             const normCloud = { ...cJob, ownerGroup: normTechGrp(getJobGroupName(cJob) || 'กฟส.บึง') || 'กฟส.บึง' };
@@ -1299,7 +1612,8 @@
             if (!existing) {
                 const jk0 = normCloud.jobType === 'fault' ? normCloud.timestamp : normCloud.dateTimeSaved;
                 const cIso0 = (jk0 && localJobCancelMap[jk0]) || normCloud.navCancelledAt || '';
-                if (cIso0 && normCloud.techNav && (!normCloud.techNav.updatedAt || cIso0 >= normCloud.techNav.updatedAt)) { delete normCloud.techNav; normCloud.navCancelledAt = cIso0; }
+                const navRef0 = normCloud.techNav?.updatedAt || normCloud.techNav?.departTimestamp || 0;
+                if (cIso0 && normCloud.techNav && (!navRef0 || isTsAtLeast(cIso0, navRef0))) { delete normCloud.techNav; normCloud.navCancelledAt = cIso0; }
                 if (normCloud.techReport) delete normCloud.techReport.needsMainSync;
                 if (normCloud.techNav) delete normCloud.techNav.needsMainSync;
                 delete normCloud.pendingInitialUpload;
@@ -1308,34 +1622,44 @@
             if (existing.techReport && isAutoGeneratedFakeClosure(existing.techReport)) delete existing.techReport;
 
             const jobKey = normCloud.jobType === 'fault' ? normCloud.timestamp : normCloud.dateTimeSaved;
-            const cRepNewerOrEq = (normCloud.techReport?.updatedAt || '') >= (existing.techReport?.updatedAt || '');
+            const cRepNewerOrEq = (!existing.techReport && Boolean(normCloud.techReport)) ||
+                (Boolean(normCloud.techReport) && isTsAtLeast(normCloud.techReport.updatedAt, existing.techReport?.updatedAt));
             let bestReport = cRepNewerOrEq ? (normCloud.techReport ? { ...normCloud.techReport } : existing.techReport) : existing.techReport;
             if (cRepNewerOrEq && normCloud.techReport && bestReport) delete bestReport.needsMainSync;
             if (!bestReport && jobKey && closedMap[jobKey] && !isAutoGeneratedFakeClosure(closedMap[jobKey])) bestReport = closedMap[jobKey];
 
-            const latestReopen = (normCloud.reopenedAt || '') >= (existing.reopenedAt || '') ? (normCloud.reopenedAt || '') : (existing.reopenedAt || '');
-            if (latestReopen && (!bestReport?.updatedAt || latestReopen > bestReport.updatedAt)) { bestReport = undefined; if (jobKey) delete closedMap[jobKey]; }
+            const latestReopen = pickNewestTimestampStr([normCloud.reopenedAt, existing.reopenedAt]);
+            if (latestReopen && (!bestReport?.updatedAt || isTsAfter(latestReopen, bestReport.updatedAt))) {
+                bestReport = undefined;
+                if (jobKey) delete closedMap[jobKey];
+            }
 
             const recentCancel = jobKey ? recentlyCancelledNavKeys.get(jobKey) : null;
             const regCancelIso = jobKey ? (localJobCancelMap[jobKey] || '') : '';
-            let latestCancel = [normCloud.navCancelledAt || '', existing.navCancelledAt || '', regCancelIso].sort().pop() || '';
-            if (recentCancel && (now - recentCancel.ts < 8000) && recentCancel.iso > latestCancel) latestCancel = recentCancel.iso;
+            let latestCancel = pickNewestTimestampStr([normCloud.navCancelledAt, existing.navCancelledAt, regCancelIso]);
+            if (recentCancel && (now - recentCancel.ts < 8000) && (!latestCancel || isTsAfter(recentCancel.iso, latestCancel))) {
+                latestCancel = recentCancel.iso;
+            }
 
-            const cNavNewerOrEq = (normCloud.techNav?.updatedAt || '') >= (existing.techNav?.updatedAt || '');
+            const cNavRef = normCloud.techNav?.updatedAt || normCloud.techNav?.departTimestamp || 0;
+            const exNavRef = existing.techNav?.updatedAt || existing.techNav?.departTimestamp || 0;
+            const cNavNewerOrEq = (!existing.techNav && Boolean(normCloud.techNav)) ||
+                (Boolean(normCloud.techNav) && isTsAtLeast(cNavRef, exNavRef));
             let bestNav = cNavNewerOrEq ? (normCloud.techNav ? { ...normCloud.techNav } : existing.techNav) : existing.techNav;
             if (cNavNewerOrEq && normCloud.techNav && bestNav) delete bestNav.needsMainSync;
 
+            const bestNavRef = bestNav ? (bestNav.updatedAt || bestNav.departTimestamp || 0) : 0;
             const isNowDone = Boolean(bestReport && String(bestReport.status || '').includes('เสร็จสิ้น'));
-            if (!isNowDone && bestReport && jobKey && closedMap[jobKey] && (!closedMap[jobKey].updatedAt || (bestReport.updatedAt || '') >= closedMap[jobKey].updatedAt)) {
+            if (!isNowDone && bestReport && jobKey && closedMap[jobKey] && (!closedMap[jobKey].updatedAt || isTsAtLeast(bestReport.updatedAt, closedMap[jobKey].updatedAt))) {
                 delete closedMap[jobKey];
             }
-            if (isNowDone || (latestCancel && (!bestNav?.updatedAt || latestCancel >= bestNav.updatedAt)) || (bestReport?.updatedAt && (!bestNav?.updatedAt || bestReport.updatedAt >= bestNav.updatedAt))) {
+            if (isNowDone || (latestCancel && (!bestNavRef || isTsAtLeast(latestCancel, bestNavRef))) || (bestReport?.updatedAt && (!bestNavRef || isTsAtLeast(bestReport.updatedAt, bestNavRef)))) {
                 bestNav = undefined;
                 if (jobKey && activeNavJobKey === jobKey) stopRealtimeGpsWatch(jobKey);
             }
             if (isNowDone && jobKey) closedMap[jobKey] = bestReport;
 
-            const baseCore = (existing.editedAt || '') > (normCloud.editedAt || '') ? { ...normCloud, ...existing } : { ...existing, ...normCloud };
+            const baseCore = isTsAfter(existing.editedAt, normCloud.editedAt) ? { ...normCloud, ...existing } : { ...existing, ...normCloud };
             const merged = { ...baseCore, ownerGroup: normTechGrp(getJobGroupName(baseCore) || 'กฟส.บึง') || 'กฟส.บึง', techReport: bestReport, reopenedAt: latestReopen || undefined, navCancelledAt: latestCancel || undefined };
             delete merged.pendingInitialUpload;
             if (!bestReport) delete merged.techReport;
@@ -1357,28 +1681,32 @@
         let outages = Array.from(outageMap.values()), faults = Array.from(faultMap.values());
         if (pruneStale) {
             const hasPendingPush = localStorage.getItem('elec_tech_has_pending_push') === 'true';
-            outages = outages.filter(o => (isAdmin || canCurrentUserSeeJob(o)) && (cloudOutKeys.has(o.dateTimeSaved) || Boolean(o.pendingInitialUpload || (hasPendingPush && (o.techReport?.needsMainSync || o.techNav?.needsMainSync)) || (now - getJobCreatedTimeMs(o) < 120000))));
-            faults = faults.filter(f => (isAdmin || canCurrentUserSeeJob(f)) && (cloudFltKeys.has(f.timestamp) || Boolean(f.pendingInitialUpload || (hasPendingPush && (f.techReport?.needsMainSync || f.techNav?.needsMainSync)) || (now - getJobCreatedTimeMs(f) < 120000))));
+            outages = outages.filter(o => {
+                if (isAdmin && adminSelGrp && normTechGrp(getJobGroupName(o) || 'กฟส.บึง') !== adminSelGrp) return true;
+                if (!isAdmin && !canCurrentUserSeeJob(o)) return false;
+                return cloudOutKeys.has(o.dateTimeSaved) || Boolean(o.pendingInitialUpload || (hasPendingPush && (o.techReport?.needsMainSync || o.techNav?.needsMainSync || dirtyJobKeysForDelta.has(o.dateTimeSaved))) || (now - getJobCreatedTimeMs(o) < 120000));
+            });
+            faults = faults.filter(f => {
+                if (isAdmin && adminSelGrp && normTechGrp(getJobGroupName(f) || 'กฟส.บึง') !== adminSelGrp) return true;
+                if (!isAdmin && !canCurrentUserSeeJob(f)) return false;
+                return cloudFltKeys.has(f.timestamp) || Boolean(f.pendingInitialUpload || (hasPendingPush && (f.techReport?.needsMainSync || f.techNav?.needsMainSync || dirtyJobKeysForDelta.has(f.timestamp))) || (now - getJobCreatedTimeMs(f) < 120000));
+            });
         }
 
-        outages.sort((a, b) => getJobCreatedTimeMs(b) - getJobCreatedTimeMs(a));
-        faults.sort((a, b) => getJobCreatedTimeMs(b) - getJobCreatedTimeMs(a));
         writeClosedReg(closedMap);
-        localStorage.setItem('elecReportsComplete_all', JSON.stringify(outages.slice(0, 300)));
-        localStorage.setItem('fault_reports_all', JSON.stringify(faults.slice(0, 300)));
+        const cappedOutages = Core.capJobsListPreservePending
+            ? Core.capJobsListPreservePending(outages, false, closedMap, MAX_TECH_JOBS_CAP)
+            : outages.sort((a, b) => getJobCreatedTimeMs(b) - getJobCreatedTimeMs(a)).slice(0, MAX_TECH_JOBS_CAP);
+        const cappedFaults = Core.capJobsListPreservePending
+            ? Core.capJobsListPreservePending(faults, true, closedMap, MAX_TECH_JOBS_CAP)
+            : faults.sort((a, b) => getJobCreatedTimeMs(b) - getJobCreatedTimeMs(a)).slice(0, MAX_TECH_JOBS_CAP);
+
+        localStorage.setItem('elecReportsComplete_all', JSON.stringify(cappedOutages));
+        localStorage.setItem('fault_reports_all', JSON.stringify(cappedFaults));
         Core.cleanReopenedAndCancelledJobsInStorage();
         normalizeJobGpsAndReportText('elecReportsComplete_all', false);
         normalizeJobGpsAndReportText('fault_reports_all', true);
         verifyActiveJobNavWatchStillValid();
-    }
-    // ===== จบพาทที่ 1 / 2 ของไฟล์ tech-jobs.js =====
-        // ===== เริ่มพาทที่ 2 / 3 ของไฟล์ tech-jobs.js (วางต่อจากพาทที่ 1) =====
-    let lastPushedPinsSignature = '';
-    const dirtyJobKeysForDelta = new Set();
-
-    function markJobDirtyForPush(rawKey) {
-        if (rawKey) dirtyJobKeysForDelta.add(String(rawKey));
-        localStorage.setItem('elec_tech_has_pending_push', 'true');
     }
 
     function computeLocalPinsSignature() {
@@ -1390,12 +1718,18 @@
         ].join('||');
     }
 
-    const pushAllJobsToCloud = Core.createTrailingAsyncQueue(async function (forceWrite = false) {
-        if (localStorage.getItem('elec_app_logged_in') !== 'true' || isViewerRole()) return false;
-        const apiUrl = getActiveCloudApiUrl();
-        if (!apiUrl || !navigator.onLine) return false;
+    pushAllJobsToCloud = Core.createTrailingAsyncQueue(async function (forceWrite = false) {
+        if (localStorage.getItem('elec_app_logged_in') !== 'true' || isViewerRole() || !navigator.onLine) return false;
         const myEpoch = authSessionEpoch;
-        const myGrp = normTechGrp(getCurrentUserGroup() || 'กฟส.บึง') || 'กฟส.บึง';
+        const isAdmin = isCurrentUserAdmin();
+        const curUser = (localStorage.getItem('elec_app_current_user') || '').trim();
+        const { authUser, authToken } = getStoredTechAuthPair();
+        const targetGrp = isAdmin
+            ? normTechGrp(localStorage.getItem('elec_app_current_group') || '')
+            : (normTechGrp(getCurrentUserGroup() || 'กฟส.บึง') || 'กฟส.บึง');
+
+        let apiUrl = buildAuthedTechRequestUrl(targetGrp, false);
+        if (!apiUrl) return false;
 
         try {
             Core.cleanReopenedAndCancelledJobsInStorage();
@@ -1406,26 +1740,36 @@
             const closedReg = readClosedReg();
             const jobCancelMap = getCancelledJobNavMap();
             const equipCancelMap = getEquipCancelMap();
+            const branchForReset = targetGrp || 'กฟส.บึง';
+            const resetMeta = Core.getBranchJobResetMeta?.(branchForReset) || null;
+            const resetMs = Number(resetMeta?.lastResetAtMs || 0);
+            const resetScope = String(resetMeta?.lastScope || 'all').toLowerCase();
             const nowIso = new Date().toISOString();
 
-            const locMap = getTechLocationsMap();
-            locMap[Core.REGISTRY_LOC_KEY] = {
-                ...(locMap[Core.REGISTRY_LOC_KEY] || {}),
+            const fullLocMap = getTechLocationsMap();
+            fullLocMap[Core.REGISTRY_LOC_KEY] = {
+                ...(fullLocMap[Core.REGISTRY_LOC_KEY] || {}),
                 isSystemRegistry: true,
-                jobCancelMap: { ...(locMap[Core.REGISTRY_LOC_KEY]?.jobCancelMap || {}), ...jobCancelMap },
-                equipCancelMap: { ...(locMap[Core.REGISTRY_LOC_KEY]?.equipCancelMap || {}), ...equipCancelMap },
+                jobCancelMap: { ...(fullLocMap[Core.REGISTRY_LOC_KEY]?.jobCancelMap || {}), ...jobCancelMap },
+                equipCancelMap: { ...(fullLocMap[Core.REGISTRY_LOC_KEY]?.equipCancelMap || {}), ...equipCancelMap },
                 updatedAt: nowIso
             };
-            localStorage.setItem('elec_tech_locations_map', JSON.stringify(locMap));
+            localStorage.setItem('elec_tech_locations_map', JSON.stringify(fullLocMap));
 
             const upsertedJobs = [];
+            const outboundClosedMap = {};
             const pushedSyncMeta = new Map();
+
             const collectDirty = (storageKey, jType) => {
-                const kf = jType === 'fault' ? 'timestamp' : 'dateTimeSaved';
+                const isF = (jType === 'fault');
+                const kf = isF ? 'timestamp' : 'dateTimeSaved';
                 const arr = JSON.parse(localStorage.getItem(storageKey) || '[]');
                 arr.forEach(it => {
                     const rk = it?.[kf];
                     if (!rk || delReg[rk] || !canCurrentUserSeeJob(it)) return;
+                    const itemOwnerGrp = normTechGrp(getJobGroupName(it) || targetGrp || 'กฟส.บึง') || 'กฟส.บึง';
+                    if (isAdmin && targetGrp && itemOwnerGrp !== targetGrp) return;
+
                     const isDirty = Boolean(
                         it.pendingInitialUpload ||
                         it.techReport?.needsMainSync ||
@@ -1433,7 +1777,25 @@
                         dirtyJobKeysForDelta.has(rk)
                     );
                     if (!isDirty) return;
-                    const uk = (jType === 'fault' ? 'F_' : 'O_') + rk;
+
+                    if (resetMs > 0) {
+                        const inScope = (resetScope === 'all') || (resetScope === 'fault' ? isF : !isF);
+                        const chk = isF ? { ...it, jobType: 'fault' } : it;
+                        if (inScope && Core.isJobCompletedShared?.(chk, closedReg)) {
+                            const touchMs = Math.max(
+                                getJobCreatedTimeMs(it),
+                                parseTechDateTimeMs(it.editedAt),
+                                parseTechDateTimeMs(it.reopenedAt),
+                                parseTechDateTimeMs(it.techReport?.updatedAt)
+                            );
+                            if (touchMs > 0 && touchMs < (resetMs - 1500)) {
+                                dirtyJobKeysForDelta.delete(rk);
+                                return;
+                            }
+                        }
+                    }
+
+                    const uk = (isF ? 'F_' : 'O_') + rk;
                     pushedSyncMeta.set(uk, {
                         rk,
                         repUpd: it.techReport?.updatedAt || '',
@@ -1442,12 +1804,15 @@
                     const cleanCopy = {
                         ...it,
                         jobType: jType,
-                        ownerGroup: normTechGrp(getJobGroupName(it) || myGrp) || myGrp
+                        ownerGroup: itemOwnerGrp
                     };
                     delete cleanCopy.pendingInitialUpload;
                     if (cleanCopy.techReport) {
                         cleanCopy.techReport = { ...cleanCopy.techReport };
                         delete cleanCopy.techReport.needsMainSync;
+                        if (String(cleanCopy.techReport.status || '').includes('เสร็จสิ้น')) {
+                            outboundClosedMap[rk] = cleanCopy.techReport;
+                        }
                     }
                     if (cleanCopy.techNav) {
                         cleanCopy.techNav = { ...cleanCopy.techNav };
@@ -1465,14 +1830,36 @@
             const explicitPinsDirty = localStorage.getItem('elec_scada_pins_dirty') === 'true';
             const shouldSendPins = Boolean(canPushPins && (pinsChanged || explicitPinsDirty));
 
+            const isPureHeartbeat = !forceWrite &&
+                upsertedJobs.length === 0 &&
+                !shouldSendPins &&
+                dirtyTechLocKeys.size === 0 &&
+                localStorage.getItem('elec_tech_has_pending_push') !== 'true';
+
+            // ส่งเฉพาะพิกัดของตัวเอง + รายการที่เพิ่งสั่งแก้ (ไม่แบก PM Schedule หรือพิกัดคนอื่น 250 คนขึ้นไปกวน RAM Fast-Path)
+            const slimTechLocations = {};
+            Object.entries(fullLocMap).forEach(([k, v]) => {
+                if (!v || isSysRegistryLoc(k, v)) return;
+                if ((curUser && (isSameTechPerson(k, curUser) || isSameTechPerson(v.username, curUser))) || dirtyTechLocKeys.has(k)) {
+                    slimTechLocations[k] = v;
+                }
+            });
+            if (!isPureHeartbeat) {
+                slimTechLocations[Core.REGISTRY_LOC_KEY] = fullLocMap[Core.REGISTRY_LOC_KEY];
+            }
+
+            const recentDeletedKeys = isPureHeartbeat ? [] : Object.entries(delReg)
+                .filter(([, ts]) => (Date.now() - parseTechDateTimeMs(ts)) < 3600000)
+                .slice(0, 120)
+                .map(([rk]) => rk);
+
             const techLocDelta = {
                 id: 'TECH_LOC_REGISTRY',
                 jobType: 'tech_loc',
                 dateTimeSaved: 'TECH_LOC_REGISTRY',
-                techLocations: locMap,
-                closedJobsMap: closedReg,
-                closedReports: closedReg,
-                deletedJobsMap: delReg,
+                techLocations: slimTechLocations,
+                closedJobsMap: isPureHeartbeat ? {} : outboundClosedMap,
+                deletedJobsMap: recentDeletedKeys.length > 0 ? Object.fromEntries(recentDeletedKeys.map(k => [k, delReg[k]])) : {},
                 _keepPins: !shouldSendPins,
                 _keepDelPins: !shouldSendPins,
                 _keepAuditLogs: !shouldSendPins,
@@ -1486,30 +1873,47 @@
                 techLocDelta.deletedEquipAuditLogs = JSON.parse(localStorage.getItem('elec_deleted_equip_audit_logs') || '[]');
                 techLocDelta.clearedAuditLogsTimestamp = parseInt(localStorage.getItem('elec_cleared_audit_logs_ts') || '0', 10) || 0;
             }
-                        const isPureHeartbeat = !forceWrite && upsertedJobs.length === 0 && !shouldSendPins && localStorage.getItem('elec_tech_has_pending_push') !== 'true';
+
             if (forceWrite || upsertedJobs.length > 0 || shouldSendPins) Core.unlockCloudWrite(20000);
-            
+
             const bodyPayloadStr = JSON.stringify({
                 action: 'patchDelta',
-                group: isCurrentUserAdmin() ? (normTechGrp(localStorage.getItem('elec_app_current_group') || '') || '') : myGrp,
+                group: targetGrp,
+                authUser,
+                authToken,
                 ramOnly: isPureHeartbeat,
                 forceSheetWrite: Boolean(forceWrite && (upsertedJobs.length > 0 || shouldSendPins)),
                 upsertedJobs,
-                removedJobKeys: Object.keys(delReg),
+                removedJobKeys: recentDeletedKeys,
                 techLocDelta
             });
             const useKeepalive = Boolean(!shouldSendPins && upsertedJobs.length <= 3 && new Blob([bodyPayloadStr]).size < 55000);
-            
-            const res = await fetch(apiUrl, {
+
+            let res = await fetch(apiUrl, {
                 method: 'POST',
                 keepalive: useKeepalive,
                 headers: { 'Content-Type': 'text/plain;charset=utf-8' },
                 body: bodyPayloadStr
             });
-            const data = await res.json();
+            let data = await res.json();
+            const routeSig = handleCloudNodeRoutingSignals(data, targetGrp);
+
+            if (routeSig === 'wrongNode' && data?.targetApiUrl) {
+                apiUrl = buildAuthedTechRequestUrl(targetGrp, false);
+                res = await fetch(apiUrl, {
+                    method: 'POST',
+                    keepalive: useKeepalive,
+                    headers: { 'Content-Type': 'text/plain;charset=utf-8' },
+                    body: bodyPayloadStr
+                });
+                data = await res.json();
+                handleCloudNodeRoutingSignals(data, targetGrp);
+            }
+
             if (myEpoch === authSessionEpoch && data?.status === 'ok' && !data?.skippedBusyRam && data?.patched !== false) {
                 clearSyncedFlagsInLocalJobs(pushedSyncMeta);
                 pushedSyncMeta.forEach(meta => dirtyJobKeysForDelta.delete(meta.rk));
+                dirtyTechLocKeys.clear();
                 if (shouldSendPins) {
                     lastPushedPinsSignature = curPinsSig;
                     localStorage.removeItem('elec_scada_pins_dirty');
@@ -1527,8 +1931,12 @@
 
     async function syncJobsFromCloud(isSilent = true) {
         if (isSyncingNow || localStorage.getItem('elec_app_logged_in') !== 'true') return false;
-        const apiUrl = getActiveCloudApiUrl();
-        if (!apiUrl) return false;
+        const targetGrp = isCurrentUserAdmin()
+            ? normTechGrp(localStorage.getItem('elec_app_current_group') || '')
+            : (normTechGrp(getCurrentUserGroup() || 'กฟส.บึง') || 'กฟส.บึง');
+
+        let reqUrl = buildAuthedTechRequestUrl(targetGrp, true);
+        if (!reqUrl) return false;
 
         const statusEl = document.getElementById('cloudStatusText');
         if (!isSilent && statusEl) statusEl.textContent = '⏳ กำลังซิงค์ข้อมูลใบงานล่าสุด...';
@@ -1537,9 +1945,20 @@
         isSyncingNow = true;
         const myEpoch = authSessionEpoch;
         try {
-            const res = await fetch(apiUrl + (apiUrl.includes('?') ? '&' : '?') + 't=' + Date.now(), { cache: 'no-store' });
-            const data = await res.json();
+            let res = await fetch(reqUrl, { cache: 'no-store' });
+            let data = await res.json();
             if (myEpoch !== authSessionEpoch || localStorage.getItem('elec_app_logged_in') !== 'true') return false;
+
+            const routeSig = handleCloudNodeRoutingSignals(data, targetGrp);
+            if (routeSig === 'unauthorized' || routeSig === 'busy') return false;
+            if (routeSig === 'wrongNode' && data?.targetApiUrl) {
+                reqUrl = buildAuthedTechRequestUrl(targetGrp, true);
+                res = await fetch(reqUrl, { cache: 'no-store' });
+                data = await res.json();
+                if (handleCloudNodeRoutingSignals(data, targetGrp) !== 'ok') return false;
+            }
+
+            lastCloudSyncDoneAtMs = Date.now();
 
             if (Array.isArray(data?.users) && data.users.length > 0) {
                 localStorage.setItem('elec_user_accounts', JSON.stringify(data.users.map(parseAccountRecord)));
@@ -1552,11 +1971,16 @@
                 const locEntry = data.jobs.find(j => j && (j.jobType === 'tech_loc' || j.dateTimeSaved === 'TECH_LOC_REGISTRY'));
 
                 if (locEntry) {
+                    if (locEntry.deletedJobsMap && typeof locEntry.deletedJobsMap === 'object') {
+                        const delReg = { ...getDeletedJobsRegistry(), ...locEntry.deletedJobsMap };
+                        Core.rawStorageSet('elec_deleted_jobs_registry', JSON.stringify(delReg));
+                    }
+
                     const cloudJobCancel = locEntry.techLocations?.[Core.REGISTRY_LOC_KEY]?.jobCancelMap;
                     if (cloudJobCancel && typeof cloudJobCancel === 'object') {
                         const mergedJC = { ...getCancelledJobNavMap() };
                         Object.entries(cloudJobCancel).forEach(([jk, iso]) => {
-                            if (iso && (!mergedJC[jk] || String(iso) > String(mergedJC[jk]))) mergedJC[jk] = iso;
+                            if (iso && (!mergedJC[jk] || isTsAfter(iso, mergedJC[jk]))) mergedJC[jk] = iso;
                         });
                         saveCancelledJobNavMap(mergedJC);
                     }
@@ -1564,7 +1988,7 @@
                     if (cloudEqCancel && typeof cloudEqCancel === 'object') {
                         const mergedEC = { ...getEquipCancelMap() };
                         Object.entries(cloudEqCancel).forEach(([ek, ts]) => {
-                            const nTs = Number(ts || 0);
+                            const nTs = parseTechDateTimeMs(ts);
                             if (nTs > Number(mergedEC[ek] || 0)) mergedEC[ek] = nTs;
                         });
                         saveEquipCancelMap(mergedEC);
@@ -1574,13 +1998,37 @@
                         mergeTechLocationsMap(locEntry.techLocations);
                         syncEquipNavFromTechLocations(locEntry.techLocations);
                     }
-                    if (locEntry.closedJobsMap || locEntry.closedReports) {
-                        writeClosedReg({ ...readClosedReg(), ...(locEntry.closedJobsMap || {}), ...(locEntry.closedReports || {}) });
+
+                    const curDelAfterSync = getDeletedJobsRegistry();
+                    const activeBranchGrp = targetGrp || normTechGrp(getCurrentUserGroup() || 'กฟส.บึง') || 'กฟส.บึง';
+                    const resetMetaNow = Core.getBranchJobResetMeta?.(activeBranchGrp) || null;
+                    const resetMsNow = Number(resetMetaNow?.lastResetAtMs || 0);
+
+                    if (locEntry.closedJobsMap || locEntry.closedReports || resetMsNow > 0) {
+                        const mergedClosed = { ...readClosedReg() };
+                        const incomingClosed = { ...(locEntry.closedReports || {}), ...(locEntry.closedJobsMap || {}) };
+                        Object.entries(incomingClosed).forEach(([ck, repObj]) => {
+                            if (!repObj || typeof repObj !== 'object') return;
+                            const exRep = mergedClosed[ck];
+                            if (!exRep || isTsAtLeast(repObj.updatedAt, exRep.updatedAt)) {
+                                mergedClosed[ck] = repObj;
+                            }
+                        });
+                        Object.keys(mergedClosed).forEach(ck => {
+                            if (curDelAfterSync[ck]) {
+                                delete mergedClosed[ck];
+                                return;
+                            }
+                            if (resetMsNow > 0 && !incomingClosed[ck]) {
+                                const repMs = parseTechDateTimeMs(mergedClosed[ck]?.updatedAt);
+                                if (repMs > 0 && repMs < (resetMsNow - 1500) && !dirtyJobKeysForDelta.has(ck)) {
+                                    delete mergedClosed[ck];
+                                }
+                            }
+                        });
+                        writeClosedReg(mergedClosed);
                     }
-                    if (locEntry.deletedJobsMap && typeof locEntry.deletedJobsMap === 'object') {
-                        const delReg = { ...getDeletedJobsRegistry(), ...locEntry.deletedJobsMap };
-                        Core.rawStorageSet('elec_deleted_jobs_registry', JSON.stringify(delReg));
-                    }
+
                     if (locEntry.cloudGroupBackups && typeof locEntry.cloudGroupBackups === 'object') {
                         const prevBk = JSON.parse(localStorage.getItem('elec_cloud_group_backups_map') || '{}');
                         localStorage.setItem('elec_cloud_group_backups_map', JSON.stringify({ ...prevBk, ...locEntry.cloudGroupBackups }));
@@ -1602,14 +2050,15 @@
 
                             const pMap = new Map();
                             JSON.parse(prevPinsStr).forEach(p => {
-                                if (p?.id && !(delEq[p.id] && (new Date(p.updatedAt || 0).getTime() || 0) <= (new Date(delEq[p.id]).getTime() || 0))) {
+                                if (p?.id && !(delEq[p.id] && parseTechDateTimeMs(p.updatedAt) <= parseTechDateTimeMs(delEq[p.id]))) {
                                     pMap.set(p.id, p);
                                 }
                             });
                             locEntry.electricEquipmentPins.forEach(cp => {
-                                if (!cp?.id || (delEq[cp.id] && (new Date(cp.updatedAt || 0).getTime() || 0) <= (new Date(delEq[cp.id]).getTime() || 0))) return;
+                                if (!cp?.id || (delEq[cp.id] && parseTechDateTimeMs(cp.updatedAt) <= parseTechDateTimeMs(delEq[cp.id]))) return;
                                 const ex = pMap.get(cp.id);
-                                if (!ex || (cp.updatedAt || '') > (ex.updatedAt || '') || ((cp.updatedAt || '') === (ex.updatedAt || '') && JSON.stringify(cp) !== JSON.stringify(ex))) {
+                                const cpMs = parseTechDateTimeMs(cp.updatedAt), exMs = ex ? parseTechDateTimeMs(ex.updatedAt) : -1;
+                                if (!ex || cpMs > exMs || (cpMs === exMs && JSON.stringify(cp) !== JSON.stringify(ex))) {
                                     pMap.set(cp.id, cp);
                                 }
                             });
@@ -1623,10 +2072,10 @@
                             }
                         }
 
-                                               if (Array.isArray(locEntry.deletedEquipAuditLogs)) {
+                        if (Array.isArray(locEntry.deletedEquipAuditLogs)) {
                             const logMap = new Map();
                             [...JSON.parse(localStorage.getItem('elec_deleted_equip_audit_logs') || '[]'), ...locEntry.deletedEquipAuditLogs].forEach(l => {
-                                if (l?.logId && !(effClearedTs > 0 && (new Date(l.deletedAt || 0).getTime() || 0) <= effClearedTs)) {
+                                if (l?.logId && !(effClearedTs > 0 && parseTechDateTimeMs(l.deletedAt) <= effClearedTs)) {
                                     logMap.set(l.logId, l);
                                 }
                             });
@@ -1638,7 +2087,7 @@
                 }
 
                 mergeCloudJobsToLocal(data.jobs, true);
- checkNewIncomingPendingJobs();
+                checkNewIncomingPendingJobs();
                 renderJobCards();
                 updateEquipNavFloatingBanner();
                 updateTechOnlineCountUI();
@@ -1682,7 +2131,7 @@
 
     function getNavStampMs(nv) {
         if (!nv) return 0;
-        return Math.max(Number(nv.departTimestamp || 0) || 0, new Date(nv.updatedAt || 0).getTime() || 0, Number(nv.cancelledAtMs || 0) || 0);
+        return Math.max(Number(nv.departTimestamp || 0) || 0, parseTechDateTimeMs(nv.updatedAt), Number(nv.cancelledAtMs || 0) || 0);
     }
 
     function syncEquipNavFromTechLocations(locsObj) {
@@ -1725,6 +2174,7 @@
         const cancelMap = { ...getEquipCancelMap(), ...(locMap[Core.REGISTRY_LOC_KEY]?.equipCancelMap || {}) };
         const myGrp = normTechGrp(getCurrentUserGroup() || 'กฟส.บึง');
         const admin = isCurrentUserAdmin();
+        const adminSelGrp = admin ? normTechGrp(localStorage.getItem('elec_app_current_group') || '') : '';
         const now = Date.now();
 
         Object.entries(locMap).forEach(([uK, obj]) => {
@@ -1742,7 +2192,8 @@
             const tMs = getNavStampMs(n);
             const cMs = Math.max(Number(cancelMap[n.id] || 0), Number(cancelMap[legacyKey] || 0), Number(cancelMap[n.techName] || 0), Number(n.cancelledAtMs || 0));
             if (cMs >= tMs || (now - tMs > MAX_EQUIP_NAV_AGE_MS)) return false;
-            return admin || !myGrp || !n.ownerGroup || myGrp === normTechGrp(n.ownerGroup);
+            if (admin) return !adminSelGrp || !n.ownerGroup || adminSelGrp === normTechGrp(n.ownerGroup);
+            return !myGrp || !n.ownerGroup || myGrp === normTechGrp(n.ownerGroup);
         });
     }
 
@@ -1821,6 +2272,7 @@
         if (!locMap[curUser]) locMap[curUser] = { username: curUser, group: grp, isOnline: true };
         locMap[curUser].activeEquipNav = navObj;
         locMap[curUser].updatedAt = navObj.updatedAt;
+        dirtyTechLocKeys.add(curUser);
         if (locMap[Core.REGISTRY_LOC_KEY]?.equipCancelMap) {
             [scopedKey, legacyKey, curUser].forEach(k => delete locMap[Core.REGISTRY_LOC_KEY].equipCancelMap[k]);
         }
@@ -1879,6 +2331,7 @@
                         updatedAt: safeIso
                     };
                     locMap[uK].updatedAt = safeIso;
+                    dirtyTechLocKeys.add(uK);
                 }
             });
             locMap[Core.REGISTRY_LOC_KEY] = {
@@ -1888,11 +2341,11 @@
                 updatedAt: safeIso
             };
 
-                        saveEquipCancelMap(cancelMap);
+            saveEquipCancelMap(cancelMap);
             localStorage.setItem(EQUIP_NAV_STORAGE_KEY, JSON.stringify(navMap));
             localStorage.setItem('elec_tech_locations_map', JSON.stringify(locMap));
             localStorage.setItem('elec_tech_has_pending_push', 'true');
-            
+
             if ((!targetKeyOpt || (curUser && isSameTechPerson(techName, curUser))) && typeof window.__stopScadaMapRoute === 'function') {
                 try { window.__stopScadaMapRoute(true); } catch (e) {}
             }
@@ -1900,8 +2353,7 @@
             updateEquipNavFloatingBanner();
             showToast(isArrived ? '✅ ถึงจุดติดตั้งอุปกรณ์เรียบร้อยแล้ว' : '↩️ ยกเลิกการเดินทางไปอุปกรณ์แล้ว');
             await pushAllJobsToCloud(true);
-            }
-            finally {
+        } finally {
             isStoppingEquipNavInternal = false;
         }
     }
@@ -1941,9 +2393,10 @@
             </div>`;
         }).join('');
     }
-
+    // ===== จบพาทที่ 2 / 3 ของไฟล์ tech-jobs.js (v6.9) =====
+        // ===== เริ่มพาทที่ 3.1 / 3 ของไฟล์ tech-jobs.js (v6.9 — วางต่อจากพาทที่ 2) =====
     // ========================================================================
-    // 7. แผนที่รวมจุดงานซ่อม (Repair Jobs Map) & คลายลิงก์สั้นอัตโนมัติ
+    // 7. แผนที่รวมจุดงานซ่อม (Repair Jobs Map) & คลายลิงก์สั้นจัดคิวงานด่วนก่อนเสมอ
     // ========================================================================
     function ensureRepairJobsMapBox() {
         if (Core.isEmbeddedIframe) return null;
@@ -2064,7 +2517,9 @@
         const map = initRepairJobsMap();
         if (!map || !repairJobsMarkersLayer || isRepairMapCollapsed) return;
 
-        const sig = JSON.stringify(filteredItems.map(it => {
+        // จำกัดหมุดบนแผนที่สูงสุด 250 จุดล่าสุดเพื่อไม่ให้แผนที่มือถือหน่วงจังหวะดูแท็บงานเสร็จสิ้น 500 ใบ
+        const mapItems = filteredItems.slice(0, 250);
+        const sig = JSON.stringify(mapItems.map(it => {
             const jk = jobType === 'fault' ? it.timestamp : it.dateTimeSaved;
             const rep = getEffectiveJobReport(it, jk, closedReg);
             return [jk, it.gps, rep?.status || '', Boolean(it.techNav), showRepairJobTooltips];
@@ -2077,7 +2532,7 @@
         const boundsPts = [];
         let pinCount = 0;
 
-        filteredItems.forEach(item => {
+        mapItems.forEach(item => {
             const jk = jobType === 'fault' ? item.timestamp : item.dateTimeSaved;
             const coord = extractCoordsFromJob(item, jk);
             if (!coord || isNaN(coord.lat) || isNaN(coord.lon)) return;
@@ -2105,15 +2560,18 @@
                 const tipTxt = jobType === 'outage' ? `งาน ${item.jobNo || '-'} (กะ ${getEffectiveJobShift(item)}): ${item.issueType || '-'}` : `${item.circuit || '-'} (${item.station || '-'})`;
                 marker.bindTooltip(escapeHtmlStr(tipTxt), { direction: 'top', offset: [0, -10] });
             }
-            const meterBtnPopup = jobType === 'outage'
+            const meterBtnPopup = (!isViewerRole() && jobType === 'outage')
                 ? `<button type="button" onclick="openTechMeterFormByKey('${safeKey}','outage')" style="background:#f3e8ff;color:#6b21a8;border:1px solid #d8b4fe;padding:4px 8px;border-radius:6px;font-weight:700;font-size:11px;cursor:pointer;">📄 ใบมิเตอร์</button>`
+                : '';
+            const inspectBtnPopup = !isViewerRole()
+                ? `<button type="button" onclick="openInspectModal('${safeKey}','${jobType}')" style="background:#0d9488;color:#fff;border:0;padding:4px 8px;border-radius:6px;font-weight:700;font-size:11px;cursor:pointer;">🛠️ แจ้งผล</button>`
                 : '';
             marker.bindPopup(`<div style="font-family:'Prompt',sans-serif;font-size:12px;min-width:190px;line-height:1.45;">
                 <div style="font-weight:700;color:#0f172a;">${escapeHtmlStr(jobType === 'outage' ? `งานที่ ${item.jobNo || '-'} (กะ ${getEffectiveJobShift(item)})` : `${item.circuit || '-'} สถานี${item.station || '-'}`)}</div>
                 <div style="color:#475569;font-size:11px;margin:2px 0 6px;">${escapeHtmlStr(jobType === 'outage' ? `${item.issueType || '-'} • ${item.area || '-'}` : `${item.cause || '-'} • ${item.reporter || '-'}`)}</div>
                 <div style="display:flex;flex-wrap:wrap;gap:4px;">
                     <button type="button" onclick="handleStartNavigation('${safeKey}','${jobType}','${navUrl}')" style="background:#2563eb;color:#fff;border:0;padding:4px 8px;border-radius:6px;font-weight:700;font-size:11px;cursor:pointer;">🚗 นำทาง</button>
-                    <button type="button" onclick="openInspectModal('${safeKey}','${jobType}')" style="background:#0d9488;color:#fff;border:0;padding:4px 8px;border-radius:6px;font-weight:700;font-size:11px;cursor:pointer;">🛠️ แจ้งผล</button>
+                    ${inspectBtnPopup}
                     ${meterBtnPopup}
                 </div>
             </div>`);
@@ -2151,11 +2609,26 @@
         isUpgradingShortLinks = true;
         try {
             const jobShortCache = JSON.parse(localStorage.getItem(SHORT_URL_COORD_CACHE_KEY) || '{}');
+            const closedReg = readClosedReg();
             let cacheDirty = false;
+
+            const prioritizePendingFirst = (list, kf) => {
+                const pend = [], done = [];
+                (list || []).forEach(it => {
+                    const jk = it?.[kf];
+                    if (!jk || !isJobVisibleInCurrentTechView(it)) return;
+                    const rep = getEffectiveJobReport(it, jk, closedReg);
+                    if (rep && String(rep.status || '').includes('เสร็จสิ้น')) done.push([jk, it]);
+                    else pend.push([jk, it]);
+                });
+                return [...pend, ...done];
+            };
+
             const allPairs = [
-                ...JSON.parse(localStorage.getItem('elecReportsComplete_all') || '[]').slice(0, 40).map(i => [i?.dateTimeSaved, i]),
-                ...JSON.parse(localStorage.getItem('fault_reports_all') || '[]').slice(0, 20).map(i => [i?.timestamp, i])
+                ...prioritizePendingFirst(JSON.parse(localStorage.getItem('elecReportsComplete_all') || '[]'), 'dateTimeSaved').slice(0, 45),
+                ...prioritizePendingFirst(JSON.parse(localStorage.getItem('fault_reports_all') || '[]'), 'timestamp').slice(0, 20)
             ];
+
             for (const [jk, item] of allPairs) {
                 if (!jk || !item || jobShortCache[jk]) continue;
                 const raw = `${item.gps || ''} ${item.address || ''}`;
@@ -2181,14 +2654,11 @@
             isUpgradingShortLinks = false;
         }
     }
-    // ===== จบพาทที่ 2 / 3 ของไฟล์ tech-jobs.js =====
-        // ===== เริ่มพาทที่ 3 / 3 ของไฟล์ tech-jobs.js (วางต่อจากพาทที่ 2 จนจบไฟล์) =====
-    // ========================================================================
-    // 8. ตัวกรองกะ/วันที่, การ์ดใบงาน, อัปโหลดรูป Google Drive & ส่งค่าเข้าใบมิเตอร์
-    // ========================================================================
-    let modalStagedPhotos = [];
 
-        function getJobDateDisplay(item) {
+    // ========================================================================
+    // 8. ตัวกรองกะ/วันที่, การ์ดใบงาน (แบ่งหน้าลื่นไหล 500 ใบ) & ตัดยอด Excel
+    // ========================================================================
+    function getJobDateDisplay(item) {
         if (!item) return '-';
         if (item.reportDate && item.reportDate !== '-') {
             return normalizeThaiDateStr(item.reportDate) || item.reportDate;
@@ -2265,11 +2735,13 @@
     }
 
     function onTechDateInputChanged() {
+        techVisibleCardLimit = TECH_CARDS_PAGE_SIZE;
         syncDateFilterButtonsUI();
         renderJobCards(true);
     }
 
     function setTechDateFilterToday() {
+        techVisibleCardLimit = TECH_CARDS_PAGE_SIZE;
         const inp = document.getElementById('filterJobDate');
         if (inp) inp.value = getShiftCycleTodayIso();
         syncDateFilterButtonsUI();
@@ -2277,6 +2749,7 @@
     }
 
     function clearTechDateFilter() {
+        techVisibleCardLimit = TECH_CARDS_PAGE_SIZE;
         const inp = document.getElementById('filterJobDate');
         if (inp) inp.value = '';
         syncDateFilterButtonsUI();
@@ -2284,6 +2757,7 @@
     }
 
     function selectShiftFilter(shiftVal) {
+        techVisibleCardLimit = TECH_CARDS_PAGE_SIZE;
         const v = String(shiftVal || 'all');
         const sel = document.getElementById('filterJobShift');
         if (sel && sel.value !== v) sel.value = v;
@@ -2298,6 +2772,7 @@
     }
 
     function switchStatusTab(statusVal) {
+        techVisibleCardLimit = TECH_CARDS_PAGE_SIZE;
         const v = String(statusVal || 'pending');
         const sel = document.getElementById('filterJobStatus');
         if (sel && sel.value !== v) sel.value = v;
@@ -2329,9 +2804,325 @@
     }
 
     function switchJobTypeAndPending(targetType) {
+        techVisibleCardLimit = TECH_CARDS_PAGE_SIZE;
         const sel = document.getElementById('filterJobType');
         if (sel) sel.value = targetType;
         switchStatusTab('pending');
+    }
+
+    function loadMoreTechJobCards() {
+        techVisibleCardLimit += TECH_CARDS_PAGE_SIZE;
+        renderJobCards(true);
+    }
+
+    // ========================================================================
+    // 8.5 ปุ่มส่งออก Excel & ล้างยอดงานเสร็จสิ้นเป็น 0 บนหน้าช่าง (เฉพาะสิทธิ์ Admin / User)
+    // ========================================================================
+    async function ensureTechXlsxLoaded() {
+        if (typeof XLSX !== 'undefined') return true;
+        if (typeof Core?.ensureXlsxLoaded === 'function') {
+            try { if (await Core.ensureXlsxLoaded()) return true; } catch (e) {}
+        }
+        if (typeof window.ensureXlsxLoaded === 'function' && window.ensureXlsxLoaded !== ensureTechXlsxLoaded) {
+            try { if (await window.ensureXlsxLoaded()) return true; } catch (e) {}
+        }
+        if (xlsxLoadingPromise) return xlsxLoadingPromise;
+
+        const loadScript = (src) => new Promise((resolve) => {
+            const s = document.createElement('script');
+            const timer = setTimeout(() => { s.onload = s.onerror = null; resolve(false); }, 8000);
+            s.src = src;
+            s.async = true;
+            s.onload = () => { clearTimeout(timer); resolve(typeof XLSX !== 'undefined'); };
+            s.onerror = () => { clearTimeout(timer); resolve(false); };
+            document.head.appendChild(s);
+        });
+
+        xlsxLoadingPromise = (async () => {
+            if (await loadScript('https://cdn.jsdelivr.net/npm/xlsx@0.18.5/dist/xlsx.full.min.js')) return true;
+            if (await loadScript('https://cdnjs.cloudflare.com/ajax/libs/xlsx/0.18.5/xlsx.full.min.js')) return true;
+            xlsxLoadingPromise = null;
+            return false;
+        })();
+        return xlsxLoadingPromise;
+    }
+
+    function injectTechResetArchiveButton() {
+        const headerRight = document.querySelector('#techMainApp .bg-gradient-to-r .flex.flex-wrap.items-center.gap-1\\.5');
+        if (!headerRight || Core.isEmbeddedIframe) return;
+        let btn = document.getElementById('techResetArchiveBtn');
+        if (!btn) {
+            btn = document.createElement('button');
+            btn.type = 'button';
+            btn.id = 'techResetArchiveBtn';
+            btn.onclick = () => openTechResetArchiveModal();
+            btn.className = 'hidden bg-amber-400 hover:bg-amber-300 text-slate-950 px-2.5 py-1.5 rounded-xl text-xs font-extrabold transition shadow-sm items-center gap-1';
+            btn.title = 'ส่งออกไฟล์ Excel เก็บเข้าเครื่อง และล้างเฉพาะใบงานที่เสร็จสิ้นเป็น 0';
+            btn.innerHTML = '🧹 <span>ตัดยอด Excel</span>';
+            headerRight.insertBefore(btn, headerRight.firstChild);
+        }
+        const canReset = localStorage.getItem('elec_app_logged_in') === 'true' && canCurrentUserEditScada() && !isViewerRole();
+        btn.classList.toggle('hidden', !canReset);
+        btn.classList.toggle('flex', canReset);
+    }
+
+    function getTechDefaultResetBranch() {
+        const cur = normTechGrp(getCurrentUserGroup() || localStorage.getItem('elec_app_current_group') || '');
+        if (cur) return cur;
+        return getAllKnownBranchesForTechAdmin()[0] || 'กฟส.บึง';
+    }
+
+    function collectTechBranchJobsForReset(branchName) {
+        const targetGrp = normTechGrp(branchName || getTechDefaultResetBranch()) || 'กฟส.บึง';
+        const delReg = getDeletedJobsRegistry();
+        const closedReg = readClosedReg();
+        const now = new Date();
+        const curYm = `${now.getFullYear() + 543}-${String(now.getMonth() + 1).padStart(2, '0')}`;
+
+        const rawOutages = JSON.parse(localStorage.getItem('elecReportsComplete_all') || '[]')
+            .filter(o => o?.dateTimeSaved && !delReg[o.dateTimeSaved] && normTechGrp(getJobGroupName(o) || 'กฟส.บึง') === targetGrp)
+            .sort((a, b) => getJobCreatedTimeMs(b) - getJobCreatedTimeMs(a));
+        const rawFaults = JSON.parse(localStorage.getItem('fault_reports_all') || '[]')
+            .filter(f => f?.timestamp && !delReg[f.timestamp] && normTechGrp(getJobGroupName(f) || 'กฟส.บึง') === targetGrp)
+            .sort((a, b) => getJobCreatedTimeMs(b) - getJobCreatedTimeMs(a));
+
+        const doneOutages = [], pendingOutages = [];
+        rawOutages.forEach(o => {
+            const rep = getEffectiveJobReport(o, o.dateTimeSaved, closedReg);
+            if (rep && String(rep.status || '').includes('เสร็จสิ้น')) doneOutages.push(o);
+            else pendingOutages.push(o);
+        });
+
+        const doneFaults = [], pendingFaults = [];
+        rawFaults.forEach(f => {
+            const rep = getEffectiveJobReport(f, f.timestamp, closedReg);
+            if (rep && String(rep.status || '').includes('เสร็จสิ้น')) doneFaults.push(f);
+            else pendingFaults.push(f);
+        });
+
+        return { branch: targetGrp, curYm, closedReg, doneOutages, pendingOutages, doneFaults, pendingFaults };
+    }
+
+    async function buildTechArchiveWorkbook(stats, scope = 'all') {
+        const safeBranch = stats.branch.replace(/[\\/:*?"<>|\s]+/g, '_');
+        const dateStamp = new Date().toISOString().split('T')[0];
+        const filename = `PEA_สรุปตัดยอดใบงาน_${safeBranch}_${stats.curYm}_${dateStamp}.xlsx`;
+
+        const outDone = scope === 'fault' ? [] : stats.doneOutages;
+        const fltDone = scope === 'outage' ? [] : stats.doneFaults;
+
+        const outHeaders = ['วันที่บันทึก', 'วันที่แจ้ง', 'งานที่', 'กะ', 'ลักษณะอาการ', 'ผู้ปฏิบัติงาน', 'บริเวณ', 'ที่อยู่', 'เบอร์โทรศัพท์', 'พิกัด GPS', 'สถานะหน้างาน', 'สาเหตุจริง', 'การแก้ไข', 'เวลาเสร็จ', 'ช่างผู้ตรวจสอบ', 'รูปถ่ายหน้างาน (Drive)'];
+        const outRows = outDone.map(i => {
+            const tr = getEffectiveJobReport(i, i.dateTimeSaved, stats.closedReg);
+            const pics = getNormalizedReportPhotos(tr).map(p => p.viewUrl).filter(Boolean).join('\n') || '-';
+            return [
+                i.dateTimeSaved?.split(' ')[0] || '', getJobDateDisplay(i), i.jobNo || '-', getEffectiveJobShift(i),
+                i.issueType || '-', i.workerName || '-', i.area || '-', i.address || '-', i.phone || '-',
+                tr?.fieldGps || i.gps || '-', tr?.status || 'แก้ไขเสร็จสิ้น', tr?.realCause || '-',
+                tr?.actionTaken || '-', tr?.finishTime || '-', formatTechDisplayName(tr?.inspector || '-'), pics
+            ].map(c => String(c ?? ''));
+        });
+
+        const fltHeaders = ['วันที่บันทึก', 'เวลา', 'ระบบ', 'วงจร', 'สถานี', 'สภาพอากาศ', 'เหตุ', 'จำนวนครั้ง', 'T/L', 'โชว์เฟส', 'ระยะทาง', 'โซน', 'อุปกรณ์เห็นฟอลต์', 'ปลดอุปกรณ์', 'จ่ายไฟชนอุปกรณ์', 'ผู้แจ้ง', 'พิกัด GPS', 'สถานะหน้างาน', 'สาเหตุจริง', 'การแก้ไข', 'เวลาเสร็จ', 'ช่างผู้ตรวจสอบ', 'รูปถ่ายหน้างาน (Drive)'];
+        const fltRows = fltDone.map(i => {
+            const tr = getEffectiveJobReport(i, i.timestamp, stats.closedReg);
+            const pics = getNormalizedReportPhotos(tr).map(p => p.viewUrl).filter(Boolean).join('\n') || '-';
+            return [
+                getJobDateDisplay(i), i.time || '-', i.system || '-', i.circuit || '-', i.station || '-',
+                i.weather || '-', i.cause || '-', i.count || '-', i.tlStatus || '-', i.phase || '-',
+                i.distance || '-', i.zone || '-', i.device || '-', i.disconnectDevice || '-', i.powerUpToDevice || '-',
+                i.reporter || '-', tr?.fieldGps || i.gps || '-', tr?.status || 'แก้ไขเสร็จสิ้น',
+                tr?.realCause || '-', tr?.actionTaken || '-', tr?.finishTime || '-', formatTechDisplayName(tr?.inspector || '-'), pics
+            ].map(c => String(c ?? ''));
+        });
+
+        const pendHeaders = ['ประเภทงานค้าง (ไม่ถูกลบ)', 'รหัสบันทึก', 'วันที่', 'กะ', 'งานที่/วงจร', 'อาการ/เหตุ', 'สถานะปัจจุบัน'];
+        const pendRows = [
+            ...stats.pendingOutages.map(o => ['รับแจ้งไฟขัดข้อง', o.dateTimeSaved || '-', getJobDateDisplay(o), getEffectiveJobShift(o), o.jobNo || '-', o.issueType || '-', o.techNav ? 'กำลังเดินทาง' : 'รอแก้ไข']),
+            ...stats.pendingFaults.map(f => ['เหตุสถานี TR/TL', f.timestamp || '-', getJobDateDisplay(f), '-', `${f.system || ''} ${f.circuit || '-'}`.trim(), f.cause || '-', f.techNav ? 'กำลังเดินทาง' : 'รอแก้ไข'])
+        ].map(r => r.map(c => String(c ?? '')));
+
+        if ((await ensureTechXlsxLoaded()) && typeof XLSX !== 'undefined') {
+            const wb = XLSX.utils.book_new();
+            const sumRows = [
+                ['สาขา / หน่วยงาน', stats.branch],
+                ['รอบเดือน', stats.curYm],
+                ['วันเวลาที่ส่งออก', new Date().toLocaleString('th-TH')],
+                ['งานรับแจ้งไฟขัดข้อง (เสร็จสิ้น)', `${outDone.length} รายการ`],
+                ['งานเหตุสถานี TR/TL (เสร็จสิ้น)', `${fltDone.length} รายการ`],
+                ['งานค้างรอแก้ไข/เดินทาง (คงไว้ไม่ถูกลบ)', `${pendRows.length} รายการ`]
+            ];
+            XLSX.utils.book_append_sheet(wb, XLSX.utils.aoa_to_sheet([['หัวข้อสรุป', 'รายละเอียด'], ...sumRows]), 'สรุปสถิติ');
+            if (scope !== 'fault') XLSX.utils.book_append_sheet(wb, XLSX.utils.aoa_to_sheet([outHeaders, ...outRows]), 'รับแจ้ง_เสร็จสิ้น');
+            if (scope !== 'outage') XLSX.utils.book_append_sheet(wb, XLSX.utils.aoa_to_sheet([fltHeaders, ...fltRows]), 'TR_TL_เสร็จสิ้น');
+            XLSX.utils.book_append_sheet(wb, XLSX.utils.aoa_to_sheet([pendHeaders, ...pendRows]), 'งานค้างยกยอด');
+            XLSX.writeFile(wb, filename);
+            return { ok: true, filename };
+        }
+
+        const csvName = filename.replace(/\.xlsx$/i, '.csv');
+        if (typeof Core?.downloadCsvFallback === 'function') {
+            if (scope === 'fault') Core.downloadCsvFallback(fltHeaders, fltRows, csvName);
+            else Core.downloadCsvFallback(outHeaders, outRows, csvName);
+        } else {
+            const hdrs = scope === 'fault' ? fltHeaders : outHeaders;
+            const rws = scope === 'fault' ? fltRows : outRows;
+            const esc = v => '"' + String(v ?? '').replace(/"/g, '""') + '"';
+            const csvBody = '\uFEFF' + [hdrs.map(esc).join(','), ...rws.map(r => r.map(esc).join(','))].join('\r\n');
+            const url = URL.createObjectURL(new Blob([csvBody], { type: 'text/csv;charset=utf-8;' }));
+            const a = document.createElement('a');
+            a.href = url; a.download = csvName; document.body.appendChild(a); a.click(); a.remove();
+            setTimeout(() => URL.revokeObjectURL(url), 2000);
+        }
+        return { ok: true, filename: csvName };
+    }
+
+    function openTechResetArchiveModal() {
+        if (isViewerRole() || !canCurrentUserEditScada()) {
+            showToast('⛔ เฉพาะแอดมินหรือเจ้าหน้าที่ศูนย์สั่งการเท่านั้นที่ตัดยอดได้');
+            return;
+        }
+        let modal = document.getElementById('monthlyResetArchiveModal');
+        if (!modal) {
+            modal = document.createElement('div');
+            modal.id = 'monthlyResetArchiveModal';
+            modal.className = 'fixed inset-0 bg-slate-950/65 hidden z-[1460] flex items-center justify-center p-3.5 backdrop-blur-sm';
+            modal.onclick = e => { if (e.target === modal) closeTechResetArchiveModal(); };
+            modal.innerHTML = `
+                <div class="bg-white rounded-3xl shadow-2xl w-full max-w-md overflow-hidden border border-slate-200 flex flex-col max-h-[90vh]">
+                    <div class="px-4 py-3 bg-gradient-to-r from-amber-500 via-orange-500 to-rose-600 text-white flex justify-between items-center">
+                        <h3 class="font-extrabold text-sm">🧹 ส่งออก Excel &amp; ล้างงานเสร็จสิ้นเป็น 0</h3>
+                        <button type="button" onclick="closeTechResetArchiveModal()" class="text-white/85 hover:text-white text-xl font-bold leading-none">&times;</button>
+                    </div>
+                    <div class="p-4 space-y-3 overflow-y-auto flex-1 bg-slate-50 text-xs">
+                        <div id="techResetBranchBox"></div>
+                        <div class="grid grid-cols-2 gap-2 text-center">
+                            <div class="bg-emerald-50 border-2 border-emerald-300 p-2.5 rounded-2xl">
+                                <div class="text-[11px] font-bold text-emerald-800">✅ เสร็จสิ้น (จะถูกล้างเป็น 0)</div>
+                                <div id="techResetDoneCount" class="text-2xl font-extrabold text-emerald-700">0</div>
+                            </div>
+                            <div class="bg-amber-50 border-2 border-amber-300 p-2.5 rounded-2xl">
+                                <div class="text-[11px] font-bold text-amber-900">⏳ รอแก้ไข/เดินทาง (เก็บครบ)</div>
+                                <div id="techResetPendingCount" class="text-2xl font-extrabold text-amber-700">0</div>
+                            </div>
+                        </div>
+                        <select id="techResetScopeSelect" onchange="refreshTechResetModalStats()" class="w-full px-3 py-2 rounded-xl bg-white border border-slate-300 font-bold text-slate-800 text-xs focus:outline-none">
+                            <option value="all" selected>🧹 ล้างงานเสร็จสิ้นทั้งหมด (รับแจ้งไฟดับ + TR/TL)</option>
+                            <option value="outage">📞 ล้างเฉพาะงานรับแจ้งไฟดับที่เสร็จสิ้น</option>
+                            <option value="fault">⚡ ล้างเฉพาะงาน TR/TL ที่เสร็จสิ้น</option>
+                        </select>
+                        <div class="p-2.5 bg-blue-50 border border-blue-200 rounded-xl text-[11px] text-blue-900 leading-relaxed">
+                            🛡️ ระบบจะดาวน์โหลดไฟล์ <b>Excel (.xlsx)</b> ลงเครื่องก่อนเสมอ พร้อมสำรองไฟล์เข้า Google Drive สาขาอัตโนมัติ และ<b>ไม่ลบใบงานที่กำลังรอแก้ไขหรือกำลังเดินทาง</b>
+                        </div>
+                    </div>
+                    <div class="p-3 bg-white border-t flex flex-col gap-2">
+                        <button type="button" id="confirmMonthlyResetExportBtn" onclick="executeTechExportAndReset()" class="w-full bg-gradient-to-r from-emerald-600 to-teal-600 hover:from-emerald-700 hover:to-teal-700 text-white font-extrabold py-2.5 px-4 rounded-xl text-xs shadow">
+                            📊 ส่งออก Excel + ล้างยอดงานเสร็จสิ้นเป็น 0
+                        </button>
+                        <div class="flex gap-2">
+                            <button type="button" id="techExportOnlyBtn" onclick="exportTechArchiveOnly()" class="flex-1 bg-slate-100 hover:bg-slate-200 text-slate-700 font-bold py-2 px-3 rounded-xl text-[11px]">📥 โหลด Excel อย่างเดียว</button>
+                            <button type="button" onclick="closeTechResetArchiveModal()" class="bg-slate-100 hover:bg-slate-200 text-slate-500 font-bold py-2 px-4 rounded-xl text-[11px]">ปิด</button>
+                        </div>
+                    </div>
+                </div>`;
+            document.body.appendChild(modal);
+        }
+
+        const brBox = document.getElementById('techResetBranchBox');
+        const initBr = getTechDefaultResetBranch();
+        if (brBox) {
+            if (isCurrentUserAdmin()) {
+                const groups = getAllKnownBranchesForTechAdmin();
+                brBox.innerHTML = `<div class="bg-indigo-950 text-white p-2.5 rounded-xl flex items-center justify-between gap-2"><span class="text-amber-300 font-bold shrink-0">🏢 สาขา:</span><select id="techResetBranchSelect" onchange="refreshTechResetModalStats()" class="flex-1 px-2 py-1 rounded-lg bg-white text-slate-900 font-bold text-xs">${groups.map(g => `<option value="${escapeHtmlStr(g)}" ${g === initBr ? 'selected' : ''}>${escapeHtmlStr(g)}</option>`).join('')}</select></div>`;
+            } else {
+                brBox.innerHTML = `<div class="bg-indigo-950 text-amber-300 font-extrabold px-3 py-2 rounded-xl text-center">🏢 สาขา: ${escapeHtmlStr(initBr)} (เพดาน ${MAX_TECH_JOBS_CAP} ใบ)</div>`;
+            }
+        }
+        refreshTechResetModalStats();
+        modal.classList.remove('hidden');
+    }
+
+    function closeTechResetArchiveModal() {
+        document.getElementById('monthlyResetArchiveModal')?.classList.add('hidden');
+    }
+
+    function refreshTechResetModalStats() {
+        const br = normTechGrp(document.getElementById('techResetBranchSelect')?.value || getTechDefaultResetBranch());
+        const scope = document.getElementById('techResetScopeSelect')?.value || 'all';
+        const stats = collectTechBranchJobsForReset(br);
+        const doneCnt = scope === 'all' ? (stats.doneOutages.length + stats.doneFaults.length) : (scope === 'outage' ? stats.doneOutages.length : stats.doneFaults.length);
+        const pendCnt = stats.pendingOutages.length + stats.pendingFaults.length;
+
+        const dEl = document.getElementById('techResetDoneCount');
+        const pEl = document.getElementById('techResetPendingCount');
+        const btn = document.getElementById('confirmMonthlyResetExportBtn');
+        if (dEl) dEl.textContent = String(doneCnt);
+        if (pEl) pEl.textContent = String(pendCnt);
+        if (btn) {
+            btn.disabled = (doneCnt === 0);
+            btn.style.opacity = doneCnt === 0 ? '0.55' : '1';
+        }
+    }
+
+    async function exportTechArchiveOnly() {
+        const btn = document.getElementById('techExportOnlyBtn');
+        const origTxt = btn ? btn.textContent : '';
+        if (btn) { btn.disabled = true; btn.textContent = '⏳ กำลังสร้างไฟล์...'; }
+        try {
+            if (navigator.onLine) await syncJobsFromCloud(true);
+            const br = normTechGrp(document.getElementById('techResetBranchSelect')?.value || getTechDefaultResetBranch());
+            const scope = document.getElementById('techResetScopeSelect')?.value || 'all';
+            const stats = collectTechBranchJobsForReset(br);
+            const res = await buildTechArchiveWorkbook(stats, scope);
+            if (res?.ok) showToast(`📊 ดาวน์โหลดไฟล์ ${res.filename} เรียบร้อย`);
+        } catch (err) {
+            showCustomAlert(`❌ ไม่สามารถสร้างไฟล์สรุปได้: ${err?.message || err}`, '⚠️ แจ้งเตือน');
+        } finally {
+            if (btn) { btn.disabled = false; btn.textContent = origTxt; }
+        }
+    }
+
+    async function executeTechExportAndReset() {
+        if (isViewerRole() || !canCurrentUserEditScada()) return;
+        if (!navigator.onLine) {
+            showCustomAlert('⚠️ กรุณาเชื่อมต่ออินเทอร์เน็ตก่อนดำเนินการล้างยอด', '🌐 ต้องใช้อินเทอร์เน็ต');
+            return;
+        }
+        await syncJobsFromCloud(true);
+        const br = normTechGrp(document.getElementById('techResetBranchSelect')?.value || getTechDefaultResetBranch());
+        const scope = document.getElementById('techResetScopeSelect')?.value || 'all';
+        const stats = collectTechBranchJobsForReset(br);
+        const doneCnt = scope === 'all' ? (stats.doneOutages.length + stats.doneFaults.length) : (scope === 'outage' ? stats.doneOutages.length : stats.doneFaults.length);
+        const pendCnt = stats.pendingOutages.length + stats.pendingFaults.length;
+
+        if (doneCnt <= 0) {
+            refreshTechResetModalStats();
+            return showToast('ℹ️ ไม่มีใบงานที่เสร็จสิ้นสำหรับล้างยอด');
+        }
+
+        showCustomConfirm(
+            `ยืนยันส่งออกไฟล์ Excel และล้างเฉพาะใบงานที่เสร็จสิ้น ${doneCnt} ใบ ของ "${br}" ให้เป็น 0 ใช่หรือไม่?\n\n(งานรอแก้ไข/กำลังเดินทางอีก ${pendCnt} ใบ จะอยู่ครบ 100%)`,
+            async () => {
+                const btn = document.getElementById('confirmMonthlyResetExportBtn');
+                const origTxt = btn ? btn.textContent : '';
+                if (btn) { btn.disabled = true; btn.textContent = '⏳ กำลังส่งออก Excel & ล้างยอด...'; }
+                try {
+                    const exp = await buildTechArchiveWorkbook(stats, scope);
+                    if (!exp?.ok) throw new Error('สร้างไฟล์ Excel ไม่สำเร็จ');
+                    await Core.resetCompletedJobsOnServer({ group: br, scope, monthKey: stats.curYm });
+                    closeTechResetArchiveModal();
+                    lastRenderedCardsSignature = '';
+                    lastRepairJobsSignature = '';
+                    renderJobCards(true);
+                    showToast('✅ ส่งออก Excel และล้างยอดงานเสร็จสิ้นเป็น 0 เรียบร้อย!');
+                } catch (err) {
+                    showCustomAlert(`❌ ดำเนินการไม่สำเร็จ: ${err?.message || err}`, '⚠️ แจ้งเตือน');
+                } finally {
+                    if (btn) { btn.disabled = false; btn.textContent = origTxt; }
+                }
+            },
+            '🧹 ยืนยันตัดยอดใบงาน'
+        );
     }
 
     function openTechPhotoLightbox(imgSrc, driveUrl = '') {
@@ -2390,6 +3181,7 @@
         const keyword = (document.getElementById('searchJobKeyword')?.value || '').toLowerCase().trim();
         const isViewer = isViewerRole();
         const isAdmin = isCurrentUserAdmin();
+        const adminSelBranch = isAdmin ? normTechGrp(localStorage.getItem('elec_app_current_group') || '') : '';
 
         let filterThaiDate = '';
         if (selIsoDate) {
@@ -2399,8 +3191,8 @@
 
         const delReg = getDeletedJobsRegistry();
         const closedReg = readClosedReg();
-        const rawOutages = JSON.parse(localStorage.getItem('elecReportsComplete_all') || '[]').filter(i => i?.dateTimeSaved && !delReg[i.dateTimeSaved] && canCurrentUserSeeJob(i));
-        const rawFaults = JSON.parse(localStorage.getItem('fault_reports_all') || '[]').filter(i => i?.timestamp && !delReg[i.timestamp] && canCurrentUserSeeJob(i));
+        const rawOutages = JSON.parse(localStorage.getItem('elecReportsComplete_all') || '[]').filter(i => i?.dateTimeSaved && !delReg[i.dateTimeSaved] && isJobVisibleInCurrentTechView(i));
+        const rawFaults = JSON.parse(localStorage.getItem('fault_reports_all') || '[]').filter(i => i?.timestamp && !delReg[i.timestamp] && isJobVisibleInCurrentTechView(i));
 
         const otherList = jobType === 'outage' ? rawFaults : rawOutages;
         const otherKf = jobType === 'outage' ? 'timestamp' : 'dateTimeSaved';
@@ -2413,7 +3205,6 @@
         const sourceList = jobType === 'fault' ? rawFaults : rawOutages;
         const kf = jobType === 'fault' ? 'timestamp' : 'dateTimeSaved';
 
-        // กรองตามวันที่และคำค้นหาก่อนนำไปนับยอดกล่องสถานะและปุ่มกะ
         const dateAndKwMatched = sourceList.filter(item => {
             if (filterThaiDate && getJobDateDisplay(item) !== filterThaiDate) return false;
             const rep = getEffectiveJobReport(item, item[kf], closedReg);
@@ -2421,8 +3212,7 @@
         });
 
         let cAll = 0, cPending = 0, cTraveling = 0, cDone = 0;
-        const shiftCounts = { all: 0, '1': 0, '2': '0', '3': 0 };
-        shiftCounts['2'] = 0;
+        const shiftCounts = { all: 0, '1': 0, '2': 0, '3': 0 };
 
         dateAndKwMatched.forEach(item => {
             const sh = getEffectiveJobShift(item);
@@ -2490,10 +3280,14 @@
 
         renderRepairJobsOnMap(filtered, jobType, closedReg);
 
+        const visibleItems = filtered.slice(0, techVisibleCardLimit);
+
         const renderSig = JSON.stringify({
-            jobType, statusFilter, shiftFilter, sortOrder, selIsoDate, keyword, isViewer, isAdmin,
+            jobType, statusFilter, shiftFilter, sortOrder, selIsoDate, keyword, isViewer, isAdmin, adminSelBranch,
+            limit: techVisibleCardLimit,
+            totalFiltered: filtered.length,
             gpsOn: Boolean(isGpsTrackingEnabled && lastKnownTechCoords),
-            items: filtered.map(it => {
+            items: visibleItems.map(it => {
                 const jk = it[kf], rep = getEffectiveJobReport(it, jk, closedReg);
                 return [jk, it.editedAt || '', rep?.updatedAt || '', it.techNav?.updatedAt || '', it.gps || '', getNormalizedReportPhotos(rep).length];
             })
@@ -2509,7 +3303,7 @@
             return;
         }
 
-        container.innerHTML = filtered.map(item => {
+        const cardsHtml = visibleItems.map(item => {
             const jk = item[kf];
             const safeKey = escJsAttr(jk);
             const rep = getEffectiveJobReport(item, jk, closedReg);
@@ -2580,7 +3374,7 @@
                 ? `<button type="button" onclick="openInspectModal('${safeKey}','${jobType}')" class="flex-1 ${isDone ? 'bg-amber-500 hover:bg-amber-600' : 'bg-teal-600 hover:bg-teal-700'} text-white py-2 px-3 rounded-xl text-xs font-bold shadow-sm">${isDone ? '✏️ แก้ไขผลตรวจ' : '🛠️ แจ้งผลตรวจสอบ'}</button>`
                 : '';
 
-                        const voiceQuickBtn = (!isDone && !isViewer)
+            const voiceQuickBtn = (!isDone && !isViewer)
                 ? `<button type="button" onclick="quickVoiceCloseJob('${safeKey}','${jobType}', this)" class="bg-rose-600 hover:bg-rose-700 text-white py-2 px-3 rounded-xl text-xs font-bold shadow-sm flex items-center justify-center gap-1 transition">🎙️ พูดปิดงาน</button>`
                 : '';
 
@@ -2612,6 +3406,13 @@
                 </div>
             </div>`;
         }).join('');
+
+        const remainCount = filtered.length - visibleItems.length;
+        const loadMoreHtml = remainCount > 0
+            ? `<div class="pt-2 pb-4"><button type="button" onclick="loadMoreTechJobCards()" class="w-full py-3 bg-teal-50 hover:bg-teal-100 text-teal-800 border-2 border-teal-300 rounded-2xl text-xs font-extrabold shadow-sm transition">🔽 แสดงใบงานเพิ่มเติมอีก ${Math.min(TECH_CARDS_PAGE_SIZE, remainCount)} รายการ (กำลังแสดง ${visibleItems.length} / ${filtered.length})</button></div>`
+            : '';
+
+        container.innerHTML = cardsHtml + loadMoreHtml;
     }
 
     function copyJobTextFromTech(key, jobType) {
@@ -2619,10 +3420,78 @@
         const item = JSON.parse(localStorage.getItem(sk) || '[]').find(i => (jobType === 'fault' ? i?.timestamp : i?.dateTimeSaved) === key);
         if (item?.formattedText) copyTextToClipboard(item.formattedText, '📋 คัดลอกรายละเอียดใบงานแล้ว!');
     }
+    // ===== จบพาทที่ 3.1 / 3 (วางพาทที่ 3.2 ต่อท้ายเพื่อจบไฟล์) =====
+        // ===== เริ่มพาทที่ 3.2 / 3 ของไฟล์ tech-jobs.js (v6.9 — วางต่อจากพาทที่ 3.1 จนจบไฟล์) =====
+    // ========================================================================
+    // 9. โมดอลบันทึกผลตรวจสอบ, ย่อ/อัปโหลด/ลบรูปหน้างานบน Google Drive & พิมพ์ด้วยเสียง
+    // ========================================================================
+    let currentEditingJobBranch = '';
 
-    // ========================================================================
-    // 9. โมดอลบันทึกผลตรวจสอบ, ย่อ/อัปโหลดรูปหน้างานขึ้น Google Drive & พิมพ์ด้วยเสียง
-    // ========================================================================
+    function extractPhotoDriveId(photoObj) {
+        if (!photoObj || typeof photoObj !== 'object') return '';
+        if (photoObj.id && /^[A-Za-z0-9_-]{15,60}$/.test(String(photoObj.id).trim())) {
+            return String(photoObj.id).trim();
+        }
+        const rawUrl = String(photoObj.viewUrl || photoObj.thumbUrl || photoObj.directUrl || '');
+        const m = rawUrl.match(/\/d\/([A-Za-z0-9_-]{15,60})|[?&]id=([A-Za-z0-9_-]{15,60})/);
+        return m ? (m[1] || m[2] || '') : '';
+    }
+
+    async function deletePhotosOnDriveQuietly(fileIds, branchOpt = '') {
+        const cleanIds = Array.from(new Set((fileIds || []).map(id => String(id || '').trim()).filter(Boolean)));
+        if (cleanIds.length === 0 || isViewerRole() || !navigator.onLine) return;
+        const targetGrp = normTechGrp(branchOpt || currentEditingJobBranch || getCurrentUserGroup() || 'กฟส.บึง') || 'กฟส.บึง';
+        const { authUser, authToken } = getStoredTechAuthPair();
+        let apiUrl = buildAuthedTechRequestUrl(targetGrp, false);
+        if (!apiUrl) return;
+
+        const bodyStr = JSON.stringify({
+            action: 'deleteJobPhoto',
+            group: targetGrp,
+            authUser,
+            authToken,
+            fileIds: cleanIds
+        });
+        try {
+            let res = await fetch(apiUrl, {
+                method: 'POST',
+                keepalive: true,
+                headers: { 'Content-Type': 'text/plain;charset=utf-8' },
+                body: bodyStr
+            });
+            let data = await res.json();
+            if (handleCloudNodeRoutingSignals(data, targetGrp) === 'wrongNode' && data?.targetApiUrl) {
+                apiUrl = buildAuthedTechRequestUrl(targetGrp, false);
+                await fetch(apiUrl, {
+                    method: 'POST',
+                    keepalive: true,
+                    headers: { 'Content-Type': 'text/plain;charset=utf-8' },
+                    body: bodyStr
+                });
+            }
+        } catch (e) {}
+    }
+
+    function cleanupUnsavedModalPhotos() {
+        if (!modalStagedPhotos.length) return;
+        const orphanIds = [];
+        let targetBr = currentEditingJobBranch;
+        modalStagedPhotos.forEach(p => {
+            if (!p) return;
+            if (p.ownerGroup && !targetBr) targetBr = p.ownerGroup;
+            const fid = extractPhotoDriveId(p);
+            if (p.uploading) {
+                p.aborted = true;
+            } else if (fid && !initialModalPhotoIds.has(fid)) {
+                orphanIds.push(fid);
+            }
+        });
+        modalStagedPhotos = [];
+        if (orphanIds.length > 0) {
+            deletePhotosOnDriveQuietly(orphanIds, targetBr);
+        }
+    }
+
     function ensureInspectModalExtrasInjected() {
         const modalBody = document.querySelector('#inspectModal .p-4.overflow-y-auto');
         if (!modalBody) return;
@@ -2658,7 +3527,7 @@
             meterWrap.id = 'modalMeterFormQuickBox';
             meterWrap.className = 'pt-1';
             meterWrap.innerHTML = `
-                <button type="button" onclick="openTechMeterFormFromModal()" class="w-full bg-purple-50 hover:bg-purple-100 text-purple-800 border-2 border-purple-300 py-2.5 px-3 rounded-xl text-xs font-extrabold flex items-center justify-center gap-1.5 shadow-sm transition">
+                <button type="button" onclick="cancelVoiceAutoSubmit(); openTechMeterFormFromModal()" class="w-full bg-purple-50 hover:bg-purple-100 text-purple-800 border-2 border-purple-300 py-2.5 px-3 rounded-xl text-xs font-extrabold flex items-center justify-center gap-1.5 shadow-sm transition">
                     📄 สร้างใบรายงานมิเตอร์ชำรุด (ดึงเลข CA + ที่อยู่ + GPS ให้ลูกค้าเซ็นชื่อ/แชร์ PDF)
                 </button>`;
             modalBody.appendChild(meterWrap);
@@ -2724,20 +3593,42 @@
         renderModalPhotoPreviewStrip();
         try {
             Core.unlockCloudWrite(25000);
-            const myGrp = normTechGrp(getCurrentUserGroup() || 'กฟส.บึง') || 'กฟส.บึง';
-            const res = await fetch(getActiveCloudApiUrl(), {
+            const targetGrp = normTechGrp(photoEntry.ownerGroup || currentEditingJobBranch || getCurrentUserGroup() || 'กฟส.บึง') || 'กฟส.บึง';
+            const { authUser, authToken } = getStoredTechAuthPair();
+            let apiUrl = buildAuthedTechRequestUrl(targetGrp, false);
+            const payloadStr = JSON.stringify({
+                action: 'uploadJobPhoto',
+                group: targetGrp,
+                authUser,
+                authToken,
+                jobLabel: photoEntry.jobLabel || 'Job',
+                mimeType: 'image/jpeg',
+                base64Data: photoEntry.rawBase64
+            });
+
+            let res = await fetch(apiUrl, {
                 method: 'POST',
                 headers: { 'Content-Type': 'text/plain;charset=utf-8' },
-                body: JSON.stringify({
-                    action: 'uploadJobPhoto',
-                    group: myGrp,
-                    jobLabel: photoEntry.jobLabel || 'Job',
-                    mimeType: 'image/jpeg',
-                    base64Data: photoEntry.rawBase64
-                })
+                body: payloadStr
             });
-            const data = await res.json();
+            let data = await res.json();
+            const routeSig = handleCloudNodeRoutingSignals(data, targetGrp);
+            if (routeSig === 'wrongNode' && data?.targetApiUrl) {
+                apiUrl = buildAuthedTechRequestUrl(targetGrp, false);
+                res = await fetch(apiUrl, {
+                    method: 'POST',
+                    headers: { 'Content-Type': 'text/plain;charset=utf-8' },
+                    body: payloadStr
+                });
+                data = await res.json();
+                handleCloudNodeRoutingSignals(data, targetGrp);
+            }
+
             if (data?.status === 'ok' && data.viewUrl) {
+                if (photoEntry.aborted) {
+                    if (data.fileId) deletePhotosOnDriveQuietly([data.fileId], targetGrp);
+                    return;
+                }
                 photoEntry.id = data.fileId || '';
                 photoEntry.viewUrl = data.viewUrl;
                 photoEntry.thumbUrl = data.thumbUrl || data.viewUrl;
@@ -2749,6 +3640,7 @@
                 throw new Error(data?.message || 'Upload failed');
             }
         } catch (err) {
+            if (photoEntry.aborted) return;
             photoEntry.uploading = false;
             photoEntry.error = true;
             showToast('⚠️ อัปโหลดรูปไม่สำเร็จ กดปุ่ม 🔄 บนรูปเพื่อลองใหม่');
@@ -2757,6 +3649,7 @@
     }
 
     async function handleModalPhotoFilesSelected(event) {
+        cancelVoiceAutoSubmit();
         const files = Array.from(event.target?.files || []);
         if (event.target) event.target.value = '';
         if (!files.length) return;
@@ -2769,6 +3662,7 @@
         const selected = files.slice(0, remain);
         const sk = currentEditingJobType === 'fault' ? 'fault_reports_all' : 'elecReportsComplete_all';
         const item = JSON.parse(localStorage.getItem(sk) || '[]').find(i => (currentEditingJobType === 'fault' ? i?.timestamp : i?.dateTimeSaved) === currentEditingJobKey);
+        const jobOwnerGrp = normTechGrp(getJobGroupName(item) || currentEditingJobBranch || getCurrentUserGroup() || 'กฟส.บึง') || 'กฟส.บึง';
         const jobLbl = currentEditingJobType === 'fault'
             ? `${item?.circuit || 'TR'}_${item?.station || ''}`
             : `Job${item?.jobNo || '1'}_S${getEffectiveJobShift(item)}`;
@@ -2781,7 +3675,9 @@
                     previewSrc: compressed.dataUrl,
                     rawBase64: compressed.rawBase64,
                     jobLabel: jobLbl,
+                    ownerGroup: jobOwnerGrp,
                     uploading: true,
+                    aborted: false,
                     error: false
                 };
                 modalStagedPhotos.push(entry);
@@ -2794,11 +3690,23 @@
     }
 
     function removeModalPendingPhoto(localId) {
+        cancelVoiceAutoSubmit();
+        const target = modalStagedPhotos.find(p => p.localId === localId);
+        if (target) {
+            const fid = extractPhotoDriveId(target);
+            if (target.uploading) {
+                target.aborted = true;
+            } else if (fid && !initialModalPhotoIds.has(fid)) {
+                // ลบรูปที่เพิ่งอัปโหลดใหม่ในรอบนี้ออกจาก Drive ทันที (ส่วนรูปเดิมที่เคยบันทึกแล้วจะลบเมื่อกดปุ่มบันทึกผล)
+                deletePhotosOnDriveQuietly([fid], target.ownerGroup || currentEditingJobBranch);
+            }
+        }
         modalStagedPhotos = modalStagedPhotos.filter(p => p.localId !== localId);
         renderModalPhotoPreviewStrip();
     }
 
     function retryModalPhotoUpload(localId) {
+        cancelVoiceAutoSubmit();
         const target = modalStagedPhotos.find(p => p.localId === localId);
         if (target && target.rawBase64) uploadSingleStagedPhoto(target);
     }
@@ -2808,11 +3716,17 @@
         if (isRepairMapFullscreen && typeof toggleRepairJobsMapFullscreen === 'function') toggleRepairJobsMapFullscreen();
         ensureInspectModalExtrasInjected();
 
+        if (currentEditingJobKey && currentEditingJobKey !== key) {
+            cleanupUnsavedModalPhotos();
+        }
+
         currentEditingJobKey = key;
         currentEditingJobType = jobType;
         const sk = jobType === 'fault' ? 'fault_reports_all' : 'elecReportsComplete_all';
         const item = JSON.parse(localStorage.getItem(sk) || '[]').find(i => (jobType === 'fault' ? i?.timestamp : i?.dateTimeSaved) === key);
         if (!item) return;
+
+        currentEditingJobBranch = normTechGrp(getJobGroupName(item) || getCurrentUserGroup() || 'กฟส.บึง') || 'กฟส.บึง';
 
         const meterBox = document.getElementById('modalMeterFormQuickBox');
         if (meterBox) meterBox.classList.toggle('hidden', jobType !== 'outage');
@@ -2841,14 +3755,18 @@
         }
         document.getElementById('techGpsInput').value = defaultGps;
 
-        modalStagedPhotos = getNormalizedReportPhotos(rep).map((p, idx) => ({
+        const existingPhotos = getNormalizedReportPhotos(rep);
+        initialModalPhotoIds = new Set(existingPhotos.map(extractPhotoDriveId).filter(Boolean));
+        modalStagedPhotos = existingPhotos.map((p, idx) => ({
             localId: 'existing_' + idx + '_' + Date.now(),
-            id: p.id || '',
+            id: extractPhotoDriveId(p),
             viewUrl: p.viewUrl || '',
             thumbUrl: p.thumbUrl || p.viewUrl || '',
             directUrl: p.directUrl || '',
             previewSrc: p.thumbUrl || p.directUrl || p.viewUrl || '',
+            ownerGroup: currentEditingJobBranch,
             uploading: false,
+            aborted: false,
             error: false
         }));
         renderModalPhotoPreviewStrip();
@@ -2856,10 +3774,17 @@
         document.getElementById('inspectModal')?.classList.remove('hidden');
     }
 
-    function closeInspectModal() {
+    function closeInspectModal(isSavedCommit = false) {
         stopActiveVoiceSession();
+        if (isSavedCommit !== true) {
+            cleanupUnsavedModalPhotos();
+        } else {
+            modalStagedPhotos = [];
+        }
+        initialModalPhotoIds = new Set();
         document.getElementById('inspectModal')?.classList.add('hidden');
         currentEditingJobKey = null;
+        currentEditingJobBranch = '';
     }
 
     async function submitTechReport(sendToLine = false) {
@@ -2878,7 +3803,7 @@
             const sk = jobType === 'fault' ? 'fault_reports_all' : 'elecReportsComplete_all';
             const list = JSON.parse(localStorage.getItem(sk) || '[]');
             const idx = list.findIndex(i => (jobType === 'fault' ? i?.timestamp : i?.dateTimeSaved) === key);
-            if (idx === -1) { closeInspectModal(); return; }
+            if (idx === -1) { closeInspectModal(false); return; }
 
             const status = (document.getElementById('techStatusInput')?.value || 'แก้ไขเสร็จสิ้น (จ่ายไฟคืนแล้ว)').trim();
             const realCause = (document.getElementById('techCauseInput')?.value || '').trim() || 'ตรวจสอบแล้วกระแสไฟปกติ';
@@ -2889,16 +3814,26 @@
             const inspector = (document.getElementById('techInspectorInput')?.value || '').trim() || formatTechDisplayName(localStorage.getItem('elec_app_current_user') || 'ช่างหน้างาน');
 
             const item = list[idx];
+            const jobOwnerGrp = normTechGrp(getJobGroupName(item) || currentEditingJobBranch || getCurrentUserGroup() || 'กฟส.บึง') || 'กฟส.บึง';
+            item.ownerGroup = jobOwnerGrp;
+
             const prevMaxMs = Math.max(
-                item.techReport?.updatedAt ? (new Date(item.techReport.updatedAt).getTime() || 0) : 0,
-                item.techNav?.updatedAt ? (new Date(item.techNav.updatedAt).getTime() || 0) : 0,
-                item.reopenedAt ? (new Date(item.reopenedAt).getTime() || 0) : 0
+                parseTechDateTimeMs(item.techReport?.updatedAt),
+                parseTechDateTimeMs(item.techNav?.updatedAt),
+                parseTechDateTimeMs(item.reopenedAt)
             );
             const safeIso = new Date(Math.max(Date.now(), prevMaxMs > 0 ? prevMaxMs + 1000 : 0)).toISOString();
 
             const validPhotos = modalStagedPhotos
-                .filter(p => !p.error && p.viewUrl)
-                .map(p => ({ id: p.id || '', viewUrl: p.viewUrl, thumbUrl: p.thumbUrl || p.viewUrl, directUrl: p.directUrl || '' }));
+                .filter(p => !p.error && !p.aborted && p.viewUrl)
+                .map(p => ({ id: extractPhotoDriveId(p), viewUrl: p.viewUrl, thumbUrl: p.thumbUrl || p.viewUrl, directUrl: p.directUrl || '' }));
+
+            // ลบรูปเดิมที่ช่างกดถอดออกจากการแก้ไขผลตรวจออกจาก Google Drive อัตโนมัติ
+            const keptPhotoIdSet = new Set(validPhotos.map(p => p.id).filter(Boolean));
+            const removedSavedPhotoIds = Array.from(initialModalPhotoIds).filter(fid => !keptPhotoIdSet.has(fid));
+            if (removedSavedPhotoIds.length > 0) {
+                deletePhotosOnDriveQuietly(removedSavedPhotoIds, jobOwnerGrp);
+            }
 
             const rep = {
                 status,
@@ -2933,16 +3868,16 @@
                 if (closedReg[key]) { delete closedReg[key]; writeClosedReg(closedReg); }
             }
 
-            // หากเป็นงานสับเปลี่ยนมิเตอร์ที่เพิ่งตรวจพบหน้างาน ให้แนบลิงก์ใบมิเตอร์พร้อมข้อมูลอัตโนมัติไว้ท้ายข้อความต้นฉบับด้วย
             let baseText = (item.formattedText || '').split('\n\n--- 🛠️ ผลตรวจสอบหน้างาน ---')[0];
             if (jobType === 'outage') {
                 if (baseText.includes('meter-form.html?')) {
+                    if (!item.meterKey || item.meterKey === '-') item.meterKey = generateRandomTechMeterKey();
                     const shortMeterLink = buildTechMeterFormUrl(item, key, null, true);
                     baseText = baseText.replace(/https?:\/\/[^\s]+meter-form\.html\?[^\s]+/g, shortMeterLink);
                 } else if (!baseText.includes('ใบแจ้งสับเปลี่ยนมิเตอร์')) {
                     const checkMeterBlob = `${item.issueType || ''} ${realCause} ${actionTaken}`.toLowerCase().replace(/\s+/g, '');
                     if (checkMeterBlob.includes('มิเตอร์') && !['ต่อสายมิเตอร์', 'ต่อมิเตอร์', 'ต่อกลับมิเตอร์', 'ติดมิเตอร์', 'ใส่มิเตอร์'].some(kw => checkMeterBlob.includes(kw))) {
-                        if (!item.meterKey) item.meterKey = generateRandomTechMeterKey();
+                        if (!item.meterKey || item.meterKey === '-') item.meterKey = generateRandomTechMeterKey();
                         const shortMeterLink = buildTechMeterFormUrl(item, key, null, true);
                         baseText += `\n\n📄***ใบแจ้งสับเปลี่ยนมิเตอร์ชำรุดมิเตอร์***   \n${shortMeterLink}`;
                     }
@@ -2960,7 +3895,7 @@
 
             localStorage.setItem(sk, JSON.stringify(list));
             markJobDirtyForPush(key);
-            closeInspectModal();
+            closeInspectModal(true);
             renderJobCards(true);
             copyTextToClipboard(fullText, '✅ บันทึกผลตรวจสอบและคัดลอกข้อความสำเร็จ!');
             if (sendToLine) {
@@ -2982,7 +3917,7 @@
             if (idx === -1) return;
 
             const item = list[idx];
-            const prevRepMs = item.techReport?.updatedAt ? (new Date(item.techReport.updatedAt).getTime() || 0) : 0;
+            const prevRepMs = parseTechDateTimeMs(item.techReport?.updatedAt);
             const reopenIso = new Date(Math.max(Date.now(), prevRepMs > 0 ? prevRepMs + 2000 : 0)).toISOString();
 
             delete item.techReport;
@@ -3001,17 +3936,20 @@
         }, '🔄 ยืนยันการเปิดใบงานซ้ำ');
     }
 
-        function stopActiveVoiceSession() {
-        if (autoSubmitVoiceTimer) { clearTimeout(autoSubmitVoiceTimer);
-            autoSubmitVoiceTimer = null; }
+    function stopActiveVoiceSession() {
+        if (autoSubmitVoiceTimer) {
+            clearTimeout(autoSubmitVoiceTimer);
+            autoSubmitVoiceTimer = null;
+        }
         document.getElementById('voiceAutoSaveBanner')?.remove();
         if (activeVoiceRecognition) {
             try { activeVoiceRecognition.stop(); } catch (e) {}
             activeVoiceRecognition = null;
         }
     }
-    
+
     function startVoice(inputId) {
+        cancelVoiceAutoSubmit();
         const SR = window.SpeechRecognition || window.webkitSpeechRecognition;
         if (!SR) { showToast('⚠️ เบราว์เซอร์นี้ไม่รองรับการพิมพ์ด้วยเสียง'); return; }
         const el = document.getElementById(inputId);
@@ -3031,6 +3969,7 @@
         rec.onend = () => { if (activeVoiceRecognition === rec) activeVoiceRecognition = null; };
         rec.start();
     }
+
     function cancelVoiceAutoSubmit() {
         if (autoSubmitVoiceTimer) {
             clearTimeout(autoSubmitVoiceTimer);
@@ -3113,14 +4052,18 @@
             if (actionEl) actionEl.value = parsed.action;
 
             cancelVoiceAutoSubmit();
+            const modalRoot = document.getElementById('inspectModal');
             const modalBody = document.querySelector('#inspectModal .p-4.overflow-y-auto');
             if (modalBody) {
                 const bar = document.createElement('div');
                 bar.id = 'voiceAutoSaveBanner';
                 bar.className = 'p-2.5 bg-amber-50 border-2 border-amber-400 rounded-xl text-amber-950 text-xs font-bold flex items-center justify-between gap-2';
-                bar.innerHTML = `<span class="min-w-0 truncate">🎙️ "${escapeHtmlStr(transcript)}" — ปิดงานอัตโนมัติใน 3 วิ</span><button type="button" onclick="cancelVoiceAutoSubmit()" class="bg-amber-600 text-white px-2.5 py-1 rounded-lg text-[11px] shrink-0">⏸️ แก้ไข/แนบรูป</button>`;
+                bar.innerHTML = `<span class="min-w-0 truncate">🎙️ "${escapeHtmlStr(transcript)}" — ปิดงานอัตโนมัติใน 3 วิ</span><button type="button" id="cancelVoiceAutoSaveBtn" onclick="cancelVoiceAutoSubmit()" class="bg-amber-600 text-white px-2.5 py-1 rounded-lg text-[11px] shrink-0">⏸️ แก้ไข/แนบรูป</button>`;
                 modalBody.insertBefore(bar, modalBody.firstChild);
-                modalBody.querySelectorAll('input, textarea, select, label').forEach(inp => {
+
+                // หยุดเวลานับถอยหลังทันทีหากช่างแตะปุ่มใดๆ (รวมปุ่ม GPS / ไมค์ / แนบรูป / ช่องกรอกข้อความ) ในหน้าต่างโมดอล
+                (modalRoot || modalBody).querySelectorAll('input, textarea, select, label, button').forEach(inp => {
+                    if (inp.id === 'cancelVoiceAutoSaveBtn') return;
                     inp.addEventListener('pointerdown', cancelVoiceAutoSubmit, { once: true });
                     inp.addEventListener('focus', cancelVoiceAutoSubmit, { once: true });
                 });
@@ -3137,17 +4080,18 @@
     }
 
     // ========================================================================
-    // 10. ส่งออกฟังก์ชันสู่ Global & เริ่มต้นระบบหน้าช่างอัตโนมัติ
+    // 10. ส่งออกฟังก์ชันสู่ Global & เริ่มต้นระบบหน้าช่างอัตโนมัติ (Staggered 40-Group Ready)
     // ========================================================================
-            Object.assign(window, {
-        handleTechLogin, handleTechLogout, checkTechAuth, goBackToMainPage, updateRoleNavigationUI,
+    Object.assign(window, {
+        handleTechLogin, handleTechLogout, checkTechAuth, goBackToMainPage, updateRoleNavigationUI, onTechAdminBranchChange,
         openTechOnlineModal, toggleGpsTracking, toggleSoundAlert, captureCurrentTechGpsForModal,
         recordCurrentTechGpsLocation, calculateInstantRouteFallback, formatRealtimeNavHtml,
         requestScreenWakeLock, releaseScreenWakeLockIfIdle,
-        syncJobsFromCloud, pushAllJobsToCloud,
+        syncJobsFromCloud, pushAllJobsToCloud, ensureTechXlsxLoaded,
         switchStatusTab, selectShiftFilter, switchJobTypeAndPending,
         onTechDateInputChanged, setTechDateFilterToday, clearTechDateFilter,
-        renderJobCards, copyJobTextFromTech,
+        renderJobCards, loadMoreTechJobCards, copyJobTextFromTech,
+        openTechResetArchiveModal, closeTechResetArchiveModal, refreshTechResetModalStats, exportTechArchiveOnly, executeTechExportAndReset,
         handleStartNavigation, handleCancelNavigation,
         startEquipmentNavigation, stopEquipmentNavigation, getActiveEquipmentNavItems, updateEquipNavFloatingBanner,
         toggleRepairJobsMapCollapse, toggleRepairJobsMapFullscreen, toggleRepairJobTooltips, focusJobOnRepairMap, extractCoordsFromJob,
@@ -3159,13 +4103,28 @@
 
     Core.onRealtimeChange(keys => {
         if (keys.some(k => k === 'elecReportsComplete_all' || k === 'fault_reports_all' || k.includes('jobs_registry') || k.includes('cancelled'))) {
+            checkNewIncomingPendingJobs();
             renderJobCards();
         }
         if (keys.some(k => k === 'elec_tech_locations_map' || k.includes('equip_nav'))) {
             updateEquipNavFloatingBanner();
             updateTechOnlineCountUI();
+            const activeBr = isCurrentUserAdmin()
+                ? normTechGrp(localStorage.getItem('elec_app_current_group') || '')
+                : normTechGrp(getCurrentUserGroup() || 'กฟส.บึง');
+            const curRstMs = Number(Core.getBranchJobResetMeta?.(activeBr || undefined)?.lastResetAtMs || 0);
+            if (curRstMs > 0 && curRstMs !== lastObservedTechResetMs) {
+                const hadPrevBaseline = (lastObservedTechResetMs > 0);
+                lastObservedTechResetMs = curRstMs;
+                lastRenderedCardsSignature = '';
+                lastRepairJobsSignature = '';
+                renderJobCards(true);
+                if (hadPrevBaseline && navigator.onLine) {
+                    syncJobsFromCloud(true);
+                }
+            }
         }
-        if (keys.includes('elec_user_accounts') || keys.includes('elec_app_current_role')) {
+        if (keys.includes('elec_user_accounts') || keys.includes('elec_app_current_role') || keys.includes('elec_app_current_group')) {
             updateRoleNavigationUI();
         }
     });
@@ -3174,9 +4133,22 @@
         if (hasBootstrappedTechJobs) return;
         hasBootstrappedTechJobs = true;
 
+        try {
+            const savedRoutes = JSON.parse(localStorage.getItem('elec_group_nodes_map') || '{}');
+            Object.entries(savedRoutes || {}).forEach(([g, info]) => {
+                const ng = normTechGrp(g);
+                if (ng && info?.customWebAppUrl) runtimeWorkerUrlOverrides[ng] = String(info.customWebAppUrl).trim();
+            });
+        } catch (e) {}
+
         if (localStorage.getItem('meter_form_link') === LEGACY_GOOGLE_METER_LINK) {
             localStorage.setItem('meter_form_link', getTechMeterFormBaseUrl());
         }
+
+        ['searchJobKeyword', 'filterJobType', 'sortJobOrder'].forEach(id => {
+            document.getElementById(id)?.addEventListener('input', () => { techVisibleCardLimit = TECH_CARDS_PAGE_SIZE; });
+            document.getElementById(id)?.addEventListener('change', () => { techVisibleCardLimit = TECH_CARDS_PAGE_SIZE; });
+        });
 
         updateSoundToggleButtonUI();
         updateGpsToggleButtonUI();
@@ -3186,12 +4158,17 @@
         renderJobCards(true);
 
         if (localStorage.getItem('elec_app_logged_in') === 'true') {
+            const initBr = isCurrentUserAdmin()
+                ? normTechGrp(localStorage.getItem('elec_app_current_group') || '')
+                : normTechGrp(getCurrentUserGroup() || 'กฟส.บึง');
+            lastObservedTechResetMs = Number(Core.getBranchJobResetMeta?.(initBr || undefined)?.lastResetAtMs || 0);
             initTechGpsTracker(false);
             syncJobsFromCloud(true).then(() => {
                 setTimeout(upgradeRepairJobsShortLinks, 600);
             });
         }
 
+        // อัปเดตเวลานับถอยหลังการเดินทางสดทุก 1 วินาทีโดยไม่ยิงเครือข่าย
         setInterval(() => {
             updateLiveNavDomElements();
             if (document.getElementById('pea-equip-nav-banner')?.style.display === 'block') {
@@ -3199,18 +4176,34 @@
             }
         }, 1000);
 
-        setInterval(() => {
-            if (document.hidden || localStorage.getItem('elec_app_logged_in') !== 'true') return;
-            syncTickCounter++;
-            if (!Core.isEmbeddedIframe) {
-                Core.updateUserOnlineHeartbeat('📱 หน้าช่าง', isGpsTrackingEnabled ? lastKnownTechCoords : null, isGpsTrackingEnabled);
+        // ⚡ สุ่มเหลื่อมเวลาซิงค์ชีตสำรอง 18-23 วินาที (งานใหม่/สถานะวิ่งสดผ่าน MQTT 0.2 วินาทีอยู่แล้ว) รองรับ 40 กฟส. ลื่นไหลไม่ชนโควตาเธรด Google
+        const scheduleNextTechCloudPoll = () => {
+            const jitterMs = 18000 + Math.floor(Math.random() * 5000);
+            setTimeout(async () => {
+                if (!document.hidden && localStorage.getItem('elec_app_logged_in') === 'true') {
+                    syncTickCounter++;
+                    if (!Core.isEmbeddedIframe) {
+                        Core.updateUserOnlineHeartbeat('📱 หน้าช่าง', isGpsTrackingEnabled ? lastKnownTechCoords : null, isGpsTrackingEnabled);
+                    }
+                    await syncJobsFromCloud(true);
+                    if (!Core.isEmbeddedIframe && !isViewerRole() && (Date.now() - lastIdleHeartbeatWriteMs >= 60000)) {
+                        lastIdleHeartbeatWriteMs = Date.now();
+                        pushAllJobsToCloud(false);
+                    }
+                }
+                scheduleNextTechCloudPoll();
+            }, jitterMs);
+        };
+        scheduleNextTechCloudPoll();
+
+        document.addEventListener('visibilitychange', () => {
+            if (document.visibilityState === 'visible' && localStorage.getItem('elec_app_logged_in') === 'true') {
+                resumeMyActiveJobNavWatchIfNeeded();
+                if (Date.now() - lastCloudSyncDoneAtMs >= 8000) {
+                    syncJobsFromCloud(true);
+                }
             }
-            syncJobsFromCloud(true);
-            if (!Core.isEmbeddedIframe && !isViewerRole() && (Date.now() - lastIdleHeartbeatWriteMs >= 45000)) {
-                lastIdleHeartbeatWriteMs = Date.now();
-                pushAllJobsToCloud(false);
-            }
-        }, 6000);
+        });
     }
 
     if (document.readyState === 'loading') {
@@ -3219,4 +4212,4 @@
         bootstrapTechWorkspace();
     }
 })();
-// ==================== จบไฟล์ tech-jobs.js (v6.5) ====================
+// ==================== จบไฟล์ tech-jobs.js (v6.9) ====================
