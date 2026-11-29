@@ -805,14 +805,50 @@
         return `${cleanGrp}::${isFault ? 'F_' : 'O_'}${rawKey}`;
     }
 
-    // ล้างเฉพาะใบงานที่แก้ไขเสร็จสิ้นก่อนเวลา Reset ออกจากเครื่องอัตโนมัติ พร้อมกวาด closedReg กำพร้าอย่างปลอดภัย
+    function getEffectiveResetCutoffForType(resetMetaObj, isFault) {
+        if (!resetMetaObj || typeof resetMetaObj !== 'object') return 0;
+        const specificMs = Number(isFault ? resetMetaObj.lastFaultResetAtMs : resetMetaObj.lastOutageResetAtMs) || 0;
+        const legacyMs = Number(resetMetaObj.lastResetAtMs || 0);
+        const legacyScope = String(resetMetaObj.lastScope || 'all').toLowerCase();
+        const legacyApplies = legacyMs > 0 && (legacyScope === 'all' || (isFault ? legacyScope === 'fault' : legacyScope === 'outage'));
+        return Math.max(specificMs, legacyApplies ? legacyMs : 0);
+    }
+
+    function mergeJobResetMetaRecord(oldMeta, incMeta, metaGroup) {
+        const cleanGrp = normalizePeaGroupName(metaGroup || incMeta?.group || oldMeta?.group || 'กฟส.บึง') || 'กฟส.บึง';
+        if (!oldMeta || typeof oldMeta !== 'object') {
+            const initCopy = { ...(incMeta || {}), isSystemRegistry: true, group: cleanGrp };
+            initCopy.lastOutageResetAtMs = getEffectiveResetCutoffForType(initCopy, false);
+            initCopy.lastFaultResetAtMs = getEffectiveResetCutoffForType(initCopy, true);
+            return initCopy;
+        }
+        if (!incMeta || typeof incMeta !== 'object') {
+            const keepCopy = { ...oldMeta, isSystemRegistry: true, group: cleanGrp };
+            keepCopy.lastOutageResetAtMs = getEffectiveResetCutoffForType(keepCopy, false);
+            keepCopy.lastFaultResetAtMs = getEffectiveResetCutoffForType(keepCopy, true);
+            return keepCopy;
+        }
+        const oldRst = Number(oldMeta.lastResetAtMs || parseThaiOrIsoDateMs(oldMeta.updatedAt) || 0);
+        const incRst = Number(incMeta.lastResetAtMs || parseThaiOrIsoDateMs(incMeta.updatedAt) || 0);
+        const maxOutageMs = Math.max(getEffectiveResetCutoffForType(oldMeta, false), getEffectiveResetCutoffForType(incMeta, false));
+        const maxFaultMs = Math.max(getEffectiveResetCutoffForType(oldMeta, true), getEffectiveResetCutoffForType(incMeta, true));
+        const winner = (incRst >= oldRst) ? { ...oldMeta, ...incMeta } : { ...incMeta, ...oldMeta };
+        winner.lastResetAtMs = Math.max(oldRst, incRst, maxOutageMs, maxFaultMs);
+        winner.lastOutageResetAtMs = maxOutageMs;
+        winner.lastFaultResetAtMs = maxFaultMs;
+        winner.isSystemRegistry = true;
+        winner.group = cleanGrp;
+        return winner;
+    }
+
+    // ล้างเฉพาะใบงานที่แก้ไขเสร็จสิ้นก่อนเวลา Reset ออกจากเครื่องอัตโนมัติ (แยกเพดานเวลา Outage / Fault อิสระตรงตาม Code.gs v6.9.4)
     function applyJobResetMetaToLocalStorage(resetMetaObj) {
         if (!resetMetaObj || typeof resetMetaObj !== 'object') return false;
-        const resetMs = Number(resetMetaObj.lastResetAtMs || 0);
-        if (resetMs <= 0) return false;
+        const outageCutoffMs = getEffectiveResetCutoffForType(resetMetaObj, false);
+        const faultCutoffMs = getEffectiveResetCutoffForType(resetMetaObj, true);
+        if (outageCutoffMs <= 0 && faultCutoffMs <= 0) return false;
 
         const targetGrp = normalizePeaGroupName(resetMetaObj.group || getCurrentUserGroup() || 'กฟส.บึง') || 'กฟส.บึง';
-        const scope = String(resetMetaObj.lastScope || 'all').toLowerCase();
         let closedReg = {};
         try { closedReg = JSON.parse(rawStorageGet('elec_closed_jobs_registry') || '{}') || {}; } catch (e) {}
 
@@ -826,8 +862,8 @@
             try { arr = JSON.parse(rawStorageGet(sk) || '[]'); } catch (e) { return false; }
             if (!Array.isArray(arr) || !arr.length) return false;
 
-            const skipScope = (scope === 'outage' && isFault) || (scope === 'fault' && !isFault);
-            if (skipScope) {
+            const typeCutoffMs = isFault ? faultCutoffMs : outageCutoffMs;
+            if (typeCutoffMs <= 0) {
                 arr.forEach(it => {
                     const rk = isFault ? it?.timestamp : it?.dateTimeSaved;
                     if (rk) survivingJobKeys.add(rk);
@@ -858,7 +894,7 @@
                     parseThaiOrIsoDateMs(rep?.updatedAt),
                     Number(it.restoredAtMs || 0)
                 );
-                if (latestTouchMs > 0 && latestTouchMs < (resetMs - 1500)) {
+                if (latestTouchMs > 0 && latestTouchMs < (typeCutoffMs - 1500)) {
                     if (rk && closedReg[rk]) {
                         delete closedReg[rk];
                         closedChanged = true;
@@ -890,10 +926,10 @@
                 return;
             }
             const isFKey = entry?.jobType ? entry.jobType === 'fault' : /^\d{4}-\d{2}-\d{2}T/.test(ck);
-            if (scope === 'outage' && isFKey) return;
-            if (scope === 'fault' && !isFKey) return;
+            const ckCutoffMs = isFKey ? faultCutoffMs : outageCutoffMs;
+            if (ckCutoffMs <= 0) return;
             const repMs = parseThaiOrIsoDateMs(entry?.updatedAt);
-            if (repMs > 0 && repMs < (resetMs - 1500)) {
+            if (repMs > 0 && repMs < (ckCutoffMs - 1500)) {
                 delete closedReg[ck];
                 closedChanged = true;
             }
@@ -1549,15 +1585,19 @@
             }
             if (uKey.startsWith(JOB_RESET_META_PREFIX)) {
                 const lItem = localMap[uKey];
-                const cRst = Number(cItem.lastResetAtMs || parseThaiOrIsoDateMs(cItem.updatedAt));
-                const lRst = Number(lItem?.lastResetAtMs || parseThaiOrIsoDateMs(lItem?.updatedAt));
-                const winner = (cRst >= lRst)
-                    ? { ...(lItem || {}), ...cItem, isSystemRegistry: true }
-                    : { ...cItem, ...(lItem || {}), isSystemRegistry: true };
+                const metaGrp = normalizePeaGroupName(uKey.slice(JOB_RESET_META_PREFIX.length) || cItem.group || lItem?.group || 'กฟส.บึง') || 'กฟส.บึง';
+                const winner = mergeJobResetMetaRecord(lItem, cItem, metaGrp);
                 localMap[uKey] = winner;
                 const winMs = Number(winner.lastResetAtMs || 0);
-                if (winMs > (lastAppliedResetMsMap.get(uKey) || 0)) {
-                    lastAppliedResetMsMap.set(uKey, winMs);
+                const winOutMs = getEffectiveResetCutoffForType(winner, false);
+                const winFltMs = getEffectiveResetCutoffForType(winner, true);
+                const prevApplied = lastAppliedResetMsMap.get(uKey) || { r: 0, o: 0, f: 0 };
+                if (winMs > prevApplied.r || winOutMs > prevApplied.o || winFltMs > prevApplied.f) {
+                    lastAppliedResetMsMap.set(uKey, {
+                        r: Math.max(prevApplied.r, winMs),
+                        o: Math.max(prevApplied.o, winOutMs),
+                        f: Math.max(prevApplied.f, winFltMs)
+                    });
                     resetMetasToApply.push(winner);
                 }
                 return;
@@ -2061,13 +2101,22 @@
             const grp = normalizePeaGroupName(meta.group || getCurrentUserGroup() || 'กฟส.บึง') || 'กฟส.บึง';
             const locMap = getTechLocationsMap();
             const metaKey = JOB_RESET_META_PREFIX + grp;
-            const incRstMs = Number(meta.lastResetAtMs);
-            const prevMs = Number(locMap[metaKey]?.lastResetAtMs || 0);
-            if (incRstMs >= prevMs) {
-                locMap[metaKey] = { ...(locMap[metaKey] || {}), ...meta, isSystemRegistry: true, group: grp };
-                lastAppliedResetMsMap.set(metaKey, incRstMs);
+            const prevMeta = locMap[metaKey] || null;
+            const incRstMs = Number(meta.lastResetAtMs || 0);
+            const prevMs = Number(prevMeta?.lastResetAtMs || 0);
+            const hasNewerCutoff = incRstMs >= prevMs ||
+                getEffectiveResetCutoffForType(meta, false) > getEffectiveResetCutoffForType(prevMeta, false) ||
+                getEffectiveResetCutoffForType(meta, true) > getEffectiveResetCutoffForType(prevMeta, true);
+            if (hasNewerCutoff) {
+                const mergedMeta = mergeJobResetMetaRecord(prevMeta, meta, grp);
+                locMap[metaKey] = mergedMeta;
+                lastAppliedResetMsMap.set(metaKey, {
+                    r: Number(mergedMeta.lastResetAtMs || 0),
+                    o: getEffectiveResetCutoffForType(mergedMeta, false),
+                    f: getEffectiveResetCutoffForType(mergedMeta, true)
+                });
                 localStorage.setItem('elec_tech_locations_map', JSON.stringify(locMap));
-                applyJobResetMetaToLocalStorage(locMap[metaKey]);
+                applyJobResetMetaToLocalStorage(mergedMeta);
                 scheduleRealtimeRefresh('elec_tech_locations_map');
             }
         } catch (e) {} finally { isApplyingRemotePacket = false; }
@@ -2112,14 +2161,12 @@
                     const scopedJobKey = makeScopedJobSigKey(itemOwnerGrp, isFault, rawId);
 
                     const itemResetMeta = getBranchJobResetMeta(itemOwnerGrp);
-                    const resetMs = Number(itemResetMeta?.lastResetAtMs || 0);
-                    const resetScope = String(itemResetMeta?.lastScope || 'all').toLowerCase();
-                    if (resetMs > 0 && !map.has(scopedJobKey)) {
-                        const inScope = (resetScope === 'all') || (resetScope === 'fault' ? isFault : !isFault);
+                    const typeCutoffMs = getEffectiveResetCutoffForType(itemResetMeta, isFault);
+                    if (typeCutoffMs > 0 && !map.has(scopedJobKey)) {
                         const chk = isFault ? { ...inItem, jobType: 'fault' } : inItem;
-                        if (inScope && isJobCompletedShared(chk, closedReg)) {
+                        if (isJobCompletedShared(chk, closedReg)) {
                             const touchMs = Math.max(parseJobTimeMs(inItem), parseThaiOrIsoDateMs(inItem.editedAt), parseThaiOrIsoDateMs(inItem.techReport?.updatedAt));
-                            if (touchMs > 0 && touchMs < (resetMs - 1500)) return;
+                            if (touchMs > 0 && touchMs < (typeCutoffMs - 1500)) return;
                         }
                     }
 
@@ -3120,11 +3167,16 @@
         if (data.resetMeta) {
             const locMap = getTechLocationsMap();
             const metaKey = JOB_RESET_META_PREFIX + targetGrp;
-            locMap[metaKey] = { ...data.resetMeta, isSystemRegistry: true, group: targetGrp };
-            lastAppliedResetMsMap.set(metaKey, resetNowMs);
+            const mergedMeta = mergeJobResetMetaRecord(locMap[metaKey], data.resetMeta, targetGrp);
+            locMap[metaKey] = mergedMeta;
+            lastAppliedResetMsMap.set(metaKey, {
+                r: Number(mergedMeta.lastResetAtMs || resetNowMs),
+                o: getEffectiveResetCutoffForType(mergedMeta, false),
+                f: getEffectiveResetCutoffForType(mergedMeta, true)
+            });
             rawStorageSet('elec_tech_locations_map', JSON.stringify(locMap));
             broadcastJobResetOverMqtt({
-                ...locMap[metaKey],
+                ...mergedMeta,
                 clearedKeys: Array.isArray(data.clearedJobKeys) ? data.clearedJobKeys.slice(0, 600) : []
             });
         }
@@ -3751,6 +3803,7 @@
         calcHaversineKm, deepParseCoords, resolveGoogleShortLinkUniversal,
         getMqttSecurityStatus,
         isJobCompletedShared, capJobsListPreservePending, getBranchJobResetMeta,
+        getEffectiveResetCutoffForType, mergeJobResetMetaRecord,
         applyJobResetMetaToLocalStorage, resetCompletedJobsOnServer,
         getMasterCloudApiUrl, getWorkerUrlForGroupFromCache, getApiUrlForGroup, updateGroupNodesCache
     };
