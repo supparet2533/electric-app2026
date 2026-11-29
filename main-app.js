@@ -5489,7 +5489,7 @@
             outages.forEach(o => { if (o?.pendingInitialUpload || o?.techReport?.needsMainSync || o?.techNav?.needsMainSync) hasPendingLocalPush = true; });
             faults.forEach(f => { if (f?.pendingInitialUpload || f?.techReport?.needsMainSync || f?.techNav?.needsMainSync) hasPendingLocalPush = true; });
 
-            if (cloudOutScopedKeys.size > 0 || locEntry) {
+            if (!data.partialWorkerFailure && (cloudOutScopedKeys.size > 0 || locEntry)) {
                 outages = outages.filter(o => {
                     const oGrp = normGrp(getJobGroupName(o) || 'กฟส.บึง') || 'กฟส.บึง';
                     if (isAdmin && adminSelGrp && oGrp !== adminSelGrp) return true;
@@ -5499,7 +5499,7 @@
                     return false;
                 });
             }
-            if (cloudFltScopedKeys.size > 0 || locEntry) {
+            if (!data.partialWorkerFailure && (cloudFltScopedKeys.size > 0 || locEntry)) {
                 faults = faults.filter(f => {
                     const fGrp = normGrp(getJobGroupName(f) || 'กฟส.บึง') || 'กฟส.บึง';
                     if (isAdmin && adminSelGrp && fGrp !== adminSelGrp) return true;
