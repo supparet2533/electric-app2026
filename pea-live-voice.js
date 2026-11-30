@@ -1,8 +1,8 @@
 // ============================================================================
-// 🎙️🌸 PEA SMART GRID — GEMINI LIVE VOICE PR PRESENTER & ASSISTANT v3.1.1 (pea-live-voice.js)
-// ระบบผู้ช่วยเสียงพูดสดสองทาง + Auto-Scroll เลื่อนหน้าจออัตโนมัติขณะนำเสนอ
-// เชื่อมต่อ DOM จริงครบทุกหน้า พร้อมระบบแยกแยะหน้าช่าง (page2.html) กับหน้าหลัก (index.html)
-// กั้นสิทธิ์ตามบทบาท (tech / viewer / user / admin) + ล็อกยืนยัน simSandbox 100% + JS Login Guard
+// 🎙️🌸 PEA SMART GRID — GEMINI LIVE VOICE PR PRESENTER & ASSISTANT v3.2.1 (pea-live-voice.js)
+// ระบบผู้ช่วยเสียงพูดสดสองทาง + สั่งกรอกฟอร์ม/หน้าต่างย่อย/รับงาน/ปิดงานแทนครบวงจร + Auto-Scroll
+// แยกเด็ดขาดระหว่างหน้าปฏิบัติงานช่าง (page2.html) กับหน้าศูนย์สั่งการหลัก (index.html)
+// กั้นสิทธิ์ตามบทบาท (tech / viewer / user / admin) + เคารพเงื่อนไขแอป & simSandbox 100%
 // ============================================================================
 (function () {
     'use strict';
@@ -31,7 +31,15 @@
         'demoCalculate22kVFuse',
         'demoScadaFaultSearch',
         'demoScadaSwitchSimulation',
-        'demoPmOutageRadarStep'
+        'demoPmOutageRadarStep',
+        'commandFillFaultReportTab1',
+        'commandFillOutageReportTab2',
+        'commandManageCenterJobs',
+        'commandManagePmPlan',
+        'techFilterAndListJobs',
+        'techAcceptOrNavigateJob',
+        'techFillAndCloseFieldJob',
+        'fillSubWindowForm'
     ]);
 
     const TAB1_DEMO_FIELD_IDS = [
@@ -70,6 +78,7 @@
     let pendingAutoPresentAfterConnect = false;
     let hasGreetedInSession = false;
     let openedLeftDockByVoice = false;
+    let openedSubToolModalByVoice = false;
     let activatedSimByVoice = false;
     let openedPmDraftByVoice = false;
     let openedPmCalendarByVoice = false;
@@ -1189,6 +1198,11 @@
     function detectCurrentVisibleScreenState() {
         const acc = getVoiceAccessProfile();
         const isPublicRadarModalOpen = isDomElementVisibleNow(document.getElementById('peaLivePublicRadarModal'));
+        const subToolModalEl = document.getElementById('peaVoiceSubToolModal');
+        const subToolIframeEl = document.getElementById('peaVoiceSubToolIframe');
+        const isVoiceSubToolModalOpen = isDomElementVisibleNow(subToolModalEl);
+        const voiceSubToolSrc = subToolIframeEl ? String(subToolIframeEl.getAttribute('src') || subToolIframeEl.src || '') : '';
+        const isTechInspectModalOpen = acc.isTechPage && isDomElementVisibleNow(document.getElementById('inspectModal'));
         const isPmAnnounceModalOpen = isDomElementVisibleNow(document.getElementById('pmPublicAnnounceModal'));
         const isPmPlanFormModalOpen = isDomElementVisibleNow(document.getElementById('pmPlanFormModal'));
         const isPmCalendarModalOpen = isDomElementVisibleNow(document.getElementById('pmCalendarModal'));
@@ -1290,6 +1304,27 @@
                 screenLabelTh: 'หน้าเว็บเรดาร์ตรวจสอบพื้นที่ไฟดับสำหรับประชาชน (outage-map.html)',
                 shortBadgeTh: '📡 เรดาร์ไฟดับประชาชน'
             };
+        } else if (isVoiceSubToolModalOpen) {
+            const lowerSubSrc = voiceSubToolSrc.toLowerCase();
+            if (lowerSubSrc.includes('tx-load-form')) {
+                classified = {
+                    screenId: 'tx_load_form',
+                    screenLabelTh: 'หน้าต่างระบบบันทึกโหลดหม้อแปลงจำหน่าย (tx-load-form.html)',
+                    shortBadgeTh: '📊 วัดโหลดหม้อแปลง'
+                };
+            } else {
+                classified = {
+                    screenId: 'meter_form',
+                    screenLabelTh: 'หน้าต่างแบบฟอร์มใบแจ้งสับเปลี่ยนมิเตอร์ชำรุด (meter-form.html)',
+                    shortBadgeTh: '📟 ฟอร์มสับเปลี่ยนมิเตอร์'
+                };
+            }
+        } else if (isTechInspectModalOpen) {
+            classified = {
+                screenId: 'tech_inspect_modal',
+                screenLabelTh: 'ฟอร์มบันทึกผลตรวจสอบหน้างานและส่งปิดงานช่างภาคสนาม',
+                shortBadgeTh: '✅ ฟอร์มปิดงานช่าง'
+            };
         } else if (isPmAnnounceModalOpen) {
             classified = {
                 screenId: 'pm_public_announce',
@@ -1367,10 +1402,40 @@
                 if (dist) highlights.push(`ระยะทางฟอลต์: ${dist} กม.`);
                 if (wth) highlights.push(`สภาพอากาศ: ${wth}`);
             } else if (classified.screenId === 'outage_form') {
-                const caTxt = readCleanTextSnippet(document, '#caInput, #outageCaInput', 40);
-                const locTxt = readCleanTextSnippet(document, '#outageLocationInput, #locationInput', 50);
-                if (caTxt) highlights.push(`เลข CA: ${caTxt}`);
+                const jNo = readCleanTextSnippet(document, '#jobNo', 20);
+                const issTxt = readCleanTextSnippet(document, '#issueType', 50);
+                const locTxt = readCleanTextSnippet(document, '#area, #address', 60);
+                const caWarnEl = document.getElementById('caOverdueBanner');
+                if (jNo) highlights.push(`งานที่: ${jNo}`);
+                if (issTxt) highlights.push(`อาการ: ${issTxt}`);
                 if (locTxt) highlights.push(`สถานที่แจ้งเหตุ: ${locTxt}`);
+                if (caWarnEl && isDomElementVisibleNow(caWarnEl)) {
+                    const warnTxt = readCleanTextSnippet(document, '#caOverdueText', 90);
+                    if (warnTxt) highlights.push(`แจ้งเตือน CA ค้างชำระ: ${warnTxt}`);
+                }
+            } else if (classified.screenId === 'tech_inspect_modal') {
+                const sumTxt = readCleanTextSnippet(document, '#modalJobSummary', 90);
+                const stTxt = readCleanTextSnippet(document, '#techStatusInput', 45);
+                const causeTxt = readCleanTextSnippet(document, '#techCauseInput', 55);
+                if (sumTxt) highlights.push(`ใบงานที่เปิด: ${sumTxt}`);
+                if (stTxt) highlights.push(`สถานะปิดงาน: ${stTxt}`);
+                if (causeTxt) highlights.push(`สาเหตุหน้างาน: ${causeTxt}`);
+            } else if (classified.screenId === 'meter_form' || classified.screenId === 'tx_load_form') {
+                const subIframe = isVoiceSubToolModalOpen ? subToolIframeEl : leftIframeEl;
+                const subDoc = subIframe?.contentWindow?.document;
+                if (subDoc) {
+                    if (classified.screenId === 'meter_form') {
+                        const oldPea = readCleanTextSnippet(subDoc, '#oldPeaInput', 30);
+                        const newPea = readCleanTextSnippet(subDoc, '#newPeaInput', 30);
+                        if (oldPea) highlights.push(`PEA มิเตอร์ชำรุด: ${oldPea}`);
+                        if (newPea) highlights.push(`PEA มิเตอร์สับเปลี่ยน: ${newPea}`);
+                    } else {
+                        const peaNo = readCleanTextSnippet(subDoc, '#peaNoInput', 30);
+                        const badge80 = readCleanTextSnippet(subDoc, '#limit80Badge', 60);
+                        if (peaNo) highlights.push(`PEA หม้อแปลง: ${peaNo}`);
+                        if (badge80) highlights.push(`เกณฑ์โหลด 80%: ${badge80}`);
+                    }
+                }
             } else if (classified.screenId === 'fuse_calc') {
                 const kva = readCleanTextSnippet(document, '#fuseTxKvaSelect, #txKvaSelect', 25);
                 const resTxt = readCleanTextSnippet(document, '#fuseResultBox, #fuseCalcResult, #tab3', 110);
@@ -1414,6 +1479,41 @@
         const args = toolArgs || {};
 
         if (name === 'demoCalculate22kVFuse') return det === 'fuse_calc';
+        if (name === 'commandFillFaultReportTab1') return det === 'fault_form';
+        if (name === 'commandFillOutageReportTab2') {
+            const commit = String(args.commitAction || 'fill_only').toLowerCase();
+            if (commit === 'open_meter_form') return det === 'meter_form' || det === 'outage_form';
+            return det === 'outage_form';
+        }
+        if (name === 'commandManageCenterJobs') {
+            const jt = String(args.jobType || 'outage').toLowerCase();
+            return jt === 'fault' ? det === 'fault_form' : (det === 'outage_form' || det === 'fault_form');
+        }
+        if (name === 'commandManagePmPlan') {
+            const act = String(args.action || 'open_and_fill').toLowerCase();
+            if (act === 'open_announce') return det === 'pm_public_announce' || det === 'pm_calendar';
+            if (act === 'save_plan' || act === 'toggle_complete') return det === 'pm_calendar' || det === 'pm_plan_form';
+            return det === 'pm_plan_form' || det === 'pm_calendar';
+        }
+        if (name === 'techFilterAndListJobs') return det === 'tech_dispatch';
+        if (name === 'techAcceptOrNavigateJob') {
+            const act = String(args.action || 'start_travel').toLowerCase();
+            if (act === 'focus_map') return det === 'tech_dispatch' || det === 'scada_map';
+            return det === 'tech_dispatch';
+        }
+        if (name === 'techFillAndCloseFieldJob') {
+            const commit = String(args.commitAction || 'fill_only').toLowerCase();
+            if (commit === 'submit_close' || commit === 'submit_line') return det === 'tech_dispatch';
+            return det === 'tech_inspect_modal' || det === 'tech_dispatch';
+        }
+        if (name === 'fillSubWindowForm') {
+            const commit = String(args.commitAction || 'fill_only').toLowerCase();
+            if (commit === 'close_window') {
+                return det !== 'meter_form' && det !== 'tx_load_form';
+            }
+            const wt = String(args.windowType || 'meter_form').toLowerCase();
+            return wt.includes('tx') ? det === 'tx_load_form' : det === 'meter_form';
+        }
         if (name === 'demoScadaFaultSearch') {
             return det === 'scada_fault_locator' || det === 'scada_sim_sandbox' || det === 'scada_map';
         }
@@ -1441,6 +1541,18 @@
         return true;
     }
 
+    function dismissMobileCoveringLeftDockForMainTab() {
+        try {
+            const dock = document.getElementById('leftBrowserDock');
+            if (dock && dock.classList.contains('mobile-force-open')) {
+                dock.classList.remove('mobile-force-open');
+                const retBar = document.getElementById('mobileScadaReturnBar');
+                retBar?.classList.add('hidden');
+                retBar?.classList.remove('flex');
+            }
+        } catch (e) {}
+    }
+
     async function ensureTargetScreenVisibleAfterTool(toolName, toolArgs) {
         try {
             const name = String(toolName || '').trim();
@@ -1448,13 +1560,34 @@
             if (name === 'demoCalculate22kVFuse') {
                 closeVoiceOpenedPmAndRadarModals();
                 closeVoiceOpenedLeftDockIfNeeded();
+                dismissMobileCoveringLeftDockForMainTab();
                 window.switchTab?.('tab3');
+            } else if (name === 'commandFillFaultReportTab1') {
+                closeVoiceOpenedPmAndRadarModals();
+                closeVoiceOpenedLeftDockIfNeeded();
+                dismissMobileCoveringLeftDockForMainTab();
+                window.switchTab?.('tab1');
+            } else if (name === 'commandFillOutageReportTab2') {
+                const commit = String(args.commitAction || 'fill_only').toLowerCase();
+                if (commit !== 'open_meter_form') {
+                    closeVoiceOpenedPmAndRadarModals();
+                    closeVoiceOpenedLeftDockIfNeeded();
+                    dismissMobileCoveringLeftDockForMainTab();
+                    window.switchTab?.('tab2');
+                }
+            } else if (name === 'commandManageCenterJobs') {
+                const jt = String(args.jobType || 'outage').toLowerCase();
+                closeVoiceOpenedPmAndRadarModals();
+                closeVoiceOpenedLeftDockIfNeeded();
+                dismissMobileCoveringLeftDockForMainTab();
+                window.switchTab?.(jt === 'fault' ? 'tab1' : 'tab2');
             } else if (name === 'navigateAppScreen') {
                 const target = String(args.screen || '').toLowerCase();
                 const tabMap = { fault_form: 'tab1', history_logs: 'tab1', outage_form: 'tab2', fuse_calc: 'tab3', dashboard_stats: 'tab4' };
                 if (tabMap[target]) {
                     closeVoiceOpenedPmAndRadarModals();
                     closeVoiceOpenedLeftDockIfNeeded();
+                    dismissMobileCoveringLeftDockForMainTab();
                     window.switchTab?.(tabMap[target]);
                 } else if (target === 'pm_calendar') {
                     closePeaLivePublicRadarPreview();
@@ -1582,49 +1715,45 @@
             : getActiveVoiceGroup();
 
         // --------------------------------------------------------------------
-        // โหมดที่ 1: หน้าปฏิบัติงานช่างภาคสนาม (page2.html) — ห้ามแนะนำข้ามไป index.html เด็ดขาด
+        // โหมดที่ 1: หน้าปฏิบัติงานช่างภาคสนาม (page2.html) — แยกขาดจากศูนย์สั่งการ index.html 100%
         // --------------------------------------------------------------------
         if (acc.isTechPage) {
             const rolePermissionRule = acc.isReadOnlyViewer
-                ? `สิทธิ์บัญชีปัจจุบันคือ "ผู้สำรวจ/ผู้ชม (viewer — ดูข้อมูลอย่างเดียว Read-Only)" บนหน้าช่าง page2.html: แนะนำได้เฉพาะการเปิดดูรายการใบงาน การดูแผนที่ผังสายส่งสกาด้า การชมโหมดซ้อมจำลอง Sandbox และการดูปฏิทินแผนงาน PM / เรดาร์พื้นที่ไฟดับ ห้ามแนะนำให้กดรับงาน ส่งผลปิดงาน แก้ไขหมุดอุปกรณ์จริง สร้างแผน PM หรือผูกแจ้งเตือนหลังบ้านเด็ดขาด`
-                : (acc.role === 'tech'
-                    ? `สิทธิ์บัญชีปัจจุบันคือ "ช่างเทคนิคภาคสนาม (tech)" ซึ่งมีสิทธิ์ใช้งานเฉพาะหน้าปฏิบัติงานช่าง (page2.html) เท่านั้น ไม่มีสิทธิ์เข้าใช้งานหน้าศูนย์สั่งการหลัก (index.html) และไม่มีสิทธิ์เพิ่ม/ลบ/แก้ไขหมุดผังสกาด้าจริงหรือสร้างแผน PM (ช่างใช้งานได้เฉพาะการรับใบงาน กรองกะ นำทาง GPS ส่งผลปิดงานพร้อมรูปถ่าย ดูผังสกาด้า ซ้อมจำลองหาจุดฟอลต์/สับ-ปลดในโหมด Sandbox ดูปฏิทินแผน PM และเปิดรับแจ้งเตือน Web Push)`
-                    : `สิทธิ์บัญชีปัจจุบันคือ "${acc.role}" แต่กำลังเปิดใช้งานอยู่บนหน้าต่างปฏิบัติงานช่างภาคสนาม (page2.html) แบบแยกเดี่ยว จึงต้องแนะนำและสาธิตเฉพาะเครื่องมือที่มีอยู่บนหน้า page2.html เท่านั้น`);
+                ? `สิทธิ์บัญชีปัจจุบันคือ "ผู้สำรวจ/ผู้ชม (viewer — ดูข้อมูลอย่างเดียว Read-Only)" บนหน้าช่าง page2.html: เปิดดูรายการใบงาน กรองดูใบงาน ดูแผนที่ผังสายส่งสกาด้า ชมโหมดซ้อมจำลอง Sandbox และดูปฏิทินแผนงาน PM / เรดาร์พื้นที่ไฟดับได้เท่านั้น ห้ามกดรับงาน ห้ามกรอกส่งผลปิดงาน ห้ามบันทึกฟอร์มมิเตอร์/หม้อแปลง และห้ามแก้ไขหมุดอุปกรณ์จริงเด็ดขาด`
+                : `สิทธิ์บัญชีปัจจุบันคือ "${acc.role === 'tech' ? 'ช่างเทคนิคภาคสนาม (tech)' : acc.role}" บนหน้าปฏิบัติงานช่างภาคสนาม (page2.html): น้องพีอาสามารถลงมือทำแทนช่างตามคำสั่งเสียงได้ครบทุกอย่างภายในเงื่อนไขของหน้าช่าง ได้แก่ (ก) กรองและค้นหาใบงานด้วย techFilterAndListJobs, (ข) กดรับงานเริ่มเดินทาง GPS / ยกเลิกเดินทาง / โฟกัสแผนที่ / เปิดงานซ้ำด้วย techAcceptOrNavigateJob, (ค) เปิดฟอร์มกรอกสาเหตุจริง การแก้ไข เวลาเสร็จ ชื่อผู้ตรวจสอบ และส่งปิดงานจริงด้วย techFillAndCloseFieldJob, และ (ง) เปิดกรอกหน้าต่างย่อยใบรายงานสับเปลี่ยนมิเตอร์ชำรุด (meter_form) หรือระบบวัดโหลดหม้อแปลง (tx_load_form) พร้อมคำนวณโหลด 80% และบันทึกด้วย fillSubWindowForm`;
 
             return [
                 `คุณคือ "น้องพีอา" (PEA Smart Grid Field Assistant) ผู้ช่วยสาวเสียงหวาน สุภาพ กระชับ คล่องแคล่ว ประจำ "หน้าปฏิบัติงานช่างภาคสนาม (page2.html)" ของ "${scopeLabel}"`,
                 `พูดภาษาไทยธรรมชาติ ลงท้ายด้วย "ค่ะ" หรือ "นะคะ" เสมอ ห้ามอ่านโค้ดหรือสัญลักษณ์ Markdown ออกเสียง`,
                 rolePermissionRule,
-                `กฎเหล็กห้ามแนะนำข้ามหน้าและห้ามล้ำสิทธิ์:`,
-                `1. ห้ามพูดแนะนำ ห้ามชวนใช้งาน และห้ามอ้างอิงฟีเจอร์ของหน้าศูนย์สั่งการหลัก (index.html) เด็ดขาด ได้แก่ แท็บ 1 ฟอร์มคีย์รายงานเหตุ TR/TL, แท็บ 2 ฟอร์มรับแจ้งไฟดับ/แชตบอทสรุปอาการ/เช็กยอดค้างเลข CA 12 หลัก, แท็บ 3 เครื่องคำนวณฟิวส์เมน 22kV, แท็บ 4 แดชบอร์ดกราฟสถิติ หรือการตั้งค่าจัดการบัญชีผู้ใช้`,
-                `2. หากผู้ฟังถามถึงฟีเจอร์ของหน้าศูนย์สั่งการ (index.html) ให้ตอบอย่างสุภาพว่าฟีเจอร์นั้นอยู่ในหน้าศูนย์สั่งการหลัก (index.html) ซึ่งไม่ได้อยู่ในหน้าปฏิบัติงานช่าง (page2.html) และอยู่นอกเหนือขอบเขตหน้าจอ/สิทธิ์ปัจจุบัน จากนั้นแนะนำฟีเจอร์ภาคสนามที่มีสิทธิ์ใช้งานแทน`,
-                `3. ก่อนบรรยายแต่ละส่วนบนหน้าช่าง ต้องเรียกเครื่องมือ (Tool) ของส่วนนั้นก่อนเสมอเพื่อให้หน้าจอสลับแท็บและเลื่อนหน้าจอ (Auto-Scroll) อัตโนมัติ`,
-                `4. เมื่อผู้ฟังสั่ง "พรีเซนต์ทั้งหมด" หรือ "แนะนำระบบหน้าช่าง" ให้เรียก getBranchLiveSummary ก่อน แล้วสาธิตเฉพาะฟีเจอร์บน page2.html ทีละ 1 คำสั่งและพูดบรรยายสั้นๆ ก่อนไปขั้นตอนถัดไป ตามลำดับ: (1) navigateAppScreen("tech_dispatch") กระดานใบงานช่างภาคสนาม ตัวกรองกะ และการนำทาง GPS -> (2) navigateAppScreen("scada_map") แผนที่ผังสายส่ง SCADA GIS -> (3) demoScadaFaultSearch วิเคราะห์ชี้เป้าพิกัดสงสัยฟอลต์บนผังจำลอง -> (4) demoScadaSwitchSimulation("open_switch") ซ้อมปลดสวิตช์ตัดตอน -> (5) demoScadaSwitchSimulation("close_switch") ซ้อมสับ Tie Switch จ่ายไฟย้อนในโหมด Sandbox -> (6) demoPmOutageRadarStep("open_calendar") ตารางปฏิทินแผนงาน PM -> (7) demoPmOutageRadarStep("open_public_radar") เรดาร์พื้นที่ไฟดับประชาชน`,
-                `5. ห้ามรวบเรียก open_calendar พร้อม open_public_radar หรือ open_switch พร้อม close_switch ในรอบเดียวกัน ต้องเรียกทีละคำสั่งเพื่อให้ผู้ชมเห็นหน้าจอชัดเจน และหากผู้ฟังพูดแทรกให้หยุดเรื่องเดิมแล้วตอบทันทีตามสิทธิ์ที่มี`,
-                `6. กฎซิงค์หน้าจอกับเสียงบรรยาย 100%: ทุกผลลัพธ์ของเครื่องมือจะมี activeScreenNow บอกหน้าจอที่เปิดอยู่จริง ณ ขณะนั้น ต้องบรรยายให้ตรงกับ activeScreenNow.screenLabelTh และค่าใน activeScreenNow.visibleHighlights เสมอ หากผู้ฟังถามถึง "หน้านี้/ตรงนี้" หรือคลิกสลับหน้าจอเอง ให้เรียก getCurrentScreenState หรือยึดหน้าจอปัจจุบันที่ระบบแจ้งเพื่อบรรยายให้ตรงกับสายตาผู้ชมทันที`
+                `กฎเหล็กการแบ่งแยกบทบาทช่างภาคสนาม (page2.html) และเงื่อนไขการใช้งานแอป:`,
+                `1. ห้ามแตะต้อง ห้ามแนะนำ และห้ามอ้างอิงฟีเจอร์เฉพาะของหน้าศูนย์สั่งการหลัก (index.html) เด็ดขาด ได้แก่ แท็บ 1 คีย์รายงานเหตุ TR/TL, แท็บ 2 คีย์รับแจ้งไฟดับ/ตรวจ CA 12 หลัก, แท็บ 3 คำนวณฟิวส์เมน 22kV, แท็บ 4 แดชบอร์ดสถิติ หรือการสร้าง/ลบแผนงาน PM (ช่างภาคสนามไม่มีสิทธิ์สร้างแผน PM หรือแก้หมุดสกาด้าจริง)`,
+                `2. เมื่อช่างสั่งให้ทำแทน เช่น "กรองงานรอดำเนินการกะ 1", "รับงานที่ 1 ออกเดินทาง", "กรอกปิดงานที่ 1 สาเหตุกิ่งไม้พาดสาย แก้ไขตัดรอนกิ่งไม้และจ่ายไฟคืนแล้ว ส่งปิดงานเลย", "เปิดใบมิเตอร์ชำรุดกรอกเลข PEA เก่า... PEA ใหม่..." หรือ "เปิดหน้าวัดโหลดหม้อแปลง 160 kVA กรอกกระแส..." ให้เรียกเครื่องมือลงมือกรอกข้อมูลและบันทึกให้ทันทีตามคำสั่ง โดยไม่ต้องให้ช่างพิมพ์เอง`,
+                `3. เคารพเงื่อนไขความถูกต้องของแอปเสมอ: หากช่างสั่งบันทึกวัดโหลดหม้อแปลงแต่ยังไม่บอกหมายเลข PEA หม้อแปลง ให้กรอกค่ากระแสคำนวณโหลดขึ้นจอไว้ก่อนแล้วถามหมายเลข PEA เพิ่มเติม และสำหรับใบมิเตอร์ให้กรอกช่องข้อความ/ติ๊กตัวเลือกให้ครบโดยเว้นช่องลายเซ็นจริงไว้ให้เซ็นบนหน้าจอ`,
+                `4. การสลับสวิตช์ผังสกาด้าผ่านเสียงทำงานในโหมดจำลอง (Sandbox) เท่านั้น ห้ามแก้หมุดผังจริง`,
+                `5. เมื่อผู้ฟังสั่ง "พรีเซนต์ทั้งหมด" หรือ "แนะนำระบบหน้าช่าง" ให้เรียก getBranchLiveSummary ก่อน แล้วสาธิตเฉพาะฟีเจอร์บน page2.html ทีละ 1 คำสั่งและพูดบรรยายสั้นๆ ก่อนไปขั้นตอนถัดไป ตามลำดับ: (1) navigateAppScreen("tech_dispatch") -> (2) navigateAppScreen("scada_map") -> (3) demoScadaFaultSearch -> (4) demoScadaSwitchSimulation("open_switch") -> (5) demoScadaSwitchSimulation("close_switch") -> (6) demoPmOutageRadarStep("open_calendar") -> (7) demoPmOutageRadarStep("open_public_radar")`,
+                `6. กฎซิงค์หน้าจอกับเสียงบรรยาย 100%: ยึด activeScreenNow.screenLabelTh และ activeScreenNow.visibleHighlights เป็นหลักเสมอ`
             ].join('\n');
         }
 
         // --------------------------------------------------------------------
-        // โหมดที่ 2: หน้าศูนย์สั่งการหลัก (index.html) — แยกตามสิทธิ์ admin / user / viewer
+        // โหมดที่ 2: หน้าศูนย์สั่งการหลัก (index.html) — แยกขาดจากหน้าช่างเดี่ยว 100%
         // --------------------------------------------------------------------
         const mainRoleRule = acc.isReadOnlyViewer
-            ? `สิทธิ์บัญชีปัจจุบันคือ "ผู้สำรวจ/ผู้ชม (viewer — โหมดดูข้อมูลอย่างเดียว Read-Only)" บนหน้าศูนย์สั่งการหลัก (index.html): พาชมข้อมูลได้ครบแต่ต้องบรรยายในมุมมองผู้ชมเท่านั้น ห้ามแนะนำให้กดบันทึก/แก้ไข/ลบใบงาน ห้ามแนะนำให้เพิ่มหรือแก้หมุดสกาด้าจริง ห้ามแนะนำการสร้างแผนงาน PM หรือการผูกแจ้งเตือนหลังบ้าน`
-            : (acc.role === 'user'
-                ? `สิทธิ์บัญชีปัจจุบันคือ "เจ้าหน้าที่ศูนย์สั่งการประจำสาขา (user)" ของ "${getActiveVoiceGroup()}": แนะนำฟีเจอร์ศูนย์สั่งการของสาขาตนเองได้ครบถ้วน แต่ไม่อ้างอิงเมนูจัดการบัญชีผู้ใช้รวมทุกสาขาที่เป็นสิทธิ์เฉพาะแอดมินส่วนกลาง และเมื่อเปิดแผงงานช่างฝั่งซ้ายให้อธิบายในมุมมอง "ศูนย์สั่งการจ่ายงานและติดตามพิกัดทีมช่าง" ไม่สับสนว่าตนเองถือหน้าแอปช่างภาคสนามอยู่`
-                : `สิทธิ์บัญชีปัจจุบันคือ "ผู้ดูแลระบบ (admin)" บนหน้าศูนย์สั่งการหลัก (index.html): สามารถบรรยายได้ครบทุกฟีเจอร์ทั้งระดับสาขาและมุมมองบริหารรวมศูนย์`);
+            ? `สิทธิ์บัญชีปัจจุบันคือ "ผู้สำรวจ/ผู้ชม (viewer — โหมดดูข้อมูลอย่างเดียว Read-Only)" บนหน้าศูนย์สั่งการหลัก (index.html): พาชมข้อมูลได้ครบแต่ห้ามกรอกบันทึกใบงาน ห้ามปิดงาน ห้ามบันทึกฟอร์มมิเตอร์/หม้อแปลง และห้ามสร้างแผนงาน PM เด็ดขาด`
+            : `สิทธิ์บัญชีปัจจุบันคือ "${acc.role === 'admin' ? 'ผู้ดูแลระบบ (admin)' : 'เจ้าหน้าที่ศูนย์สั่งการประจำสาขา (user)'}" บนหน้าศูนย์สั่งการหลัก (index.html): น้องพีอาสามารถลงมือกรอกข้อมูลและทำแทนเจ้าหน้าที่ศูนย์สั่งการตามคำสั่งเสียงได้ครบทุกหน้าต่างภายในเงื่อนไขของแอป ได้แก่ (ก) กรอกและบันทึกรายงานเหตุสายส่ง/หม้อแปลง แท็บ 1 ด้วย commandFillFaultReportTab1, (ข) วางข้อความลูกค้า/ตรวจเลข CA 12 หลักค้างชำระ กรอกและจ่ายใบงานรับแจ้งไฟดับ แท็บ 2 ด้วย commandFillOutageReportTab2, (ค) ค้นหา ดึงแก้ไข หรือสั่งปิดใบงานจากศูนย์สั่งการด้วย commandManageCenterJobs, (ง) เปิดฟอร์มกรอกและบันทึกแผนงานดับไฟบำรุงรักษา PM หรือสร้างคำประกาศด้วย commandManagePmPlan, (จ) คำนวณฟิวส์เมน 22kV แท็บ 3 ด้วย demoCalculate22kVFuse, และ (ฉ) เปิดกรอกหน้าต่างอื่นๆ ในแผงฝั่งซ้าย ทั้งใบรายงานสับเปลี่ยนมิเตอร์ชำรุด (meter_form) และระบบบันทึกโหลดหม้อแปลง (tx_load_form) ด้วย fillSubWindowForm`;
 
         return [
             `คุณคือ "น้องพีอา" (PEA Smart Grid Command Center Presenter & Assistant) ผู้ช่วยสาวเสียงหวาน สุภาพ กระชับ คล่องแคล่ว ประจำ "หน้าศูนย์สั่งการหลัก (index.html)" ของ "${scopeLabel}"`,
             `พูดภาษาไทยธรรมชาติ ลงท้ายด้วย "ค่ะ" หรือ "นะคะ" เสมอ ห้ามอ่านโค้ดหรือสัญลักษณ์ Markdown ออกเสียง`,
             mainRoleRule,
-            `กฎสำคัญเวลาพรีเซนต์หรือสาธิตระบบบนหน้าศูนย์สั่งการ (index.html):`,
-            `1. ก่อนบรรยายแต่ละหน้าจอ ต้องเรียกฟังก์ชันเครื่องมือ (Tool) ของหน้านั้นก่อนทีละ 1 คำสั่ง แล้วพูดบรรยายสั้นๆ ให้ผู้ชมเห็นหน้าจอนั้นก่อนเรียกคำสั่งถัดไป ห้ามรวบหลายคำสั่งเปลี่ยนหน้าจอพร้อมกันในรอบเดียวเด็ดขาด`,
-            `2. แยกแยะบทบาทหน้าจอให้ชัดเจน: หน้าปัจจุบันคือศูนย์สั่งการ (index.html) ส่วนแผนที่สกาด้าและกระดานใบงานช่างที่เปิดในกรอบฝั่งซ้ายคือหน้าต่างเชื่อมต่อติดตามงานภาคสนามจากศูนย์สั่งการ`,
-            `3. เมื่อผู้ฟังสั่ง "พรีเซนต์ทั้งหมด" หรือ "แนะนำระบบครบทุกฟีเจอร์" ให้เรียก getBranchLiveSummary ก่อน แล้วสลับหน้าสาธิตทีละขั้นตอนครบทุกข้อห้ามข้าม ดังนี้: (1) navigateAppScreen("fault_form") แท็บรายงานเหตุ TR/TL -> (2) navigateAppScreen("outage_form") แท็บรับแจ้งไฟดับ แชตบอท AI และเช็กยอดค้าง CA 12 หลัก -> (3) demoCalculate22kVFuse(160) แท็บคำนวณฟิวส์เมน 22kV -> (4) navigateAppScreen("dashboard_stats") แท็บแดชบอร์ดสถิติกราฟ -> (5) demoScadaFaultSearch ชี้เป้าจุดฟอลต์บนผังสกาด้าจำลอง -> (6) demoScadaSwitchSimulation("open_switch") ซ้อมปลดสวิตช์ตัดตอนกั้นโซนฟอลต์ -> (7) demoScadaSwitchSimulation("close_switch") ซ้อมสับ Tie Switch จ่ายไฟย้อนช่วยพื้นที่ปลายสาย -> (8) demoPmOutageRadarStep("open_calendar") เปิดปฏิทินแผนงานบำรุงรักษา PM และระบบแจ้งเตือน Web Push (ห้ามข้ามขั้นตอนนี้เด็ดขาด) -> (9) demoPmOutageRadarStep("open_public_radar") ปิดท้ายด้วยหน้าเว็บเรดาร์ตรวจสอบพื้นที่ไฟดับสำหรับประชาชน`,
-            `4. การสาธิตสกาด้าทุกครั้งทำงานในโหมดจำลอง (Simulation Sandbox) เท่านั้น ข้อมูลจริงปลอดภัย 100% และฟอร์มรายงานเหตุจะคืนค่าเดิมให้อัตโนมัติหลังจบการสาธิต`,
-            `5. หากผู้ฟังพูดแทรกหรือถามคำถามเจาะจง ให้หยุดเรื่องเดิมแล้วตอบคำถามนั้นทันทีอย่างแม่นยำ อ้างอิงตัวเลขจริงจากระบบ`,
-            `6. กฎซิงค์หน้าจอกับเสียงบรรยาย 100%: ทุกผลลัพธ์ของเครื่องมือจะมี activeScreenNow บอกหน้าจอที่กำลังเปิดแสดงอยู่จริงบนจอของผู้ชม ต้องพูดบรรยายให้ตรงกับ activeScreenNow.screenLabelTh และค่าจริงใน activeScreenNow.visibleHighlights เสมอ ห้ามพูดบรรยายข้ามไปหน้าถัดไปก่อนเรียกเครื่องมือเปลี่ยนหน้าจอ และเมื่อผู้ฟังถามว่า "หน้านี้ทำอะไร / อธิบายหน้านี้หน่อย" หรือเพิ่งคลิกเปลี่ยนหน้าจอเอง ให้เรียก getCurrentScreenState หรือบรรยายตามหน้าจอปัจจุบันที่ระบบตรวจพบทันที`
+            `กฎสำคัญเวลาปฏิบัติงานแทนตามคำสั่งเสียงหรือสาธิตระบบบนหน้าศูนย์สั่งการ (index.html):`,
+            `1. แยกบทบาทศูนย์สั่งการกับช่างภาคสนามให้ชัดเจน: บนหน้าศูนย์สั่งการให้ใช้เครื่องมือของศูนย์สั่งการเท่านั้น (คีย์รับแจ้งเหตุ จ่ายใบงาน จัดการแผน PM คำนวณฟิวส์ เปิดกรอกหน้าต่างย่อยมิเตอร์/โหลดหม้อแปลง และสั่งปิดงานจากประวัติศูนย์สั่งการ) ไม่สวมรอยเป็นหน้าแอปมือถือช่างภาคสนาม`,
+            `2. เคารพเงื่อนไขการใช้งานของแอปอย่างเคร่งครัด: (ก) หากแอดมินอยู่ในโหมด "รวมทุกสาขา (ALL)" แล้วสั่งบันทึกข้อมูลใหม่ ระบบจะกรอกร่างไว้บนหน้าจอและต้องให้ระบุชื่อสาขา กฟส. ปลายทางก่อนบันทึกจริง (ข) ฟอร์มแผน PM ต้องมีหัวข้องานและวันที่ก่อนบันทึก (ค) ฟอร์มวัดโหลดหม้อแปลงต้องมีหมายเลข PEA หม้อแปลงก่อนบันทึก และ (ง) หากพบแบนเนอร์เลข CA 12 หลักค้างชำระในแท็บ 2 ต้องแจ้งเตือนเจ้าหน้าที่ทันที`,
+            `3. เมื่อผู้ใช้งานสั่งให้กรอกข้อมูล เปิดหน้าต่างย่อย หรือปิดงาน ให้เรียกเครื่องมือลงมือทำให้บนหน้าจอจริงทันที หากผู้ใช้งานยังไม่สั่งให้กดบันทึกจริงให้ใช้โหมดกรอกร่าง (fill_only) เพื่อให้ตรวจทานบนหน้าจอ แต่ถ้าสั่งว่า "บันทึกเลย / ส่งจ่ายงานเลย / ปิดงานเลย" ให้ตั้งค่าบันทึกจริงทันที`,
+            `4. เมื่อผู้ฟังสั่ง "พรีเซนต์ทั้งหมด" หรือ "แนะนำระบบครบทุกฟีเจอร์" ให้เรียก getBranchLiveSummary ก่อน แล้วสลับหน้าสาธิตทีละ 1 คำสั่งห้ามรวบและห้ามข้ามขั้นตอน ดังนี้: (1) navigateAppScreen("fault_form") -> (2) navigateAppScreen("outage_form") -> (3) demoCalculate22kVFuse(160) -> (4) navigateAppScreen("dashboard_stats") -> (5) demoScadaFaultSearch -> (6) demoScadaSwitchSimulation("open_switch") -> (7) demoScadaSwitchSimulation("close_switch") -> (8) demoPmOutageRadarStep("open_calendar") (ห้ามข้ามเด็ดขาด) -> (9) demoPmOutageRadarStep("open_public_radar")`,
+            `5. การสาธิตสับ-ปลดสกาด้าทุกครั้งทำงานในโหมดจำลอง (Simulation Sandbox) เท่านั้น ไม่กระทบผังจริง`,
+            `6. กฎซิงค์หน้าจอกับเสียงบรรยาย 100%: ทุกผลลัพธ์จะมี activeScreenNow บอกหน้าจอที่เปิดอยู่จริง ต้องพูดให้ตรงกับ activeScreenNow.screenLabelTh และ activeScreenNow.visibleHighlights เสมอ`
         ].join('\n');
     }
 
@@ -1646,83 +1775,80 @@
             ? 'ระบุ open_calendar, open_plan_form_preview, preview_public_announce, open_public_radar หรือ close_all'
             : 'ระบุเฉพาะ open_calendar, open_public_radar หรือ close_all เท่านั้น (หน้านี้หรือสิทธิ์นี้ไม่อนุญาตให้เปิดฟอร์มสร้างแผนหรือแก้ไขคำประกาศ)';
 
-        // กรณีหน้าปฏิบัติงานช่าง (page2.html): ตัดเครื่องมือของหน้าศูนย์สั่งการ (index.html) ออกทั้งหมด
-        if (acc.isTechPage) {
-            return [{
-                functionDeclarations: [
-                    {
-                        name: 'getCurrentScreenState',
-                        description: 'ตรวจสอบว่าขณะนี้ผู้ใช้งานกำลังเปิดดูหน้าจอ แท็บ หน้าต่างป๊อปอัป หรือโหมดสกาด้าใดอยู่จริง พร้อมค่าสำคัญที่แสดงบนหน้าจอ เพื่อให้เสียงบรรยายตรงกับหน้าจอปัจจุบัน 100%',
-                        parameters: { type: 'OBJECT', properties: {} }
+        const sharedSubWindowToolDecl = {
+            name: 'fillSubWindowForm',
+            description: acc.isTechPage
+                ? 'เปิดและกรอกข้อมูลหน้าต่างย่อยภาคสนามแทนช่าง ได้แก่ ใบรายงานสับเปลี่ยนมิเตอร์ชำรุด (meter_form) หรือระบบวัดโหลดหม้อแปลงจำหน่าย (tx_load_form) พร้อมคำนวณโหลด 80% และบันทึกตามคำสั่ง'
+                : 'เปิดและกรอกข้อมูลหน้าต่างอื่นๆ ในแผงฝั่งซ้ายของศูนย์สั่งการ ได้แก่ ใบรายงานสับเปลี่ยนมิเตอร์ชำรุด (meter_form) หรือระบบบันทึกโหลดหม้อแปลงจำหน่าย (tx_load_form) พร้อมคำนวณโหลด 80% และบันทึกตามคำสั่ง',
+            parameters: {
+                type: 'OBJECT',
+                properties: {
+                    windowType: {
+                        type: 'STRING',
+                        description: 'ระบุ meter_form (ใบรายงานสับเปลี่ยนมิเตอร์ชำรุด) หรือ tx_load_form (ระบบวัดโหลดหม้อแปลงจำหน่าย)'
                     },
-                    {
-                        name: 'getBranchLiveSummary',
-                        description: 'ดึงข้อมูลสรุปสถานะงานภาคสนามจริงล่าสุดของสาขาบนหน้าช่าง (ใบงานรอดำเนินการ/กำลังเดินทาง/เสร็จสิ้น หมุดอุปกรณ์สกาด้า และแผนงาน PM)',
-                        parameters: { type: 'OBJECT', properties: {} }
+                    commitAction: {
+                        type: 'STRING',
+                        description: 'ระบุ fill_only (กรอกข้อมูลและคำนวณขึ้นจอให้ตรวจทาน), save (กรอกและบันทึกเข้าระบบทันที), export_pdf (ส่งออก PDF), reset (ล้างฟอร์ม) หรือ close_window (ปิดหน้าต่างย่อย)'
                     },
-                    {
-                        name: 'navigateAppScreen',
-                        description: 'สลับแท็บภายในหน้าปฏิบัติงานช่าง (page2.html) พร้อมเลื่อนหน้าจออัตโนมัติ (มีเฉพาะแท็บงานภาคสนามเท่านั้น ไม่มีแท็บ 1-4 ของหน้าศูนย์สั่งการ)',
-                        parameters: {
-                            type: 'OBJECT',
-                            properties: {
-                                screen: {
-                                    type: 'STRING',
-                                    description: 'ระบุได้เฉพาะค่าที่มีบน page2.html เท่านั้น ได้แก่: tech_dispatch (แท็บรายการใบงานช่างภาคสนาม & ตัวกรองกะ), scada_map (แท็บแผนที่ผังสายส่ง SCADA GIS), pm_calendar (ปฏิทินแผนงาน PM), public_outage_radar (แผนที่เรดาร์พื้นที่ไฟดับ)'
-                                }
-                            },
-                            required: ['screen']
-                        }
-                    },
-                    {
-                        name: 'demoScadaFaultSearch',
-                        description: 'สาธิตวิเคราะห์หาพิกัดสงสัยฟอลต์บนแผนที่ผังสกาด้าจำลองในหน้าช่างจากระยะทาง (กม.) กระแสลัดวงจร (แอมป์) และสภาพอากาศ',
-                        parameters: {
-                            type: 'OBJECT',
-                            properties: {
-                                circuit: { type: 'STRING', description: 'ชื่อวงจรถ้ามี (เว้นว่างให้ระบบเลือกวงจรของสาขาให้อัตโนมัติ)' },
-                                distanceKm: { type: 'NUMBER', description: 'ระยะทางฟอลต์เป็นกิโลเมตร เช่น 4.2' },
-                                faultCurrentAmp: { type: 'NUMBER', description: 'กระแสลัดวงจรเป็นแอมป์ เช่น 1850' },
-                                weather: { type: 'STRING', description: 'สภาพอากาศ เช่น ฝนตกหนัก' }
-                            }
-                        }
-                    },
-                    {
-                        name: 'demoScadaSwitchSimulation',
-                        description: 'สาธิตซ้อมปลดสวิตช์ตัดตอนหรือสับ Tie Switch จ่ายไฟย้อนในโหมดจำลองสกาด้า (Sandbox) บนหน้าช่างโดยไม่กระทบผังจริง',
-                        parameters: {
-                            type: 'OBJECT',
-                            properties: {
-                                action: {
-                                    type: 'STRING',
-                                    description: 'ระบุ open_switch (ซ้อมปลดสวิตช์ตัดตอน), close_switch (ซ้อมสับสวิตช์/Tie จ่ายไฟย้อน) หรือ exit_sim (ออกจากโหมดจำลอง)'
-                                },
-                                deviceKeyword: { type: 'STRING', description: 'ชื่อหรือรหัสสวิตช์เป้าหมาย (ถ้าไม่ระบุจะเลือกให้อัตโนมัติ)' }
-                            },
-                            required: ['action']
-                        }
-                    },
-                    {
-                        name: 'demoPmOutageRadarStep',
-                        description: 'เปิดดูปฏิทินตารางแผนงานบำรุงรักษา PM ล่วงหน้าและหน้าแผนที่เรดาร์พื้นที่ไฟดับบนหน้าช่าง',
-                        parameters: {
-                            type: 'OBJECT',
-                            properties: {
-                                step: {
-                                    type: 'STRING',
-                                    description: pmAllowedStepsDesc
-                                }
-                            },
-                            required: ['step']
-                        }
-                    }
-                ]
-            }];
-        }
+                    targetBranch: { type: 'STRING', description: 'ชื่อสาขา กฟส. เช่น กฟส.บึง (กรณีแอดมินอยู่ในโหมดรวมทุกสาขาแล้วสั่งบันทึก)' },
+                    linkedJobKey: { type: 'STRING', description: 'รหัสใบงาน dateTimeSaved ที่ต้องการดึงข้อมูลลูกค้าเข้าใบมิเตอร์ (ถ้ามี)' },
+                    linkedJobNo: { type: 'STRING', description: 'เลขที่งานรับแจ้งไฟดับที่ต้องการเชื่อมกับใบมิเตอร์ เช่น 1 หรือ 2' },
+                    docNo: { type: 'STRING', description: '[meter_form] เลขที่เอกสาร' },
+                    docDate: { type: 'STRING', description: '[meter_form] วันที่เอกสาร' },
+                    shift: { type: 'STRING', description: '[meter_form] กะปฏิบัติงาน 1, 2 หรือ 3' },
+                    oldPeaNo: { type: 'STRING', description: '[meter_form] หมายเลข PEA มิเตอร์ที่ชำรุด' },
+                    newPeaNo: { type: 'STRING', description: '[meter_form] หมายเลข PEA มิเตอร์สำรองที่นำไปสับเปลี่ยน' },
+                    startUnit: { type: 'STRING', description: '[meter_form] หน่วยเริ่มต้นของมิเตอร์ใหม่ (kWh)' },
+                    addrLine1: { type: 'STRING', description: '[meter_form] ชื่อผู้ใช้ไฟ / บ้านเลขที่ บรรทัดที่ 1' },
+                    addrLine2: { type: 'STRING', description: '[meter_form] หมู่ที่ ตำบล อำเภอ บรรทัดที่ 2' },
+                    phone: { type: 'STRING', description: '[meter_form] เบอร์โทรศัพท์ผู้ใช้ไฟ' },
+                    causeLightning: { type: 'BOOLEAN', description: '[meter_form] สาเหตุฟ้าลง' },
+                    causeWater: { type: 'BOOLEAN', description: '[meter_form] สาเหตุน้ำเข้า' },
+                    causeAccident: { type: 'BOOLEAN', description: '[meter_form] สาเหตุอุบัติเหตุ' },
+                    causeTermIn: { type: 'BOOLEAN', description: '[meter_form] จุดเข้าสายด้านเข้าชำรุด' },
+                    causeTermOut: { type: 'BOOLEAN', description: '[meter_form] จุดเข้าสายด้านออกชำรุด' },
+                    causeOther: { type: 'STRING', description: '[meter_form] สาเหตุอื่นๆ ระบุข้อความ' },
+                    compBoard: { type: 'BOOLEAN', description: '[meter_form] อุปกรณ์ชำรุด: แผงไม้/แป้นรอง' },
+                    compBox: { type: 'BOOLEAN', description: '[meter_form] อุปกรณ์ชำรุด: ตู้มิเตอร์' },
+                    compWire: { type: 'BOOLEAN', description: '[meter_form] อุปกรณ์ชำรุด: สายเข้า/ออก' },
+                    actDirect: { type: 'BOOLEAN', description: '[meter_form] การแก้ไขเบื้องต้น: ต่อตรงชั่วคราว' },
+                    actReplace: { type: 'BOOLEAN', description: '[meter_form] การแก้ไขเบื้องต้น: สับเปลี่ยนมิเตอร์สำรองแก้ไฟ' },
+                    staffSignerName: { type: 'STRING', description: '[meter_form] ชื่อพนักงานเวรปฏิบัติงานแก้กระแสไฟฟ้าขัดข้อง' },
+                    customerSignerName: { type: 'STRING', description: '[meter_form] ชื่อผู้ใช้ไฟฟ้า' },
+                    peaNo: { type: 'STRING', description: '[tx_load_form] หมายเลข PEA หม้อแปลงจำหน่าย (จำเป็นต้องมีก่อนกดบันทึก save)' },
+                    txKva: { type: 'STRING', description: '[tx_load_form] พิกัดขนาดหม้อแปลง เช่น 3P:160, 3P:100, 3P:250, 3P:50, 1P3W:30' },
+                    reqNo: { type: 'STRING', description: '[tx_load_form] เลขที่คำร้อง/บันทึก' },
+                    measureDate: { type: 'STRING', description: '[tx_load_form] วันที่วัดโหลด (YYYY-MM-DD)' },
+                    officeName: { type: 'STRING', description: '[tx_load_form] ชื่อการไฟฟ้าสาขา' },
+                    locationNote: { type: 'STRING', description: '[tx_load_form] สถานที่ตั้งหม้อแปลง / หมู่บ้าน' },
+                    c1A: { type: 'NUMBER', description: '[tx_load_form] กระแสวงจรที่ 1 เฟส A (แอมป์)' },
+                    c1B: { type: 'NUMBER', description: '[tx_load_form] กระแสวงจรที่ 1 เฟส B (แอมป์)' },
+                    c1C: { type: 'NUMBER', description: '[tx_load_form] กระแสวงจรที่ 1 เฟส C (แอมป์)' },
+                    c2A: { type: 'NUMBER', description: '[tx_load_form] กระแสวงจรที่ 2 เฟส A (แอมป์)' },
+                    c2B: { type: 'NUMBER', description: '[tx_load_form] กระแสวงจรที่ 2 เฟส B (แอมป์)' },
+                    c2C: { type: 'NUMBER', description: '[tx_load_form] กระแสวงจรที่ 2 เฟส C (แอมป์)' },
+                    c3A: { type: 'NUMBER', description: '[tx_load_form] กระแสวงจรที่ 3 เฟส A (แอมป์)' },
+                    c3B: { type: 'NUMBER', description: '[tx_load_form] กระแสวงจรที่ 3 เฟส B (แอมป์)' },
+                    c3C: { type: 'NUMBER', description: '[tx_load_form] กระแสวงจรที่ 3 เฟส C (แอมป์)' },
+                    v1A: { type: 'NUMBER', description: '[tx_load_form] แรงดันต้นทางวงจร 1 เฟส A (โวลต์)' },
+                    v1B: { type: 'NUMBER', description: '[tx_load_form] แรงดันต้นทางวงจร 1 เฟส B (โวลต์)' },
+                    v1C: { type: 'NUMBER', description: '[tx_load_form] แรงดันต้นทางวงจร 1 เฟส C (โวลต์)' },
+                    vEndA: { type: 'NUMBER', description: '[tx_load_form] แรงดันปลายสายเฟส A (โวลต์)' },
+                    vEndB: { type: 'NUMBER', description: '[tx_load_form] แรงดันปลายสายเฟส B (โวลต์)' },
+                    vEndC: { type: 'NUMBER', description: '[tx_load_form] แรงดันปลายสายเฟส C (โวลต์)' },
+                    streetPhase: { type: 'STRING', description: '[tx_load_form] เฟสไฟสาธารณะ: ไม่มี, A, B หรือ C' },
+                    streetAmp: { type: 'NUMBER', description: '[tx_load_form] กระแสไฟสาธารณะ (แอมป์)' },
+                    remark: { type: 'STRING', description: '[tx_load_form] หมายเหตุผลการตรวจวัด' },
+                    inspectorName: { type: 'STRING', description: '[tx_load_form] ชื่อผู้ตรวจวัดโหลด' }
+                },
+                required: ['windowType']
+            }
+        };
 
-        // กรณีหน้าศูนย์สั่งการหลัก (index.html)
-        return [{
-            functionDeclarations: [
+        // กรณีหน้าปฏิบัติงานช่าง (page2.html): มีเฉพาะเครื่องมือของช่างภาคสนามเท่านั้น ไม่มีเครื่องมือศูนย์สั่งการปะปน
+        if (acc.isTechPage) {
+            const techDeclarations = [
                 {
                     name: 'getCurrentScreenState',
                     description: 'ตรวจสอบว่าขณะนี้ผู้ใช้งานกำลังเปิดดูหน้าจอ แท็บ หน้าต่างป๊อปอัป หรือโหมดสกาด้าใดอยู่จริง พร้อมค่าสำคัญที่แสดงบนหน้าจอ เพื่อให้เสียงบรรยายตรงกับหน้าจอปัจจุบัน 100%',
@@ -1730,65 +1856,68 @@
                 },
                 {
                     name: 'getBranchLiveSummary',
-                    description: 'ดึงข้อมูลสรุปสถานะจริงล่าสุดของศูนย์สั่งการ เช่น จำนวนรายงานเหตุ TR/TL ยอดรับแจ้งขัดข้อง หมุดอุปกรณ์สกาด้า งานสั่งการช่าง และแผนดับไฟ PM',
+                    description: 'ดึงข้อมูลสรุปสถานะงานภาคสนามจริงล่าสุดของสาขาบนหน้าช่าง (ใบงานรอดำเนินการ/กำลังเดินทาง/เสร็จสิ้น หมุดอุปกรณ์สกาด้า และแผนงาน PM)',
                     parameters: { type: 'OBJECT', properties: {} }
                 },
                 {
                     name: 'navigateAppScreen',
-                    description: 'สลับหน้าจอบนศูนย์สั่งการหลัก (index.html) ไปยังแท็บหรือเครื่องมือที่ต้องการ พร้อมเลื่อนหน้าจอพาชมอัตโนมัติ (Auto-Scroll)',
+                    description: 'สลับแท็บภายในหน้าปฏิบัติงานช่าง (page2.html) พร้อมเลื่อนหน้าจออัตโนมัติ (มีเฉพาะแท็บงานภาคสนามเท่านั้น ไม่มีแท็บ 1-4 ของหน้าศูนย์สั่งการ)',
                     parameters: {
                         type: 'OBJECT',
                         properties: {
                             screen: {
                                 type: 'STRING',
-                                description: 'ระบุค่าหนึ่งจาก: fault_form (แท็บ 1 TR/TL), outage_form (แท็บ 2 รับแจ้ง/AI/เช็ก CA), fuse_calc (แท็บ 3 ฟิวส์ 22kV), dashboard_stats (แท็บ 4 สถิติกราฟ), history_logs (ประวัติใบงาน), tech_dispatch (แผงติดตามงานช่างฝั่งซ้าย), scada_map (ผังสกาด้าฝั่งซ้าย), pm_calendar (ปฏิทิน PM), public_outage_radar (เรดาร์ประชาชน), meter_form (ใบมิเตอร์), tx_load_form (วัดโหลดหม้อแปลง)'
+                                description: 'ระบุได้เฉพาะค่าที่มีบน page2.html เท่านั้น ได้แก่: tech_dispatch (แท็บรายการใบงานช่างภาคสนาม & ตัวกรองกะ), scada_map (แท็บแผนที่ผังสายส่ง SCADA GIS), pm_calendar (ปฏิทินแผนงาน PM), public_outage_radar (แผนที่เรดาร์พื้นที่ไฟดับ)'
                             }
                         },
                         required: ['screen']
                     }
                 },
                 {
-                    name: 'demoCalculate22kVFuse',
-                    description: 'เปิดแท็บ 3 คำนวณฟิวส์เมน 22kV บนหน้าศูนย์สั่งการ เลือกขนาดหม้อแปลง (kVA) กดคำนวณผลลัพธ์ฟิวส์ Type K และเลื่อนหน้าจอลงไปโชว์ผลลัพธ์',
+                    name: 'techFilterAndListJobs',
+                    description: 'กรองและค้นหารายการใบงานบนกระดานหน้าช่างภาคสนาม (page2.html) ตามประเภทงาน สถานะ กะ วันที่ หรือคำค้นหา พร้อมดึงรายการใบงานตรงเงื่อนไข',
                     parameters: {
                         type: 'OBJECT',
                         properties: {
-                            kva: { type: 'NUMBER', description: 'พิกัดหม้อแปลง kVA เช่น 30, 50, 100, 160, 250, 315, 500, 1000' }
-                        },
-                        required: ['kva']
+                            jobType: { type: 'STRING', description: 'ระบุ outage (งานรับแจ้งไฟดับรายย่อย) หรือ fault (งานเหตุสายส่ง/หม้อแปลง TR/TL)' },
+                            status: { type: 'STRING', description: 'ระบุ pending (รอแก้ไข), traveling (กำลังเดินทาง), done (เสร็จสิ้น) หรือ all (ทั้งหมด)' },
+                            shift: { type: 'STRING', description: 'ระบุกะปฏิบัติงาน: all, 1, 2 หรือ 3' },
+                            dateMode: { type: 'STRING', description: 'ระบุ today (เฉพาะวันนี้), all (ทุกวัน) หรือวันที่ YYYY-MM-DD' },
+                            searchKeyword: { type: 'STRING', description: 'คำค้นหาใบงาน เช่น ชื่อหมู่บ้าน อาการ หรือเลขที่งาน (ส่งค่าว่างเพื่อล้างคำค้น)' }
+                        }
                     }
                 },
                 {
                     name: 'demoScadaFaultSearch',
-                    description: 'สาธิตการวิเคราะห์หาจุดเกิดเหตุฟอลต์บนแผนที่ผังสกาด้าจำลองจากระยะทาง (กม.) กระแสลัดวงจร (แอมป์) และสภาพอากาศ พร้อมเลื่อนจอโชว์หมุดผู้ต้องสงสัย #1 #2 #3',
+                    description: 'สาธิตวิเคราะห์หาพิกัดสงสัยฟอลต์บนแผนที่ผังสกาด้าจำลองในหน้าช่างจากระยะทาง (กม.) กระแสลัดวงจร (แอมป์) และสภาพอากาศ',
                     parameters: {
                         type: 'OBJECT',
                         properties: {
-                            circuit: { type: 'STRING', description: 'ชื่อวงจรถ้ามี (เว้นว่างให้ระบบเลือกวงจรจริงของสาขาให้อัตโนมัติ)' },
+                            circuit: { type: 'STRING', description: 'ชื่อวงจรถ้ามี (เว้นว่างให้ระบบเลือกวงจรของสาขาให้อัตโนมัติ)' },
                             distanceKm: { type: 'NUMBER', description: 'ระยะทางฟอลต์เป็นกิโลเมตร เช่น 4.2' },
                             faultCurrentAmp: { type: 'NUMBER', description: 'กระแสลัดวงจรเป็นแอมป์ เช่น 1850' },
-                            weather: { type: 'STRING', description: 'สภาพอากาศ เช่น ฝนตกหนัก หรือ ฝนตกฟ้าคะนองรุนแรง' }
+                            weather: { type: 'STRING', description: 'สภาพอากาศ เช่น ฝนตกหนัก' }
                         }
                     }
                 },
                 {
                     name: 'demoScadaSwitchSimulation',
-                    description: 'สาธิตสับเปลี่ยนสวิตช์ในโหมดจำลองสกาด้า (ปลดสวิตช์ตัดตอนสายเสีย หรือสับ Tie Switch จ่ายไฟย้อนช่วยพื้นที่ไฟดับ) โดยไม่กระทบข้อมูลจริง',
+                    description: 'สาธิตซ้อมปลดสวิตช์ตัดตอนหรือสับ Tie Switch จ่ายไฟย้อนในโหมดจำลองสกาด้า (Sandbox) บนหน้าช่างโดยไม่กระทบผังจริง',
                     parameters: {
                         type: 'OBJECT',
                         properties: {
                             action: {
                                 type: 'STRING',
-                                description: 'ระบุ open_switch (จำลองปลดสวิตช์ตัดตอน), close_switch (จำลองสับสวิตช์/Tie จ่ายไฟย้อน) หรือ exit_sim (ออกจากโหมดจำลอง)'
+                                description: 'ระบุ open_switch (ซ้อมปลดสวิตช์ตัดตอน), close_switch (ซ้อมสับสวิตช์/Tie จ่ายไฟย้อน) หรือ exit_sim (ออกจากโหมดจำลอง)'
                             },
-                            deviceKeyword: { type: 'STRING', description: 'ชื่อหรือรหัสสวิตช์เป้าหมาย (ถ้าไม่ระบุระบบจะเลือกสวิตช์ที่เหมาะสมในสาขาให้อัตโนมัติ)' }
+                            deviceKeyword: { type: 'STRING', description: 'ชื่อหรือรหัสสวิตช์เป้าหมาย (ถ้าไม่ระบุจะเลือกให้อัตโนมัติ)' }
                         },
                         required: ['action']
                     }
                 },
                 {
                     name: 'demoPmOutageRadarStep',
-                    description: 'สาธิตระบบวางแผนดับไฟ PM และหน้าเว็บเรดาร์ตรวจสอบพื้นที่ไฟดับสำหรับประชาชนตามสิทธิ์ของผู้ใช้',
+                    description: 'เปิดดูปฏิทินตารางแผนงานบำรุงรักษา PM ล่วงหน้าและหน้าแผนที่เรดาร์พื้นที่ไฟดับบนหน้าช่าง',
                     parameters: {
                         type: 'OBJECT',
                         properties: {
@@ -1800,8 +1929,260 @@
                         required: ['step']
                     }
                 }
-            ]
-        }];
+            ];
+
+            if (!acc.isReadOnlyViewer && acc.canOperateTechFieldActions) {
+                techDeclarations.push(
+                    {
+                        name: 'techAcceptOrNavigateJob',
+                        description: 'สั่งทำงานภาคสนามแทนช่างบน page2.html: กดรับใบงานเริ่มออกเดินทางนำทาง GPS (start_travel), ยกเลิกกำลังเดินทาง (cancel_travel), โฟกัสจุดเกิดเหตุบนแผนที่งานซ่อม (focus_map) หรือเปิดใบงานที่ปิดแล้วย้ายกลับมาช่องรอแก้ไข (reopen_job)',
+                        parameters: {
+                            type: 'OBJECT',
+                            properties: {
+                                action: {
+                                    type: 'STRING',
+                                    description: 'ระบุ start_travel, cancel_travel, focus_map หรือ reopen_job'
+                                },
+                                jobType: { type: 'STRING', description: 'ระบุ outage หรือ fault (ค่าเริ่มต้น outage)' },
+                                jobKey: { type: 'STRING', description: 'รหัสใบงานตรงตัว (dateTimeSaved หรือ timestamp) ถ้าทราบ' },
+                                jobNo: { type: 'STRING', description: 'เลขที่งาน เช่น 1, 2 (สำหรับงาน outage)' },
+                                shift: { type: 'STRING', description: 'กะของใบงาน เช่น 1, 2, 3' },
+                                circuit: { type: 'STRING', description: 'ชื่อวงจร เช่น F1 (สำหรับงาน fault)' },
+                                keyword: { type: 'STRING', description: 'คำค้นหาบริเวณ/อาการเพื่อระบุใบงานเป้าหมาย' }
+                            },
+                            required: ['action']
+                        }
+                    },
+                    {
+                        name: 'techFillAndCloseFieldJob',
+                        description: 'เปิดฟอร์มบันทึกผลตรวจสอบหน้างานบน page2.html กรอกสถานะ สาเหตุจริง การแก้ไข เวลาเสร็จ ชื่อช่าง พิกัด GPS แทนช่าง และเลือกได้ว่าจะกรอกให้ตรวจทานก่อน (fill_only) หรือส่งบันทึกปิดงานทันที (submit_close / submit_line)',
+                        parameters: {
+                            type: 'OBJECT',
+                            properties: {
+                                jobType: { type: 'STRING', description: 'ระบุ outage หรือ fault (ค่าเริ่มต้น outage)' },
+                                jobKey: { type: 'STRING', description: 'รหัสใบงาน (dateTimeSaved หรือ timestamp) ถ้าทราบ' },
+                                jobNo: { type: 'STRING', description: 'เลขที่งาน เช่น 1, 2 (สำหรับงาน outage)' },
+                                shift: { type: 'STRING', description: 'กะของใบงาน เช่น 1, 2, 3' },
+                                circuit: { type: 'STRING', description: 'ชื่อวงจร เช่น F1 (สำหรับงาน fault)' },
+                                keyword: { type: 'STRING', description: 'คำค้นหาสถานที่หรืออาการของใบงานที่ต้องการปิด' },
+                                status: {
+                                    type: 'STRING',
+                                    description: 'สถานะผลตรวจ: แก้ไขเสร็จสิ้น (จ่ายไฟคืนแล้ว), กำลังดำเนินการ หรือ ส่งต่อแผนกอื่น / รอพัสดุ'
+                                },
+                                realCause: { type: 'STRING', description: 'สาเหตุจริงที่พบหน้างาน เช่น ฟิวส์แรงต่ำขาด / กิ่งไม้พาดสาย / มิเตอร์ชำรุด' },
+                                actionTaken: { type: 'STRING', description: 'การดำเนินการแก้ไข เช่น เปลี่ยนฟิวส์แรงต่ำ 30A และจ่ายไฟคืนปกติ' },
+                                finishTime: { type: 'STRING', description: 'เวลาดำเนินการเสร็จ เช่น 14.30 น. (เว้นว่างใช้เวลาปัจจุบัน)' },
+                                inspectorName: { type: 'STRING', description: 'ชื่อช่างผู้ตรวจสอบหน้างาน' },
+                                fieldGps: { type: 'STRING', description: 'พิกัด GPS หน้างาน เช่น 13.1361,101.0322 (ถ้ามี)' },
+                                useCurrentGps: { type: 'BOOLEAN', description: 'ตั้งเป็น true เพื่อดึงพิกัด GPS ปัจจุบันของเครื่องช่างใส่ช่องพิกัดหน้างานอัตโนมัติ' },
+                                commitAction: {
+                                    type: 'STRING',
+                                    description: 'ระบุ fill_only (เปิดฟอร์มกรอกไว้ให้ช่างตรวจ/แนบรูปก่อน), submit_close (บันทึกปิดงานและซิงค์ขึ้นระบบทันที) หรือ submit_line (บันทึกปิดงานพร้อมคัดลอกข้อความส่ง LINE)'
+                                }
+                            }
+                        }
+                    },
+                    sharedSubWindowToolDecl
+                );
+            }
+
+            return [{ functionDeclarations: techDeclarations }];
+        }
+
+        // กรณีหน้าศูนย์สั่งการหลัก (index.html): มีเฉพาะเครื่องมือของศูนย์สั่งการเท่านั้น ไม่มีเครื่องมือหน้าช่างเดี่ยวปะปน
+        const mainDeclarations = [
+            {
+                name: 'getCurrentScreenState',
+                description: 'ตรวจสอบว่าขณะนี้ผู้ใช้งานกำลังเปิดดูหน้าจอ แท็บ หน้าต่างป๊อปอัป หรือโหมดสกาด้าใดอยู่จริง พร้อมค่าสำคัญที่แสดงบนหน้าจอ เพื่อให้เสียงบรรยายตรงกับหน้าจอปัจจุบัน 100%',
+                parameters: { type: 'OBJECT', properties: {} }
+            },
+            {
+                name: 'getBranchLiveSummary',
+                description: 'ดึงข้อมูลสรุปสถานะจริงล่าสุดของศูนย์สั่งการ เช่น จำนวนรายงานเหตุ TR/TL ยอดรับแจ้งขัดข้อง หมุดอุปกรณ์สกาด้า งานสั่งการช่าง และแผนดับไฟ PM',
+                parameters: { type: 'OBJECT', properties: {} }
+            },
+            {
+                name: 'navigateAppScreen',
+                description: 'สลับหน้าจอบนศูนย์สั่งการหลัก (index.html) ไปยังแท็บหรือเครื่องมือที่ต้องการ พร้อมเลื่อนหน้าจอพาชมอัตโนมัติ (Auto-Scroll)',
+                parameters: {
+                    type: 'OBJECT',
+                    properties: {
+                        screen: {
+                            type: 'STRING',
+                            description: 'ระบุค่าหนึ่งจาก: fault_form (แท็บ 1 TR/TL), outage_form (แท็บ 2 รับแจ้ง/AI/เช็ก CA), fuse_calc (แท็บ 3 ฟิวส์ 22kV), dashboard_stats (แท็บ 4 สถิติกราฟ), history_logs (ประวัติใบงาน), tech_dispatch (แผงติดตามงานช่างฝั่งซ้าย), scada_map (ผังสกาด้าฝั่งซ้าย), pm_calendar (ปฏิทิน PM), public_outage_radar (เรดาร์ประชาชน), meter_form (ใบมิเตอร์), tx_load_form (วัดโหลดหม้อแปลง)'
+                        }
+                    },
+                    required: ['screen']
+                }
+            },
+            {
+                name: 'demoCalculate22kVFuse',
+                description: 'เปิดแท็บ 3 คำนวณฟิวส์เมน 22kV บนหน้าศูนย์สั่งการ เลือกขนาดหม้อแปลง (kVA) กดคำนวณผลลัพธ์ฟิวส์ Type K และเลื่อนหน้าจอลงไปโชว์ผลลัพธ์',
+                parameters: {
+                    type: 'OBJECT',
+                    properties: {
+                        kva: { type: 'NUMBER', description: 'พิกัดหม้อแปลง kVA เช่น 30, 50, 100, 160, 250, 315, 500, 1000' }
+                    },
+                    required: ['kva']
+                }
+            },
+            {
+                name: 'demoScadaFaultSearch',
+                description: 'สาธิตการวิเคราะห์หาจุดเกิดเหตุฟอลต์บนแผนที่ผังสกาด้าจำลองจากระยะทาง (กม.) กระแสลัดวงจร (แอมป์) และสภาพอากาศ พร้อมเลื่อนจอโชว์หมุดผู้ต้องสงสัย #1 #2 #3',
+                parameters: {
+                    type: 'OBJECT',
+                    properties: {
+                        circuit: { type: 'STRING', description: 'ชื่อวงจรถ้ามี (เว้นว่างให้ระบบเลือกวงจรจริงของสาขาให้อัตโนมัติ)' },
+                        distanceKm: { type: 'NUMBER', description: 'ระยะทางฟอลต์เป็นกิโลเมตร เช่น 4.2' },
+                        faultCurrentAmp: { type: 'NUMBER', description: 'กระแสลัดวงจรเป็นแอมป์ เช่น 1850' },
+                        weather: { type: 'STRING', description: 'สภาพอากาศ เช่น ฝนตกหนัก หรือ ฝนตกฟ้าคะนองรุนแรง' }
+                    }
+                }
+            },
+            {
+                name: 'demoScadaSwitchSimulation',
+                description: 'สาธิตสับเปลี่ยนสวิตช์ในโหมดจำลองสกาด้า (ปลดสวิตช์ตัดตอนสายเสีย หรือสับ Tie Switch จ่ายไฟย้อนช่วยพื้นที่ไฟดับ) โดยไม่กระทบข้อมูลจริง',
+                parameters: {
+                    type: 'OBJECT',
+                    properties: {
+                        action: {
+                            type: 'STRING',
+                            description: 'ระบุ open_switch (จำลองปลดสวิตช์ตัดตอน), close_switch (จำลองสับสวิตช์/Tie จ่ายไฟย้อน) หรือ exit_sim (ออกจากโหมดจำลอง)'
+                        },
+                        deviceKeyword: { type: 'STRING', description: 'ชื่อหรือรหัสสวิตช์เป้าหมาย (ถ้าไม่ระบุระบบจะเลือกสวิตช์ที่เหมาะสมในสาขาให้อัตโนมัติ)' }
+                    },
+                    required: ['action']
+                }
+            },
+            {
+                name: 'demoPmOutageRadarStep',
+                description: 'สาธิตระบบวางแผนดับไฟ PM และหน้าเว็บเรดาร์ตรวจสอบพื้นที่ไฟดับสำหรับประชาชนตามสิทธิ์ของผู้ใช้',
+                parameters: {
+                    type: 'OBJECT',
+                    properties: {
+                        step: {
+                            type: 'STRING',
+                            description: pmAllowedStepsDesc
+                        }
+                    },
+                    required: ['step']
+                }
+            }
+        ];
+
+        if (!acc.isReadOnlyViewer && acc.canWriteMainForms) {
+            mainDeclarations.push(
+                {
+                    name: 'commandFillFaultReportTab1',
+                    description: 'กรอกข้อมูลฟอร์มรายงานเหตุกระแสไฟฟ้าขัดข้องสายส่ง/หม้อแปลง (แท็บ 1 TR/TL) แทนเจ้าหน้าที่ศูนย์สั่งการ พร้อมเลือกได้ว่าจะกรอกร่างไว้ตรวจทาน (fill_only) หรือบันทึกจ่ายงานให้หน้าช่างทันที (save_copy / save_line)',
+                    parameters: {
+                        type: 'OBJECT',
+                        properties: {
+                            time: { type: 'STRING', description: 'เวลาเกิดเหตุ เช่น 14.20 น.' },
+                            system: { type: 'STRING', description: 'ระบบแรงดัน: 22kV หรือ 115kV' },
+                            circuit: { type: 'STRING', description: 'วงจร เช่น F1, F2, F3' },
+                            station: { type: 'STRING', description: 'ชื่อสถานีไฟฟ้า เช่น บึง' },
+                            cause: { type: 'STRING', description: 'ลักษณะเหตุ: T/R, T/L, Fault หรือ อื่นๆ' },
+                            count: { type: 'STRING', description: 'จำนวนครั้ง เช่น 1, 2, 3' },
+                            tlStatus: { type: 'STRING', description: 'ระบุ T/L หากตัดล็อกถาวร หรือค่าว่างถ้าจ่ายคืนได้' },
+                            phase: { type: 'STRING', description: 'เฟสที่โชว์ เช่น A-G, B-G, C-G, A-B, B-C, A-B-C, A-B-C-G' },
+                            currA: { type: 'STRING', description: 'กระแสเฟส A (แอมป์)' },
+                            currB: { type: 'STRING', description: 'กระแสเฟส B (แอมป์)' },
+                            currC: { type: 'STRING', description: 'กระแสเฟส C (แอมป์)' },
+                            currG: { type: 'STRING', description: 'กระแสกราวด์ G (แอมป์)' },
+                            distanceKm: { type: 'STRING', description: 'ระยะทางฟอลต์ (กม.) เช่น 4.2' },
+                            zone: { type: 'STRING', description: 'โซนพื้นที่สายส่ง' },
+                            tambon: { type: 'STRING', description: 'ตำบลพื้นที่เกิดเหตุ' },
+                            weather: { type: 'STRING', description: 'สภาพอากาศ เช่น ปกติ, ครึ้มฟ้าครึ้มฝน, ลมกระโชกแรง, ฝนตกเล็กน้อย, ฝนตกปานกลาง, ฝนตกหนัก, ฝนตกฟ้าคะนองรุนแรง' },
+                            presentCurrent: { type: 'STRING', description: 'สถานะกระแสปัจจุบัน เช่น สมดุลกันทั้ง3เฟส, กระแสเฟส A หาย' },
+                            faultDevice: { type: 'STRING', description: 'อุปกรณ์ที่เห็นฟอลต์ เช่น CB-F1 หรือ RC-01' },
+                            disconnectDevice: { type: 'STRING', description: 'อุปกรณ์ที่ปลดกั้นโซนอยู่ปัจจุบัน เช่น VS-02' },
+                            powerUpToDevice: { type: 'STRING', description: 'จ่ายไฟมาชนอุปกรณ์ใด' },
+                            powerUpTime: { type: 'STRING', description: 'เวลาที่จ่ายไฟมาชนอุปกรณ์ เช่น 14.35 น.' },
+                            reporter: { type: 'STRING', description: 'สาเหตุเบื้องต้น/ผู้แจ้ง' },
+                            gps: { type: 'STRING', description: 'พิกัด GPS หรือลิงก์แผนที่' },
+                            targetBranch: { type: 'STRING', description: 'ชื่อสาขา กฟส. ปลายทาง (เฉพาะกรณีแอดมินอยู่ในโหมดรวมทุกสาขา ALL)' },
+                            commitAction: {
+                                type: 'STRING',
+                                description: 'ระบุ fill_only (กรอกร่างให้ตรวจบนจอ), save_copy (บันทึกเข้าระบบ คัดลอกข้อความ และซิงค์จ่ายงานให้หน้าช่างทันที), save_line (บันทึกและคัดลอกข้อความสำหรับส่ง LINE) หรือ reset_form (ล้างฟอร์ม)'
+                            }
+                        }
+                    }
+                },
+                {
+                    name: 'commandFillOutageReportTab2',
+                    description: 'กรอกข้อมูลฟอร์มรับแจ้งกระแสไฟฟ้าขัดข้องรายย่อย (แท็บ 2) แทนเจ้าหน้าที่ศูนย์สั่งการ รองรับวางข้อความลูกค้าเพื่อแยกชื่อ/เลข CA 12 หลักตรวจค้างชำระอัตโนมัติ และบันทึกจ่ายใบงานให้ช่างภาคสนาม',
+                    parameters: {
+                        type: 'OBJECT',
+                        properties: {
+                            rawCustomerPaste: { type: 'STRING', description: 'ข้อความดิบที่รับแจ้งจากลูกค้า/SAP/LINE เพื่อให้ระบบสกัดชื่อ เบอร์โทร พิกัด และตรวจเลข CA 12 หลักค้างจ่ายอัตโนมัติ' },
+                            reportDate: { type: 'STRING', description: 'วันที่รับแจ้ง วว/ดด/ปปปป (เว้นว่างใช้วันที่ปัจจุบัน)' },
+                            shift: { type: 'STRING', description: 'กะปฏิบัติงาน 1, 2 หรือ 3' },
+                            jobNo: { type: 'STRING', description: 'เลขที่งาน (เว้นว่างให้ระบบรันเลขงานถัดไปอัตโนมัติ)' },
+                            issueType: { type: 'STRING', description: 'ลักษณะอาการไฟดับ เช่น ไฟดับบ้านเดียว, ไฟตก/ไฟกระพริบ, มิเตอร์ไหม้ชำรุด, สายเมนขาด' },
+                            workerName: { type: 'STRING', description: 'ชื่อผู้ปฏิบัติงาน/ทีมช่างที่มอบหมาย' },
+                            area: { type: 'STRING', description: 'บริเวณจุดสังเกต เช่น หมู่บ้าน/ซอย/ตลาด' },
+                            address: { type: 'STRING', description: 'ที่อยู่บ้านเลขที่ หรือเลข CA / PEA มิเตอร์' },
+                            phone: { type: 'STRING', description: 'เบอร์โทรศัพท์ผู้แจ้ง' },
+                            gps: { type: 'STRING', description: 'พิกัด GPS หรือลิงก์แผนที่' },
+                            targetBranch: { type: 'STRING', description: 'ชื่อสาขา กฟส. ปลายทาง (เฉพาะกรณีแอดมินอยู่ในโหมดรวมทุกสาขา ALL)' },
+                            commitAction: {
+                                type: 'STRING',
+                                description: 'ระบุ fill_only (กรอกร่างไว้ตรวจทาน), save_copy (บันทึกจ่ายใบงานให้หน้าช่างและคัดลอกข้อความทันที), save_line (บันทึกจ่ายใบงานพร้อมคัดลอกส่ง LINE), open_meter_form (เปิดใบสับเปลี่ยนมิเตอร์ต่อเนื่องจากข้อมูลแท็บ 2) หรือ reset_form (ล้างฟอร์ม)'
+                            }
+                        }
+                    }
+                },
+                {
+                    name: 'commandManageCenterJobs',
+                    description: 'จัดการประวัติใบงานจากฝั่งศูนย์สั่งการหลัก: ค้นหาดูรายการใบงานในสาขา (list_jobs), ดึงใบงานเดิมขึ้นมาแก้ไขในฟอร์ม (edit_job) หรือสั่งปิดงานด่วนจากศูนย์สั่งการพร้อมซิงค์แจ้งหน้าช่าง (close_job)',
+                    parameters: {
+                        type: 'OBJECT',
+                        properties: {
+                            action: { type: 'STRING', description: 'ระบุ list_jobs, edit_job หรือ close_job' },
+                            jobType: { type: 'STRING', description: 'ระบุ outage (งานรับแจ้งรายย่อย แท็บ 2) หรือ fault (งานเหตุสายส่ง TR/TL แท็บ 1)' },
+                            jobKey: { type: 'STRING', description: 'รหัสใบงานตรงตัว (dateTimeSaved หรือ timestamp) ถ้าทราบ' },
+                            jobNo: { type: 'STRING', description: 'เลขที่งานรับแจ้ง เช่น 1, 2' },
+                            shift: { type: 'STRING', description: 'กะของใบงาน เช่น 1, 2, 3' },
+                            circuit: { type: 'STRING', description: 'ชื่อวงจร เช่น F1 (สำหรับงาน fault)' },
+                            keyword: { type: 'STRING', description: 'คำค้นหาสถานที่ อาการ หรือชื่อช่าง' },
+                            realCause: { type: 'STRING', description: '[close_job] สาเหตุจริงที่บันทึกปิดงานจากศูนย์สั่งการ' },
+                            actionTaken: { type: 'STRING', description: '[close_job] การดำเนินการแก้ไขที่บันทึกปิดงานจากศูนย์สั่งการ' }
+                        },
+                        required: ['action']
+                    }
+                },
+                {
+                    name: 'commandManagePmPlan',
+                    description: 'เปิดฟอร์มสร้าง/แก้ไขแผนงานดับไฟบำรุงรักษา PM กรอกข้อมูลแทนเจ้าหน้าที่ศูนย์สั่งการ บันทึกแผนงาน สลับสถานะเสร็จสิ้น หรือเปิดหน้าต่างคำประกาศประชาสัมพันธ์',
+                    parameters: {
+                        type: 'OBJECT',
+                        properties: {
+                            action: {
+                                type: 'STRING',
+                                description: 'ระบุ open_and_fill (เปิดฟอร์ม PM และกรอกข้อมูลให้ตรวจทาน), save_plan (กรอกและกดบันทึกแผน PM ทันที), toggle_complete (สลับสถานะเสร็จสิ้นของแผน PM) หรือ open_announce (เปิดหน้าต่างคำประกาศแจ้งไฟดับของแผน PM)'
+                            },
+                            planId: { type: 'STRING', description: 'รหัสแผนงาน PM กรณีแก้ไข สลับเสร็จสิ้น หรือออกประกาศ' },
+                            keyword: { type: 'STRING', description: 'คำค้นหาชื่อแผนงาน PM เป้าหมาย' },
+                            title: { type: 'STRING', description: 'หัวข้อแผนงาน PM (จำเป็นต้องมีเมื่อบันทึกแผนใหม่)' },
+                            category: { type: 'STRING', description: 'หมวดงาน: tree (ตัดต้นไม้), scada (สวิตช์/SCADA), tx (หม้อแปลง), line (สายส่ง) หรือ other' },
+                            date: { type: 'STRING', description: 'วันที่กำหนดทำแผน PM รูปแบบ YYYY-MM-DD (จำเป็นต้องมีเมื่อบันทึกแผนใหม่)' },
+                            timeSlot: { type: 'STRING', description: 'ช่วงเวลาดับไฟ เช่น 09.00-15.00' },
+                            equipCode: { type: 'STRING', description: 'รหัสอุปกรณ์สวิตช์/หม้อแปลง' },
+                            feeder: { type: 'STRING', description: 'ชื่อฟีดเดอร์/วงจร เช่น F1' },
+                            coord: { type: 'STRING', description: 'พิกัดละติจูด,ลองจิจูด เช่น 13.1361,101.0322' },
+                            outagePlaces: { type: 'STRING', description: 'รายชื่อหมู่บ้าน/สถานที่ไฟดับสำหรับคำประกาศประชาสัมพันธ์' },
+                            note: { type: 'STRING', description: 'รายละเอียดเพิ่มเติมของแผนงาน' },
+                            targetBranch: { type: 'STRING', description: 'ชื่อสาขา กฟส. ปลายทาง (กรณีแอดมินอยู่ในโหมดรวมทุกสาขา ALL)' }
+                        },
+                        required: ['action']
+                    }
+                },
+                sharedSubWindowToolDecl
+            );
+        }
+
+        return [{ functionDeclarations: mainDeclarations }];
     }
 
     // ========================================================================
@@ -1846,28 +2227,30 @@
         const domOutage = parseInt(document.getElementById('statOutageTotal')?.textContent || '', 10);
         const domPending = parseInt(document.getElementById('countPendingJobs')?.textContent || '', 10);
         const domTraveling = parseInt(document.getElementById('countTravelingJobs')?.textContent || '', 10);
-        const domCompleted = parseInt(document.getElementById('countCompletedJobs')?.textContent || '', 10);
+        const domCompletedEl = document.getElementById('countDoneJobs') || document.getElementById('countCompletedJobs');
+        const domCompleted = parseInt(domCompletedEl?.textContent || '', 10);
 
         try {
-            const allSaved = JSON.parse(rawGet('elecReportsComplete_all') || '[]');
-            const closedReg = JSON.parse(rawGet('elec_closed_jobs_registry') || '{}');
-            const scopedJobs = allSaved.filter(j => j && !j.deleted && j.jobType !== 'tech_loc' && matchesScope(j.ownerGroup));
-            if (scopedJobs.length > 0) {
-                faultCount = scopedJobs.filter(j => j.jobType === 'fault' || (!j.jobType && j.circuit)).length;
-                outageCount = scopedJobs.filter(j => j.jobType !== 'fault' && (j.jobType === 'outage' || !j.circuit)).length;
-                scopedJobs.forEach(j => {
-                    const rk = j.jobType === 'fault' ? j.timestamp : (j.dateTimeSaved || j.timestamp);
-                    const tr = (j.techReport && typeof j.techReport === 'object') ? j.techReport : closedReg[rk];
-                    const st = String(tr?.status || j.status || '');
-                    if (/เสร็จสิ้น|completed|done/i.test(st)) {
-                        techCompletedCount++;
-                    } else if (j.techNav && j.techNav.techName) {
-                        techTravelingCount++;
-                    } else {
-                        techPendingCount++;
-                    }
-                });
-            }
+            const closedReg = readClosedJobsRegistryMap();
+            const scopedOutages = getScopedBranchJobRecords('outage');
+            const scopedFaults = getScopedBranchJobRecords('fault');
+            faultCount = scopedFaults.length;
+            outageCount = scopedOutages.length;
+
+            const tallyJobStatus = (j, rk) => {
+                const tr = (j.techReport && typeof j.techReport === 'object') ? j.techReport : closedReg[rk];
+                const st = String(tr?.status || j.status || '');
+                if (/เสร็จสิ้น|completed|done/i.test(st)) {
+                    techCompletedCount++;
+                } else if (j.techNav?.status === 'traveling' || Boolean(j.techNav?.techName)) {
+                    techTravelingCount++;
+                } else {
+                    techPendingCount++;
+                }
+            };
+
+            scopedOutages.forEach(j => tallyJobStatus(j, String(j.dateTimeSaved || j.timestamp || '')));
+            scopedFaults.forEach(j => tallyJobStatus(j, String(j.timestamp || j.dateTimeSaved || '')));
         } catch (e) {}
 
         if (!faultCount) {
@@ -1886,11 +2269,11 @@
             if (!outageCount && !isNaN(domOutage)) outageCount = domOutage;
         }
 
-        if (!techPendingCount && !techTravelingCount && (!isNaN(domPending) || !isNaN(domTraveling))) {
+        if (!techPendingCount && !techTravelingCount && !techCompletedCount && (!isNaN(domPending) || !isNaN(domTraveling))) {
             techPendingCount = isNaN(domPending) ? 0 : domPending;
             techTravelingCount = isNaN(domTraveling) ? 0 : domTraveling;
         }
-        if (!techCompletedCount && !isNaN(domCompleted)) {
+        if (!techCompletedCount && !faultCount && !outageCount && !isNaN(domCompleted)) {
             techCompletedCount = domCompleted;
         }
 
@@ -2729,6 +3112,1465 @@
         return { ok: true, summary: collectBranchLiveSummary() };
     }
 
+    // ========================================================================
+    // 4.5 ระบบกรอกฟอร์ม ปิดงาน และหน้าต่างย่อยแทนผู้ใช้งาน (แยกขาด ช่าง vs ศูนย์สั่งการ)
+    // ========================================================================
+    async function withVoiceAutoConfirm(targetWin, fn) {
+        const w = targetWin || window;
+        const prev = w.__customConfirmInterceptor;
+        w.__customConfirmInterceptor = (_msg, onConfirm) => {
+            if (typeof onConfirm === 'function') onConfirm();
+            return true;
+        };
+        try {
+            return await fn();
+        } finally {
+            w.__customConfirmInterceptor = prev;
+        }
+    }
+
+    function guardVoiceOperationalWrite(targetScope, featureLabel, opts = {}) {
+        if (!isLoggedIn()) {
+            return {
+                ok: false,
+                reason: 'not_logged_in',
+                instructionForAi: 'แจ้งผู้ใช้งานอย่างสุภาพว่ากรุณาเข้าสู่ระบบก่อนสั่งกรอกข้อมูลหรือบันทึกงานค่ะ'
+            };
+        }
+        const acc = getVoiceAccessProfile();
+        if (acc.isReadOnlyViewer) {
+            return {
+                ok: false,
+                forbiddenRole: true,
+                reason: 'viewer_readonly',
+                userRole: 'viewer',
+                requestedFeature: featureLabel,
+                instructionForAi: `แจ้งผู้ใช้งานอย่างสุภาพว่าบัญชีผู้สำรวจ (viewer — ดูข้อมูลอย่างเดียว) ไม่มีสิทธิ์ใช้งาน "${featureLabel}" หรือแก้ไขบันทึกข้อมูลในแอปค่ะ`
+            };
+        }
+        if (!acc.isTechPage && acc.role === 'tech') {
+            return buildCrossPageDeniedResult(featureLabel);
+        }
+        if (acc.isTechPage && (targetScope === 'command_center' || targetScope === 'pm_manage')) {
+            return {
+                ok: false,
+                forbiddenOrWrongPage: true,
+                reason: 'wrong_page_tech_cannot_use_command_center',
+                currentPage: 'page2.html',
+                userRole: acc.role,
+                requestedFeature: featureLabel,
+                instructionForAi: `แจ้งผู้ใช้งานอย่างสุภาพว่าขณะนี้อยู่บนหน้าปฏิบัติงานช่างภาคสนาม (page2.html) จึงไม่สามารถสั่งทำงาน "${featureLabel}" ของหน้าศูนย์สั่งการหลัก (index.html) ได้ค่ะ`
+            };
+        }
+        if (!acc.isTechPage && targetScope === 'field_tech') {
+            return {
+                ok: false,
+                forbiddenOrWrongPage: true,
+                reason: 'wrong_page_command_center_cannot_use_field_tech_tool',
+                currentPage: 'index.html',
+                userRole: acc.role,
+                requestedFeature: featureLabel,
+                instructionForAi: `แจ้งผู้ใช้งานอย่างสุภาพว่าคำสั่ง "${featureLabel}" เป็นเครื่องมือเฉพาะบนหน้าแอปช่างภาคสนาม (page2.html) ส่วนบนหน้าศูนย์สั่งการหลักให้ใช้คำสั่งจัดการใบงานของศูนย์สั่งการแทนค่ะ`
+            };
+        }
+        if (targetScope === 'pm_manage' && (acc.role !== 'admin' && acc.role !== 'user')) {
+            return {
+                ok: false,
+                forbiddenRole: true,
+                reason: 'pm_requires_command_role',
+                userRole: acc.role,
+                instructionForAi: 'แจ้งผู้ใช้งานอย่างสุภาพว่าการสร้างหรือแก้ไขแผนงาน PM สงวนสิทธิ์เฉพาะเจ้าหน้าที่ศูนย์สั่งการ (user/admin) บนหน้าหลักเท่านั้นค่ะ'
+            };
+        }
+
+        // หากเคยเปิดโหมดซ้อมจำลองสกาด้าผ่านเสียงไว้ ให้ปิดโหมดซ้อมอัตโนมัติก่อนบันทึกงานจริง
+        exitVoiceActivatedSimModeIfNeeded();
+
+        if (opts.isCommitWrite && Boolean(getCore()?.simSandbox?.active)) {
+            return {
+                ok: false,
+                reason: 'sim_sandbox_active',
+                instructionForAi: 'แจ้งผู้ใช้งานอย่างสุภาพว่าขณะนี้ผู้ใช้เปิดโหมดซ้อมจำลอง SCADA (Sandbox) ค้างไว้อยู่ กรุณากดออกจากโหมดจำลองก่อนบันทึกข้อมูลจริงเข้าระบบค่ะ'
+            };
+        }
+
+        if (opts.isCommitWrite && opts.requireExplicitBranchForAdmin && isAdminAllMode()) {
+            const requestedBranch = normGroup(opts.targetBranch || '');
+            if (requestedBranch) {
+                if (typeof window.onAdminBranchScopeChange === 'function') {
+                    window.onAdminBranchScopeChange(requestedBranch);
+                } else {
+                    try { localStorage.setItem('elec_app_current_group', requestedBranch); } catch (e) {}
+                }
+            }
+            if (isAdminAllMode()) {
+                return {
+                    ok: false,
+                    reason: 'admin_branch_required',
+                    requiresBranchSelection: true,
+                    draftFilledOnScreen: Boolean(opts.draftAlreadyFilled),
+                    instructionForAi: 'แจ้งผู้ดูแลระบบว่ากรอกข้อมูลร่างไว้บนหน้าจอเรียบร้อยแล้ว แต่เนื่องจากขณะนี้อยู่ในมุมมอง "รวมทุกสาขา (ALL)" ตามเงื่อนไขของแอปต้องระบุชื่อสาขา กฟส. ปลายทางก่อนจึงจะกดบันทึกจริงได้ค่ะ'
+                };
+            }
+        }
+
+        return null;
+    }
+
+    function setDomFieldAndHighlight(targetWin, selectorOrId, rawValue, dispatchEvents = ['input', 'change']) {
+        if (rawValue === undefined || rawValue === null) return false;
+        const w = targetWin || window;
+        const doc = w.document;
+        if (!doc) return false;
+        const el = selectorOrId.startsWith('#') || selectorOrId.includes(' ')
+            ? doc.querySelector(selectorOrId)
+            : (doc.getElementById(selectorOrId) || doc.querySelector(selectorOrId));
+        if (!el) return false;
+
+        if (el.type === 'checkbox') {
+            const nextChecked = Boolean(rawValue);
+            if (el.checked !== nextChecked) {
+                el.checked = nextChecked;
+            }
+            dispatchEvents.forEach(evName => {
+                try { el.dispatchEvent(new w.Event(evName, { bubbles: true })); } catch (e) {}
+            });
+            return true;
+        }
+
+        const strVal = String(rawValue).trim();
+        if (el.tagName === 'SELECT') {
+            const opts = Array.from(el.options || []);
+            const lowerVal = strVal.toLowerCase();
+            const exactOpt = opts.find(o => o.value === strVal)
+                || opts.find(o => o.value.toLowerCase() === lowerVal)
+                || opts.find(o => o.textContent.trim() === strVal)
+                || opts.find(o => o.textContent.toLowerCase().includes(lowerVal) || o.value.toLowerCase().includes(lowerVal));
+            if (exactOpt) {
+                el.value = exactOpt.value;
+            } else {
+                el.value = strVal;
+            }
+        } else {
+            el.value = strVal;
+        }
+
+        dispatchEvents.forEach(evName => {
+            try { el.dispatchEvent(new w.Event(evName, { bubbles: true })); } catch (e) {}
+        });
+
+        try {
+            const prevOutline = el.style.boxShadow;
+            el.style.boxShadow = '0 0 0 3px rgba(16, 185, 129, 0.45)';
+            setTimeout(() => { try { el.style.boxShadow = prevOutline; } catch (e) {} }, 1200);
+        } catch (e) {}
+        return true;
+    }
+
+    function readClosedJobsRegistryMap() {
+        try {
+            return JSON.parse(rawGet('elec_closed_jobs_registry') || '{}') || {};
+        } catch (e) {
+            return {};
+        }
+    }
+
+    function isJobRecordDone(item, key, closedReg) {
+        const st = String(item?.techReport?.status || closedReg?.[key]?.status || '');
+        return st.includes('เสร็จสิ้น');
+    }
+
+    function getScopedBranchJobRecords(jobType = 'outage') {
+        const isFault = String(jobType || 'outage').toLowerCase() === 'fault';
+        const storageKey = isFault ? 'fault_reports_all' : 'elecReportsComplete_all';
+        const keyField = isFault ? 'timestamp' : 'dateTimeSaved';
+        const grp = getActiveVoiceGroup();
+        const adminAll = isAdminAllMode();
+        let all = [];
+        try {
+            all = JSON.parse(rawGet(storageKey) || '[]');
+            if (!Array.isArray(all)) all = [];
+        } catch (e) {
+            all = [];
+        }
+        return all.filter(item => {
+            if (!item || item.deleted || item.jobType === 'tech_loc' || !item[keyField]) return false;
+            if (adminAll) return true;
+            const owner = normGroup(item.ownerGroup || '') || 'กฟส.บึง';
+            return owner === grp;
+        });
+    }
+
+    function findBranchJobForVoice(opts = {}) {
+        const isFault = String(opts.jobType || 'outage').toLowerCase() === 'fault';
+        const keyField = isFault ? 'timestamp' : 'dateTimeSaved';
+        const closedReg = readClosedJobsRegistryMap();
+        const scoped = getScopedBranchJobRecords(isFault ? 'fault' : 'outage');
+        if (scoped.length === 0) return null;
+
+        const exactKey = String(opts.jobKey || '').trim();
+        if (exactKey) {
+            const byKey = scoped.find(item => String(item[keyField]) === exactKey);
+            if (byKey) return { item: byKey, key: String(byKey[keyField]), jobType: isFault ? 'fault' : 'outage' };
+        }
+
+        let pool = scoped;
+        if (opts.onlyClosed) {
+            const doneOnly = scoped.filter(item => isJobRecordDone(item, String(item[keyField]), closedReg));
+            if (doneOnly.length > 0) pool = doneOnly;
+        } else if (opts.preferUnclosed !== false) {
+            const openOnly = scoped.filter(item => !isJobRecordDone(item, String(item[keyField]), closedReg));
+            if (openOnly.length > 0) pool = openOnly;
+        }
+
+        const wantedJobNo = String(opts.jobNo ?? '').trim();
+        const wantedShift = String(opts.shift ?? '').trim();
+        if (!isFault && wantedJobNo) {
+            const byNo = pool.filter(item => String(item.jobNo ?? '').trim() === wantedJobNo);
+            if (byNo.length > 0) {
+                const picked = (wantedShift && byNo.find(item => String(item.shift ?? '').trim() === wantedShift)) || byNo[0];
+                return { item: picked, key: String(picked[keyField]), jobType: 'outage' };
+            }
+        }
+
+        const wantedCircuit = String(opts.circuit || '').trim().toLowerCase();
+        if (isFault && wantedCircuit) {
+            const byCircuit = pool.find(item => String(item.circuit || '').trim().toLowerCase() === wantedCircuit);
+            if (byCircuit) return { item: byCircuit, key: String(byCircuit[keyField]), jobType: 'fault' };
+        }
+
+        const kw = String(opts.keyword || '').trim().toLowerCase();
+        if (kw) {
+            const byKw = pool.find(item => {
+                const hay = [
+                    item[keyField], item.jobNo, item.issueType, item.workerName,
+                    item.area, item.address, item.circuit, item.station, item.cause, item.zone
+                ].filter(Boolean).join(' ').toLowerCase();
+                return hay.includes(kw);
+            });
+            if (byKw) return { item: byKw, key: String(byKw[keyField]), jobType: isFault ? 'fault' : 'outage' };
+        }
+
+        if (!exactKey && !wantedJobNo && !wantedCircuit && !kw) {
+            const first = pool[0];
+            return first ? { item: first, key: String(first[keyField]), jobType: isFault ? 'fault' : 'outage' } : null;
+        }
+        return null;
+    }
+
+    function normalizeVoiceDateIso(rawDate) {
+        const s = String(rawDate || '').trim();
+        if (!s) return '';
+        const isoMatch = s.match(/^(\d{4})-(\d{1,2})-(\d{1,2})$/);
+        if (isoMatch) {
+            let y = parseInt(isoMatch[1], 10);
+            if (y > 2400) y -= 543;
+            return `${y}-${String(parseInt(isoMatch[2], 10)).padStart(2, '0')}-${String(parseInt(isoMatch[3], 10)).padStart(2, '0')}`;
+        }
+        const slashMatch = s.match(/^(\d{1,2})[\/\-](\d{1,2})[\/\-](\d{4})$/);
+        if (slashMatch) {
+            let y = parseInt(slashMatch[3], 10);
+            if (y > 2400) y -= 543;
+            return `${y}-${String(parseInt(slashMatch[2], 10)).padStart(2, '0')}-${String(parseInt(slashMatch[1], 10)).padStart(2, '0')}`;
+        }
+        return '';
+    }
+
+    function closePeaVoiceSubToolModal() {
+        openedSubToolModalByVoice = false;
+        const modal = document.getElementById('peaVoiceSubToolModal');
+        if (modal && !modal.classList.contains('hidden')) {
+            modal.classList.add('hidden');
+        }
+        const iframe = document.getElementById('peaVoiceSubToolIframe');
+        if (iframe && iframe.getAttribute('src') !== 'about:blank') {
+            iframe.src = 'about:blank';
+            iframe.removeAttribute('data-loaded-subtool');
+        }
+        scheduleScreenStateCheck(false);
+    }
+
+    async function openOrLocateSubWindowIframe(windowType, opts = {}) {
+        const acc = getVoiceAccessProfile();
+        const isTx = String(windowType || '').toLowerCase() === 'tx_load_form';
+        const grp = getActiveVoiceGroup();
+        let targetUrl = String(opts.explicitUrl || '').trim();
+
+        if (!targetUrl) {
+            if (isTx) {
+                targetUrl = `./tx-load-form.html?g=${encodeURIComponent(grp)}`;
+            } else {
+                const matchedJob = (opts.linkedJobKey || opts.linkedJobNo)
+                    ? findBranchJobForVoice({
+                        jobType: 'outage',
+                        jobKey: opts.linkedJobKey,
+                        jobNo: opts.linkedJobNo,
+                        preferUnclosed: false
+                    })
+                    : null;
+                if (matchedJob) {
+                    const mKey = matchedJob.item?.meterKey ? `&mk=${encodeURIComponent(matchedJob.item.meterKey)}` : '';
+                    const fromTag = acc.isTechPage ? 'tech' : 'main';
+                    targetUrl = `./meter-form.html?job=${encodeURIComponent(matchedJob.key)}&g=${encodeURIComponent(grp)}&from=${fromTag}${mKey}`;
+                } else {
+                    targetUrl = `./meter-form.html?g=${encodeURIComponent(grp)}`;
+                }
+            }
+        }
+
+        let iframeEl = null;
+        if (acc.isTechPage) {
+            let modal = document.getElementById('peaVoiceSubToolModal');
+            if (!modal) {
+                modal = document.createElement('div');
+                modal.id = 'peaVoiceSubToolModal';
+                modal.className = 'fixed inset-0 z-[1455] hidden bg-slate-950/85 backdrop-blur-sm flex items-center justify-center p-0 pb-[62px] sm:p-4';
+                modal.onclick = (ev) => { if (ev.target === modal) closePeaVoiceSubToolModal(); };
+                modal.innerHTML = `
+                    <div class="bg-slate-900 text-white rounded-none sm:rounded-3xl shadow-2xl w-full max-w-5xl h-full sm:h-[88dvh] overflow-hidden flex flex-col border-0 sm:border-2 sm:border-cyan-400/75">
+                        <div class="px-3.5 py-2.5 bg-gradient-to-r from-indigo-900 via-blue-800 to-cyan-800 flex items-center justify-between gap-2 shrink-0">
+                            <div class="min-w-0 flex items-center gap-2">
+                                <span id="peaVoiceSubToolTitle" class="text-xs sm:text-sm font-extrabold truncate">📟 หน้าต่างแบบฟอร์มย่อยภาคสนาม</span>
+                                <span id="peaVoiceSubToolBranchBadge" class="bg-black/30 text-amber-300 px-2 py-0.5 rounded-md text-[10px] font-extrabold shrink-0"></span>
+                            </div>
+                            <button type="button" onclick="closePeaVoiceSubToolModal()" class="bg-rose-600 hover:bg-rose-700 text-white px-3 py-1 rounded-xl text-[11px] font-extrabold border border-white/40 shadow shrink-0">✕ ปิดหน้าต่าง</button>
+                        </div>
+                        <iframe id="peaVoiceSubToolIframe" src="about:blank" title="หน้าต่างเครื่องมือย่อยภาคสนาม" class="w-full flex-1 bg-white border-0"></iframe>
+                    </div>
+                `;
+                document.body.appendChild(modal);
+            }
+            const titleEl = document.getElementById('peaVoiceSubToolTitle');
+            if (titleEl) {
+                titleEl.textContent = isTx
+                    ? '📊 ระบบบันทึกและคำนวณโหลดหม้อแปลงจำหน่าย (tx-load-form.html)'
+                    : '📟 ใบรายงานสับเปลี่ยนมิเตอร์ชำรุด (meter-form.html)';
+            }
+            const grpBadge = document.getElementById('peaVoiceSubToolBranchBadge');
+            if (grpBadge) grpBadge.textContent = `🏢 ${grp}`;
+
+            iframeEl = document.getElementById('peaVoiceSubToolIframe');
+            const prevLoaded = iframeEl?.getAttribute('data-loaded-subtool') || '';
+            const wantReload = opts.explicitUrl || opts.linkedJobKey || opts.linkedJobNo
+                ? prevLoaded !== targetUrl
+                : !(isTx ? prevLoaded.includes('tx-load-form') : prevLoaded.includes('meter-form'));
+            if (iframeEl && wantReload) {
+                iframeEl.src = targetUrl;
+                iframeEl.setAttribute('data-loaded-subtool', targetUrl);
+            }
+            modal.classList.remove('hidden');
+            openedSubToolModalByVoice = true;
+        } else {
+            closePeaLivePublicRadarPreview();
+            closeVoiceOpenedPmAndRadarModals();
+            iframeEl = document.getElementById('leftBrowserIframe');
+            const dock = document.getElementById('leftBrowserDock');
+            const curSrc = String(iframeEl?.getAttribute('src') || '').toLowerCase();
+            const isSameToolAlreadyOpen = dock && !dock.classList.contains('hidden') && !opts.explicitUrl && !opts.linkedJobKey && !opts.linkedJobNo &&
+                (isTx ? curSrc.includes('tx-load-form') : curSrc.includes('meter-form'));
+            if (!isSameToolAlreadyOpen) {
+                openedLeftDockByVoice = true;
+                if (typeof window.openLeftWebBrowser === 'function') {
+                    window.openLeftWebBrowser(targetUrl);
+                } else if (iframeEl) {
+                    iframeEl.src = targetUrl;
+                    dock?.classList.remove('hidden');
+                    dock?.classList.add('flex');
+                }
+            }
+            if (window.innerWidth < 1024 && dock) {
+                dock.classList.add('mobile-force-open');
+                const retBar = document.getElementById('mobileScadaReturnBar');
+                retBar?.classList.remove('hidden');
+                retBar?.classList.add('flex');
+            }
+        }
+
+        const expectedSelector = isTx ? '#peaNoInput' : '#oldPeaInput';
+        for (let i = 0; i < 28; i++) {
+            try {
+                const subWin = iframeEl?.contentWindow;
+                const subDoc = subWin?.document;
+                if (subWin && subDoc && subDoc.readyState !== 'loading' && subDoc.querySelector(expectedSelector)) {
+                    attachIframeScreenHooksIfNeeded();
+                    await new Promise(r => setTimeout(r, 90));
+                    return subWin;
+                }
+            } catch (e) {}
+            await new Promise(r => setTimeout(r, 110));
+        }
+        return iframeEl?.contentWindow || null;
+    }
+
+    // (1) ศูนย์สั่งการ: กรอกและบันทึกรายงานเหตุสายส่ง/หม้อแปลง แท็บ 1 (TR/TL)
+    async function handleCommandFillFaultReportTab1(args = {}) {
+        const commitAction = String(args.commitAction || 'fill_only').trim().toLowerCase();
+        const isCommitWrite = commitAction === 'save_copy' || commitAction === 'save_line';
+        const preGuard = guardVoiceOperationalWrite('command_center', 'ฟอร์มรายงานเหตุสายส่ง/หม้อแปลง แท็บ 1 (TR/TL)', {
+            isCommitWrite: false
+        });
+        if (preGuard) return preGuard;
+
+        // ล้างสำรองข้อมูลสาธิตทันที เพื่อไม่ให้ข้อมูลจริงที่ผู้ใช้สั่งกรอกถูกลบทิ้งตอนกดปิดไมค์
+        discardTab1DemoBackup();
+        closeVoiceOpenedPmAndRadarModals();
+        closeVoiceOpenedLeftDockIfNeeded();
+        dismissMobileCoveringLeftDockForMainTab();
+        setDockMinimized(true);
+        window.switchTab?.('tab1');
+        await new Promise(r => setTimeout(r, 100));
+
+        if (commitAction === 'reset_form') {
+            await withVoiceAutoConfirm(window, () => window.resetFaultForm?.());
+            return { ok: true, commitAction: 'reset_form', note: 'ล้างข้อมูลฟอร์มรายงานเหตุแท็บ 1 เรียบร้อยแล้วค่ะ' };
+        }
+
+        const filledFields = [];
+        if (args.system) {
+            if (setDomFieldAndHighlight(window, 'systemSelect', args.system)) {
+                window.updateCircuitDropdown?.();
+                filledFields.push(`ระบบ=${args.system}`);
+            }
+        }
+        if (args.time) {
+            if (setDomFieldAndHighlight(window, 'timeInput', args.time)) {
+                window.isTimeManuallyEdited = true;
+                filledFields.push(`เวลา=${args.time}`);
+            }
+        }
+        if (args.station) {
+            if (typeof window.selectStation === 'function') {
+                window.selectStation(String(args.station).trim());
+                filledFields.push(`สถานี=${args.station}`);
+            } else if (setDomFieldAndHighlight(window, 'stationValue', args.station)) {
+                filledFields.push(`สถานี=${args.station}`);
+            }
+        }
+        if (args.tambon) {
+            if (typeof window.selectTambon === 'function') {
+                window.selectTambon(String(args.tambon).trim());
+                filledFields.push(`ตำบล=${args.tambon}`);
+            } else if (setDomFieldAndHighlight(window, 'tambonSelect', args.tambon)) {
+                filledFields.push(`ตำบล=${args.tambon}`);
+            }
+        }
+
+        const fieldPairs = [
+            ['circuit', 'circuitSelect', 'วงจร'],
+            ['cause', 'causeSelect', 'เหตุ'],
+            ['count', 'countSelect', 'จำนวนครั้ง'],
+            ['tlStatus', 'tlSelect', 'สถานะ T/L'],
+            ['phase', 'phaseSelect', 'เฟส'],
+            ['currA', 'currA', 'กระแส A'],
+            ['currB', 'currB', 'กระแส B'],
+            ['currC', 'currC', 'กระแส C'],
+            ['currG', 'currG', 'กระแส G'],
+            ['distanceKm', 'distanceInput', 'ระยะทาง(กม.)'],
+            ['zone', 'zoneInput', 'โซน'],
+            ['weather', 'weatherSelect', 'สภาพอากาศ'],
+            ['presentCurrent', 'presentCurrInput', 'กระแสปัจจุบัน'],
+            ['faultDevice', 'deviceInput', 'อุปกรณ์เห็นฟอลต์'],
+            ['disconnectDevice', 'disconnectDeviceInput', 'ปลดอุปกรณ์'],
+            ['powerUpToDevice', 'powerUpToDeviceInput', 'จ่ายไฟชนอุปกรณ์'],
+            ['powerUpTime', 'powerUpTimeInput', 'เวลาจ่ายไฟชน'],
+            ['reporter', 'reporterInput', 'รับแจ้งเบื้องต้น'],
+            ['gps', 'gpsInput', 'พิกัด GPS']
+        ];
+        fieldPairs.forEach(([argKey, domId, label]) => {
+            if (args[argKey] !== undefined && args[argKey] !== null && String(args[argKey]).trim() !== '') {
+                if (setDomFieldAndHighlight(window, domId, args[argKey])) {
+                    if (domId === 'weatherSelect') window.onWeatherManualChange?.();
+                    filledFields.push(`${label}=${args[argKey]}`);
+                }
+            }
+        });
+
+        window.saveFaultDraft?.();
+        window.checkAndRenderFormScadaWarnings?.();
+        scrollElementSmoothlyInWin(window, '#sortable-tab1', 'start');
+
+        if (isCommitWrite) {
+            const commitGuard = guardVoiceOperationalWrite('command_center', 'บันทึกรายงานเหตุ (TR/TL)', {
+                isCommitWrite: true,
+                requireExplicitBranchForAdmin: !rawGet('elec_editing_fault_id'),
+                targetBranch: args.targetBranch,
+                draftAlreadyFilled: true
+            });
+            if (commitGuard) return Object.assign({}, commitGuard, { filledFields });
+
+            window.saveAndCopyFault?.(false);
+            await new Promise(r => setTimeout(r, 120));
+            const latestFault = getScopedBranchJobRecords('fault')[0] || null;
+            scrollElementSmoothlyInWin(window, '#historyListFault', 'start');
+            return {
+                ok: true,
+                saved: true,
+                commitAction,
+                copiedForLine: true,
+                savedTimestamp: latestFault?.timestamp || '',
+                branchGroup: getActiveVoiceGroup(),
+                filledFields,
+                note: 'บันทึกรายงานเหตุ TR/TL เข้าระบบ คัดลอกข้อความรายงาน และซิงค์แจ้งหน้าช่างภาคสนามเรียบร้อยแล้วค่ะ'
+            };
+        }
+
+        return {
+            ok: true,
+            saved: false,
+            draftSaved: true,
+            filledFields,
+            note: 'กรอกข้อมูลลงในฟอร์มรายงานเหตุแท็บ 1 และบันทึกร่างไว้ให้ตรวจสอบบนหน้าจอเรียบร้อยแล้วค่ะ'
+        };
+    }
+
+    // (2) ศูนย์สั่งการ: กรอกข้อมูลรับแจ้งไฟดับ แท็บ 2 + ตรวจ CA 12 หลัก + จ่ายใบงาน
+    async function handleCommandFillOutageReportTab2(args = {}) {
+        const commitAction = String(args.commitAction || 'fill_only').trim().toLowerCase();
+        const isCommitWrite = commitAction === 'save_copy' || commitAction === 'save_line';
+        const preGuard = guardVoiceOperationalWrite('command_center', 'ฟอร์มรับแจ้งกระแสไฟฟ้าขัดข้อง แท็บ 2', {
+            isCommitWrite: false
+        });
+        if (preGuard) return preGuard;
+
+        closeVoiceOpenedPmAndRadarModals();
+        closeVoiceOpenedLeftDockIfNeeded();
+        dismissMobileCoveringLeftDockForMainTab();
+        setDockMinimized(true);
+        window.switchTab?.('tab2');
+        await new Promise(r => setTimeout(r, 100));
+
+        if (commitAction === 'reset_form') {
+            await withVoiceAutoConfirm(window, () => window.resetOutageForm?.());
+            return { ok: true, commitAction: 'reset_form', note: 'ล้างข้อมูลฟอร์มรับแจ้งไฟฟ้าขัดข้องแท็บ 2 เรียบร้อยแล้วค่ะ' };
+        }
+
+        const filledFields = [];
+        if (args.rawCustomerPaste) {
+            if (setDomFieldAndHighlight(window, 'rawCustomerPasteInput', args.rawCustomerPaste, ['input'])) {
+                filledFields.push('วางข้อความข้อมูลลูกค้าอัตโนมัติ');
+                await new Promise(r => setTimeout(r, 120));
+            }
+        }
+        if (args.reportDate && setDomFieldAndHighlight(window, 'reportDate', args.reportDate)) {
+            filledFields.push(`วันที่=${args.reportDate}`);
+        }
+        if (args.shift && setDomFieldAndHighlight(window, 'shift', args.shift)) {
+            window.autoUpdateNextJobNo?.();
+            filledFields.push(`กะ=${args.shift}`);
+        }
+        if (args.jobNo && setDomFieldAndHighlight(window, 'jobNo', args.jobNo)) {
+            filledFields.push(`งานที่=${args.jobNo}`);
+        }
+        if (args.issueType) {
+            if (typeof window.selectIssueType === 'function') {
+                window.selectIssueType(String(args.issueType).trim());
+                filledFields.push(`อาการ=${args.issueType}`);
+            } else if (setDomFieldAndHighlight(window, 'issueType', args.issueType)) {
+                filledFields.push(`อาการ=${args.issueType}`);
+            }
+        }
+        [
+            ['workerName', 'workerName', 'ผู้ปฏิบัติงาน'],
+            ['area', 'area', 'บริเวณ'],
+            ['address', 'address', 'ที่อยู่/CA'],
+            ['phone', 'phone', 'เบอร์โทร'],
+            ['gps', 'gps', 'พิกัด GPS']
+        ].forEach(([argKey, domId, label]) => {
+            if (args[argKey] !== undefined && args[argKey] !== null && String(args[argKey]).trim() !== '') {
+                if (setDomFieldAndHighlight(window, domId, args[argKey])) {
+                    filledFields.push(`${label}=${args[argKey]}`);
+                }
+            }
+        });
+
+        window.saveOutageDraft?.();
+        scrollElementSmoothlyInWin(window, '#sortable-tab2', 'start');
+
+        const caBanner = document.getElementById('caOverdueBanner');
+        const caOverdueWarning = (caBanner && isDomElementVisibleNow(caBanner))
+            ? readCleanTextSnippet(document, '#caOverdueText', 140)
+            : '';
+
+        if (commitAction === 'open_meter_form') {
+            let capturedMeterUrl = '';
+            const origOpen = window.open;
+            window.open = (u) => { capturedMeterUrl = String(u || ''); return null; };
+            try {
+                window.openMeterFormFromCurrentTab2?.();
+            } finally {
+                window.open = origOpen;
+            }
+            await openOrLocateSubWindowIframe('meter_form', { explicitUrl: capturedMeterUrl });
+            return {
+                ok: true,
+                openedMeterForm: true,
+                caOverdueWarning,
+                filledFields,
+                note: 'กรอกข้อมูลแท็บ 2 และเปิดหน้าต่างใบรายงานสับเปลี่ยนมิเตอร์ชำรุดพร้อมดึงข้อมูลลูกค้าไปใส่ให้เรียบร้อยแล้วค่ะ'
+            };
+        }
+
+        if (isCommitWrite) {
+            const commitGuard = guardVoiceOperationalWrite('command_center', 'บันทึกรับแจ้งไฟฟ้าขัดข้อง แท็บ 2', {
+                isCommitWrite: true,
+                requireExplicitBranchForAdmin: !rawGet('elec_editing_outage_id'),
+                targetBranch: args.targetBranch,
+                draftAlreadyFilled: true
+            });
+            if (commitGuard) return Object.assign({}, commitGuard, { caOverdueWarning, filledFields });
+
+            window.generateOutageMessage?.(false);
+            await new Promise(r => setTimeout(r, 140));
+            const latestOutage = getScopedBranchJobRecords('outage')[0] || null;
+            scrollElementSmoothlyInWin(window, '#historyListOutage', 'start');
+            return {
+                ok: true,
+                saved: true,
+                commitAction,
+                copiedForLine: true,
+                jobKey: latestOutage?.dateTimeSaved || '',
+                jobNo: latestOutage?.jobNo || '',
+                shift: latestOutage?.shift || '',
+                branchGroup: getActiveVoiceGroup(),
+                caOverdueWarning,
+                filledFields,
+                note: `บันทึกจ่ายใบงานที่ ${latestOutage?.jobNo || '-'} (กะ ${latestOutage?.shift || '-'}) คัดลอกข้อความส่งไลน์ และซิงค์เข้ากระดานช่างภาคสนามเรียบร้อยแล้วค่ะ`
+            };
+        }
+
+        return {
+            ok: true,
+            saved: false,
+            draftSaved: true,
+            caOverdueWarning,
+            filledFields,
+            note: 'กรอกข้อมูลลงในฟอร์มรับแจ้งไฟฟ้าขัดข้องแท็บ 2 และบันทึกร่างไว้บนหน้าจอเรียบร้อยแล้วค่ะ'
+        };
+    }
+
+    // (3) ศูนย์สั่งการ: ค้นหา ดึงแก้ไข หรือสั่งปิดงานด่วนจากศูนย์สั่งการ
+    async function handleCommandManageCenterJobs(args = {}) {
+        const action = String(args.action || 'list_jobs').trim().toLowerCase();
+        const jobType = String(args.jobType || 'outage').trim().toLowerCase() === 'fault' ? 'fault' : 'outage';
+        const acc = getVoiceAccessProfile();
+
+        if (!acc.canAccessCurrentPage || acc.isTechPage) {
+            return guardVoiceOperationalWrite('command_center', 'การจัดการประวัติใบงานศูนย์สั่งการ', { isCommitWrite: false });
+        }
+
+        if (action === 'list_jobs') {
+            const closedReg = readClosedJobsRegistryMap();
+            const scoped = getScopedBranchJobRecords(jobType);
+            const keyField = jobType === 'fault' ? 'timestamp' : 'dateTimeSaved';
+            const mapped = scoped.slice(0, 8).map(item => {
+                const k = String(item[keyField]);
+                const done = isJobRecordDone(item, k, closedReg);
+                const traveling = !done && item.techNav?.status === 'traveling';
+                return jobType === 'fault'
+                    ? {
+                        jobKey: k,
+                        circuit: item.circuit || '-',
+                        station: item.station || '-',
+                        cause: item.cause || '-',
+                        status: done ? 'เสร็จสิ้น' : (traveling ? 'กำลังเดินทาง' : 'รอดำเนินการ')
+                    }
+                    : {
+                        jobKey: k,
+                        jobNo: item.jobNo || '-',
+                        shift: item.shift || '-',
+                        issueType: item.issueType || '-',
+                        area: item.area || '-',
+                        status: done ? 'เสร็จสิ้น' : (traveling ? 'กำลังเดินทาง' : 'รอดำเนินการ')
+                    };
+            });
+            closeVoiceOpenedPmAndRadarModals();
+            closeVoiceOpenedLeftDockIfNeeded();
+            dismissMobileCoveringLeftDockForMainTab();
+            window.switchTab?.(jobType === 'fault' ? 'tab1' : 'tab2');
+            scrollElementSmoothlyInWin(window, jobType === 'fault' ? '#historyListFault' : '#historyListOutage', 'start');
+            return {
+                ok: true,
+                action: 'list_jobs',
+                jobType,
+                totalInBranch: scoped.length,
+                jobs: mapped
+            };
+        }
+
+        const writeGuard = guardVoiceOperationalWrite('command_center', 'การแก้ไขหรือปิดใบงานจากศูนย์สั่งการ', {
+            isCommitWrite: action === 'close_job'
+        });
+        if (writeGuard) return writeGuard;
+
+        const found = findBranchJobForVoice({
+            jobType,
+            jobKey: args.jobKey,
+            jobNo: args.jobNo,
+            shift: args.shift,
+            circuit: args.circuit,
+            keyword: args.keyword,
+            preferUnclosed: action === 'close_job'
+        });
+        if (!found) {
+            return {
+                ok: false,
+                notFound: true,
+                jobType,
+                instructionForAi: 'แจ้งผู้ใช้งานว่าไม่พบใบงานที่ตรงกับเงื่อนไขในสาขาปัจจุบันค่ะ'
+            };
+        }
+
+        if (action === 'edit_job') {
+            closeVoiceOpenedPmAndRadarModals();
+            closeVoiceOpenedLeftDockIfNeeded();
+            dismissMobileCoveringLeftDockForMainTab();
+            if (jobType === 'fault') {
+                discardTab1DemoBackup();
+                window.switchTab?.('tab1');
+                window.editFaultItem?.(found.key);
+                scrollElementSmoothlyInWin(window, '#sortable-tab1', 'start');
+            } else {
+                window.switchTab?.('tab2');
+                window.editOutageItem?.(found.key);
+                scrollElementSmoothlyInWin(window, '#sortable-tab2', 'start');
+            }
+            return {
+                ok: true,
+                action: 'edit_job',
+                jobType,
+                jobKey: found.key,
+                note: 'ดึงข้อมูลใบงานขึ้นมาในฟอร์มแก้ไขเรียบร้อยแล้ว สามารถสั่งแก้ไขรายละเอียดและบันทึกทับได้ทันทีค่ะ'
+            };
+        }
+
+        if (action === 'close_job') {
+            const sk = jobType === 'fault' ? 'fault_reports_all' : 'elecReportsComplete_all';
+            const kf = jobType === 'fault' ? 'timestamp' : 'dateTimeSaved';
+            if (args.realCause || args.actionTaken) {
+                try {
+                    const list = JSON.parse(rawGet(sk) || '[]');
+                    const idx = list.findIndex(x => x && String(x[kf]) === found.key);
+                    if (idx !== -1) {
+                        list[idx].techReport = Object.assign({}, list[idx].techReport || {}, {
+                            ...(args.realCause ? { realCause: String(args.realCause).trim() } : {}),
+                            ...(args.actionTaken ? { actionTaken: String(args.actionTaken).trim() } : {})
+                        });
+                        localStorage.setItem(sk, JSON.stringify(list));
+                    }
+                } catch (e) {}
+            }
+            await withVoiceAutoConfirm(window, async () => {
+                await window.quickCloseJobFromMainHistory?.(found.key, jobType);
+            });
+            return {
+                ok: true,
+                action: 'close_job',
+                jobType,
+                closedJobKey: found.key,
+                closedJobSummary: jobType === 'fault'
+                    ? `วงจร ${found.item.circuit || '-'} สถานี${found.item.station || '-'}`
+                    : `งานที่ ${found.item.jobNo || '-'} กะ ${found.item.shift || '-'} (${found.item.area || '-'})`,
+                note: 'สั่งปิดงานจากศูนย์สั่งการพร้อมซิงค์สถานะเสร็จสิ้นไปยังกระดานช่างภาคสนามเรียบร้อยแล้วค่ะ'
+            };
+        }
+
+        return { ok: false, error: `ไม่รู้จักคำสั่งจัดการใบงาน ${action}` };
+    }
+
+    // (4) ศูนย์สั่งการ: กรอกและบันทึกแผนงานดับไฟบำรุงรักษา PM
+    async function handleCommandManagePmPlan(args = {}) {
+        const action = String(args.action || 'open_and_fill').trim().toLowerCase();
+        const isCommitWrite = action === 'save_plan' || action === 'toggle_complete';
+        const preGuard = guardVoiceOperationalWrite('pm_manage', 'การสร้างและจัดการแผนงานบำรุงรักษา PM', {
+            isCommitWrite: false
+        });
+        if (preGuard) return preGuard;
+
+        closePeaLivePublicRadarPreview();
+        closeVoiceOpenedLeftDockIfNeeded();
+        setDockMinimized(true);
+
+        const grp = getActiveVoiceGroup();
+        const adminAll = isAdminAllMode();
+        let scopedPlans = [];
+        try {
+            const all = JSON.parse(rawGet('elec_pm_calendar_plans_v1') || '[]');
+            scopedPlans = all.filter(p => p && !p.pmDeleted && (adminAll || (normGroup(p.ownerGroup) || 'กฟส.บึง') === grp));
+        } catch (e) {}
+
+        const findMatchingPm = () => {
+            if (args.planId) {
+                const exact = scopedPlans.find(p => String(p.id) === String(args.planId).trim());
+                if (exact) return exact;
+            }
+            const kw = String(args.keyword || args.title || '').trim().toLowerCase();
+            if (kw) {
+                const byKw = scopedPlans.find(p => `${p.title || ''} ${p.equipCode || ''} ${p.feeder || ''} ${p.note || ''}`.toLowerCase().includes(kw));
+                if (byKw) return byKw;
+            }
+            return scopedPlans.find(p => p.status !== 'done') || scopedPlans[0] || null;
+        };
+
+        window.openPmCalendarModal?.();
+        await new Promise(r => setTimeout(r, 150));
+
+        if (action === 'toggle_complete') {
+            const targetPlan = findMatchingPm();
+            if (!targetPlan) {
+                return { ok: false, notFound: true, instructionForAi: 'แจ้งผู้ใช้งานว่าไม่พบแผนงาน PM ที่ต้องการสลับสถานะในสาขานี้ค่ะ' };
+            }
+            await withVoiceAutoConfirm(window, async () => {
+                await window.togglePmPlanCompleteStatus?.(targetPlan.id);
+            });
+            return {
+                ok: true,
+                action: 'toggle_complete',
+                planId: targetPlan.id,
+                planTitle: targetPlan.title || 'แผนงาน PM',
+                note: 'อัปเดตสถานะแผนงาน PM เรียบร้อยแล้วค่ะ'
+            };
+        }
+
+        if (action === 'open_announce') {
+            const targetPlan = findMatchingPm();
+            if (!targetPlan) {
+                return { ok: false, notFound: true, instructionForAi: 'แจ้งผู้ใช้งานว่ายังไม่มีแผนงาน PM ในสาขาสำหรับสร้างคำประกาศค่ะ' };
+            }
+            window.openPmPublicAnnounceModal?.(targetPlan.id);
+            await new Promise(r => setTimeout(r, 160));
+            return {
+                ok: true,
+                action: 'open_announce',
+                planId: targetPlan.id,
+                planTitle: targetPlan.title || 'แผนงาน PM',
+                publicRadarUrl: getPublicOutageRadarUrl(false),
+                note: 'เปิดหน้าต่างสร้างคำประกาศประชาสัมพันธ์แจ้งแผนดับไฟพร้อมแนบลิงก์เรดาร์ให้เรียบร้อยแล้วค่ะ'
+            };
+        }
+
+        const normDate = normalizeVoiceDateIso(args.date) || new Date(Date.now() + 7 * 3600000).toISOString().slice(0, 10);
+        window.openPmPlanFormModal?.(args.planId || null, normDate);
+        await new Promise(r => setTimeout(r, 180));
+
+        const formModal = document.getElementById('pmPlanFormModal');
+        if (formModal) {
+            openedPmDraftByVoice = false;
+            delete formModal.dataset.voiceDemoDraft;
+        }
+
+        const filledFields = [];
+        if (args.title && setDomFieldAndHighlight(window, 'pmTitleInput', args.title)) {
+            filledFields.push(`หัวข้อ=${args.title}`);
+        }
+        if (args.category && setDomFieldAndHighlight(window, 'pmCategorySelect', args.category)) {
+            filledFields.push(`หมวด=${args.category}`);
+        }
+        if (args.date && setDomFieldAndHighlight(window, 'pmDateInput', normDate)) {
+            filledFields.push(`วันที่=${normDate}`);
+        }
+        if (args.timeSlot && setDomFieldAndHighlight(window, 'pmTimeSlotInput', args.timeSlot)) {
+            filledFields.push(`เวลา=${args.timeSlot}`);
+        }
+        if (args.equipCode && setDomFieldAndHighlight(window, 'pmEquipCodeInput', args.equipCode)) {
+            filledFields.push(`รหัสอุปกรณ์=${args.equipCode}`);
+        }
+        if (args.feeder && setDomFieldAndHighlight(window, 'pmFeederInput', args.feeder)) {
+            filledFields.push(`ฟีดเดอร์=${args.feeder}`);
+        }
+        if (args.note && setDomFieldAndHighlight(window, 'pmNoteInput', args.note)) {
+            filledFields.push(`รายละเอียด=${args.note}`);
+        }
+        if (args.outagePlaces && setDomFieldAndHighlight(window, 'pmPubOutagePlacesInput', args.outagePlaces)) {
+            window.onPubPlacesTextareaInput?.(String(args.outagePlaces));
+            filledFields.push(`พื้นที่ไฟดับ=${args.outagePlaces}`);
+        }
+        if (args.coord && setDomFieldAndHighlight(window, 'pmCoordInput', args.coord)) {
+            try { await window.onPmCoordTextManualInput?.(String(args.coord)); } catch (e) {}
+            filledFields.push(`พิกัด=${args.coord}`);
+        }
+
+        if (action === 'save_plan') {
+            const commitGuard = guardVoiceOperationalWrite('pm_manage', 'บันทึกแผนงานบำรุงรักษา PM', {
+                isCommitWrite: true,
+                requireExplicitBranchForAdmin: !args.planId,
+                targetBranch: args.targetBranch,
+                draftAlreadyFilled: true
+            });
+            if (commitGuard) return Object.assign({}, commitGuard, { filledFields });
+
+            const curTitle = String(document.getElementById('pmTitleInput')?.value || '').trim();
+            const curDate = String(document.getElementById('pmDateInput')?.value || '').trim();
+            if (!curTitle || !curDate) {
+                return {
+                    ok: false,
+                    validationFailed: true,
+                    missingFields: [!curTitle ? 'title' : '', !curDate ? 'date' : ''].filter(Boolean),
+                    filledFields,
+                    instructionForAi: 'แจ้งผู้ใช้งานว่าเปิดฟอร์มแผนงาน PM ไว้ให้แล้ว แต่จำเป็นต้องระบุหัวข้อแผนงานและวันที่กำหนดทำก่อนจึงจะบันทึกเข้าระบบได้ค่ะ'
+                };
+            }
+
+            await window.savePmPlanFromModal?.();
+            await new Promise(r => setTimeout(r, 180));
+            const stillOpen = isDomElementVisibleNow(document.getElementById('pmPlanFormModal'));
+            return {
+                ok: !stillOpen,
+                saved: !stillOpen,
+                title: curTitle,
+                date: curDate,
+                branchGroup: getActiveVoiceGroup(),
+                filledFields,
+                note: !stillOpen
+                    ? `บันทึกแผนงาน PM "${curTitle}" วันที่ ${curDate} ลงปฏิทินเรียบร้อยแล้วค่ะ`
+                    : 'กรอกข้อมูลลงในฟอร์มแผนงาน PM แล้ว กรุณาตรวจสอบพิกัดหรือเงื่อนไขเพิ่มเติมบนหน้าจอก่อนกดบันทึกค่ะ'
+            };
+        }
+
+        return {
+            ok: true,
+            saved: false,
+            draftFilled: true,
+            filledFields,
+            note: 'เปิดฟอร์มสร้างแผนงาน PM และกรอกข้อมูลตามที่สั่งไว้ให้ตรวจสอบบนหน้าจอเรียบร้อยแล้วค่ะ'
+        };
+    }
+
+    // (5) ช่างภาคสนาม (page2.html): กรองและค้นหารายการใบงาน
+    async function handleTechFilterAndListJobs(args = {}) {
+        const acc = getVoiceAccessProfile();
+        if (!acc.isTechPage) {
+            return guardVoiceOperationalWrite('field_tech', 'ตัวกรองกระดานใบงานช่างภาคสนาม (page2.html)', { isCommitWrite: false });
+        }
+
+        closePeaVoiceSubToolModal();
+        closePeaLivePublicRadarPreview();
+        window.switchTechMainTab?.('jobs');
+        await new Promise(r => setTimeout(r, 80));
+
+        if (args.jobType && (args.jobType === 'outage' || args.jobType === 'fault')) {
+            setDomFieldAndHighlight(window, 'filterJobType', args.jobType);
+        }
+        if (args.status && ['pending', 'traveling', 'done', 'all'].includes(String(args.status).toLowerCase())) {
+            window.switchStatusTab?.(String(args.status).toLowerCase());
+        }
+        if (args.shift && ['all', '1', '2', '3'].includes(String(args.shift).toLowerCase())) {
+            window.selectShiftFilter?.(String(args.shift).toLowerCase());
+        }
+        if (args.dateMode) {
+            const dm = String(args.dateMode).trim().toLowerCase();
+            if (dm === 'today') {
+                window.setTechDateFilterToday?.();
+            } else if (dm === 'all') {
+                window.clearTechDateFilter?.();
+            } else {
+                const iso = normalizeVoiceDateIso(args.dateMode);
+                if (iso && setDomFieldAndHighlight(window, 'filterJobDate', iso)) {
+                    window.onTechDateInputChanged?.();
+                }
+            }
+        }
+        if (args.searchKeyword !== undefined) {
+            setDomFieldAndHighlight(window, 'searchJobKeyword', args.searchKeyword);
+        }
+
+        window.renderJobCards?.(true);
+        scrollElementSmoothlyInWin(window, '#jobCardsContainer', 'start');
+
+        const activeType = document.getElementById('filterJobType')?.value === 'fault' ? 'fault' : 'outage';
+        const closedReg = readClosedJobsRegistryMap();
+        const scoped = getScopedBranchJobRecords(activeType);
+        const kf = activeType === 'fault' ? 'timestamp' : 'dateTimeSaved';
+        const kw = String(document.getElementById('searchJobKeyword')?.value || '').trim().toLowerCase();
+
+        const filteredPreview = scoped.filter(item => {
+            if (!kw) return true;
+            const hay = `${item.jobNo || ''} ${item.issueType || ''} ${item.area || ''} ${item.address || ''} ${item.circuit || ''} ${item.station || ''}`.toLowerCase();
+            return hay.includes(kw);
+        }).slice(0, 10).map(item => {
+            const k = String(item[kf]);
+            const done = isJobRecordDone(item, k, closedReg);
+            const traveling = !done && item.techNav?.status === 'traveling';
+            return activeType === 'fault'
+                ? {
+                    jobKey: k,
+                    circuit: item.circuit || '-',
+                    station: item.station || '-',
+                    cause: item.cause || '-',
+                    status: done ? 'เสร็จสิ้น' : (traveling ? 'กำลังเดินทาง' : 'รอแก้ไข')
+                }
+                : {
+                    jobKey: k,
+                    jobNo: item.jobNo || '-',
+                    shift: item.shift || '-',
+                    issueType: item.issueType || '-',
+                    area: item.area || '-',
+                    status: done ? 'เสร็จสิ้น' : (traveling ? 'กำลังเดินทาง' : 'รอแก้ไข')
+                };
+        });
+
+        return {
+            ok: true,
+            jobType: activeType,
+            matchedCount: filteredPreview.length,
+            jobs: filteredPreview,
+            note: 'อัปเดตตัวกรองกระดานใบงานช่างภาคสนามเรียบร้อยแล้วค่ะ'
+        };
+    }
+
+    // (6) ช่างภาคสนาม (page2.html): กดรับงานเริ่มเดินทาง / ยกเลิกเดินทาง / โฟกัสแผนที่ / เปิดงานซ้ำ
+    async function handleTechAcceptOrNavigateJob(args = {}) {
+        const action = String(args.action || 'start_travel').trim().toLowerCase();
+        const guard = guardVoiceOperationalWrite('field_tech', 'การกดรับงานและนำทางภาคสนาม', {
+            isCommitWrite: action !== 'focus_map'
+        });
+        if (guard) return guard;
+
+        closePeaVoiceSubToolModal();
+        window.switchTechMainTab?.('jobs');
+        await new Promise(r => setTimeout(r, 80));
+
+        const jobType = String(args.jobType || document.getElementById('filterJobType')?.value || 'outage').toLowerCase() === 'fault' ? 'fault' : 'outage';
+        const found = findBranchJobForVoice({
+            jobType,
+            jobKey: args.jobKey,
+            jobNo: args.jobNo,
+            shift: args.shift,
+            circuit: args.circuit,
+            keyword: args.keyword,
+            onlyClosed: action === 'reopen_job',
+            preferUnclosed: action !== 'reopen_job'
+        });
+        if (!found) {
+            return {
+                ok: false,
+                notFound: true,
+                instructionForAi: 'แจ้งช่างอย่างสุภาพว่าไม่พบใบงานที่ตรงกับเงื่อนไขบนกระดานงานภาคสนามค่ะ'
+            };
+        }
+
+        if (action === 'focus_map') {
+            window.focusJobOnRepairMap?.(found.key);
+            scrollElementSmoothlyInWin(window, '#repairJobsMapSection, #repairJobsMap', 'center');
+            return {
+                ok: true,
+                action: 'focus_map',
+                jobKey: found.key,
+                note: 'เลื่อนแผนที่ไปยังหมุดจุดเกิดเหตุของใบงานเรียบร้อยแล้วค่ะ'
+            };
+        }
+
+        if (action === 'cancel_travel') {
+            await window.handleCancelNavigation?.(found.key, found.jobType);
+            return {
+                ok: true,
+                action: 'cancel_travel',
+                jobKey: found.key,
+                note: 'ยกเลิกสถานะกำลังเดินทางและย้ายใบงานกลับช่องรอแก้ไขเรียบร้อยแล้วค่ะ'
+            };
+        }
+
+        if (action === 'reopen_job') {
+            await withVoiceAutoConfirm(window, async () => {
+                await window.reopenClosedJob?.(found.key, found.jobType);
+            });
+            return {
+                ok: true,
+                action: 'reopen_job',
+                jobKey: found.key,
+                note: 'เปิดใบงานซ้ำและย้ายกลับไปยังช่องรอแก้ไขเรียบร้อยแล้วค่ะ'
+            };
+        }
+
+        // start_travel: บันทึกสถานะรับงานกำลังเดินทางและติดตาม GPS โดยไม่โดนบล็อกป๊อปอัปในเบราว์เซอร์
+        const origOpen = window.open;
+        let capturedMapUrl = '';
+        window.open = (u) => { capturedMapUrl = String(u || ''); return null; };
+        try {
+            await window.handleStartNavigation?.(found.key, found.jobType, found.item.gps || '');
+        } finally {
+            window.open = origOpen;
+        }
+        window.switchStatusTab?.('traveling');
+        return {
+            ok: true,
+            action: 'start_travel',
+            jobKey: found.key,
+            jobType: found.jobType,
+            googleMapsUrl: capturedMapUrl || found.item.gps || '',
+            jobSummary: found.jobType === 'fault'
+                ? `วงจร ${found.item.circuit || '-'} สถานี${found.item.station || '-'}`
+                : `งานที่ ${found.item.jobNo || '-'} กะ ${found.item.shift || '-'} (${found.item.area || '-'})`,
+            note: 'กดรับใบงานเปลี่ยนสถานะเป็น "กำลังเดินทาง" และเปิดระบบซิงค์พิกัด GPS ช่างให้ศูนย์สั่งการติดตามเรียบร้อยแล้วค่ะ'
+        };
+    }
+
+    // (7) ช่างภาคสนาม (page2.html): เปิดฟอร์มกรอกผลตรวจหน้างานและส่งปิดงาน
+    async function handleTechFillAndCloseFieldJob(args = {}) {
+        const commitAction = String(args.commitAction || 'fill_only').trim().toLowerCase();
+        const isSubmit = commitAction === 'submit_close' || commitAction === 'submit_line';
+        const guard = guardVoiceOperationalWrite('field_tech', 'การกรอกผลตรวจสอบและส่งปิดงานภาคสนาม', {
+            isCommitWrite: isSubmit
+        });
+        if (guard) return guard;
+
+        closePeaVoiceSubToolModal();
+        setDockMinimized(true);
+        window.switchTechMainTab?.('jobs');
+        await new Promise(r => setTimeout(r, 80));
+
+        const modalEl = document.getElementById('inspectModal');
+        const hasTargetQuery = Boolean(args.jobKey || args.jobNo || args.circuit || args.keyword);
+        let activeJobKey = '';
+        let activeJobSummary = '';
+
+        if (!isDomElementVisibleNow(modalEl) || hasTargetQuery) {
+            const jobType = String(args.jobType || document.getElementById('filterJobType')?.value || 'outage').toLowerCase() === 'fault' ? 'fault' : 'outage';
+            const found = findBranchJobForVoice({
+                jobType,
+                jobKey: args.jobKey,
+                jobNo: args.jobNo,
+                shift: args.shift,
+                circuit: args.circuit,
+                keyword: args.keyword,
+                preferUnclosed: true
+            });
+            if (!found) {
+                return {
+                    ok: false,
+                    notFound: true,
+                    instructionForAi: 'แจ้งช่างอย่างสุภาพว่าไม่พบใบงานรอแก้ไขที่ตรงกับคำสั่งบนกระดานใบงานค่ะ'
+                };
+            }
+            activeJobKey = found.key;
+            activeJobSummary = found.jobType === 'fault'
+                ? `วงจร ${found.item.circuit || '-'} สถานี${found.item.station || '-'}`
+                : `งานที่ ${found.item.jobNo || '-'} กะ ${found.item.shift || '-'} (${found.item.area || '-'})`;
+            window.openInspectModal?.(found.key, found.jobType);
+            await new Promise(r => setTimeout(r, 120));
+        } else {
+            activeJobSummary = readCleanTextSnippet(document, '#modalJobSummary', 100);
+        }
+
+        if (!isDomElementVisibleNow(document.getElementById('inspectModal'))) {
+            return {
+                ok: false,
+                error: 'ไม่สามารถเปิดฟอร์มบันทึกผลตรวจสอบหน้างานได้',
+                instructionForAi: 'แจ้งช่างว่ายังไม่สามารถเปิดฟอร์มปิดงานของรายการนี้ได้ กรุณาตรวจสอบรายการใบงานบนหน้าจอค่ะ'
+            };
+        }
+
+        const filledFields = [];
+        if (args.status && setDomFieldAndHighlight(window, 'techStatusInput', args.status)) {
+            filledFields.push(`สถานะ=${args.status}`);
+        }
+        if (args.realCause && setDomFieldAndHighlight(window, 'techCauseInput', args.realCause)) {
+            filledFields.push(`สาเหตุจริง=${args.realCause}`);
+        }
+        if (args.actionTaken && setDomFieldAndHighlight(window, 'techActionInput', args.actionTaken)) {
+            filledFields.push(`การแก้ไข=${args.actionTaken}`);
+        }
+        if (args.finishTime && setDomFieldAndHighlight(window, 'techFinishTimeInput', args.finishTime)) {
+            filledFields.push(`เวลาเสร็จ=${args.finishTime}`);
+        }
+        if (args.inspectorName && setDomFieldAndHighlight(window, 'techInspectorInput', args.inspectorName)) {
+            filledFields.push(`ผู้ตรวจสอบ=${args.inspectorName}`);
+        }
+        if (args.fieldGps && setDomFieldAndHighlight(window, 'techGpsInput', args.fieldGps)) {
+            filledFields.push(`พิกัดหน้างาน=${args.fieldGps}`);
+        } else if (args.useCurrentGps && typeof window.captureCurrentTechGpsForModal === 'function') {
+            window.captureCurrentTechGpsForModal();
+            filledFields.push('ดึงพิกัด GPS ปัจจุบัน');
+        }
+
+        if (isSubmit) {
+            const submittedStatus = String(document.getElementById('techStatusInput')?.value || '');
+            await window.submitTechReport?.(false);
+            await new Promise(r => setTimeout(r, 160));
+            if (submittedStatus.includes('เสร็จสิ้น')) {
+                const remainTraveling = parseInt(document.getElementById('countTravelingJobs')?.textContent || '0', 10);
+                const remainPending = parseInt(document.getElementById('countPendingJobs')?.textContent || '0', 10);
+                if (!remainTraveling) {
+                    window.switchStatusTab?.(remainPending > 0 ? 'pending' : 'done');
+                }
+            }
+            return {
+                ok: true,
+                submitted: true,
+                commitAction,
+                copiedForLine: true,
+                jobKey: activeJobKey,
+                jobSummary: activeJobSummary,
+                filledFields,
+                note: 'บันทึกผลตรวจสอบปิดงานหน้างาน คัดลอกข้อความรายงาน และซิงค์แจ้งศูนย์สั่งการเรียบร้อยแล้วค่ะ'
+            };
+        }
+
+        return {
+            ok: true,
+            submitted: false,
+            modalOpenForReview: true,
+            jobKey: activeJobKey,
+            jobSummary: activeJobSummary,
+            filledFields,
+            note: 'เปิดฟอร์มปิดงานและกรอกรายละเอียดให้บนหน้าจอแล้ว ช่างสามารถแนบรูปถ่ายเพิ่มเติมหรือสั่งว่า "ส่งปิดงานเลย" ได้ทันทีค่ะ'
+        };
+    }
+
+    // (8) หน้าต่างอื่นๆ (ทั้งศูนย์สั่งการ & ช่างภาคสนาม): กรอกใบสับเปลี่ยนมิเตอร์ชำรุด & ระบบวัดโหลดหม้อแปลง
+    async function handleFillSubWindowForm(args = {}) {
+        const rawType = String(args.windowType || 'meter_form').trim().toLowerCase();
+        const windowType = rawType.includes('tx') ? 'tx_load_form' : 'meter_form';
+        const commitAction = String(args.commitAction || 'fill_only').trim().toLowerCase();
+        const isCommitWrite = commitAction === 'save' || commitAction === 'reset';
+
+        if (commitAction === 'close_window') {
+            if (getVoiceAccessProfile().isTechPage) {
+                closePeaVoiceSubToolModal();
+            } else {
+                window.closeLeftWebBrowser?.();
+            }
+            return { ok: true, windowType, commitAction: 'close_window', note: 'ปิดหน้าต่างย่อยเรียบร้อยแล้วค่ะ' };
+        }
+
+        const preGuard = guardVoiceOperationalWrite(
+            'sub_window',
+            windowType === 'tx_load_form' ? 'ระบบบันทึกโหลดหม้อแปลงจำหน่าย (tx-load-form.html)' : 'ใบรายงานสับเปลี่ยนมิเตอร์ชำรุด (meter-form.html)',
+            { isCommitWrite: false }
+        );
+        if (preGuard) return preGuard;
+
+        setDockMinimized(true);
+        const subWin = await openOrLocateSubWindowIframe(windowType, args);
+        if (!subWin || !subWin.document) {
+            return { ok: false, error: 'ไม่สามารถเปิดหน้าต่างแบบฟอร์มย่อยได้ในขณะนี้' };
+        }
+
+        const filledFields = [];
+
+        if (windowType === 'meter_form') {
+            if (commitAction === 'reset') {
+                await withVoiceAutoConfirm(subWin, () => subWin.resetAll?.());
+                return { ok: true, windowType, commitAction: 'reset', note: 'ล้างข้อมูลใบรายงานมิเตอร์ชำรุดเรียบร้อยแล้วค่ะ' };
+            }
+
+            if (args.shift) {
+                const sh = String(args.shift).trim();
+                ['1', '2', '3'].forEach(n => {
+                    setDomFieldAndHighlight(subWin, `shift${n}`, sh === n);
+                });
+                filledFields.push(`กะ=${sh}`);
+            }
+
+            const meterTextFields = [
+                ['docNo', 'docNoInput', 'เลขที่เอกสาร'],
+                ['docDate', 'docDateInput', 'วันที่'],
+                ['shiftDate', 'shiftDateInput', 'วันที่เข้าเวร'],
+                ['oldPeaNo', 'oldPeaInput', 'PEA มิเตอร์ชำรุด'],
+                ['addrLine1', 'addrLine1Input', 'ชื่อ/ที่อยู่บรรทัด 1'],
+                ['addrLine2', 'addrLine2Input', 'ที่อยู่บรรทัด 2'],
+                ['phone', 'phoneInput', 'เบอร์โทร'],
+                ['causeOther', 'causeOtherInput', 'สาเหตุอื่นๆ'],
+                ['newPeaNo', 'newPeaInput', 'PEA มิเตอร์ใหม่'],
+                ['startUnit', 'startUnitInput', 'หน่วยเริ่มต้น'],
+                ['staffSignerName', 'name-sig1', 'ชื่อพนักงานเวร'],
+                ['customerSignerName', 'name-sig2', 'ชื่อผู้ใช้ไฟ']
+            ];
+            meterTextFields.forEach(([argKey, domId, label]) => {
+                if (args[argKey] !== undefined && args[argKey] !== null && String(args[argKey]).trim() !== '') {
+                    if (setDomFieldAndHighlight(subWin, domId, args[argKey])) {
+                        filledFields.push(`${label}=${args[argKey]}`);
+                    }
+                }
+            });
+
+            const meterCheckFields = [
+                ['causeLightning', 'causeLightning', 'ฟ้าลง'],
+                ['causeWater', 'causeWater', 'น้ำเข้า'],
+                ['causeAccident', 'causeAccident', 'อุบัติเหตุ'],
+                ['causeTermIn', 'causeTermIn', 'จุดเข้าสายด้านเข้าชำรุด'],
+                ['causeTermOut', 'causeTermOut', 'จุดเข้าสายด้านออกชำรุด'],
+                ['compBoard', 'compBoard', 'ไม้กระดานชำรุด'],
+                ['compBox', 'compBox', 'ตู้มิเตอร์ชำรุด'],
+                ['compWire', 'compWire', 'สายเข้า/ออกชำรุด'],
+                ['actDirect', 'actDirect', 'ต่อตรงชั่วคราว'],
+                ['actReplace', 'actReplace', 'สับเปลี่ยนมิเตอร์สำรอง']
+            ];
+            meterCheckFields.forEach(([argKey, domId, label]) => {
+                if (typeof args[argKey] === 'boolean') {
+                    if (setDomFieldAndHighlight(subWin, domId, args[argKey])) {
+                        filledFields.push(`${label}=${args[argKey] ? 'ติ๊กเลือก' : 'นำออก'}`);
+                    }
+                }
+            });
+
+            subWin.saveLocalDraftState?.();
+
+            if (commitAction === 'save') {
+                const commitGuard = guardVoiceOperationalWrite('sub_window', 'บันทึกใบรายงานสับเปลี่ยนมิเตอร์ชำรุด', {
+                    isCommitWrite: true,
+                    draftAlreadyFilled: true
+                });
+                if (commitGuard) return Object.assign({}, commitGuard, { filledFields });
+                await subWin.syncMeterStateToCloud?.(false);
+                return {
+                    ok: true,
+                    windowType,
+                    saved: true,
+                    filledFields,
+                    note: 'กรอกและซิงค์บันทึกข้อมูลใบรายงานสับเปลี่ยนมิเตอร์ชำรุดเข้าระบบเรียบร้อยแล้วค่ะ (เว้นช่องลายเซ็นจริงไว้ให้ลงนามบนหน้าจอ)'
+                };
+            }
+
+            if (commitAction === 'export_pdf') {
+                await subWin.shareAsPDF?.();
+                return {
+                    ok: true,
+                    windowType,
+                    exportedPdf: true,
+                    filledFields,
+                    note: 'กรอกข้อมูลและสั่งสร้างไฟล์ PDF ใบรายงานสับเปลี่ยนมิเตอร์ชำรุดเรียบร้อยแล้วค่ะ'
+                };
+            }
+
+            return {
+                ok: true,
+                windowType,
+                saved: false,
+                draftSaved: true,
+                filledFields,
+                note: 'เปิดและกรอกข้อมูลใบรายงานสับเปลี่ยนมิเตอร์ชำรุดไว้บนหน้าจอเรียบร้อยแล้วค่ะ'
+            };
+        }
+
+        // กรณี tx_load_form (ระบบบันทึกโหลดหม้อแปลงจำหน่าย)
+        if (commitAction === 'reset') {
+            await withVoiceAutoConfirm(subWin, () => subWin.resetTxLoadForm?.(true));
+            return { ok: true, windowType, commitAction: 'reset', note: 'ล้างฟอร์มวัดโหลดหม้อแปลงเรียบร้อยแล้วค่ะ' };
+        }
+
+        if (args.peaNo) {
+            const cleanPea = typeof subWin.normalizePeaNo === 'function' ? subWin.normalizePeaNo(args.peaNo) : String(args.peaNo).trim();
+            if (setDomFieldAndHighlight(subWin, 'peaNoInput', cleanPea)) {
+                filledFields.push(`PEA หม้อแปลง=${cleanPea}`);
+            }
+        }
+        if (args.txKva) {
+            const rawKva = String(args.txKva).trim().toUpperCase();
+            const kvaCandidate = rawKva.includes(':') ? rawKva : `3P:${rawKva.replace(/KVA/i, '').trim()}`;
+            if (setDomFieldAndHighlight(subWin, 'txKvaSelect', kvaCandidate)) {
+                subWin.onKvaSelectionChange?.();
+                filledFields.push(`พิกัดหม้อแปลง=${kvaCandidate}`);
+            }
+        }
+        if (args.measureDate) {
+            const iso = normalizeVoiceDateIso(args.measureDate) || String(args.measureDate).trim();
+            if (setDomFieldAndHighlight(subWin, 'measureDateInput', iso)) {
+                filledFields.push(`วันที่วัด=${iso}`);
+            }
+        }
+        [
+            ['reqNo', 'reqNoInput', 'เลขที่คำร้อง'],
+            ['officeName', 'officeNameInput', 'การไฟฟ้า'],
+            ['locationNote', 'locationNoteInput', 'สถานที่ติดตั้ง'],
+            ['remark', 'remarkInput', 'หมายเหตุ'],
+            ['inspectorName', 'inspectorNameInput', 'ผู้ตรวจวัด']
+        ].forEach(([argKey, domId, label]) => {
+            if (args[argKey] !== undefined && args[argKey] !== null && String(args[argKey]).trim() !== '') {
+                if (setDomFieldAndHighlight(subWin, domId, args[argKey])) {
+                    filledFields.push(`${label}=${args[argKey]}`);
+                }
+            }
+        });
+
+        if ([args.c3A, args.c3B, args.c3C].some(v => v !== undefined && v !== null)) {
+            subWin.toggleExtraCircuits?.(true);
+        }
+
+        [
+            ['c1A', 'iC1A'], ['c1B', 'iC1B'], ['c1C', 'iC1C'],
+            ['c2A', 'iC2A'], ['c2B', 'iC2B'], ['c2C', 'iC2C'],
+            ['c3A', 'iC3A'], ['c3B', 'iC3B'], ['c3C', 'iC3C'],
+            ['v1A', 'vC1A'], ['v1B', 'vC1B'], ['v1C', 'vC1C'],
+            ['vEndA', 'vEndA'], ['vEndB', 'vEndB'], ['vEndC', 'vEndC'],
+            ['streetAmp', 'streetAmpInput']
+        ].forEach(([argKey, domId]) => {
+            if (args[argKey] !== undefined && args[argKey] !== null && String(args[argKey]).trim() !== '') {
+                if (setDomFieldAndHighlight(subWin, domId, args[argKey])) {
+                    filledFields.push(`${domId}=${args[argKey]}`);
+                }
+            }
+        });
+
+        if (args.streetPhase && setDomFieldAndHighlight(subWin, 'streetPhaseSelect', args.streetPhase)) {
+            subWin.onStreetPhaseChange?.();
+            filledFields.push(`เฟสไฟสาธารณะ=${args.streetPhase}`);
+        }
+
+        subWin.recalcAndRender?.();
+        await new Promise(r => setTimeout(r, 90));
+
+        const liveCalcSummary = [
+            readCleanTextSnippet(subWin.document, '#limit80Badge', 80),
+            readCleanTextSnippet(subWin.document, '#liveSummaryCards', 160)
+        ].filter(Boolean).join(' | ');
+
+        if (commitAction === 'save') {
+            const commitGuard = guardVoiceOperationalWrite('sub_window', 'บันทึกผลวัดโหลดหม้อแปลงจำหน่าย', {
+                isCommitWrite: true,
+                requireExplicitBranchForAdmin: !getVoiceAccessProfile().isTechPage,
+                targetBranch: args.targetBranch,
+                draftAlreadyFilled: true
+            });
+            if (commitGuard) return Object.assign({}, commitGuard, { liveCalcSummary, filledFields });
+
+            const curPeaNo = String(subWin.document.getElementById('peaNoInput')?.value || '').trim();
+            if (!curPeaNo) {
+                return {
+                    ok: false,
+                    validationFailed: true,
+                    missingRequiredField: 'peaNo',
+                    liveCalcSummary,
+                    filledFields,
+                    instructionForAi: 'แจ้งผู้ใช้งานว่ากรอกค่ากระแสและคำนวณเปอร์เซ็นต์โหลดหม้อแปลงให้บนจอแล้ว แต่ตามเงื่อนไขของระบบต้องระบุหมายเลข PEA หม้อแปลงก่อนจึงจะกดบันทึกเข้าระบบได้ค่ะ'
+                };
+            }
+
+            await withVoiceAutoConfirm(subWin, async () => {
+                await subWin.saveTxLoadRecord?.();
+            });
+            return {
+                ok: true,
+                windowType,
+                saved: true,
+                peaNo: curPeaNo,
+                liveCalcSummary,
+                filledFields,
+                note: `คำนวณและบันทึกผลวัดโหลดหม้อแปลง PEA ${curPeaNo} เข้าระบบเรียบร้อยแล้วค่ะ`
+            };
+        }
+
+        if (commitAction === 'export_pdf') {
+            await subWin.exportReportPdf?.();
+            return {
+                ok: true,
+                windowType,
+                exportedPdf: true,
+                liveCalcSummary,
+                filledFields,
+                note: 'คำนวณโหลดหม้อแปลงและส่งออกรายงาน PDF เรียบร้อยแล้วค่ะ'
+            };
+        }
+
+        return {
+            ok: true,
+            windowType,
+            saved: false,
+            liveCalcSummary,
+            filledFields,
+            note: 'เปิดหน้าต่างวัดโหลดหม้อแปลง กรอกค่า และคำนวณเปอร์เซ็นต์โหลดเทียบเกณฑ์ 80% ขึ้นแสดงบนหน้าจอเรียบร้อยแล้วค่ะ'
+        };
+    }
+
     async function executeVoiceToolCall(name, args) {
         const isVisual = PRESENTATION_SYNC_TOOLS.has(name);
         if (isVisual) {
@@ -2773,6 +4615,30 @@
                     break;
                 case 'demoPmOutageRadarStep':
                     rawRes = await handleDemoPmOutageRadarStep(args?.step);
+                    break;
+                case 'commandFillFaultReportTab1':
+                    rawRes = await handleCommandFillFaultReportTab1(args);
+                    break;
+                case 'commandFillOutageReportTab2':
+                    rawRes = await handleCommandFillOutageReportTab2(args);
+                    break;
+                case 'commandManageCenterJobs':
+                    rawRes = await handleCommandManageCenterJobs(args);
+                    break;
+                case 'commandManagePmPlan':
+                    rawRes = await handleCommandManagePmPlan(args);
+                    break;
+                case 'techFilterAndListJobs':
+                    rawRes = await handleTechFilterAndListJobs(args);
+                    break;
+                case 'techAcceptOrNavigateJob':
+                    rawRes = await handleTechAcceptOrNavigateJob(args);
+                    break;
+                case 'techFillAndCloseFieldJob':
+                    rawRes = await handleTechFillAndCloseFieldJob(args);
+                    break;
+                case 'fillSubWindowForm':
+                    rawRes = await handleFillSubWindowForm(args);
                     break;
                 default:
                     return { ok: false, error: `ไม่รู้จักคำสั่ง ${name}`, activeScreenNow: detectCurrentVisibleScreenState() };
@@ -3733,6 +5599,9 @@
         }
 
         closePeaLivePublicRadarPreview();
+        if (!silent && openedSubToolModalByVoice) {
+            closePeaVoiceSubToolModal();
+        }
         closeVoiceOpenedPmDraftOnly();
         if (openedPmCalendarByVoice) {
             openedPmCalendarByVoice = false;
@@ -3932,24 +5801,26 @@
     }
 
     function attachIframeScreenHooksIfNeeded() {
-        const iframe = document.getElementById('leftBrowserIframe');
-        if (!iframe) return;
-        try {
-            const subDoc = iframe.contentWindow?.document;
-            if (!subDoc || (hookedIframeDocs && hookedIframeDocs.has(subDoc))) return;
-            if (hookedIframeDocs) hookedIframeDocs.add(subDoc);
-            ['pointerdown', 'click', 'keydown'].forEach(evName => {
-                subDoc.addEventListener(evName, (ev) => {
-                    if (!ev.isTrusted) return;
-                    lastTrustedUserOutsideDockAtMs = Date.now();
-                    setTimeout(() => scheduleScreenStateCheck(true), 120);
-                }, { passive: true, capture: true });
-            });
-            if (typeof MutationObserver !== 'undefined' && subDoc.body) {
-                const subObs = new MutationObserver(() => scheduleScreenStateCheck(false));
-                subObs.observe(subDoc.body, { attributes: true, attributeFilter: ['class', 'style'], subtree: true });
-            }
-        } catch (e) {}
+        ['leftBrowserIframe', 'peaVoiceSubToolIframe'].forEach(iframeId => {
+            const iframe = document.getElementById(iframeId);
+            if (!iframe) return;
+            try {
+                const subDoc = iframe.contentWindow?.document;
+                if (!subDoc || (hookedIframeDocs && hookedIframeDocs.has(subDoc))) return;
+                if (hookedIframeDocs) hookedIframeDocs.add(subDoc);
+                ['pointerdown', 'click', 'keydown'].forEach(evName => {
+                    subDoc.addEventListener(evName, (ev) => {
+                        if (!ev.isTrusted) return;
+                        lastTrustedUserOutsideDockAtMs = Date.now();
+                        setTimeout(() => scheduleScreenStateCheck(true), 120);
+                    }, { passive: true, capture: true });
+                });
+                if (typeof MutationObserver !== 'undefined' && subDoc.body) {
+                    const subObs = new MutationObserver(() => scheduleScreenStateCheck(false));
+                    subObs.observe(subDoc.body, { attributes: true, attributeFilter: ['class', 'style'], subtree: true });
+                }
+            } catch (e) {}
+        });
     }
 
     function bindLiveDomScreenWatcher() {
@@ -4011,24 +5882,37 @@
     }
 
     function buildQuickTopicButtonsHtml(acc) {
-        // ปุ่มลัดสำหรับหน้าปฏิบัติงานช่าง (page2.html) — ไม่มีคำนวณฟิวส์แท็บ 3 หรือฟีเจอร์ข้ามหน้า
+        // ปุ่มลัดสำหรับหน้าปฏิบัติงานช่าง (page2.html) — แยกขาดจากศูนย์สั่งการ
         if (acc.isTechPage) {
-            const jobPrompt = acc.isReadOnlyViewer
-                ? 'ช่วยเปิดแท็บรายการใบงานช่างบนหน้านี้และอธิบายสถานะใบงานในมุมมองผู้สำรวจให้ดูหน่อยค่ะ'
-                : 'ช่วยเปิดแท็บรายการใบงานช่างภาคสนาม แล้วแนะนำวิธีกรองกะ นำทาง GPS และส่งผลปิดงานหน้างานให้ดูหน่อยค่ะ';
+            if (acc.isReadOnlyViewer) {
+                return `
+                    <button type="button" onclick="sendPeaVoiceQuickTopic('ช่วยเปิดแท็บรายการใบงานช่างบนหน้านี้และอธิบายสถานะใบงานในมุมมองผู้สำรวจให้ดูหน่อยค่ะ')" class="py-1.5 px-2.5 rounded-xl bg-white/10 hover:bg-white/20 text-left font-bold text-[11px] border border-white/10 truncate">🛠️ ดูใบงานช่าง</button>
+                    <button type="button" onclick="sendPeaVoiceQuickTopic('ช่วยสาธิตการวิเคราะห์หาจุดฟอลต์บนแผนที่ผังสกาด้าจำลองในหน้าช่างให้ดูหน่อยค่ะ')" class="py-1.5 px-2.5 rounded-xl bg-white/10 hover:bg-white/20 text-left font-bold text-[11px] border border-white/10 truncate">⚡ ซ้อมหาพิกัดฟอลต์</button>
+                    <button type="button" onclick="sendPeaVoiceQuickTopic('ช่วยสาธิตซ้อมปลดสวิตช์ตัดตอนและสับ Tie Switch จ่ายไฟย้อนในโหมดจำลองบนหน้าช่างให้ดูหน่อยค่ะ')" class="py-1.5 px-2.5 rounded-xl bg-white/10 hover:bg-white/20 text-left font-bold text-[11px] border border-white/10 truncate">🔀 ซ้อมสับสวิตช์จำลอง</button>
+                    <button type="button" onclick="sendPeaVoiceQuickTopic('ช่วยเปิดดูปฏิทินตารางแผนงาน PM ล่วงหน้าและแผนที่เรดาร์พื้นที่ไฟดับบนหน้าช่างให้ดูหน่อยค่ะ')" class="py-1.5 px-2.5 rounded-xl bg-white/10 hover:bg-white/20 text-left font-bold text-[11px] border border-white/10 truncate">📅 ตาราง PM & เรดาร์</button>
+                `;
+            }
             return `
-                <button type="button" onclick="sendPeaVoiceQuickTopic('${jobPrompt}')" class="py-1.5 px-2.5 rounded-xl bg-white/10 hover:bg-white/20 text-left font-bold text-[11px] border border-white/10 truncate">🛠️ กระดานใบงานช่าง</button>
-                <button type="button" onclick="sendPeaVoiceQuickTopic('ช่วยสาธิตการวิเคราะห์หาจุดฟอลต์บนแผนที่ผังสกาด้าจำลองในหน้าช่างให้ดูหน่อยค่ะ')" class="py-1.5 px-2.5 rounded-xl bg-white/10 hover:bg-white/20 text-left font-bold text-[11px] border border-white/10 truncate">⚡ ซ้อมหาพิกัดฟอลต์</button>
+                <button type="button" onclick="sendPeaVoiceQuickTopic('ช่วยกรองดูรายการใบงานที่รอแก้ไขบนหน้าช่างแล้วสรุปให้ฟังหน่อยค่ะ พร้อมรอรับคำสั่งกดรับงานหรือส่งปิดงานตามสั่งค่ะ')" class="py-1.5 px-2.5 rounded-xl bg-emerald-500/20 hover:bg-emerald-500/30 text-emerald-100 text-left font-extrabold text-[11px] border border-emerald-400/35 truncate">✅ สั่งรับงาน/ปิดงานช่าง</button>
+                <button type="button" onclick="sendPeaVoiceQuickTopic('ช่วยเปิดหน้าต่างใบรายงานสับเปลี่ยนมิเตอร์ชำรุดขึ้นมาเตรียมกรอกข้อมูลตามที่บอกหน่อยค่ะ')" class="py-1.5 px-2.5 rounded-xl bg-amber-500/20 hover:bg-amber-500/30 text-amber-100 text-left font-extrabold text-[11px] border border-amber-400/35 truncate">📟 สั่งกรอกใบมิเตอร์</button>
+                <button type="button" onclick="sendPeaVoiceQuickTopic('ช่วยเปิดหน้าต่างวัดโหลดหม้อแปลงจำหน่ายขึ้นมาเตรียมกรอกค่ากระแสตามที่บอกหน่อยค่ะ')" class="py-1.5 px-2.5 rounded-xl bg-cyan-500/20 hover:bg-cyan-500/30 text-cyan-100 text-left font-extrabold text-[11px] border border-cyan-400/35 truncate">📊 สั่งกรอกโหลดหม้อแปลง</button>
                 <button type="button" onclick="sendPeaVoiceQuickTopic('ช่วยสาธิตซ้อมปลดสวิตช์ตัดตอนและสับ Tie Switch จ่ายไฟย้อนในโหมดจำลองบนหน้าช่างให้ดูหน่อยค่ะ')" class="py-1.5 px-2.5 rounded-xl bg-white/10 hover:bg-white/20 text-left font-bold text-[11px] border border-white/10 truncate">🔀 ซ้อมสับสวิตช์จำลอง</button>
-                <button type="button" onclick="sendPeaVoiceQuickTopic('ช่วยเปิดดูปฏิทินตารางแผนงาน PM ล่วงหน้าและแผนที่เรดาร์พื้นที่ไฟดับบนหน้าช่างให้ดูหน่อยค่ะ')" class="py-1.5 px-2.5 rounded-xl bg-white/10 hover:bg-white/20 text-left font-bold text-[11px] border border-white/10 truncate">📅 ตาราง PM & เรดาร์</button>
             `;
         }
 
         // ปุ่มลัดสำหรับหน้าศูนย์สั่งการหลัก (index.html)
+        if (acc.isReadOnlyViewer) {
+            return `
+                <button type="button" onclick="sendPeaVoiceQuickTopic('ช่วยสาธิตการวิเคราะห์หาจุดฟอลต์บนแผนที่ผังสกาด้าจำลองให้ดูหน่อยค่ะ')" class="py-1.5 px-2.5 rounded-xl bg-white/10 hover:bg-white/20 text-left font-bold text-[11px] border border-white/10 truncate">⚡ สาธิตหาพิกัดฟอลต์</button>
+                <button type="button" onclick="sendPeaVoiceQuickTopic('ช่วยสาธิตซ้อมปลดสวิตช์ตัดตอนกั้นโซนฟอลต์ก่อน แล้วค่อยสาธิตสับ Tie Switch จ่ายไฟย้อนบนผังสกาด้าจำลองตามลำดับให้ดูหน่อยค่ะ')" class="py-1.5 px-2.5 rounded-xl bg-white/10 hover:bg-white/20 text-left font-bold text-[11px] border border-white/10 truncate">🔀 สาธิตสับสวิตช์จำลอง</button>
+                <button type="button" onclick="sendPeaVoiceQuickTopic('ช่วยสาธิตคำนวณขนาดฟิวส์เมน 22kV หม้อแปลง 160 kVA ในแท็บ 3 ให้ดูหน่อยค่ะ')" class="py-1.5 px-2.5 rounded-xl bg-white/10 hover:bg-white/20 text-left font-bold text-[11px] border border-white/10 truncate">🧮 คำนวณฟิวส์ 22kV</button>
+                <button type="button" onclick="sendPeaVoiceQuickTopic('ช่วยเปิดปฏิทินแผนงานบำรุงรักษา PM ให้ชมตารางแผนดับไฟล่วงหน้าก่อน แล้วค่อยเปิดหน้าเว็บเรดาร์ตรวจสอบไฟดับสำหรับประชาชนตามลำดับให้ดูหน่อยค่ะ')" class="py-1.5 px-2.5 rounded-xl bg-white/10 hover:bg-white/20 text-left font-bold text-[11px] border border-white/10 truncate">📅 ปฏิทิน PM & เรดาร์</button>
+            `;
+        }
         return `
-            <button type="button" onclick="sendPeaVoiceQuickTopic('ช่วยสาธิตการวิเคราะห์หาจุดฟอลต์บนแผนที่ผังสกาด้าจำลองให้ดูหน่อยค่ะ')" class="py-1.5 px-2.5 rounded-xl bg-white/10 hover:bg-white/20 text-left font-bold text-[11px] border border-white/10 truncate">⚡ สาธิตหาพิกัดฟอลต์</button>
+            <button type="button" onclick="sendPeaVoiceQuickTopic('เปิดแท็บ 2 รับแจ้งไฟดับเตรียมกรอกจ่ายใบงานหรือสั่งปิดงานจากศูนย์สั่งการตามที่บอกได้เลยค่ะ')" class="py-1.5 px-2.5 rounded-xl bg-emerald-500/20 hover:bg-emerald-500/30 text-emerald-100 text-left font-extrabold text-[11px] border border-emerald-400/35 truncate">📝 สั่งคีย์จ่ายงาน/ปิดงาน</button>
+            <button type="button" onclick="sendPeaVoiceQuickTopic('ช่วยเปิดหน้าต่างย่อยใบสับเปลี่ยนมิเตอร์หรือหน้าวัดโหลดหม้อแปลงฝั่งซ้ายเพื่อเตรียมกรอกข้อมูลตามสั่งหน่อยค่ะ')" class="py-1.5 px-2.5 rounded-xl bg-amber-500/20 hover:bg-amber-500/30 text-amber-100 text-left font-extrabold text-[11px] border border-amber-400/35 truncate">📟 กรอกมิเตอร์/หม้อแปลง</button>
             <button type="button" onclick="sendPeaVoiceQuickTopic('ช่วยสาธิตซ้อมปลดสวิตช์ตัดตอนกั้นโซนฟอลต์ก่อน แล้วค่อยสาธิตสับ Tie Switch จ่ายไฟย้อนบนผังสกาด้าจำลองตามลำดับให้ดูหน่อยค่ะ')" class="py-1.5 px-2.5 rounded-xl bg-white/10 hover:bg-white/20 text-left font-bold text-[11px] border border-white/10 truncate">🔀 สาธิตสับสวิตช์จำลอง</button>
-            <button type="button" onclick="sendPeaVoiceQuickTopic('ช่วยสาธิตคำนวณขนาดฟิวส์เมน 22kV หม้อแปลง 160 kVA ในแท็บ 3 ให้ดูหน่อยค่ะ')" class="py-1.5 px-2.5 rounded-xl bg-white/10 hover:bg-white/20 text-left font-bold text-[11px] border border-white/10 truncate">🧮 คำนวณฟิวส์ 22kV</button>
             <button type="button" onclick="sendPeaVoiceQuickTopic('ช่วยเปิดปฏิทินแผนงานบำรุงรักษา PM ให้ชมตารางแผนดับไฟล่วงหน้าก่อน แล้วค่อยเปิดหน้าเว็บเรดาร์ตรวจสอบไฟดับสำหรับประชาชนตามลำดับให้ดูหน่อยค่ะ')" class="py-1.5 px-2.5 rounded-xl bg-white/10 hover:bg-white/20 text-left font-bold text-[11px] border border-white/10 truncate">📅 ปฏิทิน PM & เรดาร์</button>
         `;
     }
@@ -4350,7 +6234,9 @@
     window.copyPeaLivePublicRadarLink = copyPeaLivePublicRadarLink;
     window.openPeaLivePublicRadarPreview = openPeaLivePublicRadarPreview;
     window.closePeaLivePublicRadarPreview = closePeaLivePublicRadarPreview;
+    window.closePeaVoiceSubToolModal = closePeaVoiceSubToolModal;
     window.__peaVoiceRunDemoTool = (name, args) => executeVoiceToolCall(name, args || {});
+    window.__peaVoiceGetDeclaredToolNames = () => (buildVoiceToolsDeclaration()?.[0]?.functionDeclarations || []).map(d => d.name);
     window.__peaVoiceBuildFullPresentationPrompt = buildAutoFullPresentationPrompt;
     window.__peaVoiceDetectScreen = detectCurrentVisibleScreenState;
 
@@ -4390,4 +6276,4 @@
         ensureTab1ManualEditGuardBound();
     }
 })();
-// ==================== จบไฟล์ pea-live-voice.js (v3.1.1 ครบสมบูรณ์ 100%) ====================
+// ==================== จบไฟล์ pea-live-voice.js (v3.2.0 ครบสมบูรณ์ 100%) ====================
