@@ -2344,6 +2344,8 @@
                             feeder: { type: 'STRING', description: 'ชื่อฟีดเดอร์/วงจร เช่น F1' },
                             coord: { type: 'STRING', description: 'พิกัดละติจูด,ลองจิจูด เช่น 13.1361,101.0322' },
                             outagePlaces: { type: 'STRING', description: 'รายชื่อหมู่บ้าน/สถานที่ไฟดับสำหรับคำประกาศประชาสัมพันธ์' },
+                            switchingStatus: { type: 'STRING', description: 'สถานะสวิชชิ่งดับไฟ: pending (รอทำสวิชชิ่งดับไฟ), done (ทำสวิชชิ่งดับไฟแล้ว) หรือ clear' },
+                            siteNotifyStatus: { type: 'STRING', description: 'สถานะแจ้งดับไฟหน้างาน: pending (รอแจ้งดับไฟหน้างาน), done (แจ้งดับไฟหน้างานแล้ว) หรือ clear' },
                             note: { type: 'STRING', description: 'รายละเอียดเพิ่มเติมของแผนงาน' },
                             targetBranch: { type: 'STRING', description: 'ชื่อสาขา กฟส. ปลายทาง (กรณีแอดมินอยู่ในโหมดรวมทุกสาขา ALL)' }
                         },
@@ -4159,6 +4161,14 @@
         if (args.coord && setDomFieldAndHighlight(window, 'pmCoordInput', args.coord)) {
             try { await window.onPmCoordTextManualInput?.(String(args.coord)); } catch (e) {}
             filledFields.push(`พิกัด=${args.coord}`);
+        }
+        if (args.switchingStatus && typeof window.selectPmSwitchingStatus === 'function') {
+            const appliedSw = window.selectPmSwitchingStatus(String(args.switchingStatus), false);
+            filledFields.push(`สวิชชิ่งดับไฟ=${appliedSw === 'done' ? 'ทำสวิชชิ่งดับไฟแล้ว' : (appliedSw === 'pending' ? 'รอทำสวิชชิ่งดับไฟ' : 'ไม่ระบุ')}`);
+        }
+        if (args.siteNotifyStatus && typeof window.selectPmSiteNotifyStatus === 'function') {
+            const appliedSn = window.selectPmSiteNotifyStatus(String(args.siteNotifyStatus), false);
+            filledFields.push(`แจ้งดับไฟหน้างาน=${appliedSn === 'done' ? 'แจ้งดับไฟหน้างานแล้ว' : (appliedSn === 'pending' ? 'รอแจ้งดับไฟหน้างาน' : 'ไม่ระบุ')}`);
         }
 
         if (action === 'save_plan') {
