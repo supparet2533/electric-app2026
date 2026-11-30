@@ -5537,9 +5537,10 @@
     }
 
     // เมื่อกดปิดโหมดซ้อม จะเก็บรักษาป้ายล็อก LOTO และการเปลี่ยนแปลงผังจริงที่ซิงค์เข้ามาระหว่างซ้อมไว้ครบ 100%
-    function toggleScadaSimMode(forceState, silent = false) {
+    function toggleScadaSimMode(forceState, silent = false, allowReadOnlyPreview = false) {
         const next = typeof forceState === 'boolean' ? forceState : !simState.active;
-        if (next && (isViewerRole() || localStorage.getItem('elec_app_logged_in') !== 'true')) return !silent && showToast(VIEWER_LOCK_MSG);
+        if (next && localStorage.getItem('elec_app_logged_in') !== 'true') return !silent && showToast(VIEWER_LOCK_MSG);
+        if (next && isViewerRole() && !allowReadOnlyPreview) return !silent && showToast(VIEWER_LOCK_MSG);
         if (next && isExternalSandboxActive()) {
             if (!silent) showToast('🧪 ระบบวิเคราะห์แผนสับพ่วงกำลังจำลองผังอยู่ กรุณาปิดโหมดวิเคราะห์สับพ่วงก่อน');
             return;
@@ -5629,8 +5630,33 @@
     }
     function toggleSimImpactDetailTab(k) { simState.expandedImpactTab = simState.expandedImpactTab === k ? null : k; renderSimToolbarPanel(); }
 
+    function seedScadaDemoTopologyInSim(demoPins) {
+        if (!simState.active || !Array.isArray(demoPins) || demoPins.length === 0) return false;
+        const cleanDemo = deduplicateEquipPins(demoPins);
+        if (!cleanDemo.length) return false;
+        const existingIds = new Set(simState.workingPins.map(p => p?.id).filter(Boolean));
+        let added = 0;
+        cleanDemo.forEach(dp => {
+            if (dp?.id && !existingIds.has(dp.id)) {
+                simState.workingPins.push(dp);
+                existingIds.add(dp.id);
+                added++;
+            }
+        });
+        if (!added) return false;
+        labeledPlaces = simState.workingPins;
+        simState.baseTopo = null;
+        syncSimWorkingPinsToSandbox();
+        computeSimDiff(); renderSimToolbarPanel(); renderLabeledPlacesList(true); scheduleUnifiedScadaRefresh();
+        return true;
+    }
+
     function applySimulatedStateToRealGrid() {
         if (!simState.active || !canCurrentUserEditScada() || !simState.steps.length) return;
+        const realSteps = simState.steps.filter(s => s && !String(s.pinId || '').startsWith('eqp_voicedemo_'));
+        if (!realSteps.length) {
+            return showToast('🧪 อุปกรณ์ชุดสาธิตจำลองใช้สำหรับซ้อมพรีเซนต์เท่านั้น ไม่เขียนทับผังจริง');
+        }
 
         const alertLotoConflict = (conflicts, latestReal) => {
             syncLiveCloudLotoIntoActiveSim(latestReal);
@@ -5648,17 +5674,18 @@
         const preConflicts = findRealLotoConflictsForSim(preCheckRealList);
         if (preConflicts.length > 0) return alertLotoConflict(preConflicts, preCheckRealList);
 
-        showCustomConfirm(`ยืนยันนำสถานะที่ซ้อมไว้ (${simState.steps.length} ขั้นตอน) ไปอัปเดตลง "ผังวงจรจริง" และซิงค์ Cloud ทันทีหรือไม่?`, async () => {
+        showCustomConfirm(`ยืนยันนำสถานะที่ซ้อมไว้ (${realSteps.length} ขั้นตอน) ไปอัปเดตลง "ผังวงจรจริง" และซิงค์ Cloud ทันทีหรือไม่?`, async () => {
             const freshRealList = getLatestRealPinsSnapshot();
             const postConflicts = findRealLotoConflictsForSim(freshRealList);
             if (postConflicts.length > 0) return alertLotoConflict(postConflicts, freshRealList);
 
             const curUser = formatTechDisplayName((localStorage.getItem('elec_app_current_user') || 'ผู้ใช้งาน').trim());
             const nowStr = formatScadaNowStampTh();
-            const simSwitchedIds = new Set(simState.steps.filter(s => s && s.eqType !== 'LINE').map(s => s.pinId));
-            const simLineOwnerIds = new Set(simState.steps.filter(s => s && s.eqType === 'LINE').map(s => s.pinId));
-            const simById = new Map(simState.workingPins.filter(Boolean).map(p => [p.id, p]));
-            const baseRealList = freshRealList.length ? freshRealList : simState.workingPins;
+            const simSwitchedIds = new Set(realSteps.filter(s => s && s.eqType !== 'LINE').map(s => s.pinId));
+            const simLineOwnerIds = new Set(realSteps.filter(s => s && s.eqType === 'LINE').map(s => s.pinId));
+            const nonDemoWorking = simState.workingPins.filter(p => p && !String(p.id || '').startsWith('eqp_voicedemo_'));
+            const simById = new Map(nonDemoWorking.map(p => [p.id, p]));
+            const baseRealList = freshRealList.length ? freshRealList : nonDemoWorking;
             const touchedGroups = new Set();
 
             const mergedPins = deduplicateEquipPins(baseRealList.map(realPin => {
@@ -5855,7 +5882,7 @@
         toggleScadaPinMoveMode, startSinglePinMoveFromPopup, togglePinMoveWireSnap, togglePinMoveTapToPlace, openSelectedPinModalFromMoveBar, undoScadaPinMove,
         togglePinLotoLock, quickSwitchScadaState, sendEquipToMainFaultForm, selectScadaModalSwatch, autoDetectScadaFieldsFromTitle, openScadaNodeModal, closeScadaNodeModal, saveScadaNodeModal, resetScadaNodeToDefaultPin,
         setScadaEdgeRecolorScopeV3, openScadaColorPaletteModal, closeScadaColorPaletteModal, onScadaWheelColorInput, onScadaHexTextInput, pickScadaPresetHex, clearScadaRecentColors, confirmScadaPaletteSelection,
-        toggleScadaSimMode, simulateSwitchStateChange, simulateEdgePowerToggle, undoScadaSimStep, resetScadaSimAll, toggleSimImpactDetailTab, applySimulatedStateToRealGrid,
+        toggleScadaSimMode, simulateSwitchStateChange, simulateEdgePowerToggle, undoScadaSimStep, resetScadaSimAll, toggleSimImpactDetailTab, seedScadaDemoTopologyInSim, applySimulatedStateToRealGrid,
         openScadaSimPlanModal, closeScadaSimPlanModal, rebuildScadaSimPlanText, copyScadaSimPlanToClipboard, shareScadaSimPlanToLine
     });
 
