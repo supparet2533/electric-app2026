@@ -338,6 +338,7 @@
                 <p class="text-slate-500 text-sm leading-relaxed mb-6">บันทึกการแจ้งเหตุ เชื่อมผังวงจร SCADA คำนวณขนาดฟิวส์ และวิเคราะห์สถิติข้อมูลแบบเรียลไทม์พร้อมผู้ช่วย AI</p>
                 <div class="flex flex-wrap gap-2.5 text-[11px] font-semibold text-slate-600">
                     <button type="button" onclick="openScadaDiagramWorkspace()" class="flex items-center gap-1 bg-teal-600 hover:bg-teal-700 text-white px-3 py-1.5 rounded-lg shadow-sm transition">⚡ เปิดผังวงจร SCADA</button>
+                    <button type="button" onclick="if(typeof openPmCalendarModal==='function') openPmCalendarModal()" class="flex items-center gap-1 bg-indigo-600 hover:bg-indigo-700 text-white px-3 py-1.5 rounded-lg shadow-sm transition">📅 ปฏิทินแผน PM</button>
                     <button type="button" onclick="openLeftWebBrowser()" class="flex items-center gap-1 bg-blue-600 hover:bg-blue-700 text-white px-3 py-1.5 rounded-lg shadow-sm transition">🌐 เปิดเว็บฝั่งซ้าย</button>
                 </div>
             </div>
@@ -373,7 +374,7 @@
         <div class="w-full max-w-none sm:max-w-xl mx-auto min-h-[100dvh] sm:min-h-0 bg-white rounded-none sm:rounded-2xl shadow-none sm:shadow-xl overflow-visible mb-0 sm:mb-6 lg:mb-0 relative z-10 flex flex-col">
 
             <!-- Main Header & Tabs -->
-            <div class="bg-gradient-to-r from-blue-700 via-blue-600 to-indigo-700 px-4 pt-[max(1rem,env(safe-area-inset-top))] pb-4 sm:px-5 sm:py-4 text-white rounded-none sm:rounded-t-2xl">
+            <div id="mainCommandHeader" class="bg-gradient-to-r from-blue-700 via-blue-600 to-indigo-700 px-4 pt-[max(1rem,env(safe-area-inset-top))] pb-4 sm:px-5 sm:py-4 text-white rounded-none sm:rounded-t-2xl">
                 <div class="flex flex-col gap-3">
                     <div class="w-full">
                         <h1 class="text-lg sm:text-xl font-bold flex items-center gap-2 leading-snug">
@@ -392,10 +393,11 @@
                         </div>
                     </div>
 
-                                       <div class="flex items-center gap-1.5 shrink-0 flex-wrap w-full justify-start sm:justify-end">
+                    <div id="mainHeaderActionBtns" class="flex items-center gap-1.5 shrink-0 flex-wrap w-full justify-start sm:justify-end">
                         <button type="button" id="adminUserManageBtn" onclick="openUserManageModal()" class="hidden bg-amber-500/90 hover:bg-amber-600 text-white px-2.5 py-1.5 rounded-xl text-xs transition shadow-sm items-center gap-1 font-semibold">👤 <span>ผู้ใช้</span></button>
                         <a href="page2.html" class="bg-teal-500/90 hover:bg-teal-600 text-white px-2.5 py-1.5 rounded-xl text-xs transition shadow-sm flex items-center gap-1 font-semibold">🛠️ <span>หน้าช่าง</span></a>
                         <a href="tx-load-form.html" class="bg-emerald-500/90 hover:bg-emerald-600 text-white px-2.5 py-1.5 rounded-xl text-xs transition shadow-sm flex items-center gap-1 font-semibold">📊 <span>วัดโหลด</span></a>
+                        <button type="button" id="pmMainHeaderBtn" onclick="if(typeof openPmCalendarModal==='function') openPmCalendarModal()" class="bg-indigo-500/95 hover:bg-indigo-600 text-white px-2.5 py-1.5 rounded-xl text-xs transition shadow-sm flex items-center gap-1 font-semibold border border-indigo-300/50">📅 <span>ปฏิทินแผน PM</span><span id="pmMainAlertCountBadge" class="hidden bg-rose-500 text-white text-[10px] font-extrabold px-1.5 rounded-full">0</span></button>
                         <button type="button" onclick="openBackupModal()" class="bg-white/20 hover:bg-white/30 text-white px-2.5 py-1.5 rounded-xl text-xs transition shadow-sm flex items-center gap-1 font-semibold">💾 <span>สำรอง</span></button>
                         <button type="button" onclick="handleLogout()" class="bg-rose-500/90 hover:bg-rose-600 text-white px-2.5 py-1.5 rounded-xl text-xs transition shadow-sm flex items-center gap-1 font-semibold">🚪 <span>ออก</span></button>
                     </div>
@@ -897,13 +899,13 @@
     <!-- 📦 โหลด MQTT, IndexedDB Engine และโมดูลระบบตามลำดับ (สำหรับหน้าหลัก index.html) -->
     <script src="https://cdn.jsdelivr.net/npm/mqtt@5.3.4/dist/mqtt.min.js"></script>
     <script src="pea-idb-store.js?v=182"></script>
-    <script src="shared-core.js?v=182"></script>
-    <script src="main-app.js?v=182"></script>
-    <script src="pm-calendar.js?v=182"></script>
-    <script src="scada-fault-locator.js?v=182"></script>
-    <script src="scada-tie-advisor.js?v=182"></script>
-    <script src="pm-push.js?v=182"></script>
-    <script src="pea-live-voice.js?v=182"></script>
+    <script src="shared-core.js?v=187"></script>
+    <script src="main-app.js?v=187"></script>
+    <script src="pm-calendar.js?v=187"></script>
+    <script src="scada-fault-locator.js?v=187"></script>
+    <script src="scada-tie-advisor.js?v=187"></script>
+    <script src="pm-push.js?v=187"></script>
+    <script src="pea-live-voice.js?v=187"></script>
 
     <!-- 🛡️ ระบบเฟดปิดหน้าเปิดตัวสายฟ้าสีทองอัตโนมัติ + ป้องกันลูกกลิ้งเมาส์เพี้ยน + ลงทะเบียน SW -->
     <script>
