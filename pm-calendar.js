@@ -1744,14 +1744,22 @@
     }
 
     function injectPmHeaderButtonsAndStrip() {
-        const mainHeaderGrp = document.querySelector('#mainAppContent .bg-gradient-to-r .flex.items-center.gap-1\\.5.shrink-0');
-        if (mainHeaderGrp && !document.getElementById('pmMainHeaderBtn')) {
-            const btn = document.createElement('button');
-            btn.type = 'button'; btn.id = 'pmMainHeaderBtn'; btn.onclick = () => _safeOpenPmCalendarModal();
-            btn.className = 'bg-indigo-500/90 hover:bg-indigo-600 text-white px-2.5 py-1.5 rounded-xl text-xs transition shadow-sm flex items-center gap-1 font-semibold border border-indigo-300/40';
-            btn.innerHTML = `📅 <span>แผน PM</span><span id="pmMainAlertCountBadge" class="hidden bg-rose-500 text-white text-[10px] font-extrabold px-1.5 rounded-full">0</span>`;
-            const backupBtn = mainHeaderGrp.querySelector('button[onclick="openBackupModal()"]');
-            if (backupBtn) mainHeaderGrp.insertBefore(btn, backupBtn); else mainHeaderGrp.appendChild(btn);
+        const mainHeaderGrp = document.getElementById('mainHeaderActionBtns') ||
+            document.querySelector('button[onclick="openBackupModal()"]')?.parentElement ||
+            document.querySelector('#mainAppContent > div:not(#leftLogoPanel) > .bg-gradient-to-r .flex.items-center.gap-1\\.5.shrink-0');
+        if (mainHeaderGrp) {
+            let btn = document.getElementById('pmMainHeaderBtn');
+            if (!btn) {
+                btn = document.createElement('button');
+                btn.type = 'button'; btn.id = 'pmMainHeaderBtn';
+                btn.className = 'bg-indigo-500/95 hover:bg-indigo-600 text-white px-2.5 py-1.5 rounded-xl text-xs transition shadow-sm flex items-center gap-1 font-semibold border border-indigo-300/50';
+                btn.innerHTML = `📅 <span>ปฏิทินแผน PM</span><span id="pmMainAlertCountBadge" class="hidden bg-rose-500 text-white text-[10px] font-extrabold px-1.5 rounded-full">0</span>`;
+            }
+            btn.onclick = () => _safeOpenPmCalendarModal();
+            if (btn.parentElement !== mainHeaderGrp) {
+                const backupBtn = mainHeaderGrp.querySelector('button[onclick="openBackupModal()"]');
+                if (backupBtn) mainHeaderGrp.insertBefore(btn, backupBtn); else mainHeaderGrp.appendChild(btn);
+            }
         }
         const techHeaderGrp = document.querySelector('#techMainApp .bg-gradient-to-r .flex.flex-wrap.items-center.gap-1\\.5');
         if (techHeaderGrp && !document.getElementById('pmTechHeaderBtn')) {
@@ -5123,6 +5131,7 @@
 
     function bootstrapPmCalendarModule() {
         rememberActiveAuthForLoggedOutAlerts(); bindLeafletMapHooks(); injectPmCalendarStyles(); injectPmModalsDOM(); ensurePmOutageZoneUiInjected(); injectQuickAddBoxIntoCalendar();
+        injectPmHeaderButtonsAndStrip();
         loadPmPlansFromStorage(); syncPmPlansFromLocationsMap(); updatePmSoundAndNotifButtonsUI(); updateGroupAiKeyButtonsUI();
         if (isUserCurrentlyLoggedIn()) refreshPmAllViews();
         ensureSwitchTechTabWrapped();
