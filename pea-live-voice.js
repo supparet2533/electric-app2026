@@ -1,6 +1,7 @@
 // ============================================================================
-// 🎙️🌸 PEA SMART GRID — GEMINI LIVE VOICE PR PRESENTER & ASSISTANT v3.2.1 (pea-live-voice.js)
+// 🎙️🌸 PEA SMART GRID — GEMINI LIVE VOICE PR PRESENTER & ASSISTANT v3.2.3 (pea-live-voice.js)
 // ระบบผู้ช่วยเสียงพูดสดสองทาง + สั่งกรอกฟอร์ม/หน้าต่างย่อย/รับงาน/ปิดงานแทนครบวงจร + Auto-Scroll
+// + Screen Wake Lock ป้องกันหน้าจอมือถือดับขณะคุยสด + Smart Modal Clearance ไม่บังปุ่มบันทึก
 // แยกเด็ดขาดระหว่างหน้าปฏิบัติงานช่าง (page2.html) กับหน้าศูนย์สั่งการหลัก (index.html)
 // กั้นสิทธิ์ตามบทบาท (tech / viewer / user / admin) + เคารพเงื่อนไขแอป & simSandbox 100%
 // ============================================================================
@@ -173,6 +174,156 @@
         }, true);
     }
 
+    // ========================================================================
+    // 0. ระบบป้องกันหน้าจอมือถือดับขณะคุยสด (Screen Wake Lock + Mobile Fallback)
+    // ========================================================================
+    let voiceWakeLockSentinel = null;
+    let voiceWakeLockRequestPending = false;
+    let voiceWakeLockFallbackVideo = null;
+    let voiceWakeLockFallbackStream = null;
+    let voiceWakeLockCanvasTimer = null;
+
+    function isVoiceScreenWakeLockHeld() {
+        const sentinelAlive = Boolean(voiceWakeLockSentinel && voiceWakeLockSentinel.released === false);
+        const fallbackAlive = Boolean(voiceWakeLockFallbackVideo && !voiceWakeLockFallbackVideo.paused);
+        return sentinelAlive || fallbackAlive;
+    }
+
+    function startFallbackCanvasKeepAwakeVideo() {
+        if (voiceWakeLockFallbackVideo && !voiceWakeLockFallbackVideo.paused) return true;
+        try {
+            if (!voiceWakeLockFallbackVideo) {
+                const canvas = document.createElement('canvas');
+                canvas.width = 2;
+                canvas.height = 2;
+                const ctx2d = canvas.getContext('2d');
+                let flip = false;
+                if (ctx2d) {
+                    ctx2d.fillStyle = '#010101';
+                    ctx2d.fillRect(0, 0, 2, 2);
+                }
+                if (typeof canvas.captureStream !== 'function') return false;
+
+                if (voiceWakeLockCanvasTimer) clearInterval(voiceWakeLockCanvasTimer);
+                voiceWakeLockCanvasTimer = setInterval(() => {
+                    if (!isUserSessionActive || !ctx2d) return;
+                    flip = !flip;
+                    ctx2d.fillStyle = flip ? '#010101' : '#020202';
+                    ctx2d.fillRect(0, 0, 1, 1);
+                }, 15000);
+
+                voiceWakeLockFallbackStream = canvas.captureStream(1);
+                const vid = document.createElement('video');
+                vid.setAttribute('playsinline', '');
+                vid.setAttribute('webkit-playsinline', '');
+                vid.setAttribute('muted', '');
+                vid.setAttribute('aria-hidden', 'true');
+                vid.muted = true;
+                vid.playsInline = true;
+                vid.loop = true;
+                vid.style.cssText = 'position:fixed;width:1px;height:1px;opacity:0.001;pointer-events:none;bottom:0;right:0;z-index:-1;';
+                vid.srcObject = voiceWakeLockFallbackStream;
+                (document.body || document.documentElement).appendChild(vid);
+                voiceWakeLockFallbackVideo = vid;
+            }
+            const playRes = voiceWakeLockFallbackVideo.play();
+            if (playRes && typeof playRes.then === 'function') {
+                playRes.then(() => updateMemoryBadgeUI()).catch(() => {});
+            }
+            return true;
+        } catch (e) {
+            return false;
+        }
+    }
+
+    function stopFallbackCanvasKeepAwakeVideo() {
+        if (voiceWakeLockCanvasTimer) {
+            clearInterval(voiceWakeLockCanvasTimer);
+            voiceWakeLockCanvasTimer = null;
+        }
+        if (voiceWakeLockFallbackVideo) {
+            try {
+                voiceWakeLockFallbackVideo.pause();
+                voiceWakeLockFallbackVideo.srcObject = null;
+                voiceWakeLockFallbackVideo.remove();
+            } catch (e) {}
+            voiceWakeLockFallbackVideo = null;
+        }
+        if (voiceWakeLockFallbackStream) {
+            try {
+                voiceWakeLockFallbackStream.getTracks().forEach(t => t.stop());
+            } catch (e) {}
+            voiceWakeLockFallbackStream = null;
+        }
+    }
+
+    async function acquireVoiceScreenWakeLock(reason = 'auto') {
+        if (!isUserSessionActive) return false;
+        if (typeof document !== 'undefined' && document.visibilityState && document.visibilityState !== 'visible') {
+            return false;
+        }
+        if (voiceWakeLockSentinel && voiceWakeLockSentinel.released === false) {
+            return true;
+        }
+        if (voiceWakeLockRequestPending) return false;
+
+        // 1) มาตรฐานหลัก W3C Screen Wake Lock API (Android Chrome / Edge / Samsung / iOS Safari 16.4+ & PWA)
+        // ไม่กระทบ AVAudioSession PlayAndRecord จึงไม่กวนไมโครโฟนขณะคุยสดสองทาง
+        if (typeof navigator !== 'undefined' && navigator.wakeLock && typeof navigator.wakeLock.request === 'function') {
+            voiceWakeLockRequestPending = true;
+            try {
+                const sentinel = await navigator.wakeLock.request('screen');
+                voiceWakeLockRequestPending = false;
+                if (!isUserSessionActive) {
+                    try { await sentinel.release(); } catch (e) {}
+                    return false;
+                }
+                voiceWakeLockSentinel = sentinel;
+                stopFallbackCanvasKeepAwakeVideo();
+                sentinel.addEventListener('release', () => {
+                    if (voiceWakeLockSentinel === sentinel) {
+                        voiceWakeLockSentinel = null;
+                    }
+                    updateMemoryBadgeUI();
+                    if (isUserSessionActive && document.visibilityState === 'visible') {
+                        setTimeout(() => {
+                            if (isUserSessionActive && document.visibilityState === 'visible' && !voiceWakeLockSentinel) {
+                                acquireVoiceScreenWakeLock('sentinel_released').catch(() => {});
+                            }
+                        }, 350);
+                    }
+                });
+                updateMemoryBadgeUI();
+                return true;
+            } catch (err) {
+                voiceWakeLockRequestPending = false;
+                // กรณีเปิดผ่าน In-App Browser (เช่น LINE) หรือเบราว์เซอร์ปฏิเสธสิทธิ์ Wake Lock ให้สลับใช้ Canvas Stream Fallback ทันที
+                if (isUserSessionActive && (!document.visibilityState || document.visibilityState === 'visible')) {
+                    const okFallback = startFallbackCanvasKeepAwakeVideo();
+                    updateMemoryBadgeUI();
+                    return okFallback;
+                }
+                return false;
+            }
+        }
+
+        // 2) Fallback สำหรับ iOS รุ่นเก่า (< 16.4) หรือ WebView ที่ไม่มี navigator.wakeLock
+        const ok = startFallbackCanvasKeepAwakeVideo();
+        updateMemoryBadgeUI();
+        return ok;
+    }
+
+    function releaseVoiceScreenWakeLock() {
+        voiceWakeLockRequestPending = false;
+        const currentSentinel = voiceWakeLockSentinel;
+        voiceWakeLockSentinel = null;
+        if (currentSentinel) {
+            try { currentSentinel.release().catch(() => {}); } catch (e) {}
+        }
+        stopFallbackCanvasKeepAwakeVideo();
+        updateMemoryBadgeUI();
+    }
+
     ['pointerdown', 'touchend', 'click', 'keydown'].forEach(evName => {
         window.addEventListener(evName, () => {
             if (!isUserSessionActive) return;
@@ -182,7 +333,28 @@
             if (inputAudioCtx && (inputAudioCtx.state === 'suspended' || inputAudioCtx.state === 'interrupted')) {
                 inputAudioCtx.resume().catch(() => {});
             }
+            if (!isVoiceScreenWakeLockHeld()) {
+                acquireVoiceScreenWakeLock('user_gesture').catch(() => {});
+            }
         }, { passive: true });
+    });
+
+    // ขอ Screen Wake Lock คืนอัตโนมัติทันทีที่ผู้ใช้สลับแอปกลับมาหน้าจอนี้ และปลุกระบบเสียง/WebSocket หากหลุด
+    document.addEventListener('visibilitychange', () => {
+        if (!isUserSessionActive) return;
+        if (document.visibilityState === 'visible') {
+            acquireVoiceScreenWakeLock('visibility_restore').catch(() => {});
+            if (outputAudioCtx && (outputAudioCtx.state === 'suspended' || outputAudioCtx.state === 'interrupted')) {
+                outputAudioCtx.resume().catch(() => {});
+            }
+            if (inputAudioCtx && (inputAudioCtx.state === 'suspended' || inputAudioCtx.state === 'interrupted')) {
+                inputAudioCtx.resume().catch(() => {});
+            }
+            if (!isLiveConnected && !isLiveConnecting && !isReconnecting) {
+                reconnectAttemptCount = Math.min(reconnectAttemptCount, 1);
+                reconnectLiveSessionSeamlessly('visibility_restore');
+            }
+        }
     });
 
     // ========================================================================
@@ -5522,6 +5694,9 @@
         }
 
         if (isUserSessionActive && (isLiveConnected || isLiveConnecting)) {
+            if (!isVoiceScreenWakeLockHeld()) {
+                acquireVoiceScreenWakeLock('session_start').catch(() => {});
+            }
             if (pendingAutoPresentAfterConnect) {
                 pendingAutoPresentAfterConnect = false;
                 setDockMinimized(true);
@@ -5545,6 +5720,7 @@
         cancelledToolCallIds.clear();
 
         ensureOutputAudioContext();
+        acquireVoiceScreenWakeLock('session_start').catch(() => {});
         startFrozenAudioWatchdog();
         updateVoiceDockStatusUI();
 
@@ -5588,6 +5764,7 @@
         stopVoiceAutoScroll();
         stopAiAudioPlaybackImmediately();
         teardownMicrophonePipeline();
+        releaseVoiceScreenWakeLock();
 
         if (liveWs) {
             disposeWebSocketCleanly(liveWs, 'user_stopped');
@@ -5786,11 +5963,237 @@
         }, 720);
     }
 
+    // ========================================================================
+    // ระบบหลบปุ่มบันทึกของหน้าต่าง Modal อัตโนมัติ (เช่น เพิ่มหมุดแผนงานบำรุงรักษาใหม่) + ลากย้ายปุ่มได้
+    // ========================================================================
+    let userManualDockPos = null; // { rightPx, bottomPx } เมื่อผู้ใช้ลากย้ายตำแหน่งเอง
+    let lastActiveModalSignature = '';
+
+    const MODAL_CLEARANCE_SELECTORS = [
+        '#pmPlanFormModal',
+        '#inspectModal',
+        '#pmAlertPopupModal',
+        '#pmPublicAnnounceModal',
+        '#pmLineShareReadyModal',
+        '#pmAiKeyConfigModal',
+        '#pmPhotoLightboxModal',
+        '#equipPinModal',
+        '#scadaNodeConfigModal',
+        '#scadaLotoPromptModal',
+        '#scadaSimPlanModal',
+        '#scadaColorPaletteModal',
+        '#stationModal',
+        '#issueModal',
+        '#tambonModal',
+        '#apiKeyModal',
+        '#meterLinkModal',
+        '#backupModal',
+        '#caModal',
+        '#stripWordsModal',
+        '#scadaCadImportModal',
+        '#userManageModal',
+        '#onlineUsersModal',
+        '#customAlertModal',
+        '#customConfirmModal',
+        '#customPromptModal'
+    ];
+
+    function collectVisibleModalBottomObstacleRects() {
+        const rects = [];
+        const activeIds = [];
+
+        for (const sel of MODAL_CLEARANCE_SELECTORS) {
+            const modalEl = document.querySelector(sel);
+            if (!isDomElementVisibleNow(modalEl)) continue;
+            activeIds.push(sel);
+
+            const dialogEl = modalEl.firstElementChild || modalEl;
+            const dRect = dialogEl.getBoundingClientRect();
+            if (dRect.width <= 0 || dRect.height <= 0) continue;
+
+            // เก็บกรอบแถบท้ายของ Modal (ที่มีปุ่มบันทึก/ยกเลิก เช่น #pmSaveSubmitBtn)
+            const lastChild = dialogEl.lastElementChild;
+            if (lastChild && lastChild !== dialogEl.firstElementChild) {
+                const fRect = lastChild.getBoundingClientRect();
+                if (fRect.width > 0 && fRect.height > 0 && fRect.height <= 130 && fRect.bottom >= dRect.bottom - 30) {
+                    rects.push({ left: fRect.left, top: fRect.top, right: fRect.right, bottom: fRect.bottom });
+                    continue;
+                }
+            }
+            rects.push({
+                left: dRect.left,
+                top: Math.max(dRect.top, dRect.bottom - 72),
+                right: dRect.right,
+                bottom: dRect.bottom
+            });
+        }
+
+        // ปุ่มจิ้มปักหมุดแผนใหม่มุมขวาล่างในแท็บแผนที่ของปฏิทิน PM และแถบสลับกลับบนมือถือ
+        ['#pmCalendarModal:not(.hidden) #pmCalendarMapPanel:not(.hidden) #btnCalMapDropPin', '.pm-pin-drop-banner', '#mobileScadaReturnBar:not(.hidden)'].forEach(extraSel => {
+            const el = document.querySelector(extraSel);
+            if (!isDomElementVisibleNow(el)) return;
+            const r = el.getBoundingClientRect();
+            if (r.width > 0 && r.height > 0) {
+                activeIds.push(extraSel);
+                rects.push({ left: r.left, top: r.top, right: r.right, bottom: r.bottom });
+            }
+        });
+
+        return { rects, signature: activeIds.join('|') };
+    }
+
+    function computeSafeDockBottomFromObstacles(vw, vh, dockW, dockH, rightPx, obstacleRects) {
+        const defaultBottom = 12;
+        const clearance = 10;
+        if (!(vw > 0 && vh > 0 && dockW > 0 && dockH > 0)) return defaultBottom;
+
+        let candidateBottom = defaultBottom;
+        const dockLeft = vw - rightPx - dockW;
+        const dockRight = vw - rightPx;
+
+        for (let pass = 0; pass < 4; pass++) {
+            const dockBottomY = vh - candidateBottom;
+            const dockTopY = dockBottomY - dockH;
+            let highestBlockingTop = null;
+
+            for (const r of obstacleRects) {
+                if (!r || r.right <= r.left || r.bottom <= r.top) continue;
+                const horizOverlap = dockLeft < r.right + clearance && dockRight > r.left - clearance;
+                const vertOverlap = dockTopY < r.bottom + clearance && dockBottomY > r.top - clearance;
+                if (horizOverlap && vertOverlap) {
+                    if (highestBlockingTop === null || r.top < highestBlockingTop) {
+                        highestBlockingTop = r.top;
+                    }
+                }
+            }
+            if (highestBlockingTop === null) break;
+            const nextBottom = Math.ceil(vh - highestBlockingTop + clearance);
+            if (nextBottom <= candidateBottom) break;
+            candidateBottom = nextBottom;
+        }
+
+        const maxAllowedBottom = Math.max(defaultBottom, vh - dockH - 12);
+        return Math.min(maxAllowedBottom, Math.max(defaultBottom, candidateBottom));
+    }
+
+    function syncVoiceDockModalClearance() {
+        const dock = document.getElementById('peaLiveVoiceDock');
+        if (!dock || dock.classList.contains('hidden')) return;
+
+        const vw = window.innerWidth || document.documentElement.clientWidth || 0;
+        const vh = window.innerHeight || document.documentElement.clientHeight || 0;
+        const { rects, signature } = collectVisibleModalBottomObstacleRects();
+
+        if (signature !== lastActiveModalSignature) {
+            lastActiveModalSignature = signature;
+            // เมื่อปิดหน้าต่าง Modal กลับสู่หน้าปกติ ให้คืนตำแหน่งมาตรฐานมุมขวาล่างหากไม่ได้ลากค้างไว้
+            if (!signature && userManualDockPos && userManualDockPos.temporaryForModal) {
+                userManualDockPos = null;
+            }
+        }
+
+        // เมื่อกางการ์ดเมนูเต็ม ให้วางชิดขอบล่างปกติเพื่อให้การ์ดไม่ล้นขอบบนหน้าจอมือถือ
+        if (!isDockMinimized) {
+            dock.style.bottom = '12px';
+            dock.style.right = '12px';
+            return;
+        }
+
+        const fabEl = document.getElementById('peaVoiceFloatingBar') || dock;
+        const fabRect = fabEl.getBoundingClientRect();
+        const dockW = Math.max(175, Math.round(fabRect.width || 215));
+        const dockH = Math.max(38, Math.round(fabRect.height || 42));
+
+        if (userManualDockPos) {
+            const clampedRight = Math.max(8, Math.min(Math.max(8, vw - dockW - 8), userManualDockPos.rightPx));
+            const clampedBottom = Math.max(12, Math.min(Math.max(12, vh - dockH - 12), userManualDockPos.bottomPx));
+            dock.style.right = `${clampedRight}px`;
+            dock.style.bottom = `${clampedBottom}px`;
+            return;
+        }
+
+        dock.style.right = '12px';
+        if (rects.length === 0) {
+            dock.style.bottom = '12px';
+            return;
+        }
+
+        const safeBottom = computeSafeDockBottomFromObstacles(vw, vh, dockW, dockH, 12, rects);
+        dock.style.bottom = `${safeBottom}px`;
+    }
+
+    function bindFloatingDockDragSupport(dock) {
+        if (!dock || dock._peaDragBound) return;
+        dock._peaDragBound = true;
+
+        let dragState = null;
+        let suppressNextClick = false;
+
+        dock.addEventListener('click', (ev) => {
+            if (suppressNextClick) {
+                suppressNextClick = false;
+                ev.preventDefault();
+                ev.stopPropagation();
+            }
+        }, true);
+
+        dock.addEventListener('pointerdown', (ev) => {
+            if (!isDockMinimized) return;
+            if (ev.button !== undefined && ev.button !== 0) return;
+            const rect = dock.getBoundingClientRect();
+            const vw = window.innerWidth || document.documentElement.clientWidth || 0;
+            const vh = window.innerHeight || document.documentElement.clientHeight || 0;
+            dragState = {
+                pointerId: ev.pointerId,
+                startX: ev.clientX,
+                startY: ev.clientY,
+                startRight: Math.max(8, vw - rect.right),
+                startBottom: Math.max(12, vh - rect.bottom),
+                width: rect.width || 210,
+                height: rect.height || 42,
+                moved: false
+            };
+        }, { passive: true });
+
+        window.addEventListener('pointermove', (ev) => {
+            if (!dragState || ev.pointerId !== dragState.pointerId || !isDockMinimized) return;
+            const dx = ev.clientX - dragState.startX;
+            const dy = ev.clientY - dragState.startY;
+            if (!dragState.moved && Math.hypot(dx, dy) < 7) return;
+            dragState.moved = true;
+            const vw = window.innerWidth || document.documentElement.clientWidth || 0;
+            const vh = window.innerHeight || document.documentElement.clientHeight || 0;
+            const nextRight = Math.round(Math.max(8, Math.min(Math.max(8, vw - dragState.width - 8), dragState.startRight - dx)));
+            const nextBottom = Math.round(Math.max(12, Math.min(Math.max(12, vh - dragState.height - 12), dragState.startBottom - dy)));
+            userManualDockPos = {
+                rightPx: nextRight,
+                bottomPx: nextBottom,
+                temporaryForModal: Boolean(lastActiveModalSignature)
+            };
+            dock.style.transition = 'none';
+            dock.style.right = `${nextRight}px`;
+            dock.style.bottom = `${nextBottom}px`;
+        }, { passive: true });
+
+        const finishDrag = (ev) => {
+            if (!dragState || (ev.pointerId !== undefined && ev.pointerId !== dragState.pointerId)) return;
+            if (dragState.moved) {
+                suppressNextClick = true;
+                setTimeout(() => { suppressNextClick = false; }, 220);
+            }
+            dock.style.transition = '';
+            dragState = null;
+        };
+        window.addEventListener('pointerup', finishDrag, { passive: true });
+        window.addEventListener('pointercancel', finishDrag, { passive: true });
+    }
+
     function scheduleScreenStateCheck(fromTrustedUserAction = false) {
         if (screenCheckRafPending) return;
         screenCheckRafPending = true;
         const run = () => {
             screenCheckRafPending = false;
+            syncVoiceDockModalClearance();
             evaluateDetectedScreenChange(fromTrustedUserAction);
         };
         if (typeof requestAnimationFrame === 'function') {
@@ -5837,6 +6240,10 @@
             }, { passive: true, capture: true });
         });
 
+        ['resize', 'orientationchange'].forEach(evName => {
+            window.addEventListener(evName, () => scheduleScreenStateCheck(false), { passive: true });
+        });
+
         if (typeof MutationObserver !== 'undefined' && document.body) {
             const obs = new MutationObserver(() => scheduleScreenStateCheck(false));
             obs.observe(document.body, { attributes: true, attributeFilter: ['class', 'style'], subtree: true });
@@ -5864,6 +6271,7 @@
         if (panel) panel.classList.toggle('hidden', isDockMinimized);
         if (fabWrap) fabWrap.classList.toggle('hidden', !isDockMinimized);
         updateVoiceDockStatusUI();
+        syncVoiceDockModalClearance();
     }
 
     function togglePeaLiveVoiceDock() {
@@ -5878,7 +6286,9 @@
         const el = document.getElementById('peaVoiceMemBadge');
         if (!el) return;
         const hasMem = Boolean(loadValidResumptionState());
-        el.textContent = hasMem ? '🧠 จำบทสนทนาต่อเนื่อง' : '✨ เซสชันใหม่';
+        const baseLabel = hasMem ? '🧠 จำบทสนทนาต่อเนื่อง' : '✨ เซสชันใหม่';
+        const wakeSuffix = (isUserSessionActive && isVoiceScreenWakeLockHeld()) ? ' • 🔆 จอไม่ดับ' : '';
+        el.textContent = baseLabel + wakeSuffix;
     }
 
     function buildQuickTopicButtonsHtml(acc) {
@@ -6040,6 +6450,7 @@
         });
 
         updateMemoryBadgeUI();
+        syncVoiceDockModalClearance();
     }
 
     function syncRuntimeAuthAndGroupChanges() {
@@ -6134,7 +6545,7 @@
 
         const dock = document.createElement('div');
         dock.id = 'peaLiveVoiceDock';
-        dock.className = 'fixed bottom-3 right-3 z-[1490] max-w-[calc(100vw-1.25rem)] select-none';
+        dock.className = 'fixed bottom-3 right-3 z-[1490] max-w-[calc(100vw-1.25rem)] select-none transition-[bottom,right] duration-150 ease-out touch-none';
         dock.innerHTML = `
             <div id="peaVoiceFloatingBar" class="flex items-center gap-1.5 bg-gradient-to-r from-fuchsia-700 via-rose-600 to-indigo-800 text-white px-3 py-2 rounded-full shadow-2xl border-2 border-white/40 backdrop-blur-md">
                 <button type="button" onclick="togglePeaLiveVoiceDock()" class="flex items-center gap-2 text-left min-w-0">
@@ -6150,7 +6561,7 @@
                 <button id="peaVoiceMiniStopBtn" type="button" onclick="stopPeaLiveVoiceSession(false)" title="จบการสนทนา" class="hidden px-2 py-1 rounded-full bg-rose-950/80 hover:bg-rose-900 text-[10px] font-extrabold border border-rose-300/50">หยุด</button>
             </div>
 
-            <div id="peaVoiceExpandedCard" class="hidden w-[340px] sm:w-[370px] max-w-[calc(100vw-1.25rem)] bg-slate-900/95 text-white rounded-3xl shadow-2xl border-2 border-pink-400/60 backdrop-blur-xl overflow-hidden">
+            <div id="peaVoiceExpandedCard" class="hidden w-[340px] sm:w-[370px] max-w-[calc(100vw-1.25rem)] bg-slate-900/95 text-white rounded-3xl shadow-2xl border-2 border-pink-400/60 backdrop-blur-xl overflow-hidden touch-auto">
                 <div class="px-4 py-3 bg-gradient-to-r from-fuchsia-700 via-pink-600 to-indigo-800 flex items-center justify-between gap-2">
                     <div class="min-w-0">
                         <div class="flex items-center gap-1.5 flex-wrap">
@@ -6206,14 +6617,17 @@
             </div>
         `;
         document.body.appendChild(dock);
+        bindFloatingDockDragSupport(dock);
         bindLiveDomScreenWatcher();
         updateVoiceDockStatusUI();
+        syncVoiceDockModalClearance();
 
         if (!stateMonitorInterval) {
             stateMonitorInterval = setInterval(() => {
                 bindCoreRealtimeEventsIfNeeded();
                 attachIframeScreenHooksIfNeeded();
                 syncRuntimeAuthAndGroupChanges();
+                syncVoiceDockModalClearance();
             }, 1800);
         }
     }
@@ -6239,6 +6653,14 @@
     window.__peaVoiceGetDeclaredToolNames = () => (buildVoiceToolsDeclaration()?.[0]?.functionDeclarations || []).map(d => d.name);
     window.__peaVoiceBuildFullPresentationPrompt = buildAutoFullPresentationPrompt;
     window.__peaVoiceDetectScreen = detectCurrentVisibleScreenState;
+    window.__peaVoiceGetWakeLockState = () => ({
+        isUserSessionActive,
+        active: isVoiceScreenWakeLockHeld(),
+        mode: (voiceWakeLockSentinel && voiceWakeLockSentinel.released === false)
+            ? 'native_wakelock'
+            : ((voiceWakeLockFallbackVideo && !voiceWakeLockFallbackVideo.paused) ? 'canvas_video_fallback' : 'none'),
+        supported: Boolean(typeof navigator !== 'undefined' && navigator.wakeLock && typeof navigator.wakeLock.request === 'function')
+    });
 
     window.addEventListener('storage', (ev) => {
         if (!ev.key || ev.key === 'elec_app_logged_in' || ev.key === 'elec_app_current_group' || ev.key === 'elec_app_current_role' || ev.key === 'gemini_api_key' || ev.key.startsWith(SHARED_GROUP_AI_KEY_PREFIX)) {
@@ -6255,6 +6677,7 @@
 
     window.addEventListener('pagehide', () => {
         try {
+            releaseVoiceScreenWakeLock();
             exitVoiceActivatedSimModeIfNeeded();
             restoreTab1DemoBackupIfNeeded();
             closeVoiceOpenedPmDraftOnly();
@@ -6276,4 +6699,4 @@
         ensureTab1ManualEditGuardBound();
     }
 })();
-// ==================== จบไฟล์ pea-live-voice.js (v3.2.0 ครบสมบูรณ์ 100%) ====================
+// ==================== จบไฟล์ pea-live-voice.js (v3.2.3 ครบสมบูรณ์ 100%) ====================
