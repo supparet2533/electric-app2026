@@ -656,6 +656,7 @@
     }
 
     // อ่านข้อมูลผังจริงผ่าน rawGetFault เสมอ เพื่อไม่ให้สวิตช์ที่ถูกจำลองปลดในโหมดซ้อมพ่วงไฟ (simSandbox) มาขวางเส้นวัดระยะฟอลต์
+    // ยกเว้นกรณีสาขายังไม่มีหมุดผังจริงเลย (0 จุด) และอยู่ในโหมดสาธิต simSandbox ให้ดึงชุดอุปกรณ์สาธิตใน Sandbox มาชี้เป้าจำลองได้
     function getVisibleScadaPins() {
         const Core = window.PeaCore;
         let rawPins = [], delMap = {};
@@ -664,9 +665,8 @@
             const delRaw = rawGetFault(STORAGE_KEY_DELETED);
             delMap = JSON.parse(delRaw || '{}');
         } catch (e) {}
-        if (!Array.isArray(rawPins)) return [];
         const scopeKey = getCurrentScopeKey();
-        return rawPins.filter((p) => {
+        const filterScoped = (list) => (Array.isArray(list) ? list : []).filter((p) => {
             if (!p?.id || isNaN(parseFloat(p.lat)) || isNaN(parseFloat(p.lon))) return false;
             const delIso = delMap[p.id] || Core?.ramIndex?.delPinsObj?.[p.id];
             if (delIso) {
@@ -677,6 +677,14 @@
             if (scopeKey === '__ADMIN_ALL__') return true;
             return getPinOwnerGroup(p) === scopeKey;
         });
+        const realScoped = filterScoped(rawPins);
+        if (realScoped.length > 0) return realScoped;
+        if (Core?.simSandbox?.active && Core.simSandbox.workingJson) {
+            try {
+                return filterScoped(JSON.parse(Core.simSandbox.workingJson || '[]'));
+            } catch (e) {}
+        }
+        return [];
     }
 
     function isNodeTTap(pin, allPins) {
