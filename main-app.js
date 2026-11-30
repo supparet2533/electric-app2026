@@ -43,6 +43,18 @@
     let isExplicitLeftBrowserAction = false;
     let scadaBridgeChannel = null;
 
+    function getMainCommandHeaderEl() {
+        return document.getElementById('mainCommandHeader') ||
+            document.querySelector('#mainAppContent > div:not(#leftLogoPanel) > .bg-gradient-to-r');
+    }
+
+    function getMainHeaderActionBtnsEl() {
+        return document.getElementById('mainHeaderActionBtns') ||
+            document.querySelector('button[onclick="openBackupModal()"]')?.parentElement ||
+            getMainCommandHeaderEl()?.querySelector('.flex.items-center.gap-1\\.5.shrink-0') ||
+            null;
+    }
+
     let editingFaultId = null;
     let editingOutageId = null;
     let isTimeManuallyEdited = false;
@@ -808,7 +820,7 @@
         let banner = document.getElementById('viewerReadOnlyBanner');
         if (viewer) {
             if (!banner) {
-                const header = document.querySelector('#mainAppContent .bg-gradient-to-r');
+                const header = getMainCommandHeaderEl();
                 if (header) {
                     banner = document.createElement('div');
                     banner.id = 'viewerReadOnlyBanner';
@@ -1096,7 +1108,7 @@
             existing?.remove();
             return;
         }
-        const header = document.querySelector('#mainAppContent .bg-gradient-to-r');
+        const header = getMainCommandHeaderEl();
         if (!header) return;
 
         let bar = existing;
@@ -1596,7 +1608,7 @@
     // 4. ระบบตรวจสอบสถานะผู้ใช้งานออนไลน์เรียลไทม์ (เฉพาะ Admin)
     // ========================================================================
     function injectOnlineHeaderButton() {
-        const headerBtnGroup = document.querySelector('#mainAppContent .bg-gradient-to-r .flex.items-center.gap-1\\.5.shrink-0');
+        const headerBtnGroup = getMainHeaderActionBtnsEl();
         if (!headerBtnGroup) return;
 
         let btn = document.getElementById('onlineUsersBtn');
@@ -4078,7 +4090,7 @@
     }
 
     function injectMonthlyResetHeaderButton() {
-        const hdr = document.querySelector('#mainAppContent .bg-gradient-to-r .flex.items-center.gap-1\\.5.shrink-0');
+        const hdr = getMainHeaderActionBtnsEl();
         if (!hdr) return;
         let btn = document.getElementById('monthlyResetHeaderBtn');
         if (!btn) {
@@ -4136,7 +4148,7 @@
             return;
         }
 
-        const header = document.querySelector('#mainAppContent .bg-gradient-to-r');
+        const header = getMainCommandHeaderEl();
         if (!header) return;
 
         let bar = existing;
@@ -5700,7 +5712,7 @@
     }
 
     function injectCloudManagerHeaderButton() {
-        const hdr = document.querySelector('#mainAppContent .bg-gradient-to-r .flex.items-center.gap-1\\.5.shrink-0'); if (!hdr) return;
+        const hdr = getMainHeaderActionBtnsEl(); if (!hdr) return;
         let btn = document.getElementById('cloudDataManageBtn');
         if (!btn) {
             btn = document.createElement('button'); btn.type = 'button'; btn.id = 'cloudDataManageBtn'; btn.onclick = openBackupModal;
