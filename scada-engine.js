@@ -388,11 +388,13 @@
         return Math.max(0, Number(brkSource.nearKm) + offsetFromNearKm);
     }
 
-    function matchesPinSearchKeyword(pin, kwLower) {
+    function matchesPinSearchKeyword(pin, kwLower, allPinsOpt = null) {
         if (!kwLower) return true;
         if (!pin) return false;
         const nd = pin.scadaNode || {};
-        const hay = `${pin.name || ''} ${pin.note || ''} ${nd.id || ''} ${nd.fd || ''} ${nd.t || ''} ${nd.lk || ''} ${nd.loto || ''} ${Number(pin.lat).toFixed(5)}, ${Number(pin.lon).toFixed(5)}`.toLowerCase();
+        const selfTag = derivePinSelfShortCodeScada(pin.id, allPinsOpt);
+        const tapId = isPinTTap(pin, allPinsOpt) ? buildDefaultTTapNodeIdScada(pin, allPinsOpt) : '';
+        const hay = `${pin.name || ''} ${pin.name || ''}#${selfTag} #${selfTag} ${tapId} ${pin.note || ''} ${nd.id || ''} ${nd.fd || ''} ${nd.t || ''} ${nd.lk || ''} ${nd.loto || ''} ${Number(pin.lat).toFixed(5)}, ${Number(pin.lon).toFixed(5)}`.toLowerCase();
         return hay.includes(kwLower);
     }
 
@@ -425,6 +427,67 @@
         return new Date(Math.max(Date.now(), prevMax > 0 ? prevMax + extraOffsetMs : 0)).toISOString();
     }
 
+    const PIN_SELF_TAG_CHARS_SCADA = '23456789ABCDEFGHJKLMNPQRSTUVWXYZ';
+    function hashPinIdFnv32Scada(rawId) {
+        const s = String(rawId || '');
+        let h = 0x811c9dc5;
+        for (let i = 0; i < s.length; i++) {
+            h ^= s.charCodeAt(i);
+            h = Math.imul(h, 0x01000193);
+        }
+        return h >>> 0;
+    }
+    function encodeSelfTag32Scada(num) {
+        let n = num >>> 0, out = '';
+        for (let i = 0; i < 4; i++) {
+            out = PIN_SELF_TAG_CHARS_SCADA[n & 31] + out;
+            n >>>= 5;
+        }
+        return out;
+    }
+    function derivePinSelfShortCodeScada(pinId, allPinsOpt = null) {
+        const pid = String(pinId || '').trim();
+        if (!pid) return '0000';
+        const baseHash = hashPinIdFnv32Scada(pid);
+        if (!Array.isArray(allPinsOpt) || allPinsOpt.length <= 1) {
+            return encodeSelfTag32Scada(baseHash);
+        }
+        const sorted = allPinsOpt.filter(p => p && p.id).slice().sort((a, b) => String(a.id).localeCompare(String(b.id)));
+        const used = new Set();
+        for (const p of sorted) {
+            const curId = String(p.id);
+            const h = hashPinIdFnv32Scada(curId);
+            let step = 0;
+            let tag = encodeSelfTag32Scada(h);
+            while (used.has(tag) && step < 1024) {
+                step++;
+                tag = encodeSelfTag32Scada((h + step * 2654435761) >>> 0);
+            }
+            used.add(tag);
+            if (curId === pid) return tag;
+        }
+        return encodeSelfTag32Scada(baseHash);
+    }
+    function extractCleanFeederForTapScada(pin) {
+        const fromNode = String(pin?.scadaNode?.fd || '').trim().toUpperCase().replace(/[^A-Z0-9_-]/g, '');
+        if (fromNode && fromNode !== 'LINE') return fromNode;
+        const m = String(pin?.name || '').match(/T-Tap\s*\(\s*([A-Za-z0-9_-]+)\s*\)/i);
+        if (m && m[1] && m[1].toUpperCase() !== 'LINE') return m[1].toUpperCase();
+        return '';
+    }
+    function buildDefaultTTapNodeIdScada(pin, allPinsOpt = null) {
+        const rawExisting = String(pin?.scadaNode?.id || '').trim();
+        if (rawExisting && !/^(?:•\s*)?t-tap\b/i.test(rawExisting)) {
+            const collides = Array.isArray(allPinsOpt) && allPinsOpt.some(other =>
+                other && other.id !== pin.id && String(other.scadaNode?.id || '').trim().toLowerCase() === rawExisting.toLowerCase()
+            );
+            if (!collides) return rawExisting;
+        }
+        const fd = extractCleanFeederForTapScada(pin);
+        const shortTag = derivePinSelfShortCodeScada(pin?.id || '', allPinsOpt);
+        return fd ? `${fd}-TAP-${shortTag}` : `TAP-${shortTag}`;
+    }
+
     function compactEquipPinForStorage(pin) {
         if (!pin || typeof pin !== 'object') return null;
         const lat = Number(parseFloat(pin.lat).toFixed(6)), lon = Number(parseFloat(pin.lon).toFixed(6));
@@ -446,16 +509,26 @@
         }
         if (pin.ownerUser) out.ownerUser = String(pin.ownerUser).trim();
         if (pin.updatedBy) out.updatedBy = String(pin.updatedBy).trim();
-        if (pin.isTTap || pin.scadaNode?.t === 'TAP') out.isTTap = true;
+        const rawExplicitType = String(pin.scadaNode?.t || '').trim().toUpperCase();
+        const inferredTap = (!rawExplicitType || rawExplicitType === 'TAP' || rawExplicitType === 'PIN') && (
+            pin.isTTap === true
+            || rawExplicitType === 'TAP'
+            || /^(?:•\s*)?t-tap\b|จุดแทป|แทปสาย|แทปกลางสาย|หมุดแทป/i.test(`${out.name} ${noteStr}`)
+            || (Array.isArray(pin.scadaLines) && pin.scadaLines.some(l => l && (l._ttapTrunk || l._ttapFromId)))
+        );
+        if (inferredTap) out.isTTap = true;
         if (pin.scadaNode && typeof pin.scadaNode === 'object') {
-            const rawT = String(pin.scadaNode.t || 'VS').toUpperCase();
-            const normT = rawT === 'CB' ? 'RC' : (VALID_SCADA_NODE_TYPES.has(rawT) ? rawT : 'VS');
+            const rawT = String(pin.scadaNode.t || (inferredTap ? 'TAP' : 'VS')).toUpperCase();
+            const normT = rawT === 'CB' ? 'RC' : (VALID_SCADA_NODE_TYPES.has(rawT) ? rawT : (inferredTap ? 'TAP' : 'VS'));
             const normSt = isSwitchableScadaType(normT)
                 ? ((pin.scadaNode.st === 'O' || pin.scadaNode.st === 'F') ? pin.scadaNode.st : 'C')
                 : 'C';
             const sn = { t: normT, st: normSt, col: normHex(pin.scadaNode.col) || PIN_KEY_TO_HEX[out.pinColor] || '#10b981' };
             if (pin.scadaNode.id) sn.id = String(pin.scadaNode.id).trim();
             if (pin.scadaNode.fd) sn.fd = String(pin.scadaNode.fd).trim().toUpperCase();
+            if (normT === 'TAP' && (!sn.id || /^(?:•\s*)?t-tap\b/i.test(sn.id))) {
+                sn.id = buildDefaultTTapNodeIdScada({ ...out, scadaNode: sn });
+            }
             if (pin.scadaNode.lk) sn.lk = String(pin.scadaNode.lk).trim();
             if (pin.scadaNode.loto && String(pin.scadaNode.loto).trim()) {
                 sn.loto = String(pin.scadaNode.loto).trim();
@@ -464,6 +537,16 @@
             }
             if (pin.scadaNode.swBy) sn.swBy = String(pin.scadaNode.swBy).trim();
             if (pin.scadaNode.swAt) sn.swAt = String(pin.scadaNode.swAt).trim();
+            out.scadaNode = sn;
+        } else if (inferredTap) {
+            const fdGuess = extractCleanFeederForTapScada(out);
+            const sn = {
+                t: 'TAP',
+                st: 'C',
+                col: PIN_KEY_TO_HEX[out.pinColor] || '#10b981',
+                ...(fdGuess ? { fd: fdGuess } : {})
+            };
+            sn.id = buildDefaultTTapNodeIdScada({ ...out, scadaNode: sn });
             out.scadaNode = sn;
         }
         if (Array.isArray(pin.scadaLines) && pin.scadaLines.length > 0) {
@@ -965,7 +1048,17 @@
             if (validLines.length > 0) pin.scadaLines = validLines;
             else delete pin.scadaLines;
         });
-        return Array.from(byId.values());
+        const dedupArr = Array.from(byId.values());
+        dedupArr.forEach(pin => {
+            if (isPinTTap(pin, dedupArr)) {
+                pin.isTTap = true;
+                if (!pin.scadaNode || typeof pin.scadaNode !== 'object') {
+                    pin.scadaNode = { t: 'TAP', st: 'C', col: PIN_KEY_TO_HEX[pin.pinColor] || '#10b981' };
+                }
+                pin.scadaNode.id = buildDefaultTTapNodeIdScada(pin, dedupArr);
+            }
+        });
+        return dedupArr;
     }
 
     function loadStoredLabeledPlaces() {
@@ -1695,6 +1788,8 @@
     function hideSearchEquipDropdown() { document.getElementById('searchEquipDropdown')?.classList.add('hidden'); }
 
     function onSearchEquipInputChange(rawValue) {
+        const inp = document.getElementById('searchLabeledPinInput');
+        if (inp && inp.dataset.selectedPinId) delete inp.dataset.selectedPinId;
         if (searchInputDebounceTimer) clearTimeout(searchInputDebounceTimer);
         searchInputDebounceTimer = setTimeout(() => {
             renderSearchEquipDropdown(rawValue);
@@ -1710,7 +1805,10 @@
 
     function clearSearchEquipInput() {
         const inp = document.getElementById('searchLabeledPinInput');
-        if (inp) inp.value = '';
+        if (inp) {
+            inp.value = '';
+            delete inp.dataset.selectedPinId;
+        }
         hideSearchEquipDropdown();
         renderLabeledPlacesList(true);
         restoreMapFloatingUiIfNoPopup();
@@ -1725,12 +1823,13 @@
 
         const startCoord = (window.isGpsTrackingEnabled && window.lastKnownTechCoords) ? window.lastKnownTechCoords : null;
         const matched = visible.map(p => {
-            if (!matchesPinSearchKeyword(p, kw)) return null;
+            if (!matchesPinSearchKeyword(p, kw, visible)) return null;
             const nm = String(p.name || '').toLowerCase();
             const scId = String(p.scadaNode?.id || '').toLowerCase();
             const scFd = String(p.scadaNode?.fd || '').toLowerCase();
+            const selfTag = derivePinSelfShortCodeScada(p.id, visible).toLowerCase();
             const roadKm = startCoord ? Math.max(0.1, calcHaversineKm(startCoord.lat, startCoord.lon, p.lat, p.lon) * 1.35) : null;
-            const score = (scId === kw || nm.startsWith(kw) || scId.startsWith(kw)) ? 1 : ((nm.includes(kw) || scId.includes(kw) || scFd.includes(kw)) ? 2 : 3);
+            const score = (scId === kw || `#${selfTag}` === kw || `${nm}#${selfTag}` === kw || nm.startsWith(kw) || scId.startsWith(kw)) ? 1 : ((nm.includes(kw) || scId.includes(kw) || scFd.includes(kw)) ? 2 : 3);
             return { ...p, roadKm, score };
         }).filter(Boolean).sort((a, b) => (a.score - b.score) || ((a.roadKm !== null && b.roadKm !== null) ? (a.roadKm - b.roadKm) : String(a.name || '').localeCompare(String(b.name || ''), 'th'))).slice(0, 12);
 
@@ -1741,7 +1840,8 @@
                 const th = getPinColorTheme(getEffectivePinColorKey(it));
                 const safeId = escScadaJsAttr(it.id);
                 const nd = it.scadaNode || {};
-                const idBadge = nd.id ? `<span class="bg-slate-800 text-amber-300 text-[10px] font-mono font-bold px-1.5 py-0.5 rounded ml-1">ID ${highlightKeywordHtml(nd.id, kw)}</span>` : '';
+                const selfCode = nd.id || `#${derivePinSelfShortCodeScada(it.id, visible)}`;
+                const idBadge = `<span class="bg-slate-800 text-amber-300 text-[10px] font-mono font-bold px-1.5 py-0.5 rounded ml-1">ID ${highlightKeywordHtml(selfCode, kw)}</span>`;
                 const fdBadge = nd.fd ? `<span class="bg-teal-50 text-teal-800 border border-teal-200 text-[10px] font-bold px-1.5 py-0.5 rounded ml-1">${highlightKeywordHtml(nd.fd, kw)}</span>` : '';
                 const grpBadge = isAdminGlobalScope() ? `<span class="bg-indigo-50 text-indigo-800 border border-indigo-200 text-[9.5px] font-bold px-1.5 py-0.5 rounded ml-1">${escapeHtmlStr(getPinOwnerGroup(it))}</span>` : '';
                 const lotoBadge = isPinLotoLocked(it) ? '<span class="bg-red-600 text-white text-[9px] font-extrabold px-1.5 py-0.5 rounded ml-1">🔒 ห้ามสับ</span>' : '';
@@ -1755,11 +1855,14 @@
         const target = labeledPlaces.find(p => p.id === placeId && canCurrentUserSeeEquipPin(p));
         if (!target) return;
         const inp = document.getElementById('searchLabeledPinInput');
-        if (inp) inp.value = target.name;
+        if (inp) {
+            inp.value = target.scadaNode?.id || target.name;
+            inp.dataset.selectedPinId = target.id;
+        }
         hideSearchEquipDropdown();
         renderLabeledPlacesList(true);
         focusSinglePinOnMap(target.id);
-        showToast(`🎯 เลือกอุปกรณ์: ${target.name}`);
+        showToast(`🎯 เลือกอุปกรณ์: ${target.name}${target.scadaNode?.id ? ` [${target.scadaNode.id}]` : ''}`);
     }
 
     function buildEquipPinShareText(place) {
@@ -2740,12 +2843,28 @@
     // ========================================================================
     function isAnyEditModeActive() { return Boolean(scadaSettings.drawActive || moveState.active || pinMoveState.active); }
 
+    function refreshScadaTooltipPositionsNow() {
+        if (!markersLayer) return;
+        const runUpdate = () => {
+            if (!markersLayer) return;
+            markersLayer.eachLayer(ly => {
+                try { ly.getTooltip?.()?._updatePosition?.(); } catch (e) {}
+            });
+        };
+        runUpdate();
+        if (typeof requestAnimationFrame === 'function') requestAnimationFrame(runUpdate);
+    }
+
     function updatePinTooltipsVisibilityByZoom() {
         const mapEl = document.getElementById('labeledInteractiveMap'), btn = document.getElementById('togglePinNamesBtn');
         if (!mapEl) return;
         if (!showAllPinLabels) { mapEl.classList.add('hide-pin-tooltips'); if (btn) btn.textContent = '🏷️ ชื่อรหัส: ปิด'; return; }
         const curZoom = leafletMap ? leafletMap.getZoom() : 12;
-        mapEl.classList.toggle('hide-pin-tooltips', curZoom < AUTO_LABEL_MIN_ZOOM);
+        const hideTips = curZoom < AUTO_LABEL_MIN_ZOOM;
+        mapEl.classList.toggle('hide-pin-tooltips', hideTips);
+        if (!hideTips && !mapEl.classList.contains('scada-zoom-animating')) {
+            refreshScadaTooltipPositionsNow();
+        }
         if (btn) btn.textContent = curZoom >= AUTO_LABEL_MIN_ZOOM ? `🏷️ ชื่อรหัส: แสดง (ซูม ${curZoom})` : '🏷️ ชื่อรหัส: อัตโนมัติ (ซูม ≥15)';
     }
 
@@ -2912,7 +3031,10 @@
         leafletMap.on('zoomend', () => {
             jumperPreviewLayer?.clearLayers(); updatePinTooltipsVisibilityByZoom();
             syncLodAndViewportMarkersNow(); scheduleUnifiedScadaRefresh();
-            zoomAnimClearTimer = setTimeout(() => mapContainer.classList.remove('scada-zoom-animating'), 80);
+            zoomAnimClearTimer = setTimeout(() => {
+                mapContainer.classList.remove('scada-zoom-animating');
+                if (!mapContainer.classList.contains('hide-pin-tooltips')) refreshScadaTooltipPositionsNow();
+            }, 80);
         });
         leafletMap.on('moveend', scheduleLodViewportSync);
         leafletMap.on('mousemove', (e) => renderLiveDrawCrossoverPreview(e.latlng));
@@ -2977,8 +3099,10 @@
     function buildPinPopupBaseHtml(place) {
         const safeId = escScadaJsAttr(place.id), lat = Number(place.lat).toFixed(6), lon = Number(place.lon).toFixed(6);
         const th = getPinColorTheme(getEffectivePinColorKey(place)), dueHtml = buildDueScheduleBadgeHtml(place);
+        const selfNodeId = String(place.scadaNode?.id || '').trim();
+        const selfIdHtml = selfNodeId ? ` <span class="inline-block bg-slate-800 text-amber-300 text-[10px] font-mono font-bold px-1.5 py-0.5 rounded align-middle">รหัส ${escapeHtmlStr(selfNodeId)}</span>` : '';
         const quickColors = ALL_PIN_COLOR_KEYS.map(k => `<button type="button" onclick="quickChangeSinglePinColor('${safeId}', '${k}')" class="text-sm leading-none hover:scale-125 transition" title="เปลี่ยนเฉพาะสีหมุด">${PIN_COLOR_THEMES[k].dot}</button>`).join('');
-        return `<div style="font-family:'Prompt',sans-serif;min-width:245px;" class="space-y-1.5 text-xs"><div class="flex items-center justify-between gap-1"><span class="bg-teal-100 text-teal-800 text-[10px] font-bold px-2 py-0.5 rounded">🏢 ${escapeHtmlStr(getPinOwnerGroup(place))}</span><div class="flex items-center gap-2"><button type="button" onclick="copyEquipPinToClipboard('${safeId}')" style="color:#4f46e5;font-weight:700;font-size:11px;">📋 คัดลอก</button><button type="button" onclick="shareEquipPinToLine('${safeId}')" style="color:#00B900;font-weight:700;font-size:11px;">💬 แชร์ LINE</button><button type="button" onclick="openEquipPinModal('${safeId}')" class="equip-real-edit-btn" style="color:#0f766e;font-weight:700;font-size:11px;">✏️ แก้ไข</button></div></div><div class="font-bold text-slate-900 text-sm break-words">${th.dot} ⚡ ${escapeHtmlStr(place.name)}</div>${dueHtml ? `<div>${dueHtml}</div>` : ''}${place.note ? `<div class="text-slate-600 text-[11px] break-words">${escapeHtmlStr(place.note)}</div>` : ''}<div class="text-[10px] text-slate-400">${lat}, ${lon}</div><div class="equip-color-quick-row flex items-center justify-between bg-slate-100 px-2 py-1 rounded-lg"><span class="text-[10px] font-bold text-slate-600">🎨 เฉพาะสีหมุด:</span><div class="flex items-center gap-1">${quickColors}</div></div><div class="pt-1 flex gap-1"><button type="button" onclick="startLabeledPlaceNavigation('${safeId}', false)" style="background:#0d9488;color:#fff;padding:5px 8px;border-radius:8px;font-weight:700;font-size:11px;flex:1;">🚗 เริ่มเดินทาง</button><button type="button" onclick="startLabeledPlaceNavigation('${safeId}', true)" style="background:#2563eb;color:#fff;padding:5px 8px;border-radius:8px;font-weight:700;font-size:11px;flex:1;">🗺️ นำทาง Maps</button></div></div>`;
+        return `<div style="font-family:'Prompt',sans-serif;min-width:245px;" class="space-y-1.5 text-xs"><div class="flex items-center justify-between gap-1"><span class="bg-teal-100 text-teal-800 text-[10px] font-bold px-2 py-0.5 rounded">🏢 ${escapeHtmlStr(getPinOwnerGroup(place))}</span><div class="flex items-center gap-2"><button type="button" onclick="copyEquipPinToClipboard('${safeId}')" style="color:#4f46e5;font-weight:700;font-size:11px;">📋 คัดลอก</button><button type="button" onclick="shareEquipPinToLine('${safeId}')" style="color:#00B900;font-weight:700;font-size:11px;">💬 แชร์ LINE</button><button type="button" onclick="openEquipPinModal('${safeId}')" class="equip-real-edit-btn" style="color:#0f766e;font-weight:700;font-size:11px;">✏️ แก้ไข</button></div></div><div class="font-bold text-slate-900 text-sm break-words">${th.dot} ⚡ ${escapeHtmlStr(place.name)}${selfIdHtml}</div>${dueHtml ? `<div>${dueHtml}</div>` : ''}${place.note ? `<div class="text-slate-600 text-[11px] break-words">${escapeHtmlStr(place.note)}</div>` : ''}<div class="text-[10px] text-slate-400">${lat}, ${lon}</div><div class="equip-color-quick-row flex items-center justify-between bg-slate-100 px-2 py-1 rounded-lg"><span class="text-[10px] font-bold text-slate-600">🎨 เฉพาะสีหมุด:</span><div class="flex items-center gap-1">${quickColors}</div></div><div class="pt-1 flex gap-1"><button type="button" onclick="startLabeledPlaceNavigation('${safeId}', false)" style="background:#0d9488;color:#fff;padding:5px 8px;border-radius:8px;font-weight:700;font-size:11px;flex:1;">🚗 เริ่มเดินทาง</button><button type="button" onclick="startLabeledPlaceNavigation('${safeId}', true)" style="background:#2563eb;color:#fff;padding:5px 8px;border-radius:8px;font-weight:700;font-size:11px;flex:1;">🗺️ นำทาง Maps</button></div></div>`;
     }
 
     function refreshOpenPinPopupIfNeeded() {
@@ -3172,11 +3296,27 @@
 
     function focusMapOnSearchMatch() {
         hideSearchEquipDropdown();
-        const kw = (document.getElementById('searchLabeledPinInput')?.value || '').trim().toLowerCase();
+        const inp = document.getElementById('searchLabeledPinInput');
+        const kw = (inp?.value || '').trim().toLowerCase();
         const branchPins = labeledPlaces.filter(canCurrentUserSeeEquipPin);
-        const matches = filterBranchPinsByActiveFeeder(branchPins).filter(p => (currentPinColorFilter === 'all' || getEffectivePinColorKey(p) === currentPinColorFilter) && matchesPinSearchKeyword(p, kw));
+        const selId = inp?.dataset?.selectedPinId || '';
+        if (selId) {
+            const exactBySelId = branchPins.find(p => p.id === selId);
+            if (exactBySelId && (!kw || matchesPinSearchKeyword(exactBySelId, kw, branchPins))) {
+                focusSinglePinOnMap(exactBySelId.id);
+                showToast(`🎯 พบอุปกรณ์: ${exactBySelId.name}${exactBySelId.scadaNode?.id ? ` [${exactBySelId.scadaNode.id}]` : ''}`);
+                return;
+            }
+        }
+        const matches = filterBranchPinsByActiveFeeder(branchPins).filter(p => (currentPinColorFilter === 'all' || getEffectivePinColorKey(p) === currentPinColorFilter) && matchesPinSearchKeyword(p, kw, branchPins));
         if (matches.length === 0) return showToast('⚠️ ไม่พบรหัสอุปกรณ์หรือเลข SCADA ID ที่ค้นหาในหมวด/วงจรนี้');
         if (window.innerWidth < 1024 && !isMapFullscreen) document.getElementById('labeledInteractiveMap')?.scrollIntoView({ behavior: 'smooth', block: 'center' });
+        const exactByNodeId = matches.filter(p => String(p.scadaNode?.id || '').trim().toLowerCase() === kw);
+        if (exactByNodeId.length === 1) {
+            focusSinglePinOnMap(exactByNodeId[0].id);
+            showToast(`🎯 พบอุปกรณ์: ${exactByNodeId[0].name} [${exactByNodeId[0].scadaNode.id}]`);
+            return;
+        }
         if (matches.length === 1) { focusSinglePinOnMap(matches[0].id); showToast(`🎯 พบอุปกรณ์: ${matches[0].name}`); }
         else { renderMarkersOnMap(matches, true, false); showToast(`🗺️ แสดงผลการค้นหาบนแผนที่ ${matches.length} จุด`); }
     }
@@ -3242,14 +3382,17 @@
         const container = document.getElementById('labeledPlacesCardsContainer'), summaryEl = document.getElementById('labeledListSummaryText');
         if (!container) return;
 
-        const kw = (document.getElementById('searchLabeledPinInput')?.value || '').trim().toLowerCase();
+        const searchInpEl = document.getElementById('searchLabeledPinInput');
+        const kw = (searchInpEl?.value || '').trim().toLowerCase();
+        const selectedPinId = kw ? (searchInpEl?.dataset?.selectedPinId || '') : '';
         const sortBy = document.getElementById('sortLabeledPinsSelect')?.value || 'nearest';
         const startCoord = (window.isGpsTrackingEnabled && window.lastKnownTechCoords) ? window.lastKnownTechCoords : null;
 
+        const hasExactSelectedInPool = Boolean(selectedPinId && visiblePins.some(p => p.id === selectedPinId && matchesPinSearchKeyword(p, kw, visiblePins)));
         const kwFiltered = visiblePins.map(p => {
             const roadKm = startCoord ? Math.max(0.1, calcHaversineKm(startCoord.lat, startCoord.lon, p.lat, p.lon) * 1.35) : null;
             return { ...p, effectiveColor: getEffectivePinColorKey(p), roadKm, estMin: roadKm !== null ? Math.max(1, Math.round((roadKm / 45) * 60)) : null };
-        }).filter(p => matchesPinSearchKeyword(p, kw));
+        }).filter(p => hasExactSelectedInPool ? (p.id === selectedPinId) : matchesPinSearchKeyword(p, kw, visiblePins));
 
         const counts = { all: kwFiltered.length, green: 0, yellow: 0, orange: 0, red: 0, blue: 0, purple: 0, brown: 0 };
         kwFiltered.forEach(p => { if (counts[p.effectiveColor] !== undefined) counts[p.effectiveColor]++; });
@@ -4620,11 +4763,13 @@
                 ...(e.customSingleCol ? { customSingleCol: 1, ...(e.customOwnerBrk ? { customOwnerBrk: e.customOwnerBrk } : {}) } : {}),
                 ...(w2.length ? { w: w2 } : {}), ...(e._ttapId ? { _ttapId: e._ttapId } : {}), _ttapFromId: chId, _ttapTrunk: true
             };
+            const tapFd = String(e.fd || '').trim().toUpperCase();
+            const tapNodeId = buildDefaultTTapNodeIdScada({ id: newId, name: `T-Tap (${tapFd || 'Line'})`, scadaNode: { fd: tapFd } }, pins);
             pins.unshift({
                 id: newId, name: `T-Tap (${e.fd || 'Line'})`, note: 'จุดแทปกลางสาย', isTTap: true, lat: bLat, lon: bLon,
                 pinColor: safeHexToPinKey(initCol), ownerGroup: ownerGrp,
                 ownerUser: localStorage.getItem('elec_app_current_user') || 'admin',
-                scadaNode: { t: 'TAP', st: 'C', col: initCol, fd: e.fd || '' }, scadaLines: [cont], updatedAt: updIso
+                scadaNode: { t: 'TAP', id: tapNodeId, st: 'C', col: initCol, fd: tapFd }, scadaLines: [cont], updatedAt: updIso
             });
             e.to = newId; e._ttapId = chId;
             if (keepSide) e.side = keepSide;
@@ -5257,15 +5402,34 @@
         const nd = pin.scadaNode || {}, normType = nd.t === 'CB' ? 'RC' : (nd.t || (isPinTTap(pin, labeledPlaces) ? 'TAP' : 'VS'));
         document.getElementById('scadaModalPinId').value = pin.id;
         document.getElementById('scadaModalPinTitle').textContent = `⚡ ${pin.name}`;
-        document.getElementById('scadaModalEquipType').value = normType;
-        document.getElementById('scadaModalIdInput').value = nd.id || '';
+        const eqSel = document.getElementById('scadaModalEquipType');
+        const idInp = document.getElementById('scadaModalIdInput');
+        if (eqSel) {
+            eqSel.value = normType;
+            if (!eqSel.__tapIdBound) {
+                eqSel.__tapIdBound = true;
+                eqSel.addEventListener('change', () => {
+                    if (eqSel.value === 'TAP' && idInp && !idInp.value.trim()) {
+                        const curPid = document.getElementById('scadaModalPinId')?.value || '';
+                        const curPin = labeledPlaces.find(p => p?.id === curPid);
+                        const fdVal = (document.getElementById('scadaModalFeederInput')?.value || '').trim().toUpperCase();
+                        if (curPin) {
+                            idInp.value = buildDefaultTTapNodeIdScada({ ...curPin, scadaNode: { ...(curPin.scadaNode || {}), fd: fdVal || curPin.scadaNode?.fd || '' } }, labeledPlaces);
+                        }
+                    }
+                });
+            }
+        }
+        if (idInp) {
+            idInp.value = nd.id || (normType === 'TAP' ? buildDefaultTTapNodeIdScada(pin, labeledPlaces) : '');
+        }
         document.getElementById('scadaModalStateSelect').value = isSwitchableScadaType(normType) ? (nd.st || 'C') : 'C';
         document.getElementById('scadaModalFeederInput').value = nd.fd || scadaSettings.activeFeeder || '';
         document.getElementById('scadaModalWarnInput').value = nd.lk || '';
         const lotoInp = document.getElementById('scadaModalLotoInput');
         if (lotoInp) lotoInp.value = nd.loto || '';
         selectScadaModalSwatch(nd.col || getPinSavedColorHex(pin));
-        if (!pin.scadaNode) autoDetectScadaFieldsFromTitle();
+        if (!pin.scadaNode && normType !== 'TAP') autoDetectScadaFieldsFromTitle();
         document.getElementById('scadaNodeConfigModal')?.classList.remove('hidden');
     }
     function closeScadaNodeModal() { document.getElementById('scadaNodeConfigModal')?.classList.add('hidden'); }
@@ -5294,9 +5458,12 @@
             if (t === 'PIN' && !id && !lk && !loto && !fd && col === PIN_KEY_TO_HEX[safeHexToPinKey(col)]) {
                 delete tg.scadaNode; delete tg.isTTap;
             } else {
+                const effId = (t === 'TAP' && (!id || /^(?:•\s*)?t-tap\b/i.test(id)))
+                    ? buildDefaultTTapNodeIdScada({ ...tg, scadaNode: { ...prevNd, fd: fd || prevNd.fd || '', id: '' } }, pins)
+                    : id;
                 const nextNd = {
                     t, st, col,
-                    ...(id ? { id } : {}),
+                    ...(effId ? { id: effId } : {}),
                     ...(fd ? { fd } : {}),
                     ...(lk ? { lk } : {})
                 };
