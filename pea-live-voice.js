@@ -1099,7 +1099,7 @@
                 ownerGroup: grp,
                 updatedAt: stamp,
                 scadaNode: { t: 'CB', st: 'C', id: 'CB-F1', fd: 'F1' },
-                scadaLines: [{ to: rc01Id, fd: 'F1', col: '#ef4444', sp: 'SAC 185', st: 'oh', w: 5 }]
+                scadaLines: [{ to: rc01Id, fd: 'F1', col: '#ef4444', sp: 'SAC 185', st: 'oh', w: [[r6(baseLat - 0.021), r6(baseLon - 0.028)], [r6(baseLat - 0.017), r6(baseLon - 0.021)]] }]
             },
             {
                 id: rc01Id,
@@ -1110,7 +1110,7 @@
                 ownerGroup: grp,
                 updatedAt: stamp,
                 scadaNode: { t: 'RC', st: 'C', id: 'RC-01', fd: 'F1' },
-                scadaLines: [{ to: vs02Id, fd: 'F1', col: '#ef4444', sp: 'SAC 185', st: 'oh', w: 5 }]
+                scadaLines: [{ to: vs02Id, fd: 'F1', col: '#ef4444', sp: 'SAC 185', st: 'oh', w: [[r6(baseLat - 0.008), r6(baseLon - 0.013)], [r6(baseLat - 0.004), r6(baseLon - 0.006)]] }]
             },
             {
                 id: vs02Id,
@@ -1121,7 +1121,7 @@
                 ownerGroup: grp,
                 updatedAt: stamp,
                 scadaNode: { t: 'VS', st: 'C', id: 'VS-02', fd: 'F1' },
-                scadaLines: [{ to: tr01Id, fd: 'F1', col: '#ef4444', sp: 'SAC 120', st: 'oh', w: 5 }]
+                scadaLines: [{ to: tr01Id, fd: 'F1', col: '#ef4444', sp: 'SAC 120', st: 'oh', w: [[r6(baseLat + 0.005), r6(baseLon + 0.003)], [r6(baseLat + 0.009), r6(baseLon + 0.010)]] }]
             },
             {
                 id: tr01Id,
@@ -1132,7 +1132,7 @@
                 ownerGroup: grp,
                 updatedAt: stamp,
                 scadaNode: { t: 'TR', st: 'C', id: 'TR-160', fd: 'F1' },
-                scadaLines: [{ to: tie01Id, fd: 'F1', col: '#ef4444', sp: 'SAC 120', st: 'oh', w: 5 }]
+                scadaLines: [{ to: tie01Id, fd: 'F1', col: '#ef4444', sp: 'SAC 120', st: 'oh', w: [[r6(baseLat + 0.016), r6(baseLon + 0.016)]] }]
             },
             {
                 id: tie01Id,
@@ -1160,7 +1160,7 @@
                 ownerGroup: grp,
                 updatedAt: stamp,
                 scadaNode: { t: 'CB', st: 'C', id: 'CB-F2', fd: 'F2' },
-                scadaLines: [{ to: tie01Id, fd: 'F2', col: '#0ea5e9', sp: 'SAC 185', st: 'oh', w: 5 }]
+                scadaLines: [{ to: tie01Id, fd: 'F2', col: '#0ea5e9', sp: 'SAC 185', st: 'oh', w: [[r6(baseLat + 0.024), r6(baseLon + 0.025)]] }]
             }
         ];
     }
