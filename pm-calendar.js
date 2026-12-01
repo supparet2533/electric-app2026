@@ -155,6 +155,12 @@
     let repairMapRef = null, repairPmLayer = null, repairPmMarkersById = {};
     let calendarMapInstance = null, calendarPmLayer = null, calendarPmMarkersById = {};
     let formMiniMap = null, formMiniMarker = null, isFormMiniMapOpen = false;
+    let formScadaPinsLayer = null, formScadaChainLayer = null;
+    let formMiniMapPickTarget = '22kV'; // '22kV' | '115kV' | 'coord'
+    let tempEquipSlots22kV = ['', ''];
+    let tempEquipSlots115kV = ['', ''];
+    let autoPulledCoordPinId = '';
+    let stashedPmSimReturnState = null;
     let pmPinDropModeActive = false, pmPinMoveTargetId = null, leafletLoadPromise = null;
 
     let pmBroadcast = null;
@@ -580,6 +586,100 @@
         return `<div class="flex flex-wrap items-center gap-1.5 pt-0.5">${btns.join('')}</div>`;
     }
 
+    const SCADA_SWITCHABLE_SET_PM = new Set(['RC', 'CB', 'VB', 'VS', 'VSC', 'S', 'DF', 'GEN']);
+
+    function normalizePmEquipChain(rawVal, maxItems = 20) {
+        let parts = [];
+        if (Array.isArray(rawVal)) {
+            parts = rawVal;
+        } else if (typeof rawVal === 'string') {
+            const trimmed = rawVal.trim().replace(/^ระบบ\s*(?:22|115)\s*kv\s*(?:ไฟดับจาก\s*)?/i, '');
+            if (!trimmed) return [];
+            parts = trimmed.split(/\s*(?:ถึง|->|→|➔|,|;|\|)\s*/g);
+        } else {
+            return [];
+        }
+        const out = [];
+        for (const entry of parts) {
+            const clean = String(entry ?? '').trim().replace(/^[,;|]+|[,;|]+$/g, '').slice(0, 80).trim();
+            if (!clean) continue;
+            if (out.length > 0 && out[out.length - 1].toLowerCase() === clean.toLowerCase()) continue;
+            out.push(clean);
+            if (out.length >= maxItems) break;
+        }
+        return out;
+    }
+
+    function formatPmEquipChainText(voltage, rawChain) {
+        const v = String(voltage || '22kV').includes('115') ? '115kV' : '22kV';
+        const chain = normalizePmEquipChain(rawChain);
+        if (!chain.length) return '';
+        return `ระบบ${v} ไฟดับจาก ${chain.join(' ถึง ')}`;
+    }
+
+    function classifyScadaPinVoltagePm(pin) {
+        if (!pin) return '22kV';
+        const hay = `${pin.name || ''} ${pin.scadaNode?.id || ''} ${pin.scadaNode?.fd || ''} ${pin.scadaNode?.lk || ''}`;
+        return /\b115\s*kv\b|(?:^|[\s\-_/(])115[\-_/A-Za-z0-9]|สายส่ง\s*115|สถานี\s*115/i.test(hay) ? '115kV' : '22kV';
+    }
+
+    function getPlanEquipChains(item) {
+        if (!item) return { chain22: [], chain115: [], txt22: '', txt115: '', legacyOnly: '' };
+        let chain22 = normalizePmEquipChain(item.equipChain22kV ?? item.eq22);
+        let chain115 = normalizePmEquipChain(item.equipChain115kV ?? item.eq115);
+        let legacyOnly = '';
+        const rawEq = String(item.equipCode || '').trim();
+        if (!chain22.length && !chain115.length && rawEq) {
+            if (/ระบบ\s*22\s*kv|ระบบ\s*115\s*kv/i.test(rawEq)) {
+                rawEq.split('|').forEach(seg => {
+                    const s = seg.trim();
+                    if (/^ระบบ\s*115\s*kv/i.test(s)) chain115 = normalizePmEquipChain(s);
+                    else if (/^ระบบ\s*22\s*kv/i.test(s)) chain22 = normalizePmEquipChain(s);
+                });
+            } else {
+                legacyOnly = rawEq;
+            }
+        }
+        const txt22 = formatPmEquipChainText('22kV', chain22);
+        const txt115 = formatPmEquipChainText('115kV', chain115);
+        return { chain22, chain115, txt22, txt115, legacyOnly };
+    }
+
+    function formatPmAllEquipSummaryText(item) {
+        const { txt22, txt115, legacyOnly } = getPlanEquipChains(item);
+        const combined = [txt22, txt115].filter(Boolean).join(' | ');
+        return combined || legacyOnly || '';
+    }
+
+    function hasAnyPmScadaOutageEquip(item) {
+        if (!item) return false;
+        const { chain22, chain115, legacyOnly } = getPlanEquipChains(item);
+        return Boolean(chain22.length > 0 || chain115.length > 0 || legacyOnly || item.linkedPinId);
+    }
+
+    function buildPmEquipOutageDisplayHtml(item, opts = {}) {
+        if (!item) return '';
+        const { txt22, txt115, legacyOnly } = getPlanEquipChains(item);
+        const hasAny = Boolean(txt22 || txt115 || legacyOnly || item.linkedPinId);
+        if (!hasAny) return '';
+        const safeId = escPmJsAttr(item.id);
+        const fdTxt = item.feeder ? ` <span class="text-slate-500 font-semibold">(วงจร ${safeEscHtml(item.feeder)})</span>` : '';
+        const lines = [];
+        if (txt22) {
+            lines.push(`<div class="text-[11px] font-bold text-teal-800 break-words">⚡ ${safeEscHtml(txt22)}${!txt115 ? fdTxt : ''}</div>`);
+        }
+        if (txt115) {
+            lines.push(`<div class="text-[11px] font-bold text-indigo-800 break-words">⚡ ${safeEscHtml(txt115)}${fdTxt}</div>`);
+        }
+        if (!txt22 && !txt115 && legacyOnly) {
+            lines.push(`<div class="text-[11px] font-bold text-teal-800 break-words">⚡ อุปกรณ์: ${safeEscHtml(legacyOnly)}${fdTxt}</div>`);
+        }
+        const simBtn = opts.showSimBtn
+            ? `<div class="pt-0.5"><button type="button" onclick="openPmPlanInScadaSimulation('${safeId}')" class="bg-amber-50 hover:bg-amber-100 text-amber-900 border border-amber-300 px-2.5 py-1 rounded-lg text-[10.5px] font-extrabold transition whitespace-nowrap">🧪 ดูจุดไฟดับในผังสกาด้าจำลอง</button></div>`
+            : '';
+        return `<div class="${opts.compact ? 'space-y-0.5' : 'space-y-1 bg-teal-50/55 border border-teal-200/80 rounded-xl px-2.5 py-1.5'}">${lines.join('')}${simBtn}</div>`;
+    }
+
     function slimPlanForCloud(p, grp) {
         if (!p || !p.id) return null;
         if (p.pmDeleted) return { id: p.id, ownerGroup: grp, pmDeleted: true, updatedAt: p.updatedAt };
@@ -610,7 +710,12 @@
         if (p.alertBaselineAt) out.alertBaselineAt = p.alertBaselineAt;
         if (p.createdAt) out.createdAt = p.createdAt;
         if (p.linkedPinId) out.linkedPinId = p.linkedPinId;
-        if (p.equipCode) out.equipCode = p.equipCode;
+        const eq22 = normalizePmEquipChain(p.equipChain22kV ?? p.eq22);
+        const eq115 = normalizePmEquipChain(p.equipChain115kV ?? p.eq115);
+        if (eq22.length > 0) out.eq22 = eq22;
+        if (eq115.length > 0) out.eq115 = eq115;
+        const derivedEqCode = [formatPmEquipChainText('22kV', eq22), formatPmEquipChainText('115kV', eq115)].filter(Boolean).join(' | ') || String(p.equipCode || '').trim();
+        if (derivedEqCode) out.equipCode = derivedEqCode.slice(0, 280);
         if (p.feeder) out.feeder = p.feeder;
         if (p.note) out.note = String(p.note).slice(0, 300);
         const pIds = normalizePmPhotoIds(p);
@@ -646,6 +751,9 @@
         const pubPlaces = String(raw.pubPlaces ?? raw.pbp ?? '').trim();
         const switchingStatus = normalizePmPrepStatus(raw.switchingStatus ?? raw.sws);
         const siteNotifyStatus = normalizePmPrepStatus(raw.siteNotifyStatus ?? raw.sns);
+        const equipChain22kV = normalizePmEquipChain(raw.equipChain22kV ?? raw.eq22);
+        const equipChain115kV = normalizePmEquipChain(raw.equipChain115kV ?? raw.eq115);
+        const derivedEqCode = [formatPmEquipChainText('22kV', equipChain22kV), formatPmEquipChainText('115kV', equipChain115kV)].filter(Boolean).join(' | ');
         const normDate = normalizePmDateIso(raw.date) || String(raw.date || '').trim();
         const cleanedRaw = { ...raw };
         delete cleanedRaw.ph;
@@ -653,18 +761,21 @@
         delete cleanedRaw.pbp;
         delete cleanedRaw.sws;
         delete cleanedRaw.sns;
+        delete cleanedRaw.eq22;
+        delete cleanedRaw.eq115;
         return {
             ...cleanedRaw,
             date: normDate,
             photoIds, oz, pub, pubNote, pubPlaces,
             switchingStatus, siteNotifyStatus,
+            equipChain22kV, equipChain115kV,
             pinColor: raw.pinColor || 'auto',
             timeSlot: raw.timeSlot || '09.00-12.00',
             notifyDaysBefore: Number(raw.notifyDaysBefore ?? 3),
             repeatMonths: Number(raw.repeatMonths ?? 0),
             alertMode: raw.alertMode || (cTimes.length > 0 ? 'both' : 'standard'),
             customAlertTimes: cTimes,
-            equipCode: raw.equipCode || '',
+            equipCode: derivedEqCode || raw.equipCode || '',
             feeder: raw.feeder || '',
             note: raw.note || '',
             lat, lon,
@@ -1867,7 +1978,9 @@
             const grpTag = isGlobal ? `<span class="bg-teal-50 text-teal-800 border border-teal-200 text-[10px] font-bold px-1.5 py-0.5 rounded">🏢 ${safeEscHtml(normPmGrp(item.ownerGroup))}</span>` : '';
             const badge = item.daysLeft < 0 ? `<span class="bg-rose-100 text-rose-700 border border-rose-300 text-[10px] font-extrabold px-1.5 py-0.5 rounded">เลย ${Math.abs(item.daysLeft)} วัน</span>` : (item.daysLeft === 0 ? `<span class="bg-amber-100 text-amber-900 border border-amber-300 text-[10px] font-extrabold px-1.5 py-0.5 rounded">📌 วันนี้</span>` : `<span class="bg-sky-50 text-sky-700 border border-sky-200 text-[10px] font-bold px-1.5 py-0.5 rounded">อีก ${item.daysLeft} วัน</span>`);
             const prepHtml = buildPmPrepStatusBadgesHtml(item, !item.isScadaPinDue && (allowEditStrip || allowDone));
-            return `<div class="p-2 rounded-xl border border-slate-200 bg-slate-50/70 flex flex-wrap items-center justify-between gap-2 text-xs"><div class="min-w-0 flex-1 space-y-1"><div class="flex items-center gap-1.5 flex-wrap">${grpTag}${badge}<span class="font-bold text-slate-800 truncate">${cat.icon} ${safeEscHtml(item.title)}</span><span class="text-[10px] text-indigo-700 font-semibold">${safeEscHtml(alCfg.badgeLabel)}</span></div>${prepHtml}${item.equipCode ? `<div class="text-[10px] text-teal-700 font-semibold">⚡ ${safeEscHtml(item.equipCode)}</div>` : ''}${pCount > 0 ? buildPmPhotoStripHtml(item, 'banner') : ''}</div><div class="flex items-center gap-1 shrink-0">${pCount > 0 ? `<button type="button" onclick="openPmPhotoLightbox('${safeId}', 0)" class="bg-violet-50 hover:bg-violet-100 text-violet-700 border border-violet-200 px-2 py-1 rounded-lg text-[10px] font-bold">🖼️ รูป (${pCount})</button>` : ''}${hasCoord ? `<button type="button" onclick="focusPmPlanPinOnMap('${safeId}')" class="bg-indigo-50 hover:bg-indigo-100 text-indigo-700 border border-indigo-200 px-2 py-1 rounded-lg text-[10px] font-bold">📍 ดูหมุด</button><button type="button" onclick="navigatePmPlanGps('${safeId}')" class="bg-blue-600 hover:bg-blue-700 text-white px-2.5 py-1 rounded-lg text-[10px] font-bold">🗺️ นำทาง</button>` : ''}${(!item.isScadaPinDue && allowDone) ? `<button type="button" onclick="togglePmPlanCompleteStatus('${safeId}')" class="bg-emerald-600 hover:bg-emerald-700 text-white px-2 py-1 rounded-lg text-[10px] font-bold">✅ เสร็จ</button>` : ''}</div></div>`;
+            const equipStripHtml = buildPmEquipOutageDisplayHtml(item, { compact: true, showSimBtn: false });
+            const hasScadaSim = hasAnyPmScadaOutageEquip(item);
+            return `<div class="p-2 rounded-xl border border-slate-200 bg-slate-50/70 flex flex-wrap items-center justify-between gap-2 text-xs"><div class="min-w-0 flex-1 space-y-1"><div class="flex items-center gap-1.5 flex-wrap">${grpTag}${badge}<span class="font-bold text-slate-800 truncate">${cat.icon} ${safeEscHtml(item.title)}</span><span class="text-[10px] text-indigo-700 font-semibold">${safeEscHtml(alCfg.badgeLabel)}</span></div>${prepHtml}${equipStripHtml}${pCount > 0 ? buildPmPhotoStripHtml(item, 'banner') : ''}</div><div class="flex items-center gap-1 shrink-0 flex-wrap">${hasScadaSim ? `<button type="button" onclick="openPmPlanInScadaSimulation('${safeId}')" class="bg-amber-50 hover:bg-amber-100 text-amber-900 border border-amber-300 px-2 py-1 rounded-lg text-[10px] font-extrabold">🧪 ผังจำลอง</button>` : ''}${pCount > 0 ? `<button type="button" onclick="openPmPhotoLightbox('${safeId}', 0)" class="bg-violet-50 hover:bg-violet-100 text-violet-700 border border-violet-200 px-2 py-1 rounded-lg text-[10px] font-bold">🖼️ รูป (${pCount})</button>` : ''}${hasCoord ? `<button type="button" onclick="focusPmPlanPinOnMap('${safeId}')" class="bg-indigo-50 hover:bg-indigo-100 text-indigo-700 border border-indigo-200 px-2 py-1 rounded-lg text-[10px] font-bold">📍 ดูหมุด</button><button type="button" onclick="navigatePmPlanGps('${safeId}')" class="bg-blue-600 hover:bg-blue-700 text-white px-2.5 py-1 rounded-lg text-[10px] font-bold">🗺️ นำทาง</button>` : ''}${(!item.isScadaPinDue && allowDone) ? `<button type="button" onclick="togglePmPlanCompleteStatus('${safeId}')" class="bg-emerald-600 hover:bg-emerald-700 text-white px-2 py-1 rounded-lg text-[10px] font-bold">✅ เสร็จ</button>` : ''}</div></div>`;
         }).join('')}</div>`;
         const nextBannerHtml = `<div class="rounded-2xl border-2 border-indigo-400/80 overflow-hidden shadow-sm bg-white"><div class="bg-gradient-to-r from-indigo-900 via-blue-900 to-teal-800 px-3 py-2 text-white flex items-center justify-between gap-2"><div onclick="openPmCalendarModal()" class="cursor-pointer flex items-center gap-1.5 min-w-0 flex-1"><span>📅</span><span class="text-xs font-extrabold truncate">หมุดแผนบำรุงรักษา (PM): แจ้งเตือน ${candidates.length} รายการ</span></div><div class="flex items-center gap-1 shrink-0"><button type="button" onclick="openPmCalendarModal()" class="bg-white/20 hover:bg-white/30 text-white px-2 py-0.5 rounded-lg text-[10px] font-bold">ปฏิทิน/แมพ</button><button type="button" onclick="togglePmTechStripCollapse()" class="bg-white/15 hover:bg-white/25 text-white px-2 py-0.5 rounded-lg text-[10px] font-bold">${isTechStripCollapsed ? '🔽 ขยาย' : '🔼 ย่อ'}</button></div></div>${rowsHtml}</div>`;
         if (nextBannerHtml !== lastRenderedTechStripSig || stripWrap.innerHTML === '') { stripWrap.innerHTML = nextBannerHtml; lastRenderedTechStripSig = nextBannerHtml; }
@@ -1891,12 +2004,13 @@
         const statusTag = isDone ? '<span class="bg-emerald-100 text-emerald-800 border border-emerald-300 text-[10px] font-extrabold px-2 py-0.5 rounded-full">✅ เสร็จสิ้นแล้ว</span>' : (daysLeft < 0 ? `<span class="bg-rose-100 text-rose-700 border border-rose-300 text-[10px] font-extrabold px-2 py-0.5 rounded-full">🚨 เลยกำหนด ${Math.abs(daysLeft)} วัน</span>` : (daysLeft === 0 ? '<span class="bg-amber-100 text-amber-900 border border-amber-300 text-[10px] font-extrabold px-2 py-0.5 rounded-full">📌 กำหนดวันนี้</span>' : `<span class="bg-indigo-50 text-indigo-700 border border-indigo-200 text-[10px] font-bold px-2 py-0.5 rounded-full">🗓️ อีก ${daysLeft} วัน</span>`));
         const allowEdit = !item.isScadaPinDue && canManagePmSchedule(), allowDone = !item.isScadaPinDue && canCompletePmTask();
         const prepPopupHtml = buildPmPrepStatusBadgesHtml(item, allowEdit || allowDone);
+        const equipPopupHtml = buildPmEquipOutageDisplayHtml(item, { compact: false, showSimBtn: isUserCurrentlyLoggedIn() });
         const photoStripHtml = pCount > 0 ? `<div class="pt-1">${buildPmPhotoStripHtml(item, 'popup')}</div>` : '';
         const pubZoneTag = (!isDone && ((item.pub && item.oz) || item.pubPlaces))
             ? `<div class="pt-0.5 space-y-1">${(item.pub && item.oz) ? '<div class="text-[10.5px] font-extrabold text-rose-600">📡 เปิดเรดาร์แจ้งดับไฟประชาชนแล้ว</div>' : ''}${item.pubPlaces ? `<div class="text-[10px] text-slate-600 bg-rose-50 border border-rose-200 rounded px-1.5 py-1">🏘️ <b>พื้นที่:</b> ${safeEscHtml(item.pubPlaces)}</div>` : ''}<button type="button" onclick="openPmPublicAnnounceModal('${safeId}')" style="background:#e11d48;color:#fff;padding:5px 8px;border-radius:8px;font-weight:800;font-size:10.5px;width:100%;">📢 คัดลอกโพสต์แจ้งไฟดับ (LINE / FB)</button></div>`
             : '';
         const lineBtnLabel = pCount > 0 ? `💬 ส่ง LINE + ${pCount} รูป` : '💬 แชร์ LINE';
-        return `<div style="font-family:'Prompt',sans-serif;min-width:250px;" class="space-y-1.5 text-xs"><div class="flex items-center justify-between gap-1 flex-wrap"><span class="px-2 py-0.5 rounded text-white text-[10px] font-extrabold" style="background:${vis.hex}">${vis.icon} หมุดแผน PM (${safeEscHtml(ownerGrp)})</span>${statusTag}</div><div class="font-extrabold text-slate-900 text-sm break-words pt-0.5">${safeEscHtml(item.title)}</div>${prepPopupHtml}<div class="text-[11px] text-slate-600 space-y-0.5"><div>📅 <b>วันที่:</b> ${formatThaiDateFull(item.date)} (${safeEscHtml(item.timeSlot || '-')})</div><div>⏰ <b>เวลาเตือน:</b> <span class="text-indigo-700 font-bold">${safeEscHtml(alCfg.badgeLabel)}</span></div>${item.equipCode ? `<div>⚡ <b>อุปกรณ์:</b> ${safeEscHtml(item.equipCode)} ${item.feeder ? `(วงจร ${safeEscHtml(item.feeder)})` : ''}</div>` : ''}${item.note ? `<div>📝 <b>รายละเอียด:</b> ${safeEscHtml(item.note)}</div>` : ''}${pubZoneTag}</div>${photoStripHtml}<div class="pt-1.5 border-t border-slate-200 grid grid-cols-2 gap-1"><button type="button" onclick="navigatePmPlanGps('${safeId}')" style="background:#2563eb;color:#fff;padding:5px 8px;border-radius:8px;font-weight:700;font-size:11px;">🗺️ นำทาง Maps</button><button type="button" onclick="shareSinglePmPlanToLine('${safeId}')" style="background:#00B900;color:#fff;padding:5px 8px;border-radius:8px;font-weight:700;font-size:11px;">${lineBtnLabel}</button>${allowDone ? `<button type="button" onclick="togglePmPlanCompleteStatus('${safeId}')" class="col-span-2" style="background:${isDone ? '#64748b' : '#059669'};color:#fff;padding:5px 8px;border-radius:8px;font-weight:800;font-size:11px;">${isDone ? '↩️ คืนสถานะรอดำเนินการ' : '✅ บันทึกดำเนินงานเสร็จสิ้น'}</button>` : ''}${allowEdit ? `<button type="button" onclick="openPmPlanFormModal('${safeId}')" style="background:#fef3c7;color:#92400e;border:1px solid #fcd34d;padding:4px 8px;border-radius:8px;font-weight:700;font-size:10.5px;">✏️ แก้ไข/รูปภาพ</button><button type="button" onclick="startMovePmPlanPinOnMap('${safeId}')" style="background:#e0f2fe;color:#0369a1;border:1px solid #7dd3fc;padding:4px 8px;border-radius:8px;font-weight:700;font-size:10.5px;">📍 ย้ายจุดหมุด</button>` : ''}</div></div>`;
+        return `<div style="font-family:'Prompt',sans-serif;min-width:250px;" class="space-y-1.5 text-xs"><div class="flex items-center justify-between gap-1 flex-wrap"><span class="px-2 py-0.5 rounded text-white text-[10px] font-extrabold" style="background:${vis.hex}">${vis.icon} หมุดแผน PM (${safeEscHtml(ownerGrp)})</span>${statusTag}</div><div class="font-extrabold text-slate-900 text-sm break-words pt-0.5">${safeEscHtml(item.title)}</div>${prepPopupHtml}<div class="text-[11px] text-slate-600 space-y-1"><div>📅 <b>วันที่:</b> ${formatThaiDateFull(item.date)} (${safeEscHtml(item.timeSlot || '-')})</div><div>⏰ <b>เวลาเตือน:</b> <span class="text-indigo-700 font-bold">${safeEscHtml(alCfg.badgeLabel)}</span></div>${equipPopupHtml}${item.note ? `<div>📝 <b>รายละเอียด:</b> ${safeEscHtml(item.note)}</div>` : ''}${pubZoneTag}</div>${photoStripHtml}<div class="pt-1.5 border-t border-slate-200 grid grid-cols-2 gap-1"><button type="button" onclick="navigatePmPlanGps('${safeId}')" style="background:#2563eb;color:#fff;padding:5px 8px;border-radius:8px;font-weight:700;font-size:11px;">🗺️ นำทาง Maps</button><button type="button" onclick="shareSinglePmPlanToLine('${safeId}')" style="background:#00B900;color:#fff;padding:5px 8px;border-radius:8px;font-weight:700;font-size:11px;">${lineBtnLabel}</button>${allowDone ? `<button type="button" onclick="togglePmPlanCompleteStatus('${safeId}')" class="col-span-2" style="background:${isDone ? '#64748b' : '#059669'};color:#fff;padding:5px 8px;border-radius:8px;font-weight:800;font-size:11px;">${isDone ? '↩️ คืนสถานะรอดำเนินการ' : '✅ บันทึกดำเนินงานเสร็จสิ้น'}</button>` : ''}${allowEdit ? `<button type="button" onclick="openPmPlanFormModal('${safeId}')" style="background:#fef3c7;color:#92400e;border:1px solid #fcd34d;padding:4px 8px;border-radius:8px;font-weight:700;font-size:10.5px;">✏️ แก้ไข/รูปภาพ</button><button type="button" onclick="startMovePmPlanPinOnMap('${safeId}')" style="background:#e0f2fe;color:#0369a1;border:1px solid #7dd3fc;padding:4px 8px;border-radius:8px;font-weight:700;font-size:10.5px;">📍 ย้ายจุดหมุด</button>` : ''}</div></div>`;
     }
 
     function renderPmPinsOnTargetMap(mapInstance, layerGroup, storeObj, forExternalMap = true) {
@@ -2190,7 +2304,47 @@
                         </div>
                         <div class="grid grid-cols-3 gap-2"><div><label class="block font-bold text-slate-700 mb-1">⏰ ช่วงเวลาทำ</label><input type="text" id="pmTimeSlotInput" value="09.00-12.00" class="w-full px-2 py-2 text-center font-semibold bg-white"></div><div><label class="block font-bold text-amber-800 mb-1">📅 เตือนล่วงหน้า</label><select id="pmNotifyBeforeSelect" class="w-full px-2 py-2 font-bold text-amber-900 bg-amber-50 border-amber-300"><option value="0">เฉพาะวันจริง</option><option value="1">1 วัน</option><option value="2">2 วัน</option><option value="3" selected>3 วัน</option><option value="5">5 วัน</option><option value="7">7 วัน</option><option value="14">14 วัน</option><option value="30">30 วัน</option></select></div><div><label class="block font-bold text-indigo-800 mb-1">🔁 รอบทำซ้ำ</label><select id="pmRepeatMonthsSelect" class="w-full px-2 py-2 font-bold text-indigo-900 bg-indigo-50 border-indigo-200"><option value="0" selected>ครั้งเดียว</option><option value="1">ทุก 1 เดือน</option><option value="3">ทุก 3 เดือน</option><option value="6">ทุก 6 เดือน</option><option value="12">ทุก 1 ปี</option></select></div></div>
                         <div class="p-3 bg-indigo-50/85 border border-indigo-200 rounded-xl space-y-2"><label class="block font-extrabold text-indigo-950">⏰ เงื่อนไขเวลาแจ้งเตือนของงานนี้</label><select id="pmAlertModeSelect" onchange="onPmAlertModeChange(this.value)" class="w-full px-2.5 py-2 bg-white font-bold text-indigo-900 border-indigo-300"><option value="standard">🔔 มาตรฐาน (เตือนรอบ 00:00 น. และ 07:00 น.)</option><option value="both">🔔+⏰ เตือนรอบมาตรฐาน + เวลาที่ตั้งเองด้านล่าง</option><option value="custom_only">⏰ เตือนเฉพาะเวลาที่ตั้งเองเท่านั้น</option><option value="off">🔕 ปิดเสียง/ปิดป๊อปอัปแจ้งเตือนสำหรับงานนี้</option></select><div id="pmCustomTimesSection" class="hidden space-y-2 pt-1"><div class="flex items-center gap-1.5"><input type="time" id="pmCustomTimePickerInput" value="08:30" class="flex-1 px-2.5 py-1.5 bg-white font-mono font-bold text-slate-800 border-indigo-300"><button type="button" onclick="addPmCustomTimeChip()" class="bg-indigo-600 hover:bg-indigo-700 text-white px-3 py-1.5 rounded-xl font-extrabold text-[11px] shadow-sm">➕ เพิ่มเวลาเตือน</button></div><div class="flex flex-wrap gap-1 items-center"><span class="text-[10px] text-slate-500 font-semibold">ด่วน:</span>${presetTimesBtns}</div><div id="pmCustomTimeChipsWrap" class="flex flex-wrap gap-1.5 pt-0.5"></div></div></div>
-                        <div class="p-2.5 bg-teal-50/80 border border-teal-200 rounded-xl space-y-2"><label class="block font-bold text-teal-900">⚡ ผูกกับหมุดอุปกรณ์ในผัง SCADA (ดึงพิกัดอัตโนมัติ)</label><select id="pmScadaPinPicker" onchange="onPmScadaEquipPick(this.value)" class="w-full px-2.5 py-1.5 bg-white text-xs font-semibold text-slate-700"><option value="">-- เลือกอุปกรณ์จากผัง SCADA --</option></select><div class="grid grid-cols-2 gap-2"><input type="text" id="pmEquipCodeInput" placeholder="รหัสอุปกรณ์ เช่น BNF06VS-01" class="px-2.5 py-1.5 bg-white font-semibold"><input type="text" id="pmFeederInput" placeholder="วงจร เช่น BNF06" class="px-2.5 py-1.5 bg-white font-semibold uppercase"></div></div>
+                        <div class="p-3 bg-teal-50/75 border border-teal-200 rounded-xl space-y-2.5">
+                            <div class="flex flex-wrap items-center justify-between gap-1.5">
+                                <label class="font-extrabold text-teal-950 text-xs">⚡ ผูกกับหมุดอุปกรณ์ในผัง SCADA (ดึงพิกัดอัตโนมัติ)</label>
+                                <button type="button" id="pmFormOpenScadaSimBtn" onclick="openPmPlanInScadaSimulation('__FORM_DRAFT__')" class="bg-amber-400 hover:bg-amber-300 text-slate-950 border border-amber-500 px-2.5 py-1 rounded-lg text-[10.5px] font-extrabold shadow-sm transition whitespace-nowrap">🧪 ดูจุดไฟดับในผังสกาด้าจำลอง</button>
+                            </div>
+                            <div class="flex flex-wrap items-center gap-1.5">
+                                <button type="button" id="pmMapPickModeBtn-22kV" onclick="activatePmMiniMapEquipPick('22kV')" class="flex-1 min-w-[140px] px-2.5 py-1.5 rounded-lg border-2 border-teal-600 bg-teal-600 text-white text-[10.5px] font-extrabold transition whitespace-nowrap">🗺️ คลิกเลือกบนแผนที่ (22kV)</button>
+                                <button type="button" id="pmMapPickModeBtn-115kV" onclick="activatePmMiniMapEquipPick('115kV')" class="flex-1 min-w-[140px] px-2.5 py-1.5 rounded-lg border border-indigo-300 bg-white text-indigo-800 hover:bg-indigo-50 text-[10.5px] font-bold transition whitespace-nowrap">🗺️ คลิกเลือกบนแผนที่ (115kV)</button>
+                            </div>
+                            <datalist id="pmScadaAllDatalist"></datalist>
+                            <select id="pmScadaPinPicker" onchange="onPmScadaEquipPick(this.value)" class="hidden"><option value="">-- เลือกอุปกรณ์จากผัง SCADA --</option></select>
+                            <input type="hidden" id="pmEquipCodeInput" oninput="onLegacyPmEquipCodeInputSync(this.value)">
+                            <div class="p-2.5 bg-white border border-teal-200 rounded-xl space-y-2">
+                                <div class="flex flex-wrap items-center justify-between gap-1.5">
+                                    <span class="font-extrabold text-teal-900 text-[11px]">⚡ ระบบ 22kV</span>
+                                    <select id="pmScadaPicker22kV" aria-label="เลือกหมุดอุปกรณ์ระบบ 22kV จากผัง SCADA" onchange="onPmScadaChainDropdownPick('22kV', this)" class="max-w-[210px] flex-1 px-2 py-1 rounded-lg border border-teal-200 bg-teal-50/60 text-[10.5px] font-bold text-teal-900"><option value="">+ เลือกหมุดอุปกรณ์เข้า 22kV...</option></select>
+                                </div>
+                                <div id="pmEquipChain22Rows" class="space-y-1.5"></div>
+                                <div class="flex items-center justify-between gap-1.5 pt-0.5">
+                                    <button type="button" onclick="addPmEquipChainSlot('22kV')" class="bg-teal-50 hover:bg-teal-100 text-teal-800 border border-teal-300 px-2.5 py-1 rounded-lg text-[10.5px] font-extrabold transition whitespace-nowrap">➕ เพิ่มรหัสอุปกรณ์ 22kV (ถึง...)</button>
+                                    <button type="button" onclick="clearPmEquipChainSlots('22kV')" class="text-[10px] font-bold text-slate-400 hover:text-rose-600 px-1.5 py-0.5 whitespace-nowrap">ล้าง 22kV</button>
+                                </div>
+                                <div id="pmEquipChain22Preview" class="text-[10.5px] font-bold text-teal-800 bg-teal-50/80 border border-teal-100 rounded-lg px-2 py-1 break-words">ระบบ22kV ไฟดับจาก (ยังไม่ได้ระบุรหัสอุปกรณ์)</div>
+                            </div>
+                            <div class="p-2.5 bg-white border border-indigo-200 rounded-xl space-y-2">
+                                <div class="flex flex-wrap items-center justify-between gap-1.5">
+                                    <span class="font-extrabold text-indigo-900 text-[11px]">⚡ ระบบ 115kV</span>
+                                    <select id="pmScadaPicker115kV" aria-label="เลือกหมุดอุปกรณ์ระบบ 115kV จากผัง SCADA" onchange="onPmScadaChainDropdownPick('115kV', this)" class="max-w-[210px] flex-1 px-2 py-1 rounded-lg border border-indigo-200 bg-indigo-50/60 text-[10.5px] font-bold text-indigo-900"><option value="">+ เลือกหมุดอุปกรณ์เข้า 115kV...</option></select>
+                                </div>
+                                <div id="pmEquipChain115Rows" class="space-y-1.5"></div>
+                                <div class="flex items-center justify-between gap-1.5 pt-0.5">
+                                    <button type="button" onclick="addPmEquipChainSlot('115kV')" class="bg-indigo-50 hover:bg-indigo-100 text-indigo-800 border border-indigo-300 px-2.5 py-1 rounded-lg text-[10.5px] font-extrabold transition whitespace-nowrap">➕ เพิ่มรหัสอุปกรณ์ 115kV (ถึง...)</button>
+                                    <button type="button" onclick="clearPmEquipChainSlots('115kV')" class="text-[10px] font-bold text-slate-400 hover:text-rose-600 px-1.5 py-0.5 whitespace-nowrap">ล้าง 115kV</button>
+                                </div>
+                                <div id="pmEquipChain115Preview" class="text-[10.5px] font-bold text-indigo-800 bg-indigo-50/80 border border-indigo-100 rounded-lg px-2 py-1 break-words">ระบบ115kV ไฟดับจาก (ยังไม่ได้ระบุรหัสอุปกรณ์)</div>
+                            </div>
+                            <div>
+                                <label for="pmFeederInput" class="block font-bold text-teal-900 text-[11px] mb-1">🔌 วงจร / สายส่งหลัก (ดึงอัตโนมัติหรือพิมพ์ระบุ)</label>
+                                <input type="text" id="pmFeederInput" placeholder="วงจร เช่น BNF06 หรือ 115KV-L1" class="w-full px-2.5 py-1.5 bg-white font-semibold uppercase">
+                            </div>
+                        </div>
                         <div class="p-3 bg-violet-50/80 border border-violet-200 rounded-xl space-y-2">
                             <div class="flex items-center justify-between gap-2">
                                 <label class="font-extrabold text-violet-950 flex items-center gap-1">📷 รูปภาพประกอบหน้างาน <span id="pmModalPhotoCountBadge" class="bg-violet-600 text-white text-[10px] px-1.5 py-0.5 rounded-full">0/${MAX_PM_PHOTOS}</span></label>
@@ -2208,7 +2362,7 @@
                         <div><label class="block font-bold text-slate-700 mb-1">👷 ผู้รับผิดชอบ / รายละเอียดงาน</label><textarea id="pmNoteInput" rows="2" placeholder="ระบุผู้รับผิดชอบ หรือสิ่งที่ต้องเตรียม..." class="w-full px-3 py-2 bg-white"></textarea></div>
                     </div>
                     <div class="lg:col-span-7 space-y-2.5">
-                        <div class="space-y-1.5"><div class="flex flex-wrap items-center justify-between gap-1"><label class="font-bold text-slate-700">📍 พิกัดหมุดแผนงาน &amp; แผนที่เรดาร์</label><div class="flex gap-1"><button type="button" onclick="togglePmFormMiniMap()" class="text-[10px] bg-indigo-50 hover:bg-indigo-100 text-indigo-700 border border-indigo-200 px-2 py-0.5 rounded-lg font-bold">🗺️ จิ้มเลือกบนแมพ</button><button type="button" onclick="fillPmCurrentMobileGps()" class="text-[10px] bg-blue-50 hover:bg-blue-100 text-blue-700 border border-blue-200 px-2 py-0.5 rounded-lg font-bold">📍 พิกัดฉัน</button></div></div><input type="text" id="pmCoordInput" oninput="onPmCoordTextManualInput(this.value)" placeholder="วางพิกัด เช่น 13.1361, 101.0322 หรือลิงก์ Google Maps" class="w-full px-3 py-2 bg-white font-mono"><div id="pmFormMiniMapWrap" class="hidden rounded-xl overflow-hidden border-2 border-indigo-300"><div class="bg-indigo-900 text-white text-[10px] font-bold px-2.5 py-1 flex justify-between"><span>👆 แตะบนแผนที่หรือลากหมุดเพื่อเลือกจุดปฏิบัติงาน</span><button type="button" onclick="togglePmFormMiniMap('close_btn')">✕ ซ่อนแมพ</button></div><div id="pmFormMiniLeafletMap" class="w-full h-44 lg:h-[420px] bg-slate-100"></div></div></div>
+                        <div class="space-y-1.5"><div class="flex flex-wrap items-center justify-between gap-1"><label class="font-bold text-slate-700">📍 พิกัดหมุดแผนงาน &amp; แผนที่เลือกหมุดอุปกรณ์ SCADA / เรดาร์</label><div class="flex flex-wrap gap-1"><button type="button" onclick="togglePmFormMiniMap()" class="text-[10px] bg-indigo-50 hover:bg-indigo-100 text-indigo-700 border border-indigo-200 px-2 py-0.5 rounded-lg font-bold">🗺️ จิ้มเลือกบนแมพ</button><button type="button" onclick="fillPmCurrentMobileGps()" class="text-[10px] bg-blue-50 hover:bg-blue-100 text-blue-700 border border-blue-200 px-2 py-0.5 rounded-lg font-bold">📍 พิกัดฉัน</button><button type="button" onclick="openPmPlanInScadaSimulation('__FORM_DRAFT__')" class="text-[10px] bg-amber-50 hover:bg-amber-100 text-amber-900 border border-amber-300 px-2 py-0.5 rounded-lg font-extrabold">🧪 ดูผังสกาด้าจำลอง</button></div></div><input type="text" id="pmCoordInput" oninput="onPmCoordTextManualInput(this.value)" placeholder="วางพิกัด เช่น 13.1361, 101.0322 หรือลิงก์ Google Maps" class="w-full px-3 py-2 bg-white font-mono"><div id="pmFormMiniMapWrap" class="hidden rounded-xl overflow-hidden border-2 border-indigo-300"><div class="bg-indigo-900 text-white text-[10px] font-bold px-2.5 py-1 flex justify-between"><span>👆 แตะหมุดอุปกรณ์ SCADA บนแมพเพื่อเพิ่มรหัส หรือแตะพื้นแมพเลือกพิกัด</span><button type="button" onclick="togglePmFormMiniMap('close_btn')">✕ ซ่อนแมพ</button></div><div id="pmMiniMapScadaPickBar" class="bg-slate-800 text-white px-2.5 py-1.5 flex flex-wrap items-center justify-between gap-1.5 border-b border-slate-700 text-[10.5px]"><div class="flex items-center gap-1 flex-wrap"><span class="text-slate-300 font-semibold">🎯 คลิกหมุดอุปกรณ์เข้า:</span><button type="button" id="pmMiniBarTargetBtn-22kV" onclick="setFormMiniMapPickTarget('22kV')" class="px-2 py-0.5 rounded bg-teal-500 text-slate-950 font-extrabold text-[10px] whitespace-nowrap">⚡ ระบบ 22kV</button><button type="button" id="pmMiniBarTargetBtn-115kV" onclick="setFormMiniMapPickTarget('115kV')" class="px-2 py-0.5 rounded bg-slate-700 text-slate-200 hover:bg-slate-600 font-bold text-[10px] whitespace-nowrap">⚡ ระบบ 115kV</button></div><span id="pmMiniMapScadaCountBadge" class="text-[10px] text-amber-300 font-semibold">หมุด SCADA 0 จุด</span></div><div id="pmFormMiniLeafletMap" class="w-full h-44 lg:h-[420px] bg-slate-100"></div></div></div>
                     </div>
                 </div>
                 <div class="p-3 bg-slate-50 border-t flex items-center justify-between gap-2"><button type="button" id="pmDeleteBtnInModal" onclick="deletePmPlanFromModal()" class="hidden px-3 py-2 bg-rose-600 hover:bg-rose-700 text-white font-bold rounded-xl text-xs">🗑️ ลบหมุดแผน</button><div class="flex gap-2 ml-auto"><button type="button" onclick="closePmPlanFormModal()" class="px-4 py-2 bg-slate-200 hover:bg-slate-300 text-slate-700 font-bold rounded-xl text-xs">ยกเลิก</button><button type="button" id="pmSaveSubmitBtn" onclick="savePmPlanFromModal()" class="px-5 py-2 bg-blue-600 hover:bg-blue-700 text-white font-extrabold rounded-xl text-xs shadow">💾 บันทึกหมุดแผนงาน</button></div></div>
@@ -2853,7 +3007,8 @@
                 : (daysLeft < 0 ? `<span class="bg-rose-100 text-rose-700 border border-rose-300 text-[10px] font-extrabold px-2 py-0.5 rounded-full">🚨 เลย ${Math.abs(daysLeft)} วัน</span>`
                 : (daysLeft === 0 ? '<span class="bg-amber-100 text-amber-900 border border-amber-300 text-[10px] font-extrabold px-2 py-0.5 rounded-full">📌 วันนี้</span>' : `<span class="bg-slate-100 text-slate-600 text-[10px] font-bold px-2 py-0.5 rounded-full">อีก ${daysLeft} วัน</span>`));
             const prepCardHtml = buildPmPrepStatusBadgesHtml(item, !item.isScadaPinDue && (allowEdit || allowDone));
-            return `<div class="p-3 rounded-2xl border ${isDone ? 'bg-slate-50 border-slate-200 opacity-75' : 'bg-white border-slate-200 shadow-sm'} space-y-1.5 text-xs"><div class="flex items-start justify-between gap-2"><div class="space-y-0.5 min-w-0 flex-1"><div class="flex items-center gap-1 flex-wrap">${grpBadge}<span class="border text-[10px] font-bold px-1.5 py-0.5 rounded ${cat.pillCls}">${cat.icon} ${cat.name}</span>${hasCoord ? '<span class="bg-indigo-50 text-indigo-700 border border-indigo-200 text-[10px] font-bold px-1.5 py-0.5 rounded">📍 มีหมุด</span>' : ''}${(!isDone && item.pub && item.oz) ? `<span onclick="openPublicOutageMapPage('${safeOwnerGrp}')" title="คลิกเปิดดูแมพเรดาร์ประชาชน (${safeEscHtml(ownerGrp)})" class="cursor-pointer bg-rose-50 hover:bg-rose-100 text-rose-700 border border-rose-200 text-[10px] font-extrabold px-1.5 py-0.5 rounded">📡 เรดาร์ประชาชน</span>` : ''}${pCount > 0 ? `<span onclick="openPmPhotoLightbox('${safeId}', 0)" class="cursor-pointer bg-violet-50 hover:bg-violet-100 text-violet-700 border border-violet-200 text-[10px] font-bold px-1.5 py-0.5 rounded">📷 ${pCount} รูป</span>` : ''}</div><div ${(!item.isScadaPinDue && allowEdit) ? `onclick="quickEditPmPlanTitle('${safeId}')" title="คลิกเพื่อแก้ข้อความด่วน"` : ''} class="font-extrabold text-slate-800 text-xs sm:text-sm break-words ${(!item.isScadaPinDue && allowEdit) ? 'cursor-pointer hover:text-indigo-700' : ''} ${isDone ? 'line-through' : ''}">${safeEscHtml(item.title)}</div></div><div class="shrink-0 flex items-center gap-1">${dueBadge}${(!item.isScadaPinDue && allowEdit) ? `<button type="button" onclick="quickDeletePmPlanCard('${safeId}')" class="text-slate-300 hover:text-rose-600 font-bold text-sm px-1" title="ลบแผนงาน">&times;</button>` : ''}</div></div><div class="flex flex-wrap items-center gap-1.5 text-[11px] text-slate-600"><span>📅 ${formatThaiDateShort(item.date)} (${safeEscHtml(item.timeSlot || '-')})</span><span>• เตือนล่วงหน้า ${Number(item.notifyDaysBefore ?? 3)} วัน</span><span ${(!item.isScadaPinDue && allowEdit) ? `onclick="openPmPlanFormModal('${safeId}')" title="คลิกเพื่อตั้งเวลาเตือนของงานนี้"` : ''} class="bg-indigo-50 text-indigo-800 border border-indigo-200 px-1.5 py-0.5 rounded font-bold text-[10px] ${(!item.isScadaPinDue && allowEdit) ? 'cursor-pointer hover:bg-indigo-100' : ''}">${safeEscHtml(alCfg.badgeLabel)}</span></div>${prepCardHtml}${item.equipCode ? `<div class="text-[11px] font-bold text-teal-800">⚡ อุปกรณ์: ${safeEscHtml(item.equipCode)} ${item.feeder ? `(${safeEscHtml(item.feeder)})` : ''}</div>` : ''}${item.note ? `<div class="text-[11px] text-slate-500 break-words">📝 ${safeEscHtml(item.note)}</div>` : ''}${item.pubPlaces ? `<div class="text-[11px] text-rose-900 bg-rose-50/80 border border-rose-200 rounded-lg px-2 py-1 break-words">🏘️ <b>พื้นที่ไฟดับ:</b> ${safeEscHtml(item.pubPlaces)}</div>` : ''}${pCount > 0 ? buildPmPhotoStripHtml(item, 'card') : ''}<div class="pt-1.5 border-t border-slate-100 flex flex-wrap items-center justify-between gap-1.5"><div class="flex flex-wrap gap-1">${hasCoord ? `<button type="button" onclick="focusPmPlanPinOnMap('${safeId}')" class="bg-indigo-50 hover:bg-indigo-100 text-indigo-700 border border-indigo-200 px-2 py-1 rounded-lg text-[10px] font-bold">📍 ดูหมุด</button><button type="button" onclick="navigatePmPlanGps('${safeId}')" class="bg-blue-600 hover:bg-blue-700 text-white px-2.5 py-1 rounded-lg text-[10px] font-bold">🗺️ นำทาง</button>` : ''}<button type="button" onclick="shareSinglePmPlanToLine('${safeId}')" class="bg-[#00B900] hover:bg-[#009900] text-white px-2.5 py-1 rounded-lg text-[10px] font-bold">${pCount > 0 ? `💬 LINE (${pCount} รูป)` : '💬 LINE'}</button>${hasPublicAnnounce ? `<button type="button" onclick="openPmPublicAnnounceModal('${safeId}')" class="bg-rose-600 hover:bg-rose-700 text-white px-2.5 py-1 rounded-lg text-[10px] font-extrabold shadow-sm">📢 โพสต์ FB/LINE</button>` : ''}${(!item.isScadaPinDue && allowEdit) ? `<button type="button" onclick="openPmPlanFormModal('${safeId}')" class="bg-amber-50 hover:bg-amber-100 text-amber-800 border border-amber-200 px-2 py-1 rounded-lg text-[10px] font-bold">✏️ แก้ไข/รูป</button>` : ''}</div>${(!item.isScadaPinDue && allowDone) ? `<button type="button" onclick="togglePmPlanCompleteStatus('${safeId}')" class="${isDone ? 'bg-slate-200 text-slate-700' : 'bg-emerald-600 hover:bg-emerald-700 text-white'} px-2.5 py-1 rounded-lg text-[10px] font-extrabold shadow-sm">${isDone ? '↩️ เปิดใหม่' : '✅ เสร็จสิ้น'}</button>` : ''}</div></div>`;
+            const equipCardHtml = buildPmEquipOutageDisplayHtml(item, { showSimBtn: isUserCurrentlyLoggedIn() });
+            return `<div class="p-3 rounded-2xl border ${isDone ? 'bg-slate-50 border-slate-200 opacity-75' : 'bg-white border-slate-200 shadow-sm'} space-y-1.5 text-xs"><div class="flex items-start justify-between gap-2"><div class="space-y-0.5 min-w-0 flex-1"><div class="flex items-center gap-1 flex-wrap">${grpBadge}<span class="border text-[10px] font-bold px-1.5 py-0.5 rounded ${cat.pillCls}">${cat.icon} ${cat.name}</span>${hasCoord ? '<span class="bg-indigo-50 text-indigo-700 border border-indigo-200 text-[10px] font-bold px-1.5 py-0.5 rounded">📍 มีหมุด</span>' : ''}${(!isDone && item.pub && item.oz) ? `<span onclick="openPublicOutageMapPage('${safeOwnerGrp}')" title="คลิกเปิดดูแมพเรดาร์ประชาชน (${safeEscHtml(ownerGrp)})" class="cursor-pointer bg-rose-50 hover:bg-rose-100 text-rose-700 border border-rose-200 text-[10px] font-extrabold px-1.5 py-0.5 rounded">📡 เรดาร์ประชาชน</span>` : ''}${pCount > 0 ? `<span onclick="openPmPhotoLightbox('${safeId}', 0)" class="cursor-pointer bg-violet-50 hover:bg-violet-100 text-violet-700 border border-violet-200 text-[10px] font-bold px-1.5 py-0.5 rounded">📷 ${pCount} รูป</span>` : ''}</div><div ${(!item.isScadaPinDue && allowEdit) ? `onclick="quickEditPmPlanTitle('${safeId}')" title="คลิกเพื่อแก้ข้อความด่วน"` : ''} class="font-extrabold text-slate-800 text-xs sm:text-sm break-words ${(!item.isScadaPinDue && allowEdit) ? 'cursor-pointer hover:text-indigo-700' : ''} ${isDone ? 'line-through' : ''}">${safeEscHtml(item.title)}</div></div><div class="shrink-0 flex items-center gap-1">${dueBadge}${(!item.isScadaPinDue && allowEdit) ? `<button type="button" onclick="quickDeletePmPlanCard('${safeId}')" class="text-slate-300 hover:text-rose-600 font-bold text-sm px-1" title="ลบแผนงาน">&times;</button>` : ''}</div></div><div class="flex flex-wrap items-center gap-1.5 text-[11px] text-slate-600"><span>📅 ${formatThaiDateShort(item.date)} (${safeEscHtml(item.timeSlot || '-')})</span><span>• เตือนล่วงหน้า ${Number(item.notifyDaysBefore ?? 3)} วัน</span><span ${(!item.isScadaPinDue && allowEdit) ? `onclick="openPmPlanFormModal('${safeId}')" title="คลิกเพื่อตั้งเวลาเตือนของงานนี้"` : ''} class="bg-indigo-50 text-indigo-800 border border-indigo-200 px-1.5 py-0.5 rounded font-bold text-[10px] ${(!item.isScadaPinDue && allowEdit) ? 'cursor-pointer hover:bg-indigo-100' : ''}">${safeEscHtml(alCfg.badgeLabel)}</span></div>${prepCardHtml}${equipCardHtml}${item.note ? `<div class="text-[11px] text-slate-500 break-words">📝 ${safeEscHtml(item.note)}</div>` : ''}${item.pubPlaces ? `<div class="text-[11px] text-rose-900 bg-rose-50/80 border border-rose-200 rounded-lg px-2 py-1 break-words">🏘️ <b>พื้นที่ไฟดับ:</b> ${safeEscHtml(item.pubPlaces)}</div>` : ''}${pCount > 0 ? buildPmPhotoStripHtml(item, 'card') : ''}<div class="pt-1.5 border-t border-slate-100 flex flex-wrap items-center justify-between gap-1.5"><div class="flex flex-wrap gap-1">${hasCoord ? `<button type="button" onclick="focusPmPlanPinOnMap('${safeId}')" class="bg-indigo-50 hover:bg-indigo-100 text-indigo-700 border border-indigo-200 px-2 py-1 rounded-lg text-[10px] font-bold">📍 ดูหมุด</button><button type="button" onclick="navigatePmPlanGps('${safeId}')" class="bg-blue-600 hover:bg-blue-700 text-white px-2.5 py-1 rounded-lg text-[10px] font-bold">🗺️ นำทาง</button>` : ''}<button type="button" onclick="shareSinglePmPlanToLine('${safeId}')" class="bg-[#00B900] hover:bg-[#009900] text-white px-2.5 py-1 rounded-lg text-[10px] font-bold">${pCount > 0 ? `💬 LINE (${pCount} รูป)` : '💬 LINE'}</button>${hasPublicAnnounce ? `<button type="button" onclick="openPmPublicAnnounceModal('${safeId}')" class="bg-rose-600 hover:bg-rose-700 text-white px-2.5 py-1 rounded-lg text-[10px] font-extrabold shadow-sm">📢 โพสต์ FB/LINE</button>` : ''}${(!item.isScadaPinDue && allowEdit) ? `<button type="button" onclick="openPmPlanFormModal('${safeId}')" class="bg-amber-50 hover:bg-amber-100 text-amber-800 border border-amber-200 px-2 py-1 rounded-lg text-[10px] font-bold">✏️ แก้ไข/รูป</button>` : ''}</div>${(!item.isScadaPinDue && allowDone) ? `<button type="button" onclick="togglePmPlanCompleteStatus('${safeId}')" class="${isDone ? 'bg-slate-200 text-slate-700' : 'bg-emerald-600 hover:bg-emerald-700 text-white'} px-2.5 py-1 rounded-lg text-[10px] font-extrabold shadow-sm">${isDone ? '↩️ เปิดใหม่' : '✅ เสร็จสิ้น'}</button>` : ''}</div></div>`;
         }).join('');
     }
 
@@ -2873,7 +3028,8 @@
             const grpTag = isGlobal ? `<span class="bg-teal-50 text-teal-800 border border-teal-200 text-[10px] font-bold px-1.5 py-0.5 rounded mr-1">🏢 ${safeEscHtml(normPmGrp(c.ownerGroup))}</span>` : '';
             const badge = c.daysLeft < 0 ? `<span class="bg-rose-600 text-white text-[10px] font-extrabold px-2 py-0.5 rounded-full">เลยกำหนด ${Math.abs(c.daysLeft)} วัน</span>` : (c.daysLeft === 0 ? `<span class="bg-amber-500 text-slate-950 text-[10px] font-extrabold px-2 py-0.5 rounded-full">📌 วันนี้ (${safeEscHtml(c.timeSlot || '-')})</span>` : `<span class="bg-sky-600 text-white text-[10px] font-bold px-2 py-0.5 rounded-full">อีก ${c.daysLeft} วัน (${formatThaiDateShort(c.date)})</span>`);
             const prepAlertHtml = buildPmPrepStatusBadgesHtml(c, isLogged && !c.isScadaPinDue && (canManagePmSchedule() || canCompletePmTask()));
-            return `<div class="p-3 bg-white rounded-2xl border border-slate-200 shadow-sm space-y-1.5"><div class="flex items-center justify-between gap-2 flex-wrap"><div>${grpTag}${badge}</div><span class="text-[10px] font-bold text-indigo-700">${safeEscHtml(alCfg.badgeLabel)}</span></div><div class="font-extrabold text-slate-800 text-xs sm:text-sm">${cat.icon} ${safeEscHtml(c.title)}</div>${prepAlertHtml}${pCount > 0 ? buildPmPhotoStripHtml(c, 'popup') : ''}<div class="pt-1 flex flex-wrap gap-1.5">${hasCoord && isLogged ? `<button type="button" onclick="focusPmPlanPinOnMap('${safeId}')" class="bg-indigo-50 text-indigo-700 border border-indigo-200 px-2.5 py-1 rounded-lg text-[10px] font-bold">📍 ดูหมุดบนแมพ</button>` : ''}${hasCoord ? `<button type="button" onclick="navigatePmPlanGps('${safeId}')" class="bg-blue-600 text-white px-2.5 py-1 rounded-lg text-[10px] font-bold">🗺️ นำทาง Maps</button>` : ''}<button type="button" onclick="shareSinglePmPlanToLine('${safeId}')" class="bg-[#00B900] text-white px-2.5 py-1 rounded-lg text-[10px] font-bold">${pCount > 0 ? `💬 LINE (${pCount} รูป)` : '💬 LINE'}</button>${hasPublicAnnounce ? `<button type="button" onclick="openPmPublicAnnounceModal('${safeId}')" class="bg-rose-600 text-white px-2.5 py-1 rounded-lg text-[10px] font-extrabold">📢 โพสต์ FB/LINE</button>` : ''}</div></div>`;
+            const equipAlertHtml = buildPmEquipOutageDisplayHtml(c, { compact: true, showSimBtn: isLogged });
+            return `<div class="p-3 bg-white rounded-2xl border border-slate-200 shadow-sm space-y-1.5"><div class="flex items-center justify-between gap-2 flex-wrap"><div>${grpTag}${badge}</div><span class="text-[10px] font-bold text-indigo-700">${safeEscHtml(alCfg.badgeLabel)}</span></div><div class="font-extrabold text-slate-800 text-xs sm:text-sm">${cat.icon} ${safeEscHtml(c.title)}</div>${prepAlertHtml}${equipAlertHtml}${pCount > 0 ? buildPmPhotoStripHtml(c, 'popup') : ''}<div class="pt-1 flex flex-wrap gap-1.5">${hasCoord && isLogged ? `<button type="button" onclick="focusPmPlanPinOnMap('${safeId}')" class="bg-indigo-50 text-indigo-700 border border-indigo-200 px-2.5 py-1 rounded-lg text-[10px] font-bold">📍 ดูหมุดบนแมพ</button>` : ''}${hasCoord ? `<button type="button" onclick="navigatePmPlanGps('${safeId}')" class="bg-blue-600 text-white px-2.5 py-1 rounded-lg text-[10px] font-bold">🗺️ นำทาง Maps</button>` : ''}<button type="button" onclick="shareSinglePmPlanToLine('${safeId}')" class="bg-[#00B900] text-white px-2.5 py-1 rounded-lg text-[10px] font-bold">${pCount > 0 ? `💬 LINE (${pCount} รูป)` : '💬 LINE'}</button>${hasPublicAnnounce ? `<button type="button" onclick="openPmPublicAnnounceModal('${safeId}')" class="bg-rose-600 text-white px-2.5 py-1 rounded-lg text-[10px] font-extrabold">📢 โพสต์ FB/LINE</button>` : ''}</div></div>`;
         }).join('');
         const calOrLoginBtn = document.getElementById('pmAlertModalCalOrLoginBtn');
         if (calOrLoginBtn) {
@@ -3010,13 +3166,12 @@
         safeToast(`${nextVal === 'done' ? '✅' : '⏳'} อัปเดตเป็น "${lbl}" เรียบร้อยแล้ว`);
     }
 
-    function populatePmScadaPinPicker(selectedPinId = '', targetGroupOpt = null) {
-        const picker = document.getElementById('pmScadaPinPicker'); if (!picker) return;
+    function getVisibleBranchScadaPinsPm(targetGroupOpt = null) {
         try {
             const pins = JSON.parse(rawGet('elec_labeled_places_list') || '[]');
             const delMap = JSON.parse(rawGet('elec_deleted_labeled_places_map') || '{}');
             const targetGrp = normPmGrp(targetGroupOpt || getEditingOrActivePmGroup());
-            const visiblePins = pins.filter(p => {
+            return pins.filter(p => {
                 if (!p?.id) return false;
                 const delIso = delMap[p.id];
                 if (delIso) {
@@ -3026,8 +3181,772 @@
                 }
                 return normPmGrp(p.ownerGroup || 'กฟส.บึง') === targetGrp;
             }).sort((a, b) => String(a.name || '').localeCompare(String(b.name || ''), 'th'));
-            picker.innerHTML = `<option value="">-- เลือกอุปกรณ์จากผัง SCADA ${safeEscHtml(targetGrp)} (${visiblePins.length} จุด) --</option>` + visiblePins.map(p => `<option value="${safeEscHtml(p.id)}" ${p.id === selectedPinId ? 'selected' : ''}>⚡ ${safeEscHtml(p.name)}${p.scadaNode?.fd ? safeEscHtml(` [${p.scadaNode.fd}]`) : ''}</option>`).join('');
-        } catch (e) { picker.innerHTML = '<option value="">-- ไม่พบรายการหมุดอุปกรณ์ --</option>'; }
+        } catch (e) {
+            return [];
+        }
+    }
+
+    function getScadaPinPreferredCodePm(pin) {
+        if (!pin) return '';
+        const nodeId = String(pin.scadaNode?.id || '').trim();
+        const name = String(pin.name || '').trim();
+        return nodeId || name;
+    }
+
+    function matchBranchScadaPinsByChainPm(pins, rawChain) {
+        const pool = Array.isArray(pins) ? pins.filter(p => Boolean(p && p.id)) : [];
+        const codes = normalizePmEquipChain(rawChain);
+        if (!pool.length || !codes.length) return [];
+        const matched = [];
+        const seen = new Set();
+        for (const rawCode of codes) {
+            const q = rawCode.trim().toLowerCase();
+            if (!q) continue;
+            const exact = pool.find(p => String(p.id).toLowerCase() === q)
+                || pool.find(p => String(p.scadaNode?.id || '').trim().toLowerCase() === q)
+                || pool.find(p => String(p.name || '').trim().toLowerCase() === q);
+            const fuzzy = exact || pool.find(p => {
+                const nid = String(p.scadaNode?.id || '').trim().toLowerCase();
+                const nm = String(p.name || '').trim().toLowerCase();
+                return (nid && (nid.includes(q) || q.includes(nid))) || (nm && nm.includes(q));
+            });
+            if (fuzzy && !seen.has(fuzzy.id)) {
+                seen.add(fuzzy.id);
+                matched.push(fuzzy);
+            }
+        }
+        return matched;
+    }
+
+    function populatePmScadaPinPicker(selectedPinId = '', targetGroupOpt = null) {
+        const picker = document.getElementById('pmScadaPinPicker');
+        const picker22 = document.getElementById('pmScadaPicker22kV');
+        const picker115 = document.getElementById('pmScadaPicker115kV');
+        const datalist = document.getElementById('pmScadaAllDatalist');
+        const targetGrp = normPmGrp(targetGroupOpt || getEditingOrActivePmGroup());
+        const visiblePins = getVisibleBranchScadaPinsPm(targetGrp);
+
+        if (picker) {
+            picker.innerHTML = `<option value="">-- เลือกอุปกรณ์จากผัง SCADA ${safeEscHtml(targetGrp)} (${visiblePins.length} จุด) --</option>`
+                + visiblePins.map(p => `<option value="${safeEscHtml(p.id)}" ${p.id === selectedPinId ? 'selected' : ''}>⚡ ${safeEscHtml(p.name)}${p.scadaNode?.fd ? safeEscHtml(` [${p.scadaNode.fd}]`) : ''}</option>`).join('');
+        }
+
+        const buildVoltOptions = (volt) => {
+            const preferred = visiblePins.filter(p => classifyScadaPinVoltagePm(p) === volt);
+            const others = visiblePins.filter(p => classifyScadaPinVoltagePm(p) !== volt);
+            const ordered = [...preferred, ...others];
+            if (!ordered.length) return `<option value="">+ ยังไม่มีหมุด SCADA สาขา ${safeEscHtml(targetGrp)} (พิมพ์รหัสได้ทันที)</option>`;
+            return `<option value="">+ เลือกหมุดอุปกรณ์เข้า ${volt} (${ordered.length} จุด)...</option>`
+                + ordered.map(p => {
+                    const code = getScadaPinPreferredCodePm(p);
+                    const sub = (p.name && p.name !== code) ? ` — ${p.name}` : '';
+                    const fd = p.scadaNode?.fd ? ` [${p.scadaNode.fd}]` : '';
+                    return `<option value="${safeEscHtml(p.id)}">⚡ ${safeEscHtml(code)}${safeEscHtml(sub)}${safeEscHtml(fd)}</option>`;
+                }).join('');
+        };
+
+        if (picker22) picker22.innerHTML = buildVoltOptions('22kV');
+        if (picker115) picker115.innerHTML = buildVoltOptions('115kV');
+        if (datalist) {
+            const seenCodes = new Set();
+            datalist.innerHTML = visiblePins.map(p => {
+                const code = getScadaPinPreferredCodePm(p);
+                if (!code || seenCodes.has(code.toLowerCase())) return '';
+                seenCodes.add(code.toLowerCase());
+                const label = [p.name !== code ? p.name : '', p.scadaNode?.fd ? `วงจร ${p.scadaNode.fd}` : ''].filter(Boolean).join(' • ');
+                return `<option value="${safeEscHtml(code)}" label="${safeEscHtml(label)}"></option>`;
+            }).join('');
+        }
+    }
+
+    function collectCleanPmEquipChain(voltage) {
+        const slots = String(voltage).includes('115') ? tempEquipSlots115kV : tempEquipSlots22kV;
+        return normalizePmEquipChain(slots);
+    }
+
+    function updatePmEquipChainsPreviewAndHiddenSync() {
+        const clean22 = collectCleanPmEquipChain('22kV');
+        const clean115 = collectCleanPmEquipChain('115kV');
+        const txt22 = formatPmEquipChainText('22kV', clean22);
+        const txt115 = formatPmEquipChainText('115kV', clean115);
+
+        const prev22El = document.getElementById('pmEquipChain22Preview');
+        if (prev22El) {
+            prev22El.textContent = txt22 || 'ระบบ22kV ไฟดับจาก (พิมพ์รหัสอุปกรณ์ หรือคลิกเลือกหมุดบนแผนที่)';
+            prev22El.className = txt22
+                ? 'text-[11px] font-extrabold text-teal-900 bg-teal-100/80 border border-teal-300 rounded-lg px-2.5 py-1.5 break-words'
+                : 'text-[10.5px] font-semibold text-slate-400 bg-slate-50 border border-slate-200 rounded-lg px-2.5 py-1 break-words';
+        }
+        const prev115El = document.getElementById('pmEquipChain115Preview');
+        if (prev115El) {
+            prev115El.textContent = txt115 || 'ระบบ115kV ไฟดับจาก (พิมพ์รหัสอุปกรณ์ หรือคลิกเลือกหมุดบนแผนที่)';
+            prev115El.className = txt115
+                ? 'text-[11px] font-extrabold text-indigo-900 bg-indigo-100/80 border border-indigo-300 rounded-lg px-2.5 py-1.5 break-words'
+                : 'text-[10.5px] font-semibold text-slate-400 bg-slate-50 border border-slate-200 rounded-lg px-2.5 py-1 break-words';
+        }
+
+        const eqHidden = document.getElementById('pmEquipCodeInput');
+        if (eqHidden) {
+            eqHidden.value = [txt22, txt115].filter(Boolean).join(' | ');
+        }
+
+        const pins = getVisibleBranchScadaPinsPm();
+        const firstMatched = matchBranchScadaPinsByChainPm(pins, [...clean22, ...clean115])[0] || null;
+        const picker = document.getElementById('pmScadaPinPicker');
+        if (picker && firstMatched) picker.value = firstMatched.id;
+        else if (picker && !clean22.length && !clean115.length) picker.value = '';
+
+        renderScadaChainHighlightOnFormMiniMap();
+    }
+
+    function renderPmEquipChainRows(voltage) {
+        const is115 = String(voltage).includes('115');
+        const vKey = is115 ? '115kV' : '22kV';
+        const wrap = document.getElementById(is115 ? 'pmEquipChain115Rows' : 'pmEquipChain22Rows');
+        if (!wrap) return;
+        const slots = is115 ? tempEquipSlots115kV : tempEquipSlots22kV;
+        if (!Array.isArray(slots) || slots.length === 0) {
+            if (is115) tempEquipSlots115kV = ['', ''];
+            else tempEquipSlots22kV = ['', ''];
+        }
+        const activeSlots = is115 ? tempEquipSlots115kV : tempEquipSlots22kV;
+        const badgeCls = is115
+            ? 'bg-indigo-100 text-indigo-900 border-indigo-200'
+            : 'bg-teal-100 text-teal-900 border-teal-200';
+        const focusCls = is115 ? 'focus:border-indigo-500' : 'focus:border-teal-500';
+
+        wrap.innerHTML = activeSlots.map((val, idx) => {
+            const stepLabel = idx === 0 ? 'ไฟดับจาก' : 'ถึง';
+            const ph = idx === 0
+                ? (is115 ? 'รหัสอุปกรณ์ต้นทาง 115kV เช่น 115-CB01' : 'รหัสอุปกรณ์ต้นทาง 22kV เช่น BNF06CB-01')
+                : 'รหัสอุปกรณ์จุดถัดไป...';
+            return `<div class="flex items-center gap-1.5">
+                <span class="w-16 shrink-0 text-center py-1.5 px-1.5 rounded-lg border ${badgeCls} text-[10.5px] font-extrabold whitespace-nowrap">${stepLabel}</span>
+                <input type="text" list="pmScadaAllDatalist" value="${safeEscHtml(val || '')}" aria-label="ระบบ ${vKey} ${stepLabel} ลำดับที่ ${idx + 1}" placeholder="${ph}" onfocus="setFormMiniMapPickTarget('${vKey}')" oninput="onPmEquipSlotInput('${vKey}', ${idx}, this.value)" class="flex-1 min-w-0 px-2.5 py-1.5 rounded-lg border border-slate-300 ${focusCls} bg-white text-xs font-semibold text-slate-800">
+                <button type="button" onclick="removePmEquipChainSlot('${vKey}', ${idx})" aria-label="ลบรหัสอุปกรณ์ ${vKey} ลำดับที่ ${idx + 1}" title="ลบช่องนี้" class="shrink-0 w-7 h-7 rounded-lg border border-slate-200 bg-slate-50 hover:bg-rose-50 hover:border-rose-300 text-slate-500 hover:text-rose-600 font-extrabold text-sm leading-none flex items-center justify-center">&times;</button>
+            </div>`;
+        }).join('');
+        updatePmEquipChainsPreviewAndHiddenSync();
+    }
+
+    function setFormMiniMapPickTarget(targetVolt) {
+        formMiniMapPickTarget = String(targetVolt).includes('115') ? '115kV' : '22kV';
+        ['22kV', '115kV'].forEach(k => {
+            const topBtn = document.getElementById('pmMapPickModeBtn-' + k);
+            const barBtn = document.getElementById('pmMiniBarTargetBtn-' + k);
+            const active = formMiniMapPickTarget === k;
+            if (topBtn) {
+                if (k === '22kV') {
+                    topBtn.className = active
+                        ? 'flex-1 min-w-[140px] px-2.5 py-1.5 rounded-lg border-2 border-teal-600 bg-teal-600 text-white text-[10.5px] font-extrabold shadow-sm transition whitespace-nowrap'
+                        : 'flex-1 min-w-[140px] px-2.5 py-1.5 rounded-lg border border-teal-300 bg-white text-teal-800 hover:bg-teal-50 text-[10.5px] font-bold transition whitespace-nowrap';
+                } else {
+                    topBtn.className = active
+                        ? 'flex-1 min-w-[140px] px-2.5 py-1.5 rounded-lg border-2 border-indigo-600 bg-indigo-600 text-white text-[10.5px] font-extrabold shadow-sm transition whitespace-nowrap'
+                        : 'flex-1 min-w-[140px] px-2.5 py-1.5 rounded-lg border border-indigo-300 bg-white text-indigo-800 hover:bg-indigo-50 text-[10.5px] font-bold transition whitespace-nowrap';
+                }
+            }
+            if (barBtn) {
+                barBtn.className = active
+                    ? (k === '22kV'
+                        ? 'px-2 py-0.5 rounded bg-teal-400 text-slate-950 font-extrabold text-[10px] shadow whitespace-nowrap'
+                        : 'px-2 py-0.5 rounded bg-indigo-400 text-slate-950 font-extrabold text-[10px] shadow whitespace-nowrap')
+                    : 'px-2 py-0.5 rounded bg-slate-700 text-slate-200 hover:bg-slate-600 font-bold text-[10px] whitespace-nowrap';
+            }
+        });
+    }
+
+    async function activatePmMiniMapEquipPick(targetVolt) {
+        setFormMiniMapPickTarget(targetVolt);
+        if (!isFormMiniMapOpen) await togglePmFormMiniMap(true);
+        else {
+            renderScadaPinsOnFormMiniMap();
+            renderScadaChainHighlightOnFormMiniMap();
+        }
+        const wrap = document.getElementById('pmFormMiniMapWrap');
+        if (wrap) {
+            try { wrap.scrollIntoView({ behavior: 'smooth', block: 'nearest' }); } catch (e) {}
+        }
+        const pins = getVisibleBranchScadaPinsPm();
+        if (pins.length > 0 && formMiniMap && typeof L !== 'undefined') {
+            const validLL = pins
+                .filter(p => !isNaN(parseFloat(p.lat)) && !isNaN(parseFloat(p.lon)))
+                .map(p => [Number(p.lat), Number(p.lon)]);
+            if (validLL.length > 0) {
+                try { formMiniMap.fitBounds(L.latLngBounds(validLL), { padding: [28, 28], maxZoom: 15 }); } catch (e) {}
+            }
+            safeToast(`🗺️ แตะหมุดอุปกรณ์บนแผนที่เพื่อเพิ่มเข้าระบบ ${formMiniMapPickTarget} ได้เลยครับ`);
+        } else {
+            safeToast(`ℹ️ สาขานี้ยังไม่มีหมุดอุปกรณ์ SCADA บนแผนที่ — พิมพ์รหัสอุปกรณ์ในช่อง ${formMiniMapPickTarget} ได้โดยตรงครับ`);
+        }
+    }
+
+    function tryAutoPullCoordAndFeederFromPinPm(pin, panMiniMap = true) {
+        if (!pin) return;
+        const fdEl = document.getElementById('pmFeederInput');
+        const cdEl = document.getElementById('pmCoordInput');
+        const ttEl = document.getElementById('pmTitleInput');
+        if (fdEl && !fdEl.value.trim() && pin.scadaNode?.fd) {
+            fdEl.value = String(pin.scadaNode.fd).toUpperCase();
+        }
+        if (!isNaN(parseFloat(pin.lat)) && !isNaN(parseFloat(pin.lon))) {
+            const lat = Number(pin.lat), lon = Number(pin.lon);
+            if (cdEl && (!cdEl.value.trim() || autoPulledCoordPinId)) {
+                if (!cdEl.value.trim()) {
+                    cdEl.value = `${lat.toFixed(6)}, ${lon.toFixed(6)}`;
+                    autoPulledCoordPinId = pin.id;
+                    if (tempZoneType === 'c' && !tempCircleCenter) tempCircleCenter = [Number(lat.toFixed(5)), Number(lon.toFixed(5))];
+                    if (isFormMiniMapOpen) { syncFormMiniMapMarker(lat, lon, panMiniMap); renderFormZoneOverlay(); }
+                }
+            }
+        }
+        if (ttEl && !ttEl.value.trim()) {
+            const code = getScadaPinPreferredCodePm(pin);
+            ttEl.value = `${getCategoryMeta(document.getElementById('pmCategorySelect')?.value || 'scada').name} (${code})`;
+        }
+    }
+
+    function appendDeviceCodeToPmChain(voltage, codeStr, matchedPin = null) {
+        const cleanCode = String(codeStr || '').trim();
+        if (!cleanCode) return;
+        const is115 = String(voltage).includes('115');
+        const vKey = is115 ? '115kV' : '22kV';
+        const slots = is115 ? tempEquipSlots115kV : tempEquipSlots22kV;
+        const nonEmpty = slots.map(s => String(s || '').trim()).filter(Boolean);
+        if (nonEmpty.length > 0 && nonEmpty[nonEmpty.length - 1].toLowerCase() === cleanCode.toLowerCase()) {
+            safeToast(`⚡ "${cleanCode}" อยู่ท้ายลำดับระบบ ${vKey} แล้วครับ`);
+            return;
+        }
+        const emptyIdx = slots.findIndex(s => !String(s || '').trim());
+        if (emptyIdx !== -1) {
+            slots[emptyIdx] = cleanCode;
+        } else if (slots.length < 20) {
+            slots.push(cleanCode);
+        } else {
+            safeToast('⚠️ เพิ่มรหัสอุปกรณ์ได้สูงสุด 20 จุดต่อระบบแรงดันครับ');
+            return;
+        }
+        if (matchedPin) tryAutoPullCoordAndFeederFromPinPm(matchedPin, true);
+        renderPmEquipChainRows(vKey);
+    }
+
+    function addPmEquipChainSlot(voltage) {
+        const is115 = String(voltage).includes('115');
+        const vKey = is115 ? '115kV' : '22kV';
+        const slots = is115 ? tempEquipSlots115kV : tempEquipSlots22kV;
+        if (slots.length >= 20) {
+            safeToast('⚠️ เพิ่มรหัสอุปกรณ์ได้สูงสุด 20 จุดต่อระบบแรงดันครับ');
+            return;
+        }
+        slots.push('');
+        setFormMiniMapPickTarget(vKey);
+        renderPmEquipChainRows(vKey);
+        const wrap = document.getElementById(is115 ? 'pmEquipChain115Rows' : 'pmEquipChain22Rows');
+        const inputs = wrap ? wrap.querySelectorAll('input') : [];
+        if (inputs.length > 0) inputs[inputs.length - 1].focus();
+    }
+
+    function removePmEquipChainSlot(voltage, idx) {
+        const is115 = String(voltage).includes('115');
+        const vKey = is115 ? '115kV' : '22kV';
+        const slots = is115 ? tempEquipSlots115kV : tempEquipSlots22kV;
+        if (slots.length <= 1) {
+            slots[0] = '';
+        } else {
+            slots.splice(idx, 1);
+        }
+        renderPmEquipChainRows(vKey);
+    }
+
+    function clearPmEquipChainSlots(voltage) {
+        const is115 = String(voltage).includes('115');
+        if (is115) tempEquipSlots115kV = ['', ''];
+        else tempEquipSlots22kV = ['', ''];
+        renderPmEquipChainRows(is115 ? '115kV' : '22kV');
+    }
+
+    function onPmEquipSlotInput(voltage, idx, rawVal) {
+        const is115 = String(voltage).includes('115');
+        const slots = is115 ? tempEquipSlots115kV : tempEquipSlots22kV;
+        if (idx >= 0 && idx < slots.length) {
+            slots[idx] = String(rawVal || '');
+        }
+        const trimmed = String(rawVal || '').trim();
+        if (trimmed) {
+            const pins = getVisibleBranchScadaPinsPm();
+            const exactPin = pins.find(p =>
+                String(p.scadaNode?.id || '').trim().toLowerCase() === trimmed.toLowerCase()
+                || String(p.name || '').trim().toLowerCase() === trimmed.toLowerCase()
+            );
+            if (exactPin) tryAutoPullCoordAndFeederFromPinPm(exactPin, false);
+        }
+        updatePmEquipChainsPreviewAndHiddenSync();
+    }
+
+    function onPmScadaChainDropdownPick(voltage, selectEl) {
+        const pinId = selectEl ? selectEl.value : '';
+        if (selectEl) selectEl.value = '';
+        if (!pinId) return;
+        const pin = getVisibleBranchScadaPinsPm().find(p => p.id === pinId);
+        if (!pin) return;
+        setFormMiniMapPickTarget(voltage);
+        const code = getScadaPinPreferredCodePm(pin);
+        appendDeviceCodeToPmChain(voltage, code, pin);
+        safeToast(`⚡ เพิ่ม "${code}" เข้าระบบ ${voltage} แล้ว`);
+    }
+
+    function onLegacyPmEquipCodeInputSync(rawVal) {
+        const txt = String(rawVal || '').trim();
+        if (!txt) return;
+        if (collectCleanPmEquipChain('22kV').length > 0 || collectCleanPmEquipChain('115kV').length > 0) return;
+        if (/115/.test(txt)) {
+            tempEquipSlots115kV = normalizePmEquipChain(txt);
+            if (tempEquipSlots115kV.length < 2) tempEquipSlots115kV = [tempEquipSlots115kV[0] || '', ''];
+            renderPmEquipChainRows('115kV');
+        } else {
+            tempEquipSlots22kV = normalizePmEquipChain(txt);
+            if (tempEquipSlots22kV.length < 2) tempEquipSlots22kV = [tempEquipSlots22kV[0] || '', ''];
+            renderPmEquipChainRows('22kV');
+        }
+    }
+
+    function onFormMiniMapScadaPinClick(pinId) {
+        const pin = getVisibleBranchScadaPinsPm().find(p => p.id === pinId);
+        if (!pin) return;
+        const targetVolt = formMiniMapPickTarget === '115kV' ? '115kV' : '22kV';
+        const code = getScadaPinPreferredCodePm(pin);
+        appendDeviceCodeToPmChain(targetVolt, code, pin);
+        const summary = formatPmEquipChainText(targetVolt, collectCleanPmEquipChain(targetVolt));
+        safeToast(`⚡ เลือกหมุด "${code}" เข้าระบบ ${targetVolt} (${summary})`);
+    }
+
+    function renderScadaPinsOnFormMiniMap() {
+        if (!formMiniMap || typeof L === 'undefined') return;
+        if (!formScadaPinsLayer) formScadaPinsLayer = L.layerGroup().addTo(formMiniMap);
+        formScadaPinsLayer.clearLayers();
+        const pins = getVisibleBranchScadaPinsPm();
+        const cntBadge = document.getElementById('pmMiniMapScadaCountBadge');
+        if (cntBadge) cntBadge.textContent = `หมุด SCADA ${pins.length} จุด`;
+        if (!pins.length) return;
+
+        const byId = new Map(pins.map(p => [p.id, p]));
+        pins.forEach(p => {
+            const la1 = parseFloat(p.lat), lo1 = parseFloat(p.lon);
+            if (isNaN(la1) || isNaN(lo1) || !Array.isArray(p.scadaLines)) return;
+            p.scadaLines.forEach(edge => {
+                const dst = byId.get(edge?.to);
+                const la2 = parseFloat(dst?.lat), lo2 = parseFloat(dst?.lon);
+                if (!dst || isNaN(la2) || isNaN(lo2)) return;
+                L.polyline([[la1, lo1], [la2, lo2]], {
+                    color: edge.col || '#38bdf8',
+                    weight: 3,
+                    opacity: 0.72,
+                    interactive: false
+                }).addTo(formScadaPinsLayer);
+            });
+        });
+
+        pins.forEach(p => {
+            const la = parseFloat(p.lat), lo = parseFloat(p.lon);
+            if (isNaN(la) || isNaN(lo)) return;
+            const code = getScadaPinPreferredCodePm(p);
+            const is115 = classifyScadaPinVoltagePm(p) === '115kV';
+            const isOpenSw = p.scadaNode?.st === 'O';
+            const bg = isOpenSw ? '#475569' : (is115 ? '#4f46e5' : '#0f766e');
+            const borderCol = isOpenSw ? '#cbd5e1' : '#fef08a';
+            const icon = L.divIcon({
+                className: 'pm-minimap-scada-pin',
+                html: `<div style="background:${bg};color:#fff;border:2px solid ${borderCol};border-radius:8px;padding:2px 6px;font-size:10px;font-weight:800;white-space:nowrap;box-shadow:0 2px 6px rgba(0,0,0,0.45);cursor:pointer;transform:translate(-50%,-50%);display:inline-flex;align-items:center;gap:3px;"><span>⚡</span><span>${safeEscHtml(code)}</span></div>`,
+                iconSize: [0, 0],
+                iconAnchor: [0, 0]
+            });
+            const m = L.marker([la, lo], { icon, zIndexOffset: 360 });
+            m.bindTooltip(`คลิกเพื่อเพิ่ม "${safeEscHtml(code)}" เข้าระบบไฟดับ (${safeEscHtml(p.name || code)})`, { direction: 'top', offset: [0, -10] });
+            m.on('click', ev => {
+                if (ev?.originalEvent) {
+                    ev.originalEvent.stopPropagation?.();
+                    ev.originalEvent.preventDefault?.();
+                }
+                onFormMiniMapScadaPinClick(p.id);
+            });
+            m.addTo(formScadaPinsLayer);
+        });
+    }
+
+    function renderScadaChainHighlightOnFormMiniMap() {
+        if (!formMiniMap || typeof L === 'undefined') return;
+        if (!formScadaChainLayer) formScadaChainLayer = L.layerGroup().addTo(formMiniMap);
+        formScadaChainLayer.clearLayers();
+        const pins = getVisibleBranchScadaPinsPm();
+        if (!pins.length) return;
+
+        const drawChain = (volt, chainCodes, strokeHex, badgeBg) => {
+            const matched = matchBranchScadaPinsByChainPm(pins, chainCodes);
+            const coords = matched
+                .filter(p => !isNaN(parseFloat(p.lat)) && !isNaN(parseFloat(p.lon)))
+                .map(p => [Number(p.lat), Number(p.lon)]);
+            if (coords.length >= 2) {
+                L.polyline(coords, {
+                    color: strokeHex,
+                    weight: 5,
+                    dashArray: '8 6',
+                    opacity: 0.92,
+                    interactive: false
+                }).addTo(formScadaChainLayer);
+            }
+            matched.forEach((p, i) => {
+                const la = parseFloat(p.lat), lo = parseFloat(p.lon);
+                if (isNaN(la) || isNaN(lo)) return;
+                L.circleMarker([la, lo], {
+                    radius: 13,
+                    color: strokeHex,
+                    weight: 2.5,
+                    fillColor: strokeHex,
+                    fillOpacity: 0.22,
+                    interactive: false
+                }).addTo(formScadaChainLayer);
+                const stepIcon = L.divIcon({
+                    className: 'pm-minimap-chain-step',
+                    html: `<div style="background:${badgeBg};color:#fff;border:1.5px solid #fff;border-radius:999px;padding:1px 6px;font-size:9.5px;font-weight:900;white-space:nowrap;box-shadow:0 2px 5px rgba(0,0,0,0.4);transform:translate(-50%,-155%);pointer-events:none;">${volt} #${i + 1}</div>`,
+                    iconSize: [0, 0],
+                    iconAnchor: [0, 0]
+                });
+                L.marker([la, lo], { icon: stepIcon, interactive: false, zIndexOffset: 520 }).addTo(formScadaChainLayer);
+            });
+        };
+
+        drawChain('22kV', collectCleanPmEquipChain('22kV'), '#f97316', '#ea580c');
+        drawChain('115kV', collectCleanPmEquipChain('115kV'), '#a855f7', '#7e22ce');
+    }
+
+    function ensurePmSimReturnFloatingBar(summaryText) {
+        let bar = document.getElementById('pmSimReturnFloatingBar');
+        if (!bar) {
+            bar = document.createElement('div');
+            bar.id = 'pmSimReturnFloatingBar';
+            bar.className = 'fixed top-3 right-3 left-3 sm:left-auto sm:max-w-lg z-[1485] bg-slate-900/95 text-white border-2 border-amber-400 rounded-2xl shadow-2xl px-3.5 py-2.5 flex flex-wrap items-center justify-between gap-2 backdrop-blur-md';
+            document.body.appendChild(bar);
+        }
+        bar.innerHTML = `<div class="min-w-0 flex-1 space-y-0.5"><div class="text-[11px] font-extrabold text-amber-300">🧪 จำลองจุดไฟดับแผนงาน PM บนผัง SCADA</div><div class="text-[11px] text-slate-100 font-semibold break-words">${safeEscHtml(summaryText)}</div></div><button type="button" id="pmReturnFromScadaSimBtn" onclick="returnFromScadaSimToPmModal()" class="shrink-0 bg-amber-400 hover:bg-amber-300 text-slate-950 font-extrabold text-xs px-3 py-1.5 rounded-xl shadow transition whitespace-nowrap">↩️ กลับหน้าต่างแผนงาน PM</button>`;
+        bar.classList.remove('hidden');
+    }
+
+    function clearScadaWinPmSimOverlay(scadaWin) {
+        try {
+            if (scadaWin && scadaWin.__pmOutageSimOverlayLayer && scadaWin.__labeledLeafletMap) {
+                scadaWin.__labeledLeafletMap.removeLayer(scadaWin.__pmOutageSimOverlayLayer);
+                scadaWin.__pmOutageSimOverlayLayer = null;
+            }
+        } catch (e) {}
+    }
+
+    function returnFromScadaSimToPmModal() {
+        const bar = document.getElementById('pmSimReturnFloatingBar');
+        if (bar) bar.classList.add('hidden');
+        const st = stashedPmSimReturnState;
+        stashedPmSimReturnState = null;
+
+        try {
+            const iframe = document.getElementById('leftBrowserIframe');
+            const scadaWin = (document.getElementById('techMainApp') && typeof window.toggleScadaSimMode === 'function')
+                ? window
+                : iframe?.contentWindow;
+            if (scadaWin) {
+                clearScadaWinPmSimOverlay(scadaWin);
+                if (st?.activatedSimByPm && typeof scadaWin.toggleScadaSimMode === 'function') {
+                    scadaWin.toggleScadaSimMode(false, true);
+                }
+            }
+        } catch (e) {}
+
+        if (st?.openedLeftDockTemp && typeof window.closeLeftWebBrowser === 'function') {
+            if (st.prevLeftLastUrl) localStorage.setItem('elec_left_browser_last_url', st.prevLeftLastUrl);
+            window.closeLeftWebBrowser();
+        } else if (st?.prevDockWidth && typeof window.setLeftBrowserWidth === 'function') {
+            window.setLeftBrowserWidth(st.prevDockWidth);
+        }
+
+        if (st?.wasTechJobsTab && typeof window.switchTechMainTab === 'function') {
+            window.switchTechMainTab('jobs');
+        }
+        if (st?.wasCalOpen) {
+            document.getElementById('pmCalendarModal')?.classList.remove('hidden');
+        }
+        if (st?.wasAlertOpen) {
+            document.getElementById('pmAlertPopupModal')?.classList.remove('hidden');
+        }
+        if (st?.wasFormOpen) {
+            document.getElementById('pmPlanFormModal')?.classList.remove('hidden');
+            setTimeout(() => { try { formMiniMap?.invalidateSize(); } catch (e) {} }, 100);
+        }
+    }
+
+    async function resolveTargetScadaSimulationWindow() {
+        if (document.getElementById('techMainApp') && typeof window.toggleScadaSimMode === 'function') {
+            if (typeof window.switchTechMainTab === 'function') window.switchTechMainTab('map');
+            for (let i = 0; i < 30; i++) {
+                if (window.__labeledLeafletMap) break;
+                await new Promise(r => setTimeout(r, 120));
+            }
+            return window;
+        }
+
+        const dock = document.getElementById('leftBrowserDock');
+        const iframe = document.getElementById('leftBrowserIframe');
+        if (!dock || !iframe) return null;
+
+        localStorage.setItem('elec_left_browser_last_url', './page2.html?tab=map');
+        if (typeof window.openLeftWebBrowser === 'function') {
+            window.openLeftWebBrowser();
+        } else {
+            dock.classList.remove('hidden');
+            dock.classList.add('flex');
+        }
+        if (window.innerWidth >= 1024 && typeof window.setLeftBrowserWidth === 'function') {
+            const curW = parseFloat(rawGet('elec_left_browser_width') || '55');
+            if (curW < 58) window.setLeftBrowserWidth('62vw');
+        }
+        const curSrc = String(iframe.getAttribute('src') || '');
+        if (!curSrc.includes('page2.html')) {
+            iframe.src = './page2.html?tab=map';
+        }
+
+        for (let i = 0; i < 55; i++) {
+            try {
+                const cw = iframe.contentWindow;
+                if (cw && typeof cw.toggleScadaSimMode === 'function') {
+                    if (typeof cw.switchTechMainTab === 'function') cw.switchTechMainTab('map');
+                    if (cw.__labeledLeafletMap) return cw;
+                }
+            } catch (e) {}
+            await new Promise(r => setTimeout(r, 150));
+        }
+        return iframe.contentWindow || null;
+    }
+
+    async function openPmPlanInScadaSimulation(planIdOrDraft = '__FORM_DRAFT__') {
+        if (!isUserCurrentlyLoggedIn()) {
+            safeToast('🔐 กรุณาเข้าสู่ระบบก่อนเปิดดูจุดไฟดับในผังสกาด้าจำลอง');
+            return;
+        }
+
+        let chain22 = [];
+        let chain115 = [];
+        let legacyOnly = '';
+        let linkedPinId = '';
+        let ownerGrp = getEditingOrActivePmGroup();
+        let planTitle = '';
+        let fallbackLat = NaN;
+        let fallbackLon = NaN;
+
+        if (planIdOrDraft === '__FORM_DRAFT__') {
+            chain22 = collectCleanPmEquipChain('22kV');
+            chain115 = collectCleanPmEquipChain('115kV');
+            linkedPinId = (document.getElementById('pmScadaPinPicker')?.value || '').trim();
+            planTitle = (document.getElementById('pmTitleInput')?.value || '').trim() || 'ร่างแผนงานบำรุงรักษา PM';
+            const parsedCd = await parsePmCoordOrShortLink(document.getElementById('pmCoordInput')?.value || '');
+            if (parsedCd) { fallbackLat = parsedCd.lat; fallbackLon = parsedCd.lon; }
+        } else {
+            loadPmPlansFromStorage();
+            const item = getAllVisibleCalendarItems().find(x => x.id === planIdOrDraft)
+                || pmPlans.find(x => x.id === planIdOrDraft && !x.pmDeleted);
+            if (!item) {
+                safeToast('⚠️ ไม่พบข้อมูลแผนงาน PM นี้');
+                return;
+            }
+            const chains = getPlanEquipChains(item);
+            chain22 = chains.chain22;
+            chain115 = chains.chain115;
+            legacyOnly = chains.legacyOnly;
+            linkedPinId = item.linkedPinId || '';
+            ownerGrp = normPmGrp(item.ownerGroup || getActivePmGroup());
+            planTitle = item.title || 'แผนงานบำรุงรักษา PM';
+            fallbackLat = parseFloat(item.lat);
+            fallbackLon = parseFloat(item.lon);
+        }
+
+        if (!chain22.length && !chain115.length && !legacyOnly && !linkedPinId) {
+            safeToast('⚠️ กรุณาเลือกหรือกรอกรหัสอุปกรณ์ 22kV / 115kV อย่างน้อย 1 จุดก่อนเปิดดูผังสกาด้าจำลองครับ');
+            return;
+        }
+
+        const formEl = document.getElementById('pmPlanFormModal');
+        const calEl = document.getElementById('pmCalendarModal');
+        const alertEl = document.getElementById('pmAlertPopupModal');
+        const dockEl = document.getElementById('leftBrowserDock');
+        const wasFormOpen = Boolean(formEl && !formEl.classList.contains('hidden'));
+        const wasCalOpen = Boolean(calEl && !calEl.classList.contains('hidden'));
+        const wasAlertOpen = Boolean(alertEl && !alertEl.classList.contains('hidden'));
+        const wasDockHidden = Boolean(dockEl && dockEl.classList.contains('hidden'));
+        const prevLeftLastUrl = rawGet('elec_left_browser_last_url') || '';
+        const prevDockWidth = rawGet('elec_left_browser_width') || '';
+        const wasTechJobsTab = Boolean(document.getElementById('techMainApp') && !document.getElementById('techTabJobsPanel')?.classList.contains('hidden'));
+
+        if (wasFormOpen) formEl.classList.add('hidden');
+        if (wasCalOpen) calEl.classList.add('hidden');
+        if (wasAlertOpen) alertEl.classList.add('hidden');
+
+        const summaryParts = [
+            formatPmEquipChainText('22kV', chain22),
+            formatPmEquipChainText('115kV', chain115),
+            (!chain22.length && !chain115.length && legacyOnly) ? `อุปกรณ์: ${legacyOnly}` : ''
+        ].filter(Boolean);
+        const summaryLine = summaryParts.join(' | ') || planTitle;
+
+        stashedPmSimReturnState = {
+            wasFormOpen,
+            wasCalOpen,
+            wasAlertOpen,
+            openedLeftDockTemp: Boolean(dockEl && wasDockHidden),
+            prevLeftLastUrl,
+            prevDockWidth,
+            wasTechJobsTab,
+            activatedSimByPm: false
+        };
+        if (wasFormOpen || wasCalOpen || wasAlertOpen || wasDockHidden) {
+            ensurePmSimReturnFloatingBar(summaryLine);
+        }
+
+        const scadaWin = await resolveTargetScadaSimulationWindow();
+        if (!scadaWin || typeof scadaWin.toggleScadaSimMode !== 'function') {
+            safeToast('❌ ไม่สามารถเปิดหน้าต่างผัง SCADA จำลองได้');
+            return;
+        }
+
+        try {
+            if (safeIsAdmin() && typeof scadaWin.onScadaAdminBranchChange === 'function') {
+                const curScadaGrp = normPmGrpRaw(rawGet('elec_app_current_group') || '');
+                if (curScadaGrp !== ownerGrp) scadaWin.onScadaAdminBranchChange(ownerGrp);
+            }
+        } catch (e) {}
+
+        const wasSimAlreadyActive = Boolean(scadaWin.document?.body?.classList?.contains('scada-sim-active'));
+        if (!wasSimAlreadyActive && stashedPmSimReturnState) {
+            stashedPmSimReturnState.activatedSimByPm = true;
+        }
+
+        scadaWin.toggleScadaSimMode(true, true, true);
+        if (typeof scadaWin.resetScadaSimAll === 'function') {
+            scadaWin.resetScadaSimAll();
+        }
+        clearScadaWinPmSimOverlay(scadaWin);
+
+        if (!scadaWin.toggleScadaSimMode.__pmOverlayHooked) {
+            const origToggleSim = scadaWin.toggleScadaSimMode;
+            const wrappedToggleSim = function (forceState, ...rest) {
+                if (forceState === false) clearScadaWinPmSimOverlay(scadaWin);
+                return origToggleSim.call(this, forceState, ...rest);
+            };
+            wrappedToggleSim.__pmOverlayHooked = true;
+            scadaWin.toggleScadaSimMode = wrappedToggleSim;
+        }
+
+        const branchPins = getVisibleBranchScadaPinsPm(ownerGrp);
+        const matched22 = matchBranchScadaPinsByChainPm(branchPins, chain22.length ? chain22 : (legacyOnly ? [legacyOnly] : []));
+        const matched115 = matchBranchScadaPinsByChainPm(branchPins, chain115);
+        if (!matched22.length && !matched115.length && linkedPinId) {
+            const byId = branchPins.find(p => p.id === linkedPinId);
+            if (byId) {
+                if (classifyScadaPinVoltagePm(byId) === '115kV') matched115.push(byId);
+                else matched22.push(byId);
+            }
+        }
+
+        const allMatched = [];
+        const seenMatched = new Set();
+        [...matched22, ...matched115].forEach(p => {
+            if (p && !seenMatched.has(p.id)) {
+                seenMatched.add(p.id);
+                allMatched.push(p);
+            }
+        });
+
+        let openedSwitchCount = 0;
+        const prevInterceptor = scadaWin.__customConfirmInterceptor;
+        scadaWin.__customConfirmInterceptor = (_msg, onConfirm) => {
+            if (typeof onConfirm === 'function') onConfirm();
+            return true;
+        };
+        try {
+            for (const pin of allMatched) {
+                const eqT = String(pin.scadaNode?.t || '').trim().toUpperCase();
+                const curSt = String(pin.scadaNode?.st || 'C').trim().toUpperCase();
+                if (SCADA_SWITCHABLE_SET_PM.has(eqT) && curSt !== 'O' && typeof scadaWin.simulateSwitchStateChange === 'function') {
+                    scadaWin.simulateSwitchStateChange(pin.id, 'O');
+                    openedSwitchCount++;
+                }
+            }
+        } finally {
+            scadaWin.__customConfirmInterceptor = prevInterceptor;
+        }
+
+        const sMap = scadaWin.__labeledLeafletMap;
+        const sL = scadaWin.L;
+        if (sMap && sL) {
+            try { sMap.invalidateSize(); } catch (e) {}
+            const overlay = sL.layerGroup().addTo(sMap);
+            scadaWin.__pmOutageSimOverlayLayer = overlay;
+            const fitPoints = [];
+
+            const drawSimCorridor = (voltLabel, pinsArr, strokeHex, badgeBg) => {
+                const pts = pinsArr
+                    .filter(p => !isNaN(parseFloat(p.lat)) && !isNaN(parseFloat(p.lon)))
+                    .map(p => [Number(p.lat), Number(p.lon)]);
+                pts.forEach(pt => fitPoints.push(pt));
+                if (pts.length >= 2) {
+                    sL.polyline(pts, {
+                        color: strokeHex,
+                        weight: 7,
+                        dashArray: '10 8',
+                        opacity: 0.9
+                    }).bindTooltip(`🔌 แนวขอบเขตไฟดับจำลอง ${voltLabel}: ${pinsArr.map(getScadaPinPreferredCodePm).join(' ถึง ')}`, { sticky: true }).addTo(overlay);
+                }
+                pinsArr.forEach((p, idx) => {
+                    const la = parseFloat(p.lat), lo = parseFloat(p.lon);
+                    if (isNaN(la) || isNaN(lo)) return;
+                    const code = getScadaPinPreferredCodePm(p);
+                    const prefix = idx === 0 ? 'ไฟดับจาก' : 'ถึง';
+                    sL.circleMarker([la, lo], {
+                        radius: 18,
+                        color: strokeHex,
+                        weight: 3,
+                        fillColor: strokeHex,
+                        fillOpacity: 0.22
+                    }).addTo(overlay);
+                    const calloutIcon = sL.divIcon({
+                        className: 'pm-sim-callout-badge',
+                        html: `<div style="background:${badgeBg};color:#fff;border:2px solid #fde047;border-radius:10px;padding:3px 8px;font-family:'Prompt',sans-serif;font-size:10.5px;font-weight:800;white-space:nowrap;box-shadow:0 4px 12px rgba(0,0,0,0.45);transform:translate(-50%,-155%);">🔌 ${voltLabel} #${idx + 1} (${prefix} ${safeEscHtml(code)})</div>`,
+                        iconSize: [0, 0],
+                        iconAnchor: [0, 0]
+                    });
+                    sL.marker([la, lo], { icon: calloutIcon, zIndexOffset: 900 }).addTo(overlay);
+                });
+            };
+
+            if (matched22.length > 0) drawSimCorridor('22kV', matched22, '#f97316', '#ea580c');
+            if (matched115.length > 0) drawSimCorridor('115kV', matched115, '#a855f7', '#7e22ce');
+
+            if (fitPoints.length >= 2) {
+                try { sMap.fitBounds(sL.latLngBounds(fitPoints), { padding: [65, 65], maxZoom: 16 }); } catch (e) {}
+            } else if (fitPoints.length === 1) {
+                sMap.setView(fitPoints[0], 16);
+            } else if (!isNaN(fallbackLat) && !isNaN(fallbackLon)) {
+                sMap.setView([fallbackLat, fallbackLon], 15);
+                const fallbackIcon = sL.divIcon({
+                    className: 'pm-sim-fallback-badge',
+                    html: `<div style="background:#0f172a;color:#fde047;border:2px solid #f59e0b;border-radius:12px;padding:5px 10px;font-family:'Prompt',sans-serif;font-size:11px;font-weight:800;white-space:nowrap;box-shadow:0 4px 14px rgba(0,0,0,0.5);transform:translate(-50%,-120%);">🧪 จุดแผนงาน PM: ${safeEscHtml(summaryLine)}</div>`,
+                    iconSize: [0, 0],
+                    iconAnchor: [0, 0]
+                });
+                sL.marker([fallbackLat, fallbackLon], { icon: fallbackIcon, zIndexOffset: 900 }).addTo(overlay);
+            }
+        }
+
+        if (allMatched.length > 0) {
+            safeToast(`🧪 เปิดผังสกาด้าจำลองแล้ว (พบหมุดอุปกรณ์ ${allMatched.length} จุด${openedSwitchCount > 0 ? `, จำลองปลดสวิตช์ ${openedSwitchCount} จุด` : ''})`);
+        } else {
+            safeToast('🧪 เปิดผังสกาด้าจำลองแล้ว (รหัสที่กรอกยังไม่มีหมุดตรงชื่อในผังสาขานี้ แสดงพิกัดแผนงานแทน)');
+        }
     }
 
     let miniMapSyncSeq = 0;
@@ -4634,15 +5553,23 @@
                 syncFormMiniMapMarker(parsed.lat, parsed.lon, !tempPubEnabled);
                 if (tempPubEnabled && tempZoneType === 'c' && !tempCircleCenter) tempCircleCenter = [Number(parsed.lat.toFixed(5)), Number(parsed.lon.toFixed(5))];
             } else syncFormMiniMapMarker(NaN, NaN, false);
+            renderScadaPinsOnFormMiniMap();
+            renderScadaChainHighlightOnFormMiniMap();
             renderFormZoneOverlay();
             if (tempPubEnabled && formZoneShapeLayer?.getBounds) {
                 try { formMiniMap.fitBounds(formZoneShapeLayer.getBounds(), { padding: [24, 24], maxZoom: 16 }); } catch (e) {}
+            } else if (!parsed) {
+                const branchPins = getVisibleBranchScadaPinsPm().filter(p => !isNaN(parseFloat(p.lat)) && !isNaN(parseFloat(p.lon)));
+                if (branchPins.length > 0) {
+                    try { formMiniMap.fitBounds(L.latLngBounds(branchPins.map(p => [Number(p.lat), Number(p.lon)])), { padding: [28, 28], maxZoom: 15 }); } catch (e) {}
+                }
             }
             setTimeout(() => formMiniMap?.invalidateSize(), 180);
         }, 100);
     }
 
     async function onPmCoordTextManualInput(rawVal) {
+        autoPulledCoordPinId = '';
         const reqSeq = ++miniMapSyncSeq, p = await parsePmCoordOrShortLink(rawVal);
         if (reqSeq !== miniMapSyncSeq) return;
         if (p && tempZoneType === 'c') tempCircleCenter = [Number(p.lat.toFixed(5)), Number(p.lon.toFixed(5))];
@@ -4656,17 +5583,13 @@
     function onPmScadaEquipPick(pinId) {
         if (!pinId) return;
         try {
-            const target = JSON.parse(rawGet('elec_labeled_places_list') || '[]').find(p => p?.id === pinId); if (!target) return;
-            const eqEl = document.getElementById('pmEquipCodeInput'), fdEl = document.getElementById('pmFeederInput'), cdEl = document.getElementById('pmCoordInput'), ttEl = document.getElementById('pmTitleInput');
-            if (eqEl) eqEl.value = target.name || ''; if (fdEl) fdEl.value = (target.scadaNode?.fd || '').toUpperCase();
-            if (!isNaN(parseFloat(target.lat)) && !isNaN(parseFloat(target.lon))) {
-                const lat = Number(target.lat), lon = Number(target.lon);
-                if (cdEl) cdEl.value = `${lat.toFixed(6)}, ${lon.toFixed(6)}`;
-                if (tempZoneType === 'c') tempCircleCenter = [Number(lat.toFixed(5)), Number(lon.toFixed(5))];
-                if (isFormMiniMapOpen) { syncFormMiniMapMarker(lat, lon, true); renderFormZoneOverlay(); }
-            }
-            if (ttEl && !ttEl.value.trim()) ttEl.value = `${getCategoryMeta(document.getElementById('pmCategorySelect')?.value || 'scada').name} (${target.name})`;
-            safeToast(`⚡ ดึงพิกัดหมุดจาก "${target.name}" แล้ว`);
+            const target = getVisibleBranchScadaPinsPm().find(p => p?.id === pinId)
+                || JSON.parse(rawGet('elec_labeled_places_list') || '[]').find(p => p?.id === pinId);
+            if (!target) return;
+            const volt = classifyScadaPinVoltagePm(target);
+            setFormMiniMapPickTarget(volt);
+            appendDeviceCodeToPmChain(volt, getScadaPinPreferredCodePm(target), target);
+            safeToast(`⚡ ดึงพิกัดหมุดจาก "${target.name}" เข้าระบบ ${volt} แล้ว`);
         } catch (e) {}
     }
 
@@ -4727,6 +5650,8 @@
         if (!modal) return;
         syncFormMiniMapMarker(NaN, NaN, false);
         sessionModalUploadedIds = [];
+        autoPulledCoordPinId = '';
+        setFormMiniMapPickTarget('22kV');
         tempPubEnabled = false; tempZoneType = 'c'; tempCircleCenter = null; tempCircleRadius = 300; tempPolyPts = []; pubDrawSubMode = 'circle';
         tempPubPlacesList = [];
         const quickAddInp = document.getElementById('pmMapQuickPlaceAddInput');
@@ -4749,7 +5674,18 @@
             originalEditingPhotoIds = normalizePmPhotoIds(target);
             tempFormPhotoIds = [...originalEditingPhotoIds];
             renderPmModalPhotoPreviews();
-            document.getElementById('pmEquipCodeInput').value = target.equipCode || ''; document.getElementById('pmFeederInput').value = target.feeder || '';
+            const parsedChains = getPlanEquipChains(target);
+            let init22 = [...parsedChains.chain22];
+            let init115 = [...parsedChains.chain115];
+            if (!init22.length && !init115.length && parsedChains.legacyOnly) {
+                if (/115/.test(parsedChains.legacyOnly)) init115 = [parsedChains.legacyOnly];
+                else init22 = [parsedChains.legacyOnly];
+            }
+            tempEquipSlots22kV = init22.length >= 2 ? init22 : [init22[0] || '', ''];
+            tempEquipSlots115kV = init115.length >= 2 ? init115 : [init115[0] || '', ''];
+            document.getElementById('pmFeederInput').value = target.feeder || '';
+            renderPmEquipChainRows('22kV');
+            renderPmEquipChainRows('115kV');
             const hasC = !isNaN(parseFloat(target.lat)) && !isNaN(parseFloat(target.lon));
             document.getElementById('pmCoordInput').value = hasC ? `${Number(target.lat).toFixed(6)}, ${Number(target.lon).toFixed(6)}` : (target.gpsLink || '');
             document.getElementById('pmNoteInput').value = target.note || ''; delBtn?.classList.remove('hidden');
@@ -4777,7 +5713,11 @@
             tempFormCustomTimes = []; if (modeSel) modeSel.value = 'standard'; onPmAlertModeChange('standard');
             originalEditingPhotoIds = []; tempFormPhotoIds = [];
             renderPmModalPhotoPreviews();
+            tempEquipSlots22kV = ['', ''];
+            tempEquipSlots115kV = ['', ''];
             document.getElementById('pmEquipCodeInput').value = ''; document.getElementById('pmFeederInput').value = '';
+            renderPmEquipChainRows('22kV');
+            renderPmEquipChainRows('115kV');
             document.getElementById('pmCoordInput').value = (presetLat != null && presetLon != null) ? `${Number(presetLat).toFixed(6)}, ${Number(presetLon).toFixed(6)}` : '';
             document.getElementById('pmNoteInput').value = ''; delBtn?.classList.add('hidden');
             const pubNoteEl = document.getElementById('pmPubOutageNoteInput');
@@ -4806,6 +5746,7 @@
             sessionModalUploadedIds = [];
         }
         editingPlanId = null; tempFormPhotoIds = []; originalEditingPhotoIds = [];
+        tempEquipSlots22kV = ['', '']; tempEquipSlots115kV = ['', '']; autoPulledCoordPinId = '';
         tempPubEnabled = false; tempPubPlacesList = [];
         closePmPublicAnnounceModal();
         if (isMiniMapFullscreen) togglePmMiniMapFullscreen(false);
@@ -4826,7 +5767,11 @@
         const timeSlot = (document.getElementById('pmTimeSlotInput')?.value || '').trim() || '09.00-12.00';
         const notifyDaysBefore = parseInt(document.getElementById('pmNotifyBeforeSelect')?.value || '3', 10), repeatMonths = parseInt(document.getElementById('pmRepeatMonthsSelect')?.value || '0', 10);
         const alertMode = document.getElementById('pmAlertModeSelect')?.value || 'standard', rawLinkedPinId = (document.getElementById('pmScadaPinPicker')?.value || '').trim();
-        const equipCode = (document.getElementById('pmEquipCodeInput')?.value || '').trim(), feeder = (document.getElementById('pmFeederInput')?.value || '').trim().toUpperCase();
+        const equipChain22kV = collectCleanPmEquipChain('22kV');
+        const equipChain115kV = collectCleanPmEquipChain('115kV');
+        const derivedEqCode = [formatPmEquipChainText('22kV', equipChain22kV), formatPmEquipChainText('115kV', equipChain115kV)].filter(Boolean).join(' | ');
+        const equipCode = derivedEqCode || (document.getElementById('pmEquipCodeInput')?.value || '').trim();
+        const feeder = (document.getElementById('pmFeederInput')?.value || '').trim().toUpperCase();
         const rawCoord = (document.getElementById('pmCoordInput')?.value || '').trim(), note = (document.getElementById('pmNoteInput')?.value || '').trim(), saveBtn = document.getElementById('pmSaveSubmitBtn');
         const pubNote = (document.getElementById('pmPubOutageNoteInput')?.value || '').trim();
 
@@ -4907,12 +5852,12 @@
                 const prev = pmPlans[idx];
                 const alertChanged = (prev.date !== dateVal) || ((prev.alertMode || 'standard') !== alertMode) || (Number(prev.notifyDaysBefore ?? 3) !== cleanNotify) || (JSON.stringify(normalizeCustomTimesArray(prev.customAlertTimes || [])) !== JSON.stringify(customAlertTimes));
                 const nextBaseline = alertChanged ? getMinuteFloorIso() : (prev.alertBaselineAt || prev.createdAt || getMinuteFloorIso());
-                pmPlans[idx] = { ...prev, title, category, pinColor, switchingStatus, siteNotifyStatus, photoIds: finalPhotoIds, oz: finalOz, pub: finalPub, pubNote, pubPlaces, date: dateVal, timeSlot, notifyDaysBefore: cleanNotify, repeatMonths: cleanRepeat, alertMode, customAlertTimes, alertBaselineAt: nextBaseline, linkedPinId, equipCode, feeder, note, lat: parsedCoord ? parsedCoord.lat : null, lon: parsedCoord ? parsedCoord.lon : null, gpsLink, ownerGroup: savedOwnerGroup, updatedBy: curUser, updatedAt: nextPmUpdatedIso(prev.updatedAt) };
+                pmPlans[idx] = { ...prev, title, category, pinColor, switchingStatus, siteNotifyStatus, equipChain22kV, equipChain115kV, photoIds: finalPhotoIds, oz: finalOz, pub: finalPub, pubNote, pubPlaces, date: dateVal, timeSlot, notifyDaysBefore: cleanNotify, repeatMonths: cleanRepeat, alertMode, customAlertTimes, alertBaselineAt: nextBaseline, linkedPinId, equipCode, feeder, note, lat: parsedCoord ? parsedCoord.lat : null, lon: parsedCoord ? parsedCoord.lon : null, gpsLink, ownerGroup: savedOwnerGroup, updatedBy: curUser, updatedAt: nextPmUpdatedIso(prev.updatedAt) };
                 savedRecord = pmPlans[idx];
             }
         } else {
             const nowIso = nextPmUpdatedIso(safeGetLocMap()[PM_LOC_PREFIX + savedOwnerGroup]?.updatedAt);
-            savedRecord = { id: 'pm_' + Date.now() + '_' + Math.random().toString(36).slice(2, 6), title, category, pinColor, switchingStatus, siteNotifyStatus, photoIds: finalPhotoIds, oz: finalOz, pub: finalPub, pubNote, pubPlaces, date: dateVal, timeSlot, notifyDaysBefore: cleanNotify, repeatMonths: cleanRepeat, alertMode, customAlertTimes, alertBaselineAt: getMinuteFloorIso(), createdAt: nowIso, linkedPinId, equipCode, feeder, note, lat: parsedCoord ? parsedCoord.lat : null, lon: parsedCoord ? parsedCoord.lon : null, gpsLink, status: 'pending', ownerGroup: savedOwnerGroup, createdBy: curUser, updatedBy: curUser, updatedAt: nowIso };
+            savedRecord = { id: 'pm_' + Date.now() + '_' + Math.random().toString(36).slice(2, 6), title, category, pinColor, switchingStatus, siteNotifyStatus, equipChain22kV, equipChain115kV, photoIds: finalPhotoIds, oz: finalOz, pub: finalPub, pubNote, pubPlaces, date: dateVal, timeSlot, notifyDaysBefore: cleanNotify, repeatMonths: cleanRepeat, alertMode, customAlertTimes, alertBaselineAt: getMinuteFloorIso(), createdAt: nowIso, linkedPinId, equipCode, feeder, note, lat: parsedCoord ? parsedCoord.lat : null, lon: parsedCoord ? parsedCoord.lon : null, gpsLink, status: 'pending', ownerGroup: savedOwnerGroup, createdBy: curUser, updatedBy: curUser, updatedAt: nowIso };
             pmPlans.push(savedRecord);
         }
         if (savedRecord) preAckPastSlotsForPlanToday(savedRecord);
@@ -5016,7 +5961,11 @@
         ];
         const prepTxt = formatPmPrepSummaryText(item);
         if (prepTxt) lines.push(`🔌 สถานะเตรียมดับไฟ : ${prepTxt}`);
-        if (item.equipCode) lines.push(`⚡ อุปกรณ์ : ${item.equipCode}${item.feeder ? ` (วงจร ${item.feeder})` : ''}`);
+        const { txt22, txt115, legacyOnly } = getPlanEquipChains(item);
+        if (txt22) lines.push(`⚡ ${txt22}`);
+        if (txt115) lines.push(`⚡ ${txt115}`);
+        if (!txt22 && !txt115 && legacyOnly) lines.push(`⚡ อุปกรณ์ : ${legacyOnly}`);
+        if (item.feeder) lines.push(`🔌 วงจร : ${item.feeder}`);
         if (item.note) lines.push(`📝 รายละเอียด : ${item.note}`);
         if (item.pubPlaces) lines.push(`🏘️ พื้นที่ไฟดับ : ${item.pubPlaces}`);
         if (!isNaN(parseFloat(item.lat)) && !isNaN(parseFloat(item.lon))) {
@@ -5119,9 +6068,11 @@
             const dTag = it.daysLeft !== undefined ? (it.daysLeft < 0 ? `[เลย ${Math.abs(it.daysLeft)} วัน] ` : (it.daysLeft === 0 ? '[วันนี้] ' : `[อีก ${it.daysLeft} วัน] `)) : '';
             const prepTxt = formatPmPrepSummaryText(it);
             const prepLine = prepTxt ? `\n   🔌 ${prepTxt}` : '';
+            const eqSummary = formatPmAllEquipSummaryText(it);
+            const eqLine = eqSummary ? `\n   ⚡ ${eqSummary}${it.feeder ? ` (วงจร ${it.feeder})` : ''}` : '';
             const gps = (!isNaN(parseFloat(it.lat)) && !isNaN(parseFloat(it.lon))) ? `\n   📍 https://www.google.com/maps?q=${Number(it.lat).toFixed(6)},${Number(it.lon).toFixed(6)}` : '';
             const pics = pIds.length > 0 ? `\n   🖼️ รูป (${pIds.length}): ${pIds.map(fid => getPmPhotoDriveViewUrl(fid)).join(' , ')}` : '';
-            return `${idx + 1}. ${gPrefix}${dTag}${cat.icon} ${it.title} (${formatThaiDateShort(it.date)})${prepLine}${gps}${pics}`;
+            return `${idx + 1}. ${gPrefix}${dTag}${cat.icon} ${it.title} (${formatThaiDateShort(it.date)})${prepLine}${eqLine}${gps}${pics}`;
         }).join('\n');
         const full = `${hdr}\n━━━━━━━━━━━━━━━━━━\n${body}`;
         copyPmTextSafe(full, '💬 คัดลอกสรุปแผนงานและกำลังเปิด LINE...');
@@ -5133,12 +6084,13 @@
         const myGrp = getActivePmGroup();
         const scopeSlug = (isPmAdminGlobalScope() ? 'All_Branches' : myGrp).replace(/\s+/g, '_');
         const baseFn = `PM_Schedule_${scopeSlug}_${getTodayIso()}`;
-        const headers = ['ลำดับ', 'กลุ่มสังกัด', 'วันที่กำหนด', 'เวลาปฏิบัติงาน', 'ประเภทงาน', 'หัวข้อแผนงาน', 'สถานะสวิชชิ่งดับไฟ', 'สถานะแจ้งดับไฟหน้างาน', 'เงื่อนไขเวลาเตือน', 'เตือนล่วงหน้า(วัน)', 'รหัสอุปกรณ์', 'วงจร', 'รายละเอียด', 'พื้นที่แจ้งไฟดับประชาชน', 'สถานะ', 'ผู้ทำเสร็จ', 'ลิงก์พิกัดหมุด', 'ลิงก์รูปภาพประกอบ'];
+        const headers = ['ลำดับ', 'กลุ่มสังกัด', 'วันที่กำหนด', 'เวลาปฏิบัติงาน', 'ประเภทงาน', 'หัวข้อแผนงาน', 'สถานะสวิชชิ่งดับไฟ', 'สถานะแจ้งดับไฟหน้างาน', 'เงื่อนไขเวลาเตือน', 'เตือนล่วงหน้า(วัน)', 'ระบบ 22kV (ไฟดับจาก...ถึง...)', 'ระบบ 115kV (ไฟดับจาก...ถึง...)', 'รหัสอุปกรณ์รวม', 'วงจร', 'รายละเอียด', 'พื้นที่แจ้งไฟดับประชาชน', 'สถานะ', 'ผู้ทำเสร็จ', 'ลิงก์พิกัดหมุด', 'ลิงก์รูปภาพประกอบ'];
         const rows = items.map((it, i) => {
             const pIds = normalizePmPhotoIds(it);
             const swLbl = getPmSwitchingStatusLabel(it.switchingStatus) || '-';
             const snLbl = getPmSiteNotifyStatusLabel(it.siteNotifyStatus) || '-';
-            return [String(i + 1), normPmGrp(it.ownerGroup || myGrp), formatThaiDateShort(it.date), it.timeSlot || '-', getCategoryMeta(it.category).name, it.title || '-', swLbl, snLbl, getPlanEffectiveAlertConfig(it).badgeLabel, String(it.notifyDaysBefore ?? 3), it.equipCode || '-', it.feeder || '-', it.note || '-', it.pubPlaces || '-', it.status === 'done' ? 'เสร็จสิ้นแล้ว' : 'รอดำเนินการ', it.completedBy || '-', (!isNaN(parseFloat(it.lat)) && !isNaN(parseFloat(it.lon))) ? `https://www.google.com/maps?q=${Number(it.lat).toFixed(6)},${Number(it.lon).toFixed(6)}` : '-', pIds.length > 0 ? pIds.map(fid => getPmPhotoDriveViewUrl(fid)).join(' | ') : '-'];
+            const ch = getPlanEquipChains(it);
+            return [String(i + 1), normPmGrp(it.ownerGroup || myGrp), formatThaiDateShort(it.date), it.timeSlot || '-', getCategoryMeta(it.category).name, it.title || '-', swLbl, snLbl, getPlanEffectiveAlertConfig(it).badgeLabel, String(it.notifyDaysBefore ?? 3), ch.txt22 || '-', ch.txt115 || '-', formatPmAllEquipSummaryText(it) || '-', it.feeder || '-', it.note || '-', it.pubPlaces || '-', it.status === 'done' ? 'เสร็จสิ้นแล้ว' : 'รอดำเนินการ', it.completedBy || '-', (!isNaN(parseFloat(it.lat)) && !isNaN(parseFloat(it.lon))) ? `https://www.google.com/maps?q=${Number(it.lat).toFixed(6)},${Number(it.lon).toFixed(6)}` : '-', pIds.length > 0 ? pIds.map(fid => getPmPhotoDriveViewUrl(fid)).join(' | ') : '-'];
         });
         if ((await loadPmXlsxSafe()) && typeof XLSX !== 'undefined') {
             const wb = XLSX.utils.book_new(), ws = XLSX.utils.aoa_to_sheet([headers, ...rows]);
@@ -5212,6 +6164,7 @@
     document.addEventListener('keydown', e => {
         if (e.key !== 'Escape') return;
         for (const [mId, fn] of [
+            ['pmSimReturnFloatingBar', returnFromScadaSimToPmModal],
             ['pmLineShareReadyModal', closePmLineShareReadyModal],
             ['pmPhotoLightboxModal', closePmPhotoLightbox],
             ['pmPublicAnnounceModal', closePmPublicAnnounceModal],
@@ -5252,6 +6205,9 @@
         submitQuickInlinePmPlan, quickEditPmPlanTitle, syncQuickAlertTimeLabel, clearQuickAlertTimeInput,
         onPmAlertModeChange, addPmCustomTimeChip, removePmCustomTimeChip,
         selectPmFormPinColor, selectPmSwitchingStatus, selectPmSiteNotifyStatus, quickCyclePmPrepStatus,
+        setFormMiniMapPickTarget, activatePmMiniMapEquipPick, addPmEquipChainSlot, removePmEquipChainSlot,
+        clearPmEquipChainSlots, onPmEquipSlotInput, onPmScadaChainDropdownPick, onLegacyPmEquipCodeInputSync,
+        onFormMiniMapScadaPinClick, openPmPlanInScadaSimulation, returnFromScadaSimToPmModal,
         togglePmFormMiniMap, onPmCoordTextManualInput, onPmScadaEquipPick, fillPmCurrentMobileGps,
         openPmPlanFormModal, closePmPlanFormModal, savePmPlanFromModal, deletePmPlanFromModal, quickDeletePmPlanCard,
         togglePmPlanCompleteStatus, navigatePmPlanGps, shareSinglePmPlanToLine, shareDailyOrAlertSummaryToLine,
