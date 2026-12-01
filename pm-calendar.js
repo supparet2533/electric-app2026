@@ -157,8 +157,9 @@
     let formMiniMap = null, formMiniMarker = null, isFormMiniMapOpen = false;
     let formScadaPinsLayer = null, formScadaChainLayer = null;
     let formMiniMapPickTarget = '22kV'; // '22kV' | '115kV' | 'coord'
-    let tempEquipSlots22kV = ['', ''];
-    let tempEquipSlots115kV = ['', ''];
+    let activeEquipGroupIdxByVolt = { '22kV': 0, '115kV': 0 };
+    let tempEquipGroups22kV = [{ circuit: '', devices: ['', ''] }];
+    let tempEquipGroups115kV = [{ circuit: '', devices: ['', ''] }];
     let autoPulledCoordPinId = '';
     let stashedPmSimReturnState = null;
     let pmPinDropModeActive = false, pmPinMoveTargetId = null, leafletLoadPromise = null;
@@ -617,32 +618,151 @@
         return `ระบบ${v} ไฟดับจาก ${chain.join(' ถึง ')}`;
     }
 
+    function normalizePmCircuitOutageGroups(rawGroups, legacyChain = null, legacyFeeder = '', maxGroups = 10) {
+        const out = [];
+        if (Array.isArray(rawGroups)) {
+            for (const entry of rawGroups) {
+                if (!entry || typeof entry !== 'object') continue;
+                const circuit = String(entry.circuit ?? entry.c ?? '')
+                    .trim()
+                    .replace(/^(?:\d+\.\s*)?วงจร\s*/i, '')
+                    .slice(0, 50)
+                    .trim()
+                    .toUpperCase();
+                const devices = normalizePmEquipChain(entry.devices ?? entry.d, 20);
+                if (!circuit && devices.length === 0) continue;
+                out.push({ circuit, devices });
+                if (out.length >= maxGroups) break;
+            }
+        }
+        if (out.length > 0) return out;
+        const fbDevices = normalizePmEquipChain(legacyChain, 20);
+        const fbCircuit = String(legacyFeeder || '').trim().replace(/^(?:\d+\.\s*)?วงจร\s*/i, '').slice(0, 50).trim().toUpperCase();
+        if (fbDevices.length > 0) {
+            return [{ circuit: fbCircuit, devices: fbDevices }];
+        }
+        return [];
+    }
+
+    function formatPmCircuitGroupLine(group, index1Based = 1) {
+        if (!group || typeof group !== 'object') return '';
+        const idx = Math.max(1, Math.floor(Number(index1Based) || 1));
+        const circuit = String(group.circuit ?? group.c ?? '').trim().replace(/^(?:\d+\.\s*)?วงจร\s*/i, '').trim();
+        const devices = normalizePmEquipChain(group.devices ?? group.d);
+        if (!circuit && !devices.length) return '';
+        if (circuit && devices.length > 0) return `${idx}.วงจร ${circuit} ไฟดับจาก ${devices.join(' ถึง ')}`;
+        if (circuit) return `${idx}.วงจร ${circuit}`;
+        return `${idx}.ไฟดับจาก ${devices.join(' ถึง ')}`;
+    }
+
+    function formatPmVoltageCircuitGroupsBlock(voltage, rawGroups, separator = '\n') {
+        const v = String(voltage || '22kV').includes('115') ? '115kV' : '22kV';
+        const groups = normalizePmCircuitOutageGroups(rawGroups);
+        const lines = groups.map((g, idx) => formatPmCircuitGroupLine(g, idx + 1)).filter(Boolean);
+        if (!lines.length) return '';
+        return `ระบบ${v}${separator}${lines.join(separator)}`;
+    }
+
+    function flattenDevicesFromPmGroups(groups) {
+        const seen = new Set();
+        const out = [];
+        normalizePmCircuitOutageGroups(groups).forEach(g => {
+            (g.devices || []).forEach(code => {
+                const key = code.toLowerCase();
+                if (!seen.has(key)) {
+                    seen.add(key);
+                    out.push(code);
+                }
+            });
+        });
+        return out;
+    }
+
+    function collectUniqueCircuitsFromPmGroups(groups22, groups115) {
+        const seen = new Set();
+        const out = [];
+        [...normalizePmCircuitOutageGroups(groups22), ...normalizePmCircuitOutageGroups(groups115)].forEach(g => {
+            const c = String(g.circuit || '').trim().toUpperCase();
+            if (c && !seen.has(c)) {
+                seen.add(c);
+                out.push(c);
+            }
+        });
+        return out;
+    }
+
     function classifyScadaPinVoltagePm(pin) {
         if (!pin) return '22kV';
         const hay = `${pin.name || ''} ${pin.scadaNode?.id || ''} ${pin.scadaNode?.fd || ''} ${pin.scadaNode?.lk || ''}`;
         return /\b115\s*kv\b|(?:^|[\s\-_/(])115[\-_/A-Za-z0-9]|สายส่ง\s*115|สถานี\s*115/i.test(hay) ? '115kV' : '22kV';
     }
 
+    function parseLegacyVoltageSegmentToGroupsPm(segText) {
+        const cleanSeg = String(segText || '').trim().replace(/^ระบบ\s*(?:22|115)\s*kv\s*/i, '').trim();
+        if (!cleanSeg) return [];
+        const numberedChunks = cleanSeg.split(/\s*(?:\n|;|(?=\b\d+\.\s*(?:วงจร|ไฟดับจาก)))\s*/g).map(s => s.trim()).filter(Boolean);
+        const parsed = [];
+        numberedChunks.forEach(chunk => {
+            const m = chunk.match(/^(?:\d+\.\s*)?(?:วงจร\s*([^\s]+(?:\s+[^\s]+)?)\s+)?ไฟดับจาก\s+(.+)$/i);
+            if (m) {
+                const c = String(m[1] || '').trim().toUpperCase();
+                const d = normalizePmEquipChain(m[2]);
+                if (c || d.length) parsed.push({ circuit: c, devices: d });
+            } else {
+                const mCirOnly = chunk.match(/^(?:\d+\.\s*)?วงจร\s+(.+)$/i);
+                if (mCirOnly) parsed.push({ circuit: String(mCirOnly[1] || '').trim().toUpperCase(), devices: [] });
+                else {
+                    const d = normalizePmEquipChain(chunk);
+                    if (d.length) parsed.push({ circuit: '', devices: d });
+                }
+            }
+        });
+        return parsed;
+    }
+
     function getPlanEquipChains(item) {
-        if (!item) return { chain22: [], chain115: [], txt22: '', txt115: '', legacyOnly: '' };
-        let chain22 = normalizePmEquipChain(item.equipChain22kV ?? item.eq22);
-        let chain115 = normalizePmEquipChain(item.equipChain115kV ?? item.eq115);
+        if (!item) {
+            return { groups22: [], groups115: [], lines22: [], lines115: [], block22: '', block115: '', chain22: [], chain115: [], txt22: '', txt115: '', legacyOnly: '' };
+        }
+        const rawFeeder = String(item.feeder || '').trim();
+        const isFeeder115 = /115/.test(rawFeeder);
+        const rawEq22 = normalizePmEquipChain(item.equipChain22kV ?? item.eq22);
+        const rawEq115 = normalizePmEquipChain(item.equipChain115kV ?? item.eq115);
+
+        let groups22 = normalizePmCircuitOutageGroups(
+            item.equipGroups22kV ?? item.eqg22,
+            rawEq22,
+            (!isFeeder115 && !rawEq115.length && !rawFeeder.includes(',')) ? rawFeeder : ''
+        );
+        let groups115 = normalizePmCircuitOutageGroups(
+            item.equipGroups115kV ?? item.eqg115,
+            rawEq115,
+            (isFeeder115 && !rawEq22.length && !rawFeeder.includes(',')) ? rawFeeder : ''
+        );
+
         let legacyOnly = '';
         const rawEq = String(item.equipCode || '').trim();
-        if (!chain22.length && !chain115.length && rawEq) {
+        if (!groups22.length && !groups115.length && rawEq) {
             if (/ระบบ\s*22\s*kv|ระบบ\s*115\s*kv/i.test(rawEq)) {
                 rawEq.split('|').forEach(seg => {
                     const s = seg.trim();
-                    if (/^ระบบ\s*115\s*kv/i.test(s)) chain115 = normalizePmEquipChain(s);
-                    else if (/^ระบบ\s*22\s*kv/i.test(s)) chain22 = normalizePmEquipChain(s);
+                    if (/^ระบบ\s*115\s*kv/i.test(s)) groups115 = parseLegacyVoltageSegmentToGroupsPm(s);
+                    else if (/^ระบบ\s*22\s*kv/i.test(s)) groups22 = parseLegacyVoltageSegmentToGroupsPm(s);
                 });
             } else {
                 legacyOnly = rawEq;
             }
         }
-        const txt22 = formatPmEquipChainText('22kV', chain22);
-        const txt115 = formatPmEquipChainText('115kV', chain115);
-        return { chain22, chain115, txt22, txt115, legacyOnly };
+
+        const chain22 = flattenDevicesFromPmGroups(groups22);
+        const chain115 = flattenDevicesFromPmGroups(groups115);
+        const lines22 = groups22.map((g, i) => formatPmCircuitGroupLine(g, i + 1)).filter(Boolean);
+        const lines115 = groups115.map((g, i) => formatPmCircuitGroupLine(g, i + 1)).filter(Boolean);
+        const block22 = lines22.length ? `ระบบ22kV\n${lines22.join('\n')}` : '';
+        const block115 = lines115.length ? `ระบบ115kV\n${lines115.join('\n')}` : '';
+        const txt22 = lines22.length ? `ระบบ22kV ${lines22.join(' ; ')}` : formatPmEquipChainText('22kV', chain22);
+        const txt115 = lines115.length ? `ระบบ115kV ${lines115.join(' ; ')}` : formatPmEquipChainText('115kV', chain115);
+        return { groups22, groups115, lines22, lines115, block22, block115, chain22, chain115, txt22, txt115, legacyOnly };
     }
 
     function formatPmAllEquipSummaryText(item) {
@@ -653,31 +773,31 @@
 
     function hasAnyPmScadaOutageEquip(item) {
         if (!item) return false;
-        const { chain22, chain115, legacyOnly } = getPlanEquipChains(item);
-        return Boolean(chain22.length > 0 || chain115.length > 0 || legacyOnly || item.linkedPinId);
+        const { groups22, groups115, chain22, chain115, legacyOnly } = getPlanEquipChains(item);
+        return Boolean(groups22.length > 0 || groups115.length > 0 || chain22.length > 0 || chain115.length > 0 || legacyOnly || item.linkedPinId);
     }
 
     function buildPmEquipOutageDisplayHtml(item, opts = {}) {
         if (!item) return '';
-        const { txt22, txt115, legacyOnly } = getPlanEquipChains(item);
-        const hasAny = Boolean(txt22 || txt115 || legacyOnly || item.linkedPinId);
+        const { lines22, lines115, legacyOnly } = getPlanEquipChains(item);
+        const hasAny = Boolean(lines22.length || lines115.length || legacyOnly || item.linkedPinId);
         if (!hasAny) return '';
         const safeId = escPmJsAttr(item.id);
-        const fdTxt = item.feeder ? ` <span class="text-slate-500 font-semibold">(วงจร ${safeEscHtml(item.feeder)})</span>` : '';
-        const lines = [];
-        if (txt22) {
-            lines.push(`<div class="text-[11px] font-bold text-teal-800 break-words">⚡ ${safeEscHtml(txt22)}${!txt115 ? fdTxt : ''}</div>`);
+        const blocks = [];
+        if (lines22.length) {
+            blocks.push(`<div class="space-y-0.5"><div class="text-[11px] font-extrabold text-teal-900">⚡ ระบบ22kV</div>${lines22.map(ln => `<div class="pl-2.5 text-[11px] font-bold text-teal-800 break-words tabular-nums">${safeEscHtml(ln)}</div>`).join('')}</div>`);
         }
-        if (txt115) {
-            lines.push(`<div class="text-[11px] font-bold text-indigo-800 break-words">⚡ ${safeEscHtml(txt115)}${fdTxt}</div>`);
+        if (lines115.length) {
+            blocks.push(`<div class="space-y-0.5"><div class="text-[11px] font-extrabold text-indigo-900">⚡ ระบบ115kV</div>${lines115.map(ln => `<div class="pl-2.5 text-[11px] font-bold text-indigo-800 break-words tabular-nums">${safeEscHtml(ln)}</div>`).join('')}</div>`);
         }
-        if (!txt22 && !txt115 && legacyOnly) {
-            lines.push(`<div class="text-[11px] font-bold text-teal-800 break-words">⚡ อุปกรณ์: ${safeEscHtml(legacyOnly)}${fdTxt}</div>`);
+        if (!lines22.length && !lines115.length && legacyOnly) {
+            const fdTxt = item.feeder ? ` <span class="text-slate-500 font-semibold">(วงจร ${safeEscHtml(item.feeder)})</span>` : '';
+            blocks.push(`<div class="text-[11px] font-bold text-teal-800 break-words">⚡ อุปกรณ์: ${safeEscHtml(legacyOnly)}${fdTxt}</div>`);
         }
         const simBtn = opts.showSimBtn
             ? `<div class="pt-0.5"><button type="button" onclick="openPmPlanInScadaSimulation('${safeId}')" class="bg-amber-50 hover:bg-amber-100 text-amber-900 border border-amber-300 px-2.5 py-1 rounded-lg text-[10.5px] font-extrabold transition whitespace-nowrap">🧪 ดูจุดไฟดับในผังสกาด้าจำลอง</button></div>`
             : '';
-        return `<div class="${opts.compact ? 'space-y-0.5' : 'space-y-1 bg-teal-50/55 border border-teal-200/80 rounded-xl px-2.5 py-1.5'}">${lines.join('')}${simBtn}</div>`;
+        return `<div class="${opts.compact ? 'space-y-1' : 'space-y-1.5 bg-teal-50/55 border border-teal-200/80 rounded-xl px-2.5 py-1.5'}">${blocks.join('')}${simBtn}</div>`;
     }
 
     function slimPlanForCloud(p, grp) {
@@ -710,13 +830,18 @@
         if (p.alertBaselineAt) out.alertBaselineAt = p.alertBaselineAt;
         if (p.createdAt) out.createdAt = p.createdAt;
         if (p.linkedPinId) out.linkedPinId = p.linkedPinId;
-        const eq22 = normalizePmEquipChain(p.equipChain22kV ?? p.eq22);
-        const eq115 = normalizePmEquipChain(p.equipChain115kV ?? p.eq115);
+        const parsedEq = getPlanEquipChains(p);
+        if (parsedEq.groups22.length > 0) out.eqg22 = parsedEq.groups22.map(g => ({ c: g.circuit, d: g.devices }));
+        if (parsedEq.groups115.length > 0) out.eqg115 = parsedEq.groups115.map(g => ({ c: g.circuit, d: g.devices }));
+        const eq22 = parsedEq.chain22;
+        const eq115 = parsedEq.chain115;
         if (eq22.length > 0) out.eq22 = eq22;
         if (eq115.length > 0) out.eq115 = eq115;
-        const derivedEqCode = [formatPmEquipChainText('22kV', eq22), formatPmEquipChainText('115kV', eq115)].filter(Boolean).join(' | ') || String(p.equipCode || '').trim();
-        if (derivedEqCode) out.equipCode = derivedEqCode.slice(0, 280);
-        if (p.feeder) out.feeder = p.feeder;
+        const derivedEqCode = [parsedEq.txt22, parsedEq.txt115].filter(Boolean).join(' | ') || String(p.equipCode || '').trim();
+        if (derivedEqCode) out.equipCode = derivedEqCode.slice(0, 320);
+        const groupFeeders = collectUniqueCircuitsFromPmGroups(parsedEq.groups22, parsedEq.groups115).join(', ');
+        const finalFeeder = groupFeeders || String(p.feeder || '').trim();
+        if (finalFeeder) out.feeder = finalFeeder.slice(0, 120);
         if (p.note) out.note = String(p.note).slice(0, 300);
         const pIds = normalizePmPhotoIds(p);
         if (pIds.length > 0) out.ph = pIds;
@@ -751,9 +876,13 @@
         const pubPlaces = String(raw.pubPlaces ?? raw.pbp ?? '').trim();
         const switchingStatus = normalizePmPrepStatus(raw.switchingStatus ?? raw.sws);
         const siteNotifyStatus = normalizePmPrepStatus(raw.siteNotifyStatus ?? raw.sns);
-        const equipChain22kV = normalizePmEquipChain(raw.equipChain22kV ?? raw.eq22);
-        const equipChain115kV = normalizePmEquipChain(raw.equipChain115kV ?? raw.eq115);
-        const derivedEqCode = [formatPmEquipChainText('22kV', equipChain22kV), formatPmEquipChainText('115kV', equipChain115kV)].filter(Boolean).join(' | ');
+        const parsedEq = getPlanEquipChains(raw);
+        const equipGroups22kV = parsedEq.groups22;
+        const equipGroups115kV = parsedEq.groups115;
+        const equipChain22kV = parsedEq.chain22;
+        const equipChain115kV = parsedEq.chain115;
+        const derivedEqCode = [parsedEq.txt22, parsedEq.txt115].filter(Boolean).join(' | ');
+        const derivedFeeder = collectUniqueCircuitsFromPmGroups(equipGroups22kV, equipGroups115kV).join(', ') || raw.feeder || '';
         const normDate = normalizePmDateIso(raw.date) || String(raw.date || '').trim();
         const cleanedRaw = { ...raw };
         delete cleanedRaw.ph;
@@ -763,11 +892,14 @@
         delete cleanedRaw.sns;
         delete cleanedRaw.eq22;
         delete cleanedRaw.eq115;
+        delete cleanedRaw.eqg22;
+        delete cleanedRaw.eqg115;
         return {
             ...cleanedRaw,
             date: normDate,
             photoIds, oz, pub, pubNote, pubPlaces,
             switchingStatus, siteNotifyStatus,
+            equipGroups22kV, equipGroups115kV,
             equipChain22kV, equipChain115kV,
             pinColor: raw.pinColor || 'auto',
             timeSlot: raw.timeSlot || '09.00-12.00',
@@ -776,7 +908,7 @@
             alertMode: raw.alertMode || (cTimes.length > 0 ? 'both' : 'standard'),
             customAlertTimes: cTimes,
             equipCode: derivedEqCode || raw.equipCode || '',
-            feeder: raw.feeder || '',
+            feeder: derivedFeeder,
             note: raw.note || '',
             lat, lon,
             gpsLink: hasCoord ? `https://www.google.com/maps?q=${lat.toFixed(6)},${lon.toFixed(6)}` : (raw.gpsLink || ''),
@@ -2352,35 +2484,33 @@
                                 <button type="button" id="pmMapPickModeBtn-115kV" onclick="activatePmMiniMapEquipPick('115kV')" class="flex-1 min-w-[140px] px-2.5 py-1.5 rounded-lg border border-indigo-300 bg-white text-indigo-800 hover:bg-indigo-50 text-[10.5px] font-bold transition whitespace-nowrap">🗺️ คลิกเลือกบนแผนที่ (115kV)</button>
                             </div>
                             <datalist id="pmScadaAllDatalist"></datalist>
+                            <datalist id="pmScadaFeederDatalist"></datalist>
                             <select id="pmScadaPinPicker" onchange="onPmScadaEquipPick(this.value)" class="hidden"><option value="">-- เลือกอุปกรณ์จากผัง SCADA --</option></select>
                             <input type="hidden" id="pmEquipCodeInput" oninput="onLegacyPmEquipCodeInputSync(this.value)">
+                            <input type="hidden" id="pmFeederInput" oninput="onLegacyPmFeederInputSync(this.value)">
                             <div class="p-2.5 bg-white border border-teal-200 rounded-xl space-y-2">
                                 <div class="flex flex-wrap items-center justify-between gap-1.5">
-                                    <span class="font-extrabold text-teal-900 text-[11px]">⚡ ระบบ 22kV</span>
-                                    <select id="pmScadaPicker22kV" aria-label="เลือกหมุดอุปกรณ์ระบบ 22kV จากผัง SCADA" onchange="onPmScadaChainDropdownPick('22kV', this)" class="max-w-[210px] flex-1 px-2 py-1 rounded-lg border border-teal-200 bg-teal-50/60 text-[10.5px] font-bold text-teal-900"><option value="">+ เลือกหมุดอุปกรณ์เข้า 22kV...</option></select>
+                                    <span class="font-extrabold text-teal-900 text-xs">⚡ ระบบ 22kV</span>
+                                    <div class="flex items-center gap-1.5 flex-1 justify-end min-w-[190px]">
+                                        <select id="pmScadaPicker22kV" aria-label="เลือกหมุดอุปกรณ์ระบบ 22kV จากผัง SCADA" onchange="onPmScadaChainDropdownPick('22kV', this)" class="max-w-[200px] flex-1 px-2 py-1 rounded-lg border border-teal-200 bg-teal-50/60 text-[10.5px] font-bold text-teal-900"><option value="">+ เลือกหมุดอุปกรณ์เข้า 22kV...</option></select>
+                                        <button type="button" onclick="clearPmEquipChainSlots('22kV')" class="text-[10px] font-bold text-slate-400 hover:text-rose-600 px-1.5 py-0.5 whitespace-nowrap">ล้าง 22kV</button>
+                                    </div>
                                 </div>
-                                <div id="pmEquipChain22Rows" class="space-y-1.5"></div>
-                                <div class="flex items-center justify-between gap-1.5 pt-0.5">
-                                    <button type="button" onclick="addPmEquipChainSlot('22kV')" class="bg-teal-50 hover:bg-teal-100 text-teal-800 border border-teal-300 px-2.5 py-1 rounded-lg text-[10.5px] font-extrabold transition whitespace-nowrap">➕ เพิ่มรหัสอุปกรณ์ 22kV (ถึง...)</button>
-                                    <button type="button" onclick="clearPmEquipChainSlots('22kV')" class="text-[10px] font-bold text-slate-400 hover:text-rose-600 px-1.5 py-0.5 whitespace-nowrap">ล้าง 22kV</button>
-                                </div>
-                                <div id="pmEquipChain22Preview" class="text-[10.5px] font-bold text-teal-800 bg-teal-50/80 border border-teal-100 rounded-lg px-2 py-1 break-words">ระบบ22kV ไฟดับจาก (ยังไม่ได้ระบุรหัสอุปกรณ์)</div>
+                                <div id="pmEquipChain22Rows" class="space-y-2"></div>
+                                <button type="button" id="pmAddCircuitGroupBtn-22kV" onclick="addPmEquipCircuitGroup('22kV')" class="w-full py-1.5 px-3 rounded-lg border border-dashed border-teal-400 bg-teal-50/70 hover:bg-teal-100 text-teal-900 text-[11px] font-extrabold transition whitespace-nowrap">➕ เพิ่ม "วงจร" และ "ไฟดับจาก" (ระบบ 22kV)</button>
+                                <div id="pmEquipChain22Preview" class="text-[10.5px] font-bold text-teal-800 bg-teal-50/80 border border-teal-100 rounded-lg px-2.5 py-1.5 whitespace-pre-line break-words tabular-nums">ระบบ22kV (ยังไม่ได้ระบุวงจร/รหัสอุปกรณ์)</div>
                             </div>
                             <div class="p-2.5 bg-white border border-indigo-200 rounded-xl space-y-2">
                                 <div class="flex flex-wrap items-center justify-between gap-1.5">
-                                    <span class="font-extrabold text-indigo-900 text-[11px]">⚡ ระบบ 115kV</span>
-                                    <select id="pmScadaPicker115kV" aria-label="เลือกหมุดอุปกรณ์ระบบ 115kV จากผัง SCADA" onchange="onPmScadaChainDropdownPick('115kV', this)" class="max-w-[210px] flex-1 px-2 py-1 rounded-lg border border-indigo-200 bg-indigo-50/60 text-[10.5px] font-bold text-indigo-900"><option value="">+ เลือกหมุดอุปกรณ์เข้า 115kV...</option></select>
+                                    <span class="font-extrabold text-indigo-900 text-xs">⚡ ระบบ 115kV</span>
+                                    <div class="flex items-center gap-1.5 flex-1 justify-end min-w-[190px]">
+                                        <select id="pmScadaPicker115kV" aria-label="เลือกหมุดอุปกรณ์ระบบ 115kV จากผัง SCADA" onchange="onPmScadaChainDropdownPick('115kV', this)" class="max-w-[200px] flex-1 px-2 py-1 rounded-lg border border-indigo-200 bg-indigo-50/60 text-[10.5px] font-bold text-indigo-900"><option value="">+ เลือกหมุดอุปกรณ์เข้า 115kV...</option></select>
+                                        <button type="button" onclick="clearPmEquipChainSlots('115kV')" class="text-[10px] font-bold text-slate-400 hover:text-rose-600 px-1.5 py-0.5 whitespace-nowrap">ล้าง 115kV</button>
+                                    </div>
                                 </div>
-                                <div id="pmEquipChain115Rows" class="space-y-1.5"></div>
-                                <div class="flex items-center justify-between gap-1.5 pt-0.5">
-                                    <button type="button" onclick="addPmEquipChainSlot('115kV')" class="bg-indigo-50 hover:bg-indigo-100 text-indigo-800 border border-indigo-300 px-2.5 py-1 rounded-lg text-[10.5px] font-extrabold transition whitespace-nowrap">➕ เพิ่มรหัสอุปกรณ์ 115kV (ถึง...)</button>
-                                    <button type="button" onclick="clearPmEquipChainSlots('115kV')" class="text-[10px] font-bold text-slate-400 hover:text-rose-600 px-1.5 py-0.5 whitespace-nowrap">ล้าง 115kV</button>
-                                </div>
-                                <div id="pmEquipChain115Preview" class="text-[10.5px] font-bold text-indigo-800 bg-indigo-50/80 border border-indigo-100 rounded-lg px-2 py-1 break-words">ระบบ115kV ไฟดับจาก (ยังไม่ได้ระบุรหัสอุปกรณ์)</div>
-                            </div>
-                            <div>
-                                <label for="pmFeederInput" class="block font-bold text-teal-900 text-[11px] mb-1">🔌 วงจร / สายส่งหลัก (ดึงอัตโนมัติหรือพิมพ์ระบุ)</label>
-                                <input type="text" id="pmFeederInput" placeholder="วงจร เช่น BNF06 หรือ 115KV-L1" class="w-full px-2.5 py-1.5 bg-white font-semibold uppercase">
+                                <div id="pmEquipChain115Rows" class="space-y-2"></div>
+                                <button type="button" id="pmAddCircuitGroupBtn-115kV" onclick="addPmEquipCircuitGroup('115kV')" class="w-full py-1.5 px-3 rounded-lg border border-dashed border-indigo-400 bg-indigo-50/70 hover:bg-indigo-100 text-indigo-900 text-[11px] font-extrabold transition whitespace-nowrap">➕ เพิ่ม "วงจร" และ "ไฟดับจาก" (ระบบ 115kV)</button>
+                                <div id="pmEquipChain115Preview" class="text-[10.5px] font-bold text-indigo-800 bg-indigo-50/80 border border-indigo-100 rounded-lg px-2.5 py-1.5 whitespace-pre-line break-words tabular-nums">ระบบ115kV (ยังไม่ได้ระบุวงจร/รหัสอุปกรณ์)</div>
                             </div>
                         </div>
                         <div class="p-3 bg-violet-50/80 border border-violet-200 rounded-xl space-y-2">
@@ -3301,39 +3431,99 @@
                 return `<option value="${safeEscHtml(code)}" label="${safeEscHtml(label)}"></option>`;
             }).join('');
         }
+        const feederDatalist = document.getElementById('pmScadaFeederDatalist');
+        if (feederDatalist) {
+            const seenFeeders = new Set();
+            feederDatalist.innerHTML = visiblePins.map(p => {
+                const fd = String(p.scadaNode?.fd || '').trim().toUpperCase();
+                if (!fd || seenFeeders.has(fd)) return '';
+                seenFeeders.add(fd);
+                return `<option value="${safeEscHtml(fd)}"></option>`;
+            }).join('');
+        }
+    }
+
+    function makeEmptyPmEquipDraftGroup() {
+        return { circuit: '', devices: ['', ''] };
+    }
+
+    function ensureDraftPmEquipGroupsState(voltage) {
+        const is115 = String(voltage).includes('115');
+        const vKey = is115 ? '115kV' : '22kV';
+        let arr = is115 ? tempEquipGroups115kV : tempEquipGroups22kV;
+        if (!Array.isArray(arr) || arr.length === 0) {
+            arr = [makeEmptyPmEquipDraftGroup()];
+            if (is115) tempEquipGroups115kV = arr;
+            else tempEquipGroups22kV = arr;
+        }
+        arr.forEach(g => {
+            if (typeof g.circuit !== 'string') g.circuit = String(g.circuit || '');
+            if (!Array.isArray(g.devices) || g.devices.length === 0) g.devices = ['', ''];
+        });
+        const curActive = Number(activeEquipGroupIdxByVolt[vKey] || 0);
+        if (curActive < 0 || curActive >= arr.length) {
+            activeEquipGroupIdxByVolt[vKey] = Math.max(0, arr.length - 1);
+        }
+        return arr;
+    }
+
+    function hydrateDraftGroupsFromCleanGroupsPm(cleanGroups) {
+        if (!Array.isArray(cleanGroups) || cleanGroups.length === 0) {
+            return [makeEmptyPmEquipDraftGroup()];
+        }
+        return cleanGroups.map(g => {
+            const devs = Array.isArray(g.devices) ? [...g.devices] : [];
+            while (devs.length < 2) devs.push('');
+            return { circuit: String(g.circuit || ''), devices: devs };
+        });
+    }
+
+    function collectCleanPmEquipGroups(voltage) {
+        const arr = ensureDraftPmEquipGroupsState(voltage);
+        return normalizePmCircuitOutageGroups(arr);
     }
 
     function collectCleanPmEquipChain(voltage) {
-        const slots = String(voltage).includes('115') ? tempEquipSlots115kV : tempEquipSlots22kV;
-        return normalizePmEquipChain(slots);
+        return flattenDevicesFromPmGroups(collectCleanPmEquipGroups(voltage));
     }
 
     function updatePmEquipChainsPreviewAndHiddenSync() {
-        const clean22 = collectCleanPmEquipChain('22kV');
-        const clean115 = collectCleanPmEquipChain('115kV');
-        const txt22 = formatPmEquipChainText('22kV', clean22);
-        const txt115 = formatPmEquipChainText('115kV', clean115);
+        const groups22 = collectCleanPmEquipGroups('22kV');
+        const groups115 = collectCleanPmEquipGroups('115kV');
+        const block22 = formatPmVoltageCircuitGroupsBlock('22kV', groups22, '\n');
+        const block115 = formatPmVoltageCircuitGroupsBlock('115kV', groups115, '\n');
+        const txt22 = groups22.length ? formatPmVoltageCircuitGroupsBlock('22kV', groups22, ' ; ').replace(/^ระบบ22kV\s*;\s*/, 'ระบบ22kV ') : '';
+        const txt115 = groups115.length ? formatPmVoltageCircuitGroupsBlock('115kV', groups115, ' ; ').replace(/^ระบบ115kV\s*;\s*/, 'ระบบ115kV ') : '';
 
         const prev22El = document.getElementById('pmEquipChain22Preview');
         if (prev22El) {
-            prev22El.textContent = txt22 || 'ระบบ22kV ไฟดับจาก (พิมพ์รหัสอุปกรณ์ หรือคลิกเลือกหมุดบนแผนที่)';
-            prev22El.className = txt22
-                ? 'text-[11px] font-extrabold text-teal-900 bg-teal-100/80 border border-teal-300 rounded-lg px-2.5 py-1.5 break-words'
-                : 'text-[10.5px] font-semibold text-slate-400 bg-slate-50 border border-slate-200 rounded-lg px-2.5 py-1 break-words';
+            prev22El.textContent = block22 || 'ระบบ22kV\n1.วงจร... ไฟดับจาก (พิมพ์รหัสอุปกรณ์ หรือคลิกเลือกหมุดบนแผนที่)';
+            prev22El.className = block22
+                ? 'text-[11px] font-extrabold text-teal-900 bg-teal-100/80 border border-teal-300 rounded-lg px-2.5 py-1.5 whitespace-pre-line break-words tabular-nums'
+                : 'text-[10.5px] font-semibold text-slate-400 bg-slate-50 border border-slate-200 rounded-lg px-2.5 py-1 whitespace-pre-line break-words tabular-nums';
         }
         const prev115El = document.getElementById('pmEquipChain115Preview');
         if (prev115El) {
-            prev115El.textContent = txt115 || 'ระบบ115kV ไฟดับจาก (พิมพ์รหัสอุปกรณ์ หรือคลิกเลือกหมุดบนแผนที่)';
-            prev115El.className = txt115
-                ? 'text-[11px] font-extrabold text-indigo-900 bg-indigo-100/80 border border-indigo-300 rounded-lg px-2.5 py-1.5 break-words'
-                : 'text-[10.5px] font-semibold text-slate-400 bg-slate-50 border border-slate-200 rounded-lg px-2.5 py-1 break-words';
+            prev115El.textContent = block115 || 'ระบบ115kV\n1.วงจร... ไฟดับจาก (พิมพ์รหัสอุปกรณ์ หรือคลิกเลือกหมุดบนแผนที่)';
+            prev115El.className = block115
+                ? 'text-[11px] font-extrabold text-indigo-900 bg-indigo-100/80 border border-indigo-300 rounded-lg px-2.5 py-1.5 whitespace-pre-line break-words tabular-nums'
+                : 'text-[10.5px] font-semibold text-slate-400 bg-slate-50 border border-slate-200 rounded-lg px-2.5 py-1 whitespace-pre-line break-words tabular-nums';
         }
 
         const eqHidden = document.getElementById('pmEquipCodeInput');
         if (eqHidden) {
             eqHidden.value = [txt22, txt115].filter(Boolean).join(' | ');
         }
+        const fdHidden = document.getElementById('pmFeederInput');
+        if (fdHidden) {
+            const combinedFeeders = collectUniqueCircuitsFromPmGroups(groups22, groups115).join(', ');
+            if (combinedFeeders || (!groups22.length && !groups115.length)) {
+                fdHidden.value = combinedFeeders;
+            }
+        }
 
+        const clean22 = flattenDevicesFromPmGroups(groups22);
+        const clean115 = flattenDevicesFromPmGroups(groups115);
         const pins = getVisibleBranchScadaPinsPm();
         const firstMatched = matchBranchScadaPinsByChainPm(pins, [...clean22, ...clean115])[0] || null;
         const picker = document.getElementById('pmScadaPinPicker');
@@ -3343,42 +3533,94 @@
         renderScadaChainHighlightOnFormMiniMap();
     }
 
+    function syncActiveEquipGroupVisualHighlightPm() {
+        ['22kV', '115kV'].forEach(vKey => {
+            const is115 = vKey === '115kV';
+            const isVoltActive = formMiniMapPickTarget === vKey;
+            const activeGIdx = Number(activeEquipGroupIdxByVolt[vKey] || 0);
+            document.querySelectorAll(`[data-pm-equip-group-card="${vKey}"]`).forEach(card => {
+                const gIdx = Number(card.getAttribute('data-pm-group-idx') || 0);
+                const isTarget = isVoltActive && gIdx === activeGIdx;
+                card.className = isTarget
+                    ? (is115
+                        ? 'p-2.5 rounded-xl border-2 border-indigo-500 bg-indigo-50/45 space-y-1.5 transition'
+                        : 'p-2.5 rounded-xl border-2 border-teal-500 bg-teal-50/45 space-y-1.5 transition')
+                    : 'p-2.5 rounded-xl border border-slate-200 bg-slate-50/70 space-y-1.5 transition';
+            });
+            document.querySelectorAll(`[data-pm-equip-target-btn="${vKey}"]`).forEach(btn => {
+                const gIdx = Number(btn.getAttribute('data-pm-group-idx') || 0);
+                const isTarget = isVoltActive && gIdx === activeGIdx;
+                btn.className = isTarget
+                    ? (is115
+                        ? 'shrink-0 px-2 py-1 rounded-lg bg-indigo-600 text-white text-[10px] font-extrabold shadow-sm whitespace-nowrap'
+                        : 'shrink-0 px-2 py-1 rounded-lg bg-teal-600 text-white text-[10px] font-extrabold shadow-sm whitespace-nowrap')
+                    : 'shrink-0 px-2 py-1 rounded-lg border border-slate-300 bg-white hover:bg-slate-100 text-slate-600 text-[10px] font-bold whitespace-nowrap';
+                btn.textContent = isTarget ? `🎯 รับหมุดแมพ (#${gIdx + 1})` : `เลือกแมพเข้า #${gIdx + 1}`;
+            });
+        });
+    }
+
     function renderPmEquipChainRows(voltage) {
         const is115 = String(voltage).includes('115');
         const vKey = is115 ? '115kV' : '22kV';
         const wrap = document.getElementById(is115 ? 'pmEquipChain115Rows' : 'pmEquipChain22Rows');
         if (!wrap) return;
-        const slots = is115 ? tempEquipSlots115kV : tempEquipSlots22kV;
-        if (!Array.isArray(slots) || slots.length === 0) {
-            if (is115) tempEquipSlots115kV = ['', ''];
-            else tempEquipSlots22kV = ['', ''];
-        }
-        const activeSlots = is115 ? tempEquipSlots115kV : tempEquipSlots22kV;
-        const badgeCls = is115
+        const groups = ensureDraftPmEquipGroupsState(vKey);
+        const cirBadgeCls = is115
+            ? 'bg-indigo-600 text-white border-indigo-600'
+            : 'bg-teal-600 text-white border-teal-600';
+        const stepBadgeCls = is115
             ? 'bg-indigo-100 text-indigo-900 border-indigo-200'
             : 'bg-teal-100 text-teal-900 border-teal-200';
         const focusCls = is115 ? 'focus:border-indigo-500' : 'focus:border-teal-500';
+        const addDevBtnCls = is115
+            ? 'bg-white hover:bg-indigo-50 text-indigo-800 border border-indigo-300'
+            : 'bg-white hover:bg-teal-50 text-teal-800 border border-teal-300';
 
-        wrap.innerHTML = activeSlots.map((val, idx) => {
-            const stepLabel = idx === 0 ? 'ไฟดับจาก' : 'ถึง';
-            const ph = idx === 0
-                ? (is115 ? 'รหัสอุปกรณ์ต้นทาง 115kV เช่น 115-CB01' : 'รหัสอุปกรณ์ต้นทาง 22kV เช่น BNF06CB-01')
-                : 'รหัสอุปกรณ์จุดถัดไป...';
-            return `<div class="flex items-center gap-1.5">
-                <span class="w-16 shrink-0 text-center py-1.5 px-1.5 rounded-lg border ${badgeCls} text-[10.5px] font-extrabold whitespace-nowrap">${stepLabel}</span>
-                <input type="text" list="pmScadaAllDatalist" value="${safeEscHtml(val || '')}" aria-label="ระบบ ${vKey} ${stepLabel} ลำดับที่ ${idx + 1}" placeholder="${ph}" onfocus="setFormMiniMapPickTarget('${vKey}')" oninput="onPmEquipSlotInput('${vKey}', ${idx}, this.value)" class="flex-1 min-w-0 px-2.5 py-1.5 rounded-lg border border-slate-300 ${focusCls} bg-white text-xs font-semibold text-slate-800">
-                <button type="button" onclick="removePmEquipChainSlot('${vKey}', ${idx})" aria-label="ลบรหัสอุปกรณ์ ${vKey} ลำดับที่ ${idx + 1}" title="ลบช่องนี้" class="shrink-0 w-7 h-7 rounded-lg border border-slate-200 bg-slate-50 hover:bg-rose-50 hover:border-rose-300 text-slate-500 hover:text-rose-600 font-extrabold text-sm leading-none flex items-center justify-center">&times;</button>
+        wrap.innerHTML = groups.map((grp, gIdx) => {
+            const cirPlaceholder = is115 ? 'ชื่อวงจร 115kV เช่น 115KV-L1' : 'ชื่อวงจร 22kV เช่น BNF06 หรือ F1';
+            const devRowsHtml = grp.devices.map((val, dIdx) => {
+                const stepLabel = dIdx === 0 ? 'ไฟดับจาก' : 'ถึง';
+                const ph = dIdx === 0
+                    ? (is115 ? 'รหัสอุปกรณ์ต้นทาง 115kV เช่น 115-CB01' : 'รหัสอุปกรณ์ต้นทาง 22kV เช่น BNF06CB-01')
+                    : 'รหัสอุปกรณ์จุดถัดไป...';
+                return `<div class="flex items-center gap-1.5">
+                    <span class="w-16 shrink-0 text-center py-1.5 px-1.5 rounded-lg border ${stepBadgeCls} text-[10.5px] font-extrabold whitespace-nowrap">${stepLabel}</span>
+                    <input type="text" list="pmScadaAllDatalist" value="${safeEscHtml(val || '')}" aria-label="ระบบ ${vKey} วงจรที่ ${gIdx + 1} ${stepLabel} ลำดับที่ ${dIdx + 1}" placeholder="${ph}" onfocus="setFormMiniMapPickTarget('${vKey}', ${gIdx})" oninput="onPmEquipSlotInput('${vKey}', ${gIdx}, ${dIdx}, this.value)" class="flex-1 min-w-0 px-2.5 py-1.5 rounded-lg border border-slate-300 ${focusCls} bg-white text-xs font-semibold text-slate-800">
+                    <button type="button" onclick="removePmEquipChainSlot('${vKey}', ${gIdx}, ${dIdx})" aria-label="ลบรหัสอุปกรณ์ ${vKey} วงจรที่ ${gIdx + 1} ลำดับที่ ${dIdx + 1}" title="ลบช่องรหัสอุปกรณ์นี้" class="shrink-0 w-7 h-7 rounded-lg border border-slate-200 bg-white hover:bg-rose-50 hover:border-rose-300 text-slate-500 hover:text-rose-600 font-extrabold text-sm leading-none flex items-center justify-center">&times;</button>
+                </div>`;
+            }).join('');
+
+            return `<div data-pm-equip-group-card="${vKey}" data-pm-group-idx="${gIdx}" class="p-2.5 rounded-xl border border-slate-200 bg-slate-50/70 space-y-1.5 transition">
+                <div class="flex items-center gap-1.5">
+                    <span class="shrink-0 py-1.5 px-2 rounded-lg border ${cirBadgeCls} text-[11px] font-extrabold whitespace-nowrap tabular-nums">${gIdx + 1}. วงจร</span>
+                    <input type="text" list="pmScadaFeederDatalist" value="${safeEscHtml(grp.circuit || '')}" aria-label="ระบบ ${vKey} ชื่อวงจรลำดับที่ ${gIdx + 1}" placeholder="${cirPlaceholder}" onfocus="setFormMiniMapPickTarget('${vKey}', ${gIdx})" oninput="onPmEquipCircuitInput('${vKey}', ${gIdx}, this.value)" class="flex-1 min-w-0 px-2.5 py-1.5 rounded-lg border border-slate-300 ${focusCls} bg-white text-xs font-extrabold text-slate-900 uppercase">
+                    <button type="button" data-pm-equip-target-btn="${vKey}" data-pm-group-idx="${gIdx}" onclick="activatePmMiniMapEquipPick('${vKey}', ${gIdx})" title="คลิกเพื่อเลือกหมุดอุปกรณ์บนแผนที่เข้าวงจรที่ ${gIdx + 1}" class="shrink-0 px-2 py-1 rounded-lg border border-slate-300 bg-white text-slate-600 text-[10px] font-bold whitespace-nowrap">เลือกแมพเข้า #${gIdx + 1}</button>
+                    <button type="button" onclick="removePmEquipCircuitGroup('${vKey}', ${gIdx})" aria-label="ลบชุดวงจร ${vKey} ลำดับที่ ${gIdx + 1}" title="ลบชุดวงจรที่ ${gIdx + 1}" class="shrink-0 w-7 h-7 rounded-lg border border-slate-200 bg-white hover:bg-rose-50 hover:border-rose-300 text-slate-500 hover:text-rose-600 font-extrabold text-sm leading-none flex items-center justify-center">&times;</button>
+                </div>
+                <div class="space-y-1.5 pl-1 sm:pl-2 border-l-0">${devRowsHtml}</div>
+                <div class="flex items-center justify-between gap-1.5 pt-0.5 pl-1 sm:pl-2">
+                    <button type="button" onclick="addPmEquipChainSlot('${vKey}', ${gIdx})" class="${addDevBtnCls} px-2.5 py-1 rounded-lg text-[10.5px] font-extrabold transition whitespace-nowrap">➕ เพิ่มรหัสอุปกรณ์ (ถึง...)</button>
+                </div>
             </div>`;
         }).join('');
+
+        syncActiveEquipGroupVisualHighlightPm();
         updatePmEquipChainsPreviewAndHiddenSync();
     }
 
-    function setFormMiniMapPickTarget(targetVolt) {
+    function setFormMiniMapPickTarget(targetVolt, optGroupIdx = null) {
         formMiniMapPickTarget = String(targetVolt).includes('115') ? '115kV' : '22kV';
+        const groups = ensureDraftPmEquipGroupsState(formMiniMapPickTarget);
+        if (optGroupIdx !== null && optGroupIdx !== undefined && !isNaN(Number(optGroupIdx))) {
+            const clamped = Math.max(0, Math.min(groups.length - 1, Number(optGroupIdx)));
+            activeEquipGroupIdxByVolt[formMiniMapPickTarget] = clamped;
+        }
         ['22kV', '115kV'].forEach(k => {
             const topBtn = document.getElementById('pmMapPickModeBtn-' + k);
             const barBtn = document.getElementById('pmMiniBarTargetBtn-' + k);
             const active = formMiniMapPickTarget === k;
+            const gNum = Number(activeEquipGroupIdxByVolt[k] || 0) + 1;
             if (topBtn) {
                 if (k === '22kV') {
                     topBtn.className = active
@@ -3396,12 +3638,14 @@
                         ? 'px-2 py-0.5 rounded bg-teal-400 text-slate-950 font-extrabold text-[10px] shadow whitespace-nowrap'
                         : 'px-2 py-0.5 rounded bg-indigo-400 text-slate-950 font-extrabold text-[10px] shadow whitespace-nowrap')
                     : 'px-2 py-0.5 rounded bg-slate-700 text-slate-200 hover:bg-slate-600 font-bold text-[10px] whitespace-nowrap';
+                barBtn.textContent = active ? `⚡ ระบบ ${k} (วงจร #${gNum})` : `⚡ ระบบ ${k}`;
             }
         });
+        syncActiveEquipGroupVisualHighlightPm();
     }
 
-    async function activatePmMiniMapEquipPick(targetVolt) {
-        setFormMiniMapPickTarget(targetVolt);
+    async function activatePmMiniMapEquipPick(targetVolt, optGroupIdx = null) {
+        setFormMiniMapPickTarget(targetVolt, optGroupIdx);
         if (!isFormMiniMapOpen) await togglePmFormMiniMap(true);
         else {
             renderScadaPinsOnFormMiniMap();
@@ -3411,6 +3655,7 @@
         if (wrap) {
             try { wrap.scrollIntoView({ behavior: 'smooth', block: 'nearest' }); } catch (e) {}
         }
+        const gNum = Number(activeEquipGroupIdxByVolt[formMiniMapPickTarget] || 0) + 1;
         const pins = getVisibleBranchScadaPinsPm();
         if (pins.length > 0 && formMiniMap && typeof L !== 'undefined') {
             const validLL = pins
@@ -3419,19 +3664,24 @@
             if (validLL.length > 0) {
                 try { formMiniMap.fitBounds(L.latLngBounds(validLL), { padding: [28, 28], maxZoom: 15 }); } catch (e) {}
             }
-            safeToast(`🗺️ แตะหมุดอุปกรณ์บนแผนที่เพื่อเพิ่มเข้าระบบ ${formMiniMapPickTarget} ได้เลยครับ`);
+            safeToast(`🗺️ แตะหมุดอุปกรณ์บนแผนที่เพื่อเพิ่มเข้าระบบ ${formMiniMapPickTarget} (วงจรที่ ${gNum}) ได้เลยครับ`);
         } else {
-            safeToast(`ℹ️ สาขานี้ยังไม่มีหมุดอุปกรณ์ SCADA บนแผนที่ — พิมพ์รหัสอุปกรณ์ในช่อง ${formMiniMapPickTarget} ได้โดยตรงครับ`);
+            safeToast(`ℹ️ สาขานี้ยังไม่มีหมุดอุปกรณ์ SCADA บนแผนที่ — พิมพ์วงจรและรหัสอุปกรณ์ในช่อง ${formMiniMapPickTarget} ได้โดยตรงครับ`);
         }
     }
 
-    function tryAutoPullCoordAndFeederFromPinPm(pin, panMiniMap = true) {
+    function tryAutoPullCoordAndFeederFromPinPm(pin, panMiniMap = true, targetVolt = null, targetGroupIdx = null) {
         if (!pin) return;
-        const fdEl = document.getElementById('pmFeederInput');
         const cdEl = document.getElementById('pmCoordInput');
         const ttEl = document.getElementById('pmTitleInput');
-        if (fdEl && !fdEl.value.trim() && pin.scadaNode?.fd) {
-            fdEl.value = String(pin.scadaNode.fd).toUpperCase();
+        if (pin.scadaNode?.fd && targetVolt) {
+            const groups = ensureDraftPmEquipGroupsState(targetVolt);
+            const gIdx = (targetGroupIdx !== null && targetGroupIdx !== undefined)
+                ? Math.max(0, Math.min(groups.length - 1, Number(targetGroupIdx)))
+                : Number(activeEquipGroupIdxByVolt[targetVolt] || 0);
+            if (groups[gIdx] && !String(groups[gIdx].circuit || '').trim()) {
+                groups[gIdx].circuit = String(pin.scadaNode.fd).trim().toUpperCase();
+            }
         }
         if (!isNaN(parseFloat(pin.lat)) && !isNaN(parseFloat(pin.lon))) {
             const lat = Number(pin.lat), lon = Number(pin.lon);
@@ -3450,15 +3700,21 @@
         }
     }
 
-    function appendDeviceCodeToPmChain(voltage, codeStr, matchedPin = null) {
+    function appendDeviceCodeToPmChain(voltage, codeStr, matchedPin = null, optGroupIdx = null) {
         const cleanCode = String(codeStr || '').trim();
         if (!cleanCode) return;
         const is115 = String(voltage).includes('115');
         const vKey = is115 ? '115kV' : '22kV';
-        const slots = is115 ? tempEquipSlots115kV : tempEquipSlots22kV;
+        const groups = ensureDraftPmEquipGroupsState(vKey);
+        const gIdx = (optGroupIdx !== null && optGroupIdx !== undefined && !isNaN(Number(optGroupIdx)))
+            ? Math.max(0, Math.min(groups.length - 1, Number(optGroupIdx)))
+            : Number(activeEquipGroupIdxByVolt[vKey] || 0);
+        activeEquipGroupIdxByVolt[vKey] = gIdx;
+        const targetGrp = groups[gIdx];
+        const slots = targetGrp.devices;
         const nonEmpty = slots.map(s => String(s || '').trim()).filter(Boolean);
         if (nonEmpty.length > 0 && nonEmpty[nonEmpty.length - 1].toLowerCase() === cleanCode.toLowerCase()) {
-            safeToast(`⚡ "${cleanCode}" อยู่ท้ายลำดับระบบ ${vKey} แล้วครับ`);
+            safeToast(`⚡ "${cleanCode}" อยู่ท้ายลำดับวงจรที่ ${gIdx + 1} (${vKey}) แล้วครับ`);
             return;
         }
         const emptyIdx = slots.findIndex(s => !String(s || '').trim());
@@ -3467,53 +3723,113 @@
         } else if (slots.length < 20) {
             slots.push(cleanCode);
         } else {
-            safeToast('⚠️ เพิ่มรหัสอุปกรณ์ได้สูงสุด 20 จุดต่อระบบแรงดันครับ');
+            safeToast('⚠️ เพิ่มรหัสอุปกรณ์ได้สูงสุด 20 จุดต่อวงจรครับ');
             return;
         }
-        if (matchedPin) tryAutoPullCoordAndFeederFromPinPm(matchedPin, true);
+        if (matchedPin) tryAutoPullCoordAndFeederFromPinPm(matchedPin, true, vKey, gIdx);
         renderPmEquipChainRows(vKey);
     }
 
-    function addPmEquipChainSlot(voltage) {
+    function addPmEquipCircuitGroup(voltage) {
         const is115 = String(voltage).includes('115');
         const vKey = is115 ? '115kV' : '22kV';
-        const slots = is115 ? tempEquipSlots115kV : tempEquipSlots22kV;
+        const groups = ensureDraftPmEquipGroupsState(vKey);
+        if (groups.length >= 10) {
+            safeToast('⚠️ เพิ่มชุดวงจรได้สูงสุด 10 วงจรต่อระบบแรงดันครับ');
+            return;
+        }
+        groups.push(makeEmptyPmEquipDraftGroup());
+        const newIdx = groups.length - 1;
+        setFormMiniMapPickTarget(vKey, newIdx);
+        renderPmEquipChainRows(vKey);
+        const wrap = document.getElementById(is115 ? 'pmEquipChain115Rows' : 'pmEquipChain22Rows');
+        const cards = wrap ? wrap.querySelectorAll(`[data-pm-equip-group-card="${vKey}"]`) : [];
+        const lastCard = cards[newIdx];
+        const firstInp = lastCard ? lastCard.querySelector('input') : null;
+        if (firstInp) firstInp.focus();
+    }
+
+    function removePmEquipCircuitGroup(voltage, gIdx) {
+        const is115 = String(voltage).includes('115');
+        const vKey = is115 ? '115kV' : '22kV';
+        const groups = ensureDraftPmEquipGroupsState(vKey);
+        const idx = Number(gIdx || 0);
+        if (groups.length <= 1) {
+            groups[0] = makeEmptyPmEquipDraftGroup();
+            activeEquipGroupIdxByVolt[vKey] = 0;
+        } else if (idx >= 0 && idx < groups.length) {
+            groups.splice(idx, 1);
+            if (activeEquipGroupIdxByVolt[vKey] >= groups.length) {
+                activeEquipGroupIdxByVolt[vKey] = Math.max(0, groups.length - 1);
+            }
+        }
+        renderPmEquipChainRows(vKey);
+    }
+
+    function addPmEquipChainSlot(voltage, optGroupIdx = null) {
+        const is115 = String(voltage).includes('115');
+        const vKey = is115 ? '115kV' : '22kV';
+        const groups = ensureDraftPmEquipGroupsState(vKey);
+        const gIdx = (optGroupIdx !== null && optGroupIdx !== undefined && !isNaN(Number(optGroupIdx)))
+            ? Math.max(0, Math.min(groups.length - 1, Number(optGroupIdx)))
+            : Number(activeEquipGroupIdxByVolt[vKey] || 0);
+        const slots = groups[gIdx].devices;
         if (slots.length >= 20) {
-            safeToast('⚠️ เพิ่มรหัสอุปกรณ์ได้สูงสุด 20 จุดต่อระบบแรงดันครับ');
+            safeToast('⚠️ เพิ่มรหัสอุปกรณ์ได้สูงสุด 20 จุดต่อวงจรครับ');
             return;
         }
         slots.push('');
-        setFormMiniMapPickTarget(vKey);
+        setFormMiniMapPickTarget(vKey, gIdx);
         renderPmEquipChainRows(vKey);
         const wrap = document.getElementById(is115 ? 'pmEquipChain115Rows' : 'pmEquipChain22Rows');
-        const inputs = wrap ? wrap.querySelectorAll('input') : [];
+        const card = wrap ? wrap.querySelector(`[data-pm-equip-group-card="${vKey}"][data-pm-group-idx="${gIdx}"]`) : null;
+        const inputs = card ? card.querySelectorAll('input') : [];
         if (inputs.length > 0) inputs[inputs.length - 1].focus();
     }
 
-    function removePmEquipChainSlot(voltage, idx) {
+    function removePmEquipChainSlot(voltage, gIdxOrSlotIdx, maybeSlotIdx = null) {
         const is115 = String(voltage).includes('115');
         const vKey = is115 ? '115kV' : '22kV';
-        const slots = is115 ? tempEquipSlots115kV : tempEquipSlots22kV;
+        const groups = ensureDraftPmEquipGroupsState(vKey);
+        const gIdx = maybeSlotIdx === null ? 0 : Math.max(0, Math.min(groups.length - 1, Number(gIdxOrSlotIdx || 0)));
+        const dIdx = maybeSlotIdx === null ? Number(gIdxOrSlotIdx || 0) : Number(maybeSlotIdx || 0);
+        const slots = groups[gIdx].devices;
         if (slots.length <= 1) {
             slots[0] = '';
-        } else {
-            slots.splice(idx, 1);
+        } else if (dIdx >= 0 && dIdx < slots.length) {
+            slots.splice(dIdx, 1);
         }
         renderPmEquipChainRows(vKey);
     }
 
     function clearPmEquipChainSlots(voltage) {
         const is115 = String(voltage).includes('115');
-        if (is115) tempEquipSlots115kV = ['', ''];
-        else tempEquipSlots22kV = ['', ''];
-        renderPmEquipChainRows(is115 ? '115kV' : '22kV');
+        const vKey = is115 ? '115kV' : '22kV';
+        if (is115) tempEquipGroups115kV = [makeEmptyPmEquipDraftGroup()];
+        else tempEquipGroups22kV = [makeEmptyPmEquipDraftGroup()];
+        activeEquipGroupIdxByVolt[vKey] = 0;
+        renderPmEquipChainRows(vKey);
     }
 
-    function onPmEquipSlotInput(voltage, idx, rawVal) {
+    function onPmEquipCircuitInput(voltage, gIdx, rawVal) {
         const is115 = String(voltage).includes('115');
-        const slots = is115 ? tempEquipSlots115kV : tempEquipSlots22kV;
-        if (idx >= 0 && idx < slots.length) {
-            slots[idx] = String(rawVal || '');
+        const vKey = is115 ? '115kV' : '22kV';
+        const groups = ensureDraftPmEquipGroupsState(vKey);
+        const idx = Number(gIdx || 0);
+        if (idx >= 0 && idx < groups.length) {
+            groups[idx].circuit = String(rawVal || '').replace(/^(?:\d+\.\s*)?วงจร\s*/i, '');
+        }
+        updatePmEquipChainsPreviewAndHiddenSync();
+    }
+
+    function onPmEquipSlotInput(voltage, gIdx, dIdx, rawVal) {
+        const is115 = String(voltage).includes('115');
+        const vKey = is115 ? '115kV' : '22kV';
+        const groups = ensureDraftPmEquipGroupsState(vKey);
+        const gi = Number(gIdx || 0);
+        const di = Number(dIdx || 0);
+        if (gi >= 0 && gi < groups.length && di >= 0 && di < groups[gi].devices.length) {
+            groups[gi].devices[di] = String(rawVal || '');
         }
         const trimmed = String(rawVal || '').trim();
         if (trimmed) {
@@ -3522,7 +3838,16 @@
                 String(p.scadaNode?.id || '').trim().toLowerCase() === trimmed.toLowerCase()
                 || String(p.name || '').trim().toLowerCase() === trimmed.toLowerCase()
             );
-            if (exactPin) tryAutoPullCoordAndFeederFromPinPm(exactPin, false);
+            if (exactPin) {
+                const hadCircuit = Boolean(String(groups[gi]?.circuit || '').trim());
+                tryAutoPullCoordAndFeederFromPinPm(exactPin, false, vKey, gi);
+                if (!hadCircuit && groups[gi]?.circuit) {
+                    const wrap = document.getElementById(is115 ? 'pmEquipChain115Rows' : 'pmEquipChain22Rows');
+                    const card = wrap?.querySelector(`[data-pm-equip-group-card="${vKey}"][data-pm-group-idx="${gi}"]`);
+                    const cirInp = card?.querySelector('input');
+                    if (cirInp && document.activeElement !== cirInp) cirInp.value = groups[gi].circuit;
+                }
+            }
         }
         updatePmEquipChainsPreviewAndHiddenSync();
     }
@@ -3533,24 +3858,37 @@
         if (!pinId) return;
         const pin = getVisibleBranchScadaPinsPm().find(p => p.id === pinId);
         if (!pin) return;
-        setFormMiniMapPickTarget(voltage);
+        const vKey = String(voltage).includes('115') ? '115kV' : '22kV';
+        const gIdx = Number(activeEquipGroupIdxByVolt[vKey] || 0);
+        setFormMiniMapPickTarget(vKey, gIdx);
         const code = getScadaPinPreferredCodePm(pin);
-        appendDeviceCodeToPmChain(voltage, code, pin);
-        safeToast(`⚡ เพิ่ม "${code}" เข้าระบบ ${voltage} แล้ว`);
+        appendDeviceCodeToPmChain(vKey, code, pin, gIdx);
+        safeToast(`⚡ เพิ่ม "${code}" เข้าระบบ ${vKey} (วงจรที่ ${gIdx + 1}) แล้ว`);
     }
 
     function onLegacyPmEquipCodeInputSync(rawVal) {
         const txt = String(rawVal || '').trim();
         if (!txt) return;
-        if (collectCleanPmEquipChain('22kV').length > 0 || collectCleanPmEquipChain('115kV').length > 0) return;
+        if (collectCleanPmEquipGroups('22kV').length > 0 || collectCleanPmEquipGroups('115kV').length > 0) return;
         if (/115/.test(txt)) {
-            tempEquipSlots115kV = normalizePmEquipChain(txt);
-            if (tempEquipSlots115kV.length < 2) tempEquipSlots115kV = [tempEquipSlots115kV[0] || '', ''];
+            const devs = normalizePmEquipChain(txt);
+            tempEquipGroups115kV = [{ circuit: '', devices: devs.length >= 2 ? devs : [devs[0] || '', ''] }];
             renderPmEquipChainRows('115kV');
         } else {
-            tempEquipSlots22kV = normalizePmEquipChain(txt);
-            if (tempEquipSlots22kV.length < 2) tempEquipSlots22kV = [tempEquipSlots22kV[0] || '', ''];
+            const devs = normalizePmEquipChain(txt);
+            tempEquipGroups22kV = [{ circuit: '', devices: devs.length >= 2 ? devs : [devs[0] || '', ''] }];
             renderPmEquipChainRows('22kV');
+        }
+    }
+
+    function onLegacyPmFeederInputSync(rawVal) {
+        const fd = String(rawVal || '').trim().toUpperCase();
+        if (!fd) return;
+        const is115 = /115/.test(fd);
+        const groups = ensureDraftPmEquipGroupsState(is115 ? '115kV' : '22kV');
+        if (groups[0] && !String(groups[0].circuit || '').trim()) {
+            groups[0].circuit = fd;
+            renderPmEquipChainRows(is115 ? '115kV' : '22kV');
         }
     }
 
@@ -3558,10 +3896,12 @@
         const pin = getVisibleBranchScadaPinsPm().find(p => p.id === pinId);
         if (!pin) return;
         const targetVolt = formMiniMapPickTarget === '115kV' ? '115kV' : '22kV';
+        const gIdx = Number(activeEquipGroupIdxByVolt[targetVolt] || 0);
         const code = getScadaPinPreferredCodePm(pin);
-        appendDeviceCodeToPmChain(targetVolt, code, pin);
-        const summary = formatPmEquipChainText(targetVolt, collectCleanPmEquipChain(targetVolt));
-        safeToast(`⚡ เลือกหมุด "${code}" เข้าระบบ ${targetVolt} (${summary})`);
+        appendDeviceCodeToPmChain(targetVolt, code, pin, gIdx);
+        const cleanGroups = collectCleanPmEquipGroups(targetVolt);
+        const grpLine = formatPmCircuitGroupLine(cleanGroups[gIdx] || cleanGroups[cleanGroups.length - 1], gIdx + 1);
+        safeToast(`⚡ เลือกหมุด "${code}" เข้าระบบ ${targetVolt} (${grpLine || code})`);
     }
 
     function renderScadaPinsOnFormMiniMap() {
@@ -3624,43 +3964,46 @@
         const pins = getVisibleBranchScadaPinsPm();
         if (!pins.length) return;
 
-        const drawChain = (volt, chainCodes, strokeHex, badgeBg) => {
-            const matched = matchBranchScadaPinsByChainPm(pins, chainCodes);
-            const coords = matched
-                .filter(p => !isNaN(parseFloat(p.lat)) && !isNaN(parseFloat(p.lon)))
-                .map(p => [Number(p.lat), Number(p.lon)]);
-            if (coords.length >= 2) {
-                L.polyline(coords, {
-                    color: strokeHex,
-                    weight: 5,
-                    dashArray: '8 6',
-                    opacity: 0.92,
-                    interactive: false
-                }).addTo(formScadaChainLayer);
-            }
-            matched.forEach((p, i) => {
-                const la = parseFloat(p.lat), lo = parseFloat(p.lon);
-                if (isNaN(la) || isNaN(lo)) return;
-                L.circleMarker([la, lo], {
-                    radius: 13,
-                    color: strokeHex,
-                    weight: 2.5,
-                    fillColor: strokeHex,
-                    fillOpacity: 0.22,
-                    interactive: false
-                }).addTo(formScadaChainLayer);
-                const stepIcon = L.divIcon({
-                    className: 'pm-minimap-chain-step',
-                    html: `<div style="background:${badgeBg};color:#fff;border:1.5px solid #fff;border-radius:999px;padding:1px 6px;font-size:9.5px;font-weight:900;white-space:nowrap;box-shadow:0 2px 5px rgba(0,0,0,0.4);transform:translate(-50%,-155%);pointer-events:none;">${volt} #${i + 1}</div>`,
-                    iconSize: [0, 0],
-                    iconAnchor: [0, 0]
+        const drawGroups = (volt, groups, strokeHex, badgeBg) => {
+            groups.forEach((grp, gIdx) => {
+                const matched = matchBranchScadaPinsByChainPm(pins, grp.devices || []);
+                const coords = matched
+                    .filter(p => !isNaN(parseFloat(p.lat)) && !isNaN(parseFloat(p.lon)))
+                    .map(p => [Number(p.lat), Number(p.lon)]);
+                if (coords.length >= 2) {
+                    L.polyline(coords, {
+                        color: strokeHex,
+                        weight: 5,
+                        dashArray: '8 6',
+                        opacity: 0.92,
+                        interactive: false
+                    }).addTo(formScadaChainLayer);
+                }
+                const cirTag = grp.circuit ? ` ${grp.circuit}` : ` #${gIdx + 1}`;
+                matched.forEach((p, i) => {
+                    const la = parseFloat(p.lat), lo = parseFloat(p.lon);
+                    if (isNaN(la) || isNaN(lo)) return;
+                    L.circleMarker([la, lo], {
+                        radius: 13,
+                        color: strokeHex,
+                        weight: 2.5,
+                        fillColor: strokeHex,
+                        fillOpacity: 0.22,
+                        interactive: false
+                    }).addTo(formScadaChainLayer);
+                    const stepIcon = L.divIcon({
+                        className: 'pm-minimap-chain-step',
+                        html: `<div style="background:${badgeBg};color:#fff;border:1.5px solid #fff;border-radius:999px;padding:1px 6px;font-size:9.5px;font-weight:900;white-space:nowrap;box-shadow:0 2px 5px rgba(0,0,0,0.4);transform:translate(-50%,-155%);pointer-events:none;">${volt}${safeEscHtml(cirTag)} (${i + 1})</div>`,
+                        iconSize: [0, 0],
+                        iconAnchor: [0, 0]
+                    });
+                    L.marker([la, lo], { icon: stepIcon, interactive: false, zIndexOffset: 520 }).addTo(formScadaChainLayer);
                 });
-                L.marker([la, lo], { icon: stepIcon, interactive: false, zIndexOffset: 520 }).addTo(formScadaChainLayer);
             });
         };
 
-        drawChain('22kV', collectCleanPmEquipChain('22kV'), '#f97316', '#ea580c');
-        drawChain('115kV', collectCleanPmEquipChain('115kV'), '#a855f7', '#7e22ce');
+        drawGroups('22kV', collectCleanPmEquipGroups('22kV'), '#f97316', '#ea580c');
+        drawGroups('115kV', collectCleanPmEquipGroups('115kV'), '#a855f7', '#7e22ce');
     }
 
     function ensurePmSimReturnFloatingBar(summaryText) {
@@ -3777,6 +4120,8 @@
             return;
         }
 
+        let simGroups22 = [];
+        let simGroups115 = [];
         let chain22 = [];
         let chain115 = [];
         let legacyOnly = '';
@@ -3787,8 +4132,10 @@
         let fallbackLon = NaN;
 
         if (planIdOrDraft === '__FORM_DRAFT__') {
-            chain22 = collectCleanPmEquipChain('22kV');
-            chain115 = collectCleanPmEquipChain('115kV');
+            simGroups22 = collectCleanPmEquipGroups('22kV');
+            simGroups115 = collectCleanPmEquipGroups('115kV');
+            chain22 = flattenDevicesFromPmGroups(simGroups22);
+            chain115 = flattenDevicesFromPmGroups(simGroups115);
             linkedPinId = (document.getElementById('pmScadaPinPicker')?.value || '').trim();
             planTitle = (document.getElementById('pmTitleInput')?.value || '').trim() || 'ร่างแผนงานบำรุงรักษา PM';
             const parsedCd = await parsePmCoordOrShortLink(document.getElementById('pmCoordInput')?.value || '');
@@ -3802,6 +4149,8 @@
                 return;
             }
             const chains = getPlanEquipChains(item);
+            simGroups22 = chains.groups22;
+            simGroups115 = chains.groups115;
             chain22 = chains.chain22;
             chain115 = chains.chain115;
             legacyOnly = chains.legacyOnly;
@@ -3812,7 +4161,7 @@
             fallbackLon = parseFloat(item.lon);
         }
 
-        if (!chain22.length && !chain115.length && !legacyOnly && !linkedPinId) {
+        if (!simGroups22.length && !simGroups115.length && !chain22.length && !chain115.length && !legacyOnly && !linkedPinId) {
             safeToast('⚠️ กรุณาเลือกหรือกรอกรหัสอุปกรณ์ 22kV / 115kV อย่างน้อย 1 จุดก่อนเปิดดูผังสกาด้าจำลองครับ');
             return;
         }
@@ -3834,9 +4183,9 @@
         if (wasAlertOpen) alertEl.classList.add('hidden');
 
         const summaryParts = [
-            formatPmEquipChainText('22kV', chain22),
-            formatPmEquipChainText('115kV', chain115),
-            (!chain22.length && !chain115.length && legacyOnly) ? `อุปกรณ์: ${legacyOnly}` : ''
+            simGroups22.length ? `ระบบ22kV ${simGroups22.map((g, i) => formatPmCircuitGroupLine(g, i + 1)).filter(Boolean).join(' ; ')}` : '',
+            simGroups115.length ? `ระบบ115kV ${simGroups115.map((g, i) => formatPmCircuitGroupLine(g, i + 1)).filter(Boolean).join(' ; ')}` : '',
+            (!simGroups22.length && !simGroups115.length && legacyOnly) ? `อุปกรณ์: ${legacyOnly}` : ''
         ].filter(Boolean);
         const summaryLine = summaryParts.join(' | ') || planTitle;
 
@@ -3889,23 +4238,30 @@
         }
 
         const branchPins = getVisibleBranchScadaPinsPm(ownerGrp);
-        const matched22 = matchBranchScadaPinsByChainPm(branchPins, chain22.length ? chain22 : (legacyOnly ? [legacyOnly] : []));
-        const matched115 = matchBranchScadaPinsByChainPm(branchPins, chain115);
-        if (!matched22.length && !matched115.length && linkedPinId) {
+        const corridors22 = (simGroups22.length ? simGroups22 : (legacyOnly ? [{ circuit: '', devices: [legacyOnly] }] : []))
+            .map((g, idx) => ({ label: g.circuit ? `22kV (${idx + 1}.วงจร ${g.circuit})` : `22kV (#${idx + 1})`, pins: matchBranchScadaPinsByChainPm(branchPins, g.devices) }))
+            .filter(c => c.pins.length > 0);
+        const corridors115 = simGroups115
+            .map((g, idx) => ({ label: g.circuit ? `115kV (${idx + 1}.วงจร ${g.circuit})` : `115kV (#${idx + 1})`, pins: matchBranchScadaPinsByChainPm(branchPins, g.devices) }))
+            .filter(c => c.pins.length > 0);
+
+        if (!corridors22.length && !corridors115.length && linkedPinId) {
             const byId = branchPins.find(p => p.id === linkedPinId);
             if (byId) {
-                if (classifyScadaPinVoltagePm(byId) === '115kV') matched115.push(byId);
-                else matched22.push(byId);
+                if (classifyScadaPinVoltagePm(byId) === '115kV') corridors115.push({ label: '115kV', pins: [byId] });
+                else corridors22.push({ label: '22kV', pins: [byId] });
             }
         }
 
         const allMatched = [];
         const seenMatched = new Set();
-        [...matched22, ...matched115].forEach(p => {
-            if (p && !seenMatched.has(p.id)) {
-                seenMatched.add(p.id);
-                allMatched.push(p);
-            }
+        [...corridors22, ...corridors115].forEach(cor => {
+            cor.pins.forEach(p => {
+                if (p && !seenMatched.has(p.id)) {
+                    seenMatched.add(p.id);
+                    allMatched.push(p);
+                }
+            });
         });
 
         let openedSwitchCount = 0;
@@ -3962,7 +4318,7 @@
                     }).addTo(overlay);
                     const calloutIcon = sL.divIcon({
                         className: 'pm-sim-callout-badge',
-                        html: `<div style="background:${badgeBg};color:#fff;border:2px solid #fde047;border-radius:10px;padding:3px 8px;font-family:'Prompt',sans-serif;font-size:10.5px;font-weight:800;white-space:nowrap;box-shadow:0 4px 12px rgba(0,0,0,0.45);transform:translate(-50%,-155%);">🔌 ${voltLabel} #${idx + 1} (${prefix} ${safeEscHtml(code)})</div>`,
+                        html: `<div style="background:${badgeBg};color:#fff;border:2px solid #fde047;border-radius:10px;padding:3px 8px;font-family:'Prompt',sans-serif;font-size:10.5px;font-weight:800;white-space:nowrap;box-shadow:0 4px 12px rgba(0,0,0,0.45);transform:translate(-50%,-155%);">🔌 ${safeEscHtml(voltLabel)} (${prefix} ${safeEscHtml(code)})</div>`,
                         iconSize: [0, 0],
                         iconAnchor: [0, 0]
                     });
@@ -3970,8 +4326,8 @@
                 });
             };
 
-            if (matched22.length > 0) drawSimCorridor('22kV', matched22, '#f97316', '#ea580c');
-            if (matched115.length > 0) drawSimCorridor('115kV', matched115, '#a855f7', '#7e22ce');
+            corridors22.forEach(cor => drawSimCorridor(cor.label, cor.pins, '#f97316', '#ea580c'));
+            corridors115.forEach(cor => drawSimCorridor(cor.label, cor.pins, '#a855f7', '#7e22ce'));
 
             if (fitPoints.length >= 2) {
                 try { sMap.fitBounds(sL.latLngBounds(fitPoints), { padding: [65, 65], maxZoom: 16 }); } catch (e) {}
@@ -5722,15 +6078,17 @@
             tempFormPhotoIds = [...originalEditingPhotoIds];
             renderPmModalPhotoPreviews();
             const parsedChains = getPlanEquipChains(target);
-            let init22 = [...parsedChains.chain22];
-            let init115 = [...parsedChains.chain115];
-            if (!init22.length && !init115.length && parsedChains.legacyOnly) {
-                if (/115/.test(parsedChains.legacyOnly)) init115 = [parsedChains.legacyOnly];
-                else init22 = [parsedChains.legacyOnly];
+            let initGroups22 = [...parsedChains.groups22];
+            let initGroups115 = [...parsedChains.groups115];
+            if (!initGroups22.length && !initGroups115.length && parsedChains.legacyOnly) {
+                if (/115/.test(parsedChains.legacyOnly)) initGroups115 = [{ circuit: target.feeder || '', devices: [parsedChains.legacyOnly] }];
+                else initGroups22 = [{ circuit: target.feeder || '', devices: [parsedChains.legacyOnly] }];
             }
-            tempEquipSlots22kV = init22.length >= 2 ? init22 : [init22[0] || '', ''];
-            tempEquipSlots115kV = init115.length >= 2 ? init115 : [init115[0] || '', ''];
+            activeEquipGroupIdxByVolt = { '22kV': 0, '115kV': 0 };
+            tempEquipGroups22kV = hydrateDraftGroupsFromCleanGroupsPm(initGroups22);
+            tempEquipGroups115kV = hydrateDraftGroupsFromCleanGroupsPm(initGroups115);
             document.getElementById('pmFeederInput').value = target.feeder || '';
+            setFormMiniMapPickTarget('22kV', 0);
             renderPmEquipChainRows('22kV');
             renderPmEquipChainRows('115kV');
             const hasC = !isNaN(parseFloat(target.lat)) && !isNaN(parseFloat(target.lon));
@@ -5760,9 +6118,11 @@
             tempFormCustomTimes = []; if (modeSel) modeSel.value = 'standard'; onPmAlertModeChange('standard');
             originalEditingPhotoIds = []; tempFormPhotoIds = [];
             renderPmModalPhotoPreviews();
-            tempEquipSlots22kV = ['', ''];
-            tempEquipSlots115kV = ['', ''];
+            activeEquipGroupIdxByVolt = { '22kV': 0, '115kV': 0 };
+            tempEquipGroups22kV = [makeEmptyPmEquipDraftGroup()];
+            tempEquipGroups115kV = [makeEmptyPmEquipDraftGroup()];
             document.getElementById('pmEquipCodeInput').value = ''; document.getElementById('pmFeederInput').value = '';
+            setFormMiniMapPickTarget('22kV', 0);
             renderPmEquipChainRows('22kV');
             renderPmEquipChainRows('115kV');
             document.getElementById('pmCoordInput').value = (presetLat != null && presetLon != null) ? `${Number(presetLat).toFixed(6)}, ${Number(presetLon).toFixed(6)}` : '';
@@ -5841,7 +6201,8 @@
             sessionModalUploadedIds = [];
         }
         editingPlanId = null; tempFormPhotoIds = []; originalEditingPhotoIds = [];
-        tempEquipSlots22kV = ['', '']; tempEquipSlots115kV = ['', '']; autoPulledCoordPinId = '';
+        activeEquipGroupIdxByVolt = { '22kV': 0, '115kV': 0 };
+        tempEquipGroups22kV = [makeEmptyPmEquipDraftGroup()]; tempEquipGroups115kV = [makeEmptyPmEquipDraftGroup()]; autoPulledCoordPinId = '';
         tempPubEnabled = false; tempPubPlacesList = [];
         closePmPublicAnnounceModal();
         if (isMiniMapFullscreen) togglePmMiniMapFullscreen(false);
@@ -5862,11 +6223,16 @@
         const timeSlot = (document.getElementById('pmTimeSlotInput')?.value || '').trim() || '09.00-12.00';
         const notifyDaysBefore = parseInt(document.getElementById('pmNotifyBeforeSelect')?.value || '3', 10), repeatMonths = parseInt(document.getElementById('pmRepeatMonthsSelect')?.value || '0', 10);
         const alertMode = document.getElementById('pmAlertModeSelect')?.value || 'standard', rawLinkedPinId = (document.getElementById('pmScadaPinPicker')?.value || '').trim();
-        const equipChain22kV = collectCleanPmEquipChain('22kV');
-        const equipChain115kV = collectCleanPmEquipChain('115kV');
-        const derivedEqCode = [formatPmEquipChainText('22kV', equipChain22kV), formatPmEquipChainText('115kV', equipChain115kV)].filter(Boolean).join(' | ');
+        const equipGroups22kV = collectCleanPmEquipGroups('22kV');
+        const equipGroups115kV = collectCleanPmEquipGroups('115kV');
+        const equipChain22kV = flattenDevicesFromPmGroups(equipGroups22kV);
+        const equipChain115kV = flattenDevicesFromPmGroups(equipGroups115kV);
+        const txt22 = equipGroups22kV.length ? `ระบบ22kV ${equipGroups22kV.map((g, i) => formatPmCircuitGroupLine(g, i + 1)).filter(Boolean).join(' ; ')}` : '';
+        const txt115 = equipGroups115kV.length ? `ระบบ115kV ${equipGroups115kV.map((g, i) => formatPmCircuitGroupLine(g, i + 1)).filter(Boolean).join(' ; ')}` : '';
+        const derivedEqCode = [txt22, txt115].filter(Boolean).join(' | ');
         const equipCode = derivedEqCode || (document.getElementById('pmEquipCodeInput')?.value || '').trim();
-        const feeder = (document.getElementById('pmFeederInput')?.value || '').trim().toUpperCase();
+        const groupFeeders = collectUniqueCircuitsFromPmGroups(equipGroups22kV, equipGroups115kV).join(', ');
+        const feeder = groupFeeders || (document.getElementById('pmFeederInput')?.value || '').trim().toUpperCase();
         const rawCoord = (document.getElementById('pmCoordInput')?.value || '').trim(), note = (document.getElementById('pmNoteInput')?.value || '').trim(), saveBtn = document.getElementById('pmSaveSubmitBtn');
         const pubNote = (document.getElementById('pmPubOutageNoteInput')?.value || '').trim();
 
@@ -5947,12 +6313,12 @@
                 const prev = pmPlans[idx];
                 const alertChanged = (prev.date !== dateVal) || ((prev.alertMode || 'standard') !== alertMode) || (Number(prev.notifyDaysBefore ?? 3) !== cleanNotify) || (JSON.stringify(normalizeCustomTimesArray(prev.customAlertTimes || [])) !== JSON.stringify(customAlertTimes));
                 const nextBaseline = alertChanged ? getMinuteFloorIso() : (prev.alertBaselineAt || prev.createdAt || getMinuteFloorIso());
-                pmPlans[idx] = { ...prev, title, category, pinColor, switchingStatus, siteNotifyStatus, equipChain22kV, equipChain115kV, photoIds: finalPhotoIds, oz: finalOz, pub: finalPub, pubNote, pubPlaces, date: dateVal, timeSlot, notifyDaysBefore: cleanNotify, repeatMonths: cleanRepeat, alertMode, customAlertTimes, alertBaselineAt: nextBaseline, linkedPinId, equipCode, feeder, note, lat: parsedCoord ? parsedCoord.lat : null, lon: parsedCoord ? parsedCoord.lon : null, gpsLink, ownerGroup: savedOwnerGroup, updatedBy: curUser, updatedAt: nextPmUpdatedIso(prev.updatedAt) };
+                pmPlans[idx] = { ...prev, title, category, pinColor, switchingStatus, siteNotifyStatus, equipGroups22kV, equipGroups115kV, equipChain22kV, equipChain115kV, photoIds: finalPhotoIds, oz: finalOz, pub: finalPub, pubNote, pubPlaces, date: dateVal, timeSlot, notifyDaysBefore: cleanNotify, repeatMonths: cleanRepeat, alertMode, customAlertTimes, alertBaselineAt: nextBaseline, linkedPinId, equipCode, feeder, note, lat: parsedCoord ? parsedCoord.lat : null, lon: parsedCoord ? parsedCoord.lon : null, gpsLink, ownerGroup: savedOwnerGroup, updatedBy: curUser, updatedAt: nextPmUpdatedIso(prev.updatedAt) };
                 savedRecord = pmPlans[idx];
             }
         } else {
             const nowIso = nextPmUpdatedIso(safeGetLocMap()[PM_LOC_PREFIX + savedOwnerGroup]?.updatedAt);
-            savedRecord = { id: 'pm_' + Date.now() + '_' + Math.random().toString(36).slice(2, 6), title, category, pinColor, switchingStatus, siteNotifyStatus, equipChain22kV, equipChain115kV, photoIds: finalPhotoIds, oz: finalOz, pub: finalPub, pubNote, pubPlaces, date: dateVal, timeSlot, notifyDaysBefore: cleanNotify, repeatMonths: cleanRepeat, alertMode, customAlertTimes, alertBaselineAt: getMinuteFloorIso(), createdAt: nowIso, linkedPinId, equipCode, feeder, note, lat: parsedCoord ? parsedCoord.lat : null, lon: parsedCoord ? parsedCoord.lon : null, gpsLink, status: 'pending', ownerGroup: savedOwnerGroup, createdBy: curUser, updatedBy: curUser, updatedAt: nowIso };
+            savedRecord = { id: 'pm_' + Date.now() + '_' + Math.random().toString(36).slice(2, 6), title, category, pinColor, switchingStatus, siteNotifyStatus, equipGroups22kV, equipGroups115kV, equipChain22kV, equipChain115kV, photoIds: finalPhotoIds, oz: finalOz, pub: finalPub, pubNote, pubPlaces, date: dateVal, timeSlot, notifyDaysBefore: cleanNotify, repeatMonths: cleanRepeat, alertMode, customAlertTimes, alertBaselineAt: getMinuteFloorIso(), createdAt: nowIso, linkedPinId, equipCode, feeder, note, lat: parsedCoord ? parsedCoord.lat : null, lon: parsedCoord ? parsedCoord.lon : null, gpsLink, status: 'pending', ownerGroup: savedOwnerGroup, createdBy: curUser, updatedBy: curUser, updatedAt: nowIso };
             pmPlans.push(savedRecord);
         }
         if (savedRecord) preAckPastSlotsForPlanToday(savedRecord);
@@ -6056,11 +6422,13 @@
         ];
         const prepTxt = formatPmPrepSummaryText(item);
         if (prepTxt) lines.push(`🔌 สถานะเตรียมดับไฟ : ${prepTxt}`);
-        const { txt22, txt115, legacyOnly } = getPlanEquipChains(item);
-        if (txt22) lines.push(`⚡ ${txt22}`);
-        if (txt115) lines.push(`⚡ ${txt115}`);
-        if (!txt22 && !txt115 && legacyOnly) lines.push(`⚡ อุปกรณ์ : ${legacyOnly}`);
-        if (item.feeder) lines.push(`🔌 วงจร : ${item.feeder}`);
+        const { block22, block115, legacyOnly } = getPlanEquipChains(item);
+        if (block22) lines.push(`⚡ ${block22}`);
+        if (block115) lines.push(`⚡ ${block115}`);
+        if (!block22 && !block115 && legacyOnly) {
+            lines.push(`⚡ อุปกรณ์ : ${legacyOnly}`);
+            if (item.feeder) lines.push(`🔌 วงจร : ${item.feeder}`);
+        }
         if (item.note) lines.push(`📝 รายละเอียด : ${item.note}`);
         if (item.pubPlaces) lines.push(`🏘️ พื้นที่ไฟดับ : ${item.pubPlaces}`);
         if (!isNaN(parseFloat(item.lat)) && !isNaN(parseFloat(item.lon))) {
@@ -6300,8 +6668,11 @@
         submitQuickInlinePmPlan, quickEditPmPlanTitle, syncQuickAlertTimeLabel, clearQuickAlertTimeInput,
         onPmAlertModeChange, addPmCustomTimeChip, removePmCustomTimeChip,
         selectPmFormPinColor, selectPmSwitchingStatus, selectPmSiteNotifyStatus, quickCyclePmPrepStatus,
-        setFormMiniMapPickTarget, activatePmMiniMapEquipPick, addPmEquipChainSlot, removePmEquipChainSlot,
-        clearPmEquipChainSlots, onPmEquipSlotInput, onPmScadaChainDropdownPick, onLegacyPmEquipCodeInputSync,
+        setFormMiniMapPickTarget, activatePmMiniMapEquipPick,
+        addPmEquipCircuitGroup, removePmEquipCircuitGroup, onPmEquipCircuitInput,
+        addPmEquipChainSlot, removePmEquipChainSlot,
+        clearPmEquipChainSlots, onPmEquipSlotInput, onPmScadaChainDropdownPick,
+        onLegacyPmEquipCodeInputSync, onLegacyPmFeederInputSync,
         onFormMiniMapScadaPinClick, openPmPlanInScadaSimulation, returnFromScadaSimToPmModal,
         togglePmFormMiniMap, onPmCoordTextManualInput, onPmScadaEquipPick, fillPmCurrentMobileGps,
         openPmPlanFormModal, closePmPlanFormModal, savePmPlanFromModal, deletePmPlanFromModal, quickDeletePmPlanCard,
