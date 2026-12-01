@@ -1845,6 +1845,44 @@
                 #pmPlanFormModal > div { width: min(90vw, 1180px) !important; max-width: min(90vw, 1180px) !important; max-height: 94dvh !important; }
                 .pm-day-cell { min-height: 94px; padding: 6px !important; }
             }
+            #pmPlanFormModal > div > div:first-child,
+            #pmPlanFormModal > div > div:last-child {
+                flex-shrink: 0 !important;
+            }
+            #pmPlanFormScrollBody {
+                flex: 1 1 0% !important;
+                min-height: 0 !important;
+                overflow-y: auto !important;
+                -webkit-overflow-scrolling: touch;
+            }
+            #pmPlanFormModal #pmNoteInput {
+                display: block !important;
+                width: 100% !important;
+                min-width: 100% !important;
+                min-height: 120px !important;
+                font-size: 14px !important;
+                line-height: 1.65 !important;
+                font-weight: 500 !important;
+                color: #0f172a !important;
+                -webkit-text-fill-color: #0f172a !important;
+                background-color: #ffffff !important;
+                border: 1.5px solid #cbd5e1 !important;
+                border-radius: 0.75rem !important;
+                padding: 0.65rem 0.85rem !important;
+                resize: vertical !important;
+                overflow-y: auto !important;
+                box-sizing: border-box !important;
+            }
+            #pmPlanFormModal #pmNoteInput::placeholder {
+                color: #94a3b8 !important;
+                -webkit-text-fill-color: #94a3b8 !important;
+                opacity: 1 !important;
+            }
+            #pmPlanFormModal #pmNoteInput:focus {
+                border-color: #2563eb !important;
+                box-shadow: 0 0 0 3px rgba(37, 99, 235, 0.16) !important;
+                outline: none !important;
+            }
             .pm-day-cell:hover { background-color: #f0f9ff; border-color: #60a5fa; }
             .pm-day-selected { background-color: #eff6ff !important; border-color: #2563eb !important; box-shadow: inset 0 0 0 1.5px #2563eb; }
             .pm-badge-pulse { animation: pmPulseGlow 1.8s infinite ease-in-out; }
@@ -2277,9 +2315,9 @@
                 </div>
             </div></div>
             <div id="pmPlanFormModal" class="fixed inset-0 bg-slate-950/75 hidden z-[1360] flex items-center justify-center p-3 backdrop-blur-sm"><div class="bg-white rounded-2xl shadow-2xl w-full max-w-md sm:max-w-2xl lg:w-[90vw] lg:max-w-[1180px] max-h-[92dvh] lg:max-h-[94dvh] overflow-hidden flex flex-col border border-slate-200">
-                <div class="px-4 py-3 bg-gradient-to-r from-blue-700 to-indigo-800 text-white flex justify-between items-center"><h3 id="pmPlanFormTitle" class="font-bold text-sm sm:text-base">📍 เพิ่มหมุดแผนงานบำรุงรักษา</h3><button type="button" onclick="closePmPlanFormModal()" class="text-white/80 hover:text-white text-xl font-bold leading-none">&times;</button></div>
-                <div class="p-4 pb-16 lg:p-5 lg:pb-16 text-xs overflow-y-auto flex-1 grid grid-cols-1 lg:grid-cols-12 gap-4 lg:gap-5 items-start">
-                    <div class="lg:col-span-5 space-y-3">
+                <div class="px-4 py-3 bg-gradient-to-r from-blue-700 to-indigo-800 text-white flex justify-between items-center shrink-0"><h3 id="pmPlanFormTitle" class="font-bold text-sm sm:text-base">📍 เพิ่มหมุดแผนงานบำรุงรักษา</h3><button type="button" onclick="closePmPlanFormModal()" class="text-white/80 hover:text-white text-xl font-bold leading-none">&times;</button></div>
+                <div id="pmPlanFormScrollBody" class="p-4 pb-24 lg:p-5 lg:pb-20 text-xs overflow-y-auto flex-1 min-h-0"><div class="grid grid-cols-1 lg:grid-cols-12 gap-4 lg:gap-5 items-start">
+                    <div class="lg:col-span-6 space-y-3 min-w-0">
                         <div><label class="block font-bold text-slate-700 mb-1">🏷️ ชื่อหมุดแผนงาน / เรื่องที่ปฏิบัติงาน <span class="text-rose-500">*</span></label><input type="text" id="pmTitleInput" placeholder="เช่น ตัดกิ่งไม้หน้าโรงงาน..., HOTLINE เข้าทำงาน..." class="w-full px-3.5 py-2 text-sm font-semibold text-slate-800 bg-white"></div>
                         <div class="grid grid-cols-2 gap-2"><div><label class="block font-bold text-slate-700 mb-1">📂 ประเภทหมุดแผนงาน</label><select id="pmCategorySelect" class="w-full px-2.5 py-2 font-bold text-slate-700 bg-white">${catOptions}</select></div><div><label class="block font-bold text-slate-700 mb-1">📅 วันที่กำหนดทำ <span class="text-rose-500">*</span></label><input type="date" id="pmDateInput" class="w-full px-2.5 py-2 font-bold text-slate-800 bg-white"></div></div>
                         <div><label class="block font-bold text-slate-700 mb-1">🎨 สีป้ายหมุดแผนงานบนแผนที่</label><input type="hidden" id="pmPinColorInput" value="auto"><div class="flex flex-wrap gap-1">${pinColorBtns}</div></div>
@@ -2359,13 +2397,19 @@
                             <div id="pmModalPhotoPreviewWrap" class="flex flex-wrap gap-2"></div>
                             <p class="text-[10px] text-slate-500">แนบได้สูงสุด ${MAX_PM_PHOTOS} รูป (เมื่อกดส่ง LINE บนมือถือ ระบบจะแนบไฟล์รูปจริงพร้อมคัดลอกข้อความให้อัตโนมัติ)</p>
                         </div>
-                        <div><label class="block font-bold text-slate-700 mb-1">👷 ผู้รับผิดชอบ / รายละเอียดงาน</label><textarea id="pmNoteInput" rows="2" placeholder="ระบุผู้รับผิดชอบ หรือสิ่งที่ต้องเตรียม..." class="w-full px-3 py-2 bg-white"></textarea></div>
+                        <div class="p-3 bg-slate-50/95 border border-slate-200 rounded-xl space-y-1.5 shrink-0">
+                            <div class="flex items-center justify-between gap-2">
+                                <label for="pmNoteInput" class="font-extrabold text-slate-800 text-xs sm:text-[13px]">👷 ผู้รับผิดชอบ / รายละเอียดงาน</label>
+                                <button type="button" onclick="startPmNoteVoiceInput()" title="พูดเพื่อกรอกชื่อผู้รับผิดชอบหรือรายละเอียดงาน" class="bg-white hover:bg-blue-50 text-blue-700 border border-blue-200 px-2.5 py-1 rounded-lg text-[10.5px] font-bold shadow-sm transition shrink-0">🎙️ พูดกรอก</button>
+                            </div>
+                            <textarea id="pmNoteInput" rows="4" oninput="autoResizePmNoteInput(this)" onfocus="ensurePmNoteVisibleOnFocus(this)" placeholder="ระบุชื่อผู้รับผิดชอบ เบอร์ติดต่อ ชุดปฏิบัติงาน หรือรายละเอียดสิ่งที่ต้องเตรียม..." class="w-full px-3.5 py-2.5 text-sm font-medium text-slate-900 leading-relaxed bg-white border border-slate-300 rounded-xl resize-y min-h-[120px]"></textarea>
+                        </div>
                     </div>
-                    <div class="lg:col-span-7 space-y-2.5">
+                    <div class="lg:col-span-6 space-y-2.5 min-w-0">
                         <div class="space-y-1.5"><div class="flex flex-wrap items-center justify-between gap-1"><label class="font-bold text-slate-700">📍 พิกัดหมุดแผนงาน &amp; แผนที่เลือกหมุดอุปกรณ์ SCADA / เรดาร์</label><div class="flex flex-wrap gap-1"><button type="button" onclick="togglePmFormMiniMap()" class="text-[10px] bg-indigo-50 hover:bg-indigo-100 text-indigo-700 border border-indigo-200 px-2 py-0.5 rounded-lg font-bold">🗺️ จิ้มเลือกบนแมพ</button><button type="button" onclick="fillPmCurrentMobileGps()" class="text-[10px] bg-blue-50 hover:bg-blue-100 text-blue-700 border border-blue-200 px-2 py-0.5 rounded-lg font-bold">📍 พิกัดฉัน</button><button type="button" onclick="openPmPlanInScadaSimulation('__FORM_DRAFT__')" class="text-[10px] bg-amber-50 hover:bg-amber-100 text-amber-900 border border-amber-300 px-2 py-0.5 rounded-lg font-extrabold">🧪 ดูผังสกาด้าจำลอง</button></div></div><input type="text" id="pmCoordInput" oninput="onPmCoordTextManualInput(this.value)" placeholder="วางพิกัด เช่น 13.1361, 101.0322 หรือลิงก์ Google Maps" class="w-full px-3 py-2 bg-white font-mono"><div id="pmFormMiniMapWrap" class="hidden rounded-xl overflow-hidden border-2 border-indigo-300"><div class="bg-indigo-900 text-white text-[10px] font-bold px-2.5 py-1 flex justify-between"><span>👆 แตะหมุดอุปกรณ์ SCADA บนแมพเพื่อเพิ่มรหัส หรือแตะพื้นแมพเลือกพิกัด</span><button type="button" onclick="togglePmFormMiniMap('close_btn')">✕ ซ่อนแมพ</button></div><div id="pmMiniMapScadaPickBar" class="bg-slate-800 text-white px-2.5 py-1.5 flex flex-wrap items-center justify-between gap-1.5 border-b border-slate-700 text-[10.5px]"><div class="flex items-center gap-1 flex-wrap"><span class="text-slate-300 font-semibold">🎯 คลิกหมุดอุปกรณ์เข้า:</span><button type="button" id="pmMiniBarTargetBtn-22kV" onclick="setFormMiniMapPickTarget('22kV')" class="px-2 py-0.5 rounded bg-teal-500 text-slate-950 font-extrabold text-[10px] whitespace-nowrap">⚡ ระบบ 22kV</button><button type="button" id="pmMiniBarTargetBtn-115kV" onclick="setFormMiniMapPickTarget('115kV')" class="px-2 py-0.5 rounded bg-slate-700 text-slate-200 hover:bg-slate-600 font-bold text-[10px] whitespace-nowrap">⚡ ระบบ 115kV</button></div><span id="pmMiniMapScadaCountBadge" class="text-[10px] text-amber-300 font-semibold">หมุด SCADA 0 จุด</span></div><div id="pmFormMiniLeafletMap" class="w-full h-44 lg:h-[420px] bg-slate-100"></div></div></div>
                     </div>
-                </div>
-                <div class="p-3 bg-slate-50 border-t flex items-center justify-between gap-2"><button type="button" id="pmDeleteBtnInModal" onclick="deletePmPlanFromModal()" class="hidden px-3 py-2 bg-rose-600 hover:bg-rose-700 text-white font-bold rounded-xl text-xs">🗑️ ลบหมุดแผน</button><div class="flex gap-2 ml-auto"><button type="button" onclick="closePmPlanFormModal()" class="px-4 py-2 bg-slate-200 hover:bg-slate-300 text-slate-700 font-bold rounded-xl text-xs">ยกเลิก</button><button type="button" id="pmSaveSubmitBtn" onclick="savePmPlanFromModal()" class="px-5 py-2 bg-blue-600 hover:bg-blue-700 text-white font-extrabold rounded-xl text-xs shadow">💾 บันทึกหมุดแผนงาน</button></div></div>
+                </div></div>
+                <div class="p-3 bg-slate-50 border-t flex items-center justify-between gap-2 shrink-0"><button type="button" id="pmDeleteBtnInModal" onclick="deletePmPlanFromModal()" class="hidden px-3 py-2 bg-rose-600 hover:bg-rose-700 text-white font-bold rounded-xl text-xs">🗑️ ลบหมุดแผน</button><div class="flex gap-2 ml-auto"><button type="button" onclick="closePmPlanFormModal()" class="px-4 py-2 bg-slate-200 hover:bg-slate-300 text-slate-700 font-bold rounded-xl text-xs">ยกเลิก</button><button type="button" id="pmSaveSubmitBtn" onclick="savePmPlanFromModal()" class="px-5 py-2 bg-blue-600 hover:bg-blue-700 text-white font-extrabold rounded-xl text-xs shadow">💾 บันทึกหมุดแผนงาน</button></div></div>
             </div></div>
             <div id="pmAlertPopupModal" class="fixed inset-0 bg-slate-950/75 hidden z-[1420] flex items-center justify-center p-3 backdrop-blur-sm"><div class="bg-white rounded-3xl shadow-2xl w-full max-w-md overflow-hidden border-2 border-amber-400 flex flex-col max-h-[88dvh]">
                 <div class="px-4 py-3.5 bg-gradient-to-r from-amber-500 via-orange-500 to-rose-600 text-white flex justify-between items-center"><h3 id="pmAlertPopupTitle" class="font-extrabold text-sm">🔔 แจ้งเตือนหมุดแผนงานบำรุงรักษา</h3><button type="button" id="pmAlertPopupCloseX" onclick="document.getElementById('pmAlertPopupModal').classList.add('hidden')" class="text-white/85 hover:text-white text-xl font-bold leading-none">&times;</button></div>
@@ -3008,7 +3052,7 @@
                 : (daysLeft === 0 ? '<span class="bg-amber-100 text-amber-900 border border-amber-300 text-[10px] font-extrabold px-2 py-0.5 rounded-full">📌 วันนี้</span>' : `<span class="bg-slate-100 text-slate-600 text-[10px] font-bold px-2 py-0.5 rounded-full">อีก ${daysLeft} วัน</span>`));
             const prepCardHtml = buildPmPrepStatusBadgesHtml(item, !item.isScadaPinDue && (allowEdit || allowDone));
             const equipCardHtml = buildPmEquipOutageDisplayHtml(item, { showSimBtn: isUserCurrentlyLoggedIn() });
-            return `<div class="p-3 rounded-2xl border ${isDone ? 'bg-slate-50 border-slate-200 opacity-75' : 'bg-white border-slate-200 shadow-sm'} space-y-1.5 text-xs"><div class="flex items-start justify-between gap-2"><div class="space-y-0.5 min-w-0 flex-1"><div class="flex items-center gap-1 flex-wrap">${grpBadge}<span class="border text-[10px] font-bold px-1.5 py-0.5 rounded ${cat.pillCls}">${cat.icon} ${cat.name}</span>${hasCoord ? '<span class="bg-indigo-50 text-indigo-700 border border-indigo-200 text-[10px] font-bold px-1.5 py-0.5 rounded">📍 มีหมุด</span>' : ''}${(!isDone && item.pub && item.oz) ? `<span onclick="openPublicOutageMapPage('${safeOwnerGrp}')" title="คลิกเปิดดูแมพเรดาร์ประชาชน (${safeEscHtml(ownerGrp)})" class="cursor-pointer bg-rose-50 hover:bg-rose-100 text-rose-700 border border-rose-200 text-[10px] font-extrabold px-1.5 py-0.5 rounded">📡 เรดาร์ประชาชน</span>` : ''}${pCount > 0 ? `<span onclick="openPmPhotoLightbox('${safeId}', 0)" class="cursor-pointer bg-violet-50 hover:bg-violet-100 text-violet-700 border border-violet-200 text-[10px] font-bold px-1.5 py-0.5 rounded">📷 ${pCount} รูป</span>` : ''}</div><div ${(!item.isScadaPinDue && allowEdit) ? `onclick="quickEditPmPlanTitle('${safeId}')" title="คลิกเพื่อแก้ข้อความด่วน"` : ''} class="font-extrabold text-slate-800 text-xs sm:text-sm break-words ${(!item.isScadaPinDue && allowEdit) ? 'cursor-pointer hover:text-indigo-700' : ''} ${isDone ? 'line-through' : ''}">${safeEscHtml(item.title)}</div></div><div class="shrink-0 flex items-center gap-1">${dueBadge}${(!item.isScadaPinDue && allowEdit) ? `<button type="button" onclick="quickDeletePmPlanCard('${safeId}')" class="text-slate-300 hover:text-rose-600 font-bold text-sm px-1" title="ลบแผนงาน">&times;</button>` : ''}</div></div><div class="flex flex-wrap items-center gap-1.5 text-[11px] text-slate-600"><span>📅 ${formatThaiDateShort(item.date)} (${safeEscHtml(item.timeSlot || '-')})</span><span>• เตือนล่วงหน้า ${Number(item.notifyDaysBefore ?? 3)} วัน</span><span ${(!item.isScadaPinDue && allowEdit) ? `onclick="openPmPlanFormModal('${safeId}')" title="คลิกเพื่อตั้งเวลาเตือนของงานนี้"` : ''} class="bg-indigo-50 text-indigo-800 border border-indigo-200 px-1.5 py-0.5 rounded font-bold text-[10px] ${(!item.isScadaPinDue && allowEdit) ? 'cursor-pointer hover:bg-indigo-100' : ''}">${safeEscHtml(alCfg.badgeLabel)}</span></div>${prepCardHtml}${equipCardHtml}${item.note ? `<div class="text-[11px] text-slate-500 break-words">📝 ${safeEscHtml(item.note)}</div>` : ''}${item.pubPlaces ? `<div class="text-[11px] text-rose-900 bg-rose-50/80 border border-rose-200 rounded-lg px-2 py-1 break-words">🏘️ <b>พื้นที่ไฟดับ:</b> ${safeEscHtml(item.pubPlaces)}</div>` : ''}${pCount > 0 ? buildPmPhotoStripHtml(item, 'card') : ''}<div class="pt-1.5 border-t border-slate-100 flex flex-wrap items-center justify-between gap-1.5"><div class="flex flex-wrap gap-1">${hasCoord ? `<button type="button" onclick="focusPmPlanPinOnMap('${safeId}')" class="bg-indigo-50 hover:bg-indigo-100 text-indigo-700 border border-indigo-200 px-2 py-1 rounded-lg text-[10px] font-bold">📍 ดูหมุด</button><button type="button" onclick="navigatePmPlanGps('${safeId}')" class="bg-blue-600 hover:bg-blue-700 text-white px-2.5 py-1 rounded-lg text-[10px] font-bold">🗺️ นำทาง</button>` : ''}<button type="button" onclick="shareSinglePmPlanToLine('${safeId}')" class="bg-[#00B900] hover:bg-[#009900] text-white px-2.5 py-1 rounded-lg text-[10px] font-bold">${pCount > 0 ? `💬 LINE (${pCount} รูป)` : '💬 LINE'}</button>${hasPublicAnnounce ? `<button type="button" onclick="openPmPublicAnnounceModal('${safeId}')" class="bg-rose-600 hover:bg-rose-700 text-white px-2.5 py-1 rounded-lg text-[10px] font-extrabold shadow-sm">📢 โพสต์ FB/LINE</button>` : ''}${(!item.isScadaPinDue && allowEdit) ? `<button type="button" onclick="openPmPlanFormModal('${safeId}')" class="bg-amber-50 hover:bg-amber-100 text-amber-800 border border-amber-200 px-2 py-1 rounded-lg text-[10px] font-bold">✏️ แก้ไข/รูป</button>` : ''}</div>${(!item.isScadaPinDue && allowDone) ? `<button type="button" onclick="togglePmPlanCompleteStatus('${safeId}')" class="${isDone ? 'bg-slate-200 text-slate-700' : 'bg-emerald-600 hover:bg-emerald-700 text-white'} px-2.5 py-1 rounded-lg text-[10px] font-extrabold shadow-sm">${isDone ? '↩️ เปิดใหม่' : '✅ เสร็จสิ้น'}</button>` : ''}</div></div>`;
+            return `<div class="p-3 rounded-2xl border ${isDone ? 'bg-slate-50 border-slate-200 opacity-75' : 'bg-white border-slate-200 shadow-sm'} space-y-1.5 text-xs"><div class="flex items-start justify-between gap-2"><div class="space-y-0.5 min-w-0 flex-1"><div class="flex items-center gap-1 flex-wrap">${grpBadge}<span class="border text-[10px] font-bold px-1.5 py-0.5 rounded ${cat.pillCls}">${cat.icon} ${cat.name}</span>${hasCoord ? '<span class="bg-indigo-50 text-indigo-700 border border-indigo-200 text-[10px] font-bold px-1.5 py-0.5 rounded">📍 มีหมุด</span>' : ''}${(!isDone && item.pub && item.oz) ? `<span onclick="openPublicOutageMapPage('${safeOwnerGrp}')" title="คลิกเปิดดูแมพเรดาร์ประชาชน (${safeEscHtml(ownerGrp)})" class="cursor-pointer bg-rose-50 hover:bg-rose-100 text-rose-700 border border-rose-200 text-[10px] font-extrabold px-1.5 py-0.5 rounded">📡 เรดาร์ประชาชน</span>` : ''}${pCount > 0 ? `<span onclick="openPmPhotoLightbox('${safeId}', 0)" class="cursor-pointer bg-violet-50 hover:bg-violet-100 text-violet-700 border border-violet-200 text-[10px] font-bold px-1.5 py-0.5 rounded">📷 ${pCount} รูป</span>` : ''}</div><div ${(!item.isScadaPinDue && allowEdit) ? `onclick="quickEditPmPlanTitle('${safeId}')" title="คลิกเพื่อแก้ข้อความด่วน"` : ''} class="font-extrabold text-slate-800 text-xs sm:text-sm break-words ${(!item.isScadaPinDue && allowEdit) ? 'cursor-pointer hover:text-indigo-700' : ''} ${isDone ? 'line-through' : ''}">${safeEscHtml(item.title)}</div></div><div class="shrink-0 flex items-center gap-1">${dueBadge}${(!item.isScadaPinDue && allowEdit) ? `<button type="button" onclick="quickDeletePmPlanCard('${safeId}')" class="text-slate-300 hover:text-rose-600 font-bold text-sm px-1" title="ลบแผนงาน">&times;</button>` : ''}</div></div><div class="flex flex-wrap items-center gap-1.5 text-[11px] text-slate-600"><span>📅 ${formatThaiDateShort(item.date)} (${safeEscHtml(item.timeSlot || '-')})</span><span>• เตือนล่วงหน้า ${Number(item.notifyDaysBefore ?? 3)} วัน</span><span ${(!item.isScadaPinDue && allowEdit) ? `onclick="openPmPlanFormModal('${safeId}')" title="คลิกเพื่อตั้งเวลาเตือนของงานนี้"` : ''} class="bg-indigo-50 text-indigo-800 border border-indigo-200 px-1.5 py-0.5 rounded font-bold text-[10px] ${(!item.isScadaPinDue && allowEdit) ? 'cursor-pointer hover:bg-indigo-100' : ''}">${safeEscHtml(alCfg.badgeLabel)}</span></div>${prepCardHtml}${equipCardHtml}${item.note ? `<div class="text-[11px] text-slate-600 whitespace-pre-line break-words">📝 ${safeEscHtml(item.note)}</div>` : ''}${item.pubPlaces ? `<div class="text-[11px] text-rose-900 bg-rose-50/80 border border-rose-200 rounded-lg px-2 py-1 break-words">🏘️ <b>พื้นที่ไฟดับ:</b> ${safeEscHtml(item.pubPlaces)}</div>` : ''}${pCount > 0 ? buildPmPhotoStripHtml(item, 'card') : ''}<div class="pt-1.5 border-t border-slate-100 flex flex-wrap items-center justify-between gap-1.5"><div class="flex flex-wrap gap-1">${hasCoord ? `<button type="button" onclick="focusPmPlanPinOnMap('${safeId}')" class="bg-indigo-50 hover:bg-indigo-100 text-indigo-700 border border-indigo-200 px-2 py-1 rounded-lg text-[10px] font-bold">📍 ดูหมุด</button><button type="button" onclick="navigatePmPlanGps('${safeId}')" class="bg-blue-600 hover:bg-blue-700 text-white px-2.5 py-1 rounded-lg text-[10px] font-bold">🗺️ นำทาง</button>` : ''}<button type="button" onclick="shareSinglePmPlanToLine('${safeId}')" class="bg-[#00B900] hover:bg-[#009900] text-white px-2.5 py-1 rounded-lg text-[10px] font-bold">${pCount > 0 ? `💬 LINE (${pCount} รูป)` : '💬 LINE'}</button>${hasPublicAnnounce ? `<button type="button" onclick="openPmPublicAnnounceModal('${safeId}')" class="bg-rose-600 hover:bg-rose-700 text-white px-2.5 py-1 rounded-lg text-[10px] font-extrabold shadow-sm">📢 โพสต์ FB/LINE</button>` : ''}${(!item.isScadaPinDue && allowEdit) ? `<button type="button" onclick="openPmPlanFormModal('${safeId}')" class="bg-amber-50 hover:bg-amber-100 text-amber-800 border border-amber-200 px-2 py-1 rounded-lg text-[10px] font-bold">✏️ แก้ไข/รูป</button>` : ''}</div>${(!item.isScadaPinDue && allowDone) ? `<button type="button" onclick="togglePmPlanCompleteStatus('${safeId}')" class="${isDone ? 'bg-slate-200 text-slate-700' : 'bg-emerald-600 hover:bg-emerald-700 text-white'} px-2.5 py-1 rounded-lg text-[10px] font-extrabold shadow-sm">${isDone ? '↩️ เปิดใหม่' : '✅ เสร็จสิ้น'}</button>` : ''}</div></div>`;
         }).join('');
     }
 
@@ -3677,7 +3721,10 @@
         }
         if (st?.wasFormOpen) {
             document.getElementById('pmPlanFormModal')?.classList.remove('hidden');
-            setTimeout(() => { try { formMiniMap?.invalidateSize(); } catch (e) {} }, 100);
+            setTimeout(() => {
+                autoResizePmNoteInput();
+                try { formMiniMap?.invalidateSize(); } catch (e) {}
+            }, 100);
         }
     }
 
@@ -5730,8 +5777,56 @@
         }
         updatePmZoneDrawToolbarUI();
         modal.classList.remove('hidden');
+        const scrollBody = document.getElementById('pmPlanFormScrollBody');
+        if (scrollBody) scrollBody.scrollTop = 0;
+        autoResizePmNoteInput();
+        setTimeout(() => autoResizePmNoteInput(), 60);
         togglePmFormMiniMap(shouldOpenMiniMap);
         setTimeout(() => document.getElementById('pmTitleInput')?.focus(), 80);
+    }
+
+    function autoResizePmNoteInput(targetEl) {
+        const el = targetEl || document.getElementById('pmNoteInput');
+        if (!el) return;
+        el.style.height = 'auto';
+        const nextH = Math.max(120, Math.min(360, (el.scrollHeight || 120) + 4));
+        el.style.height = `${nextH}px`;
+    }
+
+    function ensurePmNoteVisibleOnFocus(targetEl) {
+        const el = targetEl || document.getElementById('pmNoteInput');
+        if (!el) return;
+        autoResizePmNoteInput(el);
+        setTimeout(() => {
+            try { el.scrollIntoView({ behavior: 'smooth', block: 'center' }); } catch (e) {}
+        }, 220);
+    }
+
+    function startPmNoteVoiceInput() {
+        const inp = document.getElementById('pmNoteInput');
+        if (!inp) return;
+        const SR = window.SpeechRecognition || window.webkitSpeechRecognition;
+        if (!SR) { safeToast('⚠️ เบราว์เซอร์นี้ไม่รองรับการพิมพ์ด้วยเสียง'); inp.focus(); return; }
+        try {
+            const rec = new SR();
+            rec.lang = 'th-TH';
+            rec.interimResults = false;
+            rec.maxAlternatives = 1;
+            rec.onstart = () => safeToast('🎙️ กำลังฟัง... พูดชื่อผู้รับผิดชอบหรือรายละเอียดงานได้เลยครับ');
+            rec.onresult = ev => {
+                const spoken = String(ev?.results?.[0]?.[0]?.transcript || '').trim();
+                if (!spoken) return;
+                const prev = String(inp.value || '').trim();
+                inp.value = prev ? `${prev}\n${spoken}` : spoken;
+                autoResizePmNoteInput(inp);
+                inp.focus();
+                safeToast('✅ เพิ่มข้อความรายละเอียดงานเรียบร้อยแล้ว');
+            };
+            rec.onerror = () => safeToast('⚠️ ไม่ได้ยินเสียงพูด กรุณาลองใหม่อีกครั้ง');
+            rec.start();
+        } catch (e) {
+            inp.focus();
+        }
     }
 
     function closePmPlanFormModal(skipOrphanClean = false) {
@@ -6210,6 +6305,7 @@
         onFormMiniMapScadaPinClick, openPmPlanInScadaSimulation, returnFromScadaSimToPmModal,
         togglePmFormMiniMap, onPmCoordTextManualInput, onPmScadaEquipPick, fillPmCurrentMobileGps,
         openPmPlanFormModal, closePmPlanFormModal, savePmPlanFromModal, deletePmPlanFromModal, quickDeletePmPlanCard,
+        autoResizePmNoteInput, ensurePmNoteVisibleOnFocus, startPmNoteVoiceInput,
         togglePmPlanCompleteStatus, navigatePmPlanGps, shareSinglePmPlanToLine, shareDailyOrAlertSummaryToLine,
         exportPmPlansToExcel, togglePmSoundSetting, togglePmRepeatEveryMinSetting, requestPmBrowserNotificationPermission, acknowledgeCurrentPmAlertRound,
         triggerPmPhotoInput, handlePmModalPhotoSelect, removePmModalPhotoAt, handlePmQuickPhotoSelect, removePmQuickPhotoAt,
