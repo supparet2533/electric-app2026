@@ -2015,6 +2015,17 @@
                 box-shadow: 0 0 0 3px rgba(37, 99, 235, 0.16) !important;
                 outline: none !important;
             }
+            #pmPlanFormModal #pmScadaPicker22kV,
+            #pmPlanFormModal #pmScadaPicker115kV {
+                display: block !important;
+                width: 100% !important;
+                max-width: 100% !important;
+                min-width: 0 !important;
+                box-sizing: border-box !important;
+                overflow: hidden !important;
+                text-overflow: ellipsis !important;
+                white-space: nowrap !important;
+            }
             .pm-day-cell:hover { background-color: #f0f9ff; border-color: #60a5fa; }
             .pm-day-selected { background-color: #eff6ff !important; border-color: #2563eb !important; box-shadow: inset 0 0 0 1.5px #2563eb; }
             .pm-badge-pulse { animation: pmPulseGlow 1.8s infinite ease-in-out; }
@@ -2488,25 +2499,25 @@
                             <select id="pmScadaPinPicker" onchange="onPmScadaEquipPick(this.value)" class="hidden"><option value="">-- เลือกอุปกรณ์จากผัง SCADA --</option></select>
                             <input type="hidden" id="pmEquipCodeInput" oninput="onLegacyPmEquipCodeInputSync(this.value)">
                             <input type="hidden" id="pmFeederInput" oninput="onLegacyPmFeederInputSync(this.value)">
-                            <div class="p-2.5 bg-white border border-teal-200 rounded-xl space-y-2">
-                                <div class="flex flex-wrap items-center justify-between gap-1.5">
-                                    <span class="font-extrabold text-teal-900 text-xs">⚡ ระบบ 22kV</span>
-                                    <div class="flex items-center gap-1.5 flex-1 justify-end min-w-[190px]">
-                                        <select id="pmScadaPicker22kV" aria-label="เลือกหมุดอุปกรณ์ระบบ 22kV จากผัง SCADA" onchange="onPmScadaChainDropdownPick('22kV', this)" class="max-w-[200px] flex-1 px-2 py-1 rounded-lg border border-teal-200 bg-teal-50/60 text-[10.5px] font-bold text-teal-900"><option value="">+ เลือกหมุดอุปกรณ์เข้า 22kV...</option></select>
-                                        <button type="button" onclick="clearPmEquipChainSlots('22kV')" class="text-[10px] font-bold text-slate-400 hover:text-rose-600 px-1.5 py-0.5 whitespace-nowrap">ล้าง 22kV</button>
-                                    </div>
+                            <div class="p-2.5 bg-white border border-teal-200 rounded-xl space-y-2 min-w-0">
+                                <div class="flex items-center justify-between gap-2">
+                                    <span class="inline-flex items-center gap-1 font-extrabold text-teal-950 text-[13px] shrink-0 whitespace-nowrap">⚡ ระบบ 22kV</span>
+                                    <button type="button" id="pmClearEquipBtn-22kV" onclick="clearPmEquipChainSlots('22kV')" class="inline-flex items-center gap-1 px-3 py-1 rounded-lg bg-rose-500 hover:bg-rose-600 active:bg-rose-700 text-white border border-rose-600 text-[11px] font-extrabold shadow-sm transition shrink-0 whitespace-nowrap">🗑️ ล้าง 22kV</button>
+                                </div>
+                                <div class="w-full min-w-0">
+                                    <select id="pmScadaPicker22kV" aria-label="เลือกหมุดอุปกรณ์ระบบ 22kV จากผัง SCADA" onchange="onPmScadaChainDropdownPick('22kV', this)" class="block w-full max-w-full min-w-0 px-2.5 py-2 rounded-lg border border-teal-300 bg-teal-50/75 text-xs font-bold text-teal-950 truncate"><option value="">+ เลือกหมุดอุปกรณ์เข้าระบบ 22kV...</option></select>
                                 </div>
                                 <div id="pmEquipChain22Rows" class="space-y-2"></div>
                                 <button type="button" id="pmAddCircuitGroupBtn-22kV" onclick="addPmEquipCircuitGroup('22kV')" class="w-full py-1.5 px-3 rounded-lg border border-dashed border-teal-400 bg-teal-50/70 hover:bg-teal-100 text-teal-900 text-[11px] font-extrabold transition whitespace-nowrap">➕ เพิ่ม "วงจร" และ "ไฟดับจาก" (ระบบ 22kV)</button>
                                 <div id="pmEquipChain22Preview" class="text-[10.5px] font-bold text-teal-800 bg-teal-50/80 border border-teal-100 rounded-lg px-2.5 py-1.5 whitespace-pre-line break-words tabular-nums">ระบบ22kV (ยังไม่ได้ระบุวงจร/รหัสอุปกรณ์)</div>
                             </div>
-                            <div class="p-2.5 bg-white border border-indigo-200 rounded-xl space-y-2">
-                                <div class="flex flex-wrap items-center justify-between gap-1.5">
-                                    <span class="font-extrabold text-indigo-900 text-xs">⚡ ระบบ 115kV</span>
-                                    <div class="flex items-center gap-1.5 flex-1 justify-end min-w-[190px]">
-                                        <select id="pmScadaPicker115kV" aria-label="เลือกหมุดอุปกรณ์ระบบ 115kV จากผัง SCADA" onchange="onPmScadaChainDropdownPick('115kV', this)" class="max-w-[200px] flex-1 px-2 py-1 rounded-lg border border-indigo-200 bg-indigo-50/60 text-[10.5px] font-bold text-indigo-900"><option value="">+ เลือกหมุดอุปกรณ์เข้า 115kV...</option></select>
-                                        <button type="button" onclick="clearPmEquipChainSlots('115kV')" class="text-[10px] font-bold text-slate-400 hover:text-rose-600 px-1.5 py-0.5 whitespace-nowrap">ล้าง 115kV</button>
-                                    </div>
+                            <div class="p-2.5 bg-white border border-indigo-200 rounded-xl space-y-2 min-w-0">
+                                <div class="flex items-center justify-between gap-2">
+                                    <span class="inline-flex items-center gap-1 font-extrabold text-indigo-950 text-[13px] shrink-0 whitespace-nowrap">⚡ ระบบ 115kV</span>
+                                    <button type="button" id="pmClearEquipBtn-115kV" onclick="clearPmEquipChainSlots('115kV')" class="inline-flex items-center gap-1 px-3 py-1 rounded-lg bg-rose-500 hover:bg-rose-600 active:bg-rose-700 text-white border border-rose-600 text-[11px] font-extrabold shadow-sm transition shrink-0 whitespace-nowrap">🗑️ ล้าง 115kV</button>
+                                </div>
+                                <div class="w-full min-w-0">
+                                    <select id="pmScadaPicker115kV" aria-label="เลือกหมุดอุปกรณ์ระบบ 115kV จากผัง SCADA" onchange="onPmScadaChainDropdownPick('115kV', this)" class="block w-full max-w-full min-w-0 px-2.5 py-2 rounded-lg border border-indigo-300 bg-indigo-50/75 text-xs font-bold text-indigo-950 truncate"><option value="">+ เลือกหมุดอุปกรณ์เข้าระบบ 115kV...</option></select>
                                 </div>
                                 <div id="pmEquipChain115Rows" class="space-y-2"></div>
                                 <button type="button" id="pmAddCircuitGroupBtn-115kV" onclick="addPmEquipCircuitGroup('115kV')" class="w-full py-1.5 px-3 rounded-lg border border-dashed border-indigo-400 bg-indigo-50/70 hover:bg-indigo-100 text-indigo-900 text-[11px] font-extrabold transition whitespace-nowrap">➕ เพิ่ม "วงจร" และ "ไฟดับจาก" (ระบบ 115kV)</button>
@@ -3410,7 +3421,7 @@
             const others = visiblePins.filter(p => classifyScadaPinVoltagePm(p) !== volt);
             const ordered = [...preferred, ...others];
             if (!ordered.length) return `<option value="">+ ยังไม่มีหมุด SCADA สาขา ${safeEscHtml(targetGrp)} (พิมพ์รหัสได้ทันที)</option>`;
-            return `<option value="">+ เลือกหมุดอุปกรณ์เข้า ${volt} (${ordered.length} จุด)...</option>`
+            return `<option value="">+ เลือกหมุดอุปกรณ์เข้าระบบ ${volt} (${ordered.length} จุด)...</option>`
                 + ordered.map(p => {
                     const code = getScadaPinPreferredCodePm(p);
                     const sub = (p.name && p.name !== code) ? ` — ${p.name}` : '';
@@ -3555,7 +3566,7 @@
                         ? 'shrink-0 px-2 py-1 rounded-lg bg-indigo-600 text-white text-[10px] font-extrabold shadow-sm whitespace-nowrap'
                         : 'shrink-0 px-2 py-1 rounded-lg bg-teal-600 text-white text-[10px] font-extrabold shadow-sm whitespace-nowrap')
                     : 'shrink-0 px-2 py-1 rounded-lg border border-slate-300 bg-white hover:bg-slate-100 text-slate-600 text-[10px] font-bold whitespace-nowrap';
-                btn.textContent = isTarget ? `🎯 รับหมุดแมพ (#${gIdx + 1})` : `เลือกแมพเข้า #${gIdx + 1}`;
+                btn.textContent = isTarget ? `🎯 แมพ #${gIdx + 1}` : `🗺️ แมพ #${gIdx + 1}`;
             });
         });
     }
@@ -3595,7 +3606,7 @@
                 <div class="flex items-center gap-1.5">
                     <span class="shrink-0 py-1.5 px-2 rounded-lg border ${cirBadgeCls} text-[11px] font-extrabold whitespace-nowrap tabular-nums">${gIdx + 1}. วงจร</span>
                     <input type="text" list="pmScadaFeederDatalist" value="${safeEscHtml(grp.circuit || '')}" aria-label="ระบบ ${vKey} ชื่อวงจรลำดับที่ ${gIdx + 1}" placeholder="${cirPlaceholder}" onfocus="setFormMiniMapPickTarget('${vKey}', ${gIdx})" oninput="onPmEquipCircuitInput('${vKey}', ${gIdx}, this.value)" class="flex-1 min-w-0 px-2.5 py-1.5 rounded-lg border border-slate-300 ${focusCls} bg-white text-xs font-extrabold text-slate-900 uppercase">
-                    <button type="button" data-pm-equip-target-btn="${vKey}" data-pm-group-idx="${gIdx}" onclick="activatePmMiniMapEquipPick('${vKey}', ${gIdx})" title="คลิกเพื่อเลือกหมุดอุปกรณ์บนแผนที่เข้าวงจรที่ ${gIdx + 1}" class="shrink-0 px-2 py-1 rounded-lg border border-slate-300 bg-white text-slate-600 text-[10px] font-bold whitespace-nowrap">เลือกแมพเข้า #${gIdx + 1}</button>
+                    <button type="button" data-pm-equip-target-btn="${vKey}" data-pm-group-idx="${gIdx}" onclick="activatePmMiniMapEquipPick('${vKey}', ${gIdx})" title="คลิกเพื่อเลือกหมุดอุปกรณ์บนแผนที่เข้าวงจรที่ ${gIdx + 1}" class="shrink-0 px-2 py-1 rounded-lg border border-slate-300 bg-white text-slate-600 text-[10px] font-bold whitespace-nowrap">🗺️ แมพ #${gIdx + 1}</button>
                     <button type="button" onclick="removePmEquipCircuitGroup('${vKey}', ${gIdx})" aria-label="ลบชุดวงจร ${vKey} ลำดับที่ ${gIdx + 1}" title="ลบชุดวงจรที่ ${gIdx + 1}" class="shrink-0 w-7 h-7 rounded-lg border border-slate-200 bg-white hover:bg-rose-50 hover:border-rose-300 text-slate-500 hover:text-rose-600 font-extrabold text-sm leading-none flex items-center justify-center">&times;</button>
                 </div>
                 <div class="space-y-1.5 pl-1 sm:pl-2 border-l-0">${devRowsHtml}</div>
@@ -3808,7 +3819,10 @@
         if (is115) tempEquipGroups115kV = [makeEmptyPmEquipDraftGroup()];
         else tempEquipGroups22kV = [makeEmptyPmEquipDraftGroup()];
         activeEquipGroupIdxByVolt[vKey] = 0;
+        const pickerEl = document.getElementById(is115 ? 'pmScadaPicker115kV' : 'pmScadaPicker22kV');
+        if (pickerEl) pickerEl.value = '';
         renderPmEquipChainRows(vKey);
+        safeToast(`🧹 ล้างข้อมูลวงจรและอุปกรณ์ระบบ ${vKey} แล้ว`);
     }
 
     function onPmEquipCircuitInput(voltage, gIdx, rawVal) {
