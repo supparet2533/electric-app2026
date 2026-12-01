@@ -156,10 +156,11 @@
     let calendarMapInstance = null, calendarPmLayer = null, calendarPmMarkersById = {};
     let formMiniMap = null, formMiniMarker = null, isFormMiniMapOpen = false;
     let formScadaPinsLayer = null, formScadaChainLayer = null;
+    let formMiniScadaCanvasRenderer = null, formMiniZoomAnimTimer = null;
     let formMiniMapPickTarget = '22kV'; // '22kV' | '115kV' | 'coord'
     let activeEquipGroupIdxByVolt = { '22kV': 0, '115kV': 0 };
-    let tempEquipGroups22kV = [{ circuit: '', devices: ['', ''] }];
-    let tempEquipGroups115kV = [{ circuit: '', devices: ['', ''] }];
+    let tempEquipGroups22kV = [{ circuit: '', devices: ['', ''], pinIds: ['', ''] }];
+    let tempEquipGroups115kV = [{ circuit: '', devices: ['', ''], pinIds: ['', ''] }];
     let autoPulledCoordPinId = '';
     let stashedPmSimReturnState = null;
     let pmPinDropModeActive = false, pmPinMoveTargetId = null, leafletLoadPromise = null;
@@ -629,9 +630,38 @@
                     .slice(0, 50)
                     .trim()
                     .toUpperCase();
-                const devices = normalizePmEquipChain(entry.devices ?? entry.d, 20);
-                if (!circuit && devices.length === 0) continue;
-                out.push({ circuit, devices });
+                const rawDevs = entry.devices ?? entry.d;
+                const rawPids = entry.pinIds ?? entry.p;
+                if (Array.isArray(rawDevs) && Array.isArray(rawPids)) {
+                    const devices = [];
+                    const pinIds = [];
+                    for (let i = 0; i < rawDevs.length; i++) {
+                        const clean = String(rawDevs[i] ?? '')
+                            .trim()
+                            .replace(/^[,;|]+|[,;|]+$/g, '')
+                            .slice(0, 80)
+                            .trim();
+                        if (!clean) continue;
+                        const pid = String(rawPids[i] ?? '').trim().slice(0, 80);
+                        const prevIdx = devices.length - 1;
+                        if (
+                            prevIdx >= 0
+                            && devices[prevIdx].toLowerCase() === clean.toLowerCase()
+                            && (!pid || !pinIds[prevIdx] || pinIds[prevIdx] === pid)
+                        ) {
+                            continue;
+                        }
+                        devices.push(clean);
+                        pinIds.push(pid);
+                        if (devices.length >= 20) break;
+                    }
+                    if (!circuit && devices.length === 0) continue;
+                    out.push(pinIds.some(Boolean) ? { circuit, devices, pinIds } : { circuit, devices });
+                } else {
+                    const devices = normalizePmEquipChain(rawDevs, 20);
+                    if (!circuit && devices.length === 0) continue;
+                    out.push({ circuit, devices });
+                }
                 if (out.length >= maxGroups) break;
             }
         }
@@ -831,8 +861,16 @@
         if (p.createdAt) out.createdAt = p.createdAt;
         if (p.linkedPinId) out.linkedPinId = p.linkedPinId;
         const parsedEq = getPlanEquipChains(p);
-        if (parsedEq.groups22.length > 0) out.eqg22 = parsedEq.groups22.map(g => ({ c: g.circuit, d: g.devices }));
-        if (parsedEq.groups115.length > 0) out.eqg115 = parsedEq.groups115.map(g => ({ c: g.circuit, d: g.devices }));
+        if (parsedEq.groups22.length > 0) {
+            out.eqg22 = parsedEq.groups22.map(g => (Array.isArray(g.pinIds) && g.pinIds.some(Boolean))
+                ? { c: g.circuit, d: g.devices, p: g.pinIds }
+                : { c: g.circuit, d: g.devices });
+        }
+        if (parsedEq.groups115.length > 0) {
+            out.eqg115 = parsedEq.groups115.map(g => (Array.isArray(g.pinIds) && g.pinIds.some(Boolean))
+                ? { c: g.circuit, d: g.devices, p: g.pinIds }
+                : { c: g.circuit, d: g.devices });
+        }
         const eq22 = parsedEq.chain22;
         const eq115 = parsedEq.chain115;
         if (eq22.length > 0) out.eq22 = eq22;
@@ -3371,33 +3409,260 @@
         }
     }
 
-    function getScadaPinPreferredCodePm(pin) {
-        if (!pin) return '';
-        const nodeId = String(pin.scadaNode?.id || '').trim();
-        const name = String(pin.name || '').trim();
-        return nodeId || name;
+    const PM_SCADA_LABEL_MIN_ZOOM = 15;
+    const PM_SCADA_TAP_LABEL_MIN_ZOOM = 17;
+    const PIN_SELF_TAG_CHARS_PM = '23456789ABCDEFGHJKLMNPQRSTUVWXYZ';
+
+    function hashPinIdFnv32Pm(rawId) {
+        const s = String(rawId || '');
+        let h = 0x811c9dc5;
+        for (let i = 0; i < s.length; i++) {
+            h ^= s.charCodeAt(i);
+            h = Math.imul(h, 0x01000193);
+        }
+        return h >>> 0;
     }
 
-    function matchBranchScadaPinsByChainPm(pins, rawChain) {
+    function encodeSelfTag32Pm(num) {
+        let n = num >>> 0, out = '';
+        for (let i = 0; i < 4; i++) {
+            out = PIN_SELF_TAG_CHARS_PM[n & 31] + out;
+            n >>>= 5;
+        }
+        return out;
+    }
+
+    function derivePinSelfShortCodeMapPm(pins) {
+        const map = new Map();
+        const used = new Set();
+        const sorted = (Array.isArray(pins) ? pins : [])
+            .filter(p => Boolean(p && p.id))
+            .slice()
+            .sort((a, b) => String(a.id).localeCompare(String(b.id)));
+        for (const p of sorted) {
+            const pid = String(p.id);
+            if (map.has(pid)) continue;
+            const baseHash = hashPinIdFnv32Pm(pid);
+            let step = 0;
+            let tag = encodeSelfTag32Pm(baseHash);
+            while (used.has(tag) && step < 1024) {
+                step++;
+                tag = encodeSelfTag32Pm((baseHash + step * 2654435761) >>> 0);
+            }
+            used.add(tag);
+            map.set(pid, tag);
+        }
+        return map;
+    }
+
+    function derivePinSelfShortCodePm(pinId, allPinsOpt = null) {
+        const pid = String(pinId || '').trim();
+        if (!pid) return '0000';
+        if (Array.isArray(allPinsOpt) && allPinsOpt.length > 0) {
+            const fromPool = derivePinSelfShortCodeMapPm(allPinsOpt).get(pid);
+            if (fromPool) return fromPool;
+        }
+        return encodeSelfTag32Pm(hashPinIdFnv32Pm(pid));
+    }
+
+    function isScadaPinTTapPm(pin, allPinsOpt = null) {
+        if (!pin) return false;
+        const explicitType = String(pin.scadaNode?.t || '').trim().toUpperCase();
+        if (explicitType && explicitType !== 'TAP' && explicitType !== 'PIN') return false;
+        if (explicitType === 'TAP' || pin.isTTap === true) return true;
+        if (/^(?:•\s*)?t-tap\b|จุดแทป|แทปสาย|แทปกลางสาย|หมุดแทป/i.test(`${pin.name || ''} ${pin.note || ''}`)) return true;
+        if (Array.isArray(pin.scadaLines) && pin.scadaLines.some(l => Boolean(l && (l._ttapTrunk || l._ttapFromId)))) return true;
+        if (Array.isArray(allPinsOpt)) {
+            return allPinsOpt.some(other =>
+                other && other.id !== pin.id && Array.isArray(other.scadaLines)
+                && other.scadaLines.some(l => Boolean(l && l.to === pin.id && l._ttapId))
+            );
+        }
+        return false;
+    }
+
+    function extractCleanFeederForTapPm(pin) {
+        const fromNode = String(pin?.scadaNode?.fd || '').trim().toUpperCase().replace(/[^A-Z0-9_-]/g, '');
+        if (fromNode && fromNode !== 'LINE') return fromNode;
+        const m = String(pin?.name || '').match(/T-Tap\s*\(\s*([A-Za-z0-9_-]+)\s*\)/i);
+        if (m && m[1] && m[1].toUpperCase() !== 'LINE') return m[1].toUpperCase();
+        return '';
+    }
+
+    function buildDefaultTTapNodeIdPm(pin, allPinsOpt = null) {
+        const rawExisting = String(pin?.scadaNode?.id || '').trim();
+        if (rawExisting && !/^(?:•\s*)?t-tap\b/i.test(rawExisting)) {
+            const collides = Array.isArray(allPinsOpt) && allPinsOpt.some(other =>
+                other && other.id !== pin.id && String(other.scadaNode?.id || '').trim().toLowerCase() === rawExisting.toLowerCase()
+            );
+            if (!collides) return rawExisting;
+        }
+        const fd = extractCleanFeederForTapPm(pin);
+        const shortTag = derivePinSelfShortCodePm(pin?.id || '', allPinsOpt);
+        return fd ? `${fd}-TAP-${shortTag}` : `TAP-${shortTag}`;
+    }
+
+    function buildUniqueScadaPinCodeMapPm(pins) {
+        const pool = (Array.isArray(pins) ? pins : []).filter(p => Boolean(p && p.id));
+        const shortTags = derivePinSelfShortCodeMapPm(pool);
+        const baseById = new Map();
+        const baseCounts = new Map();
+        const nodeIdCounts = new Map();
+
+        for (const p of pool) {
+            const nid = String(p.scadaNode?.id || '').trim();
+            if (nid) {
+                const k = nid.toLowerCase();
+                nodeIdCounts.set(k, (nodeIdCounts.get(k) || 0) + 1);
+            }
+        }
+
+        for (const p of pool) {
+            const isTap = isScadaPinTTapPm(p, pool);
+            const nid = String(p.scadaNode?.id || '').trim();
+            const nm = String(p.name || '').trim();
+            let candidate = '';
+            if (isTap) {
+                if (nid && !/^(?:•\s*)?t-tap\b/i.test(nid) && (nodeIdCounts.get(nid.toLowerCase()) || 0) <= 1) {
+                    candidate = nid;
+                } else {
+                    const fd = extractCleanFeederForTapPm(p);
+                    const tag = shortTags.get(p.id) || derivePinSelfShortCodePm(p.id);
+                    candidate = fd ? `${fd}-TAP-${tag}` : `TAP-${tag}`;
+                }
+            } else {
+                candidate = nid || nm || `PIN-${shortTags.get(p.id) || derivePinSelfShortCodePm(p.id)}`;
+            }
+            baseById.set(p.id, candidate);
+            const ck = candidate.toLowerCase();
+            baseCounts.set(ck, (baseCounts.get(ck) || 0) + 1);
+        }
+
+        const resolved = new Map();
+        for (const p of pool) {
+            const base = baseById.get(p.id) || p.id;
+            if ((baseCounts.get(base.toLowerCase()) || 0) <= 1) {
+                resolved.set(p.id, base);
+                continue;
+            }
+            const nid = String(p.scadaNode?.id || '').trim();
+            if (nid && (nodeIdCounts.get(nid.toLowerCase()) || 0) === 1) {
+                resolved.set(p.id, nid);
+                continue;
+            }
+            const tag = shortTags.get(p.id) || derivePinSelfShortCodePm(p.id);
+            resolved.set(p.id, `${base}#${tag}`);
+        }
+        return resolved;
+    }
+
+    function resolveUniqueScadaPinCodePm(pin, branchPinsOpt = null) {
+        if (!pin || !pin.id) return '';
+        const pool = Array.isArray(branchPinsOpt) ? branchPinsOpt : getVisibleBranchScadaPinsPm();
+        if (pool.length > 0) {
+            const mapped = buildUniqueScadaPinCodeMapPm(pool).get(pin.id);
+            if (mapped) return mapped;
+        }
+        if (isScadaPinTTapPm(pin)) return buildDefaultTTapNodeIdPm(pin);
+        const nodeId = String(pin.scadaNode?.id || '').trim();
+        const name = String(pin.name || '').trim();
+        return nodeId || name || `PIN-${derivePinSelfShortCodePm(pin.id)}`;
+    }
+
+    function getScadaPinPreferredCodePm(pin, branchPinsOpt = null) {
+        if (!pin) return '';
+        return resolveUniqueScadaPinCodePm(pin, branchPinsOpt);
+    }
+
+    function doesRawSlotStillMatchPinPm(pin, rawSlotCode, uniqueCode, shortTag) {
+        const q = String(rawSlotCode || '').trim().toLowerCase();
+        if (!q || !pin) return false;
+        if (q === String(pin.id).toLowerCase()) return true;
+        if (uniqueCode && q === uniqueCode.toLowerCase()) return true;
+        if (shortTag && q.endsWith(`#${shortTag.toLowerCase()}`)) return true;
+        const nid = String(pin.scadaNode?.id || '').trim().toLowerCase();
+        if (nid && q === nid) return true;
+        const nm = String(pin.name || '').trim().toLowerCase();
+        const baseBeforeHash = q.split('#')[0].trim();
+        if (nm && (q === nm || baseBeforeHash === nm)) return true;
+        return false;
+    }
+
+    function matchBranchScadaPinsByChainPm(pins, rawChain, rawPinIds = null) {
         const pool = Array.isArray(pins) ? pins.filter(p => Boolean(p && p.id)) : [];
-        const codes = normalizePmEquipChain(rawChain);
-        if (!pool.length || !codes.length) return [];
+        if (!pool.length) return [];
+        const uniqueMap = buildUniqueScadaPinCodeMapPm(pool);
+        const shortTagMap = derivePinSelfShortCodeMapPm(pool);
+        const byId = new Map(pool.map(p => [String(p.id), p]));
+
+        const alignedSlots = [];
+        if (Array.isArray(rawChain) && Array.isArray(rawPinIds)) {
+            for (let i = 0; i < rawChain.length; i++) {
+                const clean = String(rawChain[i] ?? '')
+                    .trim()
+                    .replace(/^[,;|]+|[,;|]+$/g, '')
+                    .slice(0, 80)
+                    .trim();
+                if (!clean) continue;
+                const pid = String(rawPinIds[i] ?? '').trim();
+                const prev = alignedSlots[alignedSlots.length - 1];
+                if (prev && prev.code.toLowerCase() === clean.toLowerCase() && (!pid || !prev.pinId || prev.pinId === pid)) {
+                    continue;
+                }
+                alignedSlots.push({ code: clean, pinId: pid });
+                if (alignedSlots.length >= 20) break;
+            }
+        } else {
+            const codes = normalizePmEquipChain(rawChain);
+            const pidArr = Array.isArray(rawPinIds) ? rawPinIds : [];
+            codes.forEach((c, idx) => alignedSlots.push({ code: c, pinId: String(pidArr[idx] ?? '').trim() }));
+        }
+        if (!alignedSlots.length) return [];
+
         const matched = [];
         const seen = new Set();
-        for (const rawCode of codes) {
-            const q = rawCode.trim().toLowerCase();
+        for (const slot of alignedSlots) {
+            const q = slot.code.trim().toLowerCase();
             if (!q) continue;
-            const exact = pool.find(p => String(p.id).toLowerCase() === q)
-                || pool.find(p => String(p.scadaNode?.id || '').trim().toLowerCase() === q)
-                || pool.find(p => String(p.name || '').trim().toLowerCase() === q);
-            const fuzzy = exact || pool.find(p => {
-                const nid = String(p.scadaNode?.id || '').trim().toLowerCase();
-                const nm = String(p.name || '').trim().toLowerCase();
-                return (nid && (nid.includes(q) || q.includes(nid))) || (nm && nm.includes(q));
-            });
-            if (fuzzy && !seen.has(fuzzy.id)) {
-                seen.add(fuzzy.id);
-                matched.push(fuzzy);
+            let chosen = null;
+
+            if (slot.pinId && byId.has(slot.pinId)) {
+                const cand = byId.get(slot.pinId);
+                const uCode = uniqueMap.get(cand.id) || '';
+                const sTag = shortTagMap.get(cand.id) || '';
+                if (doesRawSlotStillMatchPinPm(cand, slot.code, uCode, sTag)) {
+                    chosen = cand;
+                }
+            }
+            if (!chosen) {
+                chosen = pool.find(p => String(p.id).toLowerCase() === q)
+                    || pool.find(p => (uniqueMap.get(p.id) || '').toLowerCase() === q);
+            }
+            if (!chosen) {
+                const hashM = q.match(/#([a-z0-9]{3,8})$/i);
+                if (hashM) {
+                    const wantedTag = hashM[1].toUpperCase();
+                    chosen = pool.find(p => (shortTagMap.get(p.id) || '').toUpperCase() === wantedTag);
+                }
+            }
+            if (!chosen) {
+                chosen = pool.find(p => !seen.has(p.id) && String(p.scadaNode?.id || '').trim().toLowerCase() === q)
+                    || pool.find(p => !seen.has(p.id) && buildDefaultTTapNodeIdPm(p, pool).toLowerCase() === q)
+                    || pool.find(p => !seen.has(p.id) && String(p.name || '').trim().toLowerCase() === q)
+                    || pool.find(p => String(p.scadaNode?.id || '').trim().toLowerCase() === q)
+                    || pool.find(p => String(p.name || '').trim().toLowerCase() === q);
+            }
+            if (!chosen) {
+                chosen = pool.find(p => {
+                    if (seen.has(p.id)) return false;
+                    const nid = String(p.scadaNode?.id || '').trim().toLowerCase();
+                    const nm = String(p.name || '').trim().toLowerCase();
+                    return (nid && (nid.includes(q) || q.includes(nid))) || (nm && nm.includes(q));
+                });
+            }
+            if (chosen && !seen.has(chosen.id)) {
+                seen.add(chosen.id);
+                matched.push(chosen);
             }
         }
         return matched;
@@ -3410,20 +3675,26 @@
         const datalist = document.getElementById('pmScadaAllDatalist');
         const targetGrp = normPmGrp(targetGroupOpt || getEditingOrActivePmGroup());
         const visiblePins = getVisibleBranchScadaPinsPm(targetGrp);
+        const uniqueMap = buildUniqueScadaPinCodeMapPm(visiblePins);
 
         if (picker) {
             picker.innerHTML = `<option value="">-- เลือกอุปกรณ์จากผัง SCADA ${safeEscHtml(targetGrp)} (${visiblePins.length} จุด) --</option>`
-                + visiblePins.map(p => `<option value="${safeEscHtml(p.id)}" ${p.id === selectedPinId ? 'selected' : ''}>⚡ ${safeEscHtml(p.name)}${p.scadaNode?.fd ? safeEscHtml(` [${p.scadaNode.fd}]`) : ''}</option>`).join('');
+                + visiblePins.map(p => {
+                    const uCode = uniqueMap.get(p.id) || p.name;
+                    const sub = (p.name && p.name !== uCode) ? ` — ${p.name}` : '';
+                    const fd = p.scadaNode?.fd ? ` [${p.scadaNode.fd}]` : '';
+                    return `<option value="${safeEscHtml(p.id)}" ${p.id === selectedPinId ? 'selected' : ''}>⚡ ${safeEscHtml(uCode)}${safeEscHtml(sub)}${safeEscHtml(fd)}</option>`;
+                }).join('');
         }
 
         const buildVoltOptions = (volt) => {
             const preferred = visiblePins.filter(p => classifyScadaPinVoltagePm(p) === volt);
             const others = visiblePins.filter(p => classifyScadaPinVoltagePm(p) !== volt);
             const ordered = [...preferred, ...others];
-            if (!ordered.length) return `<option value="">+ ยังไม่มีหมุด SCADA สาขา ${safeEscHtml(targetGrp)} (พิมพ์รหัสได้ทันที)</option>`;
-            return `<option value="">+ เลือกหมุดอุปกรณ์เข้าระบบ ${volt} (${ordered.length} จุด)...</option>`
+            if (!ordered.length) return `<option value="">+ ยังไม่มีหมุด SCADA (${volt})</option>`;
+            return `<option value="">+ เลือกหมุดเข้า ${volt} (${ordered.length} จุด)...</option>`
                 + ordered.map(p => {
-                    const code = getScadaPinPreferredCodePm(p);
+                    const code = uniqueMap.get(p.id) || getScadaPinPreferredCodePm(p, visiblePins);
                     const sub = (p.name && p.name !== code) ? ` — ${p.name}` : '';
                     const fd = p.scadaNode?.fd ? ` [${p.scadaNode.fd}]` : '';
                     return `<option value="${safeEscHtml(p.id)}">⚡ ${safeEscHtml(code)}${safeEscHtml(sub)}${safeEscHtml(fd)}</option>`;
@@ -3435,10 +3706,13 @@
         if (datalist) {
             const seenCodes = new Set();
             datalist.innerHTML = visiblePins.map(p => {
-                const code = getScadaPinPreferredCodePm(p);
+                const code = uniqueMap.get(p.id) || getScadaPinPreferredCodePm(p, visiblePins);
                 if (!code || seenCodes.has(code.toLowerCase())) return '';
                 seenCodes.add(code.toLowerCase());
-                const label = [p.name !== code ? p.name : '', p.scadaNode?.fd ? `วงจร ${p.scadaNode.fd}` : ''].filter(Boolean).join(' • ');
+                const coordHint = (!isNaN(parseFloat(p.lat)) && !isNaN(parseFloat(p.lon)))
+                    ? `${Number(p.lat).toFixed(4)},${Number(p.lon).toFixed(4)}`
+                    : '';
+                const label = [p.name !== code ? p.name : '', p.scadaNode?.fd ? `วงจร ${p.scadaNode.fd}` : '', coordHint].filter(Boolean).join(' • ');
                 return `<option value="${safeEscHtml(code)}" label="${safeEscHtml(label)}"></option>`;
             }).join('');
         }
@@ -3455,7 +3729,7 @@
     }
 
     function makeEmptyPmEquipDraftGroup() {
-        return { circuit: '', devices: ['', ''] };
+        return { circuit: '', devices: ['', ''], pinIds: ['', ''] };
     }
 
     function ensureDraftPmEquipGroupsState(voltage) {
@@ -3470,6 +3744,9 @@
         arr.forEach(g => {
             if (typeof g.circuit !== 'string') g.circuit = String(g.circuit || '');
             if (!Array.isArray(g.devices) || g.devices.length === 0) g.devices = ['', ''];
+            if (!Array.isArray(g.pinIds)) g.pinIds = [];
+            while (g.pinIds.length < g.devices.length) g.pinIds.push('');
+            if (g.pinIds.length > g.devices.length) g.pinIds.length = g.devices.length;
         });
         const curActive = Number(activeEquipGroupIdxByVolt[vKey] || 0);
         if (curActive < 0 || curActive >= arr.length) {
@@ -3484,8 +3761,11 @@
         }
         return cleanGroups.map(g => {
             const devs = Array.isArray(g.devices) ? [...g.devices] : [];
+            const pids = Array.isArray(g.pinIds) ? [...g.pinIds] : [];
             while (devs.length < 2) devs.push('');
-            return { circuit: String(g.circuit || ''), devices: devs };
+            while (pids.length < devs.length) pids.push('');
+            if (pids.length > devs.length) pids.length = devs.length;
+            return { circuit: String(g.circuit || ''), devices: devs, pinIds: pids };
         });
     }
 
@@ -3536,7 +3816,10 @@
         const clean22 = flattenDevicesFromPmGroups(groups22);
         const clean115 = flattenDevicesFromPmGroups(groups115);
         const pins = getVisibleBranchScadaPinsPm();
-        const firstMatched = matchBranchScadaPinsByChainPm(pins, [...clean22, ...clean115])[0] || null;
+        const firstActiveGrp = groups22[0] || groups115[0] || null;
+        const firstMatched = firstActiveGrp
+            ? (matchBranchScadaPinsByChainPm(pins, firstActiveGrp.devices || [], firstActiveGrp.pinIds || null)[0] || null)
+            : null;
         const picker = document.getElementById('pmScadaPinPicker');
         if (picker && firstMatched) picker.value = firstMatched.id;
         else if (picker && !clean22.length && !clean115.length) picker.value = '';
@@ -3711,7 +3994,7 @@
         }
     }
 
-    function appendDeviceCodeToPmChain(voltage, codeStr, matchedPin = null, optGroupIdx = null) {
+    function appendDeviceCodeToPmChain(voltage, codeStr, matchedPin = null, optGroupIdx = null, panMiniMapOnAutoCoord = true) {
         const cleanCode = String(codeStr || '').trim();
         if (!cleanCode) return;
         const is115 = String(voltage).includes('115');
@@ -3723,21 +4006,38 @@
         activeEquipGroupIdxByVolt[vKey] = gIdx;
         const targetGrp = groups[gIdx];
         const slots = targetGrp.devices;
-        const nonEmpty = slots.map(s => String(s || '').trim()).filter(Boolean);
-        if (nonEmpty.length > 0 && nonEmpty[nonEmpty.length - 1].toLowerCase() === cleanCode.toLowerCase()) {
-            safeToast(`⚡ "${cleanCode}" อยู่ท้ายลำดับวงจรที่ ${gIdx + 1} (${vKey}) แล้วครับ`);
-            return;
+        const pids = targetGrp.pinIds;
+        const incomingPid = String(matchedPin?.id || '').trim();
+
+        let lastFilledIdx = -1;
+        for (let i = slots.length - 1; i >= 0; i--) {
+            if (String(slots[i] || '').trim()) {
+                lastFilledIdx = i;
+                break;
+            }
+        }
+        if (lastFilledIdx !== -1) {
+            const lastCode = String(slots[lastFilledIdx] || '').trim();
+            const lastPid = String(pids[lastFilledIdx] || '').trim();
+            const isSameTail = lastCode.toLowerCase() === cleanCode.toLowerCase()
+                && (!incomingPid || !lastPid || incomingPid === lastPid);
+            if (isSameTail) {
+                safeToast(`⚡ "${cleanCode}" อยู่ท้ายลำดับวงจรที่ ${gIdx + 1} (${vKey}) แล้วครับ`);
+                return;
+            }
         }
         const emptyIdx = slots.findIndex(s => !String(s || '').trim());
         if (emptyIdx !== -1) {
             slots[emptyIdx] = cleanCode;
+            pids[emptyIdx] = incomingPid;
         } else if (slots.length < 20) {
             slots.push(cleanCode);
+            pids.push(incomingPid);
         } else {
             safeToast('⚠️ เพิ่มรหัสอุปกรณ์ได้สูงสุด 20 จุดต่อวงจรครับ');
             return;
         }
-        if (matchedPin) tryAutoPullCoordAndFeederFromPinPm(matchedPin, true, vKey, gIdx);
+        if (matchedPin) tryAutoPullCoordAndFeederFromPinPm(matchedPin, panMiniMapOnAutoCoord, vKey, gIdx);
         renderPmEquipChainRows(vKey);
     }
 
@@ -3790,6 +4090,7 @@
             return;
         }
         slots.push('');
+        groups[gIdx].pinIds.push('');
         setFormMiniMapPickTarget(vKey, gIdx);
         renderPmEquipChainRows(vKey);
         const wrap = document.getElementById(is115 ? 'pmEquipChain115Rows' : 'pmEquipChain22Rows');
@@ -3805,10 +4106,13 @@
         const gIdx = maybeSlotIdx === null ? 0 : Math.max(0, Math.min(groups.length - 1, Number(gIdxOrSlotIdx || 0)));
         const dIdx = maybeSlotIdx === null ? Number(gIdxOrSlotIdx || 0) : Number(maybeSlotIdx || 0);
         const slots = groups[gIdx].devices;
+        const pids = groups[gIdx].pinIds;
         if (slots.length <= 1) {
             slots[0] = '';
+            pids[0] = '';
         } else if (dIdx >= 0 && dIdx < slots.length) {
             slots.splice(dIdx, 1);
+            pids.splice(dIdx, 1);
         }
         renderPmEquipChainRows(vKey);
     }
@@ -3846,12 +4150,43 @@
             groups[gi].devices[di] = String(rawVal || '');
         }
         const trimmed = String(rawVal || '').trim();
-        if (trimmed) {
+        if (!trimmed) {
+            if (groups[gi]?.pinIds && di >= 0 && di < groups[gi].pinIds.length) {
+                groups[gi].pinIds[di] = '';
+            }
+        } else {
             const pins = getVisibleBranchScadaPinsPm();
-            const exactPin = pins.find(p =>
-                String(p.scadaNode?.id || '').trim().toLowerCase() === trimmed.toLowerCase()
-                || String(p.name || '').trim().toLowerCase() === trimmed.toLowerCase()
-            );
+            const uniqueMap = buildUniqueScadaPinCodeMapPm(pins);
+            const shortTagMap = derivePinSelfShortCodeMapPm(pins);
+            const qLow = trimmed.toLowerCase();
+            let exactPin = pins.find(p => (uniqueMap.get(p.id) || '').toLowerCase() === qLow)
+                || pins.find(p => String(p.id).toLowerCase() === qLow);
+            if (!exactPin) {
+                const hashM = qLow.match(/#([a-z0-9]{3,8})$/i);
+                if (hashM) {
+                    const wantedTag = hashM[1].toUpperCase();
+                    exactPin = pins.find(p => (shortTagMap.get(p.id) || '').toUpperCase() === wantedTag);
+                }
+            }
+            if (!exactPin) {
+                const byNodeId = pins.filter(p => String(p.scadaNode?.id || '').trim().toLowerCase() === qLow);
+                if (byNodeId.length === 1) exactPin = byNodeId[0];
+            }
+            if (!exactPin) {
+                const byName = pins.filter(p => String(p.name || '').trim().toLowerCase() === qLow);
+                if (byName.length === 1) exactPin = byName[0];
+            }
+            if (groups[gi]?.pinIds && di >= 0 && di < groups[gi].pinIds.length) {
+                if (exactPin) {
+                    groups[gi].pinIds[di] = exactPin.id;
+                } else {
+                    const prevPid = groups[gi].pinIds[di];
+                    const prevPin = prevPid ? pins.find(p => p.id === prevPid) : null;
+                    if (!prevPin || !doesRawSlotStillMatchPinPm(prevPin, trimmed, uniqueMap.get(prevPid) || '', shortTagMap.get(prevPid) || '')) {
+                        groups[gi].pinIds[di] = '';
+                    }
+                }
+            }
             if (exactPin) {
                 const hadCircuit = Boolean(String(groups[gi]?.circuit || '').trim());
                 tryAutoPullCoordAndFeederFromPinPm(exactPin, false, vKey, gi);
@@ -3870,12 +4205,13 @@
         const pinId = selectEl ? selectEl.value : '';
         if (selectEl) selectEl.value = '';
         if (!pinId) return;
-        const pin = getVisibleBranchScadaPinsPm().find(p => p.id === pinId);
+        const pins = getVisibleBranchScadaPinsPm();
+        const pin = pins.find(p => p.id === pinId);
         if (!pin) return;
         const vKey = String(voltage).includes('115') ? '115kV' : '22kV';
         const gIdx = Number(activeEquipGroupIdxByVolt[vKey] || 0);
         setFormMiniMapPickTarget(vKey, gIdx);
-        const code = getScadaPinPreferredCodePm(pin);
+        const code = getScadaPinPreferredCodePm(pin, pins);
         appendDeviceCodeToPmChain(vKey, code, pin, gIdx);
         safeToast(`⚡ เพิ่ม "${code}" เข้าระบบ ${vKey} (วงจรที่ ${gIdx + 1}) แล้ว`);
     }
@@ -3884,13 +4220,14 @@
         const txt = String(rawVal || '').trim();
         if (!txt) return;
         if (collectCleanPmEquipGroups('22kV').length > 0 || collectCleanPmEquipGroups('115kV').length > 0) return;
+        const devs = normalizePmEquipChain(txt);
+        const paddedDevs = devs.length >= 2 ? devs : [devs[0] || '', ''];
+        const emptyPids = paddedDevs.map(() => '');
         if (/115/.test(txt)) {
-            const devs = normalizePmEquipChain(txt);
-            tempEquipGroups115kV = [{ circuit: '', devices: devs.length >= 2 ? devs : [devs[0] || '', ''] }];
+            tempEquipGroups115kV = [{ circuit: '', devices: paddedDevs, pinIds: emptyPids }];
             renderPmEquipChainRows('115kV');
         } else {
-            const devs = normalizePmEquipChain(txt);
-            tempEquipGroups22kV = [{ circuit: '', devices: devs.length >= 2 ? devs : [devs[0] || '', ''] }];
+            tempEquipGroups22kV = [{ circuit: '', devices: paddedDevs, pinIds: emptyPids }];
             renderPmEquipChainRows('22kV');
         }
     }
@@ -3907,60 +4244,347 @@
     }
 
     function onFormMiniMapScadaPinClick(pinId) {
-        const pin = getVisibleBranchScadaPinsPm().find(p => p.id === pinId);
+        const pins = getVisibleBranchScadaPinsPm();
+        const pin = pins.find(p => p.id === pinId);
         if (!pin) return;
         const targetVolt = formMiniMapPickTarget === '115kV' ? '115kV' : '22kV';
         const gIdx = Number(activeEquipGroupIdxByVolt[targetVolt] || 0);
-        const code = getScadaPinPreferredCodePm(pin);
-        appendDeviceCodeToPmChain(targetVolt, code, pin, gIdx);
+        const code = getScadaPinPreferredCodePm(pin, pins);
+        appendDeviceCodeToPmChain(targetVolt, code, pin, gIdx, false);
         const cleanGroups = collectCleanPmEquipGroups(targetVolt);
         const grpLine = formatPmCircuitGroupLine(cleanGroups[gIdx] || cleanGroups[cleanGroups.length - 1], gIdx + 1);
         safeToast(`⚡ เลือกหมุด "${code}" เข้าระบบ ${targetVolt} (${grpLine || code})`);
+    }
+
+    function sanitizeScadaEdgeWaypointsPm(rawWaypoints, maxPoints = 35) {
+        if (!Array.isArray(rawWaypoints) || rawWaypoints.length === 0) return [];
+        const out = [];
+        for (const pt of rawWaypoints) {
+            if (!Array.isArray(pt) || pt.length < 2) continue;
+            const lat = Number(pt[0]), lon = Number(pt[1]);
+            if (!Number.isFinite(lat) || !Number.isFinite(lon)) continue;
+            out.push([Number(lat.toFixed(6)), Number(lon.toFixed(6))]);
+            if (out.length >= maxPoints) break;
+        }
+        return out;
+    }
+
+    function buildScadaEdgePolylineLatLngsPm(fromPin, edge, toPin) {
+        const la1 = Number(fromPin?.lat), lo1 = Number(fromPin?.lon);
+        const la2 = Number(toPin?.lat), lo2 = Number(toPin?.lon);
+        if (!Number.isFinite(la1) || !Number.isFinite(lo1) || !Number.isFinite(la2) || !Number.isFinite(lo2)) return [];
+        const wps = sanitizeScadaEdgeWaypointsPm(edge?.w);
+        return [[la1, lo1], ...wps, [la2, lo2]];
+    }
+
+    function applyParallelLatLngOffsetPm(latlngs, offsetMeters) {
+        if (!Array.isArray(latlngs) || latlngs.length < 2 || !offsetMeters || Math.abs(offsetMeters) < 0.05) return latlngs;
+        return latlngs.map((pt, idx) => {
+            const pA = latlngs[Math.max(0, idx - 1)];
+            const pB = latlngs[Math.min(latlngs.length - 1, idx + 1)];
+            const cosLat = Math.max(0.2, Math.cos((pt[0] * Math.PI) / 180));
+            const dx = (pB[1] - pA[1]) * cosLat;
+            const dy = pB[0] - pA[0];
+            const len = Math.hypot(dx, dy);
+            if (len < 1e-9) return pt;
+            const nx = -dy / len;
+            const ny = dx / len;
+            const dLat = (ny * offsetMeters) / 111320;
+            const dLon = (nx * offsetMeters) / (111320 * cosLat);
+            return [pt[0] + dLat, pt[1] + dLon];
+        });
+    }
+
+    function traceScadaGraphPolylineBetweenPinsPm(pins, orderedTargetPins, preferredCircuit = '') {
+        const targets = (Array.isArray(orderedTargetPins) ? orderedTargetPins : []).filter(
+            p => Boolean(p && p.id && Number.isFinite(Number(p.lat)) && Number.isFinite(Number(p.lon)))
+        );
+        if (!targets.length) return [];
+        if (targets.length === 1) return [[Number(targets[0].lat), Number(targets[0].lon)]];
+
+        const pool = Array.isArray(pins) ? pins.filter(p => Boolean(p && p.id)) : [];
+        const byId = new Map(pool.map(p => [p.id, p]));
+        targets.forEach(t => { if (!byId.has(t.id)) byId.set(t.id, t); });
+
+        const adj = new Map();
+        const addAdj = (u, item) => {
+            let arr = adj.get(u);
+            if (!arr) { arr = []; adj.set(u, arr); }
+            arr.push(item);
+        };
+        const approxDist = (pts) => {
+            let sum = 0;
+            for (let i = 0; i < pts.length - 1; i++) {
+                sum += Math.hypot(pts[i + 1][0] - pts[i][0], pts[i + 1][1] - pts[i][1]);
+            }
+            return Math.max(1e-6, sum);
+        };
+        const wantedFd = String(preferredCircuit || '').trim().toUpperCase();
+
+        for (const p of byId.values()) {
+            if (!Array.isArray(p.scadaLines)) continue;
+            for (const edge of p.scadaLines) {
+                if (!edge || !edge.to) continue;
+                const dst = byId.get(edge.to);
+                if (!dst) continue;
+                const fwdCoords = buildScadaEdgePolylineLatLngsPm(p, edge, dst);
+                if (fwdCoords.length < 2) continue;
+                const edgeFd = String(edge.fd || '').trim().toUpperCase();
+                const fdPenalty = (wantedFd && edgeFd && edgeFd !== wantedFd) ? 2.5 : 1.0;
+                const cost = approxDist(fwdCoords) * fdPenalty;
+                addAdj(p.id, { toId: dst.id, coords: fwdCoords, cost });
+                addAdj(dst.id, { toId: p.id, coords: fwdCoords.slice().reverse(), cost });
+            }
+        }
+
+        const findShortestLeg = (startPin, endPin) => {
+            if (startPin.id === endPin.id) return [[Number(startPin.lat), Number(startPin.lon)]];
+            const dist = new Map([[startPin.id, 0]]);
+            const prev = new Map();
+            const visited = new Set();
+            const queue = [{ id: startPin.id, d: 0 }];
+            while (queue.length > 0) {
+                queue.sort((a, b) => a.d - b.d);
+                const cur = queue.shift();
+                if (visited.has(cur.id)) continue;
+                visited.add(cur.id);
+                if (cur.id === endPin.id) break;
+                const nbs = adj.get(cur.id) || [];
+                for (const nb of nbs) {
+                    if (visited.has(nb.toId)) continue;
+                    const nd = cur.d + nb.cost;
+                    if (nd < (dist.get(nb.toId) ?? Infinity)) {
+                        dist.set(nb.toId, nd);
+                        prev.set(nb.toId, { fromId: cur.id, coords: nb.coords });
+                        queue.push({ id: nb.toId, d: nd });
+                    }
+                }
+            }
+            if (!prev.has(endPin.id)) {
+                return [[Number(startPin.lat), Number(startPin.lon)], [Number(endPin.lat), Number(endPin.lon)]];
+            }
+            const segs = [];
+            let curId = endPin.id, guard = 0;
+            while (curId !== startPin.id && guard < 200) {
+                guard++;
+                const step = prev.get(curId);
+                if (!step) break;
+                segs.push(step.coords);
+                curId = step.fromId;
+            }
+            segs.reverse();
+            const stitched = [];
+            for (const seg of segs) {
+                for (let i = 0; i < seg.length; i++) {
+                    if (stitched.length > 0 && i === 0) continue;
+                    stitched.push(seg[i]);
+                }
+            }
+            return stitched;
+        };
+
+        const fullCorridor = [];
+        for (let i = 0; i < targets.length - 1; i++) {
+            const leg = findShortestLeg(targets[i], targets[i + 1]);
+            for (let j = 0; j < leg.length; j++) {
+                if (fullCorridor.length > 0 && j === 0) continue;
+                fullCorridor.push(leg[j]);
+            }
+        }
+        return fullCorridor;
+    }
+
+    function refreshFormMiniMapTooltipPositionsPm() {
+        if (!formScadaPinsLayer) return;
+        const runUpdate = () => {
+            if (!formScadaPinsLayer) return;
+            formScadaPinsLayer.eachLayer(ly => {
+                try { ly.getTooltip?.()?._updatePosition?.(); } catch (e) {}
+            });
+        };
+        runUpdate();
+        if (typeof requestAnimationFrame === 'function') requestAnimationFrame(runUpdate);
+    }
+
+    function syncFormMiniMapScadaZoomClasses() {
+        const el = document.getElementById('pmFormMiniLeafletMap');
+        if (!el || !formMiniMap) return;
+        const z = Number(formMiniMap.getZoom() || 0);
+        const hideScada = z < PM_SCADA_LABEL_MIN_ZOOM;
+        const hideTap = z < PM_SCADA_TAP_LABEL_MIN_ZOOM;
+        el.classList.toggle('pm-hide-scada-labels', hideScada);
+        el.classList.toggle('pm-hide-tap-labels', hideTap);
+        el.classList.toggle('pm-hide-tap-dots-far', z < 11);
+        if (!hideScada && !el.classList.contains('pm-zoom-animating')) {
+            refreshFormMiniMapTooltipPositionsPm();
+        }
+        const cntBadge = document.getElementById('pmMiniMapScadaCountBadge');
+        if (cntBadge && cntBadge.dataset.pinTotal) {
+            const tot = Number(cntBadge.dataset.pinTotal || 0);
+            if (tot > 0) {
+                cntBadge.textContent = z >= PM_SCADA_LABEL_MIN_ZOOM
+                    ? `หมุด SCADA ${tot} จุด`
+                    : `หมุด SCADA ${tot} จุด (ซูมใกล้ ≥15 ดูป้ายรหัส)`;
+            }
+        }
+    }
+
+    function buildFormMiniMapScadaNodeIconPm(pin, isTap, is115) {
+        const nd = pin.scadaNode || {};
+        const rawT = String(nd.t || (isTap ? 'TAP' : 'PIN')).trim().toUpperCase();
+        const eqType = rawT === 'CB' ? 'RC' : rawT;
+        const st = String(nd.st || 'C').trim().toUpperCase();
+        const ownCol = String(nd.col || (is115 ? '#6366f1' : '#10b981')).trim();
+        const isOpen = st === 'O';
+        const isFault = st === 'F';
+
+        if (isTap || eqType === 'TAP') {
+            const dotBg = isFault ? '#fef2f2' : (isOpen ? '#ffffff' : ownCol);
+            const dotBrd = isFault ? '2px solid #ef4444' : (isOpen ? `2px solid ${ownCol}` : '2px solid #ffffff');
+            return L.divIcon({
+                className: 'pm-minimap-scada-pin pm-minimap-tap-marker',
+                html: `<div style="width:24px;height:24px;display:flex;align-items:center;justify-content:center;cursor:pointer;"><div style="width:11px;height:11px;border-radius:9999px;background:${dotBg};border:${dotBrd};box-shadow:0 1px 4px rgba(0,0,0,0.6);"></div></div>`,
+                iconSize: [24, 24],
+                iconAnchor: [12, 12]
+            });
+        }
+
+        const bg = isFault ? '#ef4444' : (isOpen ? '#ffffff' : ownCol);
+        const fg = (isOpen && !isFault) ? '#0f172a' : '#ffffff';
+        const brd = isFault ? '2px solid #fde047' : (isOpen ? `2.5px solid ${ownCol}` : '2px solid #ffffff');
+
+        if (eqType === 'RC') {
+            return L.divIcon({
+                className: 'pm-minimap-scada-pin',
+                html: `<div style="width:24px;height:24px;display:flex;align-items:center;justify-content:center;cursor:pointer;"><div style="width:21px;height:21px;border-radius:4px;background:${bg};border:${brd};color:${fg};font-size:9px;font-weight:900;display:flex;align-items:center;justify-content:center;box-shadow:0 2px 6px rgba(0,0,0,0.48);">CB</div></div>`,
+                iconSize: [24, 24],
+                iconAnchor: [12, 12]
+            });
+        }
+        if (eqType === 'VS') {
+            return L.divIcon({
+                className: 'pm-minimap-scada-pin',
+                html: `<div style="width:24px;height:24px;display:flex;align-items:center;justify-content:center;cursor:pointer;"><div style="width:15px;height:15px;transform:rotate(45deg);border-radius:3px;background:${bg};border:${brd};box-shadow:0 2px 6px rgba(0,0,0,0.45);"></div></div>`,
+                iconSize: [24, 24],
+                iconAnchor: [12, 12]
+            });
+        }
+        if (eqType === 'TR' || eqType === 'VB' || eqType === 'DF') {
+            const symTxt = eqType === 'DF' ? '&amp;' : eqType;
+            return L.divIcon({
+                className: 'pm-minimap-scada-pin',
+                html: `<div style="width:24px;height:24px;display:flex;align-items:center;justify-content:center;cursor:pointer;"><div style="min-width:19px;height:18px;padding:0 3px;border-radius:4px;background:${bg};border:${brd};color:${fg};font-size:8.5px;font-weight:900;display:flex;align-items:center;justify-content:center;box-shadow:0 2px 6px rgba(0,0,0,0.45);">${symTxt}</div></div>`,
+                iconSize: [24, 24],
+                iconAnchor: [12, 12]
+            });
+        }
+        if (eqType === 'S') {
+            return L.divIcon({
+                className: 'pm-minimap-scada-pin',
+                html: `<div style="width:26px;height:20px;display:flex;align-items:center;justify-content:center;cursor:pointer;"><div style="width:24px;height:14px;border-radius:4px;background:${bg};border:${brd};display:flex;align-items:center;justify-content:center;box-shadow:0 2px 5px rgba(0,0,0,0.45);"><svg width="18" height="10" viewBox="0 0 28 16"><path d="${isOpen ? 'M2 12 H9.5 L16.5 3.5 M19 12 H26' : 'M2 10 H26'}" fill="none" stroke="${fg}" stroke-width="2.6" stroke-linecap="round"/></svg></div></div>`,
+                iconSize: [26, 20],
+                iconAnchor: [13, 10]
+            });
+        }
+        return L.divIcon({
+            className: 'pm-minimap-scada-pin',
+            html: `<div style="width:24px;height:24px;display:flex;align-items:center;justify-content:center;cursor:pointer;"><div style="width:18px;height:18px;border-radius:9999px;background:${bg};border:${brd};color:${fg};font-size:10px;font-weight:900;display:flex;align-items:center;justify-content:center;box-shadow:0 2px 6px rgba(0,0,0,0.45);">⚡</div></div>`,
+            iconSize: [24, 24],
+            iconAnchor: [12, 12]
+        });
     }
 
     function renderScadaPinsOnFormMiniMap() {
         if (!formMiniMap || typeof L === 'undefined') return;
         if (!formScadaPinsLayer) formScadaPinsLayer = L.layerGroup().addTo(formMiniMap);
         formScadaPinsLayer.clearLayers();
+        if (!formMiniScadaCanvasRenderer && typeof L.canvas === 'function') {
+            formMiniScadaCanvasRenderer = L.canvas({ padding: 0.35 });
+        }
         const pins = getVisibleBranchScadaPinsPm();
         const cntBadge = document.getElementById('pmMiniMapScadaCountBadge');
-        if (cntBadge) cntBadge.textContent = `หมุด SCADA ${pins.length} จุด`;
+        if (cntBadge) {
+            cntBadge.dataset.pinTotal = String(pins.length);
+            cntBadge.textContent = `หมุด SCADA ${pins.length} จุด`;
+        }
+        syncFormMiniMapScadaZoomClasses();
         if (!pins.length) return;
 
+        const uniqueMap = buildUniqueScadaPinCodeMapPm(pins);
         const byId = new Map(pins.map(p => [p.id, p]));
+        const pairGroups = new Map();
+        const rawEdges = [];
+
         pins.forEach(p => {
-            const la1 = parseFloat(p.lat), lo1 = parseFloat(p.lon);
-            if (isNaN(la1) || isNaN(lo1) || !Array.isArray(p.scadaLines)) return;
+            if (!Array.isArray(p.scadaLines)) return;
             p.scadaLines.forEach(edge => {
-                const dst = byId.get(edge?.to);
-                const la2 = parseFloat(dst?.lat), lo2 = parseFloat(dst?.lon);
-                if (!dst || isNaN(la2) || isNaN(lo2)) return;
-                L.polyline([[la1, lo1], [la2, lo2]], {
-                    color: edge.col || '#38bdf8',
-                    weight: 3,
-                    opacity: 0.72,
-                    interactive: false
-                }).addTo(formScadaPinsLayer);
+                if (!edge || !edge.to) return;
+                const dst = byId.get(edge.to);
+                if (!dst) return;
+                const coords = buildScadaEdgePolylineLatLngsPm(p, edge, dst);
+                if (coords.length < 2) return;
+                const pairKey = p.id < dst.id ? `${p.id}::${dst.id}` : `${dst.id}::${p.id}`;
+                const entry = { fromPin: p, toPin: dst, edge, coords, pairKey, sameCanonicalDir: p.id < dst.id };
+                rawEdges.push(entry);
+                let grp = pairGroups.get(pairKey);
+                if (!grp) { grp = []; pairGroups.set(pairKey, grp); }
+                grp.push(entry);
             });
+        });
+
+        const rOpt = formMiniScadaCanvasRenderer ? { renderer: formMiniScadaCanvasRenderer, interactive: false } : { interactive: false };
+        rawEdges.forEach(item => {
+            const sibs = pairGroups.get(item.pairKey) || [item];
+            let offsetM = 0;
+            if (item.edge.side) {
+                offsetM = Number(item.edge.side) * 3.2;
+            } else if (sibs.length > 1) {
+                const idxInPair = sibs.indexOf(item);
+                const centered = idxInPair - (sibs.length - 1) / 2;
+                offsetM = centered * 4.5 * (item.sameCanonicalDir ? 1 : -1);
+            }
+            const drawCoords = offsetM ? applyParallelLatLngOffsetPm(item.coords, offsetM) : item.coords;
+            const isDead = Boolean(item.edge.off || item.fromPin.scadaNode?.st === 'O');
+            const isUg = item.edge.st === 'ug';
+            const lineCol = isDead ? '#ffffff' : (item.edge.col || '#10b981');
+            const dash = isDead ? '7, 6' : (isUg ? '6, 5' : null);
+
+            L.polyline(drawCoords, {
+                ...rOpt,
+                color: isDead ? '#334155' : 'rgba(15,23,42,0.72)',
+                weight: isDead ? 5.5 : 5.2,
+                opacity: 0.85
+            }).addTo(formScadaPinsLayer);
+
+            L.polyline(drawCoords, {
+                ...rOpt,
+                color: lineCol,
+                weight: 3.1,
+                opacity: 0.95,
+                ...(dash ? { dashArray: dash } : {})
+            }).addTo(formScadaPinsLayer);
         });
 
         pins.forEach(p => {
             const la = parseFloat(p.lat), lo = parseFloat(p.lon);
             if (isNaN(la) || isNaN(lo)) return;
-            const code = getScadaPinPreferredCodePm(p);
+            const isTap = isScadaPinTTapPm(p, pins);
             const is115 = classifyScadaPinVoltagePm(p) === '115kV';
-            const isOpenSw = p.scadaNode?.st === 'O';
-            const bg = isOpenSw ? '#475569' : (is115 ? '#4f46e5' : '#0f766e');
-            const borderCol = isOpenSw ? '#cbd5e1' : '#fef08a';
-            const icon = L.divIcon({
-                className: 'pm-minimap-scada-pin',
-                html: `<div style="background:${bg};color:#fff;border:2px solid ${borderCol};border-radius:8px;padding:2px 6px;font-size:10px;font-weight:800;white-space:nowrap;box-shadow:0 2px 6px rgba(0,0,0,0.45);cursor:pointer;transform:translate(-50%,-50%);display:inline-flex;align-items:center;gap:3px;"><span>⚡</span><span>${safeEscHtml(code)}</span></div>`,
-                iconSize: [0, 0],
-                iconAnchor: [0, 0]
+            const code = uniqueMap.get(p.id) || getScadaPinPreferredCodePm(p, pins);
+            const icon = buildFormMiniMapScadaNodeIconPm(p, isTap, is115);
+            const m = L.marker([la, lo], { icon, zIndexOffset: isTap ? 320 : 380 });
+            const tipCls = isTap
+                ? 'pm-scada-code-tooltip pm-scada-tap-tooltip'
+                : (is115 ? 'pm-scada-code-tooltip pm-scada-115-tooltip' : 'pm-scada-code-tooltip');
+            const tipPrefix = isTap ? '• ' : '⚡ ';
+            m.bindTooltip(`${tipPrefix}${safeEscHtml(code)}`, {
+                permanent: true,
+                direction: 'top',
+                offset: [0, isTap ? -8 : -13],
+                className: tipCls
             });
-            const m = L.marker([la, lo], { icon, zIndexOffset: 360 });
-            m.bindTooltip(`คลิกเพื่อเพิ่ม "${safeEscHtml(code)}" เข้าระบบไฟดับ (${safeEscHtml(p.name || code)})`, { direction: 'top', offset: [0, -10] });
             m.on('click', ev => {
+                try { L.DomEvent?.stopPropagation?.(ev); } catch (e) {}
                 if (ev?.originalEvent) {
                     ev.originalEvent.stopPropagation?.();
                     ev.originalEvent.preventDefault?.();
@@ -3969,6 +4593,9 @@
             });
             m.addTo(formScadaPinsLayer);
         });
+        if (!document.getElementById('pmFormMiniLeafletMap')?.classList.contains('pm-hide-scada-labels')) {
+            refreshFormMiniMapTooltipPositionsPm();
+        }
     }
 
     function renderScadaChainHighlightOnFormMiniMap() {
@@ -3977,19 +4604,24 @@
         formScadaChainLayer.clearLayers();
         const pins = getVisibleBranchScadaPinsPm();
         if (!pins.length) return;
+        const uniqueMap = buildUniqueScadaPinCodeMapPm(pins);
 
         const drawGroups = (volt, groups, strokeHex, badgeBg) => {
             groups.forEach((grp, gIdx) => {
-                const matched = matchBranchScadaPinsByChainPm(pins, grp.devices || []);
-                const coords = matched
-                    .filter(p => !isNaN(parseFloat(p.lat)) && !isNaN(parseFloat(p.lon)))
-                    .map(p => [Number(p.lat), Number(p.lon)]);
-                if (coords.length >= 2) {
-                    L.polyline(coords, {
+                const matched = matchBranchScadaPinsByChainPm(pins, grp.devices || [], grp.pinIds || null);
+                const corridorCoords = traceScadaGraphPolylineBetweenPinsPm(pins, matched, grp.circuit || '');
+                if (corridorCoords.length >= 2) {
+                    L.polyline(corridorCoords, {
+                        color: '#0f172a',
+                        weight: 7.5,
+                        opacity: 0.65,
+                        interactive: false
+                    }).addTo(formScadaChainLayer);
+                    L.polyline(corridorCoords, {
                         color: strokeHex,
                         weight: 5,
                         dashArray: '8 6',
-                        opacity: 0.92,
+                        opacity: 0.96,
                         interactive: false
                     }).addTo(formScadaChainLayer);
                 }
@@ -3997,21 +4629,22 @@
                 matched.forEach((p, i) => {
                     const la = parseFloat(p.lat), lo = parseFloat(p.lon);
                     if (isNaN(la) || isNaN(lo)) return;
+                    const uCode = uniqueMap.get(p.id) || getScadaPinPreferredCodePm(p, pins);
                     L.circleMarker([la, lo], {
                         radius: 13,
                         color: strokeHex,
                         weight: 2.5,
                         fillColor: strokeHex,
-                        fillOpacity: 0.22,
+                        fillOpacity: 0.24,
                         interactive: false
                     }).addTo(formScadaChainLayer);
                     const stepIcon = L.divIcon({
                         className: 'pm-minimap-chain-step',
-                        html: `<div style="background:${badgeBg};color:#fff;border:1.5px solid #fff;border-radius:999px;padding:1px 6px;font-size:9.5px;font-weight:900;white-space:nowrap;box-shadow:0 2px 5px rgba(0,0,0,0.4);transform:translate(-50%,-155%);pointer-events:none;">${volt}${safeEscHtml(cirTag)} (${i + 1})</div>`,
+                        html: `<div style="background:${badgeBg};color:#fff;border:1.5px solid #fff;border-radius:999px;padding:1px 6px;font-size:9.5px;font-weight:900;white-space:nowrap;box-shadow:0 2px 5px rgba(0,0,0,0.45);transform:translate(-50%,-165%);pointer-events:none;">${volt}${safeEscHtml(cirTag)} (${i + 1}: ${safeEscHtml(uCode)})</div>`,
                         iconSize: [0, 0],
                         iconAnchor: [0, 0]
                     });
-                    L.marker([la, lo], { icon: stepIcon, interactive: false, zIndexOffset: 520 }).addTo(formScadaChainLayer);
+                    L.marker([la, lo], { icon: stepIcon, interactive: false, zIndexOffset: 540 }).addTo(formScadaChainLayer);
                 });
             });
         };
@@ -4253,17 +4886,25 @@
 
         const branchPins = getVisibleBranchScadaPinsPm(ownerGrp);
         const corridors22 = (simGroups22.length ? simGroups22 : (legacyOnly ? [{ circuit: '', devices: [legacyOnly] }] : []))
-            .map((g, idx) => ({ label: g.circuit ? `22kV (${idx + 1}.วงจร ${g.circuit})` : `22kV (#${idx + 1})`, pins: matchBranchScadaPinsByChainPm(branchPins, g.devices) }))
+            .map((g, idx) => ({
+                label: g.circuit ? `22kV (${idx + 1}.วงจร ${g.circuit})` : `22kV (#${idx + 1})`,
+                circuit: g.circuit || '',
+                pins: matchBranchScadaPinsByChainPm(branchPins, g.devices, g.pinIds || null)
+            }))
             .filter(c => c.pins.length > 0);
         const corridors115 = simGroups115
-            .map((g, idx) => ({ label: g.circuit ? `115kV (${idx + 1}.วงจร ${g.circuit})` : `115kV (#${idx + 1})`, pins: matchBranchScadaPinsByChainPm(branchPins, g.devices) }))
+            .map((g, idx) => ({
+                label: g.circuit ? `115kV (${idx + 1}.วงจร ${g.circuit})` : `115kV (#${idx + 1})`,
+                circuit: g.circuit || '',
+                pins: matchBranchScadaPinsByChainPm(branchPins, g.devices, g.pinIds || null)
+            }))
             .filter(c => c.pins.length > 0);
 
         if (!corridors22.length && !corridors115.length && linkedPinId) {
             const byId = branchPins.find(p => p.id === linkedPinId);
             if (byId) {
-                if (classifyScadaPinVoltagePm(byId) === '115kV') corridors115.push({ label: '115kV', pins: [byId] });
-                else corridors22.push({ label: '22kV', pins: [byId] });
+                if (classifyScadaPinVoltagePm(byId) === '115kV') corridors115.push({ label: '115kV', circuit: '', pins: [byId] });
+                else corridors22.push({ label: '22kV', circuit: '', pins: [byId] });
             }
         }
 
@@ -4305,10 +4946,8 @@
             scadaWin.__pmOutageSimOverlayLayer = overlay;
             const fitPoints = [];
 
-            const drawSimCorridor = (voltLabel, pinsArr, strokeHex, badgeBg) => {
-                const pts = pinsArr
-                    .filter(p => !isNaN(parseFloat(p.lat)) && !isNaN(parseFloat(p.lon)))
-                    .map(p => [Number(p.lat), Number(p.lon)]);
+            const drawSimCorridor = (voltLabel, circuitCode, pinsArr, strokeHex, badgeBg) => {
+                const pts = traceScadaGraphPolylineBetweenPinsPm(branchPins, pinsArr, circuitCode);
                 pts.forEach(pt => fitPoints.push(pt));
                 if (pts.length >= 2) {
                     sL.polyline(pts, {
@@ -4316,12 +4955,12 @@
                         weight: 7,
                         dashArray: '10 8',
                         opacity: 0.9
-                    }).bindTooltip(`🔌 แนวขอบเขตไฟดับจำลอง ${voltLabel}: ${pinsArr.map(getScadaPinPreferredCodePm).join(' ถึง ')}`, { sticky: true }).addTo(overlay);
+                    }).bindTooltip(`🔌 แนวขอบเขตไฟดับจำลอง ${voltLabel}: ${pinsArr.map(x => getScadaPinPreferredCodePm(x, branchPins)).join(' ถึง ')}`, { sticky: true }).addTo(overlay);
                 }
                 pinsArr.forEach((p, idx) => {
                     const la = parseFloat(p.lat), lo = parseFloat(p.lon);
                     if (isNaN(la) || isNaN(lo)) return;
-                    const code = getScadaPinPreferredCodePm(p);
+                    const code = getScadaPinPreferredCodePm(p, branchPins);
                     const prefix = idx === 0 ? 'ไฟดับจาก' : 'ถึง';
                     sL.circleMarker([la, lo], {
                         radius: 18,
@@ -4340,8 +4979,8 @@
                 });
             };
 
-            corridors22.forEach(cor => drawSimCorridor(cor.label, cor.pins, '#f97316', '#ea580c'));
-            corridors115.forEach(cor => drawSimCorridor(cor.label, cor.pins, '#a855f7', '#7e22ce'));
+            corridors22.forEach(cor => drawSimCorridor(cor.label, cor.circuit, cor.pins, '#f97316', '#ea580c'));
+            corridors115.forEach(cor => drawSimCorridor(cor.label, cor.circuit, cor.pins, '#a855f7', '#7e22ce'));
 
             if (fitPoints.length >= 2) {
                 try { sMap.fitBounds(sL.latLngBounds(fitPoints), { padding: [65, 65], maxZoom: 16 }); } catch (e) {}
@@ -5663,7 +6302,17 @@
         if (!document.getElementById('pmLeafletTileFixStyle')) {
             const fixSt = document.createElement('style');
             fixSt.id = 'pmLeafletTileFixStyle';
-            fixSt.textContent = '#pmFormMiniLeafletMap img, #pmCalendarEmbeddedMap img, .leaflet-container img, .leaflet-container svg { max-width: none !important; max-height: none !important; }';
+            fixSt.textContent = `
+                #pmFormMiniLeafletMap img, #pmCalendarEmbeddedMap img, .leaflet-container img, .leaflet-container svg { max-width: none !important; max-height: none !important; }
+                .pm-scada-code-tooltip { background: rgba(15,23,42,0.92) !important; color: #ffffff !important; border: 1.5px solid #10b981 !important; border-radius: 0.5rem !important; padding: 2px 7px !important; font-family: 'Prompt', sans-serif !important; font-size: 10.5px !important; font-weight: 700 !important; box-shadow: 0 2px 6px rgba(0,0,0,0.38) !important; white-space: nowrap !important; pointer-events: none !important; transition: opacity 0.14s ease; }
+                .pm-scada-code-tooltip::before { border-top-color: rgba(15,23,42,0.92) !important; }
+                .pm-scada-115-tooltip { border-color: #818cf8 !important; }
+                .pm-scada-tap-tooltip { border-color: #38bdf8 !important; font-size: 9.5px !important; padding: 1px 5px !important; }
+                #pmFormMiniLeafletMap.pm-hide-scada-labels .pm-scada-code-tooltip { display: none !important; opacity: 0 !important; }
+                #pmFormMiniLeafletMap.pm-hide-tap-labels .pm-scada-tap-tooltip { display: none !important; opacity: 0 !important; }
+                #pmFormMiniLeafletMap.pm-hide-tap-dots-far .pm-minimap-tap-marker { display: none !important; }
+                #pmFormMiniLeafletMap.pm-zoom-animating .pm-scada-code-tooltip { display: none !important; opacity: 0 !important; transition: none !important; }
+            `;
             document.head.appendChild(fixSt);
         }
         const tb = document.getElementById('pmZoneDrawToolbar'), cfgBody = document.getElementById('pmPubOutageConfigBody');
@@ -5933,6 +6582,21 @@
             const gStr = L.tileLayer('https://mt1.google.com/vt/lyrs=m&x={x}&y={y}&z={z}', { maxZoom: 20, attribution: '© Google Maps' });
             L.control.layers({ '🛰️ ดาวเทียม': gHyb, '🗺️ ถนน': gStr }, null, { position: 'topright' }).addTo(formMiniMap);
             bindMiniMapLassoEvents(formMiniMap);
+            formMiniMap.on('zoomstart', () => {
+                if (formMiniZoomAnimTimer) clearTimeout(formMiniZoomAnimTimer);
+                document.getElementById('pmFormMiniLeafletMap')?.classList.add('pm-zoom-animating');
+            });
+            formMiniMap.on('zoomend', () => {
+                syncFormMiniMapScadaZoomClasses();
+                formMiniZoomAnimTimer = setTimeout(() => {
+                    const mEl = document.getElementById('pmFormMiniLeafletMap');
+                    mEl?.classList.remove('pm-zoom-animating');
+                    if (mEl && !mEl.classList.contains('pm-hide-scada-labels')) {
+                        refreshFormMiniMapTooltipPositionsPm();
+                    }
+                }, 80);
+            });
+            syncFormMiniMapScadaZoomClasses();
             if (typeof ResizeObserver !== 'undefined') {
                 new ResizeObserver(() => { try { formMiniMap?.invalidateSize({ pan: false }); } catch (e) {} }).observe(formMiniMap.getContainer());
             }
