@@ -362,13 +362,359 @@
 
   body.role-viewer-readonly #cloudSaveBtn,
   body.role-viewer-readonly .btn-reset,
-  body.role-viewer-readonly #refillJobBtn { display: none !important; }
+  body.role-viewer-readonly #refillJobBtn,
+  body.role-viewer-readonly .photo-edit-action { display: none !important; }
+
+  .photo-attach-panel {
+    background: #f8fafc;
+    border: 1.5px solid #cbd5e1;
+    border-radius: 9px;
+    padding: 8px 10px;
+    display: flex;
+    flex-direction: column;
+    gap: 8px;
+    font-family: 'Sarabun', sans-serif;
+  }
+  .photo-panel-header {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    justify-content: space-between;
+    gap: 6px;
+  }
+  .photo-panel-title-wrap {
+    display: flex;
+    align-items: center;
+    gap: 6px;
+    flex-wrap: wrap;
+  }
+  .photo-panel-title {
+    font-size: 13px;
+    font-weight: bold;
+    color: #312e81;
+  }
+  .photo-count-badge {
+    background: #4f46e5;
+    color: #ffffff;
+    font-size: 11px;
+    font-weight: bold;
+    padding: 1px 7px;
+    border-radius: 999px;
+  }
+  .photo-panel-controls {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 5px;
+  }
+  .photo-layout-switch {
+    display: inline-flex;
+    background: #e2e8f0;
+    padding: 2px;
+    border-radius: 7px;
+    gap: 2px;
+  }
+  .photo-layout-btn {
+    font-family: 'Sarabun', sans-serif;
+    font-size: 11.5px;
+    font-weight: bold;
+    border: none;
+    border-radius: 5px;
+    padding: 3px 8px;
+    cursor: pointer;
+    background: transparent;
+    color: #475569;
+    white-space: nowrap;
+  }
+  .photo-layout-btn.active {
+    background: #4f46e5;
+    color: #ffffff;
+    box-shadow: 0 1px 3px rgba(0,0,0,0.18);
+  }
+  .photo-slots-grid {
+    display: grid;
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    gap: 8px;
+  }
+  @media screen and (max-width: 520px) {
+    .photo-slots-grid {
+      grid-template-columns: 1fr;
+    }
+  }
+  .photo-slot-card {
+    background: #ffffff;
+    border: 1.5px dashed #94a3b8;
+    border-radius: 8px;
+    padding: 8px;
+    display: flex;
+    flex-direction: column;
+    gap: 6px;
+    transition: border-color 0.2s ease, background 0.2s ease;
+  }
+  .photo-slot-card.has-photo {
+    border-style: solid;
+    border-color: #6366f1;
+    background: #fafaff;
+  }
+  .photo-slot-top {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 4px;
+    font-size: 12px;
+    font-weight: bold;
+    color: #1e293b;
+  }
+  .photo-slot-preview-box {
+    position: relative;
+    width: 100%;
+    height: 124px;
+    border-radius: 6px;
+    background: #f1f5f9;
+    border: 1px solid #e2e8f0;
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    justify-content: center;
+    overflow: hidden;
+  }
+  .photo-slot-preview-img {
+    width: 100%;
+    height: 100%;
+    object-fit: contain;
+    display: none;
+    cursor: zoom-in;
+    background: #0f172a;
+  }
+  .photo-slot-empty-hint {
+    font-size: 11.5px;
+    color: #64748b;
+    text-align: center;
+    padding: 0 8px;
+  }
+  .photo-slot-btn-row {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 5px;
+  }
+  .btn-photo-cam {
+    flex: 1;
+    font-family: 'Sarabun', sans-serif;
+    font-size: 12px;
+    font-weight: bold;
+    background: #4f46e5;
+    color: #ffffff;
+    border: none;
+    border-radius: 6px;
+    padding: 5px 8px;
+    cursor: pointer;
+    white-space: nowrap;
+  }
+  .btn-photo-gal {
+    flex: 1;
+    font-family: 'Sarabun', sans-serif;
+    font-size: 12px;
+    font-weight: bold;
+    background: #eff6ff;
+    color: #1d4ed8;
+    border: 1px solid #bfdbfe;
+    border-radius: 6px;
+    padding: 5px 8px;
+    cursor: pointer;
+    white-space: nowrap;
+  }
+  .btn-photo-del {
+    font-family: 'Sarabun', sans-serif;
+    font-size: 12px;
+    font-weight: bold;
+    background: #fee2e2;
+    color: #dc2626;
+    border: 1px solid #fecaca;
+    border-radius: 6px;
+    padding: 5px 8px;
+    cursor: pointer;
+    white-space: nowrap;
+    display: none;
+  }
+  .photo-caption-input {
+    width: 100%;
+    box-sizing: border-box;
+    font-family: 'Sarabun', sans-serif;
+    font-size: 12px;
+    padding: 5px 8px;
+    border: 1px solid #cbd5e1;
+    border-radius: 6px;
+    background: #ffffff;
+    color: #0f172a;
+    outline: none;
+  }
+  .photo-caption-input:focus {
+    border-color: #4f46e5;
+    background: #fff;
+  }
+
+  .form-bottom-row {
+    display: flex;
+    justify-content: space-between;
+    align-items: flex-end;
+    gap: 14px;
+    margin-top: 6px;
+  }
+  .form-attach-ref-badge {
+    display: none;
+    width: 48%;
+    border: 1px dashed #475569;
+    border-radius: 6px;
+    padding: 6px 10px;
+    font-size: 12.5px;
+    line-height: 1.4;
+    color: #1e293b;
+    background: #f8fafc;
+    box-sizing: border-box;
+    text-align: center;
+  }
+  .meter-inline-photos-wrap {
+    display: none;
+    margin-top: 8px;
+    padding-top: 6px;
+    border-top: 1px dashed #64748b;
+  }
+  .meter-inline-photos-title {
+    font-size: 13px;
+    font-weight: bold;
+    margin-bottom: 4px;
+  }
+  .meter-inline-photos-grid {
+    display: grid;
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    gap: 10px;
+  }
+  .meter-inline-photo-item {
+    border: 1px solid #94a3b8;
+    border-radius: 5px;
+    padding: 4px;
+    text-align: center;
+    background: #ffffff;
+  }
+  .meter-inline-photo-frame {
+    width: 100%;
+    height: 128px;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    background: #f8fafc;
+    overflow: hidden;
+  }
+  .meter-inline-photo-frame img {
+    max-width: 100%;
+    max-height: 100%;
+    object-fit: contain;
+  }
+  .meter-inline-photo-cap {
+    font-size: 11.5px;
+    margin-top: 3px;
+    color: #0f172a;
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
+  }
+
+  #photoPageStage {
+    display: none;
+    margin-top: 12px;
+  }
+  .photo-a4-header {
+    border-bottom: 2px solid #4c1d95;
+    padding-bottom: 6px;
+    margin-bottom: 10px;
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 10px;
+  }
+  .photo-a4-title {
+    font-size: 16.5px;
+    font-weight: bold;
+    color: #1e1b4b;
+  }
+  .photo-a4-sub {
+    font-size: 13px;
+    color: #334155;
+  }
+  .photo-a4-meta-box {
+    background: #f8fafc;
+    border: 1px solid #cbd5e1;
+    border-radius: 6px;
+    padding: 6px 10px;
+    margin-bottom: 10px;
+    font-size: 13px;
+    line-height: 1.45;
+  }
+  .photo-a4-list {
+    display: flex;
+    flex-direction: column;
+    gap: 12px;
+  }
+  .photo-a4-card {
+    border: 1.2px solid #94a3b8;
+    border-radius: 8px;
+    padding: 8px 10px;
+    background: #ffffff;
+  }
+  .photo-a4-frame {
+    width: 100%;
+    height: 310px;
+    background: #f8fafc;
+    border: 1px solid #e2e8f0;
+    border-radius: 6px;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    overflow: hidden;
+  }
+  .photo-a4-list.single-photo .photo-a4-frame {
+    height: 590px;
+  }
+  .photo-a4-frame img {
+    max-width: 100%;
+    max-height: 100%;
+    object-fit: contain;
+  }
+  .photo-a4-caption {
+    margin-top: 6px;
+    font-size: 13.5px;
+    font-weight: bold;
+    color: #0f172a;
+    text-align: center;
+  }
+
+  .photo-lightbox-backdrop {
+    position: fixed;
+    inset: 0;
+    background: rgba(2, 6, 23, 0.9);
+    display: none;
+    flex-direction: column;
+    align-items: center;
+    justify-content: center;
+    z-index: 10200;
+    padding: 16px;
+    box-sizing: border-box;
+  }
+  .photo-lightbox-backdrop.active { display: flex; }
+  .photo-lightbox-backdrop img {
+    max-width: 96vw;
+    max-height: 80vh;
+    object-fit: contain;
+    border-radius: 10px;
+    background: #000;
+  }
 
   @media print {
     html, body { background: #fff; padding: 0; overflow: visible !important; line-height: 1.44; }
-    .page-stage { width: 100% !important; max-width: none !important; height: auto !important; overflow: visible !important; }
+    .page-stage { width: 100% !important; max-width: none !important; height: auto !important; overflow: visible !important; margin-top: 0 !important; }
     .page { width: 100% !important; padding: 0 !important; margin: 0 !important; transform: none !important; box-shadow: none !important; }
-    .no-print, .top-panel, .sig-placeholder, .sig-modal-backdrop, .pdf-loading-mask, .sw-update-pill { display: none !important; }
+    #photoPageStage.has-print-page2 { page-break-before: always; break-before: page; }
+    .no-print, .top-panel, .sig-placeholder, .sig-modal-backdrop, .photo-lightbox-backdrop, .pdf-loading-mask, .sw-update-pill { display: none !important; }
     .sig-slot { border: none; border-bottom: 1px dotted #000; background: transparent; border-radius: 0; }
     .line-input:focus { background: transparent; }
     input::placeholder { color: transparent !important; }
@@ -425,6 +771,63 @@
       <span class="lamp-bulb"></span><span>ผมต./ผบร.</span>
     </div>
   </div>
+
+  <!-- 📷 ส่วนถ่ายรูป / แนบรูปประกอบใบรายงานมิเตอร์ชำรุด (สูงสุด 2 รูป พร้อมส่งออกในไฟล์ PDF) -->
+  <div id="meterPhotoAttachPanel" class="photo-attach-panel">
+    <div class="photo-panel-header">
+      <div class="photo-panel-title-wrap">
+        <span class="photo-panel-title">📷 รูปภาพประกอบใบมิเตอร์ (ถ่าย/แนบได้ 2 รูป)</span>
+        <span id="meterPhotoCountBadge" class="photo-count-badge">0/2 รูป</span>
+      </div>
+      <div class="photo-panel-controls">
+        <button type="button" class="btn-photo-gal photo-edit-action" style="flex:none;padding:4px 9px;font-size:11.5px;" onclick="document.getElementById('meterBatchGalInput').click()">🖼️ เลือกทีเดียว 2 รูป</button>
+        <div class="photo-layout-switch" role="group" aria-label="รูปแบบจัดหน้ารูปใน PDF">
+          <button type="button" id="photoLayoutBtnPage2" class="photo-layout-btn active" onclick="setMeterPhotoPdfLayout('page2')">📑 แนบหน้าที่ 2 (ภาพชัด)</button>
+          <button type="button" id="photoLayoutBtnInline" class="photo-layout-btn" onclick="setMeterPhotoPdfLayout('inline')">📄 รวมท้ายหน้า 1</button>
+        </div>
+      </div>
+    </div>
+
+    <input type="file" id="meterBatchGalInput" accept="image/*" multiple style="display:none" onchange="handleBatchMeterPhotoSelect(event)">
+    <input type="file" id="meterCamInput0" accept="image/*" capture="environment" style="display:none" onchange="handleSingleMeterPhotoSelect(0, event)">
+    <input type="file" id="meterGalInput0" accept="image/*" style="display:none" onchange="handleSingleMeterPhotoSelect(0, event)">
+    <input type="file" id="meterCamInput1" accept="image/*" capture="environment" style="display:none" onchange="handleSingleMeterPhotoSelect(1, event)">
+    <input type="file" id="meterGalInput1" accept="image/*" style="display:none" onchange="handleSingleMeterPhotoSelect(1, event)">
+
+    <div class="photo-slots-grid">
+      <div id="meterPhotoCard0" class="photo-slot-card">
+        <div class="photo-slot-top">
+          <span>📌 รูปที่ 1 (มิเตอร์เก่าชำรุด / หน้างาน)</span>
+          <button type="button" id="meterPhotoDelBtn0" class="btn-photo-del photo-edit-action" onclick="removeMeterPhotoAt(0)">🗑️ ลบ</button>
+        </div>
+        <div class="photo-slot-preview-box" onclick="onTapMeterPhotoBox(0)">
+          <span id="meterPhotoEmpty0" class="photo-slot-empty-hint">แตะปุ่มด้านล่างเพื่อถ่ายรูปหรือแนบรูปที่ 1</span>
+          <img id="meterPhotoThumb0" class="photo-slot-preview-img" alt="รูปประกอบใบมิเตอร์ที่ 1">
+        </div>
+        <div class="photo-slot-btn-row photo-edit-action">
+          <button type="button" class="btn-photo-cam" onclick="triggerMeterPhotoInput(0, 'camera')">📸 ถ่ายรูปที่ 1</button>
+          <button type="button" class="btn-photo-gal" onclick="triggerMeterPhotoInput(0, 'gallery')">🖼️ แนบรูปที่ 1</button>
+        </div>
+        <input type="text" id="meterPhotoCap0" class="photo-caption-input" placeholder="คำอธิบายรูปที่ 1 (เช่น สภาพมิเตอร์เก่าชำรุด)" oninput="onMeterPhotoCaptionInput(0, this.value)">
+      </div>
+
+      <div id="meterPhotoCard1" class="photo-slot-card">
+        <div class="photo-slot-top">
+          <span>📌 รูปที่ 2 (มิเตอร์ใหม่ / การแก้ไข)</span>
+          <button type="button" id="meterPhotoDelBtn1" class="btn-photo-del photo-edit-action" onclick="removeMeterPhotoAt(1)">🗑️ ลบ</button>
+        </div>
+        <div class="photo-slot-preview-box" onclick="onTapMeterPhotoBox(1)">
+          <span id="meterPhotoEmpty1" class="photo-slot-empty-hint">แตะปุ่มด้านล่างเพื่อถ่ายรูปหรือแนบรูปที่ 2</span>
+          <img id="meterPhotoThumb1" class="photo-slot-preview-img" alt="รูปประกอบใบมิเตอร์ที่ 2">
+        </div>
+        <div class="photo-slot-btn-row photo-edit-action">
+          <button type="button" class="btn-photo-cam" onclick="triggerMeterPhotoInput(1, 'camera')">📸 ถ่ายรูปที่ 2</button>
+          <button type="button" class="btn-photo-gal" onclick="triggerMeterPhotoInput(1, 'gallery')">🖼️ แนบรูปที่ 2</button>
+        </div>
+        <input type="text" id="meterPhotoCap1" class="photo-caption-input" placeholder="คำอธิบายรูปที่ 2 (เช่น มิเตอร์ใหม่ที่สับเปลี่ยน)" oninput="onMeterPhotoCaptionInput(1, this.value)">
+      </div>
+    </div>
+  </div>
 </div>
 
 <input type="file" id="logoUpload" accept="image/*" style="display:none" onchange="changeLogoFile(event)">
@@ -459,10 +862,10 @@
       <label class="check-label"><input type="checkbox" id="shift1"> ๐๐.๓๐ - ๐๘.๓๐ น.</label>
     </div>
 
-    <div class="flex-row" style="gap: 8px;">
+    <div class="flex-row" style="gap: 6px; flex-wrap: wrap;">
       <label class="check-label"><input type="checkbox" id="shift2"> ๐๘.๓๐ - ๑๖.๓๐ น.</label>
       <label class="check-label"><input type="checkbox" id="shift3"> ๑๖.๓๐ - ๐๐.๓๐ น.</label>
-      <span class="nowrap">ขอรายงานเหตุการณ์มิเตอร์ชำรุดมีรายละเอียดดังต่อไปนี้</span>
+      <span style="font-size: 0.95em; letter-spacing: -0.15px;">ขอรายงานเหตุการณ์มิเตอร์ชำรุดมีรายละเอียดดังต่อไปนี้</span>
     </div>
 
     <div class="flex-row" style="margin-top: 4px;">
@@ -555,17 +958,46 @@
       </div>
     </div>
 
-    <div style="margin-top: 6px; width: 48%;">
-      <div>ผมต. , ผบร.ดำเนินการตามระเบียบต่อไป</div>
-      <div class="sig-box">
-        <div class="sig-slot" onclick="openSigModal('sig4', 'ผมต. , ผบร.')">
-          <span class="sig-placeholder" id="place-sig4">✍️ แตะเพื่อเซ็นชื่อ</span>
-          <img id="img-sig4" class="sig-preview" alt="ลายเซ็น ผมต. , ผบร.">
+    <div class="form-bottom-row">
+      <div style="width: 48%;">
+        <div>ผมต. , ผบร.ดำเนินการตามระเบียบต่อไป</div>
+        <div class="sig-box">
+          <div class="sig-slot" onclick="openSigModal('sig4', 'ผมต. , ผบร.')">
+            <span class="sig-placeholder" id="place-sig4">✍️ แตะเพื่อเซ็นชื่อ</span>
+            <img id="img-sig4" class="sig-preview" alt="ลายเซ็น ผมต. , ผบร.">
+          </div>
+          <div class="sig-name-line">(<input type="text" id="name-sig4" class="line-input sig-name-input" placeholder="ชื่อ-สกุล">)</div>
         </div>
-        <div class="sig-name-line">(<input type="text" id="name-sig4" class="line-input sig-name-input" placeholder="ชื่อ-สกุล">)</div>
       </div>
+      <div id="formPage2RefBadge" class="form-attach-ref-badge"></div>
+    </div>
+
+    <div id="meterInlinePhotosWrap" class="meter-inline-photos-wrap">
+      <div class="meter-inline-photos-title">📷 ภาพถ่ายประกอบรายงานเหตุการณ์มิเตอร์ชำรุด</div>
+      <div id="meterInlinePhotosGrid" class="meter-inline-photos-grid"></div>
     </div>
   </div>
+</div>
+
+<!-- 📄 แผ่นที่ 2: ใบแนบภาพถ่ายประกอบรายงานเหตุการณ์มิเตอร์ชำรุด (แสดงอัตโนมัติเมื่อแนบรูปและเลือกโหมดหน้าที่ 2) -->
+<div id="photoPageStage" class="page-stage">
+  <div id="photoPage" class="page">
+    <div class="photo-a4-header">
+      <div>
+        <div class="photo-a4-title">ภาพถ่ายประกอบรายงานเหตุการณ์มิเตอร์ชำรุด</div>
+        <div class="photo-a4-sub">การไฟฟ้าส่วนภูมิภาค <span class="pea-office-name">กฟส.บึง</span></div>
+      </div>
+      <div id="photoPageCountTag" style="font-size:13px;font-weight:bold;color:#4c1d95;">จำนวน 0 รูป</div>
+    </div>
+    <div id="photoPageMetaBox" class="photo-a4-meta-box"></div>
+    <div id="photoPageCardsList" class="photo-a4-list"></div>
+  </div>
+</div>
+
+<div id="meterPhotoLightbox" class="photo-lightbox-backdrop no-print" onclick="if(event.target===this) closeMeterPhotoLightbox()">
+  <img id="meterPhotoLightboxImg" src="" alt="ภาพขยาย">
+  <div id="meterPhotoLightboxCap" style="color:#f8fafc;font-family:'Sarabun',sans-serif;font-size:14px;font-weight:bold;margin-top:10px;text-align:center;"></div>
+  <button type="button" onclick="closeMeterPhotoLightbox()" style="margin-top:10px;background:#ef4444;color:#fff;border:none;border-radius:8px;padding:7px 18px;font-family:'Sarabun',sans-serif;font-size:13.5px;font-weight:bold;cursor:pointer;">✕ ปิดภาพขยาย</button>
 </div>
 
 <div id="sigModal" class="sig-modal-backdrop no-print">
@@ -631,6 +1063,38 @@
   let lastCloudVisibilityCheckMs = 0;
   let html2PdfLoadPromise = null;
   const learnedMeterNodeUrls = new Map();
+  const DEFAULT_PHOTO_CAPTIONS = [
+    'รูปที่ 1: สภาพมิเตอร์เก่าที่ชำรุด / จุดเกิดเหตุ',
+    'รูปที่ 2: มิเตอร์ใหม่ที่สับเปลี่ยน / การดำเนินการแก้ไข'
+  ];
+  let meterPhotoPdfLayout = 'page2'; // 'page2' | 'inline'
+  let attachedMeterPhotos = [
+    { src: '', hdSrc: '', caption: '', ts: 0, cleared: false },
+    { src: '', hdSrc: '', caption: '', ts: 0, cleared: false }
+  ];
+
+  function getPhotoHdStorageKey() {
+    return 'pea_meter_hd_photos_' + (activeShortJobId || 'standalone');
+  }
+
+  function loadLocalHdMeterPhotos() {
+    try {
+      const raw = JSON.parse(localStorage.getItem(getPhotoHdStorageKey()) || 'null');
+      return Array.isArray(raw) ? raw : [];
+    } catch (e) { return []; }
+  }
+
+  function saveLocalHdMeterPhotos() {
+    try {
+      const hdPayload = attachedMeterPhotos.map(p => ({
+        hdSrc: (!p.cleared && (p.hdSrc || p.src)) ? (p.hdSrc || p.src) : '',
+        caption: p.caption || '',
+        ts: Number(p.ts || 0),
+        cleared: Boolean(p.cleared)
+      }));
+      localStorage.setItem(getPhotoHdStorageKey(), JSON.stringify(hdPayload));
+    } catch (e) {}
+  }
 
   function isValidGasExecUrl(urlStr) {
     const s = String(urlStr || '').trim();
@@ -752,6 +1216,18 @@
         };
       }
     });
+    const photos = attachedMeterPhotos.map(p => {
+      if (p.cleared || !(p.src || p.hdSrc)) {
+        return p.cleared && p.ts > 0
+          ? { src: '', caption: p.caption || '', cleared: true, ts: Number(p.ts || 0) }
+          : { src: '', caption: p.caption || '', ts: Number(p.ts || 0) };
+      }
+      return {
+        src: p.src || p.hdSrc,
+        caption: p.caption || '',
+        ts: Number(p.ts || Date.now())
+      };
+    });
     const displayedOffice = document.querySelector('.pea-office-name')?.textContent?.trim() || '';
     const resolvedOffice = normMeterOfficeName(loadedRawJobRecord?.ownerGroup || activeOfficeGroup || displayedOffice) || 'กฟส.บึง';
     return {
@@ -761,6 +1237,8 @@
       fields,
       checks,
       sigs,
+      photos,
+      photoLayout: meterPhotoPdfLayout,
       updatedAt: Date.now()
     };
   }
@@ -839,12 +1317,54 @@
         }
       });
     }
+    if (saved.photoLayout === 'inline' || saved.photoLayout === 'page2') {
+      meterPhotoPdfLayout = saved.photoLayout;
+    }
+    const localHdArr = loadLocalHdMeterPhotos();
+    if (Array.isArray(saved.photos) || localHdArr.length > 0) {
+      const incPhotos = Array.isArray(saved.photos) ? saved.photos : [];
+      for (let i = 0; i < 2; i++) {
+        const curSlot = attachedMeterPhotos[i] || { src: '', hdSrc: '', caption: '', ts: 0, cleared: false };
+        const inc = incPhotos[i];
+        const hdSlot = localHdArr[i];
+        const curTs = Number(curSlot.ts || 0);
+        const incTs = Number(inc?.ts || 0);
+        const hdTs = Number(hdSlot?.ts || 0);
+
+        if (inc && (incTs >= curTs && incTs > 0 || (!curSlot.src && inc.src))) {
+          if (inc.cleared || (!inc.src && !inc.omittedForSize)) {
+            attachedMeterPhotos[i] = { src: '', hdSrc: '', caption: inc.caption || '', ts: incTs, cleared: true };
+          } else if (inc.src) {
+            attachedMeterPhotos[i] = {
+              src: inc.src,
+              hdSrc: inc.hdSrc || inc.src,
+              caption: inc.caption !== undefined ? inc.caption : curSlot.caption,
+              ts: incTs || Date.now(),
+              cleared: false
+            };
+          } else if (inc.caption && !curSlot.caption) {
+            attachedMeterPhotos[i].caption = inc.caption;
+          }
+        }
+        if (hdSlot && !hdSlot.cleared && hdSlot.hdSrc && hdTs >= Number(attachedMeterPhotos[i].ts || 0)) {
+          attachedMeterPhotos[i] = {
+            src: attachedMeterPhotos[i].src || hdSlot.hdSrc,
+            hdSrc: hdSlot.hdSrc,
+            caption: attachedMeterPhotos[i].caption || hdSlot.caption || '',
+            ts: hdTs || attachedMeterPhotos[i].ts || Date.now(),
+            cleared: false
+          };
+        }
+      }
+    }
+    renderMeterPhotosUI();
     updateStatusLamps();
     fitPaperToScreen();
   }
 
   function saveLocalDraftState() {
     try {
+      saveLocalHdMeterPhotos();
       const state = collectCurrentFormState();
       localStorage.setItem(getDraftStorageKey(), JSON.stringify(state));
       const pill = document.getElementById('autoSavePill');
@@ -1012,12 +1532,26 @@
           } catch (e) {}
         }
 
+        let cloudSafeState = curState;
+        if (JSON.stringify(cloudSafeState).length > 45000 && Array.isArray(cloudSafeState.photos)) {
+          cloudSafeState = {
+            ...curState,
+            photos: curState.photos.map(p => ({
+              src: '',
+              caption: p?.caption || '',
+              ts: Number(p?.ts || 0),
+              cleared: Boolean(p?.cleared),
+              omittedForSize: Boolean(p?.src)
+            }))
+          };
+        }
+
         const bodyStr = JSON.stringify({
           action: 'saveMeterState',
           i: activeShortJobId,
           k: activeMeterKey,
           group: strictGroup,
-          meterFormState: curState
+          meterFormState: cloudSafeState
         });
 
         const maxRetries = 3;
@@ -1295,10 +1829,10 @@
     fitPaperToScreen();
   }
 
-  function fitPaperToScreen() {
-    const stage = document.getElementById('pageStage');
-    const page = document.getElementById('formPage');
-    if (!stage || !page) return;
+  function fitSingleStageToScreen(stageId, pageId) {
+    const stage = document.getElementById(stageId);
+    const page = document.getElementById(pageId);
+    if (!stage || !page || stage.style.display === 'none') return;
 
     if (window.innerWidth >= 680) {
       page.style.width = '';
@@ -1306,7 +1840,7 @@
       stage.style.height = 'auto';
       return;
     }
-    const availW = stage.clientWidth;
+    const availW = stage.clientWidth || document.getElementById('pageStage')?.clientWidth || 0;
     if (availW <= 0) return;
 
     const baseSheetWidth = 568;
@@ -1315,6 +1849,321 @@
     page.style.transformOrigin = 'top left';
     page.style.transform = `scale(${scale})`;
     stage.style.height = Math.ceil(page.offsetHeight * scale) + 'px';
+  }
+
+  function fitPaperToScreen() {
+    fitSingleStageToScreen('pageStage', 'formPage');
+    fitSingleStageToScreen('photoPageStage', 'photoPage');
+  }
+
+  function getActiveMeterPhotosList() {
+    return attachedMeterPhotos
+      .map((p, idx) => ({
+        slotIndex: idx,
+        displaySrc: (!p.cleared && (p.hdSrc || p.src)) ? (p.hdSrc || p.src) : '',
+        caption: String(p.caption || '').trim() || DEFAULT_PHOTO_CAPTIONS[idx]
+      }))
+      .filter(item => Boolean(item.displaySrc));
+  }
+
+  function updatePhotoPageMetadataSummary() {
+    const metaBox = document.getElementById('photoPageMetaBox');
+    if (!metaBox) return;
+    const docNo = (document.getElementById('docNoInput')?.value || '').trim() || '-';
+    const docDate = (document.getElementById('docDateInput')?.value || '').trim() || '-';
+    const oldPea = (document.getElementById('oldPeaInput')?.value || '').trim() || '-';
+    const newPea = (document.getElementById('newPeaInput')?.value || '').trim() || '-';
+    const startUnit = (document.getElementById('startUnitInput')?.value || '').trim();
+    const addr1 = (document.getElementById('addrLine1Input')?.value || '').trim();
+    const addr2 = (document.getElementById('addrLine2Input')?.value || '').trim();
+    const fullAddr = [addr1, addr2].filter(Boolean).join(' ') || '-';
+
+    metaBox.innerHTML = [
+      `<div><b>เลขที่รายงาน:</b> ${escapeSafeHtml(docNo)} &nbsp;&nbsp;|&nbsp;&nbsp; <b>วันที่:</b> ${escapeSafeHtml(docDate)}</div>`,
+      `<div><b>หมายเลข PEA มิเตอร์เก่า:</b> ${escapeSafeHtml(oldPea)} &nbsp;&nbsp;|&nbsp;&nbsp; <b>PEA มิเตอร์ใหม่:</b> ${escapeSafeHtml(newPea)}${startUnit ? ` (หน่วยเริ่มต้น: ${escapeSafeHtml(startUnit)})` : ''}</div>`,
+      `<div><b>สถานที่ใช้ไฟ / ที่อยู่:</b> ${escapeSafeHtml(fullAddr)}</div>`
+    ].join('');
+  }
+
+  function renderMeterPhotosUI() {
+    const activeList = getActiveMeterPhotosList();
+    const countBadge = document.getElementById('meterPhotoCountBadge');
+    if (countBadge) {
+      countBadge.textContent = `${activeList.length}/2 รูป`;
+      countBadge.style.background = activeList.length > 0 ? '#16a34a' : '#4f46e5';
+    }
+
+    const btnP2 = document.getElementById('photoLayoutBtnPage2');
+    const btnIn = document.getElementById('photoLayoutBtnInline');
+    if (btnP2) btnP2.classList.toggle('active', meterPhotoPdfLayout === 'page2');
+    if (btnIn) btnIn.classList.toggle('active', meterPhotoPdfLayout === 'inline');
+
+    for (let i = 0; i < 2; i++) {
+      const slot = attachedMeterPhotos[i] || { src: '', hdSrc: '', caption: '' };
+      const imgSrc = !slot.cleared ? (slot.hdSrc || slot.src || '') : '';
+      const card = document.getElementById('meterPhotoCard' + i);
+      const thumb = document.getElementById('meterPhotoThumb' + i);
+      const emptyHint = document.getElementById('meterPhotoEmpty' + i);
+      const delBtn = document.getElementById('meterPhotoDelBtn' + i);
+      const capInp = document.getElementById('meterPhotoCap' + i);
+
+      if (card) card.classList.toggle('has-photo', Boolean(imgSrc));
+      if (thumb) {
+        if (imgSrc) {
+          if (thumb.getAttribute('src') !== imgSrc) thumb.src = imgSrc;
+          thumb.style.display = 'block';
+        } else {
+          thumb.removeAttribute('src');
+          thumb.style.display = 'none';
+        }
+      }
+      if (emptyHint) emptyHint.style.display = imgSrc ? 'none' : 'block';
+      if (delBtn) delBtn.style.display = imgSrc ? 'inline-block' : 'none';
+      if (capInp && document.activeElement !== capInp) {
+        capInp.value = slot.caption || '';
+      }
+    }
+
+    const refBadge = document.getElementById('formPage2RefBadge');
+    const inlineWrap = document.getElementById('meterInlinePhotosWrap');
+    const inlineGrid = document.getElementById('meterInlinePhotosGrid');
+    const photoStage = document.getElementById('photoPageStage');
+    const photoCountTag = document.getElementById('photoPageCountTag');
+    const photoCardsList = document.getElementById('photoPageCardsList');
+
+    if (activeList.length === 0) {
+      if (refBadge) refBadge.style.display = 'none';
+      if (inlineGrid) inlineGrid.innerHTML = '';
+      if (inlineWrap) inlineWrap.style.display = 'none';
+      if (photoCardsList) photoCardsList.innerHTML = '';
+      if (photoStage) {
+        photoStage.style.display = 'none';
+        photoStage.classList.remove('has-print-page2');
+      }
+      fitPaperToScreen();
+      return;
+    }
+
+    if (meterPhotoPdfLayout === 'inline') {
+      if (refBadge) refBadge.style.display = 'none';
+      if (photoCardsList) photoCardsList.innerHTML = '';
+      if (photoStage) {
+        photoStage.style.display = 'none';
+        photoStage.classList.remove('has-print-page2');
+      }
+      if (inlineWrap && inlineGrid) {
+        inlineGrid.innerHTML = activeList.map((item, idx) => `
+          <div class="meter-inline-photo-item">
+            <div class="meter-inline-photo-frame">
+              <img src="${item.displaySrc}" data-meter-photo-slot="${item.slotIndex}" alt="รูปประกอบที่ ${idx + 1}">
+            </div>
+            <div class="meter-inline-photo-cap">${escapeSafeHtml(item.caption)}</div>
+          </div>
+        `).join('');
+        inlineWrap.style.display = 'block';
+      }
+    } else {
+      if (inlineGrid) inlineGrid.innerHTML = '';
+      if (inlineWrap) inlineWrap.style.display = 'none';
+      if (refBadge) {
+        refBadge.innerHTML = `📎 <b>แนบภาพถ่ายประกอบ ${activeList.length} รูป</b><br><span style="font-size:11.5px;color:#475569;">(แสดงรายละเอียดภาพถ่ายในหน้าที่ 2)</span>`;
+        refBadge.style.display = 'block';
+      }
+      updatePhotoPageMetadataSummary();
+      if (photoCountTag) photoCountTag.textContent = `แผ่นที่ 2 / 2 (ภาพถ่าย ${activeList.length} รูป)`;
+      if (photoCardsList) {
+        photoCardsList.className = 'photo-a4-list' + (activeList.length === 1 ? ' single-photo' : '');
+        photoCardsList.innerHTML = activeList.map((item) => `
+          <div class="photo-a4-card">
+            <div class="photo-a4-frame">
+              <img src="${item.displaySrc}" data-meter-photo-slot="${item.slotIndex}" alt="${escapeSafeHtml(item.caption)}">
+            </div>
+            <div class="photo-a4-caption">${escapeSafeHtml(item.caption)}</div>
+          </div>
+        `).join('');
+      }
+      if (photoStage) {
+        photoStage.style.display = 'block';
+        photoStage.classList.add('has-print-page2');
+      }
+    }
+    fitPaperToScreen();
+  }
+
+  function setMeterPhotoPdfLayout(mode) {
+    meterPhotoPdfLayout = mode === 'inline' ? 'inline' : 'page2';
+    renderMeterPhotosUI();
+    scheduleAutoSave();
+  }
+
+  function triggerMeterPhotoInput(slotIdx, sourceType) {
+    if (isLoggedViewerRole()) return;
+    const inputId = (sourceType === 'camera' ? 'meterCamInput' : 'meterGalInput') + slotIdx;
+    const inp = document.getElementById(inputId);
+    if (inp) {
+      inp.value = '';
+      inp.click();
+    }
+  }
+
+  function onTapMeterPhotoBox(slotIdx) {
+    const slot = attachedMeterPhotos[slotIdx];
+    const src = slot && !slot.cleared ? (slot.hdSrc || slot.src) : '';
+    if (src) {
+      openMeterPhotoLightbox(src, slot.caption || DEFAULT_PHOTO_CAPTIONS[slotIdx]);
+    } else if (!isLoggedViewerRole()) {
+      triggerMeterPhotoInput(slotIdx, 'gallery');
+    }
+  }
+
+  function openMeterPhotoLightbox(src, captionText) {
+    const modalEl = document.getElementById('meterPhotoLightbox');
+    const imgEl = document.getElementById('meterPhotoLightboxImg');
+    const capEl = document.getElementById('meterPhotoLightboxCap');
+    if (!modalEl || !imgEl) return;
+    imgEl.src = src;
+    if (capEl) capEl.textContent = captionText || '';
+    modalEl.classList.add('active');
+  }
+
+  function closeMeterPhotoLightbox() {
+    document.getElementById('meterPhotoLightbox')?.classList.remove('active');
+  }
+
+  function onMeterPhotoCaptionInput(slotIdx, val) {
+    if (!attachedMeterPhotos[slotIdx]) return;
+    attachedMeterPhotos[slotIdx].caption = String(val || '').slice(0, 140);
+    if (attachedMeterPhotos[slotIdx].src || attachedMeterPhotos[slotIdx].hdSrc) {
+      attachedMeterPhotos[slotIdx].ts = Date.now();
+    }
+    renderMeterPhotosUI();
+    scheduleAutoSave();
+  }
+
+  function removeMeterPhotoAt(slotIdx) {
+    if (isLoggedViewerRole() || !attachedMeterPhotos[slotIdx]) return;
+    attachedMeterPhotos[slotIdx] = {
+      src: '',
+      hdSrc: '',
+      caption: '',
+      ts: Date.now(),
+      cleared: true
+    };
+    const capInp = document.getElementById('meterPhotoCap' + slotIdx);
+    if (capInp) capInp.value = '';
+    renderMeterPhotosUI();
+    saveLocalDraftState();
+    if (activeShortJobId && activeShortJobId !== 'draft_preview' && navigator.onLine) {
+      syncMeterStateToCloud(true);
+    }
+  }
+
+  async function decodeUploadedImageElement(file) {
+    if (typeof window.createImageBitmap === 'function') {
+      try {
+        return await window.createImageBitmap(file, { imageOrientation: 'from-image' });
+      } catch (e) {}
+    }
+    return await new Promise((resolve, reject) => {
+      const reader = new FileReader();
+      reader.onerror = () => reject(new Error('read_failed'));
+      reader.onload = () => {
+        const img = new Image();
+        img.onload = () => resolve(img);
+        img.onerror = () => reject(new Error('decode_failed'));
+        img.src = reader.result;
+      };
+      reader.readAsDataURL(file);
+    });
+  }
+
+  function renderBitmapToScaledDataUrl(sourceImg, maxDim, mimeType, quality) {
+    const sw = sourceImg.width || sourceImg.naturalWidth || 800;
+    const sh = sourceImg.height || sourceImg.naturalHeight || 600;
+    const ratio = Math.min(1, maxDim / Math.max(sw, sh));
+    const tw = Math.max(1, Math.round(sw * ratio));
+    const th = Math.max(1, Math.round(sh * ratio));
+    const c = document.createElement('canvas');
+    c.width = tw;
+    c.height = th;
+    const cctx = c.getContext('2d');
+    cctx.fillStyle = '#ffffff';
+    cctx.fillRect(0, 0, tw, th);
+    cctx.drawImage(sourceImg, 0, 0, tw, th);
+    let out = c.toDataURL(mimeType, quality);
+    if (mimeType === 'image/webp' && !out.startsWith('data:image/webp')) {
+      out = c.toDataURL('image/jpeg', quality);
+    }
+    return out;
+  }
+
+  async function compressMeterPhotoFile(file) {
+    const decoded = await decodeUploadedImageElement(file);
+    try {
+      const hdSrc = renderBitmapToScaledDataUrl(decoded, 1280, 'image/jpeg', 0.84);
+      let cloudSrc = renderBitmapToScaledDataUrl(decoded, 440, 'image/webp', 0.54);
+      if (cloudSrc.length > 14500) {
+        cloudSrc = renderBitmapToScaledDataUrl(decoded, 360, 'image/jpeg', 0.46);
+      }
+      return { hdSrc, cloudSrc };
+    } finally {
+      if (decoded && typeof decoded.close === 'function') {
+        try { decoded.close(); } catch (e) {}
+      }
+    }
+  }
+
+  async function assignMeterPhotoFileToSlot(slotIdx, file) {
+    if (!file || slotIdx < 0 || slotIdx > 1) return;
+    const { hdSrc, cloudSrc } = await compressMeterPhotoFile(file);
+    const prevCap = String(attachedMeterPhotos[slotIdx]?.caption || document.getElementById('meterPhotoCap' + slotIdx)?.value || '').trim();
+    attachedMeterPhotos[slotIdx] = {
+      src: cloudSrc,
+      hdSrc: hdSrc,
+      caption: prevCap,
+      ts: Date.now(),
+      cleared: false
+    };
+  }
+
+  async function handleSingleMeterPhotoSelect(slotIdx, event) {
+    const files = Array.from(event?.target?.files || []);
+    if (!files.length || isLoggedViewerRole()) return;
+    try {
+      await assignMeterPhotoFileToSlot(slotIdx, files[0]);
+      if (files[1] && slotIdx === 0 && !attachedMeterPhotos[1].src) {
+        await assignMeterPhotoFileToSlot(1, files[1]);
+      }
+      renderMeterPhotosUI();
+      saveLocalDraftState();
+      if (activeShortJobId && activeShortJobId !== 'draft_preview' && navigator.onLine) {
+        syncMeterStateToCloud(true);
+      }
+    } catch (err) {
+      console.error(err);
+    }
+  }
+
+  async function handleBatchMeterPhotoSelect(event) {
+    const files = Array.from(event?.target?.files || []).slice(0, 2);
+    if (event?.target) event.target.value = '';
+    if (!files.length || isLoggedViewerRole()) return;
+    try {
+      if (files.length === 1) {
+        const targetSlot = (!attachedMeterPhotos[0].src || attachedMeterPhotos[0].cleared) ? 0 : 1;
+        await assignMeterPhotoFileToSlot(targetSlot, files[0]);
+      } else {
+        await assignMeterPhotoFileToSlot(0, files[0]);
+        await assignMeterPhotoFileToSlot(1, files[1]);
+      }
+      renderMeterPhotosUI();
+      saveLocalDraftState();
+      if (activeShortJobId && activeShortJobId !== 'draft_preview' && navigator.onLine) {
+        syncMeterStateToCloud(true);
+      }
+    } catch (err) {
+      console.error(err);
+    }
   }
 
   // ล็อกการคำนวณวันและกะเวรตามเวลาประเทศไทย (GMT+7) เสมอ
@@ -1733,7 +2582,12 @@
     autoFillDateAndShift();
 
     document.querySelectorAll('#formPage input').forEach(el => {
-      el.addEventListener('input', scheduleAutoSave);
+      el.addEventListener('input', () => {
+        if (meterPhotoPdfLayout === 'page2' && getActiveMeterPhotosList().length > 0) {
+          updatePhotoPageMetadataSummary();
+        }
+        scheduleAutoSave();
+      });
       el.addEventListener('change', scheduleAutoSave);
     });
 
@@ -1771,10 +2625,15 @@
         try {
           const savedStandalone = JSON.parse(localStorage.getItem(getDraftStorageKey()) || 'null');
           if (savedStandalone) applySavedFormState(savedStandalone, false);
+          else {
+            const hdOnly = loadLocalHdMeterPhotos();
+            if (hdOnly.some(p => p && p.hdSrc && !p.cleared)) applySavedFormState({ photos: hdOnly }, false);
+          }
         } catch (e) {}
       }
     }
 
+    renderMeterPhotosUI();
     fitPaperToScreen();
     if (document.fonts && document.fonts.ready) {
       document.fonts.ready.then(fitPaperToScreen);
@@ -1791,9 +2650,10 @@
         if (!hadSwCtrl || isSwReloading) return;
         const modalOpen = document.getElementById('sigModal')?.classList.contains('active');
         const hasAnySig = ['sig1', 'sig2', 'sig3', 'sig4'].some(id => document.getElementById('img-' + id)?.dataset.signed === 'true');
+        const hasAnyPhotos = getActiveMeterPhotosList().length > 0;
         const hasTypedText = ['oldPeaInput', 'addrLine1Input', 'newPeaInput', 'name-sig1', 'name-sig2'].some(id => Boolean(document.getElementById(id)?.value?.trim()));
 
-        if (!modalOpen && !hasAnySig && !hasTypedText && !isCloudSyncInFlight) {
+        if (!modalOpen && !hasAnySig && !hasAnyPhotos && !hasTypedText && !isCloudSyncInFlight) {
           isSwReloading = true;
           window.location.reload();
         } else if (!document.getElementById('meterSwUpdatePill')) {
@@ -1904,7 +2764,16 @@
       cInp.replaceWith(span);
     });
 
-    a4Inner.querySelectorAll('.sig-placeholder').forEach(el => { el.style.display = 'none'; });
+    a4Inner.querySelectorAll('.sig-placeholder, input[type="file"]').forEach(el => el.remove());
+    if (meterPhotoPdfLayout !== 'inline' || getActiveMeterPhotosList().length === 0) {
+      a4Inner.querySelector('#meterInlinePhotosWrap')?.remove();
+    }
+    a4Inner.querySelectorAll('img').forEach(imgEl => {
+      const rawSrc = (imgEl.getAttribute('src') || '').trim();
+      if (!rawSrc || (imgEl.classList.contains('sig-preview') && imgEl.dataset.signed !== 'true')) {
+        imgEl.remove();
+      }
+    });
     a4Inner.querySelectorAll('.sig-slot').forEach(el => {
       el.style.border = 'none';
       el.style.borderBottom = '1px dotted #000';
@@ -1915,6 +2784,76 @@
 
     a4Sheet.appendChild(a4Inner);
     return { a4Sheet, a4Inner };
+  }
+
+  // วาดภาพถ่ายลง <canvas> ตามสัดส่วนจริง (ป้องกัน html2canvas ดึงภาพยืดเบี้ยวเมื่อส่งออก PDF)
+  function createProportionalPhotoCanvasAsync(srcUrl, maxBoxW, maxBoxH) {
+    return new Promise((resolve) => {
+      if (!srcUrl) { resolve(null); return; }
+      const img = new Image();
+      img.onload = () => {
+        try {
+          const nw = img.naturalWidth || maxBoxW;
+          const nh = img.naturalHeight || maxBoxH;
+          const scale = Math.min(maxBoxW / nw, maxBoxH / nh);
+          const cssW = Math.max(1, Math.round(nw * scale));
+          const cssH = Math.max(1, Math.round(nh * scale));
+          const dpr = 2;
+          const c = document.createElement('canvas');
+          c.width = cssW * dpr;
+          c.height = cssH * dpr;
+          c.style.cssText = `width:${cssW}px;height:${cssH}px;display:block;margin:0 auto;border-radius:4px;`;
+          const cctx = c.getContext('2d');
+          cctx.fillStyle = '#ffffff';
+          cctx.fillRect(0, 0, c.width, c.height);
+          cctx.drawImage(img, 0, 0, c.width, c.height);
+          resolve(c);
+        } catch (e) { resolve(null); }
+      };
+      img.onerror = () => resolve(null);
+      img.src = srcUrl;
+    });
+  }
+
+  async function replaceExportContainerPhotosWithCanvases(containerEl, boxW, boxH) {
+    const imgs = Array.from(containerEl.querySelectorAll('img[data-meter-photo-slot]'));
+    for (const imgEl of imgs) {
+      const slotIdx = parseInt(imgEl.getAttribute('data-meter-photo-slot') || '-1', 10);
+      const slot = attachedMeterPhotos[slotIdx];
+      const bestSrc = (slot && !slot.cleared) ? (slot.hdSrc || slot.src || imgEl.src) : imgEl.src;
+      const canvasEl = await createProportionalPhotoCanvasAsync(bestSrc, boxW, boxH);
+      if (canvasEl) imgEl.replaceWith(canvasEl);
+    }
+  }
+
+  async function buildCleanPhotoA4ExportSheet() {
+    const activePhotos = getActiveMeterPhotosList();
+    if (!activePhotos.length) return null;
+    updatePhotoPageMetadataSummary();
+
+    const origPhotoPage = document.getElementById('photoPage');
+    const photoSheet = document.createElement('div');
+    photoSheet.style.cssText = [
+      'position:absolute', 'left:0', 'top:0', 'width:794px', 'height:1122px',
+      'background:#ffffff', 'padding:34px 50px 28px 56px', 'box-sizing:border-box',
+      'overflow:hidden', 'z-index:9998',
+      "font-family:'TH SarabunPSK','Sarabun',sans-serif", 'font-size:14.5px',
+      'line-height:1.45', 'color:#000000'
+    ].join(';');
+
+    const inner = document.createElement('div');
+    inner.style.cssText = 'width:100%;margin:0;padding:0;background:#ffffff;';
+    inner.innerHTML = origPhotoPage.innerHTML;
+
+    const frameH = activePhotos.length === 1 ? 740 : 385;
+    const frames = inner.querySelectorAll('.photo-a4-frame');
+    frames.forEach(fr => {
+      fr.style.height = frameH + 'px';
+    });
+
+    await replaceExportContainerPhotosWithCanvases(inner, 660, frameH - 8);
+    photoSheet.appendChild(inner);
+    return { photoSheet, inner };
   }
 
   function triggerDirectPdfDownload(pdfBlob, fileName) {
@@ -1982,12 +2921,17 @@
     const prevScrollX = window.scrollX || 0;
     const prevScrollY = window.scrollY || 0;
 
+    const activePhotos = getActiveMeterPhotosList();
+    const includePage2Photos = activePhotos.length > 0 && meterPhotoPdfLayout === 'page2';
+
     const mask = document.createElement('div');
     mask.className = 'pdf-loading-mask';
-    mask.innerHTML = '<div class="pdf-loading-box">⏳ กำลังจัดหน้ากระดาษ A4 (1 หน้า) และสร้างไฟล์ PDF...</div>';
+    mask.innerHTML = `<div class="pdf-loading-box">⏳ กำลังจัดหน้ากระดาษ A4 (${includePage2Photos ? '2 หน้า พร้อมภาพถ่ายประกอบ' : '1 หน้า'}) และสร้างไฟล์ PDF...</div>`;
     document.body.appendChild(mask);
 
+    renderMeterPhotosUI();
     const { a4Sheet, a4Inner } = buildCleanA4ExportSheet();
+    let photoSheetBundle = null;
     window.scrollTo(0, 0);
     document.body.appendChild(a4Sheet);
 
@@ -1999,6 +2943,9 @@
 
     let pdfBlob = null;
     try {
+      if (activePhotos.length > 0 && meterPhotoPdfLayout === 'inline') {
+        await replaceExportContainerPhotosWithCanvases(a4Inner, 315, 132);
+      }
       await new Promise(r => requestAnimationFrame(() => requestAnimationFrame(r)));
 
       const maxInnerH = 1122 - 34 - 28;
@@ -2015,7 +2962,7 @@
         filename: fileName,
         image: { type: 'jpeg', quality: 0.98 },
         html2canvas: {
-          scale: 2, useCORS: true, backgroundColor: '#ffffff', logging: false,
+          scale: 2, useCORS: false, backgroundColor: '#ffffff', logging: false,
           x: 0, y: 0, width: 794, height: 1122, windowWidth: 794, windowHeight: 1122,
           scrollX: 0, scrollY: 0
         },
@@ -2028,6 +2975,19 @@
         while (pdfObj.internal.getNumberOfPages() > 1) {
           pdfObj.deletePage(pdfObj.internal.getNumberOfPages());
         }
+        if (includePage2Photos) {
+          photoSheetBundle = await buildCleanPhotoA4ExportSheet();
+          if (photoSheetBundle && photoSheetBundle.photoSheet) {
+            document.body.appendChild(photoSheetBundle.photoSheet);
+            await new Promise(r => requestAnimationFrame(() => requestAnimationFrame(r)));
+            const page2Canvas = await html2pdf().set(opt).from(photoSheetBundle.photoSheet).toCanvas().get('canvas');
+            if (page2Canvas) {
+              const page2ImgData = page2Canvas.toDataURL('image/jpeg', 0.95);
+              pdfObj.addPage('a4', 'portrait');
+              pdfObj.addImage(page2ImgData, 'JPEG', 0, 0, 210, 297);
+            }
+          }
+        }
         pdfBlob = pdfObj.output('blob');
       } else {
         pdfBlob = await worker.outputPdf('blob');
@@ -2036,6 +2996,9 @@
       console.error(err);
     } finally {
       a4Sheet.remove();
+      if (photoSheetBundle && photoSheetBundle.photoSheet) {
+        photoSheetBundle.photoSheet.remove();
+      }
       mask.remove();
       window.scrollTo(prevScrollX, prevScrollY);
       shareBtn.disabled = false;
@@ -2401,13 +3364,26 @@
       imgEl.dataset.signedTs = clearTs;
       placeEl.style.display = 'inline';
     });
+    const clearTsNum = Number(clearTs);
+    attachedMeterPhotos = [
+      { src: '', hdSrc: '', caption: '', ts: clearTsNum, cleared: true },
+      { src: '', hdSrc: '', caption: '', ts: clearTsNum, cleared: true }
+    ];
+    ['meterPhotoCap0', 'meterPhotoCap1'].forEach(cid => {
+      const cel = document.getElementById(cid);
+      if (cel) cel.value = '';
+    });
+    renderMeterPhotosUI();
     updateStatusLamps();
     autoFillDateAndShift();
     fitPaperToScreen();
     if (activeShortJobId && activeShortJobId !== 'standalone') {
       saveLocalDraftState();
     } else {
-      try { localStorage.removeItem(getDraftStorageKey()); } catch (e) {}
+      try {
+        localStorage.removeItem(getDraftStorageKey());
+        localStorage.removeItem(getPhotoHdStorageKey());
+      } catch (e) {}
       document.getElementById('autoSavePill').style.display = 'none';
     }
   }
