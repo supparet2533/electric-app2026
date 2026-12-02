@@ -106,8 +106,8 @@
     </footer>
 
     <script>
-        // เชื่อมต่อผ่าน Cloudflare Worker Edge Proxy เท่านั้น (ซ่อนลิงก์หลังบ้าน 100%)
-        const PUBLIC_RADAR_PROXY_URL = 'https://pea-outage-radar.samsrikacha2533.workers.dev';
+        // เชื่อมต่อผ่าน Server Proxy (/api/public-radar) เพื่อเลี่ยงข้อจำกัด CORS และซ่อนลิงก์หลังบ้าน 100%
+        const PUBLIC_RADAR_PROXY_URL = './api/public-radar';
         const NEAR_EDGE_BUFFER_METERS = 120;
         const AUTO_REFRESH_IDLE_MS = 5 * 60 * 1000;
         const TH_MONTHS = ['ม.ค.','ก.พ.','มี.ค.','เม.ย.','พ.ค.','มิ.ย.','ก.ค.','ส.ค.','ก.ย.','ต.ค.','พ.ย.','ธ.ค.'];
@@ -267,15 +267,30 @@
             return null;
         }
 
-        // สกัดเฉพาะข้อมูลสำหรับประชาชน (ไม่ดึง p.note ที่เป็นโน้ตภายในของช่าง และกรองรายการที่ลบ/เสร็จสิ้นออกเสมอ)
+        function isRawPmShardRecord(p) {
+            if (!p || typeof p !== 'object') return false;
+            return ('oz' in p) || ('pbn' in p) || ('pbp' in p) || ('ownerGroup' in p) || ('category' in p) || ('notifyDaysBefore' in p) || ('alertMode' in p) || ('eqg22' in p) || ('eqg115' in p);
+        }
+
+        // สกัดเฉพาะข้อมูลสำหรับประชาชน (ไม่ดึง p.note ที่เป็นโน้ตภายในของช่าง และกรองรายการที่ลบ/เสร็จสิ้น/ไม่เปิดสาธารณะออกเสมอ)
         function sanitizePlanList(rawPlans) {
             if (!Array.isArray(rawPlans)) return [];
             return rawPlans.map((p, idx) => {
                 if (!p || typeof p !== 'object') return null;
-                if (p.pmDeleted === true || String(p.status || '').toLowerCase() === 'done' || p.pub === false || p.pub === 0) return null;
+                if (p.pmDeleted === true || String(p.status || '').toLowerCase() === 'done') return null;
+                if (p.pub === false || p.pub === 0 || p.pub === '0' || p.pub === 'false') return null;
+                const isRawShard = isRawPmShardRecord(p);
+                const isPubExplicitTrue = (p.pub === true || p.pub === 1 || p.pub === '1' || p.pub === 'true');
+                if (isRawShard && !isPubExplicitTrue) return null;
                 const cleanDate = normalizePlanDateIso(p.date || p.planDate || '');
                 if (!cleanDate) return null;
-                const zone = normalizeZone(p.zone || p.outageZone || p.oz, p.lat, p.lon, p.outageRadius);
+                const allowCoordFallback = !isRawShard || isPubExplicitTrue;
+                const zone = normalizeZone(
+                    p.zone || p.outageZone || p.oz,
+                    allowCoordFallback ? p.lat : null,
+                    allowCoordFallback ? p.lon : null,
+                    p.outageRadius
+                );
                 if (!zone) return null;
                 const publicTitle = String(p.pubNote || p.pbn || p.title || 'แผนดับไฟปฏิบัติงานปรับปรุงระบบจำหน่าย').trim();
                 const publicPlaces = String(p.pubPlaces || p.pbp || p.detail || p.publicAreaNote || '').trim();
@@ -307,11 +322,12 @@
                 });
                 const matched = localAll.filter(p =>
                     p && !p.pmDeleted &&
-                    (p.pub === true || p.pub === 1) && p.oz &&
+                    (p.pub === true || p.pub === 1 || p.pub === '1' || p.pub === 'true') && p.oz &&
                     p.status !== 'done' &&
                     normalizeBranchName(p.ownerGroup || 'กฟส.บึง') === normTarget
                 ).map(p => ({
                     id: p.id,
+                    pub: 1,
                     title: p.pubNote || p.pbn || p.title,
                     date: p.date,
                     timeSlot: p.timeSlot,
