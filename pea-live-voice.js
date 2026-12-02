@@ -622,8 +622,9 @@
         } catch (e) {}
 
         try {
+            const delPins = JSON.parse(rawGet('elec_deleted_labeled_places_map') || '{}');
             const pins = JSON.parse(rawGet('elec_labeled_places_list') || '[]');
-            const fromPin = normGroup(pins.find(p => p && p.id && normGroup(p.ownerGroup))?.ownerGroup || '');
+            const fromPin = normGroup(pins.find(p => p && p.id && !delPins[p.id] && normGroup(p.ownerGroup))?.ownerGroup || '');
             if (fromPin) return fromPin;
         } catch (e) {}
 
@@ -1007,12 +1008,16 @@
             const pin = pins.find(p => p?.id && !delPins[p.id] && (adminAll || (normGroup(p.ownerGroup) || 'กฟส.บึง') === grp) && !isNaN(parseFloat(p.lat)) && !isNaN(parseFloat(p.lon)));
             if (pin) return { lat: Number(parseFloat(pin.lat).toFixed(6)), lon: Number(parseFloat(pin.lon).toFixed(6)) };
         } catch (e) {}
+        const delJobsMap = (() => {
+            try { return JSON.parse(rawGet('elec_deleted_jobs_registry') || '{}') || {}; } catch (e) { return {}; }
+        })();
         for (const sk of ['fault_reports_all', 'elecReportsComplete_all']) {
             try {
                 const jobs = JSON.parse(rawGet(sk) || '[]');
                 for (let i = 0; i < jobs.length; i++) {
                     const j = jobs[i];
-                    if (!j || j.deleted || (!adminAll && (normGroup(j.ownerGroup) || 'กฟส.บึง') !== grp)) continue;
+                    const jk = String(j?.timestamp || j?.dateTimeSaved || '');
+                    if (!j || j.deleted || (jk && delJobsMap[jk]) || (!adminAll && (normGroup(j.ownerGroup) || 'กฟส.บึง') !== grp)) continue;
                     const parsed = parseGpsPair(j.gps || j.techReport?.fieldGps || '');
                     if (parsed) return parsed;
                 }
@@ -2011,6 +2016,8 @@
         }
         out = out.replace(/\(\s*[a-zA-Z0-9_-]+\.(?:html|js|ts|tsx|json|css)\s*\)/g, '');
         out = out.replace(/\b[a-zA-Z0-9_-]+\.(?:html|js|ts|tsx|json|css)\b/g, '');
+        out = out.replace(/\(\s*#[a-zA-Z][a-zA-Z0-9_-]{3,}\s*\)/g, '');
+        out = out.replace(/(^|[\s(])#[a-zA-Z][a-zA-Z0-9_-]{3,}\b/g, '$1');
         out = out.replace(/[ \t]{2,}/g, ' ').replace(/\s+([,.)])/g, '$1').trim();
 
         if (maskedUrls.length > 0) {
@@ -2169,7 +2176,7 @@
                     staffSignerName: { type: 'STRING', description: '[meter_form] ชื่อพนักงานเวรปฏิบัติงานแก้กระแสไฟฟ้าขัดข้อง' },
                     customerSignerName: { type: 'STRING', description: '[meter_form] ชื่อผู้ใช้ไฟฟ้า' },
                     peaNo: { type: 'STRING', description: '[tx_load_form] หมายเลข PEA หม้อแปลงจำหน่าย (จำเป็นต้องมีก่อนกดบันทึก save)' },
-                    txKva: { type: 'STRING', description: '[tx_load_form] พิกัดขนาดหม้อแปลง เช่น 3P:160, 3P:100, 3P:250, 3P:50, 1P3W:30' },
+                    txKva: { type: 'STRING', description: '[tx_load_form] พิกัดขนาดหม้อแปลง รองรับทั้ง 3 เฟส และ 1 เฟส เช่น 3P:160, 3P:100, 3P:250, 3P:50, 1P3W:50, 1P3W:30, 1P2W:50 หรือระบุเช่น "1 เฟส 50 kVA"' },
                     reqNo: { type: 'STRING', description: '[tx_load_form] เลขที่คำร้อง/บันทึก' },
                     measureDate: { type: 'STRING', description: '[tx_load_form] วันที่วัดโหลด (YYYY-MM-DD)' },
                     officeName: { type: 'STRING', description: '[tx_load_form] ชื่อการไฟฟ้าสาขา' },
@@ -2596,9 +2603,10 @@
             const tallyJobStatus = (j, rk) => {
                 const tr = (j.techReport && typeof j.techReport === 'object') ? j.techReport : closedReg[rk];
                 const st = String(tr?.status || j.status || '');
-                if (/เสร็จสิ้น|completed|done/i.test(st)) {
+                const done = /เสร็จสิ้น|completed|done/i.test(st);
+                if (done) {
                     techCompletedCount++;
-                } else if (j.techNav?.status === 'traveling' || Boolean(j.techNav?.techName)) {
+                } else if (isJobRecordTraveling(j, false)) {
                     techTravelingCount++;
                 } else {
                     techPendingCount++;
@@ -2609,10 +2617,11 @@
             scopedFaults.forEach(j => tallyJobStatus(j, String(j.timestamp || j.dateTimeSaved || '')));
         } catch (e) {}
 
+        const fallbackDelJobs = readDeletedJobsRegistryMap();
         if (!faultCount) {
             try {
                 const logs = JSON.parse(rawGet('electricity_logs') || rawGet('fault_logs') || '[]');
-                faultCount = logs.filter(l => !l?.deleted && matchesScope(l?.ownerGroup)).length;
+                faultCount = logs.filter(l => !l?.deleted && !fallbackDelJobs[String(l?.timestamp || '')] && matchesScope(l?.ownerGroup)).length;
             } catch (e) {}
             if (!faultCount && !isNaN(domFault)) faultCount = domFault;
         }
@@ -2620,7 +2629,7 @@
         if (!outageCount) {
             try {
                 const oLogs = JSON.parse(rawGet('outage_logs') || '[]');
-                outageCount = oLogs.filter(l => !l?.deleted && matchesScope(l?.ownerGroup)).length;
+                outageCount = oLogs.filter(l => !l?.deleted && !fallbackDelJobs[String(l?.dateTimeSaved || '')] && matchesScope(l?.ownerGroup)).length;
             } catch (e) {}
             if (!outageCount && !isNaN(domOutage)) outageCount = domOutage;
         }
@@ -2703,7 +2712,10 @@
 
         if (typeof window.openLeftWebBrowser === 'function') {
             openedLeftDockByVoice = true;
-            window.openLeftWebBrowser(relUrl, labelTxt);
+            window.openLeftWebBrowser();
+            if (typeof window.loadLeftBrowserUrl === 'function') {
+                window.loadLeftBrowserUrl(relUrl, true);
+            }
         }
         if (dock && iframe) {
             openedLeftDockByVoice = true;
@@ -2991,7 +3003,7 @@
             ratedCurrent22kV: resAmpText,
             inrushWithMultiplier: resInrushText,
             recommendedTypeKFuse: recommendedFuseText || 'คำนวณตามมาตรฐานฟิวส์แรงสูง Type K ของ กฟภ.',
-            note: 'เปิดแท็บ 3 เลือกขนาดหม้อแปลง กดปุ่มคำนวณขนาดฟิวส์ Type K และเลื่อนหน้าจอลงไปแสดงกล่องผลลัพธ์ #result-box-fuse เรียบร้อยแล้ว'
+            note: 'เปิดแท็บ 3 เลือกขนาดหม้อแปลง กดปุ่มคำนวณขนาดฟิวส์ Type K และเลื่อนหน้าจอลงไปแสดงกล่องผลลัพธ์เรียบร้อยแล้วค่ะ'
         };
     }
 
@@ -3631,9 +3643,91 @@
         }
     }
 
+    function readDeletedJobsRegistryMap() {
+        try {
+            return JSON.parse(rawGet('elec_deleted_jobs_registry') || '{}') || {};
+        } catch (e) {
+            return {};
+        }
+    }
+
     function isJobRecordDone(item, key, closedReg) {
         const st = String(item?.techReport?.status || closedReg?.[key]?.status || '');
         return st.includes('เสร็จสิ้น');
+    }
+
+    function isJobRecordTraveling(item, done = false) {
+        if (done || !item?.techNav || typeof item.techNav !== 'object') return false;
+        const nav = item.techNav;
+        return Boolean(
+            nav.status === 'traveling' ||
+            nav.techName ||
+            nav.departTime ||
+            nav.departTimestamp ||
+            nav.etaTime ||
+            nav.statusText ||
+            nav.updatedAt
+        );
+    }
+
+    function getVoiceJobDateThai(item) {
+        if (!item) return '-';
+        const toThaiSlash = (raw) => {
+            const s = String(raw || '').trim();
+            if (!s || s === '-') return '';
+            const datePart = s.split(/\s+/)[0] || '';
+            const iso = datePart.match(/^(\d{4})-(\d{1,2})-(\d{1,2})$/);
+            if (iso) {
+                let y = parseInt(iso[1], 10);
+                if (y < 2400) y += 543;
+                return `${String(parseInt(iso[3], 10)).padStart(2, '0')}/${String(parseInt(iso[2], 10)).padStart(2, '0')}/${y}`;
+            }
+            const sl = datePart.match(/^(\d{1,2})[\/\-](\d{1,2})[\/\-](\d{4})$/);
+            if (sl) {
+                let y = parseInt(sl[3], 10);
+                if (y < 2400) y += 543;
+                return `${String(parseInt(sl[1], 10)).padStart(2, '0')}/${String(parseInt(sl[2], 10)).padStart(2, '0')}/${y}`;
+            }
+            return '';
+        };
+        if (item.reportDate && item.reportDate !== '-') {
+            const n = toThaiSlash(item.reportDate);
+            if (n) return n;
+        }
+        if (item.dateTimeSaved && item.dateTimeSaved !== 'TECH_LOC_REGISTRY') {
+            const n = toThaiSlash(item.dateTimeSaved);
+            if (n) return n;
+        }
+        if (item.timestamp) {
+            const n = toThaiSlash(item.timestamp);
+            if (n) return n;
+            const parsed = Date.parse(item.timestamp);
+            if (!isNaN(parsed)) {
+                const d = new Date(parsed);
+                return `${String(d.getDate()).padStart(2, '0')}/${String(d.getMonth() + 1).padStart(2, '0')}/${d.getFullYear() + 543}`;
+            }
+        }
+        return '-';
+    }
+
+    function getVoiceEffectiveJobShift(item) {
+        if (!item) return 'ไม่ระบุ';
+        const rawShift = String(item.shift ?? '').trim();
+        if (rawShift === '1' || rawShift === '2' || rawShift === '3') return rawShift;
+        const timeStr = String(
+            item.time ||
+            (item.dateTimeSaved ? String(item.dateTimeSaved).split(/\s+/)[1] : '') ||
+            (item.timestamp ? String(item.timestamp).split(/\s+/)[1] : '') ||
+            ''
+        ).trim();
+        const tm = timeStr.match(/(\d{1,2})[:.](\d{2})/);
+        if (tm) {
+            const mins = parseInt(tm[1], 10) * 60 + parseInt(tm[2], 10);
+            if (mins >= 30 && mins < 510) return '1';
+            if (mins >= 510 && mins < 990) return '2';
+            return '3';
+        }
+        return 'ไม่ระบุ';
     }
 
     function getScopedBranchJobRecords(jobType = 'outage') {
@@ -3642,6 +3736,7 @@
         const keyField = isFault ? 'timestamp' : 'dateTimeSaved';
         const grp = getActiveVoiceGroup();
         const adminAll = isAdminAllMode();
+        const delReg = readDeletedJobsRegistryMap();
         let all = [];
         try {
             all = JSON.parse(rawGet(storageKey) || '[]');
@@ -3651,6 +3746,7 @@
         }
         return all.filter(item => {
             if (!item || item.deleted || item.jobType === 'tech_loc' || !item[keyField]) return false;
+            if (delReg[String(item[keyField])]) return false;
             if (adminAll) return true;
             const owner = normGroup(item.ownerGroup || '') || 'กฟส.บึง';
             return owner === grp;
@@ -3827,7 +3923,10 @@
             if (!isSameToolAlreadyOpen) {
                 openedLeftDockByVoice = true;
                 if (typeof window.openLeftWebBrowser === 'function') {
-                    window.openLeftWebBrowser(targetUrl);
+                    window.openLeftWebBrowser();
+                }
+                if (typeof window.loadLeftBrowserUrl === 'function') {
+                    window.loadLeftBrowserUrl(targetUrl, true);
                 } else if (iframeEl) {
                     iframeEl.src = targetUrl;
                     dock?.classList.remove('hidden');
@@ -3843,11 +3942,12 @@
         }
 
         const expectedSelector = isTx ? '#peaNoInput' : '#oldPeaInput';
-        for (let i = 0; i < 28; i++) {
+        for (let i = 0; i < 68; i++) {
             try {
                 const subWin = iframeEl?.contentWindow;
                 const subDoc = subWin?.document;
-                if (subWin && subDoc && subDoc.readyState !== 'loading' && subDoc.querySelector(expectedSelector)) {
+                const extraReady = !isTx || Boolean(subDoc?.getElementById('iC1A') && subDoc?.getElementById('txKvaSelect'));
+                if (subWin && subDoc && subDoc.readyState !== 'loading' && subDoc.querySelector(expectedSelector) && extraReady) {
                     attachIframeScreenHooksIfNeeded();
                     await new Promise(r => setTimeout(r, 90));
                     return subWin;
@@ -4173,7 +4273,7 @@
             const mapped = scoped.slice(0, 8).map(item => {
                 const k = String(item[keyField]);
                 const done = isJobRecordDone(item, k, closedReg);
-                const traveling = !done && item.techNav?.status === 'traveling';
+                const traveling = isJobRecordTraveling(item, done);
                 return jobType === 'fault'
                     ? {
                         jobKey: k,
@@ -4306,24 +4406,33 @@
             scopedPlans = all.filter(p => p && !p.pmDeleted && (adminAll || (normGroup(p.ownerGroup) || 'กฟส.บึง') === grp));
         } catch (e) {}
 
-        const findMatchingPm = () => {
+        const findMatchingPm = (allowFallbackFirst = true) => {
             if (args.planId) {
                 const exact = scopedPlans.find(p => String(p.id) === String(args.planId).trim());
                 if (exact) return exact;
+                if (!allowFallbackFirst) return null;
             }
-            const kw = String(args.keyword || args.title || '').trim().toLowerCase();
+            const kw = String(args.keyword || (allowFallbackFirst ? (args.title || '') : '')).trim().toLowerCase();
             if (kw) {
                 const byKw = scopedPlans.find(p => `${p.title || ''} ${p.equipCode || ''} ${p.feeder || ''} ${p.note || ''}`.toLowerCase().includes(kw));
                 if (byKw) return byKw;
+                if (!allowFallbackFirst) return null;
             }
-            return scopedPlans.find(p => p.status !== 'done') || scopedPlans[0] || null;
+            return allowFallbackFirst ? (scopedPlans.find(p => p.status !== 'done') || scopedPlans[0] || null) : null;
         };
 
-        window.openPmCalendarModal?.();
-        await new Promise(r => setTimeout(r, 150));
+        const existingFormModal = document.getElementById('pmPlanFormModal');
+        const isFormAlreadyOpen = Boolean(existingFormModal && isDomElementVisibleNow(existingFormModal));
+        const alreadyOpenEditId = isFormAlreadyOpen ? String(existingFormModal.dataset.voiceEditingPlanId || '').trim() : '';
+
+        if (!isFormAlreadyOpen || action === 'toggle_complete' || action === 'open_announce') {
+            window.openPmCalendarModal?.();
+            await new Promise(r => setTimeout(r, 150));
+        }
 
         if (action === 'toggle_complete') {
-            const targetPlan = findMatchingPm();
+            const hasExplicitFilter = Boolean(String(args.planId || args.keyword || '').trim());
+            const targetPlan = findMatchingPm(!hasExplicitFilter);
             if (!targetPlan) {
                 return { ok: false, notFound: true, instructionForAi: 'แจ้งผู้ใช้งานว่าไม่พบแผนงาน PM ที่ต้องการสลับสถานะในสาขานี้ค่ะ' };
             }
@@ -4340,9 +4449,10 @@
         }
 
         if (action === 'open_announce') {
-            const targetPlan = findMatchingPm();
+            const hasExplicitFilter = Boolean(String(args.planId || args.keyword || '').trim());
+            const targetPlan = findMatchingPm(!hasExplicitFilter);
             if (!targetPlan) {
-                return { ok: false, notFound: true, instructionForAi: 'แจ้งผู้ใช้งานว่ายังไม่มีแผนงาน PM ในสาขาสำหรับสร้างคำประกาศค่ะ' };
+                return { ok: false, notFound: true, instructionForAi: 'แจ้งผู้ใช้งานว่ายังไม่มีแผนงาน PM ที่ตรงกับเงื่อนไขในสาขาสำหรับสร้างคำประกาศค่ะ' };
             }
             window.openPmPublicAnnounceModal?.(targetPlan.id);
             await new Promise(r => setTimeout(r, 160));
@@ -4357,15 +4467,31 @@
         }
 
         const normDate = normalizeVoiceDateIso(args.date) || formatLocalTodayIsoVoice();
-        const editingTargetPlan = (args.planId || args.keyword) ? findMatchingPm() : null;
-        const openPlanId = args.planId ? String(args.planId).trim() : (action !== 'open_and_fill' && args.keyword && editingTargetPlan ? editingTargetPlan.id : null);
-        window.openPmPlanFormModal?.(openPlanId || null, normDate);
-        await new Promise(r => setTimeout(r, 180));
+        const hasTargetPlanLookup = Boolean(String(args.planId || args.keyword || '').trim());
+        const editingTargetPlan = hasTargetPlanLookup ? findMatchingPm(false) : null;
+        if (hasTargetPlanLookup && !editingTargetPlan && !args.title) {
+            return {
+                ok: false,
+                notFound: true,
+                instructionForAi: 'แจ้งผู้ใช้งานว่าไม่พบแผนงาน PM ที่ตรงกับคำค้นหาในสาขาปัจจุบันค่ะ'
+            };
+        }
+
+        const openPlanId = args.planId
+            ? String(args.planId).trim()
+            : (editingTargetPlan ? String(editingTargetPlan.id) : (alreadyOpenEditId || null));
+
+        const shouldReopenFormModal = !isFormAlreadyOpen || hasTargetPlanLookup;
+        if (shouldReopenFormModal) {
+            window.openPmPlanFormModal?.(openPlanId || null, normDate);
+            await new Promise(r => setTimeout(r, 180));
+        }
 
         const formModal = document.getElementById('pmPlanFormModal');
         if (formModal) {
             openedPmDraftByVoice = false;
             delete formModal.dataset.voiceDemoDraft;
+            formModal.dataset.voiceEditingPlanId = openPlanId || '';
         }
 
         const filledFields = [];
@@ -4491,7 +4617,7 @@
         if (action === 'save_plan') {
             const commitGuard = guardVoiceOperationalWrite('pm_manage', 'บันทึกแผนงานบำรุงรักษา PM', {
                 isCommitWrite: true,
-                requireExplicitBranchForAdmin: !args.planId,
+                requireExplicitBranchForAdmin: !openPlanId,
                 targetBranch: args.targetBranch,
                 draftAlreadyFilled: true
             });
@@ -4576,19 +4702,49 @@
         scrollElementSmoothlyInWin(window, '#jobCardsContainer', 'start');
 
         const activeType = document.getElementById('filterJobType')?.value === 'fault' ? 'fault' : 'outage';
+        const activeStatusFilter = String(document.getElementById('filterJobStatus')?.value || args.status || 'all').trim().toLowerCase();
+        const activeShiftFilter = String(document.getElementById('filterJobShift')?.value || args.shift || 'all').trim().toLowerCase();
+        const activeIsoDate = String(document.getElementById('filterJobDate')?.value || '').trim();
+        let activeThaiDateFilter = '';
+        if (activeIsoDate && /^\d{4}-\d{2}-\d{2}$/.test(activeIsoDate)) {
+            const [y, m, d] = activeIsoDate.split('-');
+            const numY = parseInt(y, 10);
+            activeThaiDateFilter = `${d}/${m}/${numY < 2400 ? numY + 543 : numY}`;
+        }
         const closedReg = readClosedJobsRegistryMap();
         const scoped = getScopedBranchJobRecords(activeType);
         const kf = activeType === 'fault' ? 'timestamp' : 'dateTimeSaved';
         const kw = String(document.getElementById('searchJobKeyword')?.value || '').trim().toLowerCase();
 
-        const filteredPreview = scoped.filter(item => {
-            if (!kw) return true;
-            const hay = `${item.jobNo || ''} ${item.issueType || ''} ${item.area || ''} ${item.address || ''} ${item.circuit || ''} ${item.station || ''}`.toLowerCase();
-            return hay.includes(kw);
-        }).slice(0, 10).map(item => {
+        const matchedAll = scoped.filter(item => {
+            const k = String(item[kf]);
+            if (activeThaiDateFilter && getVoiceJobDateThai(item) !== activeThaiDateFilter) {
+                return false;
+            }
+            if (activeShiftFilter === '1' || activeShiftFilter === '2' || activeShiftFilter === '3') {
+                if (getVoiceEffectiveJobShift(item) !== activeShiftFilter) return false;
+            }
+            const rep = item.techReport || closedReg[k];
+            const done = isJobRecordDone(item, k, closedReg);
+            const traveling = isJobRecordTraveling(item, done);
+            if (activeStatusFilter === 'pending' && (done || traveling)) return false;
+            if (activeStatusFilter === 'traveling' && !traveling) return false;
+            if (activeStatusFilter === 'done' && !done) return false;
+            if (kw) {
+                const hay = [
+                    item.jobNo, item.issueType, item.workerName, item.area, item.address,
+                    item.phone, item.circuit, item.station, item.cause, item.reporter,
+                    rep?.realCause, rep?.actionTaken, rep?.inspector
+                ].filter(Boolean).join(' ').toLowerCase();
+                if (!hay.includes(kw)) return false;
+            }
+            return true;
+        });
+
+        const filteredPreview = matchedAll.slice(0, 10).map(item => {
             const k = String(item[kf]);
             const done = isJobRecordDone(item, k, closedReg);
-            const traveling = !done && item.techNav?.status === 'traveling';
+            const traveling = isJobRecordTraveling(item, done);
             return activeType === 'fault'
                 ? {
                     jobKey: k,
@@ -4600,7 +4756,7 @@
                 : {
                     jobKey: k,
                     jobNo: item.jobNo || '-',
-                    shift: item.shift || '-',
+                    shift: getVoiceEffectiveJobShift(item),
                     issueType: item.issueType || '-',
                     area: item.area || '-',
                     status: done ? 'เสร็จสิ้น' : (traveling ? 'กำลังเดินทาง' : 'รอแก้ไข')
@@ -4610,7 +4766,13 @@
         return {
             ok: true,
             jobType: activeType,
-            matchedCount: filteredPreview.length,
+            activeFilters: {
+                status: activeStatusFilter,
+                shift: activeShiftFilter,
+                date: activeThaiDateFilter || 'ทุกวัน',
+                keyword: kw
+            },
+            matchedCount: matchedAll.length,
             jobs: filteredPreview,
             note: 'อัปเดตตัวกรองกระดานใบงานช่างภาคสนามเรียบร้อยแล้วค่ะ'
         };
@@ -4746,8 +4908,34 @@
                 : `งานที่ ${found.item.jobNo || '-'} กะ ${found.item.shift || '-'} (${found.item.area || '-'})`;
             window.openInspectModal?.(found.key, found.jobType);
             await new Promise(r => setTimeout(r, 120));
+            const openedModal = document.getElementById('inspectModal');
+            if (openedModal) {
+                openedModal.dataset.voiceEditingJobKey = found.key;
+                openedModal.dataset.voiceEditingJobType = found.jobType;
+            }
         } else {
             activeJobSummary = readCleanTextSnippet(document, '#modalJobSummary', 100);
+            activeJobKey = String(modalEl?.dataset?.voiceEditingJobKey || '').trim();
+            if (!activeJobKey && activeJobSummary) {
+                const outageSummaryMatch = activeJobSummary.match(/งานที่\s*(\d+)\s*\(กะ\s*([123])/);
+                const faultSummaryMatch = activeJobSummary.match(/วงจร\s*([A-Za-z0-9_-]+)/);
+                if (outageSummaryMatch) {
+                    const inferred = findBranchJobForVoice({
+                        jobType: 'outage',
+                        jobNo: outageSummaryMatch[1],
+                        shift: outageSummaryMatch[2],
+                        preferUnclosed: true
+                    });
+                    if (inferred) activeJobKey = inferred.key;
+                } else if (faultSummaryMatch) {
+                    const inferredFault = findBranchJobForVoice({
+                        jobType: 'fault',
+                        circuit: faultSummaryMatch[1],
+                        preferUnclosed: true
+                    });
+                    if (inferredFault) activeJobKey = inferredFault.key;
+                }
+            }
         }
 
         if (!isDomElementVisibleNow(document.getElementById('inspectModal'))) {
@@ -4796,6 +4984,11 @@
                     filledFields,
                     instructionForAi: 'แจ้งช่างว่ากรอกข้อมูลในฟอร์มปิดงานให้แล้ว แต่ระบบยังไม่ได้ส่งปิดงานจริงเนื่องจากอาจกำลังอัปโหลดรูปภาพขึ้น Google Drive หรือรอตรวจสอบข้อมูลบนหน้าจอ กรุณารอสักครู่แล้วสั่งส่งปิดงานอีกครั้งค่ะ'
                 };
+            }
+            const closedModalRef = document.getElementById('inspectModal');
+            if (closedModalRef) {
+                delete closedModalRef.dataset.voiceEditingJobKey;
+                delete closedModalRef.dataset.voiceEditingJobType;
             }
             if (submittedStatus.includes('เสร็จสิ้น')) {
                 const remainTraveling = parseInt(document.getElementById('countTravelingJobs')?.textContent || '0', 10);
@@ -4966,8 +5159,24 @@
             }
         }
         if (args.txKva) {
-            const rawKva = String(args.txKva).trim().toUpperCase();
-            const kvaCandidate = rawKva.includes(':') ? rawKva : `3P:${rawKva.replace(/KVA/i, '').trim()}`;
+            const normalizeTxKvaForSelect = (rawVal) => {
+                const raw = String(rawVal ?? '').trim().replace(/,/g, '');
+                if (!raw) return '';
+                const explicit = raw.match(/^\s*(3P|1P3W|1P2W)\s*:\s*(\d{2,4})/i);
+                if (explicit) return `${explicit[1].toUpperCase()}:${explicit[2]}`;
+                const kvaUnit = raw.match(/(\d{2,4})\s*kva\b/i);
+                const stdKva = raw.match(/\b(30|50|75|100|125|160|200|250|315|400|500|630|800|1000|1250|1600|2000)\b/);
+                const allNums = raw.match(/\d{2,4}/g);
+                const kva = kvaUnit?.[1] || stdKva?.[1] || (allNums ? allNums[allNums.length - 1] : '');
+                if (!kva) return raw.toUpperCase();
+                const is1P2W = /1\s*p\s*2\s*w|1\s*เฟส\s*2\s*สาย|2\s*สาย/i.test(raw);
+                const is1P = is1P2W || /1\s*p(?:\s*3\s*w)?|1\s*เฟส|เฟสเดียว|single\s*phase/i.test(raw);
+                if (is1P && (kva === '30' || kva === '50')) {
+                    return is1P2W ? `1P2W:${kva}` : `1P3W:${kva}`;
+                }
+                return `3P:${kva}`;
+            };
+            const kvaCandidate = normalizeTxKvaForSelect(args.txKva);
             if (setDomFieldAndHighlight(subWin, 'txKvaSelect', kvaCandidate)) {
                 subWin.onKvaSelectionChange?.();
                 filledFields.push(`พิกัดหม้อแปลง=${kvaCandidate}`);
@@ -4998,16 +5207,16 @@
         }
 
         [
-            ['c1A', 'iC1A'], ['c1B', 'iC1B'], ['c1C', 'iC1C'],
-            ['c2A', 'iC2A'], ['c2B', 'iC2B'], ['c2C', 'iC2C'],
-            ['c3A', 'iC3A'], ['c3B', 'iC3B'], ['c3C', 'iC3C'],
-            ['v1A', 'vC1A'], ['v1B', 'vC1B'], ['v1C', 'vC1C'],
-            ['vEndA', 'vEndA'], ['vEndB', 'vEndB'], ['vEndC', 'vEndC'],
-            ['streetAmp', 'streetAmpInput']
-        ].forEach(([argKey, domId]) => {
+            ['c1A', 'iC1A', 'กระแสวงจร 1 เฟส A'], ['c1B', 'iC1B', 'กระแสวงจร 1 เฟส B'], ['c1C', 'iC1C', 'กระแสวงจร 1 เฟส C'],
+            ['c2A', 'iC2A', 'กระแสวงจร 2 เฟส A'], ['c2B', 'iC2B', 'กระแสวงจร 2 เฟส B'], ['c2C', 'iC2C', 'กระแสวงจร 2 เฟส C'],
+            ['c3A', 'iC3A', 'กระแสวงจร 3 เฟส A'], ['c3B', 'iC3B', 'กระแสวงจร 3 เฟส B'], ['c3C', 'iC3C', 'กระแสวงจร 3 เฟส C'],
+            ['v1A', 'vC1A', 'แรงดันต้นสายเฟส A'], ['v1B', 'vC1B', 'แรงดันต้นสายเฟส B'], ['v1C', 'vC1C', 'แรงดันต้นสายเฟส C'],
+            ['vEndA', 'vEndA', 'แรงดันปลายสายเฟส A'], ['vEndB', 'vEndB', 'แรงดันปลายสายเฟส B'], ['vEndC', 'vEndC', 'แรงดันปลายสายเฟส C'],
+            ['streetAmp', 'streetAmpInput', 'กระแสไฟสาธารณะ']
+        ].forEach(([argKey, domId, label]) => {
             if (args[argKey] !== undefined && args[argKey] !== null && String(args[argKey]).trim() !== '') {
                 if (setDomFieldAndHighlight(subWin, domId, args[argKey])) {
-                    filledFields.push(`${domId}=${args[argKey]}`);
+                    filledFields.push(`${label}=${args[argKey]}`);
                 }
             }
         });
@@ -5669,6 +5878,36 @@
             return;
         }
 
+        if (msg.error) {
+            const errMsg = String(msg.error?.message || msg.error?.status || JSON.stringify(msg.error));
+            const errCode = Number(msg.error?.code || 0);
+            isServerTurnGenerating = false;
+            isInteractionInProgress = false;
+            bargeInHoldUntilMs = 0;
+            updateVoiceDockStatusUI();
+            const cls = classifyWsServerErrorReason(errMsg);
+            if (cls.isInvalidKey || errCode === 401 || errCode === 403) {
+                stopPeaLiveVoiceSession(true);
+                safeToast('❌ Gemini API Key ไม่ถูกต้องหรือถูกจำกัดสิทธิ์');
+                openKeySetupModalFallback();
+                return;
+            }
+            if (errCode >= 500 || /internal|unavailable|deadline|session|expired|goaway/i.test(errMsg)) {
+                reconnectLiveSessionSeamlessly('mid_session_server_error');
+                return;
+            }
+            if (pendingToolCallCount === 0 && deferredClientPromptAfterTools && isLiveConnected && liveWs?.readyState === WebSocket.OPEN) {
+                const nextPrompt = deferredClientPromptAfterTools;
+                deferredClientPromptAfterTools = '';
+                setTimeout(() => {
+                    if (myEpoch === sessionEpoch && isUserSessionActive) {
+                        sendClientTextPrompt(nextPrompt);
+                    }
+                }, 80);
+            }
+            return;
+        }
+
         if (msg.sessionResumptionUpdate) {
             const upd = msg.sessionResumptionUpdate;
             if (upd.newHandle && upd.resumable !== false) {
@@ -5706,8 +5945,10 @@
             const calls = msg.toolCall.functionCalls;
             const callInterruptSnapshot = turnInterruptionSeq;
             bargeInHoldUntilMs = 0;
-            pendingToolCallCount += calls.length;
-            updateVoiceDockStatusUI();
+            if (myEpoch === sessionEpoch) {
+                pendingToolCallCount += calls.length;
+                updateVoiceDockStatusUI();
+            }
 
             toolCallChain = toolCallChain.then(async () => {
                 const responses = [];
@@ -5767,18 +6008,20 @@
                         }));
                     }
                 } finally {
-                    pendingToolCallCount = Math.max(0, pendingToolCallCount - calls.length);
-                    updateVoiceDockStatusUI();
-                    if (pendingToolCallCount === 0 && deferredClientPromptAfterTools && myEpoch === sessionEpoch && isLiveConnected && liveWs?.readyState === WebSocket.OPEN) {
-                        const nextPrompt = deferredClientPromptAfterTools;
-                        deferredClientPromptAfterTools = '';
-                        setTimeout(() => {
-                            if (myEpoch === sessionEpoch && isUserSessionActive) {
-                                sendClientTextPrompt(nextPrompt);
-                            }
-                        }, 60);
-                    } else {
-                        maybePerformPendingGoAwaySwap();
+                    if (myEpoch === sessionEpoch) {
+                        pendingToolCallCount = Math.max(0, pendingToolCallCount - calls.length);
+                        updateVoiceDockStatusUI();
+                        if (pendingToolCallCount === 0 && deferredClientPromptAfterTools && isLiveConnected && liveWs?.readyState === WebSocket.OPEN) {
+                            const nextPrompt = deferredClientPromptAfterTools;
+                            deferredClientPromptAfterTools = '';
+                            setTimeout(() => {
+                                if (myEpoch === sessionEpoch && isUserSessionActive) {
+                                    sendClientTextPrompt(nextPrompt);
+                                }
+                            }, 60);
+                        } else {
+                            maybePerformPendingGoAwaySwap();
+                        }
                     }
                 }
             }).catch(() => {});
@@ -6624,12 +6867,37 @@
     }
 
     function attachIframeScreenHooksIfNeeded() {
+        if (typeof window.openInspectModal === 'function' && !window.openInspectModal._peaVoiceKeyTrackerWrapped) {
+            const origOpenInspect = window.openInspectModal;
+            const wrappedOpenInspect = function(key, jobType) {
+                const ret = origOpenInspect.apply(this, arguments);
+                try {
+                    const m = document.getElementById('inspectModal');
+                    if (m && key) {
+                        m.dataset.voiceEditingJobKey = String(key);
+                        m.dataset.voiceEditingJobType = String(jobType || 'outage');
+                    }
+                } catch (e) {}
+                return ret;
+            };
+            wrappedOpenInspect._peaVoiceKeyTrackerWrapped = true;
+            window.openInspectModal = wrappedOpenInspect;
+        }
+
         ['leftBrowserIframe', 'peaVoiceSubToolIframe'].forEach(iframeId => {
             const iframe = document.getElementById(iframeId);
             if (!iframe) return;
+            if (!iframe._peaLoadHookBound) {
+                iframe._peaLoadHookBound = true;
+                iframe.addEventListener('load', () => attachIframeScreenHooksIfNeeded(), { passive: true });
+            }
             try {
                 const subDoc = iframe.contentWindow?.document;
-                if (!subDoc || (hookedIframeDocs && hookedIframeDocs.has(subDoc))) return;
+                if (!subDoc || !subDoc.body) return;
+                const subHref = String(iframe.contentWindow?.location?.href || '');
+                const rawSrc = String(iframe.getAttribute('src') || '');
+                if (subHref === 'about:blank' && (!rawSrc || rawSrc === 'about:blank')) return;
+                if (hookedIframeDocs && hookedIframeDocs.has(subDoc)) return;
                 if (hookedIframeDocs) hookedIframeDocs.add(subDoc);
                 ['pointerdown', 'click', 'keydown'].forEach(evName => {
                     subDoc.addEventListener(evName, (ev) => {
@@ -6638,7 +6906,7 @@
                         setTimeout(() => scheduleScreenStateCheck(true), 120);
                     }, { passive: true, capture: true });
                 });
-                if (typeof MutationObserver !== 'undefined' && subDoc.body) {
+                if (typeof MutationObserver !== 'undefined') {
                     const subObs = new MutationObserver(() => scheduleScreenStateCheck(false));
                     subObs.observe(subDoc.body, { attributes: true, attributeFilter: ['class', 'style'], subtree: true });
                 }
@@ -6889,7 +7157,11 @@
         // ปิดไมโครโฟนและตัด WebSocket ทันทีเมื่อผู้ใช้ออกจากระบบ หรือบัญชีไม่มีสิทธิ์ในหน้าจอปัจจุบัน
         if ((isUserSessionActive || isLiveConnecting) && (!loggedNow || !acc.canAccessCurrentPage)) {
             lastKnownLoggedInState = loggedNow;
+            lastKnownGroupApiKey = getGroupApiKey();
             stopPeaLiveVoiceSession(true);
+            safeToast(!loggedNow
+                ? '🛑 ปิดผู้ช่วยเสียงสดอัตโนมัติเนื่องจากออกจากระบบแล้วค่ะ'
+                : '🔒 ปิดผู้ช่วยเสียงสดอัตโนมัติเนื่องจากสิทธิ์บัญชีไม่ตรงกับหน้าปัจจุบันค่ะ');
             return;
         }
 
@@ -6899,15 +7171,27 @@
         const scopeChanged = Boolean(lastKnownScopeLabel && curScope !== lastKnownScopeLabel);
         const roleChanged = Boolean(lastKnownUserRole && acc.role !== lastKnownUserRole);
         const pageChanged = Boolean(lastKnownPageKind && acc.pageKind !== lastKnownPageKind);
-        const keyChanged = Boolean(curKey && lastKnownGroupApiKey && curKey !== lastKnownGroupApiKey);
+        const keyChanged = Boolean((curKey || lastKnownGroupApiKey) && curKey !== lastKnownGroupApiKey);
         const visibilityMismatch = Boolean(dockRoot && dockRoot.classList.contains('hidden') !== shouldHideDock);
+
+        // หากสลับไปยังสาขาที่ยังไม่ได้ตั้งค่า API Key หรือผู้ใช้กดลบ API Key ขณะเปิดไมค์คุยสดอยู่ ให้ตัดสายเดิมทันที ไม่ให้ค้างบนคีย์สาขาเก่า
+        if ((isUserSessionActive || isLiveConnecting) && !curKey) {
+            lastKnownLoggedInState = loggedNow;
+            lastKnownScopeLabel = curScope;
+            lastKnownUserRole = acc.role;
+            lastKnownPageKind = acc.pageKind;
+            lastKnownGroupApiKey = '';
+            stopPeaLiveVoiceSession(true);
+            safeToast(`🔑 หยุดผู้ช่วยเสียงสดชั่วคราว เนื่องจากสาขา (${getActiveVoiceGroup()}) ยังไม่ได้ตั้งค่า Gemini API Key ค่ะ`);
+            return;
+        }
 
         if (loginChanged || scopeChanged || roleChanged || pageChanged || keyChanged || visibilityMismatch) {
             lastKnownLoggedInState = loggedNow;
             lastKnownScopeLabel = curScope;
             lastKnownUserRole = acc.role;
             lastKnownPageKind = acc.pageKind;
-            if (curKey) lastKnownGroupApiKey = curKey;
+            lastKnownGroupApiKey = curKey;
             updateVoiceDockStatusUI();
 
             if ((scopeChanged || roleChanged || pageChanged || keyChanged) && isUserSessionActive && curKey && loggedNow && acc.canAccessCurrentPage) {
@@ -7053,6 +7337,7 @@
         document.body.appendChild(dock);
         bindFloatingDockDragSupport(dock);
         bindLiveDomScreenWatcher();
+        attachIframeScreenHooksIfNeeded();
         updateVoiceDockStatusUI();
         syncVoiceDockModalClearance();
 
