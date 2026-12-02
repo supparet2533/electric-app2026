@@ -254,9 +254,11 @@
 
   .pdf-line-span {
     flex: 1; min-width: 0; display: inline-block; border-bottom: 1px dotted #000;
-    font-family: inherit; font-size: inherit; line-height: 1.42; min-height: 1.35em;
-    color: #000; padding: 0 4px; white-space: nowrap; overflow: visible;
-    vertical-align: baseline; box-sizing: border-box;
+    font-family: inherit; font-size: inherit; line-height: 1.52; min-height: 1.44em;
+    color: #000; padding: 1px 4px 2px 4px; white-space: normal;
+    overflow-wrap: anywhere; word-break: break-word;
+    letter-spacing: 0px !important; word-spacing: 0px !important;
+    font-kerning: normal; vertical-align: baseline; box-sizing: border-box;
   }
 
   .checkbox-grid { display: grid; grid-template-columns: 30% 26% 44%; margin: 2.5px 0; }
@@ -612,11 +614,12 @@
   }
   .meter-inline-photo-cap {
     font-size: 11.5px;
+    line-height: 1.4;
     margin-top: 3px;
     color: #0f172a;
-    white-space: nowrap;
-    overflow: hidden;
-    text-overflow: ellipsis;
+    white-space: normal;
+    overflow-wrap: anywhere;
+    word-break: break-word;
   }
 
   #photoPageStage {
@@ -649,6 +652,8 @@
     margin-bottom: 10px;
     font-size: 13px;
     line-height: 1.45;
+    overflow-wrap: anywhere;
+    word-break: break-word;
   }
   .photo-a4-list {
     display: flex;
@@ -683,9 +688,12 @@
   .photo-a4-caption {
     margin-top: 6px;
     font-size: 13.5px;
+    line-height: 1.42;
     font-weight: bold;
     color: #0f172a;
     text-align: center;
+    overflow-wrap: anywhere;
+    word-break: break-word;
   }
 
   .photo-lightbox-backdrop {
@@ -865,7 +873,7 @@
     <div class="flex-row" style="gap: 6px; flex-wrap: wrap;">
       <label class="check-label"><input type="checkbox" id="shift2"> ๐๘.๓๐ - ๑๖.๓๐ น.</label>
       <label class="check-label"><input type="checkbox" id="shift3"> ๑๖.๓๐ - ๐๐.๓๐ น.</label>
-      <span style="font-size: 0.95em; letter-spacing: -0.15px;">ขอรายงานเหตุการณ์มิเตอร์ชำรุดมีรายละเอียดดังต่อไปนี้</span>
+      <span style="font-size: 0.94em;">ขอรายงานเหตุการณ์มิเตอร์ชำรุดมีรายละเอียดดังต่อไปนี้</span>
     </div>
 
     <div class="flex-row" style="margin-top: 4px;">
@@ -2699,6 +2707,44 @@
     });
   }
 
+  function normalizeExportThaiTypography(rootEl) {
+    if (!rootEl) return;
+    rootEl.style.letterSpacing = '0px';
+    rootEl.style.wordSpacing = '0px';
+    rootEl.style.fontKerning = 'normal';
+    rootEl.style.fontVariantLigatures = 'normal';
+    rootEl.querySelectorAll('*').forEach(el => {
+      if (el.style) {
+        if (el.style.letterSpacing && el.style.letterSpacing !== '0px' && el.style.letterSpacing !== 'normal') {
+          el.style.letterSpacing = '0px';
+        }
+        if (el.style.wordSpacing && el.style.wordSpacing !== '0px' && el.style.wordSpacing !== 'normal') {
+          el.style.wordSpacing = '0px';
+        }
+      }
+    });
+  }
+
+  async function waitForPdfFontsReady() {
+    if (!document.fonts) return;
+    try {
+      const fontTasks = [];
+      if (typeof document.fonts.load === 'function') {
+        fontTasks.push(document.fonts.load("400 14.5px 'Sarabun'"));
+        fontTasks.push(document.fonts.load("700 14.5px 'Sarabun'"));
+      }
+      if (document.fonts.ready) {
+        fontTasks.push(document.fonts.ready);
+      }
+      if (fontTasks.length > 0) {
+        await Promise.race([
+          Promise.allSettled(fontTasks),
+          new Promise(resolve => setTimeout(resolve, 2500))
+        ]);
+      }
+    } catch (e) {}
+  }
+
   function buildCleanA4ExportSheet() {
     const origPage = document.getElementById('formPage');
     const a4Sheet = document.createElement('div');
@@ -2707,11 +2753,12 @@
       'background:#ffffff', 'padding:34px 50px 28px 56px', 'box-sizing:border-box',
       'overflow:hidden', 'z-index:9998',
       "font-family:'TH SarabunPSK','Sarabun',sans-serif", 'font-size:14.5px',
-      'line-height:1.45', 'color:#000000'
+      'line-height:1.48', 'letter-spacing:0px', 'word-spacing:0px',
+      'font-kerning:normal', 'font-variant-ligatures:normal', 'color:#000000'
     ].join(';');
 
     const a4Inner = document.createElement('div');
-    a4Inner.style.cssText = 'width:100%;margin:0;padding:0;background:#ffffff;';
+    a4Inner.style.cssText = 'width:100%;margin:0;padding:0;background:#ffffff;letter-spacing:0px;word-spacing:0px;';
     a4Inner.innerHTML = origPage.innerHTML;
 
     const origLogo = origPage.querySelector('#peaLogoImg');
@@ -2757,10 +2804,38 @@
       const inlineSt = origInp.getAttribute('style');
       if (inlineSt) span.setAttribute('style', inlineSt);
       const val = String(origInp.value || '').trim();
+      const visLen = visualCharCount(val);
       span.textContent = val || '\u00A0';
-      if (origInp.id === 'addrLine2Input' && visualCharCount(val) > 42) {
-        span.style.fontSize = '12.8px';
+
+      if (origInp.classList.contains('sig-name-input')) {
+        if (val) {
+          span.style.width = 'auto';
+          span.style.minWidth = '165px';
+          span.style.maxWidth = '265px';
+          span.style.padding = '1px 8px 2px 8px';
+          if (visLen > 24) span.style.fontSize = '13px';
+        }
+      } else if (origInp.id === 'custDay' || origInp.id === 'custMonth' || origInp.id === 'custYear') {
+        span.style.whiteSpace = 'nowrap';
+      } else if (origInp.id === 'oldPeaInput') {
+        if (visLen > 14) {
+          span.style.flex = '0 1 auto';
+          span.style.minWidth = '21%';
+          span.style.maxWidth = '34%';
+          span.style.fontSize = '13.2px';
+        }
+      } else if (origInp.id === 'addrLine1Input') {
+        if (visLen > 40) span.style.fontSize = '13.2px';
+      } else if (origInp.id === 'addrLine2Input') {
+        if (visLen > 40) span.style.fontSize = '12.8px';
+      } else if (origInp.id === 'phoneInput') {
+        if (visLen > 16) span.style.fontSize = '12.8px';
+      } else if (origInp.id === 'causeOtherInput') {
+        if (visLen > 54) span.style.fontSize = '13.2px';
+      } else if (origInp.id === 'newPeaInput') {
+        if (visLen > 24) span.style.fontSize = '13.2px';
       }
+
       cInp.replaceWith(span);
     });
 
@@ -2782,6 +2857,7 @@
       el.style.height = '45px';
     });
 
+    normalizeExportThaiTypography(a4Inner);
     a4Sheet.appendChild(a4Inner);
     return { a4Sheet, a4Inner };
   }
@@ -2838,11 +2914,12 @@
       'background:#ffffff', 'padding:34px 50px 28px 56px', 'box-sizing:border-box',
       'overflow:hidden', 'z-index:9998',
       "font-family:'TH SarabunPSK','Sarabun',sans-serif", 'font-size:14.5px',
-      'line-height:1.45', 'color:#000000'
+      'line-height:1.48', 'letter-spacing:0px', 'word-spacing:0px',
+      'font-kerning:normal', 'font-variant-ligatures:normal', 'color:#000000'
     ].join(';');
 
     const inner = document.createElement('div');
-    inner.style.cssText = 'width:100%;margin:0;padding:0;background:#ffffff;';
+    inner.style.cssText = 'width:100%;margin:0;padding:0;background:#ffffff;letter-spacing:0px;word-spacing:0px;';
     inner.innerHTML = origPhotoPage.innerHTML;
 
     const frameH = activePhotos.length === 1 ? 740 : 385;
@@ -2852,6 +2929,7 @@
     });
 
     await replaceExportContainerPhotosWithCanvases(inner, 660, frameH - 8);
+    normalizeExportThaiTypography(inner);
     photoSheet.appendChild(inner);
     return { photoSheet, inner };
   }
@@ -2917,6 +2995,7 @@
     if (logoEl && (!logoEl.complete || logoEl.naturalWidth === 0)) {
       await initPeaLogoPng();
     }
+    await waitForPdfFontsReady();
 
     const prevScrollX = window.scrollX || 0;
     const prevScrollY = window.scrollY || 0;
