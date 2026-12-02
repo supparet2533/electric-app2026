@@ -91,25 +91,22 @@
     function normalizePmDateIso(raw) {
         const s = String(raw || '').trim();
         if (!s || s === '-') return '';
+        let y = 0, m = 0, d = 0;
         const isoM = s.match(/^(\d{4})-(\d{1,2})-(\d{1,2})/);
         if (isoM) {
-            let y = parseInt(isoM[1], 10), m = parseInt(isoM[2], 10), d = parseInt(isoM[3], 10);
+            y = parseInt(isoM[1], 10); m = parseInt(isoM[2], 10); d = parseInt(isoM[3], 10);
             if (y > 2400) y -= 543;
-            if (m >= 1 && m <= 12 && d >= 1 && d <= 31) {
-                return `${String(y).padStart(4, '0')}-${String(m).padStart(2, '0')}-${String(d).padStart(2, '0')}`;
-            }
-            return '';
-        }
-        const thM = s.match(/^(\d{1,2})[\/\-](\d{1,2})[\/\-](\d{4})/);
-        if (thM) {
-            let d = parseInt(thM[1], 10), m = parseInt(thM[2], 10), y = parseInt(thM[3], 10);
+        } else {
+            const thM = s.match(/^(\d{1,2})[\/\-](\d{1,2})[\/\-](\d{4})/);
+            if (!thM) return '';
+            d = parseInt(thM[1], 10); m = parseInt(thM[2], 10); y = parseInt(thM[3], 10);
             if (y > 2400) y -= 543;
             if (m > 12 && d <= 12) { const tmp = d; d = m; m = tmp; }
-            if (m >= 1 && m <= 12 && d >= 1 && d <= 31) {
-                return `${String(y).padStart(4, '0')}-${String(m).padStart(2, '0')}-${String(d).padStart(2, '0')}`;
-            }
         }
-        return '';
+        if (y < 1900 || y > 2200 || m < 1 || m > 12 || d < 1 || d > 31) return '';
+        const dt = new Date(Date.UTC(y, m - 1, d));
+        if (dt.getUTCFullYear() !== y || dt.getUTCMonth() !== (m - 1) || dt.getUTCDate() !== d) return '';
+        return `${String(y).padStart(4, '0')}-${String(m).padStart(2, '0')}-${String(d).padStart(2, '0')}`;
     }
 
     const initBkk = getBangkokNowParts(Date.now());
@@ -141,13 +138,34 @@
     let lightboxActiveIdx = 0;
     let lightboxSourcePlanId = '';
     let pendingShareFilesPayload = null;
+    let pendingShareObjectUrls = [];
     let isSharingToLineBusy = false;
 
-    let isPmSoundEnabled = localStorage.getItem(PM_SOUND_KEY) !== 'false';
-    let isPmRepeatEveryMin = localStorage.getItem(PM_REPEAT_EVERY_MIN_KEY) !== 'false';
-    let showScadaDuePins = localStorage.getItem(PM_SHOW_SCADA_DUE_KEY) !== 'false';
-    let showPmPinsOnMaps = localStorage.getItem(PM_SHOW_MAP_PINS_KEY) !== 'false';
-    let pmMapFilterMode = localStorage.getItem(PM_MAP_FILTER_MODE_KEY) || 'pending';
+    function rawGet(key) {
+        try {
+            return Core && typeof Core.rawStorageGet === 'function' ? Core.rawStorageGet(key) : localStorage.getItem(key);
+        } catch (e) {
+            return null;
+        }
+    }
+    function rawSet(key, val) {
+        try {
+            if (Core && typeof Core.rawStorageSet === 'function') {
+                Core.rawStorageSet(key, String(val));
+                return true;
+            }
+            localStorage.setItem(key, String(val));
+            return true;
+        } catch (e) {
+            return false;
+        }
+    }
+
+    let isPmSoundEnabled = rawGet(PM_SOUND_KEY) !== 'false';
+    let isPmRepeatEveryMin = rawGet(PM_REPEAT_EVERY_MIN_KEY) !== 'false';
+    let showScadaDuePins = rawGet(PM_SHOW_SCADA_DUE_KEY) !== 'false';
+    let showPmPinsOnMaps = rawGet(PM_SHOW_MAP_PINS_KEY) !== 'false';
+    let pmMapFilterMode = rawGet(PM_MAP_FILTER_MODE_KEY) || 'pending';
     let isSyncingPmInternal = false;
     let lastCheckedAlertMinuteKey = '';
 
@@ -169,10 +187,6 @@
     try { if ('BroadcastChannel' in window) pmBroadcast = new BroadcastChannel(PM_SYNC_CHANNEL); } catch (e) {}
     if ('serviceWorker' in navigator) {
         navigator.serviceWorker.getRegistrations().then(regs => regs.forEach(r => r.update())).catch(() => {});
-    }
-
-    function rawGet(key) {
-        return Core && typeof Core.rawStorageGet === 'function' ? Core.rawStorageGet(key) : localStorage.getItem(key);
     }
     function safeEscHtml(str) {
         if (typeof window.escapeHtmlStr === 'function') return window.escapeHtmlStr(str);
@@ -219,6 +233,19 @@
     function safeAlert(msg, title = 'แจ้งเตือน') {
         if (typeof window.showCustomAlert === 'function') return window.showCustomAlert(msg, title);
         window.alert(msg);
+    }
+    function openExternalUrlSafePm(url, allowLocationFallback = true) {
+        if (!url) return null;
+        let win = null;
+        try { win = window.open(url, '_blank'); } catch (e) { win = null; }
+        if (win) {
+            try { win.opener = null; } catch (e) {}
+            return win;
+        }
+        if (allowLocationFallback && !(Core && Core.isEmbeddedIframe)) {
+            window.location.href = url;
+        }
+        return null;
     }
 
     function normPmGrpRaw(raw) {
@@ -369,11 +396,11 @@
         const curRole = (rawGet('elec_app_current_role') || 'user').trim();
         const curGrp = normPmGrpRaw((typeof window.getCurrentUserGroup === 'function' ? window.getCurrentUserGroup() : '') || rawGet('elec_app_current_group') || '');
         const apiUrl = getPmApiUrlForGroup(curGrp);
-        localStorage.setItem(PM_HAS_SESSION_HISTORY_KEY, 'true');
-        if (curUser) localStorage.setItem(PM_LAST_USER_KEY, curUser);
-        if (curRole) localStorage.setItem(PM_LAST_ROLE_KEY, curRole);
-        localStorage.setItem(PM_LAST_GROUP_KEY, curGrp);
-        if (apiUrl) localStorage.setItem(PM_LAST_API_URL_KEY, apiUrl);
+        rawSet(PM_HAS_SESSION_HISTORY_KEY, 'true');
+        if (curUser) rawSet(PM_LAST_USER_KEY, curUser);
+        if (curRole) rawSet(PM_LAST_ROLE_KEY, curRole);
+        rawSet(PM_LAST_GROUP_KEY, curGrp);
+        if (apiUrl) rawSet(PM_LAST_API_URL_KEY, apiUrl);
     }
     function hasRememberedPmSession() {
         if (isUserCurrentlyLoggedIn() || rawGet(PM_HAS_SESSION_HISTORY_KEY) === 'true') return true;
@@ -597,7 +624,9 @@
         } else if (typeof rawVal === 'string') {
             const trimmed = rawVal.trim().replace(/^ระบบ\s*(?:22|115)\s*kv\s*(?:ไฟดับจาก\s*)?/i, '');
             if (!trimmed) return [];
-            parts = trimmed.split(/\s*(?:ถึง|->|→|➔|,|;|\|)\s*/g);
+            parts = /(?:ถึง|->|→|➔)/.test(trimmed)
+                ? trimmed.split(/\s*(?:ถึง|->|→|➔|;|\|)\s*/g)
+                : trimmed.split(/\s*(?:,|;|\|)\s*/g);
         } else {
             return [];
         }
@@ -632,7 +661,8 @@
                     .toUpperCase();
                 const rawDevs = entry.devices ?? entry.d;
                 const rawPids = entry.pinIds ?? entry.p;
-                if (Array.isArray(rawDevs) && Array.isArray(rawPids)) {
+                if (Array.isArray(rawDevs)) {
+                    const pidArr = Array.isArray(rawPids) ? rawPids : [];
                     const devices = [];
                     const pinIds = [];
                     for (let i = 0; i < rawDevs.length; i++) {
@@ -642,7 +672,7 @@
                             .slice(0, 80)
                             .trim();
                         if (!clean) continue;
-                        const pid = String(rawPids[i] ?? '').trim().slice(0, 80);
+                        const pid = String(pidArr[i] ?? '').trim().slice(0, 80);
                         const prevIdx = devices.length - 1;
                         if (
                             prevIdx >= 0
@@ -889,7 +919,7 @@
         const pIds = normalizePmPhotoIds(p);
         if (pIds.length > 0) out.ph = pIds;
         if (cleanOz && !isArchivedDone) out.oz = cleanOz;
-        if (isPubActive && p.status !== 'done') out.pub = 1;
+        out.pub = (isPubActive && p.status !== 'done') ? 1 : 0;
         if (p.pubNote && !isArchivedDone) out.pbn = String(p.pubNote).slice(0, 180);
         if (p.pubPlaces && !isArchivedDone) out.pbp = String(p.pubPlaces).slice(0, 900);
         if (!isNaN(parseFloat(p.lat)) && !isNaN(parseFloat(p.lon))) {
@@ -1109,7 +1139,7 @@
             });
 
             const trimmedEntries = selectPrioritizedCloudEntries(Object.entries(combinedShard), grp);
-            if (trimmedEntries.length === 0 && !exShard) return;
+            if (trimmedEntries.length === 0 && !exShard && !explicitTargetGrp) return;
 
             const nextPlansMap = Object.fromEntries(trimmedEntries);
             const prevMapSig = JSON.stringify(exShard?.pmPlansMap || {});
@@ -1145,7 +1175,7 @@
         const mergedSig = JSON.stringify(merged);
         pmPlans = merged;
         if (mergedSig !== storageBeforeSig) {
-            localStorage.setItem(PM_STORAGE_KEY, mergedSig);
+            rawSet(PM_STORAGE_KEY, mergedSig);
         }
         if (mergedSig !== memBeforeSig || mergedSig !== storageBeforeSig) {
             if (typeof refreshPmAllViews === 'function') refreshPmAllViews();
@@ -1156,7 +1186,9 @@
     }
 
     async function pullPmPlansWhileLoggedOut() {
-        if (isUserCurrentlyLoggedIn() || !(rawGet('elec_app_session_token') || '').trim()) return false;
+        if (isUserCurrentlyLoggedIn()) return false;
+        const authFields = getPmAuthPayloadFields();
+        if (!authFields.sessionToken) return false;
         const { role, explicitGroup } = getEffectiveRoleAndExplicitGroup();
         const targetGrp = explicitGroup || getActivePmGroup();
         const baseApiUrl = getPmApiUrlForGroup(targetGrp);
@@ -1166,7 +1198,8 @@
         try {
             if (Core && typeof Core.forceCloudRead === 'function') Core.forceCloudRead();
             const sep = baseApiUrl.includes('?') ? '&' : '?';
-            const res = await fetch(`${baseApiUrl}${sep}group=${encodeURIComponent(targetGrp)}&role=${encodeURIComponent(role)}&t=${Date.now()}`, {
+            const authQs = `${authFields.authUser ? `&authUser=${encodeURIComponent(authFields.authUser)}` : ''}&sessionToken=${encodeURIComponent(authFields.sessionToken)}`;
+            const res = await _origFetchForPm(`${baseApiUrl}${sep}group=${encodeURIComponent(targetGrp)}&role=${encodeURIComponent(role)}${authQs}&t=${Date.now()}`, {
                 cache: 'no-store', signal: ctrl ? ctrl.signal : undefined
             });
             const data = await res.json();
@@ -1199,13 +1232,17 @@
         } catch (e) {}
     }
 
-    if (pmBroadcast) pmBroadcast.onmessage = (e) => { if (e.data?.type === 'PM_PLANS_SYNC') mergeIncomingPmItems(e.data.plans); };
+    if (pmBroadcast) pmBroadcast.onmessage = (e) => { if (e.data?.type === 'PM_PLANS_SYNC' && Array.isArray(e.data.plans)) mergeIncomingPmItems(e.data.plans); };
     window.addEventListener('message', (e) => {
-        if (e.data?.type === 'PM_PLANS_SYNC') {
-            mergeIncomingPmItems(e.data.plans);
-            if (e.data.pushCloudFromIframe && !(Core && Core.isEmbeddedIframe) && typeof savePmPlansAndSync === 'function') {
-                savePmPlansAndSync(true, e.data.touchedGroups || null);
-            }
+        if (!e || e.data?.type !== 'PM_PLANS_SYNC' || !Array.isArray(e.data.plans)) return;
+        const myOrigin = window.location.origin || '';
+        if (myOrigin && myOrigin !== 'null' && e.origin && e.origin !== myOrigin) return;
+        const leftIframeWin = document.getElementById('leftBrowserIframe')?.contentWindow || null;
+        const isTrustedFrameSource = (e.source === window || e.source === window.parent || (leftIframeWin && e.source === leftIframeWin));
+        if (!isTrustedFrameSource) return;
+        mergeIncomingPmItems(e.data.plans);
+        if (e.data.pushCloudFromIframe && !(Core && Core.isEmbeddedIframe) && typeof savePmPlansAndSync === 'function') {
+            savePmPlansAndSync(true, e.data.touchedGroups || null);
         }
     });
     window.addEventListener('storage', (e) => { if (e.key === PM_STORAGE_KEY && e.newValue) { try { mergeIncomingPmItems(JSON.parse(e.newValue)); } catch (err) {} } });
@@ -1293,7 +1330,7 @@
                 if (response.ok) {
                     try {
                         const rj = await response.clone().json();
-                        if (rj && (rj.status === 'error' || rj.result === 'error' || rj.ok === false || rj.skippedBusyRam || rj.skippedQuota || rj.skippedViewer || rj.patched === false)) {
+                        if (rj && (rj.status === 'error' || rj.result === 'error' || rj.ok === false || rj.wrongNode || rj.skippedBusyRam || rj.skippedQuota || rj.skippedViewer || rj.patched === false)) {
                             gasWriteOk = false;
                         }
                     } catch (e) {}
@@ -1454,6 +1491,17 @@
         pmPlans.forEach(p => {
             if (p && !p.pmDeleted) normalizePmPhotoIds(p).forEach(fid => stillUsed.add(fid));
         });
+        try {
+            const locMap = safeGetLocMap();
+            Object.keys(locMap).forEach(k => {
+                if (!k.startsWith(PM_LOC_PREFIX)) return;
+                const pMap = locMap[k]?.pmPlansMap;
+                if (!pMap || typeof pMap !== 'object') return;
+                Object.values(pMap).forEach(p => {
+                    if (p && !p.pmDeleted) normalizePmPhotoIds(p).forEach(fid => stillUsed.add(fid));
+                });
+            });
+        } catch (e) {}
         const unusedIds = ids.filter(fid => !stillUsed.has(fid));
         if (!unusedIds.length) return;
         unusedIds.forEach(fid => pmPhotoBlobCache.delete(fid));
@@ -1572,7 +1620,9 @@
                 if (isPmAdminGlobalScope()) {
                     Core?.forceCloudRead?.();
                     const sep = apiUrl.includes('?') ? '&' : '?';
-                    const preRes = await _origFetchForPm(`${apiUrl}${sep}group=${encodeURIComponent(grp)}&t=${Date.now()}`, { cache: 'no-store' });
+                    const authFields = getPmAuthPayloadFields();
+                    const authQs = `${authFields.authUser ? `&authUser=${encodeURIComponent(authFields.authUser)}` : ''}${authFields.sessionToken ? `&sessionToken=${encodeURIComponent(authFields.sessionToken)}` : ''}&role=admin`;
+                    const preRes = await _origFetchForPm(`${apiUrl}${sep}group=${encodeURIComponent(grp)}${authQs}&t=${Date.now()}`, { cache: 'no-store' });
                     const preData = await preRes.json().catch(() => null);
                     if (preData?.status === 'ok' && Array.isArray(preData.jobs)) {
                         const rLoc = preData.jobs.find(j => j && j.jobType === 'tech_loc');
@@ -1617,7 +1667,7 @@
                     })
                 });
                 const rj = await res.json().catch(() => null);
-                const ok = Boolean(rj && rj.status !== 'error' && rj.result !== 'error' && rj.ok !== false && !rj.skippedBusyRam && !rj.skippedQuota && !rj.skippedViewer && rj.patched !== false);
+                const ok = Boolean(rj && rj.status !== 'error' && rj.result !== 'error' && rj.ok !== false && !rj.wrongNode && !rj.skippedBusyRam && !rj.skippedQuota && !rj.skippedViewer && rj.patched !== false);
                 if (ok) pendingTouchedGroupsSet.delete(grp);
                 else allOk = false;
             } catch (e) {
@@ -1628,7 +1678,7 @@
         }
 
         if (hydratedFromRemote) {
-            localStorage.setItem(PM_STORAGE_KEY, JSON.stringify(pmPlans));
+            rawSet(PM_STORAGE_KEY, JSON.stringify(pmPlans));
             if (typeof refreshPmAllViews === 'function') refreshPmAllViews();
         }
         if (allOk && pendingTouchedGroupsSet.size === 0) {
@@ -1642,7 +1692,7 @@
     async function savePmPlansAndSync(pushCloud = true, touchedGroupsOpt = null) {
         rememberActiveAuthForLoggedOutAlerts();
         pmPlans = prunePmPlansArray(pmPlans);
-        localStorage.setItem(PM_STORAGE_KEY, JSON.stringify(pmPlans));
+        rawSet(PM_STORAGE_KEY, JSON.stringify(pmPlans));
 
         const targetGroups = [];
         if (touchedGroupsOpt) {
@@ -1663,7 +1713,7 @@
             const locMapScope = !isPmAdminGlobalScope() ? getActivePmGroup() : null;
             const syncedLocMap = writePmShardsIntoLocMap(safeGetLocMap(), locMapScope);
             if (Core?.unlockCloudWrite) Core.unlockCloudWrite(20000);
-            localStorage.setItem('elec_tech_locations_map', JSON.stringify(syncedLocMap));
+            rawSet('elec_tech_locations_map', JSON.stringify(syncedLocMap));
         } finally { isSyncingPmInternal = false; }
 
         if (typeof refreshPmAllViews === 'function') refreshPmAllViews();
@@ -1675,19 +1725,6 @@
             hasPendingPmCloudSync = true;
             if (Core?.unlockCloudWrite) Core.unlockCloudWrite(20000);
 
-            // หากแอดมินอยู่ในมุมมองรวมทุกสาขา หรือหน้าเพจไม่มีฟังก์ชันซิงค์หลัก ให้ยิงตรงเข้า Worker Node ของสาขาที่แก้ไขทันที
-            const hasHostPushFn = typeof window.pushAllJobsToCloud === 'function' || typeof window.syncJobsWithFieldPage === 'function';
-            if (isPmAdminGlobalScope() || !hasHostPushFn) {
-                await pushPmShardsDirectToGroups(targetGroups.length ? targetGroups : Array.from(pendingTouchedGroupsSet), targetSeq);
-                return;
-            }
-
-            if (typeof window.pushAllJobsToCloud === 'function') {
-                window.pushAllJobsToCloud(true);
-            } else if (typeof window.syncJobsWithFieldPage === 'function') {
-                window.syncJobsWithFieldPage();
-            }
-
             if (fallbackCloudTimer) clearTimeout(fallbackCloudTimer);
             const runFallbackCheck = async (attempt = 0) => {
                 if ((ackedPmSyncSeq >= targetSeq && pendingTouchedGroupsSet.size === 0) || !hasPendingPmCloudSync || !navigator.onLine) return;
@@ -1698,9 +1735,26 @@
                 const remainGroups = pendingTouchedGroupsSet.size > 0 ? Array.from(pendingTouchedGroupsSet) : targetGroups;
                 const ok = await pushPmShardsDirectToGroups(remainGroups, targetSeq);
                 if (!ok && attempt < 4) {
-                    fallbackCloudTimer = setTimeout(() => runFallbackCheck(4), 5500);
+                    fallbackCloudTimer = setTimeout(() => runFallbackCheck(attempt + 1), 5500);
                 }
             };
+
+            // หากแอดมินอยู่ในมุมมองรวมทุกสาขา หรือหน้าเพจไม่มีฟังก์ชันซิงค์หลัก ให้ยิงตรงเข้า Worker Node ของสาขาที่แก้ไขทันที พร้อม Retry อัตโนมัติ
+            const hasHostPushFn = typeof window.pushAllJobsToCloud === 'function' || typeof window.syncJobsWithFieldPage === 'function';
+            if (isPmAdminGlobalScope() || !hasHostPushFn) {
+                const directOk = await pushPmShardsDirectToGroups(targetGroups.length ? targetGroups : Array.from(pendingTouchedGroupsSet), targetSeq);
+                if (!directOk) {
+                    fallbackCloudTimer = setTimeout(() => runFallbackCheck(1), 5500);
+                }
+                return;
+            }
+
+            if (typeof window.pushAllJobsToCloud === 'function') {
+                window.pushAllJobsToCloud(true);
+            } else if (typeof window.syncJobsWithFieldPage === 'function') {
+                window.syncJobsWithFieldPage();
+            }
+
             fallbackCloudTimer = setTimeout(() => runFallbackCheck(0), 4200);
         }
     }
@@ -1735,13 +1789,16 @@
                 }
                 const pinGrp = normPmGrp(p.ownerGroup || 'กฟส.บึง');
                 if (!isGlobal && pinGrp !== activeGrp) return null;
+                const pLat = parseFloat(p.lat), pLon = parseFloat(p.lon);
+                const hasPinCoord = !isNaN(pLat) && !isNaN(pLon) && Math.abs(pLat) <= 90 && Math.abs(pLon) <= 180;
                 return {
                     id: 'scada_due_' + p.id, isScadaPinDue: true, linkedPinId: p.id, photoIds: [], pubPlaces: '',
                     title: `ครบกำหนดหมุด: ${p.name}`, category: 'scada', pinColor: 'auto',
                     alertMode: 'standard', customAlertTimes: [],
                     date: cleanDueIso, timeSlot: '08.30 น.', notifyDaysBefore: 3,
                     equipCode: p.name || '', feeder: p.scadaNode?.fd || '', note: p.note || 'ตั้งเตือนวันครบกำหนดจากผังอุปกรณ์ไฟฟ้า',
-                    lat: parseFloat(p.lat), lon: parseFloat(p.lon), gpsLink: `https://www.google.com/maps?q=${Number(p.lat).toFixed(6)},${Number(p.lon).toFixed(6)}`,
+                    lat: hasPinCoord ? pLat : null, lon: hasPinCoord ? pLon : null,
+                    gpsLink: hasPinCoord ? `https://www.google.com/maps?q=${pLat.toFixed(6)},${pLon.toFixed(6)}` : '',
                     ownerGroup: pinGrp, status: 'pending'
                 };
             }).filter(Boolean);
@@ -1821,7 +1878,30 @@
         const setB = new Set(ackMap[bKey] || []), setG = new Set(ackMap[gKey] || []);
         pastSlots.forEach(t => { const tok = `${planObj.id}@${t}`; setB.add(tok); setG.add(tok); firedAlertTokensInSession.add(`${todayIso}__${tok}`); });
         ackMap[bKey] = Array.from(setB); ackMap[gKey] = Array.from(setG);
-        localStorage.setItem(PM_ACK_LOG_KEY, JSON.stringify(ackMap));
+        rawSet(PM_ACK_LOG_KEY, JSON.stringify(ackMap));
+    }
+
+    function pruneAckLogMapByDatePm(ackMapObj, todayIsoStr) {
+        const out = {};
+        const todayStartMs = parseIsoToMidnightMs(todayIsoStr);
+        const entries = [];
+        Object.keys(ackMapObj || {}).forEach(k => {
+            const val = ackMapObj[k];
+            if (!Array.isArray(val)) return;
+            const m = k.match(/__(\d{4}-\d{2}-\d{2})$/);
+            const dIso = m ? normalizePmDateIso(m[1]) : '';
+            if (dIso && !isNaN(todayStartMs)) {
+                const kStartMs = parseIsoToMidnightMs(dIso);
+                if (!isNaN(kStartMs) && Math.round((todayStartMs - kStartMs) / 86400000) > 14) return;
+            }
+            entries.push({ k, dIso: dIso || '0000-00-00', val });
+        });
+        if (entries.length > 400) {
+            entries.sort((a, b) => a.dIso.localeCompare(b.dIso));
+            entries.splice(0, entries.length - 400);
+        }
+        entries.forEach(e => { out[e.k] = e.val; });
+        return out;
     }
 
     function acknowledgeCurrentPmAlertRound() {
@@ -1837,11 +1917,10 @@
             ackMap[gKey] = Array.from(setG);
             firedAlertTokensInSession.add(`${ackDateIso}__${tok}`);
         });
-        const keys = Object.keys(ackMap);
-        if (keys.length > 80) keys.slice(0, keys.length - 80).forEach(k => delete ackMap[k]);
+        const prunedAckMap = pruneAckLogMapByDatePm(ackMap, realTodayIso);
         isPopupOpenedByForcePreview = false; lastActivePopupDateIso = '';
-        localStorage.setItem(PM_ACK_LOG_KEY, JSON.stringify(ackMap));
         document.getElementById('pmAlertPopupModal')?.classList.add('hidden');
+        rawSet(PM_ACK_LOG_KEY, JSON.stringify(prunedAckMap));
         safeToast('✅ รับทราบการแจ้งเตือนแผนงานรอบนี้แล้ว (หยุดเสียงเตือนซ้ำ)');
         if (ackDateIso !== realTodayIso) setTimeout(() => checkAndTriggerScheduledPmAlerts(false), 150);
     }
@@ -2283,8 +2362,8 @@
             if (typeof renderZonesOnCalendarEmbeddedMap === 'function') renderZonesOnCalendarEmbeddedMap();
         }
     }
-    function toggleShowPmPinsOnMaps() { showPmPinsOnMaps = !showPmPinsOnMaps; localStorage.setItem(PM_SHOW_MAP_PINS_KEY, String(showPmPinsOnMaps)); renderAllExternalPmMapLayers(); safeToast(showPmPinsOnMaps ? '📅 แสดงหมุดแผนงานบนแผนที่แล้ว' : '🚫 ซ่อนหมุดแผนงานชั่วคราว'); }
-    function cyclePmMapFilterMode() { pmMapFilterMode = pmMapFilterMode === 'pending' ? 'alert' : 'pending'; localStorage.setItem(PM_MAP_FILTER_MODE_KEY, pmMapFilterMode); renderAllExternalPmMapLayers(); }
+    function toggleShowPmPinsOnMaps() { showPmPinsOnMaps = !showPmPinsOnMaps; rawSet(PM_SHOW_MAP_PINS_KEY, String(showPmPinsOnMaps)); renderAllExternalPmMapLayers(); safeToast(showPmPinsOnMaps ? '📅 แสดงหมุดแผนงานบนแผนที่แล้ว' : '🚫 ซ่อนหมุดแผนงานชั่วคราว'); }
+    function cyclePmMapFilterMode() { pmMapFilterMode = pmMapFilterMode === 'pending' ? 'alert' : 'pending'; rawSet(PM_MAP_FILTER_MODE_KEY, pmMapFilterMode); renderAllExternalPmMapLayers(); }
 
     function updatePinDropBannerOnMaps() {
         document.querySelectorAll('.pm-pin-drop-banner').forEach(el => el.remove());
@@ -2362,8 +2441,8 @@
         const lat = parseFloat(item.lat), lon = parseFloat(item.lon);
         if (document.getElementById('techMainApp') && item.status !== 'done' && typeof window.switchTechMainTab === 'function') {
             closePmCalendarModal();
-            showPmPinsOnMaps = true; localStorage.setItem(PM_SHOW_MAP_PINS_KEY, 'true');
-            if (pmMapFilterMode === 'alert') { pmMapFilterMode = 'pending'; localStorage.setItem(PM_MAP_FILTER_MODE_KEY, 'pending'); }
+            showPmPinsOnMaps = true; rawSet(PM_SHOW_MAP_PINS_KEY, 'true');
+            if (pmMapFilterMode === 'alert') { pmMapFilterMode = 'pending'; rawSet(PM_MAP_FILTER_MODE_KEY, 'pending'); }
             window.switchTechMainTab('map');
             setTimeout(() => {
                 renderAllExternalPmMapLayers();
@@ -2616,18 +2695,9 @@
                     <button type="button" id="pmLightboxShareLineBtn" onclick="shareFromPmPhotoLightbox()" class="hidden bg-[#00B900] hover:bg-[#009900] text-white px-4 py-2 rounded-xl text-xs font-extrabold shadow-lg">💬 ส่งรูป+ข้อความเข้า LINE</button>
                 </div>
             </div>
-            <div id="pmLineShareReadyModal" class="fixed inset-0 bg-slate-950/75 hidden z-[1495] flex items-center justify-center p-4 backdrop-blur-sm">
-                <div class="bg-white rounded-3xl shadow-2xl w-full max-w-sm p-5 space-y-3.5 border-2 border-[#00B900] text-center">
-                    <div class="text-3xl">📸💬</div>
-                    <h4 class="font-extrabold text-slate-900 text-sm">เตรียมรูปภาพและคัดลอกข้อความแล้ว!</h4>
-                    <p id="pmLineShareReadyDesc" class="text-xs text-slate-600 leading-relaxed">ระบบคัดลอกข้อความแผนงานไว้ในคลิปบอร์ดแล้ว แตะปุ่มสีเขียวด้านล่างเพื่อเลือกแอป <b>LINE</b> ส่งรูปภาพ จากนั้นกด<b>วางข้อความ</b>ในแชทได้เลยครับ</p>
-                    <div class="space-y-2 pt-1">
-                        <button type="button" onclick="confirmPendingPmLineFileShare()" class="w-full bg-[#00B900] hover:bg-[#009900] text-white font-extrabold py-2.5 rounded-xl text-xs shadow-lg">💬 แตะเพื่อส่งรูปภาพเข้า LINE</button>
-                        <div class="flex gap-2">
-                            <button type="button" onclick="fallbackPendingPmLineTextOnly()" class="flex-1 bg-slate-100 hover:bg-slate-200 text-slate-700 font-bold py-2 rounded-xl text-[11px]">ส่งเฉพาะข้อความ+ลิงก์</button>
-                            <button type="button" onclick="closePmLineShareReadyModal()" class="px-4 bg-slate-100 hover:bg-slate-200 text-slate-500 font-bold py-2 rounded-xl text-[11px]">ยกเลิก</button>
-                        </div>
-                    </div>
+            <div id="pmLineShareReadyModal" onclick="if(event.target===this) closePmLineShareReadyModal();" class="fixed inset-0 bg-slate-950/80 hidden z-[1495] flex items-center justify-center p-3 sm:p-4">
+                <div id="pmLineShareModalCard" class="bg-white rounded-3xl shadow-2xl w-full max-w-md p-4 sm:p-5 space-y-3.5 border-2 border-[#00B900] text-center max-h-[90dvh] overflow-y-auto">
+                    <div id="pmLineShareModalInner"></div>
                 </div>
             </div>`);
     }
@@ -2669,7 +2739,7 @@
         } else if (typeof window.onTechAdminBranchChange === 'function') {
             window.onTechAdminBranchChange(clean);
         } else {
-            localStorage.setItem('elec_app_current_group', clean);
+            rawSet('elec_app_current_group', clean);
             Core?.invalidateSheetCaches?.();
             if (typeof window.syncJobsFromCloud === 'function') window.syncJobsFromCloud(true);
             else if (typeof window.fetchCloudJobs === 'function') window.fetchCloudJobs(true);
@@ -3131,6 +3201,7 @@
     function openPmCalendarModal(presetDateIso = null) {
         injectPmModalsDOM(); ensurePmOutageZoneUiInjected(); injectQuickAddBoxIntoCalendar(); renderPmModalAdminBranchBar();
         if (pmPinDropModeActive || pmPinMoveTargetId) cancelPmMapInteractiveModes();
+        if (tempQuickPhotoIds.length > 0) discardUnsavedQuickPhotos();
         isQuickInlineBoxVisible = false; setPmDesktopModalWidth(desktopModalWidthMode || '80vw');
         if (!document.getElementById('pmFullMonthFitStyle')) {
             const fitSt = document.createElement('style'); fitSt.id = 'pmFullMonthFitStyle';
@@ -3174,7 +3245,7 @@
     }
     function selectPmCalendarDate(isoStr) { selectedDateIso = normalizePmDateIso(isoStr) || isoStr; currentFilterStatus = 'day'; renderPmCalendarGrid(); renderPmSelectedDayList(); updateQuickInlineBoxUI(); }
     function setPmListStatusFilter(filterVal) { currentFilterStatus = filterVal || 'day'; renderPmSelectedDayList(); }
-    function toggleShowScadaDueOnCalendar(checked) { showScadaDuePins = Boolean(checked); localStorage.setItem(PM_SHOW_SCADA_DUE_KEY, String(showScadaDuePins)); refreshPmAllViews(); }
+    function toggleShowScadaDueOnCalendar(checked) { showScadaDuePins = Boolean(checked); rawSet(PM_SHOW_SCADA_DUE_KEY, String(showScadaDuePins)); refreshPmAllViews(); }
     // ===== จบพาทที่ 4 / 6 ของไฟล์ pm-calendar.js (v7.8) =====
         // ===== เริ่มพาทที่ 5 / 6 ของไฟล์ pm-calendar.js (v7.8 — วางต่อจากพาทที่ 4 / 6) =====
     function renderPmCalendarGrid() {
@@ -3287,7 +3358,28 @@
     function copyPmTextSafe(text, successMsg) {
         if (typeof window.copyTextToClipboard === 'function') return window.copyTextToClipboard(text, successMsg);
         if (typeof window.copyTechText === 'function') return window.copyTechText(text, successMsg);
-        if (navigator.clipboard && window.isSecureContext) navigator.clipboard.writeText(text).then(() => { if (successMsg) safeToast(successMsg); }).catch(() => {});
+        const fallbackCopy = () => {
+            try {
+                const ta = document.createElement('textarea');
+                ta.value = String(text ?? '');
+                ta.setAttribute('readonly', '');
+                ta.style.position = 'fixed';
+                ta.style.top = '-9999px';
+                ta.style.opacity = '0';
+                document.body.appendChild(ta);
+                ta.select();
+                const ok = document.execCommand('copy');
+                document.body.removeChild(ta);
+                if (ok && successMsg) safeToast(successMsg);
+            } catch (e) {}
+        };
+        if (navigator.clipboard && window.isSecureContext) {
+            navigator.clipboard.writeText(String(text ?? '')).then(() => {
+                if (successMsg) safeToast(successMsg);
+            }).catch(fallbackCopy);
+        } else {
+            fallbackCopy();
+        }
     }
     function loadPmXlsxSafe() {
         if (typeof XLSX !== 'undefined') return Promise.resolve(true);
@@ -3486,10 +3578,16 @@
         return false;
     }
 
+    function isInternalAutoTapNodeIdPm(rawId) {
+        const s = String(rawId ?? '').trim();
+        if (!s) return false;
+        return /^(?:[A-Z0-9_-]+-)?TAP-[A-Z0-9]{3,10}$/i.test(s);
+    }
+
     function isAutoGeneratedTapIdPm(rawId) {
         const s = String(rawId ?? '').trim();
         if (!s) return false;
-        return /^(?:[A-Z0-9_-]+-)?TAP-[A-Z0-9]{3,10}$/i.test(s) || /^(?:•\s*)?t-tap\b/i.test(s);
+        return isInternalAutoTapNodeIdPm(s) || /^(?:•\s*)?t-tap\b/i.test(s);
     }
 
     function cleanTapFeederTokenPm(rawFd) {
@@ -3786,7 +3884,11 @@
 
     function healPmCircuitGroupsDisplayLabelsPm(groups, ownerGroupOpt = null) {
         if (!Array.isArray(groups) || !groups.length) return [];
-        const needsHeal = groups.some(g => Array.isArray(g?.devices) && g.devices.some(d => isAutoGeneratedTapIdPm(d) || /#[A-Z0-9]{3,8}$/i.test(String(d || '').trim())));
+        const isUnhealedTapToken = d => {
+            const s = String(d || '').trim();
+            return isInternalAutoTapNodeIdPm(s) || /^(?:•\s*)?t-tap$/i.test(s);
+        };
+        const needsHeal = groups.some(g => Array.isArray(g?.devices) && g.devices.some(d => isUnhealedTapToken(d) || /#[A-Z0-9]{3,8}$/i.test(String(d || '').trim())));
         if (!needsHeal) return groups;
         let pins = [];
         try { pins = getVisibleBranchScadaPinsPm(ownerGroupOpt); } catch (e) { pins = []; }
@@ -3804,7 +3906,7 @@
 
             for (let i = 0; i < nextDevs.length; i++) {
                 const rawDev = String(nextDevs[i] || '').trim();
-                const isTapTok = isAutoGeneratedTapIdPm(rawDev);
+                const isTapTok = isUnhealedTapToken(rawDev);
                 const hashM = rawDev.match(/^(.*)#([A-Z0-9]{3,8})$/i);
                 if (!isTapTok && !hashM) continue;
 
@@ -4102,7 +4204,7 @@
         const fdHidden = document.getElementById('pmFeederInput');
         if (fdHidden) {
             const combinedFeeders = collectUniqueCircuitsFromPmGroups(groups22, groups115).join(', ');
-            if (combinedFeeders || (!groups22.length && !groups115.length)) {
+            if (combinedFeeders) {
                 fdHidden.value = combinedFeeders;
             }
         }
@@ -4357,6 +4459,15 @@
         if (firstInp) firstInp.focus();
     }
 
+    function syncClearedHiddenFeederIfNoCircuitsPm() {
+        const fdHidden = document.getElementById('pmFeederInput');
+        if (!fdHidden) return;
+        const g22 = collectCleanPmEquipGroups('22kV');
+        const g115 = collectCleanPmEquipGroups('115kV');
+        const combined = collectUniqueCircuitsFromPmGroups(g22, g115).join(', ');
+        fdHidden.value = combined;
+    }
+
     function removePmEquipCircuitGroup(voltage, gIdx) {
         const is115 = String(voltage).includes('115');
         const vKey = is115 ? '115kV' : '22kV';
@@ -4371,6 +4482,7 @@
                 activeEquipGroupIdxByVolt[vKey] = Math.max(0, groups.length - 1);
             }
         }
+        syncClearedHiddenFeederIfNoCircuitsPm();
         renderPmEquipChainRows(vKey);
     }
 
@@ -4422,6 +4534,7 @@
         activeEquipGroupIdxByVolt[vKey] = 0;
         const pickerEl = document.getElementById(is115 ? 'pmScadaPicker115kV' : 'pmScadaPicker22kV');
         if (pickerEl) pickerEl.value = '';
+        syncClearedHiddenFeederIfNoCircuitsPm();
         renderPmEquipChainRows(vKey);
         safeToast(`🧹 ล้างข้อมูลวงจรและอุปกรณ์ระบบ ${vKey} แล้ว`);
     }
@@ -4434,6 +4547,7 @@
         if (idx >= 0 && idx < groups.length) {
             groups[idx].circuit = String(rawVal || '').replace(/^(?:\d+\.\s*)?วงจร\s*/i, '');
         }
+        syncClearedHiddenFeederIfNoCircuitsPm();
         updatePmEquipChainsPreviewAndHiddenSync();
     }
 
@@ -4775,12 +4889,21 @@
         }
     }
 
+    function sanitizeCssColorPm(rawCol, fallbackHex = '#10b981') {
+        const s = String(rawCol ?? '').trim();
+        if (!s) return fallbackHex;
+        if (/^#[0-9a-fA-F]{3,8}$/.test(s)) return s;
+        if (/^rgba?\(\s*\d{1,3}\s*,\s*\d{1,3}\s*,\s*\d{1,3}(?:\s*,\s*(?:0|1|0?\.\d+))?\s*\)$/i.test(s)) return s;
+        if (/^[a-zA-Z]{3,20}$/.test(s)) return s;
+        return fallbackHex;
+    }
+
     function buildFormMiniMapScadaNodeIconPm(pin, isTap, is115) {
         const nd = pin.scadaNode || {};
         const rawT = String(nd.t || (isTap ? 'TAP' : 'PIN')).trim().toUpperCase();
         const eqType = rawT === 'CB' ? 'RC' : rawT;
         const st = String(nd.st || 'C').trim().toUpperCase();
-        const ownCol = String(nd.col || (is115 ? '#6366f1' : '#10b981')).trim();
+        const ownCol = sanitizeCssColorPm(nd.col, is115 ? '#6366f1' : '#10b981');
         const isOpen = st === 'O';
         const isFault = st === 'F';
 
@@ -4892,7 +5015,7 @@
             const drawCoords = offsetM ? applyParallelLatLngOffsetPm(item.coords, offsetM) : item.coords;
             const isDead = Boolean(item.edge.off || item.fromPin.scadaNode?.st === 'O');
             const isUg = item.edge.st === 'ug';
-            const lineCol = isDead ? '#ffffff' : (item.edge.col || '#10b981');
+            const lineCol = isDead ? '#ffffff' : sanitizeCssColorPm(item.edge.col, '#10b981');
             const dash = isDead ? '7, 6' : (isUg ? '6, 5' : null);
 
             L.polyline(drawCoords, {
@@ -5040,7 +5163,7 @@
         } catch (e) {}
 
         if (st?.openedLeftDockTemp && typeof window.closeLeftWebBrowser === 'function') {
-            if (st.prevLeftLastUrl) localStorage.setItem('elec_left_browser_last_url', st.prevLeftLastUrl);
+            if (st.prevLeftLastUrl) rawSet('elec_left_browser_last_url', st.prevLeftLastUrl);
             window.closeLeftWebBrowser();
         } else if (st?.prevDockWidth && typeof window.setLeftBrowserWidth === 'function') {
             window.setLeftBrowserWidth(st.prevDockWidth);
@@ -5078,7 +5201,7 @@
         const iframe = document.getElementById('leftBrowserIframe');
         if (!dock || !iframe) return null;
 
-        localStorage.setItem('elec_left_browser_last_url', './page2.html?tab=map');
+        rawSet('elec_left_browser_last_url', './page2.html?tab=map');
         if (typeof window.openLeftWebBrowser === 'function') {
             window.openLeftWebBrowser();
         } else {
@@ -5192,12 +5315,11 @@
             wasTechJobsTab,
             activatedSimByPm: false
         };
-        if (wasFormOpen || wasCalOpen || wasAlertOpen || wasDockHidden) {
-            ensurePmSimReturnFloatingBar(summaryLine);
-        }
+        ensurePmSimReturnFloatingBar(summaryLine);
 
         const scadaWin = await resolveTargetScadaSimulationWindow();
         if (!scadaWin || typeof scadaWin.toggleScadaSimMode !== 'function') {
+            returnFromScadaSimToPmModal();
             safeToast('❌ ไม่สามารถเปิดหน้าต่างผัง SCADA จำลองได้');
             return;
         }
@@ -5205,7 +5327,9 @@
         try {
             if (safeIsAdmin() && typeof scadaWin.onScadaAdminBranchChange === 'function') {
                 const curScadaGrp = normPmGrpRaw(rawGet('elec_app_current_group') || '');
-                if (curScadaGrp !== ownerGrp) scadaWin.onScadaAdminBranchChange(ownerGrp);
+                if (curScadaGrp !== ownerGrp) {
+                    await scadaWin.onScadaAdminBranchChange(ownerGrp);
+                }
             }
         } catch (e) {}
 
@@ -5230,7 +5354,14 @@
             scadaWin.toggleScadaSimMode = wrappedToggleSim;
         }
 
-        const branchPins = getVisibleBranchScadaPinsPm(ownerGrp);
+        let branchPins = getVisibleBranchScadaPinsPm(ownerGrp);
+        if (!branchPins.length) {
+            for (let waitIdx = 0; waitIdx < 8; waitIdx++) {
+                await new Promise(r => setTimeout(r, 120));
+                branchPins = getVisibleBranchScadaPinsPm(ownerGrp);
+                if (branchPins.length > 0) break;
+            }
+        }
         const corridors22 = (simGroups22.length ? simGroups22 : (legacyOnly ? [{ circuit: '', devices: [legacyOnly] }] : []))
             .map((g, idx) => ({
                 label: g.circuit ? `22kV (${idx + 1}.วงจร ${g.circuit})` : `22kV (#${idx + 1})`,
@@ -5382,7 +5513,7 @@
     let currentAnnounceModalItem = null;
     let currentAnnounceStyleMode = 'facebook';
     let pendingRunScanAfterKeySave = false;
-    let directGoogleTileCorsBlocked = false;
+    let directGoogleTileBlockedUntilMs = 0;
 
     async function resolveAvailableVisionModelsPm(apiKey) {
         const keyTag = String(apiKey || '').slice(-10);
@@ -5618,7 +5749,7 @@
 
     function openPublicOutageMapPage(groupNameOpt = null) {
         if (!groupNameOpt && !requirePmTargetBranchForAdmin('เปิดหน้าเว็บแมพเรดาร์แจ้งดับไฟประชาชน')) return;
-        window.open(buildPublicOutageMapShareUrl(groupNameOpt), '_blank');
+        openExternalUrlSafePm(buildPublicOutageMapShareUrl(groupNameOpt), true);
     }
 
     function copyPublicOutageMapLink(groupNameOpt = null) {
@@ -5850,7 +5981,7 @@
         const baseTileUrl = `https://mt${sub}.google.com/vt/lyrs=m&hl=th&x=${tx}&y=${ty}&z=${z}&scale=2`;
         const directUrl = `${baseTileUrl}&_ai=1`;
         const candidates = [];
-        if (!directGoogleTileCorsBlocked) candidates.push({ url: directUrl, isDirect: true });
+        if (Date.now() >= directGoogleTileBlockedUntilMs) candidates.push({ url: directUrl, isDirect: true });
         candidates.push(
             { url: `https://wsrv.nl/?url=${encodeURIComponent(baseTileUrl)}&output=png`, isDirect: false },
             { url: `https://corsproxy.io/?url=${encodeURIComponent(baseTileUrl)}`, isDirect: false },
@@ -5879,7 +6010,7 @@
                     }
                 }
             } catch (e) {
-                if (cand.isDirect && e?.name !== 'AbortError') directGoogleTileCorsBlocked = true;
+                if (cand.isDirect && e?.name !== 'AbortError') directGoogleTileBlockedUntilMs = Date.now() + 5 * 60 * 1000;
             } finally {
                 if (timer) clearTimeout(timer);
             }
@@ -6189,7 +6320,7 @@
     async function queryOverpassPlacesInZone(oz) {
         let areaFilter = '';
         if (oz.t === 'c') {
-            areaFilter = `(around:${Math.max(80, Math.min(5000, oz.r))},${oz.c[0]},${oz.c[1]})`;
+            areaFilter = `(around:${Math.max(20, Math.min(20000, oz.r))},${oz.c[0]},${oz.c[1]})`;
         } else {
             const dedupPts = oz.p.filter((pt, i, arr) => i === 0 || pt[0] !== arr[i - 1][0] || pt[1] !== arr[i - 1][1]);
             const uniqueCoordCount = new Set(dedupPts.map(pt => `${pt[0]},${pt[1]}`)).size;
@@ -6469,7 +6600,7 @@
         const txt = (document.getElementById('pmPublicAnnounceTextarea')?.value || '').trim();
         if (!txt) return;
         copyPmTextSafe(txt, '💬 คัดลอกข้อความและกำลังเปิดแอป LINE...');
-        window.open('https://line.me/R/share?text=' + encodeURIComponent(txt), '_blank');
+        openPmLineShareUrlSafe(txt);
     }
 
     function ensurePmOutageZoneUiInjected() {
@@ -6527,7 +6658,7 @@
                         </div>
                         <div id="pmCircleRadiusControls" class="flex flex-wrap items-center gap-2">
                             <span class="text-[10.5px] text-amber-300 font-extrabold shrink-0">รัศมี: <b id="pmCircleRadiusLabel">300</b> ม.</span>
-                            <input type="range" id="pmCircleRadiusSlider" min="50" max="3000" step="25" value="300" oninput="onPmCircleRadiusInput(this.value)" class="flex-1 min-w-[100px] accent-rose-500 cursor-pointer">
+                            <input type="range" id="pmCircleRadiusSlider" min="20" max="5000" step="20" value="300" oninput="onPmCircleRadiusInput(this.value)" class="flex-1 min-w-[100px] accent-rose-500 cursor-pointer">
                             <div class="flex gap-1 shrink-0">
                                 <button type="button" onclick="onPmCircleRadiusInput(150)" class="px-1.5 py-0.5 rounded bg-slate-800 hover:bg-slate-700 text-[10px]">150ม.</button>
                                 <button type="button" onclick="onPmCircleRadiusInput(300)" class="px-1.5 py-0.5 rounded bg-slate-800 hover:bg-slate-700 text-[10px]">300ม.</button>
@@ -6697,7 +6828,7 @@
         }
         const rLbl = document.getElementById('pmCircleRadiusLabel'), rSld = document.getElementById('pmCircleRadiusSlider');
         if (rLbl) rLbl.textContent = String(tempCircleRadius);
-        if (rSld) rSld.value = String(Math.min(3000, Math.max(50, tempCircleRadius)));
+        if (rSld) rSld.value = String(Math.min(5000, Math.max(20, tempCircleRadius)));
 
         if (formMiniMap) {
             const container = formMiniMap.getContainer();
@@ -6735,12 +6866,12 @@
             });
             const edgeHandle = L.marker([cLat, edgeLon], { icon: edgeIcon, draggable: true, zIndexOffset: 900 }).addTo(formZoneHandlesLayer);
             edgeHandle.on('drag', ev => {
-                const dist = Math.max(30, Math.min(5000, Math.round(formMiniMap.distance(tempCircleCenter, ev.target.getLatLng()))));
+                const dist = Math.max(20, Math.min(20000, Math.round(formMiniMap.distance(tempCircleCenter, ev.target.getLatLng()))));
                 tempCircleRadius = dist;
                 formZoneShapeLayer?.setRadius(dist);
                 const rLbl = document.getElementById('pmCircleRadiusLabel'), rSld = document.getElementById('pmCircleRadiusSlider');
                 if (rLbl) rLbl.textContent = String(dist);
-                if (rSld) rSld.value = String(Math.min(3000, Math.max(50, dist)));
+                if (rSld) rSld.value = String(Math.min(5000, Math.max(20, dist)));
             });
             edgeHandle.on('dragend', () => renderFormZoneOverlay());
         } else if (tempZoneType === 'p' && tempPolyPts.length > 0) {
@@ -6768,8 +6899,18 @@
         }
     }
 
+    function resetMiniMapLassoStatePm() {
+        isLassoDragging = false;
+        lassoRawPts = [];
+        if (lassoPolyline && formMiniMap) {
+            try { formMiniMap.removeLayer(lassoPolyline); } catch (e) {}
+        }
+        lassoPolyline = null;
+    }
+
     async function onTogglePmPublicOutage(checked) {
         tempPubEnabled = Boolean(checked);
+        if (!tempPubEnabled) resetMiniMapLassoStatePm();
         if (tempPubEnabled) {
             if (!isFormMiniMapOpen) await togglePmFormMiniMap(true);
             if (!tempCircleCenter && tempZoneType === 'c') {
@@ -6788,6 +6929,7 @@
     }
 
     function setPmZoneDrawSubMode(mode) {
+        if (mode !== 'poly_lasso') resetMiniMapLassoStatePm();
         pubDrawSubMode = mode;
         tempZoneType = (mode === 'circle') ? 'c' : 'p';
         if (mode === 'circle' && !tempCircleCenter && tempPolyPts.length >= 3) {
@@ -6799,7 +6941,7 @@
     }
 
     function onPmCircleRadiusInput(val) {
-        tempCircleRadius = Math.max(30, Math.min(10000, parseInt(val, 10) || 300));
+        tempCircleRadius = Math.max(20, Math.min(20000, parseInt(val, 10) || 300));
         updatePmZoneDrawToolbarUI();
         renderFormZoneOverlay();
     }
@@ -6916,7 +7058,7 @@
         const reqSeq = ++miniMapSyncSeq;
         if (!isFormMiniMapOpen && isMiniMapFullscreen) togglePmMiniMapFullscreen(false);
         wrap.classList.toggle('hidden', !isFormMiniMapOpen);
-        if (!isFormMiniMapOpen) { syncFormMiniMapMarker(NaN, NaN, false); return; }
+        if (!isFormMiniMapOpen) { resetMiniMapLassoStatePm(); syncFormMiniMapMarker(NaN, NaN, false); return; }
         updatePmZoneDrawToolbarUI();
         if (!(await ensureLeafletReady()) || typeof L === 'undefined' || !isFormMiniMapOpen || reqSeq !== miniMapSyncSeq) return;
         if (!formMiniMap) {
@@ -7010,12 +7152,12 @@
     function onPmScadaEquipPick(pinId) {
         if (!pinId) return;
         try {
-            const target = getVisibleBranchScadaPinsPm().find(p => p?.id === pinId)
-                || JSON.parse(rawGet('elec_labeled_places_list') || '[]').find(p => p?.id === pinId);
+            const visiblePins = getVisibleBranchScadaPinsPm();
+            const target = visiblePins.find(p => p?.id === pinId);
             if (!target) return;
             const volt = classifyScadaPinVoltagePm(target);
             setFormMiniMapPickTarget(volt);
-            appendDeviceCodeToPmChain(volt, getScadaPinPreferredCodePm(target), target);
+            appendDeviceCodeToPmChain(volt, getScadaPinPreferredCodePm(target, visiblePins), target);
             safeToast(`⚡ ดึงพิกัดหมุดจาก "${target.name}" เข้าระบบ ${volt} แล้ว`);
         } catch (e) {}
     }
@@ -7079,6 +7221,7 @@
         sessionModalUploadedIds = [];
         autoPulledCoordPinId = '';
         setFormMiniMapPickTarget('22kV');
+        resetMiniMapLassoStatePm();
         tempPubEnabled = false; tempZoneType = 'c'; tempCircleCenter = null; tempCircleRadius = 300; tempPolyPts = []; pubDrawSubMode = 'circle';
         tempPubPlacesList = [];
         const quickAddInp = document.getElementById('pmMapQuickPlaceAddInput');
@@ -7107,6 +7250,12 @@
             if (!initGroups22.length && !initGroups115.length && parsedChains.legacyOnly) {
                 if (/115/.test(parsedChains.legacyOnly)) initGroups115 = [{ circuit: target.feeder || '', devices: [parsedChains.legacyOnly] }];
                 else initGroups22 = [{ circuit: target.feeder || '', devices: [parsedChains.legacyOnly] }];
+            } else if (!initGroups22.length && !initGroups115.length && target.feeder) {
+                const rawCircuits = String(target.feeder).split(/\s*[,;|]\s*/).map(s => s.trim()).filter(Boolean);
+                rawCircuits.forEach(c => {
+                    if (/115/.test(c)) initGroups115.push({ circuit: c, devices: [] });
+                    else initGroups22.push({ circuit: c, devices: [] });
+                });
             }
             activeEquipGroupIdxByVolt = { '22kV': 0, '115kV': 0 };
             tempEquipGroups22kV = hydrateDraftGroupsFromCleanGroupsPm(initGroups22);
@@ -7229,6 +7378,7 @@
         tempEquipGroups22kV = [makeEmptyPmEquipDraftGroup()]; tempEquipGroups115kV = [makeEmptyPmEquipDraftGroup()]; autoPulledCoordPinId = '';
         tempPubEnabled = false; tempPubPlacesList = [];
         closePmPublicAnnounceModal();
+        resetMiniMapLassoStatePm();
         if (isMiniMapFullscreen) togglePmMiniMapFullscreen(false);
         togglePmFormMiniMap(false);
         document.getElementById('pmPlanFormModal')?.classList.add('hidden');
@@ -7392,7 +7542,7 @@
             const spawnedIso = nextPmUpdatedIso(nowIso);
             const nextSw = normalizePmPrepStatus(plan.switchingStatus) ? 'pending' : '';
             const nextSn = normalizePmPrepStatus(plan.siteNotifyStatus) ? 'pending' : '';
-            pmPlans.push({ ...plan, id: 'pm_' + Date.now() + '_' + Math.random().toString(36).slice(2, 6), ownerGroup: ownerGrp, pub: false, switchingStatus: nextSw, siteNotifyStatus: nextSn, photoIds: normalizePmPhotoIds(plan), date: spawnedNextDate, status: 'pending', alertBaselineAt: getMinuteFloorIso(), createdAt: spawnedIso, completedAt: undefined, completedBy: undefined, spawnedNextCycle: undefined, updatedAt: spawnedIso });
+            pmPlans.push({ ...plan, id: 'pm_' + Date.now() + '_' + Math.random().toString(36).slice(2, 6), ownerGroup: ownerGrp, pub: false, switchingStatus: nextSw, siteNotifyStatus: nextSn, photoIds: [], date: spawnedNextDate, status: 'pending', alertBaselineAt: getMinuteFloorIso(), createdAt: spawnedIso, completedAt: undefined, completedBy: undefined, spawnedNextCycle: undefined, updatedAt: spawnedIso });
         }
         scadaMapRef?.closePopup(); repairMapRef?.closePopup(); calendarMapInstance?.closePopup();
         await savePmPlansAndSync(true, [ownerGrp]);
@@ -7405,8 +7555,7 @@
     // ========================================================================
     function openPmLineShareUrlSafe(text) {
         const lineUrl = 'https://line.me/R/share?text=' + encodeURIComponent(text);
-        const win = window.open(lineUrl, '_blank');
-        if (!win && !(Core && Core.isEmbeddedIframe)) window.location.href = lineUrl;
+        openExternalUrlSafePm(lineUrl, true);
     }
 
     function navigatePmPlanGps(itemId) {
@@ -7431,8 +7580,7 @@
             window.recordEquipmentNavStart({ id: item.id, name: `PM: ${item.title}`, note: item.note || '', ownerGroup: normPmGrp(item.ownerGroup || getActivePmGroup()), lat, lon }, route);
         }
         const mapsUrl = `https://www.google.com/maps/dir/?api=1&destination=${lat.toFixed(6)},${lon.toFixed(6)}&travelmode=driving`;
-        const win = window.open(mapsUrl, '_blank');
-        if (!win && !(Core && Core.isEmbeddedIframe)) window.location.href = mapsUrl;
+        openExternalUrlSafePm(mapsUrl, true);
     }
 
     function buildSinglePmPlanShareTexts(item) {
@@ -7465,27 +7613,319 @@
         return { baseText, textWithLinks: `${baseText}\n${linkLines.join('\n')}` };
     }
 
+    function revokePendingShareObjectUrls() {
+        if (Array.isArray(pendingShareObjectUrls) && pendingShareObjectUrls.length > 0) {
+            pendingShareObjectUrls.forEach(u => { try { URL.revokeObjectURL(u); } catch (e) {} });
+        }
+        pendingShareObjectUrls = [];
+    }
+
+    function computePmPhotoGridLayoutPm(dims, maxCanvasWidth = 1280) {
+        const validDims = (Array.isArray(dims) ? dims : []).map(d => ({
+            width: Math.max(1, Math.round(Number(d?.width) || 800)),
+            height: Math.max(1, Math.round(Number(d?.height) || 600))
+        }));
+        if (!validDims.length) return { canvasWidth: 0, canvasHeight: 0, cells: [] };
+        if (validDims.length === 1) {
+            const d = validDims[0];
+            const scale = Math.min(1, maxCanvasWidth / Math.max(d.width, d.height));
+            const w = Math.max(1, Math.round(d.width * scale));
+            const h = Math.max(1, Math.round(d.height * scale));
+            return { canvasWidth: w, canvasHeight: h, cells: [{ index: 0, x: 0, y: 0, boxW: w, boxH: h, drawX: 0, drawY: 0, drawW: w, drawH: h, label: 'รูปที่ 1' }] };
+        }
+        const pad = 16, gap = 14, canvasW = Math.max(640, Math.round(maxCanvasWidth));
+        const cols = 2, rows = Math.ceil(validDims.length / cols);
+        const cellW = Math.floor((canvasW - pad * 2 - gap * (cols - 1)) / cols);
+        const cellH = Math.round(cellW * 0.78), innerPad = 6;
+        const cells = validDims.map((d, i) => {
+            const row = Math.floor(i / cols), col = i % cols;
+            const isLastOddRow = validDims.length % 2 === 1 && i === validDims.length - 1;
+            const x = isLastOddRow ? Math.round((canvasW - cellW) / 2) : (pad + col * (cellW + gap));
+            const y = pad + row * (cellH + gap);
+            const fit = Math.min((cellW - innerPad * 2) / d.width, (cellH - innerPad * 2) / d.height);
+            const drawW = Math.max(1, Math.round(d.width * fit));
+            const drawH = Math.max(1, Math.round(d.height * fit));
+            return { index: i, x, y, boxW: cellW, boxH: cellH, drawX: x + Math.round((cellW - drawW) / 2), drawY: y + Math.round((cellH - drawH) / 2), drawW, drawH, label: `รูปที่ ${i + 1}` };
+        });
+        return { canvasWidth: canvasW, canvasHeight: pad * 2 + rows * cellH + (rows - 1) * gap, cells };
+    }
+
+    function decodePmBlobToImage(blob) {
+        return new Promise((resolve, reject) => {
+            if (!blob) return reject(new Error('empty_blob'));
+            const objUrl = URL.createObjectURL(blob);
+            const img = new Image();
+            img.onload = () => { try { URL.revokeObjectURL(objUrl); } catch (e) {} resolve(img); };
+            img.onerror = () => { try { URL.revokeObjectURL(objUrl); } catch (e) {} reject(new Error('decode_failed')); };
+            img.src = objUrl;
+        });
+    }
+
+    function canvasToPngBlobAsync(canvas) {
+        return new Promise(resolve => {
+            try {
+                canvas.toBlob(b => resolve(b || null), 'image/png');
+            } catch (e) { resolve(null); }
+        });
+    }
+
+    async function convertPmBlobToPngBlob(blob, maxDim = 1500) {
+        if (!blob) return null;
+        try {
+            const img = await decodePmBlobToImage(blob);
+            const nw = img.naturalWidth || img.width || 800;
+            const nh = img.naturalHeight || img.height || 600;
+            const scale = Math.min(1, maxDim / Math.max(nw, nh));
+            const cw = Math.max(1, Math.round(nw * scale));
+            const ch = Math.max(1, Math.round(nh * scale));
+            const canvas = document.createElement('canvas');
+            canvas.width = cw;
+            canvas.height = ch;
+            const ctx = canvas.getContext('2d');
+            ctx.fillStyle = '#ffffff';
+            ctx.fillRect(0, 0, cw, ch);
+            ctx.drawImage(img, 0, 0, cw, ch);
+            return await canvasToPngBlobAsync(canvas);
+        } catch (e) {
+            return blob.type === 'image/png' ? blob : null;
+        }
+    }
+
+    async function composePmPhotosGridPngBlob(files) {
+        const list = Array.isArray(files) ? files.filter(Boolean) : [];
+        if (!list.length) return null;
+        if (list.length === 1) return convertPmBlobToPngBlob(list[0], 1500);
+        try {
+            const imgs = await Promise.all(list.map(f => decodePmBlobToImage(f)));
+            const dims = imgs.map(im => ({ width: im.naturalWidth || im.width || 800, height: im.naturalHeight || im.height || 600 }));
+            const layout = computePmPhotoGridLayoutPm(dims, 1280);
+            if (!layout.canvasWidth || !layout.canvasHeight) return convertPmBlobToPngBlob(list[0], 1500);
+
+            const canvas = document.createElement('canvas');
+            canvas.width = layout.canvasWidth;
+            canvas.height = layout.canvasHeight;
+            const ctx = canvas.getContext('2d');
+            ctx.fillStyle = '#f1f5f9';
+            ctx.fillRect(0, 0, canvas.width, canvas.height);
+
+            layout.cells.forEach(cell => {
+                const im = imgs[cell.index];
+                if (!im) return;
+                ctx.fillStyle = '#ffffff';
+                ctx.strokeStyle = '#cbd5e1';
+                ctx.lineWidth = 2;
+                ctx.beginPath();
+                if (typeof ctx.roundRect === 'function') ctx.roundRect(cell.x, cell.y, cell.boxW, cell.boxH, 12);
+                else ctx.rect(cell.x, cell.y, cell.boxW, cell.boxH);
+                ctx.fill();
+                ctx.stroke();
+
+                ctx.drawImage(im, cell.drawX, cell.drawY, cell.drawW, cell.drawH);
+
+                // ป้ายกำกับมุมซ้ายบน (รูปที่ 1, รูปที่ 2, ...)
+                ctx.fillStyle = 'rgba(15, 23, 42, 0.78)';
+                ctx.beginPath();
+                if (typeof ctx.roundRect === 'function') ctx.roundRect(cell.x + 10, cell.y + 10, 78, 26, 8);
+                else ctx.rect(cell.x + 10, cell.y + 10, 78, 26);
+                ctx.fill();
+                ctx.fillStyle = '#ffffff';
+                ctx.font = "bold 14px 'Sarabun', sans-serif";
+                ctx.textBaseline = 'middle';
+                ctx.fillText(cell.label, cell.x + 20, cell.y + 23);
+            });
+
+            return await canvasToPngBlobAsync(canvas);
+        } catch (e) {
+            return convertPmBlobToPngBlob(list[0], 1500);
+        }
+    }
+
+    async function writePngBlobToClipboardSafe(pngBlob) {
+        if (!pngBlob || typeof navigator === 'undefined' || !navigator.clipboard || typeof navigator.clipboard.write !== 'function' || typeof ClipboardItem === 'undefined') {
+            return false;
+        }
+        try {
+            const item = new ClipboardItem({ 'image/png': pngBlob });
+            await navigator.clipboard.write([item]);
+            return true;
+        } catch (e) {
+            return false;
+        }
+    }
+
+    function renderPmLineShareModalContent() {
+        injectPmModalsDOM();
+        const modal = document.getElementById('pmLineShareReadyModal');
+        const card = document.getElementById('pmLineShareModalCard');
+        const inner = document.getElementById('pmLineShareModalInner');
+        const payload = pendingShareFilesPayload;
+        if (!modal || !inner || !payload) return;
+
+        const fileCount = Array.isArray(payload.files) ? payload.files.length : (Array.isArray(payload.pIds) ? payload.pIds.length : 0);
+        const safeBasePreview = safeEscHtml(payload.baseText || '');
+
+        if (payload.mode === 'pc_helper') {
+            if (card) { card.classList.remove('max-w-sm', 'max-w-md'); card.classList.add('max-w-lg'); }
+            const thumbsHtml = (Array.isArray(payload.previewUrls) && payload.previewUrls.length > 0)
+                ? `<div class="grid ${payload.previewUrls.length === 1 ? 'grid-cols-1' : (payload.previewUrls.length === 2 ? 'grid-cols-2' : 'grid-cols-3')} gap-2 bg-slate-50 p-2 rounded-2xl border border-slate-200">
+                    ${payload.previewUrls.map((u, idx) => `
+                        <div class="bg-white rounded-xl border border-slate-200 p-1.5 flex flex-col items-center gap-1.5 shadow-sm">
+                            <img src="${safeEscHtml(u)}" alt="รูปแผนงานที่ ${idx + 1}" draggable="true" class="w-full h-24 object-contain rounded-lg bg-slate-900/5 cursor-grab" title="ลากรูปนี้ไปปล่อยในแชท LINE PC ได้เลย">
+                            ${payload.previewUrls.length > 1 && payload.ready ? `<button type="button" onclick="copySinglePendingPmPhotoToClipboard(${idx})" class="w-full bg-indigo-50 hover:bg-indigo-100 text-indigo-700 border border-indigo-200 font-bold py-1 px-2 rounded-lg text-[10.5px] transition">📋 คัดลอกเฉพาะรูป ${idx + 1}</button>` : `<span class="text-[10px] font-bold text-slate-500">รูปที่ ${idx + 1} (ลากวางได้)</span>`}
+                        </div>
+                    `).join('')}
+                   </div>`
+                : `<div class="py-4 px-3 bg-slate-50 rounded-2xl border border-slate-200 text-xs font-bold text-slate-500">⏳ กำลังดึงรูปภาพความละเอียดสูง (${fileCount} รูป)...</div>`;
+
+            const imgBtnDisabled = !payload.ready || !payload.combinedPngBlob;
+            const imgBtnLabel = !payload.ready
+                ? `⏳ กำลังเตรียมไฟล์รูปภาพจริง (${fileCount} รูป)...`
+                : (payload.copiedImageDone
+                    ? `✅ คัดลอกรูปจริงแล้ว! สลับไปกด Ctrl+V ในห้อง LINE PC ได้เลย`
+                    : (fileCount > 1
+                        ? `🖼️ 1. คัดลอกรูปภาพจริง (รวมครบ ${fileCount} รูปในภาพเดียว) — กด Ctrl+V ใน LINE PC`
+                        : `🖼️ 1. คัดลอกรูปภาพจริง (1 รูป) — กด Ctrl+V ใน LINE PC`));
+            const imgBtnCls = imgBtnDisabled
+                ? 'bg-slate-300 text-slate-600 cursor-wait'
+                : (payload.copiedImageDone
+                    ? 'bg-emerald-600 hover:bg-emerald-700 text-white ring-2 ring-emerald-300'
+                    : 'bg-[#00B900] hover:bg-[#009900] text-white');
+
+            const txtBtnLabel = payload.copiedTextDone
+                ? `✅ คัดลอกข้อความแล้ว! สลับไปกด Ctrl+V ส่งตามใน LINE PC ได้เลย`
+                : `📋 2. คัดลอกข้อความแผนงาน + พิกัด Maps — กด Ctrl+V ต่อทันที`;
+            const txtBtnCls = payload.copiedTextDone
+                ? 'bg-emerald-600 hover:bg-emerald-700 text-white ring-2 ring-emerald-300'
+                : (payload.copiedImageDone
+                    ? 'bg-blue-600 hover:bg-blue-700 text-white ring-4 ring-amber-300'
+                    : 'bg-blue-600 hover:bg-blue-700 text-white');
+
+            inner.innerHTML = `
+                <div class="flex items-center justify-between gap-2">
+                    <span class="inline-flex items-center gap-1.5 bg-emerald-50 text-emerald-800 border border-emerald-200 px-3 py-1 rounded-full text-[11px] font-extrabold">💻 โหมดส่งเข้าโปรแกรม LINE PC</span>
+                    <button type="button" onclick="closePmLineShareReadyModal()" aria-label="ปิดหน้าต่างแชร์ LINE" class="w-7 h-7 rounded-full bg-slate-100 hover:bg-slate-200 text-slate-600 font-extrabold text-sm leading-none flex items-center justify-center">&times;</button>
+                </div>
+                <div class="text-left space-y-1">
+                    <h4 class="font-extrabold text-slate-900 text-sm">ส่งรูปภาพจริง (${fileCount} รูป) + ข้อความเข้ากลุ่ม LINE</h4>
+                    <p class="text-[11.5px] text-slate-600 leading-relaxed">คลิกปุ่ม <b>1</b> แล้วกด <b>Ctrl+V</b> ในแชท LINE PC เพื่อส่งรูปจริง จากนั้นคลิกปุ่ม <b>2</b> แล้วกด <b>Ctrl+V</b> ส่งข้อความตามได้เลยครับ</p>
+                </div>
+                ${thumbsHtml}
+                <div class="space-y-2 pt-0.5">
+                    <button type="button" id="pmPcCopyImageBtn" ${imgBtnDisabled ? 'disabled' : ''} onclick="copyPendingPmCombinedImageToClipboard()" class="w-full ${imgBtnCls} font-extrabold py-2.5 px-3 rounded-xl text-xs shadow-md transition">${imgBtnLabel}</button>
+                    <button type="button" id="pmPcCopyTextBtn" onclick="copyPendingPmLineTextForPc()" class="w-full ${txtBtnCls} font-extrabold py-2.5 px-3 rounded-xl text-xs shadow-md transition">${txtBtnLabel}</button>
+                </div>
+                <div class="text-left bg-slate-50 border border-slate-200 rounded-xl p-2.5 max-h-28 overflow-y-auto">
+                    <div class="text-[10px] font-extrabold text-slate-400 mb-1">ตัวอย่างข้อความที่จะส่ง:</div>
+                    <pre class="text-[11px] text-slate-700 whitespace-pre-wrap font-sans leading-relaxed m-0">${safeBasePreview}</pre>
+                </div>
+                <div class="flex flex-wrap items-center justify-between gap-2 pt-1 border-t border-slate-100">
+                    <button type="button" onclick="downloadPendingPmSharePhotos(false)" ${!payload.ready ? 'disabled' : ''} class="flex-1 bg-slate-100 hover:bg-slate-200 text-slate-700 font-bold py-2 px-2.5 rounded-xl text-[11px]">💾 บันทึกรูปลงเครื่อง</button>
+                    <button type="button" onclick="fallbackPendingPmLineTextOnly()" class="flex-1 bg-slate-100 hover:bg-slate-200 text-slate-700 font-bold py-2 px-2.5 rounded-xl text-[11px]">🌐 แชร์ข้อความ+ลิงก์ผ่าน LINE</button>
+                    <button type="button" onclick="closePmLineShareReadyModal()" class="px-3.5 bg-slate-200 hover:bg-slate-300 text-slate-700 font-bold py-2 rounded-xl text-[11px]">ปิด</button>
+                </div>`;
+            modal.classList.remove('hidden');
+            return;
+        }
+
+        if (card) { card.classList.remove('max-w-lg'); card.classList.add('max-w-md'); }
+
+        if (payload.mode === 'mobile_step2') {
+            inner.innerHTML = `
+                <div class="flex items-center justify-center gap-1.5 text-[11px] font-extrabold">
+                    <span class="bg-emerald-100 text-emerald-800 px-2.5 py-1 rounded-full">✅ 1. ส่งรูปแล้ว (${fileCount} รูป)</span>
+                    <span class="text-slate-400">➔</span>
+                    <span class="bg-[#00B900] text-white px-2.5 py-1 rounded-full shadow-sm">💬 2. ส่งข้อความตาม</span>
+                </div>
+                <h4 class="font-extrabold text-slate-900 text-sm pt-0.5">${payload.step2Opened ? '✅ เปิดแอป LINE ส่งข้อความแล้ว!' : 'จังหวะที่ 2: แตะส่งข้อความตามเข้ากลุ่ม LINE เดิม'}</h4>
+                <p class="text-xs text-slate-600 leading-relaxed">แตะปุ่มสีเขียวด้านล่างเพื่อส่ง<b>รายละเอียดแผนงานและลิงก์พิกัด Maps</b> ตามเข้ากลุ่ม LINE เดียวกันทันทีโดยไม่ต้องกดวางเองครับ</p>
+                <div class="text-left bg-slate-50 border border-slate-200 rounded-xl p-2.5 max-h-28 overflow-y-auto">
+                    <pre class="text-[11px] text-slate-700 whitespace-pre-wrap font-sans leading-relaxed m-0">${safeBasePreview}</pre>
+                </div>
+                <div class="space-y-2 pt-1">
+                    <button type="button" id="pmMobileStep2SendTextBtn" onclick="sendPendingPmLineStep2Text()" class="w-full bg-[#00B900] hover:bg-[#009900] text-white font-extrabold py-3 px-3 rounded-xl text-xs shadow-lg ring-2 ring-emerald-200">💬 แตะส่งข้อความแผนงานเข้ากลุ่ม LINE ทันที</button>
+                    <div class="flex gap-2">
+                        <button type="button" onclick="copyPendingPmLineTextOnly()" class="flex-1 bg-blue-50 hover:bg-blue-100 text-blue-700 border border-blue-200 font-bold py-2 rounded-xl text-[11px]">📋 คัดลอกข้อความซ้ำ</button>
+                        <button type="button" onclick="confirmPendingPmLineFileShare()" class="flex-1 bg-slate-100 hover:bg-slate-200 text-slate-700 font-bold py-2 rounded-xl text-[11px]">📸 ส่งรูปซ้ำ</button>
+                        <button type="button" onclick="closePmLineShareReadyModal()" class="px-3.5 bg-slate-200 hover:bg-slate-300 text-slate-700 font-bold py-2 rounded-xl text-[11px]">เสร็จสิ้น</button>
+                    </div>
+                </div>`;
+            modal.classList.remove('hidden');
+            return;
+        }
+
+        // Default: mobile_step1 (จังหวะที่ 1/2 ส่งรูปภาพก่อน แล้วเด้งเข้าจังหวะที่ 2 ต่อเนื่องอัตโนมัติ)
+        const isStep1Loading = payload.ready === false;
+        const step1BtnCls = isStep1Loading
+            ? 'bg-slate-300 text-slate-600 cursor-wait'
+            : 'bg-[#00B900] hover:bg-[#009900] text-white shadow-lg';
+        const step1BtnTxt = isStep1Loading
+            ? `⏳ กำลังเตรียมไฟล์รูปภาพจริง (${fileCount} รูป)...`
+            : `📸 จังหวะที่ 1: แตะเลือกกลุ่ม LINE เพื่อส่งรูปภาพ`;
+        inner.innerHTML = `
+            <div class="flex items-center justify-center gap-1.5 text-[11px] font-extrabold">
+                <span class="bg-[#00B900] text-white px-2.5 py-1 rounded-full shadow-sm">📸 1. ส่งรูป (${fileCount} รูป)</span>
+                <span class="text-slate-400">➔</span>
+                <span class="bg-slate-100 text-slate-500 px-2.5 py-1 rounded-full">💬 2. ส่งข้อความตาม</span>
+            </div>
+            <h4 class="font-extrabold text-slate-900 text-sm pt-0.5">${isStep1Loading ? `กำลังเตรียมรูปภาพ (${fileCount} รูป)...` : `จังหวะที่ 1: แตะส่งรูปภาพ (${fileCount} รูป) เข้ากลุ่ม LINE`}</h4>
+            <p id="pmLineShareReadyDesc" class="text-xs text-slate-600 leading-relaxed">แตะปุ่มสีเขียวเพื่อเลือกกลุ่ม <b>LINE</b> ส่งรูปภาพก่อน พอกลับมาหน้านี้จะมีปุ่มส่งข้อความตามเข้ากลุ่มเดิมต่อทันทีครับ</p>
+            <div class="space-y-2 pt-1">
+                <button type="button" id="pmMobileStep1SendPhotoBtn" ${isStep1Loading ? 'disabled' : ''} onclick="confirmPendingPmLineFileShare()" class="w-full ${step1BtnCls} font-extrabold py-3 px-3 rounded-xl text-xs transition">${step1BtnTxt}</button>
+                <div class="flex gap-2">
+                    <button type="button" onclick="fallbackPendingPmLineTextOnly()" class="flex-1 bg-slate-100 hover:bg-slate-200 text-slate-700 font-bold py-2 rounded-xl text-[11px]">ส่งเฉพาะข้อความ+ลิงก์</button>
+                    <button type="button" onclick="closePmLineShareReadyModal()" class="px-4 bg-slate-100 hover:bg-slate-200 text-slate-500 font-bold py-2 rounded-xl text-[11px]">ยกเลิก</button>
+                </div>
+            </div>`;
+        modal.classList.remove('hidden');
+    }
+
     function closePmLineShareReadyModal() {
+        isSharingToLineBusy = false;
+        revokePendingShareObjectUrls();
         pendingShareFilesPayload = null;
         document.getElementById('pmLineShareReadyModal')?.classList.add('hidden');
     }
 
     async function confirmPendingPmLineFileShare() {
         const payload = pendingShareFilesPayload;
-        closePmLineShareReadyModal();
-        if (!payload || !Array.isArray(payload.files) || !payload.files.length) return;
+        if (!payload || !Array.isArray(payload.files) || !payload.files.length) {
+            closePmLineShareReadyModal();
+            return;
+        }
         copyPmTextSafe(payload.baseText);
         try {
-            const shareData = navigator.canShare({ files: payload.files, text: payload.baseText })
+            const shareData = (typeof navigator.canShare === 'function' && navigator.canShare({ files: payload.files, text: payload.baseText }))
                 ? { files: payload.files, text: payload.baseText }
                 : { files: payload.files };
             await navigator.share(shareData);
-            safeToast('📋 ส่งรูปสำเร็จ! ข้อความอยู่ในคลิปบอร์ดแล้ว กดวางในห้อง LINE ได้เลยครับ');
+            if (pendingShareFilesPayload === payload) {
+                payload.mode = 'mobile_step2';
+                payload.step2Opened = false;
+                renderPmLineShareModalContent();
+                safeToast('✅ ส่งรูปแล้ว! แตะปุ่มจังหวะที่ 2 เพื่อส่งข้อความตามเข้ากลุ่ม LINE ได้เลยครับ');
+            }
         } catch (err) {
             if (err && err.name === 'AbortError') return;
+            closePmLineShareReadyModal();
             copyPmTextSafe(payload.textWithLinks);
             openPmLineShareUrlSafe(payload.textWithLinks);
         }
+    }
+
+    function sendPendingPmLineStep2Text() {
+        const payload = pendingShareFilesPayload;
+        if (!payload) return;
+        const msg = payload.baseText || payload.textWithLinks || '';
+        copyPmTextSafe(msg, '💬 กำลังเปิดแอป LINE เพื่อส่งข้อความตามเข้ากลุ่ม...');
+        payload.step2Opened = true;
+        renderPmLineShareModalContent();
+        openPmLineShareUrlSafe(msg);
+    }
+
+    function copyPendingPmLineTextOnly() {
+        const payload = pendingShareFilesPayload;
+        if (!payload) return;
+        copyPmTextSafe(payload.baseText || payload.textWithLinks || '', '📋 คัดลอกข้อความแผนงานแล้ว! กดวางในห้อง LINE ได้เลยครับ');
     }
 
     function fallbackPendingPmLineTextOnly() {
@@ -7496,43 +7936,219 @@
         openPmLineShareUrlSafe(payload.textWithLinks);
     }
 
+    async function copyPendingPmCombinedImageToClipboard() {
+        const payload = pendingShareFilesPayload;
+        if (!payload || !payload.combinedPngBlob) return;
+        const ok = await writePngBlobToClipboardSafe(payload.combinedPngBlob);
+        if (ok) {
+            payload.copiedImageDone = true;
+            renderPmLineShareModalContent();
+            safeToast('🖼️ คัดลอกรูปภาพจริงเข้าคลิปบอร์ดแล้ว! สลับไปกด Ctrl+V ในห้อง LINE PC ได้เลยครับ');
+        } else {
+            downloadPendingPmSharePhotos(true);
+            safeToast('💾 เบราว์เซอร์จำกัดคลิปบอร์ดรูปภาพ จึงดาวน์โหลดไฟล์รูปลงเครื่องให้แทนแล้วครับ');
+        }
+    }
+
+    async function copySinglePendingPmPhotoToClipboard(idx) {
+        const payload = pendingShareFilesPayload;
+        const pngBlob = payload?.singlePngBlobs?.[idx];
+        if (!pngBlob) return;
+        const ok = await writePngBlobToClipboardSafe(pngBlob);
+        if (ok) {
+            payload.copiedImageDone = true;
+            renderPmLineShareModalContent();
+            safeToast(`🖼️ คัดลอกรูปที่ ${idx + 1} แล้ว! กด Ctrl+V วางในช่องแชท LINE PC ได้เลยครับ`);
+        } else {
+            safeToast('⚠️ เบราว์เซอร์ไม่รองรับการคัดลอกรูปเข้าคลิปบอร์ด กรุณากดปุ่มบันทึกรูปลงเครื่องแทนครับ');
+        }
+    }
+
+    function copyPendingPmLineTextForPc() {
+        const payload = pendingShareFilesPayload;
+        if (!payload) return;
+        copyPmTextSafe(payload.baseText || payload.textWithLinks || '', '📋 คัดลอกข้อความแผนงานแล้ว! สลับไปกด Ctrl+V ส่งตามในห้อง LINE PC ได้เลยครับ');
+        payload.copiedTextDone = true;
+        renderPmLineShareModalContent();
+    }
+
+    function downloadPendingPmSharePhotos(combinedOnly = false) {
+        const payload = pendingShareFilesPayload;
+        if (!payload) return;
+        const triggerDl = (blob, filename) => {
+            if (!blob) return;
+            const u = URL.createObjectURL(blob);
+            const a = document.createElement('a');
+            a.href = u;
+            a.download = filename;
+            document.body.appendChild(a);
+            a.click();
+            document.body.removeChild(a);
+            setTimeout(() => { try { URL.revokeObjectURL(u); } catch (e) {} }, 4000);
+        };
+        if (combinedOnly && payload.combinedPngBlob) {
+            triggerDl(payload.combinedPngBlob, `PEA_PM_Photos_${getTodayIso()}.png`);
+            return;
+        }
+        if (Array.isArray(payload.files) && payload.files.length > 0) {
+            payload.files.forEach((f, idx) => triggerDl(f, f.name || `PEA_PM_${idx + 1}.jpg`));
+            safeToast(`💾 ดาวน์โหลดรูปภาพ ${payload.files.length} ไฟล์ลงเครื่องแล้ว`);
+        } else if (payload.combinedPngBlob) {
+            triggerDl(payload.combinedPngBlob, `PEA_PM_Photos_${getTodayIso()}.png`);
+        }
+    }
+
+    async function openPcPmLineShareHelperModal(item, pIds, itemGrp, baseText, textWithLinks) {
+        if (isSharingToLineBusy) return;
+        isSharingToLineBusy = true;
+        revokePendingShareObjectUrls();
+
+        const fallbackThumbUrls = pIds.map(fid => getPmPhotoThumbUrl(fid, 800));
+        const payload = {
+            mode: 'pc_helper',
+            ready: false,
+            pIds,
+            files: [],
+            previewUrls: fallbackThumbUrls,
+            combinedPngBlob: null,
+            singlePngBlobs: [],
+            baseText,
+            textWithLinks,
+            copiedImageDone: false,
+            copiedTextDone: false
+        };
+        pendingShareFilesPayload = payload;
+        renderPmLineShareModalContent();
+
+        try {
+            const files = await fetchPmPhotoFilesForShare(pIds, itemGrp);
+            if (pendingShareFilesPayload !== payload) return;
+            if (files.length > 0) {
+                const objUrls = files.map(f => URL.createObjectURL(f));
+                pendingShareObjectUrls = objUrls;
+                const [combinedPngBlob, singlePngBlobs] = await Promise.all([
+                    composePmPhotosGridPngBlob(files),
+                    Promise.all(files.map(f => convertPmBlobToPngBlob(f, 1500)))
+                ]);
+                if (pendingShareFilesPayload !== payload) return;
+                payload.files = files;
+                payload.previewUrls = objUrls;
+                payload.combinedPngBlob = combinedPngBlob;
+                payload.singlePngBlobs = singlePngBlobs;
+                payload.ready = Boolean(combinedPngBlob);
+                renderPmLineShareModalContent();
+            } else {
+                closePmLineShareReadyModal();
+                copyPmTextSafe(textWithLinks, '💬 ดึงไฟล์รูปตรงไม่ได้ จึงคัดลอกข้อความพร้อมลิงก์รูป Drive และเปิด LINE แทนครับ');
+                openPmLineShareUrlSafe(textWithLinks);
+            }
+        } finally {
+            isSharingToLineBusy = false;
+        }
+    }
+
+    function tryBuildCachedPmPhotoFilesSync(photoIds) {
+        const cleanIds = normalizePmPhotoIds(photoIds);
+        if (!cleanIds.length) return null;
+        const files = [];
+        for (let idx = 0; idx < cleanIds.length; idx++) {
+            const fid = cleanIds[idx];
+            if (!pmPhotoBlobCache.has(fid)) return null;
+            const b = pmPhotoBlobCache.get(fid);
+            if (!b) return null;
+            const ext = String(b.type || '').includes('png') ? 'png' : 'jpg';
+            try {
+                files.push(new File([b], `PEA_PM_${idx + 1}.${ext}`, { type: b.type || 'image/jpeg' }));
+            } catch (e) {
+                return null;
+            }
+        }
+        return files.length === cleanIds.length ? files : null;
+    }
+
     async function shareSinglePmPlanToLine(itemId) {
         const item = getAllVisibleCalendarItems().find(x => x.id === itemId); if (!item) return;
         const { baseText, textWithLinks } = buildSinglePmPlanShareTexts(item);
         const pIds = normalizePmPhotoIds(item);
         const itemGrp = normPmGrp(item.ownerGroup || getActivePmGroup());
 
-        if (!pIds.length || !isMobileFileSharePreferred()) {
-            copyPmTextSafe(textWithLinks, '💬 คัดลอกแผนงานและกำลังเปิดแอป LINE...');
-            openPmLineShareUrlSafe(textWithLinks);
+        if (!pIds.length) {
+            copyPmTextSafe(baseText, '💬 คัดลอกแผนงานและกำลังเปิดแอป LINE...');
+            openPmLineShareUrlSafe(baseText);
             return;
         }
 
+        // โหมดคอมพิวเตอร์ (PC): เปิดหน้าต่างช่วยคัดลอกรูปจริง (ClipboardItem PNG) + ข้อความวางใน LINE PC ได้ทันที
+        if (!isMobileFileSharePreferred()) {
+            return openPcPmLineShareHelperModal(item, pIds, itemGrp, baseText, textWithLinks);
+        }
+
+        // โหมดมือถือ (2 จังหวะต่อเนื่อง): หากรูปอยู่ในแคชพร้อมแล้ว ยิง navigator.share ทันทีใน User Gesture เดิม
         if (isSharingToLineBusy) return;
         isSharingToLineBusy = true;
+        revokePendingShareObjectUrls();
         copyPmTextSafe(baseText);
-        safeToast(`⏳ กำลังเตรียมรูปภาพ ${pIds.length} รูป ส่งเข้า LINE (คัดลอกข้อความให้แล้ว)...`);
+
+        const syncCachedFiles = tryBuildCachedPmPhotoFilesSync(pIds);
+        if (syncCachedFiles && syncCachedFiles.length > 0 && typeof navigator.canShare === 'function' && navigator.canShare({ files: syncCachedFiles })) {
+            const payload = {
+                mode: 'mobile_step1',
+                ready: true,
+                files: syncCachedFiles,
+                pIds,
+                baseText,
+                textWithLinks,
+                step2Opened: false
+            };
+            pendingShareFilesPayload = payload;
+            const shareData = navigator.canShare({ files: syncCachedFiles, text: baseText })
+                ? { files: syncCachedFiles, text: baseText }
+                : { files: syncCachedFiles };
+            try {
+                await navigator.share(shareData);
+                if (pendingShareFilesPayload === payload) {
+                    payload.mode = 'mobile_step2';
+                    renderPmLineShareModalContent();
+                    safeToast('✅ ส่งรูปแล้ว! แตะปุ่มสีเขียวเพื่อส่งข้อความตามเข้ากลุ่ม LINE ได้เลยครับ');
+                }
+                return;
+            } catch (shareErr) {
+                if (shareErr && shareErr.name === 'AbortError') {
+                    closePmLineShareReadyModal();
+                    return;
+                }
+                payload.mode = 'mobile_step1';
+                renderPmLineShareModalContent();
+                return;
+            } finally {
+                isSharingToLineBusy = false;
+            }
+        }
+
+        // หากรูปยังไม่อยู่ในแคช ให้เปิดหน้าต่างจังหวะที่ 1 รอโหลดทันที เพื่อไม่ให้เสีย User Gesture ตอนแตะปุ่มส่งรูปบน iOS/Android
+        const asyncPayload = {
+            mode: 'mobile_step1',
+            ready: false,
+            files: [],
+            pIds,
+            baseText,
+            textWithLinks,
+            step2Opened: false
+        };
+        pendingShareFilesPayload = asyncPayload;
+        renderPmLineShareModalContent();
 
         try {
             const files = await fetchPmPhotoFilesForShare(pIds, itemGrp);
+            if (pendingShareFilesPayload !== asyncPayload) return;
             if (files.length > 0 && typeof navigator.canShare === 'function' && navigator.canShare({ files })) {
-                const shareData = navigator.canShare({ files, text: baseText })
-                    ? { files, text: baseText }
-                    : { files };
-                try {
-                    await navigator.share(shareData);
-                    safeToast('📋 คัดลอกข้อความไว้แล้ว! หลังส่งรูป กดวางข้อความในห้อง LINE ได้เลยครับ');
-                    return;
-                } catch (shareErr) {
-                    if (shareErr && shareErr.name === 'AbortError') return;
-                    injectPmModalsDOM();
-                    pendingShareFilesPayload = { files, baseText, textWithLinks };
-                    const descEl = document.getElementById('pmLineShareReadyDesc');
-                    if (descEl) descEl.innerHTML = `เตรียมรูปภาพครบ <b>${files.length} รูป</b> และ<b>คัดลอกข้อความไว้แล้ว</b> แตะปุ่มสีเขียวเพื่อเลือกห้อง <b>LINE</b> ส่งรูป แล้วกดวางข้อความต่อได้เลยครับ`;
-                    document.getElementById('pmLineShareReadyModal')?.classList.remove('hidden');
-                    return;
-                }
+                asyncPayload.files = files;
+                asyncPayload.ready = true;
+                renderPmLineShareModalContent();
+                safeToast('✅ เตรียมรูปเสร็จแล้ว! แตะปุ่มสีเขียวเพื่อเลือกกลุ่ม LINE ส่งรูปได้เลยครับ');
+                return;
             }
+            closePmLineShareReadyModal();
             copyPmTextSafe(textWithLinks, '💬 คัดลอกแผนงานพร้อมลิงก์รูปแล้ว กำลังเปิด LINE...');
             openPmLineShareUrlSafe(textWithLinks);
         } finally {
@@ -7543,7 +8159,7 @@
     async function shareDailyOrAlertSummaryToLine() {
         const alerts = getAlertCandidatesForToday(), list = alerts.length > 0 ? alerts : getAllVisibleCalendarItems().filter(i => i.date === selectedDateIso);
         if (!list.length) { safeToast('⚠️ ไม่มีรายการแผนงานสำหรับส่งสรุปเข้า LINE'); return; }
-        if (list.length === 1 && normalizePmPhotoIds(list[0]).length > 0 && isMobileFileSharePreferred()) {
+        if (list.length === 1 && normalizePmPhotoIds(list[0]).length > 0) {
             return shareSinglePmPlanToLine(list[0].id);
         }
         const scopeTxt = getActivePmScopeLabel();
@@ -7556,7 +8172,9 @@
             const prepTxt = formatPmPrepSummaryText(it);
             const prepLine = prepTxt ? `\n   🔌 ${prepTxt}` : '';
             const eqSummary = formatPmAllEquipSummaryText(it);
-            const eqLine = eqSummary ? `\n   ⚡ ${eqSummary}${it.feeder ? ` (วงจร ${it.feeder})` : ''}` : '';
+            const eqLine = eqSummary
+                ? `\n   ⚡ ${eqSummary}${(it.feeder && !/วงจร/.test(eqSummary)) ? ` (วงจร ${it.feeder})` : ''}`
+                : (it.feeder ? `\n   🔌 วงจร ${it.feeder}` : '');
             const gps = (!isNaN(parseFloat(it.lat)) && !isNaN(parseFloat(it.lon))) ? `\n   📍 https://www.google.com/maps?q=${Number(it.lat).toFixed(6)},${Number(it.lon).toFixed(6)}` : '';
             const pics = pIds.length > 0 ? `\n   🖼️ รูป (${pIds.length}): ${pIds.map(fid => getPmPhotoDriveViewUrl(fid)).join(' , ')}` : '';
             return `${idx + 1}. ${gPrefix}${dTag}${cat.icon} ${it.title} (${formatThaiDateShort(it.date)})${prepLine}${eqLine}${gps}${pics}`;
@@ -7564,6 +8182,12 @@
         const full = `${hdr}\n━━━━━━━━━━━━━━━━━━\n${body}`;
         copyPmTextSafe(full, '💬 คัดลอกสรุปแผนงานและกำลังเปิด LINE...');
         openPmLineShareUrlSafe(full);
+    }
+
+    function sanitizeSpreadsheetCellPm(val) {
+        const s = String(val ?? '');
+        if (!s || s === '-') return s;
+        return /^[=+\-@]/.test(s.trimStart()) ? `'${s}` : s;
     }
 
     async function exportPmPlansToExcel() {
@@ -7577,7 +8201,28 @@
             const swLbl = getPmSwitchingStatusLabel(it.switchingStatus) || '-';
             const snLbl = getPmSiteNotifyStatusLabel(it.siteNotifyStatus) || '-';
             const ch = getPlanEquipChains(it);
-            return [String(i + 1), normPmGrp(it.ownerGroup || myGrp), formatThaiDateShort(it.date), it.timeSlot || '-', getCategoryMeta(it.category).name, it.title || '-', swLbl, snLbl, getPlanEffectiveAlertConfig(it).badgeLabel, String(it.notifyDaysBefore ?? 3), ch.txt22 || '-', ch.txt115 || '-', formatPmAllEquipSummaryText(it) || '-', it.feeder || '-', it.note || '-', it.pubPlaces || '-', it.status === 'done' ? 'เสร็จสิ้นแล้ว' : 'รอดำเนินการ', it.completedBy || '-', (!isNaN(parseFloat(it.lat)) && !isNaN(parseFloat(it.lon))) ? `https://www.google.com/maps?q=${Number(it.lat).toFixed(6)},${Number(it.lon).toFixed(6)}` : '-', pIds.length > 0 ? pIds.map(fid => getPmPhotoDriveViewUrl(fid)).join(' | ') : '-'];
+            return [
+                String(i + 1),
+                sanitizeSpreadsheetCellPm(normPmGrp(it.ownerGroup || myGrp)),
+                formatThaiDateShort(it.date),
+                sanitizeSpreadsheetCellPm(it.timeSlot || '-'),
+                getCategoryMeta(it.category).name,
+                sanitizeSpreadsheetCellPm(it.title || '-'),
+                swLbl,
+                snLbl,
+                getPlanEffectiveAlertConfig(it).badgeLabel,
+                String(it.notifyDaysBefore ?? 3),
+                sanitizeSpreadsheetCellPm(ch.txt22 || '-'),
+                sanitizeSpreadsheetCellPm(ch.txt115 || '-'),
+                sanitizeSpreadsheetCellPm(formatPmAllEquipSummaryText(it) || '-'),
+                sanitizeSpreadsheetCellPm(it.feeder || '-'),
+                sanitizeSpreadsheetCellPm(it.note || '-'),
+                sanitizeSpreadsheetCellPm(it.pubPlaces || '-'),
+                it.status === 'done' ? 'เสร็จสิ้นแล้ว' : 'รอดำเนินการ',
+                sanitizeSpreadsheetCellPm(it.completedBy || '-'),
+                (!isNaN(parseFloat(it.lat)) && !isNaN(parseFloat(it.lon))) ? `https://www.google.com/maps?q=${Number(it.lat).toFixed(6)},${Number(it.lon).toFixed(6)}` : '-',
+                pIds.length > 0 ? pIds.map(fid => getPmPhotoDriveViewUrl(fid)).join(' | ') : '-'
+            ];
         });
         if ((await loadPmXlsxSafe()) && typeof XLSX !== 'undefined') {
             const wb = XLSX.utils.book_new(), ws = XLSX.utils.aoa_to_sheet([headers, ...rows]);
@@ -7599,10 +8244,10 @@
         if (repHint) { repHint.textContent = isPmRepeatEveryMin ? '🔊 เตือนซ้ำทุก 1 นาที จนกว่าจะกดรับทราบ' : '🔔 โหมดเตือนครั้งเดียวต่อรอบเวลา (ปิดเตือนซ้ำ)'; repHint.className = isPmRepeatEveryMin ? 'font-extrabold text-rose-700' : 'font-semibold text-slate-600'; }
         const permBtn = document.getElementById('pmNotifPermBtn'); if (permBtn && 'Notification' in window) permBtn.textContent = Notification.permission === 'granted' ? '📲 แจ้งเตือน: เปิดแล้ว' : '📲 แจ้งเตือนเครื่อง';
     }
-    function togglePmSoundSetting() { ensurePmAudioUnlocked(); isPmSoundEnabled = !isPmSoundEnabled; localStorage.setItem(PM_SOUND_KEY, String(isPmSoundEnabled)); updatePmSoundAndNotifButtonsUI(); if (isPmSoundEnabled) playPmAlertChime(false); safeToast(isPmSoundEnabled ? '🔔 เปิดเสียงเตือนแผนงานแล้ว' : '🔕 ปิดเสียงเตือนแผนงานแล้ว'); }
+    function togglePmSoundSetting() { ensurePmAudioUnlocked(); isPmSoundEnabled = !isPmSoundEnabled; rawSet(PM_SOUND_KEY, String(isPmSoundEnabled)); updatePmSoundAndNotifButtonsUI(); if (isPmSoundEnabled) playPmAlertChime(false); safeToast(isPmSoundEnabled ? '🔔 เปิดเสียงเตือนแผนงานแล้ว' : '🔕 ปิดเสียงเตือนแผนงานแล้ว'); }
     function togglePmRepeatEveryMinSetting() {
-        ensurePmAudioUnlocked(); isPmRepeatEveryMin = !isPmRepeatEveryMin; localStorage.setItem(PM_REPEAT_EVERY_MIN_KEY, String(isPmRepeatEveryMin));
-        if (isPmRepeatEveryMin) { lastRepeatAlertMinuteKey = ''; if (!isPmSoundEnabled) { isPmSoundEnabled = true; localStorage.setItem(PM_SOUND_KEY, 'true'); } playPmAlertChime(false); }
+        ensurePmAudioUnlocked(); isPmRepeatEveryMin = !isPmRepeatEveryMin; rawSet(PM_REPEAT_EVERY_MIN_KEY, String(isPmRepeatEveryMin));
+        if (isPmRepeatEveryMin) { lastRepeatAlertMinuteKey = ''; if (!isPmSoundEnabled) { isPmSoundEnabled = true; rawSet(PM_SOUND_KEY, 'true'); } playPmAlertChime(false); }
         updatePmSoundAndNotifButtonsUI(); safeToast(isPmRepeatEveryMin ? '🔁 เปิดเสียงเตือนรัวซ้ำทุก 1 นาที (จนกว่าจะกดรับทราบ)' : '🔕 ปิดการเตือนซ้ำทุกนาทีแล้ว (เตือนเฉพาะเมื่อถึงเวลา)');
     }
     async function requestPmBrowserNotificationPermission() {
@@ -7650,17 +8295,34 @@
 
     document.addEventListener('keydown', e => {
         if (e.key !== 'Escape') return;
+        for (const hostModalId of ['customConfirmModal', 'customAlertModal', 'customPromptModal']) {
+            const hEl = document.getElementById(hostModalId);
+            if (hEl && !hEl.classList.contains('hidden')) return;
+        }
+        const fbPromptEl = document.getElementById('pmFallbackPromptModal');
+        if (fbPromptEl && !fbPromptEl.classList.contains('hidden')) {
+            e.stopPropagation();
+            fbPromptEl.classList.add('hidden');
+            return;
+        }
         for (const [mId, fn] of [
-            ['pmSimReturnFloatingBar', returnFromScadaSimToPmModal],
             ['pmLineShareReadyModal', closePmLineShareReadyModal],
-            ['pmPhotoLightboxModal', closePmPhotoLightbox],
             ['pmPublicAnnounceModal', closePmPublicAnnounceModal],
+            ['pmPhotoLightboxModal', closePmPhotoLightbox],
+            ['pmSimReturnFloatingBar', returnFromScadaSimToPmModal],
             ['pmAiKeyConfigModal', closePmAiKeyModal]
         ]) {
             const mEl = document.getElementById(mId);
             if (mEl && !mEl.classList.contains('hidden')) { e.stopPropagation(); return fn(); }
         }
         if (isMiniMapFullscreen) { e.stopPropagation(); return togglePmMiniMapFullscreen(false); }
+        const alertEl = document.getElementById('pmAlertPopupModal');
+        if (alertEl && !alertEl.classList.contains('hidden')) {
+            e.stopPropagation();
+            isPopupOpenedByForcePreview = false;
+            alertEl.classList.add('hidden');
+            return;
+        }
         const formEl = document.getElementById('pmPlanFormModal');
         if (formEl && !formEl.classList.contains('hidden')) { e.stopPropagation(); return closePmPlanFormModal(); }
         if (pmPinDropModeActive || pmPinMoveTargetId) { e.stopPropagation(); return cancelPmMapInteractiveModes(); }
@@ -7705,7 +8367,9 @@
         exportPmPlansToExcel, togglePmSoundSetting, togglePmRepeatEveryMinSetting, requestPmBrowserNotificationPermission, acknowledgeCurrentPmAlertRound,
         triggerPmPhotoInput, handlePmModalPhotoSelect, removePmModalPhotoAt, handlePmQuickPhotoSelect, removePmQuickPhotoAt,
         openPmPhotoLightbox, openPmRawPhotoLightbox, closePmPhotoLightbox, stepPmPhotoLightbox, shareFromPmPhotoLightbox,
-        confirmPendingPmLineFileShare, fallbackPendingPmLineTextOnly, closePmLineShareReadyModal,
+        confirmPendingPmLineFileShare, sendPendingPmLineStep2Text, copyPendingPmLineTextOnly,
+        copyPendingPmCombinedImageToClipboard, copySinglePendingPmPhotoToClipboard, copyPendingPmLineTextForPc,
+        downloadPendingPmSharePhotos, fallbackPendingPmLineTextOnly, closePmLineShareReadyModal, rememberPmPhotoBlob,
         onTogglePmPublicOutage, setPmZoneDrawSubMode, onPmCircleRadiusInput,
         undoLastPmZonePolyPoint, clearPmZonePolygon, togglePmMiniMapFullscreen,
         openPublicOutageMapPage, copyPublicOutageMapLink,
