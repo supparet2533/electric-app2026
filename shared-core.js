@@ -35,7 +35,40 @@
     const JOB_RESET_META_PREFIX = '__JOB_RESET_META__';
     const MQTT_SECRET_STORAGE_KEY = 'elec_mqtt_secret_key';
 
-    const isEmbeddedIframe = (window.self !== window.top);
+    function detectInternalSubframe() {
+        if (window.self === window.top) return false;
+        try {
+            const sp = new URLSearchParams(window.location.search || '');
+            if (sp.get('dock') === '1' || sp.get('subframe') === '1') return true;
+        } catch (e) {}
+        try {
+            const fe = window.frameElement;
+            if (fe) {
+                const fid = String(fe.id || '').trim().toLowerCase();
+                if (
+                    fid === 'leftbrowseriframe' ||
+                    fid === 'peavoicesubtooliframe' ||
+                    fid === 'pealivepublicradariframe' ||
+                    fe.hasAttribute('data-pea-subframe')
+                ) {
+                    return true;
+                }
+            }
+        } catch (e) {
+            return false;
+        }
+        try {
+            const pDoc = window.parent && window.parent !== window.self ? window.parent.document : null;
+            if (pDoc && (pDoc.getElementById('mainAppContent') || pDoc.getElementById('leftBrowserDock') || pDoc.getElementById('leftBrowserIframe'))) {
+                return true;
+            }
+        } catch (e) {
+            return false;
+        }
+        return false;
+    }
+
+    const isEmbeddedIframe = detectInternalSubframe();
     const MY_PEER_ID = 'p20k_' + Math.random().toString(36).substring(2, 9) + '_' + (Date.now() % 100000);
 
     const SYNC_KEYS = new Set([
