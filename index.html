@@ -15,9 +15,9 @@
     <meta name="application-name" content="ระบบงานไฟฟ้า">
     <meta name="theme-color" content="#1e3a8a">
 
-    <link id="favIconPng" rel="icon" type="image/png" sizes="192x192" href="./icon-main-192.png?v=149">
-    <link id="appleTouchIconPng" rel="apple-touch-icon" sizes="192x192" href="./icon-main-maskable-192.png?v=149">
-    <link id="webManifestLink" rel="manifest" href="./manifest-main.json?v=149">
+    <link id="favIconPng" rel="icon" type="image/png" sizes="192x192" href="./icon-main-192.png?v=207">
+    <link id="appleTouchIconPng" rel="apple-touch-icon" sizes="192x192" href="./icon-main-maskable-192.png?v=207">
+    <link id="webManifestLink" rel="manifest" href="./manifest-main.json?v=207">
     <script src="https://cdn.tailwindcss.com"></script>
     <link href="https://fonts.googleapis.com/css2?family=Prompt:wght@300;400;500;600;700&display=swap" rel="stylesheet">
     <script src="https://cdn.jsdelivr.net/npm/sortablejs@latest/Sortable.min.js"></script>
@@ -172,7 +172,13 @@
 
     <!-- ⚡✨ หน้าจอเปิดตัวแอปพลิเคชัน (Golden Lightning Smart Grid Splash) -->
     <div id="peaBootSplash" class="fixed inset-0 flex flex-col items-center justify-between py-12 px-6 select-none overflow-hidden">
-        <script>if (window.self !== window.top) document.getElementById('peaBootSplash').style.display = 'none';</script>
+        <script>
+            try {
+                if (window.self !== window.top && window.frameElement && (window.frameElement.id === 'leftBrowserIframe' || window.frameElement.hasAttribute('data-pea-subframe'))) {
+                    document.getElementById('peaBootSplash').style.display = 'none';
+                }
+            } catch (e) {}
+        </script>
 
         <div class="absolute inset-0 pointer-events-none opacity-25" style="background-image: radial-gradient(rgba(250,204,21,0.18) 1px, transparent 1px); background-size: 28px 28px;"></div>
         <div class="pea-gold-aura-pulse absolute top-1/2 left-1/2 -translate-x-1/2 -translate-y-[58%] w-72 h-72 rounded-full pointer-events-none" style="background: radial-gradient(circle, rgba(245,158,11,0.32) 0%, rgba(59,130,246,0.12) 48%, transparent 72%); filter: blur(18px);"></div>
@@ -366,7 +372,7 @@
                 <button type="button" onclick="openLeftBrowserPopup()" class="text-[10px] text-emerald-300 hover:text-emerald-200 underline shrink-0 whitespace-nowrap">💡 เว็บปฏิเสธเชื่อมต่อ? กดเปิดหน้าต่างลอย</button>
             </div>
             <div class="relative flex-1 w-full bg-white">
-                <iframe id="leftBrowserIframe" src="about:blank" class="w-full h-full border-0" allow="geolocation; camera; microphone; clipboard-read; clipboard-write; accelerometer; autoplay; encrypted-media; gyroscope; picture-in-picture; web-share" allowfullscreen></iframe>
+                <iframe id="leftBrowserIframe" data-pea-subframe="1" src="about:blank" class="w-full h-full border-0" allow="geolocation; camera; microphone; clipboard-read; clipboard-write; accelerometer; autoplay; encrypted-media; gyroscope; picture-in-picture; web-share" allowfullscreen></iframe>
             </div>
         </div>
 
@@ -898,14 +904,14 @@
 
     <!-- 📦 โหลด MQTT, IndexedDB Engine และโมดูลระบบตามลำดับ (สำหรับหน้าหลัก index.html) -->
     <script src="https://cdn.jsdelivr.net/npm/mqtt@5.3.4/dist/mqtt.min.js"></script>
-    <script src="pea-idb-store.js?v=182"></script>
-    <script src="shared-core.js?v=187"></script>
-    <script src="main-app.js?v=187"></script>
-    <script src="pm-calendar.js?v=204"></script>
-    <script src="scada-fault-locator.js?v=187"></script>
-    <script src="scada-tie-advisor.js?v=187"></script>
-    <script src="pm-push.js?v=187"></script>
-    <script src="pea-live-voice.js?v=201"></script>
+    <script src="pea-idb-store.js?v=207"></script>
+    <script src="shared-core.js?v=207"></script>
+    <script src="main-app.js?v=207"></script>
+    <script src="pm-calendar.js?v=207"></script>
+    <script src="scada-fault-locator.js?v=207"></script>
+    <script src="scada-tie-advisor.js?v=207"></script>
+    <script src="pm-push.js?v=207"></script>
+    <script src="pea-live-voice.js?v=207"></script>
 
     <!-- 🛡️ ระบบเฟดปิดหน้าเปิดตัวสายฟ้าสีทองอัตโนมัติ + ป้องกันลูกกลิ้งเมาส์เพี้ยน + ลงทะเบียน SW -->
     <script>
@@ -990,7 +996,7 @@
             window.addEventListener('DOMContentLoaded', attachSuggestFocusGuard);
             window.addEventListener('load', attachSuggestFocusGuard);
 
-            if ('serviceWorker' in navigator && window.self === window.top && /^https?:$/i.test(location.protocol)) {
+            if ('serviceWorker' in navigator && !(window.PeaCore && window.PeaCore.isEmbeddedIframe) && /^https?:$/i.test(location.protocol)) {
                 const hadSwController = Boolean(navigator.serviceWorker.controller);
                 let isSwReloading = false;
 
@@ -998,7 +1004,7 @@
                     if (!hadSwController || isSwReloading) return;
                     const tag = (document.activeElement && document.activeElement.tagName) || '';
                     const hasOpenModalOrDock = Boolean(document.querySelector(
-                        '#leftBrowserDock:not(.hidden), #stationModal:not(.hidden), #issueModal:not(.hidden), #tambonModal:not(.hidden), #apiKeyModal:not(.hidden), #meterLinkModal:not(.hidden), #backupModal:not(.hidden), #caModal:not(.hidden), #stripWordsModal:not(.hidden), #scadaCadImportModal:not(.hidden), #userManageModal:not(.hidden), #onlineUsersModal:not(.hidden), #pmCalendarModal:not(.hidden), #pmPlanFormModal:not(.hidden), #pmAlertPopupModal:not(.hidden), #pmPublicAnnounceModal:not(.hidden), #pmAiKeyConfigModal:not(.hidden), #pmPhotoLightboxModal:not(.hidden), #peaLivePublicRadarModal:not(.hidden)'
+                        '#leftBrowserDock:not(.hidden), #stationModal:not(.hidden), #issueModal:not(.hidden), #tambonModal:not(.hidden), #apiKeyModal:not(.hidden), #meterLinkModal:not(.hidden), #backupModal:not(.hidden), #caModal:not(.hidden), #stripWordsModal:not(.hidden), #scadaCadImportModal:not(.hidden), #userManageModal:not(.hidden), #onlineUsersModal:not(.hidden), #pmCalendarModal:not(.hidden), #pmPlanFormModal:not(.hidden), #pmAlertPopupModal:not(.hidden), #pmPublicAnnounceModal:not(.hidden), #pmLineSummaryModal:not(.hidden), #pmLineShareReadyModal:not(.hidden), #pmAiKeyConfigModal:not(.hidden), #pmPhotoLightboxModal:not(.hidden), #peaLivePublicRadarModal:not(.hidden)'
                     ));
                     const hasUnsavedFormDraft = [
                         'currA', 'currB', 'currC', 'currG', 'tab1QuickFaultAmpInput', 'tab1QuickFaultKmInput',
