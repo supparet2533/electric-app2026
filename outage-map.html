@@ -5,7 +5,7 @@
     <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no, viewport-fit=cover">
     <title>ระบบเรดาร์ตรวจสอบพื้นที่แผนดับไฟล่วงหน้า — กฟภ. (v1.9.1)</title>
     <meta name="theme-color" content="#1e1b4b">
-    <link rel="icon" type="image/png" sizes="192x192" href="./icon-main-192.png?v=174">
+    <link rel="icon" type="image/png" sizes="192x192" href="./icon-main-192.png?v=207">
     <script src="https://cdn.tailwindcss.com"></script>
     <link href="https://fonts.googleapis.com/css2?family=Prompt:wght@300;400;500;600;700;800&display=swap" rel="stylesheet">
     <link rel="stylesheet" href="https://unpkg.com/leaflet@1.9.4/dist/leaflet.css" onerror="this.onerror=null;this.href='https://cdn.jsdelivr.net/npm/leaflet@1.9.4/dist/leaflet.css';">
@@ -105,6 +105,7 @@
         หมายเหตุ: เวลาจ่ายไฟอาจเร็วหรือช้ากว่ากำหนดขึ้นอยู่กับสภาพหน้างานและความปลอดภัยของระบบไฟฟ้า
     </footer>
 
+    <script src="pea-idb-store.js?v=207"></script>
     <script>
         // เชื่อมต่อผ่าน Server Proxy (/api/public-radar) เพื่อเลี่ยงข้อจำกัด CORS และซ่อนลิงก์หลังบ้าน 100%
         const PUBLIC_RADAR_PROXY_URL = './api/public-radar';
@@ -309,10 +310,64 @@
             });
         }
 
-        function getOfflineStaffPlansFallback(targetGroup) {
+        async function readDirectIdbPmPlansJson() {
+            if (!('indexedDB' in window)) return null;
+            return new Promise(resolve => {
+                let settled = false;
+                const finish = val => {
+                    if (settled) return;
+                    settled = true;
+                    clearTimeout(tm);
+                    resolve(val);
+                };
+                const tm = setTimeout(() => finish(null), 3000);
+                try {
+                    const openReq = indexedDB.open('pea_smart_grid_idb_v1', 1);
+                    openReq.onerror = () => finish(null);
+                    openReq.onblocked = () => finish(null);
+                    openReq.onsuccess = ev => {
+                        const db = ev.target.result;
+                        try {
+                            if (!db.objectStoreNames.contains('kv_store')) {
+                                db.close();
+                                return finish(null);
+                            }
+                            const tx = db.transaction('kv_store', 'readonly');
+                            const getReq = tx.objectStore('kv_store').get('elec_pm_calendar_plans_v1');
+                            getReq.onsuccess = () => {
+                                const rec = getReq.result;
+                                db.close();
+                                if (typeof rec === 'string') return finish(rec);
+                                if (rec && typeof rec === 'object' && typeof rec.val === 'string') return finish(rec.val);
+                                finish(null);
+                            };
+                            getReq.onerror = () => { try { db.close(); } catch (e) {} finish(null); };
+                        } catch (err) {
+                            try { db.close(); } catch (e) {}
+                            finish(null);
+                        }
+                    };
+                } catch (e) {
+                    finish(null);
+                }
+            });
+        }
+
+        async function getOfflineStaffPlansFallback(targetGroup) {
             try {
-                const raw = localStorage.getItem('elec_pm_calendar_plans_v1');
-                if (!raw) return null;
+                if (window.PeaIdbStore?.ready) {
+                    try { await window.PeaIdbStore.ready; } catch (e) {}
+                }
+                let raw = typeof window.PeaIdbStore?.getCommittedItem === 'function'
+                    ? window.PeaIdbStore.getCommittedItem('elec_pm_calendar_plans_v1')
+                    : localStorage.getItem('elec_pm_calendar_plans_v1');
+
+                if (!raw || raw === '[]' || String(raw).startsWith('__PEA_IDB_OFFLOAD__')) {
+                    const idbRaw = await readDirectIdbPmPlansJson();
+                    if (idbRaw) raw = idbRaw;
+                }
+                if (!raw || String(raw).startsWith('__PEA_IDB_OFFLOAD__')) return null;
+
                 const localAll = JSON.parse(raw);
                 if (!Array.isArray(localAll) || localAll.length === 0) return null;
                 const normTarget = normalizeBranchName(targetGroup);
@@ -876,7 +931,8 @@
 
                 if (!showBlockingOverlay && overlay.classList.contains('hidden')) return;
 
-                const localFallback = getOfflineStaffPlansFallback(activeGroup);
+                const localFallback = await getOfflineStaffPlansFallback(activeGroup);
+                if (seq !== currentLoadSeq) return;
                 if (localFallback) {
                     applyLoadedData(localFallback, silentBackground);
                     overlay.classList.add('hidden');
@@ -956,7 +1012,21 @@
                 } catch (e) {}
             }
 
-            if ('serviceWorker' in navigator && window.self === window.top && /^https?:$/i.test(location.protocol)) {
+            const isInternalSubframe = (function () {
+                if (window.self === window.top) return false;
+                try {
+                    const fe = window.frameElement;
+                    if (fe) {
+                        const fid = String(fe.id || '').toLowerCase();
+                        if (fid === 'leftbrowseriframe' || fid === 'peavoicesubtooliframe' || fid === 'pealivepublicradariframe' || fe.hasAttribute('data-pea-subframe')) return true;
+                    }
+                    const pDoc = window.parent && window.parent !== window.self ? window.parent.document : null;
+                    if (pDoc && (pDoc.getElementById('mainAppContent') || pDoc.getElementById('leftBrowserDock') || pDoc.getElementById('techMainApp'))) return true;
+                } catch (e) {}
+                return false;
+            })();
+
+            if ('serviceWorker' in navigator && !isInternalSubframe && /^https?:$/i.test(location.protocol)) {
                 window.addEventListener('load', () => {
                     navigator.serviceWorker.register('./sw.js', { updateViaCache: 'none' }).catch(() => {});
                 });
