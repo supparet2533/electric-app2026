@@ -4,7 +4,7 @@
 <meta charset="UTF-8">
 <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=5.0, user-scalable=yes">
 <title>รายงานเหตุการณ์มิเตอร์ชำรุด - กฟส.บึง</title>
-<link rel="icon" type="image/png" sizes="192x192" href="./icon-main-192.png?v=181">
+<link rel="icon" type="image/png" sizes="192x192" href="./icon-main-192.png?v=207">
 <link href="https://fonts.googleapis.com/css2?family=Sarabun:wght@400;700&display=swap" rel="stylesheet">
 <script src="https://cdnjs.cloudflare.com/ajax/libs/html2pdf.js/0.10.1/html2pdf.bundle.min.js"
         onerror="var s=document.createElement('script');s.src='https://cdn.jsdelivr.net/npm/html2pdf.js@0.10.1/dist/html2pdf.bundle.min.js';document.head.appendChild(s);"></script>
@@ -717,12 +717,81 @@
     background: #000;
   }
 
+  .meter-confirm-backdrop {
+    position: fixed;
+    inset: 0;
+    background: rgba(15, 23, 42, 0.65);
+    backdrop-filter: blur(3px);
+    display: none;
+    align-items: center;
+    justify-content: center;
+    z-index: 10350;
+    padding: 16px;
+    box-sizing: border-box;
+  }
+  .meter-confirm-backdrop.active { display: flex; }
+  .meter-confirm-card {
+    background: #ffffff;
+    border-radius: 16px;
+    width: 100%;
+    max-width: 390px;
+    box-shadow: 0 20px 45px rgba(2, 6, 23, 0.35);
+    border: 1px solid #e2e8f0;
+    overflow: hidden;
+    font-family: 'Sarabun', sans-serif;
+  }
+  .meter-confirm-header {
+    padding: 13px 16px;
+    font-size: 16px;
+    font-weight: 700;
+    color: #ffffff;
+    background: linear-gradient(135deg, #be123c, #e11d48);
+  }
+  .meter-confirm-header.tone-info {
+    background: linear-gradient(135deg, #1d4ed8, #4338ca);
+  }
+  .meter-confirm-body {
+    padding: 16px;
+    font-size: 14.5px;
+    line-height: 1.55;
+    color: #1e293b;
+    white-space: pre-line;
+  }
+  .meter-confirm-actions {
+    padding: 11px 16px 14px;
+    background: #f8fafc;
+    border-top: 1px solid #e2e8f0;
+    display: flex;
+    justify-content: flex-end;
+    gap: 8px;
+  }
+  .meter-confirm-btn {
+    border: none;
+    border-radius: 10px;
+    padding: 8px 16px;
+    font-family: 'Sarabun', sans-serif;
+    font-size: 14px;
+    font-weight: 700;
+    cursor: pointer;
+  }
+  .meter-confirm-btn-cancel {
+    background: #e2e8f0;
+    color: #334155;
+  }
+  .meter-confirm-btn-ok {
+    background: #e11d48;
+    color: #ffffff;
+  }
+  .meter-confirm-btn-ok.tone-info {
+    background: #2563eb;
+  }
+
   @media print {
     html, body { background: #fff; padding: 0; overflow: visible !important; line-height: 1.44; }
     .page-stage { width: 100% !important; max-width: none !important; height: auto !important; overflow: visible !important; margin-top: 0 !important; }
     .page { width: 100% !important; padding: 0 !important; margin: 0 !important; transform: none !important; box-shadow: none !important; }
     #photoPageStage.has-print-page2 { page-break-before: always; break-before: page; }
-    .no-print, .top-panel, .sig-placeholder, .sig-modal-backdrop, .photo-lightbox-backdrop, .pdf-loading-mask, .sw-update-pill { display: none !important; }
+    .no-print, .top-panel, .sig-placeholder, .sig-modal-backdrop, .photo-lightbox-backdrop, .meter-confirm-backdrop, .pdf-loading-mask, .sw-update-pill { display: none !important; }
     .sig-slot { border: none; border-bottom: 1px dotted #000; background: transparent; border-radius: 0; }
     .line-input:focus { background: transparent; }
     input::placeholder { color: transparent !important; }
@@ -1039,8 +1108,19 @@
   </div>
 </div>
 
+<div id="meterConfirmModal" class="meter-confirm-backdrop no-print" role="dialog" aria-modal="true" aria-labelledby="meterConfirmTitle" onclick="if(event.target===this) closeMeterConfirmDialog()">
+  <div class="meter-confirm-card">
+    <div id="meterConfirmTitle" class="meter-confirm-header">ยืนยันการดำเนินการ</div>
+    <div id="meterConfirmMessage" class="meter-confirm-body"></div>
+    <div class="meter-confirm-actions">
+      <button type="button" id="meterConfirmCancelBtn" class="meter-confirm-btn meter-confirm-btn-cancel" onclick="closeMeterConfirmDialog()">ยกเลิก</button>
+      <button type="button" id="meterConfirmOkBtn" class="meter-confirm-btn meter-confirm-btn-ok" onclick="confirmMeterDialogAction()">ยืนยัน</button>
+    </div>
+  </div>
+</div>
+
 <!-- โหลด IndexedDB Engine รองรับข้อมูลใบงานออฟไลน์ (เข้ากันได้กับ sw.js v180+) -->
-<script src="pea-idb-store.js?v=182"></script>
+<script src="pea-idb-store.js?v=207"></script>
 <!-- sw-integrity-marker: shared-core.js -->
 <script>
   const THAI_MONTHS_SHORT = ['ม.ค.', 'ก.พ.', 'มี.ค.', 'เม.ย.', 'พ.ค.', 'มิ.ย.', 'ก.ค.', 'ส.ค.', 'ก.ย.', 'ต.ค.', 'พ.ย.', 'ธ.ค.'];
@@ -2650,13 +2730,27 @@
 
   window.addEventListener('load', () => {
     fitPaperToScreen();
-    if ('serviceWorker' in navigator && window.self === window.top && /^https?:$/i.test(location.protocol)) {
+    const isInternalSubframe = (() => {
+      if (window.self === window.top) return false;
+      try {
+        const fe = window.frameElement;
+        if (fe) {
+          const fid = String(fe.id || '').toLowerCase();
+          if (fid === 'leftbrowseriframe' || fid === 'peavoicesubtooliframe' || fid === 'pealivepublicradariframe' || fe.hasAttribute('data-pea-subframe')) return true;
+        }
+        const pDoc = window.parent && window.parent !== window.self ? window.parent.document : null;
+        if (pDoc && (pDoc.getElementById('mainAppContent') || pDoc.getElementById('leftBrowserDock') || pDoc.getElementById('techMainApp'))) return true;
+      } catch (e) {}
+      return false;
+    })();
+    if ('serviceWorker' in navigator && !isInternalSubframe && /^https?:$/i.test(location.protocol)) {
       const hadSwCtrl = Boolean(navigator.serviceWorker.controller);
       let isSwReloading = false;
 
       navigator.serviceWorker.addEventListener('controllerchange', () => {
         if (!hadSwCtrl || isSwReloading) return;
-        const modalOpen = document.getElementById('sigModal')?.classList.contains('active');
+        const modalOpen = document.getElementById('sigModal')?.classList.contains('active') ||
+          document.getElementById('meterConfirmModal')?.classList.contains('active');
         const hasAnySig = ['sig1', 'sig2', 'sig3', 'sig4'].some(id => document.getElementById('img-' + id)?.dataset.signed === 'true');
         const hasAnyPhotos = getActiveMeterPhotosList().length > 0;
         const hasTypedText = ['oldPeaInput', 'addrLine1Input', 'newPeaInput', 'name-sig1', 'name-sig2'].some(id => Boolean(document.getElementById(id)?.value?.trim()));
@@ -3103,9 +3197,13 @@
     }
 
     if (isLineInAppBrowser()) {
-      if (confirm('เบราว์เซอร์ภายใน LINE บล็อกการส่งไฟล์ PDF\nระบบบันทึกข้อมูลและลายเซ็นของคุณไว้แล้ว ต้องการสลับไปเปิดใน Chrome/Safari เพื่อแชร์ PDF ทันทีหรือไม่?')) {
-        popOutToExternalBrowser();
-      }
+      openMeterConfirmDialog({
+        title: '🌐 เปิดในเบราว์เซอร์หลักเพื่อแชร์ PDF',
+        message: 'เบราว์เซอร์ภายใน LINE บล็อกการส่งไฟล์ PDF\nระบบบันทึกข้อมูลและลายเซ็นของคุณไว้แล้ว ต้องการสลับไปเปิดใน Chrome/Safari เพื่อแชร์ PDF ทันทีหรือไม่?',
+        confirmText: 'เปิดเบราว์เซอร์หลัก',
+        tone: 'info',
+        onConfirm: () => popOutToExternalBrowser()
+      });
     } else {
       triggerDirectPdfDownload(pdfBlob, fileName);
     }
@@ -3427,9 +3525,47 @@
     }
   });
 
-  function resetAll() {
+  let pendingMeterConfirmFn = null;
+
+  function openMeterConfirmDialog(opts = {}) {
+    const modalEl = document.getElementById('meterConfirmModal');
+    const titleEl = document.getElementById('meterConfirmTitle');
+    const msgEl = document.getElementById('meterConfirmMessage');
+    const okBtn = document.getElementById('meterConfirmOkBtn');
+    if (!modalEl || !titleEl || !msgEl || !okBtn) {
+      if (typeof opts.onConfirm === 'function') opts.onConfirm();
+      return;
+    }
+    const isInfoTone = opts.tone === 'info';
+    pendingMeterConfirmFn = typeof opts.onConfirm === 'function' ? opts.onConfirm : null;
+    titleEl.textContent = opts.title || 'ยืนยันการดำเนินการ';
+    titleEl.className = isInfoTone ? 'meter-confirm-header tone-info' : 'meter-confirm-header';
+    msgEl.textContent = opts.message || '';
+    okBtn.textContent = opts.confirmText || 'ยืนยัน';
+    okBtn.className = isInfoTone ? 'meter-confirm-btn meter-confirm-btn-ok tone-info' : 'meter-confirm-btn meter-confirm-btn-ok';
+    modalEl.classList.add('active');
+    setTimeout(() => okBtn.focus(), 30);
+  }
+
+  function closeMeterConfirmDialog() {
+    pendingMeterConfirmFn = null;
+    document.getElementById('meterConfirmModal')?.classList.remove('active');
+  }
+
+  function confirmMeterDialogAction() {
+    const fn = pendingMeterConfirmFn;
+    closeMeterConfirmDialog();
+    if (typeof fn === 'function') fn();
+  }
+
+  document.addEventListener('keydown', (ev) => {
+    if (ev.key === 'Escape' && document.getElementById('meterConfirmModal')?.classList.contains('active')) {
+      closeMeterConfirmDialog();
+    }
+  });
+
+  function executeResetAllMeterForm() {
     if (isLoggedViewerRole()) return;
-    if (!confirm('ต้องการล้างข้อมูลและลายเซ็นในหน้านี้ทั้งหมดใช่หรือไม่?')) return;
     const clearTs = String(Date.now());
     document.querySelectorAll('.line-input').forEach(inp => inp.value = '');
     document.querySelectorAll('#formPage input[type="checkbox"]').forEach(cb => cb.checked = false);
@@ -3465,6 +3601,17 @@
       } catch (e) {}
       document.getElementById('autoSavePill').style.display = 'none';
     }
+  }
+
+  function resetAll() {
+    if (isLoggedViewerRole()) return;
+    openMeterConfirmDialog({
+      title: '🗑️ ยืนยันการล้างข้อมูลฟอร์ม',
+      message: 'ต้องการล้างข้อมูล รูปถ่ายประกอบ และลายเซ็นในหน้านี้ทั้งหมดใช่หรือไม่?',
+      confirmText: 'ล้างฟอร์มทั้งหมด',
+      tone: 'danger',
+      onConfirm: executeResetAllMeterForm
+    });
   }
 </script>
 </body>
