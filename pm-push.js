@@ -50,7 +50,42 @@
     const MAX_UNREG_AGE_MS = 3 * 86400000;
     const MAX_MAINT_COOLDOWN_MS = 10 * 60 * 1000;
 
-    const isEmbeddedFrame = Boolean(window.PeaCore?.isEmbeddedIframe || (window.self !== window.top));
+    function detectInternalSubframePush() {
+        if (window.self === window.top) return false;
+        try {
+            const sp = new URLSearchParams(window.location.search || '');
+            if (sp.get('dock') === '1' || sp.get('subframe') === '1') return true;
+        } catch (e) {}
+        try {
+            const fe = window.frameElement;
+            if (fe) {
+                const fid = String(fe.id || '').trim().toLowerCase();
+                if (
+                    fid === 'leftbrowseriframe' ||
+                    fid === 'peavoicesubtooliframe' ||
+                    fid === 'pealivepublicradariframe' ||
+                    fe.hasAttribute('data-pea-subframe')
+                ) {
+                    return true;
+                }
+            }
+        } catch (e) {
+            return false;
+        }
+        try {
+            const pDoc = window.parent && window.parent !== window.self ? window.parent.document : null;
+            if (pDoc && (pDoc.getElementById('mainAppContent') || pDoc.getElementById('leftBrowserDock') || pDoc.getElementById('leftBrowserIframe'))) {
+                return true;
+            }
+        } catch (e) {
+            return false;
+        }
+        return false;
+    }
+
+    const isEmbeddedFrame = (window.PeaCore && typeof window.PeaCore.isEmbeddedIframe === 'boolean')
+        ? window.PeaCore.isEmbeddedIframe
+        : detectInternalSubframePush();
     const clientTabId = 'pmpush_' + Date.now() + '_' + Math.random().toString(36).slice(2, 7);
     const scriptPromises = new Map();
     const recentFgNotifMap = new Map();
