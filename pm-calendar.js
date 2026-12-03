@@ -182,6 +182,13 @@
     let autoPulledCoordPinId = '';
     let stashedPmSimReturnState = null;
     let pmPinDropModeActive = false, pmPinMoveTargetId = null, leafletLoadPromise = null;
+    let pmLineSummaryMode = 'day'; // 'day' | 'week' | 'month'
+    let pmLineSummaryDayIso = '';
+    let pmLineSummaryWeekStartIso = '';
+    let pmLineSummaryYear = 0;
+    let pmLineSummaryMonth = 0;
+    let pmLineSummaryIncludeDone = false;
+    let pmLineSummaryLastCount = 0;
 
     let pmBroadcast = null;
     try { if ('BroadcastChannel' in window) pmBroadcast = new BroadcastChannel(PM_SYNC_CHANNEL); } catch (e) {}
@@ -497,6 +504,18 @@
         const targetYear = Math.floor(totalMonths / 12), targetMonthIdx = ((totalMonths % 12) + 12) % 12;
         const maxDay = new Date(Date.UTC(targetYear, targetMonthIdx + 1, 0)).getUTCDate();
         return `${String(targetYear).padStart(4, '0')}-${String(targetMonthIdx + 1).padStart(2, '0')}-${String(Math.min(d, maxDay)).padStart(2, '0')}`;
+    }
+    function addDaysToIsoDate(isoStr, daysDelta) {
+        const clean = normalizePmDateIso(isoStr) || getTodayIso();
+        const [y, m, d] = clean.split('-').map(Number);
+        const dt = new Date(Date.UTC(y, m - 1, d + Number(daysDelta || 0)));
+        return `${String(dt.getUTCFullYear()).padStart(4, '0')}-${String(dt.getUTCMonth() + 1).padStart(2, '0')}-${String(dt.getUTCDate()).padStart(2, '0')}`;
+    }
+    function getMondayOfIsoWeek(isoStr) {
+        const clean = normalizePmDateIso(isoStr) || getTodayIso();
+        const [y, m, d] = clean.split('-').map(Number);
+        const dow = new Date(Date.UTC(y, m - 1, d)).getUTCDay();
+        return addDaysToIsoDate(clean, dow === 0 ? -6 : (1 - dow));
     }
     function formatThaiDateFull(isoStr) {
         const clean = normalizePmDateIso(isoStr);
@@ -1822,6 +1841,12 @@
         });
     }
 
+    function getActiveCalendarMapPinItems() {
+        return getAllVisibleCalendarItems().filter(item =>
+            item.status !== 'done' && !isNaN(parseFloat(item.lat)) && !isNaN(parseFloat(item.lon))
+        );
+    }
+
     // ========================================================================
     // 3. เอนจินแจ้งเตือนรายแผนงาน (เวลาไทย GMT+7 + ซิงค์ Ack แยกสาขาเจ้าของแผนงาน)
     // ========================================================================
@@ -2319,7 +2344,7 @@
     function renderPmPinsOnTargetMap(mapInstance, layerGroup, storeObj, forExternalMap = true) {
         if (!mapInstance || !layerGroup || typeof L === 'undefined') return;
         if (forExternalMap && !showPmPinsOnMaps) { layerGroup.clearLayers(); Object.keys(storeObj).forEach(k => delete storeObj[k]); return; }
-        const items = forExternalMap ? getPlottablePmMapPins(true) : getAllVisibleCalendarItems().filter(i => !isNaN(parseFloat(i.lat)) && !isNaN(parseFloat(i.lon)));
+        const items = forExternalMap ? getPlottablePmMapPins(true) : getActiveCalendarMapPinItems();
         const coordCount = {}, activeIds = new Set(), todayIso = getTodayIso();
         items.forEach(item => {
             const baseLat = parseFloat(item.lat), baseLon = parseFloat(item.lon);
@@ -2436,6 +2461,7 @@
         if (!isUserCurrentlyLoggedIn()) { safeToast('🔐 กรุณาเข้าสู่ระบบก่อนดูหมุดบนแผนที่'); return; }
         const item = getAllVisibleCalendarItems().find(x => x.id === itemId);
         if (!item || isNaN(parseFloat(item.lat)) || isNaN(parseFloat(item.lon))) { safeToast('⚠️ แผนงานนี้ยังไม่ได้ระบุพิกัดหมุดบนแผนที่'); return; }
+        if (item.status === 'done') { safeToast('✅ หมุดแผนงานนี้เสร็จสิ้นแล้ว (ไม่แสดงบนแผนที่)'); return; }
         isPopupOpenedByForcePreview = false;
         document.getElementById('pmAlertPopupModal')?.classList.add('hidden');
         const lat = parseFloat(item.lat), lon = parseFloat(item.lon);
@@ -3181,8 +3207,8 @@
 
     function fitCalendarEmbeddedMapPins() {
         if (!calendarMapInstance) return;
-        const pts = getAllVisibleCalendarItems().filter(i => !isNaN(parseFloat(i.lat)) && !isNaN(parseFloat(i.lon))).map(i => [parseFloat(i.lat), parseFloat(i.lon)]);
-        if (!pts.length) { safeToast('⚠️ ยังไม่มีหมุดแผนงานที่ระบุพิกัดในกลุ่มนี้'); return; }
+        const pts = getActiveCalendarMapPinItems().map(i => [parseFloat(i.lat), parseFloat(i.lon)]);
+        if (!pts.length) { safeToast('⚠️ ยังไม่มีหมุดแผนงานรอดำเนินการที่ระบุพิกัดในกลุ่มนี้'); return; }
         calendarMapInstance.invalidateSize(); calendarMapInstance.fitBounds(pts, { padding: [35, 35], maxZoom: 16 });
     }
 
@@ -3254,7 +3280,7 @@
         const scadaChk = document.getElementById('pmShowScadaDueChk'), mapCntEl = document.getElementById('pmCalMapPinCount');
         if (!gridEl) return;
         renderPmModalAdminBranchBar();
-        const allItems = getAllVisibleCalendarItems(), pinnedItemsCnt = allItems.filter(i => !isNaN(parseFloat(i.lat)) && !isNaN(parseFloat(i.lon))).length;
+        const allItems = getAllVisibleCalendarItems(), pinnedItemsCnt = allItems.filter(i => i.status !== 'done' && !isNaN(parseFloat(i.lat)) && !isNaN(parseFloat(i.lon))).length;
         if (grpBadge) grpBadge.textContent = `🏢 ${getActivePmScopeLabel()}`;
         if (scadaChk) scadaChk.checked = showScadaDuePins;
         if (mapCntEl) mapCntEl.textContent = String(pinnedItemsCnt);
@@ -3275,7 +3301,7 @@
             const dayTasks = byDate.get(iso) || [], isToday = (iso === todayIso), isSel = (iso === selectedDateIso);
             const hasOverdue = dayTasks.some(t => t.status !== 'done' && calcDaysUntil(t.date, todayIso) < 0);
             const barsHtml = dayTasks.slice(0, 3).map(t => {
-                const vis = getPlanPinVisualTheme(t), doneStyle = t.status === 'done' ? 'opacity:0.45;text-decoration:line-through;' : '', pinDot = (!isNaN(parseFloat(t.lat)) && !isNaN(parseFloat(t.lon))) ? '📍' : '', camDot = normalizePmPhotoIds(t).length > 0 ? '📷' : '', pubDot = (t.status !== 'done' && t.pub && t.oz) ? '📡' : '';
+                const vis = getPlanPinVisualTheme(t), doneStyle = t.status === 'done' ? 'opacity:0.45;text-decoration:line-through;' : '', pinDot = (t.status !== 'done' && !isNaN(parseFloat(t.lat)) && !isNaN(parseFloat(t.lon))) ? '📍' : '', camDot = normalizePmPhotoIds(t).length > 0 ? '📷' : '', pubDot = (t.status !== 'done' && t.pub && t.oz) ? '📡' : '';
                 return `<div class="truncate text-[9.5px] text-white font-bold px-1 rounded leading-tight" style="background:${vis.hex};${doneStyle}">${pubDot}${pinDot}${camDot}${vis.icon} ${safeEscHtml(t.title)}</div>`;
             }).join('');
             const moreHtml = dayTasks.length > 3 ? `<div class="text-[9px] font-extrabold text-indigo-700 leading-none">+อีก ${dayTasks.length - 3} งาน</div>` : '';
@@ -3307,7 +3333,7 @@
                 : (daysLeft === 0 ? '<span class="bg-amber-100 text-amber-900 border border-amber-300 text-[10px] font-extrabold px-2 py-0.5 rounded-full">📌 วันนี้</span>' : `<span class="bg-slate-100 text-slate-600 text-[10px] font-bold px-2 py-0.5 rounded-full">อีก ${daysLeft} วัน</span>`));
             const prepCardHtml = buildPmPrepStatusBadgesHtml(item, !item.isScadaPinDue && (allowEdit || allowDone));
             const equipCardHtml = buildPmEquipOutageDisplayHtml(item, { showSimBtn: isUserCurrentlyLoggedIn() });
-            return `<div class="p-3 rounded-2xl border ${isDone ? 'bg-slate-50 border-slate-200 opacity-75' : 'bg-white border-slate-200 shadow-sm'} space-y-1.5 text-xs"><div class="flex items-start justify-between gap-2"><div class="space-y-0.5 min-w-0 flex-1"><div class="flex items-center gap-1 flex-wrap">${grpBadge}<span class="border text-[10px] font-bold px-1.5 py-0.5 rounded ${cat.pillCls}">${cat.icon} ${cat.name}</span>${hasCoord ? '<span class="bg-indigo-50 text-indigo-700 border border-indigo-200 text-[10px] font-bold px-1.5 py-0.5 rounded">📍 มีหมุด</span>' : ''}${(!isDone && item.pub && item.oz) ? `<span onclick="openPublicOutageMapPage('${safeOwnerGrp}')" title="คลิกเปิดดูแมพเรดาร์ประชาชน (${safeEscHtml(ownerGrp)})" class="cursor-pointer bg-rose-50 hover:bg-rose-100 text-rose-700 border border-rose-200 text-[10px] font-extrabold px-1.5 py-0.5 rounded">📡 เรดาร์ประชาชน</span>` : ''}${pCount > 0 ? `<span onclick="openPmPhotoLightbox('${safeId}', 0)" class="cursor-pointer bg-violet-50 hover:bg-violet-100 text-violet-700 border border-violet-200 text-[10px] font-bold px-1.5 py-0.5 rounded">📷 ${pCount} รูป</span>` : ''}</div><div ${(!item.isScadaPinDue && allowEdit) ? `onclick="quickEditPmPlanTitle('${safeId}')" title="คลิกเพื่อแก้ข้อความด่วน"` : ''} class="font-extrabold text-slate-800 text-xs sm:text-sm break-words ${(!item.isScadaPinDue && allowEdit) ? 'cursor-pointer hover:text-indigo-700' : ''} ${isDone ? 'line-through' : ''}">${safeEscHtml(item.title)}</div></div><div class="shrink-0 flex items-center gap-1">${dueBadge}${(!item.isScadaPinDue && allowEdit) ? `<button type="button" onclick="quickDeletePmPlanCard('${safeId}')" class="text-slate-300 hover:text-rose-600 font-bold text-sm px-1" title="ลบแผนงาน">&times;</button>` : ''}</div></div><div class="flex flex-wrap items-center gap-1.5 text-[11px] text-slate-600"><span>📅 ${formatThaiDateShort(item.date)} (${safeEscHtml(item.timeSlot || '-')})</span><span>• เตือนล่วงหน้า ${Number(item.notifyDaysBefore ?? 3)} วัน</span><span ${(!item.isScadaPinDue && allowEdit) ? `onclick="openPmPlanFormModal('${safeId}')" title="คลิกเพื่อตั้งเวลาเตือนของงานนี้"` : ''} class="bg-indigo-50 text-indigo-800 border border-indigo-200 px-1.5 py-0.5 rounded font-bold text-[10px] ${(!item.isScadaPinDue && allowEdit) ? 'cursor-pointer hover:bg-indigo-100' : ''}">${safeEscHtml(alCfg.badgeLabel)}</span></div>${prepCardHtml}${equipCardHtml}${item.note ? `<div class="text-[11px] text-slate-600 whitespace-pre-line break-words">📝 ${safeEscHtml(item.note)}</div>` : ''}${item.pubPlaces ? `<div class="text-[11px] text-rose-900 bg-rose-50/80 border border-rose-200 rounded-lg px-2 py-1 break-words">🏘️ <b>พื้นที่ไฟดับ:</b> ${safeEscHtml(item.pubPlaces)}</div>` : ''}${pCount > 0 ? buildPmPhotoStripHtml(item, 'card') : ''}<div class="pt-1.5 border-t border-slate-100 flex flex-wrap items-center justify-between gap-1.5"><div class="flex flex-wrap gap-1">${hasCoord ? `<button type="button" onclick="focusPmPlanPinOnMap('${safeId}')" class="bg-indigo-50 hover:bg-indigo-100 text-indigo-700 border border-indigo-200 px-2 py-1 rounded-lg text-[10px] font-bold">📍 ดูหมุด</button><button type="button" onclick="navigatePmPlanGps('${safeId}')" class="bg-blue-600 hover:bg-blue-700 text-white px-2.5 py-1 rounded-lg text-[10px] font-bold">🗺️ นำทาง</button>` : ''}<button type="button" onclick="shareSinglePmPlanToLine('${safeId}')" class="bg-[#00B900] hover:bg-[#009900] text-white px-2.5 py-1 rounded-lg text-[10px] font-bold">${pCount > 0 ? `💬 LINE (${pCount} รูป)` : '💬 LINE'}</button>${hasPublicAnnounce ? `<button type="button" onclick="openPmPublicAnnounceModal('${safeId}')" class="bg-rose-600 hover:bg-rose-700 text-white px-2.5 py-1 rounded-lg text-[10px] font-extrabold shadow-sm">📢 โพสต์ FB/LINE</button>` : ''}${(!item.isScadaPinDue && allowEdit) ? `<button type="button" onclick="openPmPlanFormModal('${safeId}')" class="bg-amber-50 hover:bg-amber-100 text-amber-800 border border-amber-200 px-2 py-1 rounded-lg text-[10px] font-bold">✏️ แก้ไข/รูป</button>` : ''}</div>${(!item.isScadaPinDue && allowDone) ? `<button type="button" onclick="togglePmPlanCompleteStatus('${safeId}')" class="${isDone ? 'bg-slate-200 text-slate-700' : 'bg-emerald-600 hover:bg-emerald-700 text-white'} px-2.5 py-1 rounded-lg text-[10px] font-extrabold shadow-sm">${isDone ? '↩️ เปิดใหม่' : '✅ เสร็จสิ้น'}</button>` : ''}</div></div>`;
+            return `<div class="p-3 rounded-2xl border ${isDone ? 'bg-slate-50 border-slate-200 opacity-75' : 'bg-white border-slate-200 shadow-sm'} space-y-1.5 text-xs"><div class="flex items-start justify-between gap-2"><div class="space-y-0.5 min-w-0 flex-1"><div class="flex items-center gap-1 flex-wrap">${grpBadge}<span class="border text-[10px] font-bold px-1.5 py-0.5 rounded ${cat.pillCls}">${cat.icon} ${cat.name}</span>${(hasCoord && !isDone) ? '<span class="bg-indigo-50 text-indigo-700 border border-indigo-200 text-[10px] font-bold px-1.5 py-0.5 rounded">📍 มีหมุด</span>' : ''}${(!isDone && item.pub && item.oz) ? `<span onclick="openPublicOutageMapPage('${safeOwnerGrp}')" title="คลิกเปิดดูแมพเรดาร์ประชาชน (${safeEscHtml(ownerGrp)})" class="cursor-pointer bg-rose-50 hover:bg-rose-100 text-rose-700 border border-rose-200 text-[10px] font-extrabold px-1.5 py-0.5 rounded">📡 เรดาร์ประชาชน</span>` : ''}${pCount > 0 ? `<span onclick="openPmPhotoLightbox('${safeId}', 0)" class="cursor-pointer bg-violet-50 hover:bg-violet-100 text-violet-700 border border-violet-200 text-[10px] font-bold px-1.5 py-0.5 rounded">📷 ${pCount} รูป</span>` : ''}</div><div ${(!item.isScadaPinDue && allowEdit) ? `onclick="quickEditPmPlanTitle('${safeId}')" title="คลิกเพื่อแก้ข้อความด่วน"` : ''} class="font-extrabold text-slate-800 text-xs sm:text-sm break-words ${(!item.isScadaPinDue && allowEdit) ? 'cursor-pointer hover:text-indigo-700' : ''} ${isDone ? 'line-through' : ''}">${safeEscHtml(item.title)}</div></div><div class="shrink-0 flex items-center gap-1">${dueBadge}${(!item.isScadaPinDue && allowEdit) ? `<button type="button" onclick="quickDeletePmPlanCard('${safeId}')" class="text-slate-300 hover:text-rose-600 font-bold text-sm px-1" title="ลบแผนงาน">&times;</button>` : ''}</div></div><div class="flex flex-wrap items-center gap-1.5 text-[11px] text-slate-600"><span>📅 ${formatThaiDateShort(item.date)} (${safeEscHtml(item.timeSlot || '-')})</span><span>• เตือนล่วงหน้า ${Number(item.notifyDaysBefore ?? 3)} วัน</span><span ${(!item.isScadaPinDue && allowEdit) ? `onclick="openPmPlanFormModal('${safeId}')" title="คลิกเพื่อตั้งเวลาเตือนของงานนี้"` : ''} class="bg-indigo-50 text-indigo-800 border border-indigo-200 px-1.5 py-0.5 rounded font-bold text-[10px] ${(!item.isScadaPinDue && allowEdit) ? 'cursor-pointer hover:bg-indigo-100' : ''}">${safeEscHtml(alCfg.badgeLabel)}</span></div>${prepCardHtml}${equipCardHtml}${item.note ? `<div class="text-[11px] text-slate-600 whitespace-pre-line break-words">📝 ${safeEscHtml(item.note)}</div>` : ''}${item.pubPlaces ? `<div class="text-[11px] text-rose-900 bg-rose-50/80 border border-rose-200 rounded-lg px-2 py-1 break-words">🏘️ <b>พื้นที่ไฟดับ:</b> ${safeEscHtml(item.pubPlaces)}</div>` : ''}${pCount > 0 ? buildPmPhotoStripHtml(item, 'card') : ''}<div class="pt-1.5 border-t border-slate-100 flex flex-wrap items-center justify-between gap-1.5"><div class="flex flex-wrap gap-1">${(hasCoord && !isDone) ? `<button type="button" onclick="focusPmPlanPinOnMap('${safeId}')" class="bg-indigo-50 hover:bg-indigo-100 text-indigo-700 border border-indigo-200 px-2 py-1 rounded-lg text-[10px] font-bold">📍 ดูหมุด</button>` : ''}${hasCoord ? `<button type="button" onclick="navigatePmPlanGps('${safeId}')" class="bg-blue-600 hover:bg-blue-700 text-white px-2.5 py-1 rounded-lg text-[10px] font-bold">🗺️ นำทาง</button>` : ''}<button type="button" onclick="shareSinglePmPlanToLine('${safeId}')" class="bg-[#00B900] hover:bg-[#009900] text-white px-2.5 py-1 rounded-lg text-[10px] font-bold">${pCount > 0 ? `💬 LINE (${pCount} รูป)` : '💬 LINE'}</button>${hasPublicAnnounce ? `<button type="button" onclick="openPmPublicAnnounceModal('${safeId}')" class="bg-rose-600 hover:bg-rose-700 text-white px-2.5 py-1 rounded-lg text-[10px] font-extrabold shadow-sm">📢 โพสต์ FB/LINE</button>` : ''}${(!item.isScadaPinDue && allowEdit) ? `<button type="button" onclick="openPmPlanFormModal('${safeId}')" class="bg-amber-50 hover:bg-amber-100 text-amber-800 border border-amber-200 px-2 py-1 rounded-lg text-[10px] font-bold">✏️ แก้ไข/รูป</button>` : ''}</div>${(!item.isScadaPinDue && allowDone) ? `<button type="button" onclick="togglePmPlanCompleteStatus('${safeId}')" class="${isDone ? 'bg-slate-200 text-slate-700' : 'bg-emerald-600 hover:bg-emerald-700 text-white'} px-2.5 py-1 rounded-lg text-[10px] font-extrabold shadow-sm">${isDone ? '↩️ เปิดใหม่' : '✅ เสร็จสิ้น'}</button>` : ''}</div></div>`;
         }).join('');
     }
 
@@ -5501,10 +5527,11 @@
     // ตัวแปรจัดการดูดชื่อสถานที่ในกรอบไฟดับ + AI Vision อ่านป้ายแผนที่แยกโควตารายกลุ่ม 100%
     const PM_GROUP_AI_KEY_PREFIX = 'elec_pm_ai_vision_key_v1__';
     const FALLBACK_GEMINI_VISION_MODELS = [
-        'gemini-2.5-flash',
-        'gemini-2.5-flash-lite',
-        'gemini-3-flash-preview',
-        'gemini-2.0-flash'
+        'gemini-4-hydrogen',
+        'gemini-3.8-flash',
+        'gemini-3.5-flash-lite',
+        'gemini-3.6-flash',
+        'gemini-3.1-flash-lite'
     ];
     const resolvedModelsByKeyCache = new Map();
     const unsupportedGeminiModels = new Set();
@@ -5544,14 +5571,30 @@
                 data.models.forEach(m => {
                     if (!Array.isArray(m?.supportedGenerationMethods) || !m.supportedGenerationMethods.includes('generateContent')) return;
                     const id = String(m.name || '').replace(/^models\//, '').trim();
+                    const lowerId = id.toLowerCase();
+
+                    // อันดับ 1: Gemini 4 Hydrogen (รุ่นใหม่ล่าสุดที่รองรับทั้ง Free & Paid Tier)
+                    if (/^gemini-4-hydrogen(-preview)?$/i.test(id)) {
+                        candidates.push({ id, score: lowerId.endsWith('-preview') ? 1480 : 1500 });
+                        return;
+                    }
+                    // อันดับถัดมา: ตระกูล Gemini 3.x Flash และ Flash-Lite (3.8 Flash, 3.5 Flash-Lite, 3.6 Flash, 3.1 Flash-Lite)
                     const flashMatch = id.match(/^gemini-(\d+(?:\.\d+)?)-flash(-lite)?(-preview)?$/i);
-                    if (!flashMatch) return;
-                    const ver = parseFloat(flashMatch[1]);
-                    if (isNaN(ver) || ver < 2.0) return;
-                    const isLite = Boolean(flashMatch[2]);
-                    const isPreview = Boolean(flashMatch[3]);
-                    const score = (ver * 100) + (isPreview ? 0 : 25) + (isLite ? 0 : 15);
-                    candidates.push({ id, score });
+                    if (flashMatch) {
+                        const ver = parseFloat(flashMatch[1]);
+                        if (isNaN(ver) || ver < 3) return;
+                        if (lowerId === 'gemini-3.5-flash') return; // รุ่นนี้ถูกแทนที่ด้วย 3.6 / 3.8 แล้ว
+                        const isLite = Boolean(flashMatch[2]);
+                        const isPreview = Boolean(flashMatch[3]);
+                        const fastLiteBonus = lowerId === 'gemini-3.5-flash-lite' ? 25 : 0;
+                        const score = 1000 + (ver * 100) + (isPreview ? -40 : 20) + (isLite ? 5 : 15) + fastLiteBonus;
+                        candidates.push({ id, score });
+                        return;
+                    }
+                    // สำรองเพิ่มเติมสำหรับคีย์แบบ Paid Tier (Gemini 4 Neon / Argon / Carbon)
+                    if (/^gemini-4-(?:neon|argon|carbon)$/i.test(id)) {
+                        candidates.push({ id, score: 1180 });
+                    }
                 });
                 candidates.sort((a, b) => b.score - a.score);
                 const ordered = candidates.map(c => c.id);
@@ -6252,11 +6295,12 @@
         for (const modelName of modelList) {
             if (unsupportedGeminiModels.has(`${keyTag}:${modelName}`)) continue;
             const verMatch = modelName.match(/^gemini-(\d+(?:\.\d+)?)/i);
-            const majorVer = verMatch ? parseFloat(verMatch[1]) : 2.5;
-            const supportsMinimal = /flash-lite|gemini-3-flash/i.test(modelName);
+            const majorVer = verMatch ? parseFloat(verMatch[1]) : 3.5;
+            // Gemini 4 และ Gemini 3.8 Flash ใช้ระดับ 'LOW' สำหรับอ่านป้ายแผนที่รวดเร็ว (ไม่รองรับ 'MINIMAL' หรือ temperature/thinkingBudget)
+            const supportsMinimal = /^gemini-3(?:\.(?:1|5|6))?-flash(?:-lite)?(?:-preview)?$/i.test(modelName);
             const primaryGenCfg = majorVer >= 3
                 ? { ...baseSchemaCfg, thinkingConfig: { thinkingLevel: supportsMinimal ? 'MINIMAL' : 'LOW' } }
-                : (majorVer >= 2.5 ? { ...baseSchemaCfg, temperature: 0.1, thinkingConfig: { thinkingBudget: 0 } } : { ...baseSchemaCfg, temperature: 0.1 });
+                : { ...baseSchemaCfg, thinkingConfig: { thinkingBudget: 0 } };
 
             for (const cfgAttempt of [primaryGenCfg, baseSchemaCfg]) {
                 const ctrl = typeof AbortController !== 'undefined' ? new AbortController() : null;
@@ -6706,6 +6750,94 @@
                         <div class="p-3 bg-white border-t flex flex-wrap gap-2">
                             <button type="button" onclick="copyPmPublicAnnounceText()" class="flex-1 bg-blue-600 hover:bg-blue-700 text-white font-extrabold py-2.5 px-3 rounded-xl text-xs shadow">📋 คัดลอกไปวาง Facebook / LINE</button>
                             <button type="button" onclick="sharePmPublicAnnounceToLine()" class="bg-[#00B900] hover:bg-[#009900] text-white font-extrabold py-2.5 px-3.5 rounded-xl text-xs shadow">💬 ส่ง LINE ทันที</button>
+                        </div>
+                    </div>
+                </div>`);
+        }
+
+        if (!document.getElementById('pmLineSummaryModal')) {
+            document.body.insertAdjacentHTML('beforeend', `
+                <div id="pmLineSummaryModal" onclick="if(event.target===this) closePmLineSummaryModal();" class="fixed inset-0 bg-slate-950/80 hidden z-[1494] flex items-center justify-center p-2.5 sm:p-4 backdrop-blur-sm">
+                    <div class="bg-white rounded-3xl shadow-2xl w-full max-w-lg overflow-hidden border-2 border-[#00B900] flex flex-col max-h-[92dvh]">
+                        <div class="px-4 py-3 bg-gradient-to-r from-[#00A000] via-emerald-700 to-teal-800 text-white flex justify-between items-center gap-2 shrink-0">
+                            <div class="min-w-0">
+                                <h3 class="font-extrabold text-sm flex items-center gap-1.5 flex-wrap">
+                                    <span>💬 สรุปแผนงานบำรุงรักษาส่ง LINE</span>
+                                    <span id="pmLineSumScopeBadge" class="bg-white/20 text-amber-200 text-[10px] font-extrabold px-2 py-0.5 rounded-md">-</span>
+                                </h3>
+                                <p class="text-[10px] text-emerald-100">ดึงเฉพาะหัวข้องาน · ช่วงเวลาที่ทำ · สถานะเตรียมการดับไฟ/หน้างาน · ผู้รับผิดชอบ/รายละเอียด</p>
+                            </div>
+                            <button type="button" aria-label="ปิดหน้าต่างสรุปส่ง LINE" onclick="closePmLineSummaryModal()" class="text-white/85 hover:text-white text-xl font-bold leading-none px-1">&times;</button>
+                        </div>
+                        <div class="p-3.5 space-y-2.5 overflow-y-auto flex-1 bg-slate-50 text-xs">
+                            <div class="grid grid-cols-3 bg-slate-200/90 p-1 rounded-xl gap-1" role="tablist" aria-label="รูปแบบช่วงเวลาสรุปงาน">
+                                <button type="button" id="pmLineSumModeBtn-day" onclick="setPmLineSummaryMode('day')" class="py-1.5 px-2 rounded-lg font-extrabold text-xs transition">📌 รายวัน</button>
+                                <button type="button" id="pmLineSumModeBtn-week" onclick="setPmLineSummaryMode('week')" class="py-1.5 px-2 rounded-lg font-bold text-xs transition">📆 อาทิตย์ 7 วัน</button>
+                                <button type="button" id="pmLineSumModeBtn-month" onclick="setPmLineSummaryMode('month')" class="py-1.5 px-2 rounded-lg font-bold text-xs transition">🗓️ ทั้งเดือน</button>
+                            </div>
+
+                            <div id="pmLineSumCtrl-day" class="bg-white p-2.5 rounded-2xl border border-slate-200 space-y-2">
+                                <div class="flex items-center justify-between gap-2">
+                                    <label for="pmLineSumDayInput" class="font-extrabold text-slate-700 text-[11px]">📅 เลือกวันที่สรุปงาน</label>
+                                    <div class="flex items-center gap-1">
+                                        <button type="button" onclick="setPmLineSummaryDayPreset('today')" class="px-2 py-0.5 rounded-lg bg-blue-50 hover:bg-blue-100 text-blue-700 border border-blue-200 font-bold text-[10.5px]">วันนี้</button>
+                                        <button type="button" onclick="setPmLineSummaryDayPreset('tomorrow')" class="px-2 py-0.5 rounded-lg bg-amber-50 hover:bg-amber-100 text-amber-800 border border-amber-200 font-bold text-[10.5px]">พรุ่งนี้</button>
+                                        <button type="button" onclick="setPmLineSummaryDayPreset('calendar')" class="px-2 py-0.5 rounded-lg bg-indigo-50 hover:bg-indigo-100 text-indigo-700 border border-indigo-200 font-bold text-[10.5px]">วันในปฏิทิน</button>
+                                    </div>
+                                </div>
+                                <div class="flex items-center gap-1.5">
+                                    <button type="button" aria-label="วันก่อนหน้า" onclick="stepPmLineSummaryDay(-1)" class="px-3 py-1.5 rounded-xl bg-slate-100 hover:bg-slate-200 text-slate-700 font-extrabold text-xs">◀</button>
+                                    <input type="date" id="pmLineSumDayInput" onchange="onPmLineSummaryDayInputChange(this.value)" class="flex-1 px-3 py-1.5 bg-white border border-slate-300 rounded-xl font-bold text-slate-800 text-center text-xs">
+                                    <button type="button" aria-label="วันถัดไป" onclick="stepPmLineSummaryDay(1)" class="px-3 py-1.5 rounded-xl bg-slate-100 hover:bg-slate-200 text-slate-700 font-extrabold text-xs">▶</button>
+                                </div>
+                            </div>
+
+                            <div id="pmLineSumCtrl-week" class="hidden bg-white p-2.5 rounded-2xl border border-slate-200 space-y-2">
+                                <div class="flex flex-wrap items-center justify-between gap-1.5">
+                                    <label for="pmLineSumWeekStartInput" class="font-extrabold text-slate-700 text-[11px]">📆 วันเริ่มต้นรอบ 7 วัน</label>
+                                    <span id="pmLineSumWeekRangeBadge" class="text-[11px] font-extrabold text-indigo-700 bg-indigo-50 border border-indigo-200 px-2 py-0.5 rounded-lg">-</span>
+                                </div>
+                                <div class="flex items-center gap-1.5">
+                                    <button type="button" aria-label="ย้อนหลัง 7 วัน" onclick="stepPmLineSummaryWeek(-7)" class="px-2.5 py-1.5 rounded-xl bg-slate-100 hover:bg-slate-200 text-slate-700 font-extrabold text-[11px] shrink-0">◀ -7 วัน</button>
+                                    <input type="date" id="pmLineSumWeekStartInput" onchange="onPmLineSummaryWeekStartChange(this.value)" class="flex-1 px-2.5 py-1.5 bg-white border border-slate-300 rounded-xl font-bold text-slate-800 text-center text-xs">
+                                    <button type="button" aria-label="ถัดไป 7 วัน" onclick="stepPmLineSummaryWeek(7)" class="px-2.5 py-1.5 rounded-xl bg-slate-100 hover:bg-slate-200 text-slate-700 font-extrabold text-[11px] shrink-0">+7 วัน ▶</button>
+                                </div>
+                                <div class="flex flex-wrap items-center gap-1">
+                                    <button type="button" onclick="setPmLineSummaryWeekPreset('rolling_today')" class="px-2 py-0.5 rounded-lg bg-blue-50 hover:bg-blue-100 text-blue-700 border border-blue-200 font-bold text-[10.5px]">7 วันนับจากวันนี้</button>
+                                    <button type="button" onclick="setPmLineSummaryWeekPreset('this_monday')" class="px-2 py-0.5 rounded-lg bg-emerald-50 hover:bg-emerald-100 text-emerald-800 border border-emerald-200 font-bold text-[10.5px]">สัปดาห์นี้ (จ.-อา.)</button>
+                                    <button type="button" onclick="setPmLineSummaryWeekPreset('next_monday')" class="px-2 py-0.5 rounded-lg bg-amber-50 hover:bg-amber-100 text-amber-800 border border-amber-200 font-bold text-[10.5px]">สัปดาห์หน้า (จ.-อา.)</button>
+                                </div>
+                            </div>
+
+                            <div id="pmLineSumCtrl-month" class="hidden bg-white p-2.5 rounded-2xl border border-slate-200 space-y-2">
+                                <div class="flex items-center justify-between gap-2">
+                                    <button type="button" aria-label="เดือนก่อนหน้า" onclick="stepPmLineSummaryMonth(-1)" class="px-3 py-1.5 rounded-xl bg-slate-100 hover:bg-slate-200 text-slate-700 font-extrabold text-xs">◀ เดือนก่อน</button>
+                                    <div id="pmLineSumMonthLabel" class="font-extrabold text-sm text-slate-800 text-center">-</div>
+                                    <button type="button" aria-label="เดือนถัดไป" onclick="stepPmLineSummaryMonth(1)" class="px-3 py-1.5 rounded-xl bg-slate-100 hover:bg-slate-200 text-slate-700 font-extrabold text-xs">เดือนถัดไป ▶</button>
+                                </div>
+                                <div class="flex items-center justify-center gap-1.5">
+                                    <button type="button" onclick="resetPmLineSummaryMonthPreset('current')" class="px-2.5 py-0.5 rounded-lg bg-blue-50 hover:bg-blue-100 text-blue-700 border border-blue-200 font-bold text-[10.5px]">เดือนปัจจุบัน</button>
+                                    <button type="button" onclick="resetPmLineSummaryMonthPreset('calendar')" class="px-2.5 py-0.5 rounded-lg bg-indigo-50 hover:bg-indigo-100 text-indigo-700 border border-indigo-200 font-bold text-[10.5px]">เดือนที่เปิดในปฏิทิน</button>
+                                </div>
+                            </div>
+
+                            <div class="grid grid-cols-2 gap-1.5">
+                                <button type="button" id="pmLineSumFilterPendingBtn" onclick="setPmLineSummaryIncludeDone(false)" class="py-1.5 px-2.5 rounded-xl border text-[11px] font-extrabold transition">⏳ เฉพาะงานรอทำ (0)</button>
+                                <button type="button" id="pmLineSumFilterAllBtn" onclick="setPmLineSummaryIncludeDone(true)" class="py-1.5 px-2.5 rounded-xl border text-[11px] font-bold transition">📋 รวมงานเสร็จแล้ว (0)</button>
+                            </div>
+
+                            <div class="space-y-1">
+                                <div class="flex items-center justify-between px-0.5">
+                                    <label for="pmLineSummaryTextarea" class="font-extrabold text-slate-700 text-[11px]">📝 ข้อความสรุปที่จะส่งเข้า LINE</label>
+                                    <span id="pmLineSumCountBadge" class="text-[11px] font-extrabold text-emerald-700">0 งาน</span>
+                                </div>
+                                <textarea id="pmLineSummaryTextarea" rows="9" class="w-full p-3 rounded-2xl bg-white border-2 border-slate-300 focus:border-[#00B900] focus:outline-none text-xs font-medium text-slate-800 leading-relaxed"></textarea>
+                                <p class="text-[10.5px] text-slate-500">✏️ แก้ไขข้อความเพิ่มเติมในกล่องด้านบนได้ตามต้องการก่อนกดคัดลอกหรือส่ง LINE</p>
+                            </div>
+                        </div>
+                        <div class="p-3 bg-white border-t flex flex-wrap gap-2 shrink-0">
+                            <button type="button" onclick="copyPmLineSummaryTextOnly()" class="flex-1 bg-slate-800 hover:bg-slate-900 text-white font-extrabold py-2.5 px-3 rounded-xl text-xs shadow">📋 คัดลอกข้อความ</button>
+                            <button type="button" id="pmLineSumSendBtn" onclick="confirmSendPmLineSummaryToLine()" class="flex-[1.35] bg-[#00B900] hover:bg-[#009900] text-white font-extrabold py-2.5 px-4 rounded-xl text-xs shadow">💬 ส่งเข้า LINE ทันที</button>
                         </div>
                     </div>
                 </div>`);
@@ -7535,6 +7667,7 @@
         plan.completedAt = nextStatus === 'done' ? nowIso : undefined;
         plan.completedBy = nextStatus === 'done' ? safeFormatTechName(rawGet('elec_app_current_user') || 'ผู้ปฏิบัติงาน') : undefined;
         if (nextStatus === 'pending') { plan.alertBaselineAt = getMinuteFloorIso(); preAckPastSlotsForPlanToday(plan); }
+        else if (pmPinMoveTargetId === planId) { pmPinMoveTargetId = null; updatePinDropBannerOnMaps(); }
         plan.updatedAt = nowIso;
         let spawnedNextDate = '';
         if (nextStatus === 'done' && Number(plan.repeatMonths) > 0 && !plan.spawnedNextCycle) {
@@ -8156,32 +8289,314 @@
         }
     }
 
-    async function shareDailyOrAlertSummaryToLine() {
-        const alerts = getAlertCandidatesForToday(), list = alerts.length > 0 ? alerts : getAllVisibleCalendarItems().filter(i => i.date === selectedDateIso);
-        if (!list.length) { safeToast('⚠️ ไม่มีรายการแผนงานสำหรับส่งสรุปเข้า LINE'); return; }
-        if (list.length === 1 && normalizePmPhotoIds(list[0]).length > 0) {
-            return shareSinglePmPlanToLine(list[0].id);
+    function formatSinglePmSummaryItemForLine(item, idx, opts = {}) {
+        const mode = opts.mode || 'day';
+        const isGlobal = Boolean(opts.isGlobal);
+        const includeDone = Boolean(opts.includeDone);
+        const grpPrefix = isGlobal ? `[${normPmGrp(item?.ownerGroup || 'กฟส.บึง')}] ` : '';
+        const doneSuffix = (includeDone && item?.status === 'done') ? ' (เสร็จแล้ว)' : '';
+        const titleTxt = String(item?.title || '-').trim() || '-';
+
+        const rawTime = String(item?.timeSlot || '').trim() || '-';
+        let timeLineVal = rawTime;
+        if (mode !== 'day') {
+            const cleanIso = normalizePmDateIso(item?.date);
+            if (cleanIso) {
+                const [y, m, d] = cleanIso.split('-').map(Number);
+                const dow = THAI_DAYS_SHORT[new Date(Date.UTC(y, m - 1, d)).getUTCDay()] || '';
+                timeLineVal = `${dow ? dow + ' ' : ''}${formatThaiDateShort(cleanIso)} (${rawTime})`;
+            }
         }
-        const scopeTxt = getActivePmScopeLabel();
-        const isGlobal = isPmAdminGlobalScope();
-        const hdr = alerts.length > 0 ? `🔔 สรุปแจ้งเตือนแผนงานบำรุงรักษา (${scopeTxt})\n📅 ณ ${formatThaiDateFull(getTodayIso())}` : `📅 แผนงานบำรุงรักษา (${scopeTxt})\n🗓️ ${formatThaiDateFull(selectedDateIso)}`;
-        const body = list.slice(0, 15).map((it, idx) => {
-            const cat = getCategoryMeta(it.category), pIds = normalizePmPhotoIds(it);
-            const gPrefix = isGlobal ? `[${normPmGrp(it.ownerGroup)}] ` : '';
-            const dTag = it.daysLeft !== undefined ? (it.daysLeft < 0 ? `[เลย ${Math.abs(it.daysLeft)} วัน] ` : (it.daysLeft === 0 ? '[วันนี้] ' : `[อีก ${it.daysLeft} วัน] `)) : '';
-            const prepTxt = formatPmPrepSummaryText(it);
-            const prepLine = prepTxt ? `\n   🔌 ${prepTxt}` : '';
-            const eqSummary = formatPmAllEquipSummaryText(it);
-            const eqLine = eqSummary
-                ? `\n   ⚡ ${eqSummary}${(it.feeder && !/วงจร/.test(eqSummary)) ? ` (วงจร ${it.feeder})` : ''}`
-                : (it.feeder ? `\n   🔌 วงจร ${it.feeder}` : '');
-            const gps = (!isNaN(parseFloat(it.lat)) && !isNaN(parseFloat(it.lon))) ? `\n   📍 https://www.google.com/maps?q=${Number(it.lat).toFixed(6)},${Number(it.lon).toFixed(6)}` : '';
-            const pics = pIds.length > 0 ? `\n   🖼️ รูป (${pIds.length}): ${pIds.map(fid => getPmPhotoDriveViewUrl(fid)).join(' , ')}` : '';
-            return `${idx + 1}. ${gPrefix}${dTag}${cat.icon} ${it.title} (${formatThaiDateShort(it.date)})${prepLine}${eqLine}${gps}${pics}`;
-        }).join('\n');
-        const full = `${hdr}\n━━━━━━━━━━━━━━━━━━\n${body}`;
-        copyPmTextSafe(full, '💬 คัดลอกสรุปแผนงานและกำลังเปิด LINE...');
-        openPmLineShareUrlSafe(full);
+
+        const prepParts = [];
+        const sw = normalizePmPrepStatus(item?.switchingStatus ?? item?.sws);
+        const sn = normalizePmPrepStatus(item?.siteNotifyStatus ?? item?.sns);
+        if (sw === 'done') prepParts.push('✅ ทำสวิชชิ่งดับไฟแล้ว');
+        else if (sw === 'pending') prepParts.push('⏳ รอทำสวิชชิ่งดับไฟ');
+        if (sn === 'done') prepParts.push('📢 แจ้งดับไฟหน้างานแล้ว');
+        else if (sn === 'pending') prepParts.push('⏳ รอแจ้งดับไฟหน้างาน');
+        const prepTxt = prepParts.length > 0 ? prepParts.join(' | ') : '-';
+
+        const rawNote = String(item?.note || '').trim();
+        const noteTxt = rawNote ? rawNote.replace(/\r?\n/g, '\n   ') : '-';
+
+        return [
+            `${idx + 1}. 📌 หัวข้องาน: ${grpPrefix}${titleTxt}${doneSuffix}`,
+            `   ⏰ ช่วงเวลาที่ทำ: ${timeLineVal}`,
+            `   🔌 สถานะเตรียมการดับไฟ / หน้างาน: ${prepTxt}`,
+            `   👷 ผู้รับผิดชอบ / รายละเอียดงาน: ${noteTxt}`
+        ].join('\n');
+    }
+
+    function buildPmLineSummaryPayload(sourceItems, rawOpts = {}) {
+        const mode = (rawOpts.mode === 'week' || rawOpts.mode === 'month') ? rawOpts.mode : 'day';
+        const todayIso = getTodayIso();
+        const dayIso = normalizePmDateIso(rawOpts.dayIso) || todayIso;
+        const weekStartIso = normalizePmDateIso(rawOpts.weekStartIso) || todayIso;
+        const weekEndIso = addDaysToIsoDate(weekStartIso, 6);
+        const bkk = getBangkokNowParts(Date.now());
+        const year = Number(rawOpts.year) || bkk.year;
+        const month = (typeof rawOpts.month === 'number' && rawOpts.month >= 0 && rawOpts.month <= 11) ? rawOpts.month : bkk.month;
+        const monthPrefix = `${String(year).padStart(4, '0')}-${String(month + 1).padStart(2, '0')}-`;
+        const includeDone = Boolean(rawOpts.includeDone);
+        const scopeLabel = rawOpts.scopeLabel || getActivePmScopeLabel();
+        const isGlobal = rawOpts.isGlobal !== undefined ? Boolean(rawOpts.isGlobal) : isPmAdminGlobalScope();
+
+        const list = Array.isArray(sourceItems) ? sourceItems : [];
+        const rangeItems = list.filter(it => {
+            if (!it || it.pmDeleted) return false;
+            const d = normalizePmDateIso(it.date);
+            if (!d) return false;
+            if (mode === 'day') return d === dayIso;
+            if (mode === 'week') return d >= weekStartIso && d <= weekEndIso;
+            return d.startsWith(monthPrefix);
+        }).sort((a, b) =>
+            String(normalizePmDateIso(a.date) || a.date || '').localeCompare(String(normalizePmDateIso(b.date) || b.date || '')) ||
+            String(a.timeSlot || '').localeCompare(String(b.timeSlot || '')) ||
+            String(a.title || '').localeCompare(String(b.title || ''), 'th')
+        );
+
+        const pendingItems = rangeItems.filter(it => it.status !== 'done');
+        const selectedItems = includeDone ? rangeItems : pendingItems;
+
+        let header = '';
+        if (mode === 'day') {
+            header = `📋 สรุปแผนงานบำรุงรักษารายวัน (${scopeLabel})\n🗓️ ประจำวัน: ${formatThaiDateFull(dayIso)} (รวม ${selectedItems.length} งาน)`;
+        } else if (mode === 'week') {
+            header = `📋 สรุปแผนงานบำรุงรักษารอบ 7 วัน (${scopeLabel})\n🗓️ ช่วงวันที่: ${formatThaiDateShort(weekStartIso)} - ${formatThaiDateShort(weekEndIso)} (รวม ${selectedItems.length} งาน)`;
+        } else {
+            header = `📋 สรุปแผนงานบำรุงรักษาทั้งเดือน (${scopeLabel})\n🗓️ ประจำเดือน: ${THAI_MONTHS[month]} ${year + 543} (รวม ${selectedItems.length} งาน)`;
+        }
+
+        const body = selectedItems.length > 0
+            ? selectedItems.map((it, idx) => formatSinglePmSummaryItemForLine(it, idx, { mode, isGlobal, includeDone })).join('\n\n')
+            : '(ไม่มีรายการแผนงานในช่วงเวลาที่เลือก)';
+
+        return {
+            text: `${header}\n━━━━━━━━━━━━━━━━━━\n${body}`,
+            totalCount: rangeItems.length,
+            pendingCount: pendingItems.length,
+            selectedCount: selectedItems.length,
+            dayIso,
+            weekStartIso,
+            weekEndIso,
+            year,
+            month
+        };
+    }
+
+    function renderPmLineSummaryModalUI() {
+        const modal = document.getElementById('pmLineSummaryModal');
+        if (!modal) return;
+        const scopeBadge = document.getElementById('pmLineSumScopeBadge');
+        if (scopeBadge) scopeBadge.textContent = `🏢 ${getActivePmScopeLabel()}`;
+
+        ['day', 'week', 'month'].forEach(m => {
+            const btn = document.getElementById(`pmLineSumModeBtn-${m}`);
+            const pnl = document.getElementById(`pmLineSumCtrl-${m}`);
+            if (btn) {
+                btn.className = pmLineSummaryMode === m
+                    ? 'py-1.5 px-2 rounded-lg bg-[#00B900] text-white font-extrabold text-xs shadow'
+                    : 'py-1.5 px-2 rounded-lg text-slate-600 hover:bg-slate-300/60 font-bold text-xs transition';
+            }
+            if (pnl) pnl.classList.toggle('hidden', pmLineSummaryMode !== m);
+        });
+
+        const dayInp = document.getElementById('pmLineSumDayInput');
+        if (dayInp && dayInp.value !== pmLineSummaryDayIso) dayInp.value = pmLineSummaryDayIso;
+
+        const weekInp = document.getElementById('pmLineSumWeekStartInput');
+        if (weekInp && weekInp.value !== pmLineSummaryWeekStartIso) weekInp.value = pmLineSummaryWeekStartIso;
+
+        const payload = buildPmLineSummaryPayload(getAllVisibleCalendarItems(), {
+            mode: pmLineSummaryMode,
+            dayIso: pmLineSummaryDayIso,
+            weekStartIso: pmLineSummaryWeekStartIso,
+            year: pmLineSummaryYear,
+            month: pmLineSummaryMonth,
+            includeDone: pmLineSummaryIncludeDone
+        });
+
+        pmLineSummaryLastCount = payload.selectedCount;
+
+        const weekBadge = document.getElementById('pmLineSumWeekRangeBadge');
+        if (weekBadge) weekBadge.textContent = `${formatThaiDateShort(payload.weekStartIso)} - ${formatThaiDateShort(payload.weekEndIso)}`;
+
+        const monthLbl = document.getElementById('pmLineSumMonthLabel');
+        if (monthLbl) monthLbl.textContent = `${THAI_MONTHS[payload.month]} ${payload.year + 543}`;
+
+        const pendBtn = document.getElementById('pmLineSumFilterPendingBtn');
+        const allBtn = document.getElementById('pmLineSumFilterAllBtn');
+        if (pendBtn) {
+            pendBtn.textContent = `⏳ เฉพาะงานรอทำ (${payload.pendingCount})`;
+            pendBtn.className = !pmLineSummaryIncludeDone
+                ? 'py-1.5 px-2.5 rounded-xl border-2 border-emerald-600 bg-emerald-50 text-emerald-900 text-[11px] font-extrabold shadow-sm transition'
+                : 'py-1.5 px-2.5 rounded-xl border border-slate-200 bg-white text-slate-600 hover:bg-slate-100 text-[11px] font-bold transition';
+        }
+        if (allBtn) {
+            allBtn.textContent = `📋 รวมงานเสร็จแล้ว (${payload.totalCount})`;
+            allBtn.className = pmLineSummaryIncludeDone
+                ? 'py-1.5 px-2.5 rounded-xl border-2 border-indigo-600 bg-indigo-50 text-indigo-900 text-[11px] font-extrabold shadow-sm transition'
+                : 'py-1.5 px-2.5 rounded-xl border border-slate-200 bg-white text-slate-600 hover:bg-slate-100 text-[11px] font-bold transition';
+        }
+
+        const cntBadge = document.getElementById('pmLineSumCountBadge');
+        if (cntBadge) {
+            cntBadge.textContent = payload.selectedCount > 0 ? `พร้อมส่ง ${payload.selectedCount} งาน` : 'ไม่มีรายการในช่วงนี้';
+            cntBadge.className = payload.selectedCount > 0 ? 'text-[11px] font-extrabold text-emerald-700' : 'text-[11px] font-bold text-rose-600';
+        }
+
+        const area = document.getElementById('pmLineSummaryTextarea');
+        if (area) area.value = payload.text;
+
+        const sendBtn = document.getElementById('pmLineSumSendBtn');
+        if (sendBtn) {
+            sendBtn.disabled = payload.selectedCount === 0;
+            sendBtn.className = payload.selectedCount > 0
+                ? 'flex-[1.35] bg-[#00B900] hover:bg-[#009900] text-white font-extrabold py-2.5 px-4 rounded-xl text-xs shadow transition'
+                : 'flex-[1.35] bg-slate-300 text-slate-500 font-extrabold py-2.5 px-4 rounded-xl text-xs cursor-not-allowed';
+        }
+    }
+
+    function openPmLineSummaryModal(presetModeOpt = null) {
+        injectPmModalsDOM();
+        ensurePmOutageZoneUiInjected();
+        const todayIso = getTodayIso();
+        const baseIso = normalizePmDateIso(selectedDateIso) || todayIso;
+        const bkk = getBangkokNowParts(Date.now());
+        pmLineSummaryDayIso = baseIso;
+        pmLineSummaryWeekStartIso = baseIso;
+        pmLineSummaryYear = viewYear || bkk.year;
+        pmLineSummaryMonth = (typeof viewMonth === 'number' && viewMonth >= 0 && viewMonth <= 11) ? viewMonth : bkk.month;
+        pmLineSummaryIncludeDone = false;
+
+        if (presetModeOpt === 'day' || presetModeOpt === 'week' || presetModeOpt === 'month') {
+            pmLineSummaryMode = presetModeOpt;
+        } else if (currentFilterStatus === 'all') {
+            pmLineSummaryMode = 'month';
+        } else {
+            pmLineSummaryMode = 'day';
+        }
+
+        renderPmLineSummaryModalUI();
+        document.getElementById('pmLineSummaryModal')?.classList.remove('hidden');
+    }
+
+    function closePmLineSummaryModal() {
+        document.getElementById('pmLineSummaryModal')?.classList.add('hidden');
+    }
+
+    function setPmLineSummaryMode(mode) {
+        if (mode !== 'day' && mode !== 'week' && mode !== 'month') return;
+        pmLineSummaryMode = mode;
+        renderPmLineSummaryModalUI();
+    }
+
+    function setPmLineSummaryIncludeDone(incDone) {
+        pmLineSummaryIncludeDone = Boolean(incDone);
+        renderPmLineSummaryModalUI();
+    }
+
+    function onPmLineSummaryDayInputChange(val) {
+        const clean = normalizePmDateIso(val);
+        if (!clean) return;
+        pmLineSummaryDayIso = clean;
+        renderPmLineSummaryModalUI();
+    }
+
+    function stepPmLineSummaryDay(deltaDays) {
+        pmLineSummaryDayIso = addDaysToIsoDate(pmLineSummaryDayIso || getTodayIso(), deltaDays);
+        renderPmLineSummaryModalUI();
+    }
+
+    function setPmLineSummaryDayPreset(preset) {
+        const todayIso = getTodayIso();
+        if (preset === 'tomorrow') pmLineSummaryDayIso = addDaysToIsoDate(todayIso, 1);
+        else if (preset === 'calendar') pmLineSummaryDayIso = normalizePmDateIso(selectedDateIso) || todayIso;
+        else pmLineSummaryDayIso = todayIso;
+        renderPmLineSummaryModalUI();
+    }
+
+    function onPmLineSummaryWeekStartChange(val) {
+        const clean = normalizePmDateIso(val);
+        if (!clean) return;
+        pmLineSummaryWeekStartIso = clean;
+        renderPmLineSummaryModalUI();
+    }
+
+    function stepPmLineSummaryWeek(deltaDays) {
+        pmLineSummaryWeekStartIso = addDaysToIsoDate(pmLineSummaryWeekStartIso || getTodayIso(), deltaDays);
+        renderPmLineSummaryModalUI();
+    }
+
+    function setPmLineSummaryWeekPreset(preset) {
+        const todayIso = getTodayIso();
+        if (preset === 'this_monday') pmLineSummaryWeekStartIso = getMondayOfIsoWeek(todayIso);
+        else if (preset === 'next_monday') pmLineSummaryWeekStartIso = addDaysToIsoDate(getMondayOfIsoWeek(todayIso), 7);
+        else pmLineSummaryWeekStartIso = todayIso;
+        renderPmLineSummaryModalUI();
+    }
+
+    function stepPmLineSummaryMonth(deltaMonths) {
+        const dt = new Date(Date.UTC(pmLineSummaryYear, pmLineSummaryMonth + Number(deltaMonths || 0), 1));
+        pmLineSummaryYear = dt.getUTCFullYear();
+        pmLineSummaryMonth = dt.getUTCMonth();
+        renderPmLineSummaryModalUI();
+    }
+
+    function resetPmLineSummaryMonthPreset(preset) {
+        const bkk = getBangkokNowParts(Date.now());
+        if (preset === 'calendar' && viewYear && typeof viewMonth === 'number') {
+            pmLineSummaryYear = viewYear;
+            pmLineSummaryMonth = viewMonth;
+        } else {
+            pmLineSummaryYear = bkk.year;
+            pmLineSummaryMonth = bkk.month;
+        }
+        renderPmLineSummaryModalUI();
+    }
+
+    function copyPmLineSummaryTextOnly() {
+        const area = document.getElementById('pmLineSummaryTextarea');
+        const txt = String(area?.value || '').trim();
+        if (!txt || pmLineSummaryLastCount <= 0) {
+            safeToast('⚠️ ไม่มีรายการแผนงานในช่วงเวลาที่เลือก');
+            return;
+        }
+        copyPmTextSafe(txt, `📋 คัดลอกสรุปแผนงาน (${pmLineSummaryLastCount} งาน) เรียบร้อยแล้ว!`);
+        try { area?.select(); document.execCommand('copy'); } catch (e) {}
+    }
+
+    async function confirmSendPmLineSummaryToLine() {
+        const area = document.getElementById('pmLineSummaryTextarea');
+        const txt = String(area?.value || '').trim();
+        if (!txt || pmLineSummaryLastCount <= 0) {
+            safeToast('⚠️ ไม่มีรายการแผนงานในช่วงเวลาที่เลือกสำหรับส่งเข้า LINE');
+            return;
+        }
+        copyPmTextSafe(txt, '💬 คัดลอกสรุปแผนงานแล้ว กำลังเปิด LINE...');
+        const encoded = encodeURIComponent(txt);
+        if (encoded.length > 11500 && typeof navigator !== 'undefined' && typeof navigator.share === 'function' && isMobileFileSharePreferred()) {
+            try {
+                await navigator.share({ text: txt });
+                return;
+            } catch (err) {
+                if (err && err.name === 'AbortError') return;
+            }
+        }
+        if (encoded.length > 11500) {
+            let safeCut = txt.slice(0, 1800);
+            while (encodeURIComponent(safeCut).length > 10500 && safeCut.length > 200) {
+                safeCut = safeCut.slice(0, safeCut.length - 120);
+            }
+            openPmLineShareUrlSafe(`${safeCut}\n\n...(ข้อความยาว ระบบคัดลอกสรุปครบทั้ง ${pmLineSummaryLastCount} งานไว้ในคลิปบอร์ดแล้ว กดวาง Paste ในแชท LINE ได้เลยครับ)`);
+            return;
+        }
+        openPmLineShareUrlSafe(txt);
+    }
+
+    async function shareDailyOrAlertSummaryToLine(presetModeOpt = null) {
+        openPmLineSummaryModal(presetModeOpt);
     }
 
     function sanitizeSpreadsheetCellPm(val) {
@@ -8307,6 +8722,7 @@
         }
         for (const [mId, fn] of [
             ['pmLineShareReadyModal', closePmLineShareReadyModal],
+            ['pmLineSummaryModal', closePmLineSummaryModal],
             ['pmPublicAnnounceModal', closePmPublicAnnounceModal],
             ['pmPhotoLightboxModal', closePmPhotoLightbox],
             ['pmSimReturnFloatingBar', returnFromScadaSimToPmModal],
@@ -8364,6 +8780,11 @@
         openPmPlanFormModal, closePmPlanFormModal, savePmPlanFromModal, deletePmPlanFromModal, quickDeletePmPlanCard,
         autoResizePmNoteInput, ensurePmNoteVisibleOnFocus, startPmNoteVoiceInput,
         togglePmPlanCompleteStatus, navigatePmPlanGps, shareSinglePmPlanToLine, shareDailyOrAlertSummaryToLine,
+        openPmLineSummaryModal, closePmLineSummaryModal, setPmLineSummaryMode, setPmLineSummaryIncludeDone,
+        onPmLineSummaryDayInputChange, stepPmLineSummaryDay, setPmLineSummaryDayPreset,
+        onPmLineSummaryWeekStartChange, stepPmLineSummaryWeek, setPmLineSummaryWeekPreset,
+        stepPmLineSummaryMonth, resetPmLineSummaryMonthPreset, copyPmLineSummaryTextOnly, confirmSendPmLineSummaryToLine,
+        buildPmLineSummaryPayload, getActiveCalendarMapPinItems, getPlottablePmMapPins,
         exportPmPlansToExcel, togglePmSoundSetting, togglePmRepeatEveryMinSetting, requestPmBrowserNotificationPermission, acknowledgeCurrentPmAlertRound,
         triggerPmPhotoInput, handlePmModalPhotoSelect, removePmModalPhotoAt, handlePmQuickPhotoSelect, removePmQuickPhotoAt,
         openPmPhotoLightbox, openPmRawPhotoLightbox, closePmPhotoLightbox, stepPmPhotoLightbox, shareFromPmPhotoLightbox,
@@ -8423,7 +8844,7 @@
                 renderPmModalAdminBranchBar();
                 updateGroupAiKeyButtonsUI();
                 if (nowLogged) { rememberActiveAuthForLoggedOutAlerts(); syncPmPlansFromLocationsMap(); refreshPmAllViews(); }
-                else { closePmPlanFormModal(); closePmCalendarModal(); closePmPhotoLightbox(); closePmLineShareReadyModal(); closePmPublicAnnounceModal(); closePmAiKeyModal(); document.getElementById('pmFallbackPromptModal')?.classList.add('hidden'); const alBtn = document.getElementById('pmAlertModalCalOrLoginBtn'); if (alBtn) alBtn.textContent = '🔐 ล็อกอินเพื่อจัดการ'; updatePmHeaderBadgesAndStrip(); }
+                else { closePmPlanFormModal(); closePmCalendarModal(); closePmPhotoLightbox(); closePmLineShareReadyModal(); closePmLineSummaryModal(); closePmPublicAnnounceModal(); closePmAiKeyModal(); document.getElementById('pmFallbackPromptModal')?.classList.add('hidden'); const alBtn = document.getElementById('pmAlertModalCalOrLoginBtn'); if (alBtn) alBtn.textContent = '🔐 ล็อกอินเพื่อจัดการ'; updatePmHeaderBadgesAndStrip(); }
             }
         }, 1200);
         setTimeout(async () => { ensureSwitchTechTabWrapped(); rememberActiveAuthForLoggedOutAlerts(); if (!isUserCurrentlyLoggedIn()) await pullPmPlansWhileLoggedOut(); else syncPmPlansFromLocationsMap(); if (isUserCurrentlyLoggedIn()) refreshPmAllViews(); checkAndTriggerScheduledPmAlerts(false); }, 1400);
