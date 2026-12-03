@@ -15,12 +15,33 @@
     <meta name="application-name" content="ช่างไฟฟ้า">
     <meta name="theme-color" content="#0f766e">
 
-    <link id="favIconPng" rel="icon" type="image/png" sizes="192x192" href="./icon-tech-192.png?v=149">
-    <link id="appleTouchIconPng" rel="apple-touch-icon" sizes="192x192" href="./icon-tech-maskable-192.png?v=149">
-    <link id="webManifestLink" rel="manifest" href="./manifest.json?v=149">
+    <link id="favIconPng" rel="icon" type="image/png" sizes="192x192" href="./icon-tech-192.png?v=207">
+    <link id="appleTouchIconPng" rel="apple-touch-icon" sizes="192x192" href="./icon-tech-maskable-192.png?v=207">
+    <link id="webManifestLink" rel="manifest" href="./manifest.json?v=207">
 
     <script>
-        if (window.self !== window.top) document.documentElement.classList.add('is-embedded-frame');
+        (function () {
+            if (window.self === window.top) return;
+            try {
+                const sp = new URLSearchParams(window.location.search || '');
+                if (sp.get('dock') === '1' || sp.get('subframe') === '1') {
+                    document.documentElement.classList.add('is-embedded-frame');
+                    return;
+                }
+                const fe = window.frameElement;
+                if (fe) {
+                    const fid = String(fe.id || '').toLowerCase();
+                    if (fid === 'leftbrowseriframe' || fid === 'peavoicesubtooliframe' || fid === 'pealivepublicradariframe' || fe.hasAttribute('data-pea-subframe')) {
+                        document.documentElement.classList.add('is-embedded-frame');
+                        return;
+                    }
+                }
+                const pDoc = window.parent && window.parent !== window.self ? window.parent.document : null;
+                if (pDoc && (pDoc.getElementById('mainAppContent') || pDoc.getElementById('leftBrowserDock') || pDoc.getElementById('leftBrowserIframe'))) {
+                    document.documentElement.classList.add('is-embedded-frame');
+                }
+            } catch (e) {}
+        })();
     </script>
     <script src="https://cdn.tailwindcss.com"></script>
     <link href="https://fonts.googleapis.com/css2?family=Prompt:wght@300;400;500;600;700&display=swap" rel="stylesheet">
@@ -371,15 +392,15 @@
     <!-- 📦 โหลดไลบรารีแผนที่, MQTT, IndexedDB Engine และโมดูลระบบครบทุกไฟล์ตามลำดับ -->
     <script src="https://cdn.jsdelivr.net/npm/leaflet@1.9.4/dist/leaflet.js"></script>
     <script src="https://cdn.jsdelivr.net/npm/mqtt@5.3.4/dist/mqtt.min.js"></script>
-    <script src="pea-idb-store.js?v=182"></script>
-    <script src="shared-core.js?v=182"></script>
-    <script src="tech-jobs.js?v=182"></script>
-    <script src="scada-engine.js?v=205"></script>
-    <script src="pm-calendar.js?v=204"></script>
-    <script src="scada-fault-locator.js?v=182"></script>
-    <script src="scada-tie-advisor.js?v=182"></script>
-    <script src="pm-push.js?v=182"></script>
-    <script src="pea-live-voice.js?v=201"></script>
+    <script src="pea-idb-store.js?v=207"></script>
+    <script src="shared-core.js?v=207"></script>
+    <script src="tech-jobs.js?v=207"></script>
+    <script src="scada-engine.js?v=207"></script>
+    <script src="pm-calendar.js?v=207"></script>
+    <script src="scada-fault-locator.js?v=207"></script>
+    <script src="scada-tie-advisor.js?v=207"></script>
+    <script src="pm-push.js?v=207"></script>
+    <script src="pea-live-voice.js?v=207"></script>
 
     <!-- 🛡️ ป้องกันลูกกลิ้งเมาส์เลื่อนค่าตัวเลขเพี้ยนขณะซูมแผนที่ + ลงทะเบียน Service Worker -->
     <script>
@@ -391,7 +412,7 @@
                 }
             }, { passive: true });
 
-            if ('serviceWorker' in navigator && window.self === window.top && /^https?:$/i.test(location.protocol)) {
+            if ('serviceWorker' in navigator && !(window.PeaCore && window.PeaCore.isEmbeddedIframe) && /^https?:$/i.test(location.protocol)) {
                 const hadSwController = Boolean(navigator.serviceWorker.controller);
                 let isSwReloading = false;
 
@@ -404,7 +425,7 @@
                     const isTypingOrModal = ['INPUT', 'TEXTAREA', 'SELECT'].includes(tag) ||
                         isSimActive || hasPendingPush ||
                         Boolean(document.querySelector(
-                            '#inspectModal:not(.hidden), #equipPinModal:not(.hidden), #scadaNodeConfigModal:not(.hidden), #scadaLotoPromptModal:not(.hidden), #scadaSimPlanModal:not(.hidden), #scadaColorPaletteModal:not(.hidden), #pmCalendarModal:not(.hidden), #pmPlanFormModal:not(.hidden), #pmAlertPopupModal:not(.hidden), #pmPublicAnnounceModal:not(.hidden), #pmAiKeyConfigModal:not(.hidden), #pmPhotoLightboxModal:not(.hidden), #pmLineShareReadyModal:not(.hidden), .pm-pin-drop-banner, #clearEquipPasswordModal:not(.hidden), #deletedEquipAuditModal:not(.hidden), #techOnlineModal:not(.hidden), #scadaDrawActivePanel:not(.hidden), #scadaMoveWirePanel:not(.hidden), #scadaMovePinPanel:not(.hidden), #scadaFaultLocatorPanel:not(.hidden), #scadaTieAdvisorPanel:not(.hidden), #peaLivePublicRadarModal:not(.hidden)'
+                            '#inspectModal:not(.hidden), #equipPinModal:not(.hidden), #scadaNodeConfigModal:not(.hidden), #scadaLotoPromptModal:not(.hidden), #scadaSimPlanModal:not(.hidden), #scadaColorPaletteModal:not(.hidden), #pmCalendarModal:not(.hidden), #pmPlanFormModal:not(.hidden), #pmAlertPopupModal:not(.hidden), #pmPublicAnnounceModal:not(.hidden), #pmLineSummaryModal:not(.hidden), #pmAiKeyConfigModal:not(.hidden), #pmPhotoLightboxModal:not(.hidden), #pmLineShareReadyModal:not(.hidden), .pm-pin-drop-banner, #clearEquipPasswordModal:not(.hidden), #deletedEquipAuditModal:not(.hidden), #techOnlineModal:not(.hidden), #scadaDrawActivePanel:not(.hidden), #scadaMoveWirePanel:not(.hidden), #scadaMovePinPanel:not(.hidden), #scadaFaultLocatorPanel:not(.hidden), #scadaTieAdvisorPanel:not(.hidden), #peaLivePublicRadarModal:not(.hidden)'
                         ));
 
                     if (!isTypingOrModal) {
