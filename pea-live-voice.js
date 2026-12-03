@@ -1,5 +1,5 @@
 // ============================================================================
-// 🎙️🌸 PEA SMART GRID — GEMINI LIVE VOICE PR PRESENTER & ASSISTANT v3.2.3 (pea-live-voice.js)
+// 🎙️🌸 PEA SMART GRID — GEMINI LIVE VOICE PR PRESENTER & ASSISTANT v3.2.5 (pea-live-voice.js)
 // ระบบผู้ช่วยเสียงพูดสดสองทาง + สั่งกรอกฟอร์ม/หน้าต่างย่อย/รับงาน/ปิดงานแทนครบวงจร + Auto-Scroll
 // + Screen Wake Lock ป้องกันหน้าจอมือถือดับขณะคุยสด + Smart Modal Clearance ไม่บังปุ่มบันทึก
 // แยกเด็ดขาดระหว่างหน้าปฏิบัติงานช่าง (page2.html) กับหน้าศูนย์สั่งการหลัก (index.html)
@@ -39,7 +39,9 @@
 
     function formatLocalTodayIsoVoice(nowDate = new Date()) {
         const d = (nowDate instanceof Date && !isNaN(nowDate.getTime())) ? nowDate : new Date();
-        return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`;
+        // ล็อกเวลาประเทศไทย GMT+7 (Asia/Bangkok) ให้ตรงกับ pm-calendar.js, shared-core.js และ PushAlerts.gs
+        const bkk = new Date(d.getTime() + 7 * 60 * 60 * 1000);
+        return `${bkk.getUTCFullYear()}-${String(bkk.getUTCMonth() + 1).padStart(2, '0')}-${String(bkk.getUTCDate()).padStart(2, '0')}`;
     }
 
     function getCore() {
@@ -463,6 +465,25 @@
             return Core && typeof Core.rawStorageGet === 'function' ? Core.rawStorageGet(key) : localStorage.getItem(key);
         } catch (e) {
             return '';
+        }
+    }
+
+    function rawSet(key, val) {
+        const strVal = String(val ?? '');
+        try {
+            const Core = getCore();
+            if (Core && typeof Core.rawStorageSet === 'function') {
+                Core.rawStorageSet(key, strVal);
+                return true;
+            }
+            if (typeof window.safeSaveToLocalStorage === 'function') {
+                window.safeSaveToLocalStorage(key, strVal);
+                return true;
+            }
+            localStorage.setItem(key, strVal);
+            return true;
+        } catch (e) {
+            return false;
         }
     }
 
@@ -923,7 +944,7 @@
 
     function buildSampleAnnouncementTextForVoice(grp, styleMode = 'facebook') {
         const radarUrl = getPublicOutageRadarUrl(false);
-        const dStr = new Date().toLocaleDateString('th-TH', { weekday: 'short', day: 'numeric', month: 'long', year: 'numeric' });
+        const dStr = new Date().toLocaleDateString('th-TH', { timeZone: 'Asia/Bangkok', weekday: 'short', day: 'numeric', month: 'long', year: 'numeric' });
         const places = `ชุมชนและสถานประกอบการในรัศมีเรดาร์ 350 เมตร, หอพักและหมู่บ้านริมแนวสายส่ง (${grp})`;
         const cause = 'ปรับปรุงสายแรงสูง 22kV และตัดรอนกิ่งไม้ใกล้แนวสายเพื่อป้องกันกระแสไฟฟ้าขัดข้อง';
         if (styleMode === 'line') {
@@ -1110,6 +1131,9 @@
                 } else {
                     dock.classList.remove('mobile-force-open', 'flex');
                     dock.classList.add('hidden');
+                    const retBar = document.getElementById('mobileScadaReturnBar');
+                    retBar?.classList.remove('flex');
+                    retBar?.classList.add('hidden');
                 }
             }
         }
@@ -1445,6 +1469,7 @@
         const isVoiceSubToolModalOpen = isDomElementVisibleNow(subToolModalEl);
         const voiceSubToolSrc = subToolIframeEl ? String(subToolIframeEl.getAttribute('src') || subToolIframeEl.src || '') : '';
         const isTechInspectModalOpen = acc.isTechPage && isDomElementVisibleNow(document.getElementById('inspectModal'));
+        const isPmLineSummaryModalOpen = isDomElementVisibleNow(document.getElementById('pmLineSummaryModal'));
         const isPmAnnounceModalOpen = isDomElementVisibleNow(document.getElementById('pmPublicAnnounceModal'));
         const isPmPlanFormModalOpen = isDomElementVisibleNow(document.getElementById('pmPlanFormModal'));
         const isPmCalendarModalOpen = isDomElementVisibleNow(document.getElementById('pmCalendarModal'));
@@ -1567,6 +1592,12 @@
                 screenLabelTh: 'ฟอร์มบันทึกผลตรวจสอบหน้างานและส่งปิดงานช่างภาคสนาม',
                 shortBadgeTh: '✅ ฟอร์มปิดงานช่าง'
             };
+        } else if (isPmLineSummaryModalOpen) {
+            classified = {
+                screenId: 'pm_line_summary',
+                screenLabelTh: 'หน้าต่างสรุปแผนงานบำรุงรักษา PM ส่งกลุ่ม LINE (รายวัน / อาทิตย์ 7 วัน / ทั้งเดือน)',
+                shortBadgeTh: '💬 สรุปแผน PM ส่ง LINE'
+            };
         } else if (isPmAnnounceModalOpen) {
             classified = {
                 screenId: 'pm_public_announce',
@@ -1687,6 +1718,11 @@
                 const resTxt = resVisible ? readCleanTextSnippet(document, '#result-box-fuse, #fuseResultBox', 120) : '';
                 if (kva) highlights.push(`พิกัดหม้อแปลง: ${kva} kVA`);
                 if (resTxt) highlights.push(`ผลลัพธ์บนหน้าจอ: ${resTxt}`);
+            } else if (classified.screenId === 'pm_line_summary') {
+                const cntTxt = readCleanTextSnippet(document, '#pmLineSummaryCountBadge', 40);
+                const prevTxt = readCleanTextSnippet(document, '#pmLineSummaryPreviewText', 95);
+                if (cntTxt) highlights.push(`จำนวนงานที่สรุป: ${cntTxt}`);
+                if (prevTxt) highlights.push(`ตัวอย่างข้อความสรุป: ${prevTxt}`);
             } else if (classified.screenId === 'pm_calendar') {
                 const monthTxt = readCleanTextSnippet(document, '#pmCalMonthTitle', 45);
                 const demoCard = readCleanTextSnippet(document, '#peaVoiceDemoPmPreviewCard', 95);
@@ -1793,11 +1829,14 @@
     function dismissMobileCoveringLeftDockForMainTab() {
         try {
             const dock = document.getElementById('leftBrowserDock');
+            const retBar = document.getElementById('mobileScadaReturnBar');
             if (dock && dock.classList.contains('mobile-force-open')) {
                 dock.classList.remove('mobile-force-open');
-                const retBar = document.getElementById('mobileScadaReturnBar');
                 retBar?.classList.add('hidden');
                 retBar?.classList.remove('flex');
+            } else if (window.innerWidth < 1024 && retBar && !retBar.classList.contains('hidden')) {
+                retBar.classList.add('hidden');
+                retBar.classList.remove('flex');
             }
         } catch (e) {}
     }
@@ -1995,11 +2034,12 @@
     function stripCodeFilenamesForVoiceSpeech(rawText) {
         const src = String(rawText ?? '');
         if (!src) return '';
-        if (/^https?:\/\/\S+$/i.test(src.trim())) return src;
+        const trimmed = src.trim();
+        if (/^(?:https?:\/\/|\.{0,2}\/|[a-zA-Z0-9_-]+\.html[?#])\S+$/i.test(trimmed)) return src;
 
-        // ซ่อน URL ที่แทรกในข้อความหลายบรรทัดไว้ชั่วคราว เพื่อไม่ให้พาร์ทชื่อไฟล์ในลิงก์ (เช่น outage-map.html?g=...) ถูกเขียนทับจนลิงก์พัง
+        // ซ่อนทั้ง Absolute URL และ Relative URL ที่มีพารามิเตอร์/พาธ เพื่อไม่ให้ชื่อไฟล์ในลิงก์ (เช่น ./outage-map.html?g=...) ถูกเขียนทับจนลิงก์พัง
         const maskedUrls = [];
-        let out = src.replace(/https?:\/\/[^\s"'<>]+/gi, (fullMatch) => {
+        const maskUrlMatch = (fullMatch) => {
             let cleanUrl = fullMatch;
             let trailing = '';
             const trailMatch = fullMatch.match(/([),.;!?]+)$/);
@@ -2009,15 +2049,20 @@
             }
             const idx = maskedUrls.push(cleanUrl) - 1;
             return `__PEA_VOICE_URL_${idx}__${trailing}`;
-        });
+        };
+        let out = src
+            .replace(/https?:\/\/[^\s"'<>]+/gi, maskUrlMatch)
+            .replace(/(?:\.{1,2}\/[a-zA-Z0-9_./-]+\.(?:html|js|json)(?:[?#][^\s"'<>]*)?|\b[a-zA-Z0-9_-]+\.html[?#][^\s"'<>]+)/gi, maskUrlMatch);
 
         for (const [pattern, replacement] of CODE_FILENAME_TO_THAI_SPEECH_MAP) {
             out = out.replace(pattern, replacement);
         }
         out = out.replace(/\(\s*[a-zA-Z0-9_-]+\.(?:html|js|ts|tsx|json|css)\s*\)/g, '');
         out = out.replace(/\b[a-zA-Z0-9_-]+\.(?:html|js|ts|tsx|json|css)\b/g, '');
-        out = out.replace(/\(\s*#[a-zA-Z][a-zA-Z0-9_-]{3,}\s*\)/g, '');
-        out = out.replace(/(^|[\s(])#[a-zA-Z][a-zA-Z0-9_-]{3,}\b/g, '$1');
+        // ลบเฉพาะ CSS/DOM ID Selector ของหน้าจอ UI เท่านั้น (ไม่ลบรหัสอุปกรณ์/มิเตอร์/ลูกค้า เช่น #PEA1234, #F1-01, #TR250)
+        const domIdSelectorRe = /#(?:tab[1-4]|pm[A-Z][a-zA-Z0-9_-]*|pea[A-Z][a-zA-Z0-9_-]*|scada[A-Z][a-zA-Z0-9_-]*|tech[A-Z][a-zA-Z0-9_-]*|leftBrowser[a-zA-Z0-9_-]*|sortable-[a-zA-Z0-9_-]+|historyList[a-zA-Z0-9_-]*|inspectModal|jobCardsContainer|shiftQuickPills|filterJob[a-zA-Z0-9_-]*|searchJob[a-zA-Z0-9_-]*|mainAppContent|loginScreen|mobileScada[a-zA-Z0-9_-]*)\b/g;
+        out = out.replace(new RegExp(`\\(\\s*${domIdSelectorRe.source}\\s*\\)`, 'g'), '');
+        out = out.replace(new RegExp(`(^|[\\s(])${domIdSelectorRe.source}`, 'g'), '$1');
         out = out.replace(/[ \t]{2,}/g, ' ').replace(/\s+([,.)])/g, '$1').trim();
 
         if (maskedUrls.length > 0) {
@@ -2029,10 +2074,14 @@
         return out;
     }
 
+    const PRESERVED_PAYLOAD_EXACT_KEYS = new Set([
+        'jobKey', 'closedJobKey', 'planId', 'equipCode', 'circuits22kV', 'circuits115kV', 'gps', 'coord'
+    ]);
+
     function sanitizePayloadCodeNamesForVoice(value, keyName = '') {
         if (value === null || value === undefined) return value;
         if (typeof value === 'string') {
-            if (/url$/i.test(keyName)) return value;
+            if (/(?:url|href|link|src)$/i.test(keyName) || PRESERVED_PAYLOAD_EXACT_KEYS.has(keyName)) return value;
             return stripCodeFilenamesForVoiceSpeech(value);
         }
         if (Array.isArray(value)) {
@@ -2210,23 +2259,23 @@
             const techDeclarations = [
                 {
                     name: 'getCurrentScreenState',
-                    description: 'ตรวจสอบว่าขณะนี้ผู้ใช้งานกำลังเปิดดูหน้าจอ แท็บ หน้าต่างป๊อปอัป หรือโหมดสกาด้าใดอยู่จริง พร้อมค่าสำคัญที่แสดงบนหน้าจอ เพื่อให้เสียงบรรยายตรงกับหน้าจอปัจจุบัน 100%',
-                    parameters: { type: 'OBJECT', properties: {} }
+                    description: 'ตรวจสอบว่าขณะนี้ผู้ใช้งานกำลังเปิดดูหน้าจอ แท็บ หน้าต่างป๊อปอัป หรือโหมดสกาด้าใดอยู่จริง พร้อมค่าสำคัญที่แสดงบนหน้าจอ เพื่อให้เสียงบรรยายตรงกับหน้าจอปัจจุบัน 100%'
                 },
                 {
                     name: 'getBranchLiveSummary',
-                    description: 'ดึงข้อมูลสรุปสถานะงานภาคสนามจริงล่าสุดของสาขาบนหน้าช่าง (ใบงานรอดำเนินการ/กำลังเดินทาง/เสร็จสิ้น หมุดอุปกรณ์สกาด้า และแผนงาน PM)',
-                    parameters: { type: 'OBJECT', properties: {} }
+                    description: 'ดึงข้อมูลสรุปสถานะงานภาคสนามจริงล่าสุดของสาขาบนหน้าช่าง (ใบงานรอดำเนินการ/กำลังเดินทาง/เสร็จสิ้น หมุดอุปกรณ์สกาด้า และแผนงาน PM)'
                 },
                 {
                     name: 'navigateAppScreen',
-                    description: 'สลับแท็บภายในหน้าปฏิบัติงานช่างภาคสนาม พร้อมเลื่อนหน้าจออัตโนมัติ (มีเฉพาะแท็บงานภาคสนามเท่านั้น ไม่มีแท็บ 1-4 ของหน้าศูนย์สั่งการ)',
+                    description: 'สลับแท็บหรือเปิดหน้าต่างเครื่องมือภายในหน้าปฏิบัติงานช่างภาคสนาม พร้อมเลื่อนหน้าจออัตโนมัติ (มีเฉพาะแท็บงานภาคสนามและฟอร์มหน้างานเท่านั้น ไม่มีแท็บ 1-4 ของหน้าศูนย์สั่งการ)',
                     parameters: {
                         type: 'OBJECT',
                         properties: {
                             screen: {
                                 type: 'STRING',
-                                description: 'ระบุได้เฉพาะค่าที่มีบนหน้าปฏิบัติงานช่างภาคสนามเท่านั้น ได้แก่: tech_dispatch (แท็บรายการใบงานช่างภาคสนาม & ตัวกรองกะ), scada_map (แท็บแผนที่ผังสายส่งสกาด้า), pm_calendar (ปฏิทินแผนงาน PM), public_outage_radar (แผนที่เรดาร์พื้นที่ไฟดับ)'
+                                description: acc.isReadOnlyViewer
+                                    ? 'ระบุได้เฉพาะค่าที่มีบนหน้าปฏิบัติงานช่างภาคสนามเท่านั้น ได้แก่: tech_dispatch (แท็บรายการใบงานช่างภาคสนาม & ตัวกรองกะ), scada_map (แท็บแผนที่ผังสายส่งสกาด้า), pm_calendar (ปฏิทินแผนงาน PM), public_outage_radar (แผนที่เรดาร์พื้นที่ไฟดับ)'
+                                    : 'ระบุได้เฉพาะค่าที่มีบนหน้าปฏิบัติงานช่างภาคสนามเท่านั้น ได้แก่: tech_dispatch (แท็บรายการใบงานช่างภาคสนาม & ตัวกรองกะ), scada_map (แท็บแผนที่ผังสายส่งสกาด้า), pm_calendar (ปฏิทินแผนงาน PM), public_outage_radar (แผนที่เรดาร์พื้นที่ไฟดับ), meter_form (หน้าต่างใบสับเปลี่ยนมิเตอร์ชำรุด), tx_load_form (หน้าต่างวัดโหลดหม้อแปลงจำหน่าย)'
                             }
                         },
                         required: ['screen']
@@ -2352,13 +2401,11 @@
         const mainDeclarations = [
             {
                 name: 'getCurrentScreenState',
-                description: 'ตรวจสอบว่าขณะนี้ผู้ใช้งานกำลังเปิดดูหน้าจอ แท็บ หน้าต่างป๊อปอัป หรือโหมดสกาด้าใดอยู่จริง พร้อมค่าสำคัญที่แสดงบนหน้าจอ เพื่อให้เสียงบรรยายตรงกับหน้าจอปัจจุบัน 100%',
-                parameters: { type: 'OBJECT', properties: {} }
+                description: 'ตรวจสอบว่าขณะนี้ผู้ใช้งานกำลังเปิดดูหน้าจอ แท็บ หน้าต่างป๊อปอัป หรือโหมดสกาด้าใดอยู่จริง พร้อมค่าสำคัญที่แสดงบนหน้าจอ เพื่อให้เสียงบรรยายตรงกับหน้าจอปัจจุบัน 100%'
             },
             {
                 name: 'getBranchLiveSummary',
-                description: 'ดึงข้อมูลสรุปสถานะจริงล่าสุดของศูนย์สั่งการ เช่น จำนวนรายงานเหตุ TR/TL ยอดรับแจ้งขัดข้อง หมุดอุปกรณ์สกาด้า งานสั่งการช่าง และแผนดับไฟ PM',
-                parameters: { type: 'OBJECT', properties: {} }
+                description: 'ดึงข้อมูลสรุปสถานะจริงล่าสุดของศูนย์สั่งการ เช่น จำนวนรายงานเหตุ TR/TL ยอดรับแจ้งขัดข้อง หมุดอุปกรณ์สกาด้า งานสั่งการช่าง และแผนดับไฟ PM'
             },
             {
                 name: 'navigateAppScreen',
@@ -2751,12 +2798,10 @@
             outage_form: 'แท็บ 2 ฟอร์มรับแจ้งไฟฟ้าขัดข้องและเช็กเลข CA',
             fuse_calc: 'แท็บ 3 เครื่องคำนวณฟิวส์เมน 22kV',
             dashboard_stats: 'แท็บ 4 แดชบอร์ดสถิติกราฟ',
-            history_logs: 'คลังประวัติใบงานและส่งออก Excel บนหน้าหลัก',
-            meter_form: 'หน้าต่างแบบฟอร์มสับเปลี่ยนมิเตอร์ฝั่งซ้ายของศูนย์สั่งการ',
-            tx_load_form: 'หน้าต่างระบบวัดโหลดหม้อแปลงฝั่งซ้ายของศูนย์สั่งการ'
+            history_logs: 'คลังประวัติใบงานและส่งออก Excel บนหน้าหลัก'
         };
 
-        // กั้นเด็ดขาด: หากอยู่บนหน้าช่าง page2.html (หรือสิทธิ์ tech) ห้ามแกล้งตอบว่าเปิดหน้าของ index.html สำเร็จ
+        // กั้นเด็ดขาด: หากอยู่บนหน้าช่าง page2.html (หรือสิทธิ์ tech) ห้ามแกล้งตอบว่าเปิดแท็บ 1-4 ของ index.html สำเร็จ
         if ((acc.isTechPage || !acc.canUseMainCommandTabs) && MAIN_PAGE_ONLY_SCREENS[target]) {
             return buildCrossPageDeniedResult(MAIN_PAGE_ONLY_SCREENS[target]);
         }
@@ -2767,6 +2812,7 @@
         if (target === 'fault_form') {
             closeVoiceOpenedPmAndRadarModals();
             closeVoiceOpenedLeftDockIfNeeded();
+            dismissMobileCoveringLeftDockForMainTab();
             window.switchTab?.('tab1');
             runGuidedAutoScrollSequence(window, [
                 { topZero: true, delayMs: 80 },
@@ -2789,6 +2835,7 @@
         if (target === 'outage_form') {
             closeVoiceOpenedPmAndRadarModals();
             closeVoiceOpenedLeftDockIfNeeded();
+            dismissMobileCoveringLeftDockForMainTab();
             window.switchTab?.('tab2');
             runGuidedAutoScrollSequence(window, [
                 { topZero: true, delayMs: 80 },
@@ -2817,6 +2864,7 @@
         if (target === 'dashboard_stats') {
             closeVoiceOpenedPmAndRadarModals();
             closeVoiceOpenedLeftDockIfNeeded();
+            dismissMobileCoveringLeftDockForMainTab();
             window.switchTab?.('tab4');
             window.loadAnalyticsData?.();
             await new Promise(r => setTimeout(r, 150));
@@ -2844,6 +2892,7 @@
         if (target === 'history_logs') {
             closeVoiceOpenedPmAndRadarModals();
             closeVoiceOpenedLeftDockIfNeeded();
+            dismissMobileCoveringLeftDockForMainTab();
             window.switchTab?.('tab1');
             window.loadFaultHistory?.();
             runGuidedAutoScrollSequence(window, [
@@ -2861,6 +2910,7 @@
 
         // กระดานใบงานช่าง (#shiftQuickPills & #jobCardsContainer) — แยกคำอธิบายตามหน้าจริง
         if (target === 'tech_dispatch') {
+            closePeaVoiceSubToolModal();
             closeVoiceOpenedPmAndRadarModals();
             exitVoiceActivatedSimModeIfNeeded();
             if (acc.isTechPage) {
@@ -2901,6 +2951,7 @@
 
         // แผนที่ผัง SCADA (#labeledInteractiveMap & #mapFullscreenContainer)
         if (target === 'scada_map') {
+            closePeaVoiceSubToolModal();
             const scadaWin = await ensureScadaMapWindowReady();
             if (scadaWin) {
                 runGuidedAutoScrollSequence(scadaWin, [
@@ -2931,18 +2982,50 @@
 
         if (target === 'meter_form') {
             closeVoiceOpenedPmAndRadarModals();
+            if (acc.isTechPage) {
+                if (acc.isReadOnlyViewer) {
+                    return {
+                        ok: false,
+                        forbiddenRole: true,
+                        reason: 'viewer_read_only',
+                        userRole: acc.role,
+                        instructionForAi: 'แจ้งผู้สำรวจอย่างสุภาพว่าบัญชีดูอย่างเดียวไม่สามารถเปิดกรอกใบสับเปลี่ยนมิเตอร์บนหน้าปฏิบัติงานช่างได้ค่ะ'
+                    };
+                }
+                const subWin = await openOrLocateSubWindowIframe('meter_form');
+                if (subWin) {
+                    return { ok: true, screen: 'meter_form', currentPage: 'หน้าปฏิบัติงานช่างภาคสนาม', note: 'เปิดหน้าต่างแบบฟอร์มใบรายงานสับเปลี่ยนมิเตอร์ชำรุดบนหน้าช่างเรียบร้อยแล้วค่ะ พร้อมรับคำสั่งกรอกข้อมูลตามบอกได้เลยค่ะ' };
+                }
+                return { ok: false, error: 'ไม่สามารถเปิดหน้าต่างใบรายงานสับเปลี่ยนมิเตอร์ชำรุดได้ในขณะนี้' };
+            }
             if (openStandaloneToolInDock('./meter-form.html', '📋 แบบฟอร์มขอสับเปลี่ยนมิเตอร์')) {
                 return { ok: true, screen: 'meter_form', note: 'เปิดหน้าแบบฟอร์มรายงานมิเตอร์ชำรุด เซ็นชื่อออนไลน์ 4 ช่อง และส่งออก PDF 1 หน้า A4 แล้ว' + viewerHint };
             }
-            return buildCrossPageDeniedResult(MAIN_PAGE_ONLY_SCREENS.meter_form);
+            return buildCrossPageDeniedResult('หน้าต่างแบบฟอร์มสับเปลี่ยนมิเตอร์ฝั่งซ้ายของศูนย์สั่งการ');
         }
 
         if (target === 'tx_load_form') {
             closeVoiceOpenedPmAndRadarModals();
+            if (acc.isTechPage) {
+                if (acc.isReadOnlyViewer) {
+                    return {
+                        ok: false,
+                        forbiddenRole: true,
+                        reason: 'viewer_read_only',
+                        userRole: acc.role,
+                        instructionForAi: 'แจ้งผู้สำรวจอย่างสุภาพว่าบัญชีดูอย่างเดียวไม่สามารถเปิดกรอกฟอร์มวัดโหลดหม้อแปลงบนหน้าปฏิบัติงานช่างได้ค่ะ'
+                    };
+                }
+                const subWin = await openOrLocateSubWindowIframe('tx_load_form');
+                if (subWin) {
+                    return { ok: true, screen: 'tx_load_form', currentPage: 'หน้าปฏิบัติงานช่างภาคสนาม', note: 'เปิดหน้าต่างระบบวัดโหลดหม้อแปลงจำหน่ายบนหน้าช่างเรียบร้อยแล้วค่ะ พร้อมรับคำสั่งกรอกค่ากระแสและพิกัดหม้อแปลงได้เลยค่ะ' };
+                }
+                return { ok: false, error: 'ไม่สามารถเปิดหน้าต่างระบบวัดโหลดหม้อแปลงได้ในขณะนี้' };
+            }
             if (openStandaloneToolInDock('./tx-load-form.html', '📊 ระบบวัดโหลดหม้อแปลง')) {
                 return { ok: true, screen: 'tx_load_form', note: 'เปิดหน้าวัดโหลดหม้อแปลง คำนวณพิกัด F/L และเกณฑ์ตัดสินติดตั้งมิเตอร์ไม่เกิน 80% แล้ว' + viewerHint };
             }
-            return buildCrossPageDeniedResult(MAIN_PAGE_ONLY_SCREENS.tx_load_form);
+            return buildCrossPageDeniedResult('หน้าต่างระบบวัดโหลดหม้อแปลงฝั่งซ้ายของศูนย์สั่งการ');
         }
 
         return { ok: true, summary: collectBranchLiveSummary() };
@@ -2962,6 +3045,7 @@
         setDockMinimized(true);
         closeVoiceOpenedPmAndRadarModals();
         closeVoiceOpenedLeftDockIfNeeded();
+        dismissMobileCoveringLeftDockForMainTab();
 
         const hvAmp = Number((chosenKva / (Math.sqrt(3) * 22)).toFixed(2));
         let resKvaText = `${chosenKva} kVA`;
@@ -3323,6 +3407,7 @@
         const adminAll = isAdminAllMode();
         setDockMinimized(true);
 
+        closePeaVoiceSubToolModal();
         closeVoiceOpenedLeftDockIfNeeded();
 
         if (step === 'close_all') {
@@ -3353,7 +3438,8 @@
             const calModal = document.getElementById('pmCalendarModal');
             if (calModal) {
                 calModal.classList.remove('hidden');
-                calModal.style.zIndex = '1440';
+                // คงลำดับชั้น z-index มาตรฐานของ pm-calendar.js (1320 < 1360 ฟอร์มปักแผน < 1420 แจ้งเตือน < 1492 ประกาศ < 1494 สรุป LINE)
+                calModal.style.zIndex = '';
                 if (activePlans.length === 0) {
                     const tasksBox = document.getElementById('pmSelectedDayTasksContainer');
                     if (tasksBox && !document.getElementById('peaVoiceDemoPmPreviewCard')) {
@@ -3404,12 +3490,15 @@
             }
             closePeaLivePublicRadarPreview();
             window.openPmCalendarModal?.();
+            const calModalRef = document.getElementById('pmCalendarModal');
+            if (calModalRef) calModalRef.style.zIndex = '';
             await new Promise(r => setTimeout(r, 150));
             if (typeof window.openPmPlanFormModal === 'function') {
                 window.openPmPlanFormModal();
                 await new Promise(r => setTimeout(r, 200));
                 const formModal = document.getElementById('pmPlanFormModal');
                 if (formModal) {
+                    formModal.style.zIndex = '';
                     formModal.dataset.voiceDemoDraft = '1';
                     openedPmDraftByVoice = true;
                     const titleInp = document.getElementById('pmTitleInput');
@@ -3441,7 +3530,7 @@
                 await new Promise(r => setTimeout(r, 180));
                 const annModal = document.getElementById('pmPublicAnnounceModal');
                 if (annModal) {
-                    annModal.style.zIndex = '1445';
+                    annModal.style.zIndex = '';
                     runGuidedAutoScrollSequence(window, [
                         { selector: '#pmPublicAnnounceTextarea, #pmPublicAnnounceModal', delayMs: 200, block: 'center' }
                     ]);
@@ -3567,7 +3656,9 @@
             if (requestedBranch) {
                 if (typeof window.onAdminBranchScopeChange === 'function') {
                     window.onAdminBranchScopeChange(requestedBranch);
-                } else {
+                }
+                if (isAdminAllMode()) {
+                    rawSet('elec_app_current_group', requestedBranch);
                     try { localStorage.setItem('elec_app_current_group', requestedBranch); } catch (e) {}
                 }
             }
@@ -3703,8 +3794,8 @@
             if (n) return n;
             const parsed = Date.parse(item.timestamp);
             if (!isNaN(parsed)) {
-                const d = new Date(parsed);
-                return `${String(d.getDate()).padStart(2, '0')}/${String(d.getMonth() + 1).padStart(2, '0')}/${d.getFullYear() + 543}`;
+                const bkk = new Date(parsed + 7 * 60 * 60 * 1000);
+                return `${String(bkk.getUTCDate()).padStart(2, '0')}/${String(bkk.getUTCMonth() + 1).padStart(2, '0')}/${bkk.getUTCFullYear() + 543}`;
             }
         }
         return '-';
@@ -4363,7 +4454,7 @@
                             ...(args.realCause ? { realCause: String(args.realCause).trim() } : {}),
                             ...(args.actionTaken ? { actionTaken: String(args.actionTaken).trim() } : {})
                         });
-                        localStorage.setItem(sk, JSON.stringify(list));
+                        rawSet(sk, JSON.stringify(list));
                     }
                 } catch (e) {}
             }
@@ -4395,6 +4486,7 @@
         if (preGuard) return preGuard;
 
         closePeaLivePublicRadarPreview();
+        closePeaVoiceSubToolModal();
         closeVoiceOpenedLeftDockIfNeeded();
         setDockMinimized(true);
 
@@ -4424,9 +4516,21 @@
         const existingFormModal = document.getElementById('pmPlanFormModal');
         const isFormAlreadyOpen = Boolean(existingFormModal && isDomElementVisibleNow(existingFormModal));
         const alreadyOpenEditId = isFormAlreadyOpen ? String(existingFormModal.dataset.voiceEditingPlanId || '').trim() : '';
+        const delBtnInModal = document.getElementById('pmDeleteBtnInModal');
+        const formTitleTxt = String(document.getElementById('pmPlanFormTitle')?.textContent || '');
+        const isManualExistingEditOpen = isFormAlreadyOpen && !hasTargetPlanLookupSafe(args) && Boolean(
+            existingFormModal.dataset.voiceManualExistingEdit === '1' ||
+            (delBtnInModal && !delBtnInModal.classList.contains('hidden')) ||
+            /แก้ไขแผนงาน/.test(formTitleTxt)
+        );
+        function hasTargetPlanLookupSafe(a) {
+            return Boolean(String(a?.planId || a?.keyword || '').trim());
+        }
 
         if (!isFormAlreadyOpen || action === 'toggle_complete' || action === 'open_announce') {
             window.openPmCalendarModal?.();
+            const calModalRef = document.getElementById('pmCalendarModal');
+            if (calModalRef) calModalRef.style.zIndex = '';
             await new Promise(r => setTimeout(r, 150));
         }
 
@@ -4456,6 +4560,8 @@
             }
             window.openPmPublicAnnounceModal?.(targetPlan.id);
             await new Promise(r => setTimeout(r, 160));
+            const annModal = document.getElementById('pmPublicAnnounceModal');
+            if (annModal) annModal.style.zIndex = '';
             return {
                 ok: true,
                 action: 'open_announce',
@@ -4483,15 +4589,23 @@
 
         const shouldReopenFormModal = !isFormAlreadyOpen || hasTargetPlanLookup;
         if (shouldReopenFormModal) {
+            const calModalRef = document.getElementById('pmCalendarModal');
+            if (calModalRef) calModalRef.style.zIndex = '';
             window.openPmPlanFormModal?.(openPlanId || null, normDate);
             await new Promise(r => setTimeout(r, 180));
         }
 
         const formModal = document.getElementById('pmPlanFormModal');
         if (formModal) {
+            formModal.style.zIndex = '';
             openedPmDraftByVoice = false;
             delete formModal.dataset.voiceDemoDraft;
             formModal.dataset.voiceEditingPlanId = openPlanId || '';
+            if (isManualExistingEditOpen && !openPlanId) {
+                formModal.dataset.voiceManualExistingEdit = '1';
+            } else {
+                delete formModal.dataset.voiceManualExistingEdit;
+            }
         }
 
         const filledFields = [];
@@ -4615,9 +4729,10 @@
         }
 
         if (action === 'save_plan') {
+            const isUpdatingExistingPlan = Boolean(openPlanId || isManualExistingEditOpen);
             const commitGuard = guardVoiceOperationalWrite('pm_manage', 'บันทึกแผนงานบำรุงรักษา PM', {
                 isCommitWrite: true,
-                requireExplicitBranchForAdmin: !openPlanId,
+                requireExplicitBranchForAdmin: !isUpdatingExistingPlan,
                 targetBranch: args.targetBranch,
                 draftAlreadyFilled: true
             });
@@ -5679,15 +5794,15 @@
 
                 const pcm16 = resampleFloat32To16kInt16(inputData, inputAudioCtx.sampleRate);
                 const b64 = pcmInt16ToBase64(pcm16);
-                const realtimeBody = isLegacy20LiveModel(activeConnectedModel)
-                    ? { mediaChunks: [{ mimeType: 'audio/pcm;rate=16000', data: b64 }] }
-                    : { audio: { mimeType: 'audio/pcm;rate=16000', data: b64 } };
-                const payload = JSON.stringify({ realtimeInput: realtimeBody });
 
                 if (liveWs && liveWs.readyState === WebSocket.OPEN && isLiveConnected) {
-                    try { liveWs.send(payload); } catch (e) {}
-                } else if (isReconnecting || isLiveConnecting) {
-                    handoverAudioRingBuffer.push(payload);
+                    const realtimeBody = isLegacy20LiveModel(activeConnectedModel)
+                        ? { mediaChunks: [{ mimeType: 'audio/pcm;rate=16000', data: b64 }] }
+                        : { audio: { mimeType: 'audio/pcm;rate=16000', data: b64 } };
+                    try { liveWs.send(JSON.stringify({ realtimeInput: realtimeBody })); } catch (e) {}
+                } else if (isReconnecting) {
+                    // เก็บเฉพาะช่วงสลับท่อ/ต่อสายใหม่กลางคัน (ไม่เก็บเสียงบรรยากาศตอนเริ่มเชื่อมต่อครั้งแรก เพื่อไม่ให้ไปตัดบททักทายเปิดงาน)
+                    handoverAudioRingBuffer.push({ b64, ts: Date.now() });
                     if (handoverAudioRingBuffer.length > 18) handoverAudioRingBuffer.shift();
                 }
             };
@@ -5852,8 +5967,24 @@
             reconnectAttemptCount = 0;
             updateVoiceDockStatusUI();
 
+            const nowSetupMs = Date.now();
+            const useLegacyMediaChunks = isLegacy20LiveModel(activeConnectedModel);
             while (handoverAudioRingBuffer.length > 0 && liveWs?.readyState === WebSocket.OPEN) {
-                try { liveWs.send(handoverAudioRingBuffer.shift()); } catch (e) { break; }
+                const item = handoverAudioRingBuffer.shift();
+                if (pendingAutoPresentAfterConnect || pendingTopicCueAfterConnect) continue;
+                if (!item) continue;
+                try {
+                    if (typeof item === 'string') {
+                        liveWs.send(item);
+                    } else if (item.b64 && (nowSetupMs - Number(item.ts || 0) <= 3500)) {
+                        const realtimeBody = useLegacyMediaChunks
+                            ? { mediaChunks: [{ mimeType: 'audio/pcm;rate=16000', data: item.b64 }] }
+                            : { audio: { mimeType: 'audio/pcm;rate=16000', data: item.b64 } };
+                        liveWs.send(JSON.stringify({ realtimeInput: realtimeBody }));
+                    }
+                } catch (e) {
+                    break;
+                }
             }
 
             if (pendingAutoPresentAfterConnect) {
@@ -6170,18 +6301,32 @@
                 }
             };
 
+            let pendingBlobCount = 0;
             ws.onmessage = (ev) => {
-                const syncText = decodeRawWsFrameSync(ev.data);
+                if (myEpoch !== sessionEpoch || ws._peaDisposed) return;
+                const syncText = pendingBlobCount === 0 ? decodeRawWsFrameSync(ev.data) : null;
                 if (syncText !== null) {
                     processTextFrame(syncText);
                     return;
                 }
-                if (ev.data instanceof Blob) {
-                    wsMessageChain = wsMessageChain.then(async () => {
-                        const buf = await ev.data.arrayBuffer();
-                        processTextFrame(decodeRawWsFrameSync(buf));
-                    }).catch(() => {});
-                }
+                pendingBlobCount++;
+                wsMessageChain = wsMessageChain.then(async () => {
+                    try {
+                        if (myEpoch !== sessionEpoch || ws._peaDisposed) return;
+                        const direct = decodeRawWsFrameSync(ev.data);
+                        if (direct !== null) {
+                            processTextFrame(direct);
+                            return;
+                        }
+                        if (ev.data instanceof Blob) {
+                            const buf = await ev.data.arrayBuffer();
+                            if (myEpoch !== sessionEpoch || ws._peaDisposed) return;
+                            processTextFrame(decodeRawWsFrameSync(buf));
+                        }
+                    } finally {
+                        pendingBlobCount = Math.max(0, pendingBlobCount - 1);
+                    }
+                }).catch(() => {});
             };
 
             ws.onerror = () => {
@@ -6213,6 +6358,8 @@
 
                 isLiveConnected = false;
                 isServerTurnGenerating = false;
+                isInteractionInProgress = false;
+                bargeInHoldUntilMs = 0;
                 updateVoiceDockStatusUI();
 
                 if (cls.isInvalidKey) {
@@ -6241,6 +6388,24 @@
             return;
         }
 
+        if (liveWs) {
+            disposeWebSocketCleanly(liveWs, `reconnect_${reason}`);
+            liveWs = null;
+        }
+
+        // เพิ่ม sessionEpoch ทุกครั้งที่สลับท่อ/ต่อสายใหม่ เพื่อกั้นไม่ให้ toolCallChain ของท่อเก่าที่ตายแล้วยิง toolResponse เข้าท่อใหม่
+        sessionEpoch++;
+        const nextEpoch = sessionEpoch;
+        if (deferredClientPromptAfterTools && !pendingTopicCueAfterConnect) {
+            pendingTopicCueAfterConnect = deferredClientPromptAfterTools;
+        }
+        deferredClientPromptAfterTools = '';
+        pendingToolCallCount = 0;
+        isServerTurnGenerating = false;
+        isInteractionInProgress = false;
+        bargeInHoldUntilMs = 0;
+        cancelledToolCallIds.clear();
+
         reconnectAttemptCount++;
         isReconnecting = true;
         isLiveConnected = false;
@@ -6254,15 +6419,14 @@
 
         reconnectTimer = setTimeout(() => {
             reconnectTimer = null;
-            if (!isUserSessionActive) return;
+            if (!isUserSessionActive || nextEpoch !== sessionEpoch) return;
             const apiKey = getGroupApiKey();
             if (!apiKey) {
                 stopPeaLiveVoiceSession(true);
                 return;
             }
-            const currentEpoch = sessionEpoch;
-            openLiveSessionWithFailover(apiKey, currentEpoch).catch((err) => {
-                if (!isUserSessionActive || currentEpoch !== sessionEpoch) return;
+            openLiveSessionWithFailover(apiKey, nextEpoch).catch((err) => {
+                if (!isUserSessionActive || nextEpoch !== sessionEpoch) return;
                 if (err?.isInvalidKey) return;
                 reconnectLiveSessionSeamlessly('retry_after_fail');
             });
@@ -6347,18 +6511,23 @@
             pendingTopicCueAfterConnect = String(options.initialTopic);
         }
 
-        if (isUserSessionActive && (isLiveConnected || isLiveConnecting)) {
+        if (isUserSessionActive && (isLiveConnected || isLiveConnecting || isReconnecting)) {
             if (!isVoiceScreenWakeLockHeld()) {
                 acquireVoiceScreenWakeLock('session_start').catch(() => {});
             }
-            if (pendingAutoPresentAfterConnect) {
-                pendingAutoPresentAfterConnect = false;
+            if (isLiveConnected && liveWs && liveWs.readyState === WebSocket.OPEN) {
+                if (pendingAutoPresentAfterConnect) {
+                    pendingAutoPresentAfterConnect = false;
+                    setDockMinimized(true);
+                    sendClientTextPrompt(buildAutoFullPresentationPrompt());
+                } else if (pendingTopicCueAfterConnect) {
+                    const t = pendingTopicCueAfterConnect;
+                    pendingTopicCueAfterConnect = '';
+                    sendClientTextPrompt(t);
+                }
+            } else if (pendingAutoPresentAfterConnect) {
+                // หากยังกำลังหมุนเชื่อมต่ออยู่ ให้คงค่า pendingAutoPresentAfterConnect ไว้รอส่งทันทีเมื่อ setupComplete
                 setDockMinimized(true);
-                sendClientTextPrompt(buildAutoFullPresentationPrompt());
-            } else if (pendingTopicCueAfterConnect) {
-                const t = pendingTopicCueAfterConnect;
-                pendingTopicCueAfterConnect = '';
-                sendClientTextPrompt(t);
             }
             return;
         }
@@ -6518,7 +6687,7 @@
             return;
         }
         setDockMinimized(true);
-        if (!isUserSessionActive) {
+        if (!isUserSessionActive || !isLiveConnected || !liveWs || liveWs.readyState !== WebSocket.OPEN) {
             startPeaLiveVoiceSession({ autoFullPresent: true });
             return;
         }
@@ -6636,6 +6805,7 @@
         '#pmPlanFormModal',
         '#inspectModal',
         '#pmAlertPopupModal',
+        '#pmLineSummaryModal',
         '#pmPublicAnnounceModal',
         '#pmLineShareReadyModal',
         '#pmAiKeyConfigModal',
@@ -6739,7 +6909,37 @@
         return Math.min(maxAllowedBottom, Math.max(defaultBottom, candidateBottom));
     }
 
+    function cleanupStaleVoiceModalOverridesIfHidden() {
+        const calModal = document.getElementById('pmCalendarModal');
+        if (calModal && !isDomElementVisibleNow(calModal)) {
+            if (calModal.style.zIndex) calModal.style.zIndex = '';
+            openedPmCalendarByVoice = false;
+            document.getElementById('peaVoiceDemoPmPreviewCard')?.remove();
+        }
+        const formModal = document.getElementById('pmPlanFormModal');
+        if (formModal && !isDomElementVisibleNow(formModal)) {
+            if (formModal.style.zIndex) formModal.style.zIndex = '';
+            if (formModal.dataset?.voiceEditingPlanId) delete formModal.dataset.voiceEditingPlanId;
+            if (formModal.dataset?.voiceManualExistingEdit) delete formModal.dataset.voiceManualExistingEdit;
+            if (formModal.dataset?.voiceDemoDraft) delete formModal.dataset.voiceDemoDraft;
+        }
+        const annModal = document.getElementById('pmPublicAnnounceModal');
+        if (annModal && !isDomElementVisibleNow(annModal)) {
+            if (annModal.style.zIndex) annModal.style.zIndex = '';
+            if (annModal.dataset?.voiceDemoFallback) delete annModal.dataset.voiceDemoFallback;
+        }
+        const pmKeyModal = document.getElementById('pmAiKeyConfigModal');
+        if (pmKeyModal && !isDomElementVisibleNow(pmKeyModal) && pmKeyModal.style.zIndex) {
+            pmKeyModal.style.zIndex = '';
+        }
+        const mainKeyModal = document.getElementById('apiKeyModal');
+        if (mainKeyModal && !isDomElementVisibleNow(mainKeyModal) && mainKeyModal.style.zIndex) {
+            mainKeyModal.style.zIndex = '';
+        }
+    }
+
     function syncVoiceDockModalClearance() {
+        cleanupStaleVoiceModalOverridesIfHidden();
         const dock = document.getElementById('peaLiveVoiceDock');
         if (!dock || dock.classList.contains('hidden')) return;
 
@@ -6854,16 +7054,11 @@
     function scheduleScreenStateCheck(fromTrustedUserAction = false) {
         if (screenCheckRafPending) return;
         screenCheckRafPending = true;
-        const run = () => {
+        setTimeout(() => {
             screenCheckRafPending = false;
             syncVoiceDockModalClearance();
             evaluateDetectedScreenChange(fromTrustedUserAction);
-        };
-        if (typeof requestAnimationFrame === 'function') {
-            requestAnimationFrame(run);
-        } else {
-            setTimeout(run, 60);
-        }
+        }, 32);
     }
 
     function attachIframeScreenHooksIfNeeded() {
@@ -6935,6 +7130,8 @@
         if (typeof MutationObserver !== 'undefined' && document.body) {
             const obs = new MutationObserver(() => scheduleScreenStateCheck(false));
             obs.observe(document.body, { attributes: true, attributeFilter: ['class', 'style'], subtree: true });
+            const bodyChildObs = new MutationObserver(() => scheduleScreenStateCheck(false));
+            bodyChildObs.observe(document.body, { childList: true });
         }
 
         const iframe = document.getElementById('leftBrowserIframe');
@@ -7200,14 +7397,22 @@
                 if (liveWs) { disposeWebSocketCleanly(liveWs, 'context_or_role_updated'); liveWs = null; }
                 sessionEpoch++;
                 const currentEpoch = sessionEpoch;
+                if (deferredClientPromptAfterTools && !pendingTopicCueAfterConnect) {
+                    pendingTopicCueAfterConnect = deferredClientPromptAfterTools;
+                }
+                deferredClientPromptAfterTools = '';
+                isReconnecting = true;
                 isLiveConnected = false;
+                isLiveConnecting = false;
                 isServerTurnGenerating = false;
                 isInteractionInProgress = false;
+                bargeInHoldUntilMs = 0;
+                cancelledToolCallIds.clear();
                 pendingToolCallCount = 0;
                 reconnectAttemptCount = 0;
                 stopAiAudioPlaybackImmediately();
-                openLiveSessionWithFailover(curKey, currentEpoch).catch(() => {
-                    if (isUserSessionActive && currentEpoch === sessionEpoch) {
+                openLiveSessionWithFailover(curKey, currentEpoch).catch((err) => {
+                    if (isUserSessionActive && currentEpoch === sessionEpoch && !err?.isInvalidKey) {
                         reconnectLiveSessionSeamlessly('context_switch_retry');
                     }
                 });
@@ -7370,8 +7575,31 @@
     window.closePeaVoiceSubToolModal = closePeaVoiceSubToolModal;
     window.__peaVoiceRunDemoTool = (name, args) => executeVoiceToolCall(name, args || {});
     window.__peaVoiceGetDeclaredToolNames = () => (buildVoiceToolsDeclaration()?.[0]?.functionDeclarations || []).map(d => d.name);
+    window.__peaVoiceGetToolDeclarations = () => buildVoiceToolsDeclaration();
     window.__peaVoiceBuildFullPresentationPrompt = buildAutoFullPresentationPrompt;
     window.__peaVoiceDetectScreen = detectCurrentVisibleScreenState;
+    window.__peaVoiceInternals = {
+        formatLocalTodayIsoVoice,
+        getVoiceJobDateThai,
+        stripCodeFilenamesForVoiceSpeech,
+        sanitizePayloadCodeNamesForVoice,
+        cleanupStaleVoiceModalOverridesIfHidden,
+        rawGet,
+        rawSet,
+        syncRuntimeAuthAndGroupChanges,
+        getSessionDiagState: () => ({
+            sessionEpoch,
+            isUserSessionActive,
+            isLiveConnected,
+            isLiveConnecting,
+            isReconnecting,
+            isInteractionInProgress,
+            pendingToolCallCount,
+            pendingAutoPresentAfterConnect,
+            pendingTopicCueAfterConnect,
+            handoverBufferLen: handoverAudioRingBuffer.length
+        })
+    };
     window.__peaVoiceGetWakeLockState = () => ({
         isUserSessionActive,
         active: isVoiceScreenWakeLockHeld(),
@@ -7418,4 +7646,4 @@
         ensureTab1ManualEditGuardBound();
     }
 })();
-// ==================== จบไฟล์ pea-live-voice.js (v3.2.3 ครบสมบูรณ์ 100%) ====================
+// ==================== จบไฟล์ pea-live-voice.js (v3.2.5 ครบสมบูรณ์ 100%) ====================
