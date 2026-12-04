@@ -846,14 +846,14 @@
         }
     }
 
-    function getPublicOutageRadarUrl(forcePercentEncode = false) {
+    function getPublicOutageRadarUrl() {
         const grp = String(getActiveVoiceGroup() || 'กฟส.บึง').trim();
-        const grpParam = (forcePercentEncode || /\s/.test(grp)) ? encodeURIComponent(grp) : grp;
+        const grpParam = encodeURIComponent(grp);
         try {
             const base = new URL('./outage-map.html', window.location.href);
             return `${base.origin}${base.pathname}?g=${grpParam}`;
         } catch (e) {
-            return `outage-map.html?g=${encodeURIComponent(grp)}`;
+            return `outage-map.html?g=${grpParam}`;
         }
     }
 
