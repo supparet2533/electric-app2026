@@ -3,9 +3,39 @@
 <head>
     <meta charset="UTF-8">
     <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no, viewport-fit=cover">
-    <title>ระบบเรดาร์ตรวจสอบพื้นที่แผนดับไฟล่วงหน้า — กฟภ. (v1.9.1)</title>
+    <title>ระบบเรดาร์ตรวจสอบพื้นที่แผนดับไฟล่วงหน้า — กฟภ. (v1.9.2)</title>
+    <meta name="description" content="ตรวจสอบพื้นที่แผนดับกระแสไฟฟ้าปฏิบัติงานล่วงหน้าของการไฟฟ้าส่วนภูมิภาค เช็กพิกัดบ้านด้วย GPS พิมพ์ค้นหาชื่อหมู่บ้านหรือซอย และดูขอบเขตไฟดับบนแผนที่ดาวเทียมได้ทันที">
     <meta name="theme-color" content="#1e1b4b">
-    <link rel="icon" type="image/png" sizes="192x192" href="./icon-main-192.png?v=211">
+
+    <!-- OpenGraph & Social Preview Cards (LINE / Facebook / X) -->
+    <meta property="og:type" content="website">
+    <meta property="og:site_name" content="การไฟฟ้าส่วนภูมิภาค (กฟภ.)">
+    <meta property="og:locale" content="th_TH">
+    <meta id="ogTitleMeta" property="og:title" content="📡 เรดาร์ตรวจสอบพื้นที่แผนดับไฟล่วงหน้า — กฟภ.">
+    <meta id="ogDescMeta" property="og:description" content="แตะตรวจเช็กพิกัดบ้านของคุณด้วย GPS หรือพิมพ์ชื่อหมู่บ้าน/ซอย เพื่อดูขอบเขตและช่วงเวลาแผนดับไฟปฏิบัติงานล่วงหน้าบนแผนที่ดาวเทียม">
+    <meta property="og:image" content="./icon-main-512.png?v=214">
+    <meta property="og:image:type" content="image/png">
+    <meta property="og:image:width" content="512">
+    <meta property="og:image:height" content="512">
+    <meta property="og:image:alt" content="ระบบเรดาร์ตรวจสอบพื้นที่แผนดับไฟล่วงหน้า การไฟฟ้าส่วนภูมิภาค">
+    <meta name="twitter:card" content="summary">
+    <meta id="twTitleMeta" name="twitter:title" content="📡 เรดาร์ตรวจสอบพื้นที่แผนดับไฟล่วงหน้า — กฟภ.">
+    <meta name="twitter:description" content="แตะตรวจเช็กพิกัดบ้านของคุณด้วย GPS หรือพิมพ์ชื่อหมู่บ้าน/ซอย เพื่อดูขอบเขตและช่วงเวลาแผนดับไฟปฏิบัติงานล่วงหน้าบนแผนที่ดาวเทียม">
+    <meta name="twitter:image" content="./icon-main-512.png?v=214">
+
+    <link rel="icon" type="image/png" sizes="192x192" href="./icon-main-192.png?v=214">
+    <link rel="apple-touch-icon" sizes="192x192" href="./icon-main-maskable-192.png?v=214">
+    <script type="application/ld+json">
+    {
+      "@context": "https://schema.org",
+      "@type": "WebApplication",
+      "name": "ระบบเรดาร์ตรวจสอบพื้นที่แผนดับไฟล่วงหน้า — กฟภ.",
+      "applicationCategory": "UtilitiesApplication",
+      "operatingSystem": "All",
+      "inLanguage": "th",
+      "description": "ระบบแผนที่ดาวเทียมตรวจสอบพื้นที่แผนดับกระแสไฟฟ้าปฏิบัติงานล่วงหน้า เช็กพิกัดบ้านด้วย GPS และค้นหาชื่อหมู่บ้านหรือซอย"
+    }
+    </script>
     <script src="https://cdn.tailwindcss.com"></script>
     <link href="https://fonts.googleapis.com/css2?family=Prompt:wght@300;400;500;600;700;800&display=swap" rel="stylesheet">
     <link rel="stylesheet" href="https://unpkg.com/leaflet@1.9.4/dist/leaflet.css" onerror="this.onerror=null;this.href='https://cdn.jsdelivr.net/npm/leaflet@1.9.4/dist/leaflet.css';">
@@ -37,7 +67,7 @@
                 <div class="w-9 h-9 rounded-full bg-amber-400/15 border border-amber-300/60 flex items-center justify-center text-lg shadow shrink-0">📡</div>
                 <div>
                     <h1 class="text-sm sm:text-base font-extrabold tracking-wide text-amber-300">เรดาร์ตรวจสอบพื้นที่แผนดับไฟล่วงหน้า</h1>
-                    <p class="text-[11px] text-purple-200">การไฟฟ้าส่วนภูมิภาค (แตะบนแผนที่ หรือกดเช็กพิกัด GPS ปัจจุบัน)</p>
+                    <p class="text-[11px] text-purple-200">การไฟฟ้าส่วนภูมิภาค (แตะบนแผนที่ พิมพ์ชื่อซอย/หมู่บ้าน หรือกดเช็ก GPS)</p>
                 </div>
             </div>
             <div class="flex flex-wrap items-center gap-2">
@@ -45,20 +75,21 @@
                     <option value="กฟส.บึง" class="bg-white text-slate-900">🏢 กฟส.บึง</option>
                 </select>
                 <button type="button" onclick="loadOutagePlans(true)" class="bg-white/15 hover:bg-white/25 px-2.5 py-1.5 rounded-xl text-xs font-bold border border-white/20">🔄 รีเฟรช</button>
+                <button type="button" id="btnShareRadarLink" onclick="shareCurrentRadarLink()" class="bg-amber-400/20 hover:bg-amber-400/35 text-amber-200 px-2.5 py-1.5 rounded-xl text-xs font-bold border border-amber-300/35">📤 แชร์ลิงก์</button>
                 <button type="button" id="btnOpenExternalBrowserHdr" onclick="openInExternalBrowser()" class="hidden bg-emerald-500/25 hover:bg-emerald-500/40 text-emerald-100 px-2.5 py-1.5 rounded-xl text-xs font-bold border border-emerald-300/40">🌐 เปิดในเบราว์เซอร์หลัก</button>
             </div>
         </div>
     </header>
 
     <main class="max-w-5xl w-full mx-auto flex-1 p-3 sm:p-4 space-y-3">
-        <!-- แถบเครื่องมือตรวจสอบพิกัดด้วยตนเอง -->
+        <!-- แถบเครื่องมือตรวจสอบพิกัดหรือค้นหาชื่อหมู่บ้าน/ซอยด้วยตนเอง -->
         <div class="bg-white rounded-2xl p-3 sm:p-4 shadow-sm border border-slate-200 space-y-2.5">
             <div class="flex flex-col sm:flex-row gap-2">
                 <button type="button" id="btnCheckMyGps" onclick="checkCurrentMobileGps()" class="bg-gradient-to-r from-blue-600 to-indigo-600 hover:from-blue-700 hover:to-indigo-700 text-white font-extrabold px-4 py-2.5 rounded-xl text-xs sm:text-sm shadow flex items-center justify-center gap-1.5 shrink-0">
                     📍 ตรวจสอบตำแหน่งปัจจุบันของฉัน (GPS)
                 </button>
                 <div class="flex gap-1.5 flex-1">
-                    <input type="text" id="manualCoordInput" onkeydown="if(event.key==='Enter' && !event.isComposing){ event.preventDefault(); checkManualCoordInput(); }" placeholder="หรือวางพิกัด Lat, Lon / ลิงก์ Google Maps บ้านของคุณ..." class="flex-1 min-w-0 px-3 py-2 text-base sm:text-xs bg-slate-50 border border-slate-300 rounded-xl focus:outline-none focus:border-indigo-500">
+                    <input type="text" id="manualCoordInput" aria-label="พิมพ์ชื่อหมู่บ้าน ซอย หรือวางพิกัดบ้าน" onkeydown="if(event.key==='Enter' && !event.isComposing){ event.preventDefault(); checkManualCoordInput(); }" placeholder="พิมพ์ชื่อหมู่บ้าน / ซอย / สถานที่ หรือวางพิกัด Lat, Lon / ลิงก์ Maps..." class="flex-1 min-w-0 px-3 py-2 text-base sm:text-xs bg-slate-50 border border-slate-300 rounded-xl focus:outline-none focus:border-indigo-500">
                     <button type="button" id="btnSearchManualCoord" onclick="checkManualCoordInput()" class="bg-slate-800 hover:bg-slate-900 text-amber-300 font-extrabold px-3.5 py-2 rounded-xl text-xs shrink-0">ค้นหา</button>
                 </div>
             </div>
@@ -108,12 +139,13 @@
         หมายเหตุ: เวลาจ่ายไฟอาจเร็วหรือช้ากว่ากำหนดขึ้นอยู่กับสภาพหน้างานและความปลอดภัยของระบบไฟฟ้า
     </footer>
 
-    <script src="pea-idb-store.js?v=211"></script>
+    <script src="pea-idb-store.js?v=214"></script>
     <script>
         // รองรับทั้ง Server Proxy (/api/public-radar) และการดึงตรงจาก Google Apps Script (สำหรับ GitHub Pages / Static Host / LINE In-App Browser)
         const PUBLIC_RADAR_PROXY_URL = './api/public-radar';
         const FALLBACK_CLOUD_API_URL = 'https://script.google.com/macros/s/AKfycbzLEIlMtJ2u9U8XsSCAbta_Df2mmhzlNN-O2ZKrxH4RiN8-DTyw8bIIn2PCzl9eokpI/exec';
         const NEAR_EDGE_BUFFER_METERS = 120;
+        const MAX_GEOCODE_BRANCH_RADIUS_METERS = 55000;
         const AUTO_REFRESH_IDLE_MS = 5 * 60 * 1000;
         const TH_MONTHS = ['ม.ค.','ก.พ.','มี.ค.','เม.ย.','พ.ค.','มิ.ย.','ก.ค.','ส.ค.','ก.ย.','ต.ค.','พ.ย.','ธ.ค.'];
         const TH_DAYS = ['อา.','จ.','อ.','พ.','พฤ.','ศ.','ส.'];
@@ -200,9 +232,149 @@
             } catch (e) {}
         }
 
+        function buildCurrentShareableRadarUrl() {
+            try {
+                const base = `${window.location.origin}${window.location.pathname}`;
+                let url = `${base}?g=${buildSafeBranchUrlQuery(activeGroup)}`;
+                if (lastCheckedLatLon && !isNaN(lastCheckedLatLon[0]) && !isNaN(lastCheckedLatLon[1])) {
+                    url += `&lat=${lastCheckedLatLon[0].toFixed(6)}&lon=${lastCheckedLatLon[1].toFixed(6)}`;
+                }
+                return url;
+            } catch (e) {
+                return window.location.href;
+            }
+        }
+
+        function syncDynamicSeoMetadata() {
+            try {
+                const cleanGrp = normalizeBranchName(activeGroup);
+                const pageTitle = `เรดาร์ตรวจสอบพื้นที่แผนดับไฟล่วงหน้า (${cleanGrp}) — กฟภ.`;
+                document.title = pageTitle;
+                const ogTitle = document.getElementById('ogTitleMeta');
+                if (ogTitle) ogTitle.setAttribute('content', `📡 ${pageTitle}`);
+                const twTitle = document.getElementById('twTitleMeta');
+                if (twTitle) twTitle.setAttribute('content', `📡 ${pageTitle}`);
+
+                if (document.head && /^https?:$/i.test(location.protocol)) {
+                    const canonicalHref = `${window.location.origin}${window.location.pathname}?g=${buildSafeBranchUrlQuery(cleanGrp)}`;
+                    let canonLink = document.getElementById('canonicalUrlLink');
+                    if (!canonLink) {
+                        canonLink = document.createElement('link');
+                        canonLink.id = 'canonicalUrlLink';
+                        canonLink.rel = 'canonical';
+                        document.head.appendChild(canonLink);
+                    }
+                    canonLink.href = canonicalHref;
+
+                    let ogUrl = document.getElementById('ogUrlMeta');
+                    if (!ogUrl) {
+                        ogUrl = document.createElement('meta');
+                        ogUrl.id = 'ogUrlMeta';
+                        ogUrl.setAttribute('property', 'og:url');
+                        document.head.appendChild(ogUrl);
+                    }
+                    ogUrl.setAttribute('content', canonicalHref);
+                }
+            } catch (e) {}
+        }
+
+        async function shareCurrentRadarLink() {
+            const cleanGrp = normalizeBranchName(activeGroup);
+            const shareUrl = buildCurrentShareableRadarUrl();
+            const shareTitle = `📡 แผนที่ตรวจสอบพื้นที่แผนดับไฟล่วงหน้า (${cleanGrp})`;
+            const shareText = lastCheckedLatLon
+                ? `📡 ตรวจสอบพิกัดจุดที่เลือกในเขตแผนดับไฟ (${cleanGrp}):\n${shareUrl}`
+                : `📡 ตรวจสอบพื้นที่แผนดับไฟล่วงหน้า (${cleanGrp}) เช็กพิกัดบ้านของคุณได้ที่:\n${shareUrl}`;
+
+            if (navigator.share) {
+                try {
+                    await navigator.share({ title: shareTitle, text: shareText, url: shareUrl });
+                    return;
+                } catch (err) {
+                    if (err && err.name === 'AbortError') return;
+                }
+            }
+
+            let copied = false;
+            try {
+                if (navigator.clipboard?.writeText) {
+                    await navigator.clipboard.writeText(shareText);
+                    copied = true;
+                }
+            } catch (e) {}
+            if (!copied) {
+                try {
+                    const ta = document.createElement('textarea');
+                    ta.value = shareText;
+                    ta.style.position = 'fixed';
+                    ta.style.opacity = '0';
+                    document.body.appendChild(ta);
+                    ta.select();
+                    copied = document.execCommand('copy');
+                    document.body.removeChild(ta);
+                } catch (e) {}
+            }
+
+            const shareBtn = document.getElementById('btnShareRadarLink');
+            if (shareBtn && copied) {
+                const origTxt = shareBtn.textContent;
+                shareBtn.textContent = '✅ คัดลอกลิงก์แล้ว!';
+                setTimeout(() => { shareBtn.textContent = origTxt || '📤 แชร์ลิงก์'; }, 2200);
+            }
+        }
+
         function fmtTimeSlot(ts) {
             const clean = String(ts || '09.00-16.00').replace(/\s*น\.?\s*$/g, '').trim();
             return (clean || '09.00-16.00') + ' น.';
+        }
+
+        function getNowMinutesBkk() {
+            const bkk = new Date(Date.now() + 7 * 3600000);
+            return bkk.getUTCHours() * 60 + bkk.getUTCMinutes();
+        }
+
+        function parseTimeSlotMinutes(timeSlot) {
+            const s = String(timeSlot || '').trim();
+            const m = s.match(/(\d{1,2})[:.](\d{2})\s*(?:[-–—~]|ถึง|to)\s*(\d{1,2})[:.](\d{2})/i);
+            if (!m) return null;
+            const h1 = Number(m[1]), m1 = Number(m[2]), h2 = Number(m[3]), m2 = Number(m[4]);
+            if (h1 < 0 || h1 > 24 || m1 < 0 || m1 > 59 || h2 < 0 || h2 > 24 || m2 < 0 || m2 > 59) return null;
+            const startMin = h1 * 60 + m1, endMin = h2 * 60 + m2;
+            if (startMin > 1440 || endMin > 1440 || endMin <= startMin) return null;
+            return { startMin, endMin };
+        }
+
+        function evaluatePlanTimeStatus(daysFromToday, timeSlot, nowMinutesBkk) {
+            if (daysFromToday < 0) {
+                return { state: 'past_day', tag: 'สิ้นสุดแล้ว', badgeCls: 'bg-slate-500 text-white', stroke: '#64748b', fill: '#94a3b8', cls: '', isLiveNow: false, isEndedToday: false };
+            }
+            if (daysFromToday === 0) {
+                const win = parseTimeSlotMinutes(timeSlot);
+                if (win && Number.isFinite(nowMinutesBkk)) {
+                    if (nowMinutesBkk >= win.startMin && nowMinutesBkk <= win.endMin) {
+                        return { state: 'live_now', tag: '⚡ กำลังดับไฟขณะนี้', badgeCls: 'bg-rose-600 text-white', stroke: '#e11d48', fill: '#f43f5e', cls: 'zone-today-pulse', isLiveNow: true, isEndedToday: false };
+                    }
+                    if (nowMinutesBkk < win.startMin) {
+                        const minsUntil = win.startMin - nowMinutesBkk;
+                        return {
+                            state: minsUntil <= 60 ? 'starting_soon' : 'today_scheduled',
+                            tag: minsUntil <= 60 ? `⏳ เริ่มดับไฟใน ${minsUntil} นาที` : '🔴 ดับไฟวันนี้ (ตามเวลา)',
+                            badgeCls: 'bg-rose-600 text-white',
+                            stroke: '#e11d48',
+                            fill: '#f43f5e',
+                            cls: 'zone-today-pulse',
+                            isLiveNow: false,
+                            isEndedToday: false
+                        };
+                    }
+                    return { state: 'ended_today', tag: '✅ สิ้นสุดช่วงเวลาตามแผนแล้ว', badgeCls: 'bg-emerald-600 text-white', stroke: '#059669', fill: '#10b981', cls: '', isLiveNow: false, isEndedToday: true };
+                }
+                return { state: 'today_scheduled', tag: '🔴 ดับไฟวันนี้', badgeCls: 'bg-rose-600 text-white', stroke: '#e11d48', fill: '#f43f5e', cls: 'zone-today-pulse', isLiveNow: false, isEndedToday: false };
+            }
+            if (daysFromToday === 1) {
+                return { state: 'tomorrow', tag: '🟠 พรุ่งนี้', badgeCls: 'bg-orange-500 text-white', stroke: '#ea580c', fill: '#fb923c', cls: '', isLiveNow: false, isEndedToday: false };
+            }
+            return { state: 'upcoming', tag: `🗓️ อีก ${daysFromToday} วัน`, badgeCls: 'bg-violet-600 text-white', stroke: '#7c3aed', fill: '#8b5cf6', cls: '', isLiveNow: false, isEndedToday: false };
         }
 
         function formatBangkokNowTimeStr() {
@@ -755,10 +927,8 @@
             });
         }
 
-        function getZoneTheme(daysLeft) {
-            if (daysLeft === 0) return { stroke: '#e11d48', fill: '#f43f5e', badgeCls: 'bg-rose-600 text-white', tag: '🔴 ดับไฟวันนี้', cls: 'zone-today-pulse' };
-            if (daysLeft === 1) return { stroke: '#ea580c', fill: '#fb923c', badgeCls: 'bg-orange-500 text-white', tag: '🟠 พรุ่งนี้', cls: '' };
-            return { stroke: '#7c3aed', fill: '#8b5cf6', badgeCls: 'bg-violet-600 text-white', tag: `🗓️ อีก ${daysLeft} วัน`, cls: '' };
+        function getZoneTheme(daysLeft, timeSlot = '') {
+            return evaluatePlanTimeStatus(daysLeft, timeSlot, getNowMinutesBkk());
         }
 
         function getZoneCentroidLatLon(z) {
@@ -791,16 +961,16 @@
                 [...list].reverse().forEach(p => {
                     const z = p.zone;
                     if (z.t !== 'c' && z.t !== 'p') return;
-                    const dLeft = calcDaysFromToday(p.date), th = getZoneTheme(dLeft);
+                    const dLeft = calcDaysFromToday(p.date), th = getZoneTheme(dLeft, p.timeSlot);
                     const opts = {
                         color: th.stroke, weight: 3.4, fillColor: th.fill,
-                        fillOpacity: dLeft === 0 ? 0.34 : 0.26,
+                        fillOpacity: (dLeft === 0 && !th.isEndedToday) ? 0.34 : 0.24,
                         className: th.cls, bubblingMouseEvents: false
                     };
                     try {
-                        const popupHtml = `<div style="font-family:'Prompt',sans-serif;min-width:190px;max-height:190px;overflow-y:auto;" class="space-y-1 text-xs pr-0.5"><span class="inline-block px-2 py-0.5 rounded-full text-[10px] font-extrabold ${th.badgeCls}">${th.tag}</span><div class="font-extrabold text-slate-900 text-sm pt-0.5">${escHtml(p.title)}</div><div class="text-blue-700 font-bold">🗓️ ${escHtml(formatThaiDate(p.date))} (${escHtml(fmtTimeSlot(p.timeSlot))})</div>${p.detail ? `<div class="text-slate-600 leading-relaxed">🏘️ ${escHtml(p.detail)}</div>` : ''}</div>`;
+                        const popupHtml = `<div style="font-family:'Prompt',sans-serif;min-width:190px;max-height:195px;overflow-y:auto;" class="space-y-1 text-xs pr-0.5"><span class="inline-block px-2 py-0.5 rounded-full text-[10px] font-extrabold ${th.badgeCls}">${th.tag}</span><div class="font-extrabold text-slate-900 text-sm pt-0.5">${escHtml(p.title)}</div><div class="text-blue-700 font-bold">🗓️ ${escHtml(formatThaiDate(p.date))} (${escHtml(fmtTimeSlot(p.timeSlot))})</div>${p.detail ? `<div class="text-slate-600 leading-relaxed">🏘️ ${escHtml(p.detail)}</div>` : ''}</div>`;
                         const lyr = z.t === 'c' ? L.circle(z.c, { ...opts, radius: z.r }) : L.polygon(z.p, opts);
-                        lyr.bindPopup(popupHtml, { maxWidth: 245, autoPanPaddingTopLeft: [52, 16], autoPanPaddingBottomRight: [16, 44] });
+                        lyr.bindPopup(popupHtml, { maxWidth: 235, autoPanPaddingTopLeft: [58, 16], autoPanPaddingBottomRight: [56, 44] });
                         // ป้องกัน Leaflet เปิด Popup โซนซ้อนชนกับบอลลูนหมุดบ้าน 🏠 เมื่อแตะตรวจพิกัดบนโซนโดยตรง (แต่ยังสั่ง openPopup จากการ์ดรายการได้ปกติ)
                         if (lyr._openPopup) lyr.off('click', lyr._openPopup, lyr);
                         lyr.on('click', ev => { if (ev.latlng) inspectUserCoordinate(ev.latlng.lat, ev.latlng.lng, false, true); });
@@ -809,9 +979,10 @@
                         // ปักหมุดสัญลักษณ์ ⚡ กลางพื้นที่ไฟดับเพื่อให้มองเห็นตำแหน่งชัดเจนทันทีแม้เปิดผ่านจอเล็กใน LINE
                         const centroid = getZoneCentroidLatLon(z);
                         if (centroid && !isNaN(centroid[0]) && !isNaN(centroid[1])) {
+                            const pinGlyph = th.isEndedToday ? '✓' : '⚡';
                             const pinIcon = L.divIcon({
                                 className: '',
-                                html: `<div title="${escHtml(p.title)}" style="display:inline-flex;align-items:center;justify-content:center;width:26px;height:26px;border-radius:9999px;background:${th.stroke};color:#fff;border:2.5px solid #fff;box-shadow:0 2px 8px rgba(0,0,0,0.45);font-size:13px;font-weight:800;">⚡</div>`,
+                                html: `<div title="${escHtml(p.title)}" style="display:inline-flex;align-items:center;justify-content:center;width:26px;height:26px;border-radius:9999px;background:${th.stroke};color:#fff;border:2.5px solid #fff;box-shadow:0 2px 8px rgba(0,0,0,0.45);font-size:13px;font-weight:800;">${pinGlyph}</div>`,
                                 iconSize: [26, 26],
                                 iconAnchor: [13, 13]
                             });
@@ -831,8 +1002,8 @@
                 return;
             }
             listEl.innerHTML = list.map(p => {
-                const dLeft = calcDaysFromToday(p.date), th = getZoneTheme(dLeft);
-                return `<div data-plan-id="${escHtml(p.id)}" onclick="focusSingleZone(this.dataset.planId)" class="cursor-pointer p-3 rounded-xl border border-slate-200 hover:border-indigo-400 bg-slate-50/70 hover:bg-indigo-50/40 transition space-y-1 text-xs"><div class="flex items-center justify-between gap-2"><span class="px-2 py-0.5 rounded-full text-[10px] font-extrabold ${th.badgeCls}">${th.tag}</span><span class="font-bold text-slate-600">⏰ ${escHtml(fmtTimeSlot(p.timeSlot))}</span></div><div class="font-extrabold text-slate-900 text-sm">${escHtml(p.title)}</div><div class="text-[11px] font-bold text-indigo-700">📅 ${escHtml(formatThaiDate(p.date))}</div>${p.detail ? `<div class="text-[11px] text-slate-600">🏘️ ${escHtml(p.detail)}</div>` : ''}</div>`;
+                const dLeft = calcDaysFromToday(p.date), th = getZoneTheme(dLeft, p.timeSlot);
+                return `<div data-plan-id="${escHtml(p.id)}" onclick="focusSingleZone(this.dataset.planId)" class="cursor-pointer p-3 rounded-xl border ${th.isLiveNow ? 'border-rose-300 bg-rose-50/50' : 'border-slate-200 bg-slate-50/70'} hover:border-indigo-400 hover:bg-indigo-50/40 transition space-y-1 text-xs"><div class="flex items-center justify-between gap-2 flex-wrap"><span class="px-2 py-0.5 rounded-full text-[10px] font-extrabold ${th.badgeCls}">${th.tag}</span><span class="font-bold text-slate-600">⏰ ${escHtml(fmtTimeSlot(p.timeSlot))}</span></div><div class="font-extrabold text-slate-900 text-sm">${escHtml(p.title)}</div><div class="text-[11px] font-bold text-indigo-700">📅 ${escHtml(formatThaiDate(p.date))}</div>${p.detail ? `<div class="text-[11px] text-slate-600">🏘️ ${escHtml(p.detail)}</div>` : ''}</div>`;
             }).join('');
         }
 
@@ -848,7 +1019,7 @@
             document.getElementById('outageRadarMap')?.scrollIntoView({ behavior: 'smooth', block: 'nearest' });
             const bounds = typeof lyr.getBounds === 'function' ? lyr.getBounds() : null;
             if (bounds && bounds.isValid()) {
-                map.fitBounds(bounds, { padding: [40, 40], maxZoom: 16 });
+                map.fitBounds(bounds, { paddingTopLeft: [58, 44], paddingBottomRight: [48, 44], maxZoom: 16, animate: false });
             }
             lyr.openPopup();
         }
@@ -883,11 +1054,15 @@
             }
         }
 
-        function inspectUserCoordinate(lat, lon, flyToPoint = true, openPinPopup = true) {
+        function inspectUserCoordinate(lat, lon, flyToPoint = true, openPinPopup = true, placeLabel = '', gpsAccuracyNote = '') {
             const numLat = Number(lat), numLon = Number(lon);
             if (isNaN(numLat) || isNaN(numLon) || Math.abs(numLat) > 90 || Math.abs(numLon) > 180) return;
             lastCheckedLatLon = [numLat, numLon];
             const coordTxt = `${numLat.toFixed(5)}, ${numLon.toFixed(5)}`;
+            const targetNameTxt = placeLabel ? `${placeLabel} (${coordTxt})` : `พิกัด (${coordTxt})`;
+            const accNoteHtml = gpsAccuracyNote
+                ? `<div class="text-[11px] font-semibold text-indigo-700 bg-indigo-50 border border-indigo-200 rounded-lg px-2.5 py-1 mt-1">${escHtml(gpsAccuracyNote)}</div>`
+                : '';
 
             if (map && typeof L !== 'undefined') {
                 const icon = L.divIcon({
@@ -909,19 +1084,22 @@
                     '⏳ ปักหมุดตำแหน่งของคุณไว้แล้ว กำลังรอข้อมูลแผนดับไฟจากเซิร์ฟเวอร์...',
                     'ระบบจะตรวจสอบและแจ้งผลอัตโนมัติทันทีที่เชื่อมต่อสัญญาณสำเร็จครับ'
                 );
-                setUserMarkerPopupHtml(`<div style="font-family:'Prompt',sans-serif;" class="text-xs space-y-0.5"><div class="font-extrabold text-amber-700">⏳ กำลังโหลดข้อมูลโซนไฟดับ...</div><div class="text-[10.5px] text-slate-500">พิกัด: ${escHtml(coordTxt)}</div></div>`, openPinPopup);
+                setUserMarkerPopupHtml(`<div style="font-family:'Prompt',sans-serif;" class="text-xs space-y-0.5"><div class="font-extrabold text-amber-700">⏳ กำลังโหลดข้อมูลโซนไฟดับ...</div><div class="text-[10.5px] text-slate-500">${escHtml(targetNameTxt)}</div></div>`, openPinPopup);
                 loadOutagePlans(true);
                 return;
             }
 
             const activePlans = allPlans.filter(p => calcDaysFromToday(p.date) >= 0 && p.zone);
-            const hits = [], nearHits = [];
+            const activeHits = [], endedTodayHits = [], nearHits = [];
             let nearestMeters = Infinity;
 
             activePlans.forEach(p => {
                 const res = evaluatePointAgainstPlan(numLat, numLon, p);
-                if (res.inside) hits.push(p);
-                else {
+                const th = getZoneTheme(calcDaysFromToday(p.date), p.timeSlot);
+                if (res.inside) {
+                    if (th.isEndedToday) endedTodayHits.push(p);
+                    else activeHits.push(p);
+                } else if (!th.isEndedToday) {
                     if (res.edgeMeters <= NEAR_EDGE_BUFFER_METERS) nearHits.push({ plan: p, dist: res.edgeMeters });
                     if (res.edgeMeters < nearestMeters) nearestMeters = res.edgeMeters;
                 }
@@ -932,33 +1110,47 @@
             const box = document.getElementById('radarResultBox');
             box.classList.remove('hidden');
 
-            if (hits.length > 0) {
+            if (activeHits.length > 0) {
                 box.className = 'rounded-2xl p-3.5 border-2 border-rose-500 bg-rose-50 text-rose-950 space-y-2';
-                box.innerHTML = `<div class="font-extrabold text-sm text-rose-700">🚨 พิกัดที่เลือก (${escHtml(coordTxt)}) อยู่ในเขตแผนดับไฟ ${hits.length} รายการ!</div>` +
-                    hits.map(h => {
-                        const th = getZoneTheme(calcDaysFromToday(h.date));
+                box.innerHTML = `<div class="font-extrabold text-sm text-rose-700">🚨 ${escHtml(targetNameTxt)} อยู่ในเขตแผนดับไฟ ${activeHits.length} รายการ!</div>` +
+                    activeHits.map(h => {
+                        const th = getZoneTheme(calcDaysFromToday(h.date), h.timeSlot);
                         return `<div data-plan-id="${escHtml(h.id)}" onclick="focusSingleZone(this.dataset.planId)" class="cursor-pointer p-2.5 bg-white hover:bg-rose-50/60 rounded-xl border border-rose-200 text-xs space-y-0.5 transition"><div class="flex items-center justify-between gap-2"><span class="px-2 py-0.5 rounded-full text-[10px] font-extrabold ${th.badgeCls}">${th.tag}</span><span class="shrink-0 text-[10px] font-extrabold text-indigo-600">🔍 ดูขอบเขตบนแมพ</span></div><div class="font-extrabold text-slate-900 pt-0.5">${escHtml(h.title)}</div><div class="font-bold text-rose-700">🗓️ ${escHtml(formatThaiDate(h.date))} • เวลา ${escHtml(fmtTimeSlot(h.timeSlot))}</div>${h.detail ? `<div class="text-slate-600">🏘️ ${escHtml(h.detail)}</div>` : ''}</div>`;
-                    }).join('');
+                    }).join('') + accNoteHtml;
 
-                const popRows = hits.map(h => {
-                    const th = getZoneTheme(calcDaysFromToday(h.date));
+                const popRows = activeHits.map(h => {
+                    const th = getZoneTheme(calcDaysFromToday(h.date), h.timeSlot);
                     return `<div class="pt-1.5 border-t border-rose-100 space-y-0.5"><span class="inline-block px-1.5 py-0.5 rounded-full text-[9.5px] font-extrabold ${th.badgeCls}">${th.tag}</span><div class="font-extrabold text-slate-900">${escHtml(h.title)}</div><div class="text-rose-700 font-bold">🗓️ ${escHtml(formatThaiDate(h.date))} (${escHtml(fmtTimeSlot(h.timeSlot))})</div>${h.detail ? `<div class="text-[11px] text-slate-600 leading-snug">🏘️ ${escHtml(h.detail)}</div>` : ''}</div>`;
                 }).join('');
-                setUserMarkerPopupHtml(`<div style="font-family:'Prompt',sans-serif;min-width:190px;max-height:185px;overflow-y:auto;" class="text-xs space-y-1.5 pr-0.5"><div class="font-extrabold text-rose-600">🚨 อยู่ในเขตแผนดับไฟ (${hits.length} รายการ)</div>${popRows}</div>`, openPinPopup);
+                setUserMarkerPopupHtml(`<div style="font-family:'Prompt',sans-serif;min-width:190px;max-height:185px;overflow-y:auto;" class="text-xs space-y-1.5 pr-0.5"><div class="font-extrabold text-rose-600">🚨 อยู่ในเขตแผนดับไฟ (${activeHits.length} รายการ)</div>${placeLabel ? `<div class="text-[11px] font-bold text-slate-700">📍 ${escHtml(placeLabel)}</div>` : ''}${popRows}</div>`, openPinPopup);
+            } else if (endedTodayHits.length > 0) {
+                box.className = 'rounded-2xl p-3.5 border-2 border-emerald-500 bg-emerald-50 text-emerald-950 space-y-2';
+                box.innerHTML = `<div class="font-extrabold text-xs sm:text-sm text-emerald-800">✅ ${escHtml(targetNameTxt)} อยู่ในเขตแผนดับไฟวันนี้ซึ่งผ่านช่วงเวลาตามกำหนดแล้ว</div>` +
+                    endedTodayHits.map(h => {
+                        const th = getZoneTheme(calcDaysFromToday(h.date), h.timeSlot);
+                        return `<div data-plan-id="${escHtml(h.id)}" onclick="focusSingleZone(this.dataset.planId)" class="cursor-pointer p-2.5 bg-white hover:bg-emerald-50/60 rounded-xl border border-emerald-200 text-xs space-y-0.5 transition"><div class="flex items-center justify-between gap-2"><span class="px-2 py-0.5 rounded-full text-[10px] font-extrabold ${th.badgeCls}">${th.tag}</span><span class="shrink-0 text-[10px] font-extrabold text-indigo-600">🔍 ดูขอบเขตบนแมพ</span></div><div class="font-extrabold text-slate-900 pt-0.5">${escHtml(h.title)}</div><div class="font-bold text-emerald-700">🗓️ ${escHtml(formatThaiDate(h.date))} • เวลา ${escHtml(fmtTimeSlot(h.timeSlot))}</div>${h.detail ? `<div class="text-slate-600">🏘️ ${escHtml(h.detail)}</div>` : ''}</div>`;
+                    }).join('') +
+                    `<div class="text-[11px] text-emerald-800">หมายเหตุ: หากบริเวณบ้านยังไม่มีกระแสไฟฟ้า อาจอยู่ระหว่างขั้นตอนตรวจสอบความปลอดภัยก่อนจ่ายไฟคืนตามสภาพหน้างาน</div>` + accNoteHtml;
+
+                const topEnded = endedTodayHits[0];
+                setUserMarkerPopupHtml(`<div style="font-family:'Prompt',sans-serif;min-width:195px;" class="text-xs space-y-1"><div class="font-extrabold text-emerald-700">✅ สิ้นสุดช่วงเวลาตามแผนวันนี้แล้ว</div>${placeLabel ? `<div class="text-[11px] font-bold text-slate-700">📍 ${escHtml(placeLabel)}</div>` : ''}<div class="font-bold text-slate-900">${escHtml(topEnded.title)}</div><div class="text-[11px] text-emerald-700 font-semibold">🗓️ ${escHtml(formatThaiDate(topEnded.date))} (${escHtml(fmtTimeSlot(topEnded.timeSlot))})</div></div>`, openPinPopup);
             } else if (nearHits.length > 0) {
                 box.className = 'rounded-2xl p-3.5 border-2 border-amber-400 bg-amber-50 text-amber-950 space-y-1.5';
-                box.innerHTML = `<div class="font-extrabold text-sm text-amber-800">⚠️ อยู่ใกล้ขอบเขตแผนดับไฟ (ห่างแนวเขตเพียง ${nearHits[0].dist} เมตร)</div><p class="text-xs text-amber-900">อาจได้รับผลกระทบหากรับไฟต่อเนื่องจากหม้อแปลงชุดเดียวกัน:</p>` +
-                    nearHits.map(n => `<div data-plan-id="${escHtml(n.plan.id)}" onclick="focusSingleZone(this.dataset.planId)" class="cursor-pointer p-2 bg-white hover:bg-amber-50/60 rounded-xl border border-amber-200 text-xs space-y-0.5 transition"><div class="flex items-center justify-between gap-2"><b>${escHtml(n.plan.title)}</b><span class="shrink-0 text-[10px] font-extrabold text-indigo-600">🔍 ดูแมพ</span></div><div class="text-amber-800 font-semibold">🗓️ ${escHtml(formatThaiDate(n.plan.date))} (${escHtml(fmtTimeSlot(n.plan.timeSlot))})</div>${n.plan.detail ? `<div class="text-[11px] text-slate-600">🏘️ ${escHtml(n.plan.detail)}</div>` : ''}</div>`).join('');
+                box.innerHTML = `<div class="font-extrabold text-sm text-amber-800">⚠️ ${escHtml(targetNameTxt)} อยู่ใกล้ขอบเขตแผนดับไฟ (ห่างแนวเขตเพียง ${nearHits[0].dist} เมตร)</div><p class="text-xs text-amber-900">อาจได้รับผลกระทบหากรับไฟต่อเนื่องจากหม้อแปลงชุดเดียวกัน:</p>` +
+                    nearHits.map(n => {
+                        const th = getZoneTheme(calcDaysFromToday(n.plan.date), n.plan.timeSlot);
+                        return `<div data-plan-id="${escHtml(n.plan.id)}" onclick="focusSingleZone(this.dataset.planId)" class="cursor-pointer p-2 bg-white hover:bg-amber-50/60 rounded-xl border border-amber-200 text-xs space-y-0.5 transition"><div class="flex items-center justify-between gap-2"><span class="px-2 py-0.5 rounded-full text-[10px] font-extrabold ${th.badgeCls}">${th.tag}</span><span class="shrink-0 text-[10px] font-extrabold text-indigo-600">🔍 ดูแมพ</span></div><div class="font-bold text-slate-900 pt-0.5">${escHtml(n.plan.title)}</div><div class="text-amber-800 font-semibold">🗓️ ${escHtml(formatThaiDate(n.plan.date))} (${escHtml(fmtTimeSlot(n.plan.timeSlot))})</div>${n.plan.detail ? `<div class="text-[11px] text-slate-600">🏘️ ${escHtml(n.plan.detail)}</div>` : ''}</div>`;
+                    }).join('') + accNoteHtml;
 
                 const topNear = nearHits[0];
-                setUserMarkerPopupHtml(`<div style="font-family:'Prompt',sans-serif;min-width:215px;max-height:180px;overflow-y:auto;" class="text-xs space-y-1 pr-0.5"><div class="font-extrabold text-amber-700">⚠️ ใกล้แนวเขตไฟดับ (${topNear.dist} ม.)</div><div class="text-slate-900 font-bold">${escHtml(topNear.plan.title)}</div><div class="text-[11px] text-amber-800 font-semibold">🗓️ ${escHtml(formatThaiDate(topNear.plan.date))} (${escHtml(fmtTimeSlot(topNear.plan.timeSlot))})</div>${topNear.plan.detail ? `<div class="text-[11px] text-slate-600 leading-snug">🏘️ ${escHtml(topNear.plan.detail)}</div>` : ''}</div>`, openPinPopup);
+                setUserMarkerPopupHtml(`<div style="font-family:'Prompt',sans-serif;min-width:215px;max-height:180px;overflow-y:auto;" class="text-xs space-y-1 pr-0.5"><div class="font-extrabold text-amber-700">⚠️ ใกล้แนวเขตไฟดับ (${topNear.dist} ม.)</div>${placeLabel ? `<div class="text-[11px] font-bold text-slate-700">📍 ${escHtml(placeLabel)}</div>` : ''}<div class="text-slate-900 font-bold">${escHtml(topNear.plan.title)}</div><div class="text-[11px] text-amber-800 font-semibold">🗓️ ${escHtml(formatThaiDate(topNear.plan.date))} (${escHtml(fmtTimeSlot(topNear.plan.timeSlot))})</div>${topNear.plan.detail ? `<div class="text-[11px] text-slate-600 leading-snug">🏘️ ${escHtml(topNear.plan.detail)}</div>` : ''}</div>`, openPinPopup);
             } else {
                 const distShort = isFinite(nearestMeters) ? (nearestMeters >= 1000 ? `${(nearestMeters / 1000).toFixed(2)} กม.` : `${nearestMeters} ม.`) : '';
                 const distInfo = distShort ? ` (ห่างจากเขตแผนดับไฟที่ใกล้ที่สุด ${distShort})` : '';
-                box.className = 'rounded-2xl p-3.5 border-2 border-emerald-400 bg-emerald-50 text-emerald-950';
-                box.innerHTML = `<div class="font-extrabold text-xs sm:text-sm text-emerald-800">✅ พิกัด (${escHtml(coordTxt)}) ไม่อยู่ในเขตแผนดับไฟตามกำหนดการ${escHtml(distInfo)}</div><div class="text-[11px] text-emerald-700 mt-0.5">สามารถลากหมุด 🏠 หรือแตะจุดอื่นบนแผนที่ดาวเทียมเพื่อตรวจสอบซ้ำได้ทันที</div>`;
+                box.className = 'rounded-2xl p-3.5 border-2 border-emerald-400 bg-emerald-50 text-emerald-950 space-y-1';
+                box.innerHTML = `<div class="font-extrabold text-xs sm:text-sm text-emerald-800">✅ ${escHtml(targetNameTxt)} ไม่อยู่ในเขตแผนดับไฟตามกำหนดการ${escHtml(distInfo)}</div><div class="text-[11px] text-emerald-700">สามารถลากหมุด 🏠 หรือแตะจุดอื่นบนแผนที่ดาวเทียมเพื่อตรวจสอบซ้ำได้ทันที</div>` + accNoteHtml;
 
-                setUserMarkerPopupHtml(`<div style="font-family:'Prompt',sans-serif;min-width:195px;" class="text-xs space-y-0.5"><div class="font-extrabold text-emerald-700">✅ ไม่อยู่ในเขตแผนดับไฟ</div><div class="text-[11px] text-slate-600">${distShort ? `ห่างโซนใกล้สุด ${escHtml(distShort)}` : 'ไม่มีโซนไฟดับในบริเวณนี้'}</div></div>`, openPinPopup);
+                setUserMarkerPopupHtml(`<div style="font-family:'Prompt',sans-serif;min-width:195px;" class="text-xs space-y-0.5"><div class="font-extrabold text-emerald-700">✅ ไม่อยู่ในเขตแผนดับไฟ</div>${placeLabel ? `<div class="text-[11px] font-bold text-slate-700">📍 ${escHtml(placeLabel)}</div>` : ''}<div class="text-[11px] text-slate-600">${distShort ? `ห่างโซนใกล้สุด ${escHtml(distShort)}` : 'ไม่มีโซนไฟดับในบริเวณนี้'}</div></div>`, openPinPopup);
             }
         }
 
@@ -966,28 +1158,55 @@
             if (!navigator.geolocation) {
                 showNoticeInBox(
                     '⚠️ เบราว์เซอร์ไม่รองรับการดึงพิกัด GPS',
-                    'กรุณาเลื่อนแผนที่ดาวเทียมด้านล่าง แล้วแตะเลือกหลังคาบ้านของคุณโดยตรง',
+                    'กรุณาพิมพ์ชื่อซอย/หมู่บ้านในช่องค้นหา หรือแตะเลือกหลังคาบ้านของคุณบนแผนที่ดาวเทียมด้านล่างโดยตรง',
                     IS_LINE_IN_APP_BROWSER
                 );
                 return;
             }
             const btn = document.getElementById('btnCheckMyGps');
-            btn.disabled = true; btn.textContent = '⏳ กำลังจับสัญญาณดาวเทียม GPS...';
+            const resetBtn = () => {
+                if (!btn) return;
+                btn.disabled = false;
+                btn.textContent = '📍 ตรวจสอบตำแหน่งปัจจุบันของฉัน (GPS)';
+            };
+            const applyPosition = (pos, isNetworkFallback) => {
+                resetBtn();
+                const acc = Math.round(Number(pos?.coords?.accuracy) || 0);
+                const accHint = (isNetworkFallback || acc > 250)
+                    ? `📶 ดึงพิกัดจากเสาสัญญาณ/Wi-Fi สำรองในอาคารสำเร็จ${acc > 0 ? ` (รัศมีคลาดเคลื่อน ~${acc} ม.)` : ''} — คุณสามารถลากหมุด 🏠 ให้ตรงหลังคาบ้านได้`
+                    : '';
+                inspectUserCoordinate(pos.coords.latitude, pos.coords.longitude, true, true, '', accHint);
+            };
+            const handleFinalError = err => {
+                resetBtn();
+                const isDenied = err && err.code === 1;
+                showNoticeInBox(
+                    isDenied ? '⚠️ ยังไม่ได้อนุญาตสิทธิ์เข้าถึงตำแหน่ง GPS' : '⚠️ ไม่สามารถดึงพิกัด GPS จากเครื่องได้ในขณะนี้',
+                    'หากเปิดผ่านแอป LINE กดปุ่มเปิดใน Safari/Chrome ด้านล่าง หรือพิมพ์ชื่อหมู่บ้าน/ซอยในช่องค้นหา หรือแตะเลือกหลังคาบ้านบนแผนที่ได้เลยครับ',
+                    IS_LINE_IN_APP_BROWSER
+                );
+            };
+
+            if (btn) {
+                btn.disabled = true;
+                btn.textContent = '⏳ กำลังจับสัญญาณดาวเทียม GPS...';
+            }
             navigator.geolocation.getCurrentPosition(
-                pos => {
-                    btn.disabled = false; btn.textContent = '📍 ตรวจสอบตำแหน่งปัจจุบันของฉัน (GPS)';
-                    inspectUserCoordinate(pos.coords.latitude, pos.coords.longitude, true, true);
-                },
+                pos => applyPosition(pos, false),
                 err => {
-                    btn.disabled = false; btn.textContent = '📍 ตรวจสอบตำแหน่งปัจจุบันของฉัน (GPS)';
-                    const isDenied = err && err.code === 1;
-                    showNoticeInBox(
-                        isDenied ? '⚠️ ยังไม่ได้อนุญาตสิทธิ์เข้าถึงตำแหน่ง GPS' : '⚠️ ไม่สามารถดึงพิกัด GPS จากเครื่องได้',
-                        'หากเปิดผ่านแอป LINE กดปุ่มเปิดใน Safari/Chrome ด้านล่าง หรือเลื่อนแผนที่ดาวเทียมแตะเลือกหลังคาบ้านของคุณโดยตรงได้เลยครับ',
-                        IS_LINE_IN_APP_BROWSER
-                    );
+                    // หากอยู่ในบ้าน/อาคารแล้วสัญญาณดาวเทียมช้า (Timeout/Unavailable) ให้สลับไปดึงพิกัดเครือข่าย/Wi-Fi อัตโนมัติทันที
+                    if (err && err.code !== 1) {
+                        if (btn) btn.textContent = '📶 กำลังดึงพิกัดจากเสาสัญญาณ/Wi-Fi สำรอง...';
+                        navigator.geolocation.getCurrentPosition(
+                            pos2 => applyPosition(pos2, true),
+                            err2 => handleFinalError(err2),
+                            { enableHighAccuracy: false, timeout: 10000, maximumAge: 180000 }
+                        );
+                        return;
+                    }
+                    handleFinalError(err);
                 },
-                { enableHighAccuracy: true, timeout: 10000, maximumAge: 30000 }
+                { enableHighAccuracy: true, timeout: 7500, maximumAge: 30000 }
             );
         }
 
@@ -1006,10 +1225,10 @@
             let decoded = String(rawText).trim();
             try { decoded = decodeURIComponent(decoded); } catch (e) { decoded = decoded.replace(/%2C/gi, ',').replace(/%20/g, ' '); }
 
-            // 1. พิกัดหมุดจริงในพารามิเตอร์ลิงก์ (!3d...!4d..., ?q=..., /maps/search/...)
+            // 1. พิกัดหมุดจริงในพารามิเตอร์ลิงก์ (!3d...!4d..., ?q=..., /maps/search|place/...)
             const pinUrlMatch = decoded.match(/!3d([+-]?\d+\.\d+)!4d([+-]?\d+\.\d+)/i) ||
                                 decoded.match(/[?&](?:q|ll|destination|query|center|daddr)=\+?(-?\d+\.\d+)(?:\s*,\s*|\s*\+\s*|\s+)\+?(-?\d+\.\d+)/i) ||
-                                decoded.match(/\/maps\/search\/([+-]?\d+\.\d+)\s*,\s*\+?([+-]?\d+\.\d+)/i);
+                                decoded.match(/\/maps\/(?:search|place)\/([+-]?\d+\.\d+)\s*,\s*\+?([+-]?\d+\.\d+)/i);
             if (pinUrlMatch) {
                 const pair = normalizeThaiLatLonPair(pinUrlMatch[1], pinUrlMatch[2]);
                 if (pair) return pair;
@@ -1045,6 +1264,130 @@
             return null;
         }
 
+        function extractPlaceQueryFromMapsUrl(rawText) {
+            const s = safeDecodeParam(rawText);
+            if (!s) return '';
+            const m = s.match(/\/maps\/(?:place|search)\/([^/?#@]+)/i);
+            if (m && m[1]) {
+                const cleaned = m[1].replace(/\+/g, ' ').trim();
+                if (cleaned && !/^[+-]?\d+(?:\.\d+)?\s*,\s*[+-]?\d+(?:\.\d+)?$/.test(cleaned)) return cleaned;
+            }
+            try {
+                const u = new URL(s);
+                if (/google\.[a-z.]+$/i.test(u.hostname)) {
+                    const q = (u.searchParams.get('q') || u.searchParams.get('query') || '').trim();
+                    if (q && !/^[+-]?\d+(?:\.\d+)?\s*,\s*[+-]?\d+(?:\.\d+)?$/.test(q)) return q;
+                }
+            } catch (e) {}
+            return '';
+        }
+
+        const GENERIC_PLACE_STOPWORDS = new Set(['หมู่บ้าน','ชุมชน','ซอย','ถนน','ตำบล','อำเภอ','จังหวัด','หมู่','บ้าน','แยก','ซ.','ถ.','ต.','อ.','จ.','บ.','ม.']);
+
+        function normalizePlaceToken(tok) {
+            return String(tok || '')
+                .toLowerCase()
+                .replace(/^(?:หมู่บ้าน|ชุมชน|ซอย|ถนน|ตำบล|อำเภอ|จังหวัด|ซ\.|ถ\.|ต\.|อ\.|จ\.|บ\.|ม\.)\s*/g, '')
+                .trim();
+        }
+
+        function includesTokenWithDigitBoundary(hay, needle) {
+            if (!needle) return false;
+            if (!/\d$/.test(needle)) return hay.includes(needle);
+            const escaped = needle.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+            return new RegExp(`${escaped}(?!\\d)`, 'i').test(hay);
+        }
+
+        function searchPlansByPlaceKeyword(plans, rawQuery) {
+            const raw = String(rawQuery || '').trim();
+            if (!raw || raw.length < 2 || /^https?:\/\//i.test(raw)) return [];
+            const fullLower = raw.toLowerCase().replace(/\s+/g, ' ');
+            const strippedFull = normalizePlaceToken(fullLower);
+            const specificTokens = fullLower
+                .split(/[\s,;/|]+/)
+                .map(t => t.trim())
+                .filter(t => t.length >= 1 && !GENERIC_PLACE_STOPWORDS.has(t))
+                .map(t => {
+                    const st = normalizePlaceToken(t);
+                    return (st && !GENERIC_PLACE_STOPWORDS.has(st)) ? st : t;
+                })
+                .filter(t => (/^\d+$/.test(t) ? t.length >= 1 : t.length >= 2) && !GENERIC_PLACE_STOPWORDS.has(t));
+
+            const scored = [];
+            for (const plan of (Array.isArray(plans) ? plans : [])) {
+                if (!plan) continue;
+                const hayRaw = `${plan.title || ''} ${plan.detail || ''}`.toLowerCase().replace(/\s+/g, ' ');
+                if (!hayRaw.trim()) continue;
+                let score = 0;
+                if (includesTokenWithDigitBoundary(hayRaw, fullLower)) {
+                    score = 100;
+                } else if (strippedFull.length >= 2 && !GENERIC_PLACE_STOPWORDS.has(strippedFull) && includesTokenWithDigitBoundary(hayRaw, strippedFull)) {
+                    score = 92;
+                } else if (specificTokens.length > 0 && specificTokens.every(tk => includesTokenWithDigitBoundary(hayRaw, tk))) {
+                    score = 80 + specificTokens.length;
+                }
+                if (score > 0) scored.push({ plan, score });
+            }
+            scored.sort((a, b) => b.score - a.score);
+            return scored.map(s => s.plan);
+        }
+
+        function renderMatchedPlacePlansInBox(queryTxt, matchedPlans) {
+            const box = document.getElementById('radarResultBox');
+            if (!box) return;
+            box.classList.remove('hidden');
+            box.className = 'rounded-2xl p-3.5 border-2 border-indigo-500 bg-indigo-50 text-slate-900 space-y-2';
+            box.innerHTML = `<div class="font-extrabold text-xs sm:text-sm text-indigo-900">🏘️ พบพื้นที่แผนดับไฟที่ตรงกับคำค้นหา "${escHtml(queryTxt)}" จำนวน ${matchedPlans.length} รายการ</div>` +
+                matchedPlans.map(h => {
+                    const th = getZoneTheme(calcDaysFromToday(h.date), h.timeSlot);
+                    return `<div data-plan-id="${escHtml(h.id)}" onclick="focusSingleZone(this.dataset.planId)" class="cursor-pointer p-2.5 bg-white hover:bg-indigo-50/70 rounded-xl border border-indigo-200 text-xs space-y-0.5 transition"><div class="flex items-center justify-between gap-2"><span class="px-2 py-0.5 rounded-full text-[10px] font-extrabold ${th.badgeCls}">${th.tag}</span><span class="shrink-0 text-[10px] font-extrabold text-indigo-600">🔍 ดูขอบเขตบนแมพ</span></div><div class="font-extrabold text-slate-900 pt-0.5">${escHtml(h.title)}</div><div class="font-bold text-indigo-700">🗓️ ${escHtml(formatThaiDate(h.date))} • เวลา ${escHtml(fmtTimeSlot(h.timeSlot))}</div>${h.detail ? `<div class="text-slate-600">🏘️ ${escHtml(h.detail)}</div>` : ''}</div>`;
+                }).join('') +
+                `<div class="text-[11px] text-indigo-800 pt-0.5">💡 แตะจุดหลังคาบ้านของคุณบนแผนที่ดาวเทียมด้านล่าง เพื่อเช็กระยะห่างจากแนวเขตไฟดับแบบแม่นยำ</div>`;
+            if (matchedPlans[0]?.id) {
+                focusSingleZone(matchedPlans[0].id);
+            }
+        }
+
+        function getReferenceAnchorLatLon() {
+            const activePlans = allPlans.filter(p => calcDaysFromToday(p.date) >= 0 && p.zone);
+            if (activePlans.length > 0) {
+                let sumLa = 0, sumLo = 0, cnt = 0;
+                activePlans.forEach(p => {
+                    const c = getZoneCentroidLatLon(p.zone);
+                    if (c && !isNaN(c[0]) && !isNaN(c[1])) { sumLa += c[0]; sumLo += c[1]; cnt++; }
+                });
+                if (cnt > 0) return [sumLa / cnt, sumLo / cnt];
+            }
+            if (map && typeof map.getCenter === 'function') {
+                const c = map.getCenter();
+                if (c) return [c.lat, c.lng];
+            }
+            return [13.1361, 101.0322];
+        }
+
+        async function geocodeThaiPlaceSmart(placeQuery, outerSignal) {
+            const q = String(placeQuery || '').trim();
+            if (!q || q.length < 2) return null;
+            const anchor = getReferenceAnchorLatLon();
+            const viewboxParam = anchor
+                ? `&viewbox=${(anchor[1] - 0.55).toFixed(4)},${(anchor[0] + 0.55).toFixed(4)},${(anchor[1] + 0.55).toFixed(4)},${(anchor[0] - 0.55).toFixed(4)}`
+                : '';
+            const url = `https://nominatim.openstreetmap.org/search?format=jsonv2&countrycodes=th&limit=8&accept-language=th${viewboxParam}&q=${encodeURIComponent(q)}`;
+            const rows = await fetchJsonWithAbort(url, { headers: { 'Accept': 'application/json' } }, 5500, outerSignal);
+            if (!Array.isArray(rows) || rows.length === 0) return null;
+            const candidates = rows
+                .map(r => {
+                    const la = parseFloat(r?.lat), lo = parseFloat(r?.lon);
+                    if (isNaN(la) || isNaN(lo)) return null;
+                    const dist = anchor ? haversineMeters(anchor[0], anchor[1], la, lo) : 0;
+                    const label = String(r?.name || String(r?.display_name || '').split(',')[0] || q).trim();
+                    return { lat: la, lon: lo, dist, label };
+                })
+                .filter(c => c && c.dist <= MAX_GEOCODE_BRANCH_RADIUS_METERS)
+                .sort((a, b) => a.dist - b.dist);
+            return candidates[0] || null;
+        }
+
         async function checkManualCoordInput() {
             const raw = (document.getElementById('manualCoordInput')?.value || '').trim();
             if (!raw) return;
@@ -1065,16 +1408,17 @@
                 const sCtrl = typeof AbortController !== 'undefined' ? new AbortController() : null;
                 const sTimer = sCtrl ? setTimeout(() => sCtrl.abort(), 11000) : null;
                 let networkFailed = false;
+                let expandedUrlForPlace = '';
                 try {
                     const r = await resolveShortUrlSmart(fullShortUrl, activeGroup, sCtrl ? sCtrl.signal : undefined);
                     if (r && r.rateLimited) {
-                        showNoticeInBox('⏳ มีผู้ใช้งานแปลงลิงก์สั้นจำนวนมากในขณะนี้', r.message || 'กรุณาแตะเลือกจุดบนแผนที่ดาวเทียมโดยตรง หรือวางพิกัดตัวเลข Lat, Lon');
+                        showNoticeInBox('⏳ มีผู้ใช้งานแปลงลิงก์สั้นจำนวนมากในขณะนี้', r.message || 'กรุณาพิมพ์ชื่อหมู่บ้าน/ซอย หรือแตะเลือกจุดบนแผนที่ดาวเทียมโดยตรง');
                         return;
                     }
                     let pair = r ? normalizeThaiLatLonPair(r.lat, r.lon) : null;
                     if (!pair && r) {
-                        const expandedUrl = r.resolvedUrl || r.finalUrl || r.locationUrl || r.url || '';
-                        if (expandedUrl) pair = extractCoordsFromDecodedString(expandedUrl, true);
+                        expandedUrlForPlace = r.resolvedUrl || r.finalUrl || r.locationUrl || r.url || '';
+                        if (expandedUrlForPlace) pair = extractCoordsFromDecodedString(expandedUrlForPlace, true);
                     }
                     if (pair) {
                         inspectUserCoordinate(pair[0], pair[1], true, true);
@@ -1087,15 +1431,26 @@
                     if (sBtn) { sBtn.disabled = false; sBtn.textContent = 'ค้นหา'; }
                 }
 
+                // หากลิงก์สั้นคลายออกมาเป็นชื่อสถานที่ (ไม่มีตัวเลขพิกัด) ให้ค้นหาชื่อสถานที่ต่อให้อัตโนมัติ
+                const shortLinkPlaceName = extractPlaceQueryFromMapsUrl(expandedUrlForPlace);
+                if (shortLinkPlaceName) {
+                    const activePlans = allPlans.filter(p => calcDaysFromToday(p.date) >= 0 && p.zone);
+                    const matched = searchPlansByPlaceKeyword(activePlans, shortLinkPlaceName);
+                    if (matched.length > 0) {
+                        renderMatchedPlacePlansInBox(shortLinkPlaceName, matched);
+                        return;
+                    }
+                }
+
                 if (networkFailed) {
                     showNoticeInBox(
                         '⚠️ เชื่อมต่อเซิร์ฟเวอร์คลายลิงก์สั้นไม่สำเร็จในขณะนี้',
-                        'กรุณาตรวจสอบอินเทอร์เน็ตแล้วกด "ค้นหา" อีกครั้ง หรือเลื่อนแผนที่ดาวเทียมด้านล่างแตะเลือกหลังคาบ้านโดยตรงครับ'
+                        'กรุณาพิมพ์ชื่อหมู่บ้าน/ซอย หรือเลื่อนแผนที่ดาวเทียมด้านล่างแตะเลือกหลังคาบ้านโดยตรงครับ'
                     );
                 } else {
                     showNoticeInBox(
                         'ℹ️ ลิงก์แผนที่นี้เป็นป้ายชื่อสถานที่ซึ่งไม่ได้ฝังตัวเลขพิกัดโดยตรง',
-                        'แนะนำเปิดลิงก์ในแอป Google Maps แตะค้างที่หลังคาบ้านเพื่อคัดลอกตัวเลขพิกัด (เช่น 13.1361, 101.0322) หรือแตะเลือกจุดบนแผนที่ด้านล่างได้เลยครับ'
+                        'แนะนำพิมพ์ชื่อหมู่บ้าน/ซอยในช่องค้นหา หรือแตะเลือกจุดหลังคาบ้านบนแผนที่ดาวเทียมด้านล่างได้เลยครับ'
                     );
                 }
                 return;
@@ -1108,19 +1463,53 @@
                 return;
             }
 
-            if (/google\.[a-z.]+\/maps/i.test(raw)) {
+            // 4. ค้นหาด้วยชื่อหมู่บ้าน / ซอย / ถนน / สถานที่ (หรือดึงชื่อจากลิงก์ Google Maps ที่ไม่มีตัวเลขพิกัด)
+            const placeFromUrl = extractPlaceQueryFromMapsUrl(raw);
+            if (/^https?:\/\//i.test(raw) && !placeFromUrl) {
                 showNoticeInBox(
-                    'ℹ️ ลิงก์ Google Maps นี้ไม่มีตัวเลขพิกัดฝังอยู่',
-                    'กรุณาแตะค้างจุดบ้านของคุณใน Google Maps เพื่อคัดลอกตัวเลขพิกัด Lat, Lon หรือแตะเลือกหลังคาบ้านบนแผนที่ด้านล่างครับ'
+                    'ℹ️ ลิงก์นี้ไม่มีตัวเลขพิกัดหรือชื่อสถานที่ฝังอยู่',
+                    'กรุณาพิมพ์ชื่อหมู่บ้าน/ซอย หรือแตะเลือกหลังคาบ้านบนแผนที่ดาวเทียมด้านล่างโดยตรงครับ'
                 );
                 return;
             }
 
-            showNoticeInBox('⚠️ รูปแบบพิกัดหรือลิงก์ไม่ถูกต้อง', 'กรุณาวางพิกัด เช่น 13.1361, 101.0322 หรือเลื่อนแผนที่แตะเลือกหลังคาบ้านโดยตรง');
+            const placeQuery = placeFromUrl || raw;
+            if (placeQuery.length < 2) {
+                showNoticeInBox('ℹ️ กรุณาพิมพ์ชื่อหมู่บ้าน/ซอย อย่างน้อย 2 ตัวอักษร', 'เช่น หนองแขวะ, ซอย 5, หมู่ 6 หรือวางพิกัด Lat, Lon');
+                return;
+            }
+
+            const activePlans = allPlans.filter(p => calcDaysFromToday(p.date) >= 0 && p.zone);
+            const matchedPlans = searchPlansByPlaceKeyword(activePlans, placeQuery);
+            if (matchedPlans.length > 0) {
+                renderMatchedPlacePlansInBox(placeQuery, matchedPlans);
+                return;
+            }
+
+            // 5. หากไม่ตรงกับข้อความในประกาศโดยตรง ให้ลองค้นหาพิกัดสถานที่จากแผนที่ประเทศไทยเพื่อปักหมุดเช็กระยะห่างจากเขตไฟดับ
+            const sBtn = document.getElementById('btnSearchManualCoord');
+            if (sBtn) { sBtn.disabled = true; sBtn.textContent = '⏳...'; }
+            try {
+                const geoHit = await geocodeThaiPlaceSmart(placeQuery);
+                if (geoHit) {
+                    inspectUserCoordinate(geoHit.lat, geoHit.lon, true, true, geoHit.label);
+                    return;
+                }
+            } catch (e) {
+                // หากออฟไลน์หรือไม่พบสถานที่ จะแจ้งผลด้านล่าง
+            } finally {
+                if (sBtn) { sBtn.disabled = false; sBtn.textContent = 'ค้นหา'; }
+            }
+
+            showNoticeInBox(
+                `ℹ️ ไม่พบชื่อ "${placeQuery}" ในรายการพื้นที่แจ้งแผนดับไฟของ ${normalizeBranchName(activeGroup)}`,
+                'เพื่อความแม่นยำสูงสุด สามารถกดปุ่ม "📍 ตรวจสอบตำแหน่งปัจจุบันของฉัน (GPS)" หรือเลื่อนแผนที่ดาวเทียมแตะเลือกหลังคาบ้านของคุณโดยตรงได้เลยครับ'
+            );
         }
 
         function onBranchChange(newGrp) {
             activeGroup = normalizeBranchName(newGrp);
+            syncDynamicSeoMetadata();
             hasLoadedPlansSuccess = false;
             branchJustChanged = true;
 
@@ -1165,14 +1554,17 @@
                 const reqGroup = activeGroup;
                 const navType = performance.getEntriesByType?.('navigation')?.[0]?.type;
                 const cacheKey = `pea_pub_plans_${getTodayIsoBkk()}_${reqGroup}`;
-                if (forceFresh) {
+                const isPreviewNoCache = new URLSearchParams(window.location.search).get('_pv') === '1';
+                if (forceFresh || isPreviewNoCache) {
                     try { sessionStorage.removeItem(cacheKey); } catch (e) {}
                 } else if (navType !== 'reload') {
                     try {
                         const cached = sessionStorage.getItem(cacheKey);
                         if (cached) {
                             const parsed = JSON.parse(cached);
-                            if (parsed?.data && !parsed.data.isOfflineFallback && Date.now() - parsed.ts < 45000) {
+                            const cachedPlans = Array.isArray(parsed?.data?.plans) ? parsed.data.plans : [];
+                            const hasPendingPlanInCache = !pendingFocusPlanId || cachedPlans.some(x => String(x?.id || '') === pendingFocusPlanId);
+                            if (parsed?.data && !parsed.data.isOfflineFallback && hasPendingPlanInCache && Date.now() - parsed.ts < 45000) {
                                 applyLoadedData(parsed.data, silentBackground);
                                 overlay.classList.add('hidden');
                                 return;
@@ -1217,6 +1609,7 @@
             hasLoadedPlansSuccess = true;
             lastSuccessLoadMs = Date.now();
             if (data?.group) activeGroup = normalizeBranchName(data.group);
+            syncDynamicSeoMetadata();
             allPlans = sanitizePlanList(data?.plans);
             const sel = document.getElementById('branchSelect');
             if (sel) {
@@ -1295,6 +1688,7 @@
                 const sel = document.getElementById('branchSelect');
                 if (sel) sel.innerHTML = `<option value="${escHtml(activeGroup)}" class="bg-white text-slate-900" selected>🏢 ${escHtml(activeGroup)}</option>`;
             }
+            syncDynamicSeoMetadata();
 
             const pParam = safeDecodeParam(mergedParams.get('p') || mergedParams.get('plan') || mergedParams.get('id') || '');
             if (pParam && pParam !== '__FORM_DRAFT__') {
@@ -1393,8 +1787,13 @@
             window.addEventListener('focus', handleWakeOrDayRollover);
             window.addEventListener('online', () => { if (!isFetchingPlans) loadOutagePlans(true, hasLoadedPlansSuccess); });
             setInterval(() => {
-                if (!document.hidden && lastRenderedDayIso && getTodayIsoBkk() !== lastRenderedDayIso) {
+                if (document.hidden) return;
+                if (lastRenderedDayIso && getTodayIsoBkk() !== lastRenderedDayIso) {
                     handleWakeOrDayRollover();
+                } else if (hasLoadedPlansSuccess && allPlans.some(p => calcDaysFromToday(p.date) === 0)) {
+                    // อัปเดตป้ายสถานะเวลาจริงทุก 1 นาที (เช่น เริ่มดับไฟใน X นาที -> กำลังดับไฟขณะนี้ -> สิ้นสุดช่วงเวลาตามแผนแล้ว)
+                    renderRadarZonesAndList();
+                    if (lastCheckedLatLon) inspectUserCoordinate(lastCheckedLatLon[0], lastCheckedLatLon[1], false, false);
                 }
             }, 60000);
 
