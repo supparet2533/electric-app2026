@@ -846,14 +846,27 @@
         }
     }
 
-    function getPublicOutageRadarUrl() {
-        const grp = String(getActiveVoiceGroup() || 'กฟส.บึง').trim();
+    function normalizeVoiceRadarBranchName(raw) {
+        let g = String(raw || '')
+            .replace(/[\u200B-\u200D\uFEFF\r\n\t]+/g, ' ')
+            .trim()
+            .replace(/\s+/g, ' ');
+        if (!g || g.toLowerCase() === 'admin' || g.toUpperCase() === 'all' || g === '__ADMIN_ALL__') return 'กฟส.บึง';
+        g = g.replace(/^(กฟ[ก-ฮ]{1,2})\.\s+/, '$1.')
+             .replace(/^(กฟ[สฟจตอยภผกนฉ])\s+/, '$1.')
+             .replace(/^(กฟ[สฟจตอยภผกนฉ])(?![.\s]|[ก-ฮ]\.|$)/, '$1.');
+        return g.trim() || 'กฟส.บึง';
+    }
+
+    function getPublicOutageRadarUrl(forIframePreview = false) {
+        const grp = normalizeVoiceRadarBranchName(getActiveVoiceGroup());
         const grpParam = encodeURIComponent(grp);
         try {
             const base = new URL('./outage-map.html', window.location.href);
-            return `${base.origin}${base.pathname}?g=${grpParam}`;
+            const cleanShareUrl = `${base.origin}${base.pathname}?g=${grpParam}`;
+            return forIframePreview ? `${cleanShareUrl}&_pv=1` : cleanShareUrl;
         } catch (e) {
-            return `outage-map.html?g=${grpParam}`;
+            return forIframePreview ? `outage-map.html?g=${grpParam}&_pv=1` : `outage-map.html?g=${grpParam}`;
         }
     }
 
@@ -862,7 +875,7 @@
             window.copyPublicOutageMapLink();
             return;
         }
-        const grp = getActiveVoiceGroup();
+        const grp = normalizeVoiceRadarBranchName(getActiveVoiceGroup());
         const url = getPublicOutageRadarUrl(false);
         const msg = `📡 แผนที่ตรวจสอบพื้นที่แผนดับไฟล่วงหน้า (${grp})\nตรวจสอบพิกัดบ้านหรือสถานประกอบการของคุณได้ที่:\n${url}`;
         if (typeof window.copyTextToClipboard === 'function') {
@@ -873,9 +886,15 @@
     }
 
     function openPeaLivePublicRadarPreview(activeZonesCount = 0) {
-        const grp = getActiveVoiceGroup();
+        const grp = normalizeVoiceRadarBranchName(getActiveVoiceGroup());
         const safeIframeUrl = getPublicOutageRadarUrl(true);
         const displayShareUrl = getPublicOutageRadarUrl(false);
+        // ล้างแคชชั่วคราว 45 วินาทีของหน้าเรดาร์เพื่อให้พรีวิวแสดงแผนที่เพิ่งบันทึกใหม่ทันทีเสมอ
+        try {
+            const bkk = new Date(Date.now() + 7 * 3600000);
+            const todayIso = `${bkk.getUTCFullYear()}-${String(bkk.getUTCMonth() + 1).padStart(2, '0')}-${String(bkk.getUTCDate()).padStart(2, '0')}`;
+            sessionStorage.removeItem(`pea_pub_plans_${todayIso}_${grp}`);
+        } catch (e) {}
         let modal = document.getElementById('peaLivePublicRadarModal');
         if (!modal) {
             modal = document.createElement('div');
@@ -919,9 +938,13 @@
         }
 
         const iframe = document.getElementById('peaLivePublicRadarIframe');
-        if (iframe && iframe.getAttribute('data-loaded-radar') !== safeIframeUrl) {
-            iframe.src = safeIframeUrl;
-            iframe.setAttribute('data-loaded-radar', safeIframeUrl);
+        if (iframe) {
+            if (iframe.getAttribute('data-loaded-radar') !== safeIframeUrl) {
+                iframe.src = safeIframeUrl;
+                iframe.setAttribute('data-loaded-radar', safeIframeUrl);
+            } else {
+                try { iframe.contentWindow?.loadOutagePlans?.(true, true); } catch (e) {}
+            }
         }
         modal.classList.remove('hidden');
     }
