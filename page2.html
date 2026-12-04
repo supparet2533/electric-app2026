@@ -15,9 +15,9 @@
     <meta name="application-name" content="ช่างไฟฟ้า">
     <meta name="theme-color" content="#0f766e">
 
-    <link id="favIconPng" rel="icon" type="image/png" sizes="192x192" href="./icon-tech-192.png?v=207">
-    <link id="appleTouchIconPng" rel="apple-touch-icon" sizes="192x192" href="./icon-tech-maskable-192.png?v=207">
-    <link id="webManifestLink" rel="manifest" href="./manifest.json?v=207">
+    <link id="favIconPng" rel="icon" type="image/png" sizes="192x192" href="./icon-tech-192.png?v=211">
+    <link id="appleTouchIconPng" rel="apple-touch-icon" sizes="192x192" href="./icon-tech-maskable-192.png?v=211">
+    <link id="webManifestLink" rel="manifest" href="./manifest.json?v=211">
 
     <script>
         (function () {
@@ -119,6 +119,9 @@
         body:has(#techLoginScreen:not(.hidden)) #peaLiveVoiceDock { display: none !important; }
 
         body.role-viewer-readonly #inspectModal button[onclick^="submitTechReport"],
+        body.role-viewer-readonly #modalMaterialsPickerBox,
+        body.role-viewer-readonly #matSumManageCatalogBtn,
+        body.role-viewer-readonly #techMaterialCatalogModal,
         body.role-viewer-readonly #modalPhotoUploadSection,
         body.role-viewer-readonly #modalMeterFormQuickBox,
         body.role-viewer-readonly button[onclick^="openTechMeterForm"] { display: none !important; }
@@ -224,6 +227,7 @@
                     <button type="button" id="gpsToggleBtn" onclick="toggleGpsTracking()" class="bg-white/20 hover:bg-white/30 text-white px-2.5 py-1.5 rounded-xl text-xs font-bold transition shadow-sm">📍 GPS: เปิด</button>
                     <button type="button" id="soundAlertToggleBtn" onclick="toggleSoundAlert()" class="bg-white/20 hover:bg-white/30 text-white px-2.5 py-1.5 rounded-xl text-xs font-bold transition shadow-sm">🔔 เสียง: เปิด</button>
                     <a href="tx-load-form.html" class="bg-indigo-500/90 hover:bg-indigo-600 text-white px-2.5 py-1.5 rounded-xl text-xs font-bold transition shadow-sm flex items-center gap-1">📊 <span>วัดโหลด</span></a>
+                    <button type="button" id="openMatSummaryTopBtn" onclick="openMaterialSummaryModal()" class="bg-emerald-500/95 hover:bg-emerald-500 text-white px-2.5 py-1.5 rounded-xl text-xs font-bold transition shadow-sm flex items-center gap-1 border border-white/25">📦 <span>สรุปพัสดุ</span></button>
                     <button type="button" onclick="syncJobsFromCloud(false)" class="bg-amber-500 hover:bg-amber-600 text-white px-2.5 py-1.5 rounded-xl text-xs font-bold transition shadow-sm">🔄 ซิงค์งาน</button>
                     <button type="button" onclick="handleTechLogout()" class="bg-rose-500/90 hover:bg-rose-600 text-white px-2.5 py-1.5 rounded-xl text-xs font-bold transition shadow-sm">🚪 ออก</button>
                 </div>
@@ -352,11 +356,43 @@
                     </div>
                 </div>
 
-                <div>
-                    <label class="block font-bold text-slate-700 mb-1">🛠️ การดำเนินการแก้ไข / อุปกรณ์ที่ใช้</label>
-                    <div class="relative">
-                        <textarea id="techActionInput" rows="2" placeholder="เช่น เปลี่ยนฟิวส์แรงต่ำ 30A จำนวน 1 เส้น จ่ายไฟคืนปกติ" class="w-full px-3.5 py-2 pr-9 text-sm"></textarea>
-                        <button type="button" onclick="startVoice('techActionInput')" class="absolute right-1.5 top-2 p-1.5 text-slate-400 hover:text-blue-600">🎙️</button>
+                <div class="space-y-2.5">
+                    <div>
+                        <label for="techActionInput" class="block font-bold text-slate-700 mb-1">🛠️ การดำเนินการแก้ไข / อุปกรณ์ที่ใช้</label>
+                        <div class="relative">
+                            <textarea id="techActionInput" rows="2" placeholder="ระบุรายละเอียดการซ่อมแซม เช่น เปลี่ยนอุปกรณ์ชำรุด จ่ายไฟคืนปกติ (และเลือกรหัสพัสดุด้านล่าง)" class="w-full px-3.5 py-2 pr-9 text-sm"></textarea>
+                            <button type="button" aria-label="พูดกรอกรายละเอียดการแก้ไข" onclick="startVoice('techActionInput')" class="absolute right-1.5 top-2 p-1.5 text-slate-400 hover:text-blue-600">🎙️</button>
+                        </div>
+                    </div>
+
+                    <div id="modalMaterialsPickerBox" class="p-3 bg-indigo-50/75 border border-indigo-200 rounded-xl space-y-2">
+                        <div class="flex flex-wrap items-center justify-between gap-1.5">
+                            <div class="flex items-center gap-1.5">
+                                <span class="font-extrabold text-indigo-950 text-xs">📦 รายการของ / รหัสพัสดุที่ใช้</span>
+                                <span id="techSelectedMatCountBadge" class="text-[10px] font-bold bg-indigo-600 text-white px-2 py-0.5 rounded-full">0 รายการ</span>
+                            </div>
+                            <div class="flex items-center gap-1">
+                                <button type="button" id="openMatSummaryFromInspectBtn" onclick="cancelVoiceAutoSubmit(); openMaterialSummaryModal()" class="text-[11px] bg-white hover:bg-emerald-50 text-emerald-700 border border-emerald-300 px-2 py-1 rounded-lg font-bold transition shadow-sm">📊 สรุปของที่ใช้</button>
+                                <button type="button" id="openMatCatalogFromInspectBtn" onclick="cancelVoiceAutoSubmit(); openMaterialCatalogModal()" class="text-[11px] bg-white hover:bg-indigo-100 text-indigo-700 border border-indigo-300 px-2 py-1 rounded-lg font-bold transition shadow-sm">⚙️ จัดการรหัสพัสดุ</button>
+                            </div>
+                        </div>
+
+                        <div class="relative">
+                            <input type="text" id="techMatSearchInput" oninput="onTechMatSearchInput()" placeholder="🔍 พิมพ์ค้นหารหัสพัสดุ หรือ ชื่ออุปกรณ์ เช่น ฟิวส์ 50, ลูกบีบ, 1-04-002..." aria-label="ค้นหารหัสพัสดุหรือชื่ออุปกรณ์" class="w-full px-3 py-1.5 pr-7 text-xs bg-white border border-indigo-200 rounded-xl">
+                            <button type="button" id="clearTechMatSearchBtn" onclick="clearTechMatSearch()" aria-label="ล้างคำค้นหาพัสดุ" class="hidden absolute right-1.5 top-1/2 -translate-y-1/2 text-slate-400 hover:text-rose-600 px-1.5 py-0.5 font-bold">✕</button>
+                        </div>
+
+                        <select id="techMatSelectDropdown" aria-label="เลือกรายการของและรหัสพัสดุ" class="w-full px-2.5 py-2 text-xs font-semibold text-slate-800 bg-white border border-indigo-200 rounded-xl"></select>
+
+                        <div class="flex items-center gap-1.5">
+                            <label for="techMatQtyInput" class="text-[11px] font-bold text-indigo-950 shrink-0">จำนวน:</label>
+                            <button type="button" onclick="adjustDraftMaterialQty(-1)" aria-label="ลดจำนวนที่จะเพิ่ม" class="w-8 h-8 rounded-xl bg-white border border-indigo-200 hover:bg-indigo-100 font-extrabold text-sm text-indigo-900 shrink-0">−</button>
+                            <input type="number" id="techMatQtyInput" value="1" min="0.1" step="any" aria-label="จำนวนพัสดุที่จะเพิ่ม" onkeydown="if(event.key==='Enter'){ event.preventDefault(); addSelectedMaterialToModal(); }" class="w-16 px-2 py-1.5 text-xs font-extrabold text-center bg-white border border-indigo-200 rounded-xl shrink-0">
+                            <button type="button" onclick="adjustDraftMaterialQty(1)" aria-label="เพิ่มจำนวนที่จะเพิ่ม" class="w-8 h-8 rounded-xl bg-white border border-indigo-200 hover:bg-indigo-100 font-extrabold text-sm text-indigo-900 shrink-0">+</button>
+                            <button type="button" id="addTechMaterialItemBtn" onclick="addSelectedMaterialToModal()" class="flex-1 bg-indigo-600 hover:bg-indigo-700 text-white py-2 px-3 rounded-xl text-xs font-extrabold shadow-sm transition whitespace-nowrap">➕ เพิ่มรายการของ</button>
+                        </div>
+
+                        <div id="techSelectedMaterialsList" class="space-y-1.5 pt-0.5"></div>
                     </div>
                 </div>
 
@@ -392,15 +428,16 @@
     <!-- 📦 โหลดไลบรารีแผนที่, MQTT, IndexedDB Engine และโมดูลระบบครบทุกไฟล์ตามลำดับ -->
     <script src="https://cdn.jsdelivr.net/npm/leaflet@1.9.4/dist/leaflet.js"></script>
     <script src="https://cdn.jsdelivr.net/npm/mqtt@5.3.4/dist/mqtt.min.js"></script>
-    <script src="pea-idb-store.js?v=209"></script>
-    <script src="shared-core.js?v=209"></script>
-    <script src="tech-jobs.js?v=209"></script>
-    <script src="scada-engine.js?v=209"></script>
-    <script src="pm-calendar.js?v=209"></script>
-    <script src="scada-fault-locator.js?v=209"></script>
-    <script src="scada-tie-advisor.js?v=209"></script>
-    <script src="pm-push.js?v=209"></script>
-    <script src="pea-live-voice.js?v=209"></script>
+    <script src="pea-idb-store.js?v=211"></script>
+    <script src="shared-core.js?v=211"></script>
+    <script src="tech-materials.js?v=211"></script>
+    <script src="tech-jobs.js?v=211"></script>
+    <script src="scada-engine.js?v=211"></script>
+    <script src="pm-calendar.js?v=211"></script>
+    <script src="scada-fault-locator.js?v=211"></script>
+    <script src="scada-tie-advisor.js?v=211"></script>
+    <script src="pm-push.js?v=211"></script>
+    <script src="pea-live-voice.js?v=211"></script>
 
     <!-- 🛡️ ป้องกันลูกกลิ้งเมาส์เลื่อนค่าตัวเลขเพี้ยนขณะซูมแผนที่ + ลงทะเบียน Service Worker -->
     <script>
@@ -425,7 +462,7 @@
                     const isTypingOrModal = ['INPUT', 'TEXTAREA', 'SELECT'].includes(tag) ||
                         isSimActive || hasPendingPush ||
                         Boolean(document.querySelector(
-                            '#inspectModal:not(.hidden), #equipPinModal:not(.hidden), #scadaNodeConfigModal:not(.hidden), #scadaLotoPromptModal:not(.hidden), #scadaSimPlanModal:not(.hidden), #scadaColorPaletteModal:not(.hidden), #pmCalendarModal:not(.hidden), #pmPlanFormModal:not(.hidden), #pmAlertPopupModal:not(.hidden), #pmPublicAnnounceModal:not(.hidden), #pmLineSummaryModal:not(.hidden), #pmAiKeyConfigModal:not(.hidden), #pmPhotoLightboxModal:not(.hidden), #pmLineShareReadyModal:not(.hidden), .pm-pin-drop-banner, #clearEquipPasswordModal:not(.hidden), #deletedEquipAuditModal:not(.hidden), #techOnlineModal:not(.hidden), #scadaDrawActivePanel:not(.hidden), #scadaMoveWirePanel:not(.hidden), #scadaMovePinPanel:not(.hidden), #scadaFaultLocatorPanel:not(.hidden), #scadaTieAdvisorPanel:not(.hidden), #peaLivePublicRadarModal:not(.hidden)'
+                            '#inspectModal:not(.hidden), #techMaterialCatalogModal:not(.hidden), #techMaterialSummaryModal:not(.hidden), #equipPinModal:not(.hidden), #scadaNodeConfigModal:not(.hidden), #scadaLotoPromptModal:not(.hidden), #scadaSimPlanModal:not(.hidden), #scadaColorPaletteModal:not(.hidden), #pmCalendarModal:not(.hidden), #pmPlanFormModal:not(.hidden), #pmAlertPopupModal:not(.hidden), #pmPublicAnnounceModal:not(.hidden), #pmLineSummaryModal:not(.hidden), #pmAiKeyConfigModal:not(.hidden), #pmPhotoLightboxModal:not(.hidden), #pmLineShareReadyModal:not(.hidden), .pm-pin-drop-banner, #clearEquipPasswordModal:not(.hidden), #deletedEquipAuditModal:not(.hidden), #techOnlineModal:not(.hidden), #scadaDrawActivePanel:not(.hidden), #scadaMoveWirePanel:not(.hidden), #scadaMovePinPanel:not(.hidden), #scadaFaultLocatorPanel:not(.hidden), #scadaTieAdvisorPanel:not(.hidden), #peaLivePublicRadarModal:not(.hidden)'
                         ));
 
                     if (!isTypingOrModal) {
