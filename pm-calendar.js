@@ -5782,12 +5782,16 @@
         return out.map(pt => [Number(pt[0].toFixed(5)), Number(pt[1].toFixed(5))]);
     }
 
-    // สร้างลิงก์แมพเรดาร์ประชาชนให้ตรงกับสาขาเจ้าของแผนงานเสมอ ไม่เพี้ยนเมื่อแอดมินดูรวมทุกสาขา
-    function buildPublicOutageMapShareUrl(groupNameOpt = null) {
+    // สร้างลิงก์แมพเรดาร์ประชาชนให้ตรงกับสาขาเจ้าของแผนงานเสมอ และเข้ารหัสชื่อสาขาป้องกันแอป LINE ตัดลิงก์ภาษาไทยขาด
+    function buildPublicOutageMapShareUrl(groupNameOpt = null, planIdOpt = null) {
         const base = new URL('./outage-map.html', window.location.href);
         const grp = normPmGrp(groupNameOpt || getEditingOrActivePmGroup());
-        const safeGrpParam = /[?\s&#=%+]/.test(grp) ? encodeURIComponent(grp) : grp;
-        return `${base.origin}${base.pathname}?g=${safeGrpParam}`;
+        let shareUrl = `${base.origin}${base.pathname}?g=${encodeURIComponent(grp)}`;
+        const cleanPid = String(planIdOpt || '').trim();
+        if (cleanPid && cleanPid !== '__FORM_DRAFT__') {
+            shareUrl += `&p=${encodeURIComponent(cleanPid)}`;
+        }
+        return shareUrl;
     }
 
     function openPublicOutageMapPage(groupNameOpt = null) {
@@ -6551,7 +6555,7 @@
         const causeTxt = String(item.pubNote || item.title || 'ปรับปรุงและบำรุงรักษาระบบจำหน่ายไฟฟ้า').trim();
         const includeRadar = Boolean(item.pub);
         const placesTxt = String(item.pubPlaces || '').trim() || (includeRadar ? 'พื้นที่ตามแนวเขตแผนที่เรดาร์แนบท้าย' : 'พื้นที่บริเวณตามแผนปฏิบัติงาน');
-        const radarUrl = buildPublicOutageMapShareUrl(branchName);
+        const radarUrl = buildPublicOutageMapShareUrl(branchName, item.id);
 
         if (styleMode === 'line') {
             const lineRows = [
