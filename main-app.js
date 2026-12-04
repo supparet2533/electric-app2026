@@ -3765,13 +3765,23 @@
             inspector: insp,
             ownerGroup: itemGrp,
             jobType: jobType === 'fault' ? 'fault' : 'outage',
+            ...(item.techReport?.actionNote !== undefined ? { actionNote: item.techReport.actionNote } : {}),
+            ...(Array.isArray(item.techReport?.materialsUsed) ? { materialsUsed: item.techReport.materialsUsed } : {}),
             ...(item.techReport?.photos ? { photos: item.techReport.photos } : {}),
             ...(item.techReport?.photoUrls ? { photoUrls: item.techReport.photoUrls } : {}),
             updatedAt: safeIso,
             needsMainSync: true
         };
         const hdr = jobType === 'outage' ? `📋 งานที่ ${item.jobNo || '-'} กะ ${item.shift || '-'}` : `📋 วงจร ${item.circuit || '-'} สถานี${item.station || '-'} (${item.system || '-'})`;
-        item.formattedText = `${(item.formattedText || '').split('\n\n--- 🛠️ ผลตรวจสอบหน้างาน ---')[0]}\n\n--- 🛠️ ผลตรวจสอบหน้างาน ---\n${hdr}\n🚦 สถานะ : ${rep.status}\n🔍 สาเหตุจริง : ${rep.realCause}\n🛠️ การแก้ไข : ${rep.actionTaken}\n⏰ เวลาเสร็จ : ${finStr}\n👷 ผู้ตรวจสอบ : ${insp}`;
+        const gpsLine = rep.fieldGps && rep.fieldGps !== '-' ? `\n📍 พิกัดหน้างาน : ${rep.fieldGps}` : '';
+        const photoUrlsList = extractMainHistoryPhotos({ ...item, techReport: rep }, jobKey).map(p => p.viewUrl).filter(Boolean);
+        const photoLines = photoUrlsList.length === 0
+            ? ''
+            : (photoUrlsList.length === 1
+                ? `\n📷 ภาพหน้างาน : ${photoUrlsList[0]}`
+                : photoUrlsList.map((u, pIdx) => `\n📷 ภาพหน้างาน (${pIdx + 1}) : ${u}`).join(''));
+        item.formattedText = `${(item.formattedText || '').split('\n\n--- 🛠️ ผลตรวจสอบหน้างาน ---')[0]}\n\n--- 🛠️ ผลตรวจสอบหน้างาน ---\n${hdr}\n🚦 สถานะ : ${rep.status}\n🔍 สาเหตุจริง : ${rep.realCause}\n🛠️ การแก้ไข : ${rep.actionTaken}\n⏰ เวลาเสร็จ : ${finStr}\n👷 ผู้ตรวจสอบ : ${insp}${gpsLine}${photoLines}`;
+        if (rep.fieldGps && rep.fieldGps !== '-' && (!item.gps || item.gps === '-')) item.gps = rep.fieldGps;
         item.ownerGroup = itemGrp;
         item.techReport = rep;
         item.navCancelledAt = safeIso;
@@ -5563,6 +5573,7 @@
                 elec_closed_jobs_registry: Core.rawStorageGet('elec_closed_jobs_registry') || '{}',
                 overdue_ca_list: Core.rawStorageGet('overdue_ca_list') || '[]',
                 elec_pm_calendar_plans_v1: Core.rawStorageGet('elec_pm_calendar_plans_v1') || '[]',
+                elec_pea_material_catalog_v1: Core.rawStorageGet('elec_pea_material_catalog_v1') || '',
                 stationList_custom: JSON.stringify(stationsList),
                 tambonCoordinates_custom: JSON.stringify(targetTambonCoordinates),
                 issueList_custom: JSON.stringify(issueList),
@@ -5597,6 +5608,11 @@
     function closeBackupModal() { document.getElementById('backupModal')?.classList.add('hidden'); }
 
     function exportBackupJson() {
+        const rawMatCat = Core.rawStorageGet('elec_pea_material_catalog_v1');
+        let parsedMatCat = null;
+        if (rawMatCat) {
+            try { parsedMatCat = JSON.parse(rawMatCat); } catch (e) { parsedMatCat = null; }
+        }
         const data = {
             fault_reports_all: JSON.parse(Core.rawStorageGet('fault_reports_all') || '[]'),
             elecReportsComplete_all: JSON.parse(Core.rawStorageGet('elecReportsComplete_all') || '[]'),
@@ -5609,6 +5625,7 @@
             elec_deleted_labeled_places_map: JSON.parse(Core.rawStorageGet('elec_deleted_labeled_places_map') || '{}'),
             elec_deleted_equip_audit_logs: JSON.parse(Core.rawStorageGet('elec_deleted_equip_audit_logs') || '[]'),
             elec_pm_calendar_plans_v1: JSON.parse(Core.rawStorageGet('elec_pm_calendar_plans_v1') || '[]'),
+            elec_pea_material_catalog_v1: parsedMatCat,
             elec_paste_strip_words: stripWordsList,
             elec_paste_strip_rules: stripRules,
             elec_paste_strip_whole_line: Core.rawStorageGet(STRIP_LINE_MODE_KEY) === 'true',
@@ -5682,9 +5699,14 @@
                 showCustomConfirm('⚠️ ยืนยันการกู้คืนข้อมูลทับข้อมูลปัจจุบันหรือไม่?', async () => {
                     if (d.overdue_ca_list === undefined && d.elec_ca_overdue_list !== undefined) d.overdue_ca_list = d.elec_ca_overdue_list;
                     reviveRestoredBackupRecords(d, false);
-                    const jsonKeys = ['elec_deleted_labeled_places_map', 'elec_labeled_places_list', 'elec_deleted_equip_audit_logs', 'elec_pm_calendar_plans_v1', 'elec_closed_jobs_registry', 'fault_reports_all', 'elecReportsComplete_all', 'overdue_ca_list', 'stationList_custom', 'tambonCoordinates_custom', 'issueList_custom', 'elec_paste_strip_words', 'elec_paste_strip_rules'];
+                    const jsonKeys = ['elec_deleted_labeled_places_map', 'elec_labeled_places_list', 'elec_deleted_equip_audit_logs', 'elec_pm_calendar_plans_v1', 'elec_pea_material_catalog_v1', 'elec_closed_jobs_registry', 'fault_reports_all', 'elecReportsComplete_all', 'overdue_ca_list', 'stationList_custom', 'tambonCoordinates_custom', 'issueList_custom', 'elec_paste_strip_words', 'elec_paste_strip_rules'];
                     jsonKeys.forEach(k => {
-                        if (d[k] !== undefined) localStorage.setItem(k, typeof d[k] === 'string' ? d[k] : JSON.stringify(d[k]));
+                        if (d[k] === undefined) return;
+                        if (k === 'elec_pea_material_catalog_v1' && (d[k] === null || d[k] === '')) {
+                            localStorage.removeItem(k);
+                            return;
+                        }
+                        localStorage.setItem(k, typeof d[k] === 'string' ? d[k] : JSON.stringify(d[k]));
                     });
                     if (d.elec_paste_strip_whole_line !== undefined) localStorage.setItem(STRIP_LINE_MODE_KEY, String(Boolean(d.elec_paste_strip_whole_line)));
                     if (d.fuse_multiplier !== undefined) localStorage.setItem('fuse_multiplier', String(d.fuse_multiplier));
@@ -5705,7 +5727,14 @@
         try { snap = JSON.parse(s); } catch (e) { return showCustomAlert('❌ ข้อมูลสำรองอัตโนมัติเสียหาย'); }
         showCustomConfirm(`ยืนยันกู้คืนจากตัวสำรองอัตโนมัติ (${new Date(parseMainDateMs(snap.timestamp) || Date.now()).toLocaleString('th-TH')}) หรือไม่?`, async () => {
             reviveRestoredBackupRecords(snap, true);
-            Object.entries(snap).forEach(([k, v]) => { if (k !== 'timestamp') localStorage.setItem(k, typeof v === 'string' ? v : JSON.stringify(v)); });
+            Object.entries(snap).forEach(([k, v]) => {
+                if (k === 'timestamp') return;
+                if (k === 'elec_pea_material_catalog_v1' && (v === null || v === '')) {
+                    localStorage.removeItem(k);
+                    return;
+                }
+                localStorage.setItem(k, typeof v === 'string' ? v : JSON.stringify(v));
+            });
             await syncJobsWithFieldPage();
             setTimeout(() => location.reload(), 600);
         });
