@@ -12,7 +12,7 @@
 //   8) Legacy Opaque Poison Filter During Version-Upgrade Install Fallback
 //   9) Full FCM snake_case (fcm_options.link) Support & Sanitized Non-Empty Push Tag
 // ============================================================================
-const CACHE_NAME = 'pea-smart-tools-v212';
+const CACHE_NAME = 'pea-smart-tools-v214';
 const TILE_CACHE_NAME = 'pea-map-tiles-v2';
 const FONT_CACHE_NAME = 'pea-fonts-v1';
 
@@ -70,6 +70,7 @@ const REQUIRED_LOCAL_SHELL = new Set([
     './',
     './index.html',
     './page2.html',
+    './outage-map.html',
     './pea-idb-store.js',
     './shared-core.js',
     './main-app.js',
@@ -559,7 +560,7 @@ self.addEventListener('fetch', (event) => {
     const url = new URL(req.url);
     if (!url.protocol.startsWith('http')) return;
     if (/\/sw\.js$/i.test(url.pathname)) return;
-    if (BYPASS_HOSTS.some((host) => url.hostname.includes(host))) return;
+    if (BYPASS_HOSTS.some((host) => url.hostname === host || url.hostname.endsWith('.' + host))) return;
     // ข้ามคำขอ API ไดนามิกบนโดเมนเดียวกัน และลิงก์เช็กเน็ตของ gstatic
     if (url.searchParams.has('action') || /\/api(?:\/|$)/i.test(url.pathname)) return;
     if (url.hostname === 'www.gstatic.com' && !/^\/firebasejs\//i.test(url.pathname)) return;
@@ -796,7 +797,7 @@ self.addEventListener('fetch', (event) => {
                     if (req.mode === 'navigate' && cache) {
                         let fallbackPage = null;
                         if (isOutageMapRoute) {
-                            fallbackPage = await cache.match('./outage-map.html', { ignoreSearch: true, ignoreVary: true });
+                            fallbackPage = await cache.match(new URL('./outage-map.html', self.location.href).href, { ignoreSearch: true, ignoreVary: true });
                         } else if (isMeterFormRoute) {
                             fallbackPage = await cache.match('./meter-form.html', { ignoreSearch: true, ignoreVary: true });
                         } else if (isTxLoadFormRoute) {
@@ -825,7 +826,7 @@ self.addEventListener('fetch', (event) => {
 
     event.respondWith(
         caches.open(CACHE_NAME).then(async (cache) => {
-            const exactCached = await cache.match(req, { ignoreVary: true });
+            const exactCached = await cache.match(req, { ignoreSearch: isSameOriginStatic, ignoreVary: true });
             if (exactCached && !(exactCached.type === 'opaque' && req.mode === 'cors')) {
                 if (exactCached.type === 'opaque') {
                     event.waitUntil(
