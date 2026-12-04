@@ -459,7 +459,7 @@
         item = item || {};
         const liveOverrides = {
             realCause: (document.getElementById('techCauseInput')?.value || '').trim(),
-            actionTaken: (document.getElementById('techActionInput')?.value || '').trim(),
+            actionTaken: composeModalLiveActionTaken(),
             fieldGps: (document.getElementById('techGpsInput')?.value || '').trim(),
             inspector: (document.getElementById('techInspectorInput')?.value || '').trim()
         };
@@ -519,17 +519,28 @@
         return null;
     }
 
-    function matchesJobSearchKeyword(item, rep, keyword) {
-        if (!keyword) return true;
+    function normalizeThaiSearchStr(raw) {
+        return String(raw ?? '').toLowerCase().replace(/เเ/g, 'แ').trim();
+    }
+
+    function matchesJobSearchKeyword(item, rep, keyword, catalogOpt = null) {
+        const normKw = normalizeThaiSearchStr(keyword);
+        if (!normKw) return true;
+        const Mat = window.PeaTechMaterials || null;
+        const resolvedMatNames = (Mat && rep)
+            ? Mat.extractMaterialsAndNoteFromReport(rep, catalogOpt).materials.map(m => `${m.code} ${m.name}`).join(' ')
+            : '';
         const extraNames = [
             formatTechDisplayName(item?.workerName || ''),
             formatTechDisplayName(item?.ownerUser || ''),
             formatTechDisplayName(item?.techNav?.techName || ''),
             formatTechDisplayName(rep?.inspector || ''),
-            getJobDateDisplay(item)
+            getJobDateDisplay(item),
+            resolvedMatNames
         ].join(' ');
-        const haystack = `${JSON.stringify(item || {})} ${rep ? JSON.stringify(rep) : ''} ${extraNames}`.toLowerCase();
-        return haystack.includes(keyword);
+        const haystack = normalizeThaiSearchStr(`${JSON.stringify(item || {})} ${rep ? JSON.stringify(rep) : ''} ${extraNames}`);
+        const tokens = normKw.split(/\s+/).filter(Boolean);
+        return tokens.every(tok => haystack.includes(tok));
     }
 
     Object.defineProperty(window, 'lastKnownTechCoords', {
@@ -648,6 +659,21 @@
 
         document.body.classList.toggle('role-viewer-readonly', isViewer);
         document.body.classList.toggle('role-scada-readonly', !canEditScada);
+
+        if (isViewer) {
+            if (!document.getElementById('inspectModal')?.classList.contains('hidden')) {
+                closeInspectModal(false);
+            }
+            if (!document.getElementById('techMaterialCatalogModal')?.classList.contains('hidden')) {
+                closeMaterialCatalogModal();
+            }
+            if (!document.getElementById('monthlyResetArchiveModal')?.classList.contains('hidden')) {
+                closeTechResetArchiveModal();
+            }
+            document.getElementById('matSumManageCatalogBtn')?.classList.add('hidden');
+        } else {
+            document.getElementById('matSumManageCatalogBtn')?.classList.remove('hidden');
+        }
 
         const backBtn = document.getElementById('backToMainBtn');
         if (backBtn) {
@@ -1491,10 +1517,35 @@
     // ========================================================================
     // 5. ระบบซิงค์ใบงานกับ Google Sheets (รองรับเพดาน 500 ใบ + ล็อกงานค้าง 100%)
     // ========================================================================
-    function getShiftCycleTodayIso() {
-        const cyc = new Date();
-        if (cyc.getHours() * 60 + cyc.getMinutes() < 30) cyc.setDate(cyc.getDate() - 1);
-        return `${cyc.getFullYear()}-${String(cyc.getMonth() + 1).padStart(2, '0')}-${String(cyc.getDate()).padStart(2, '0')}`;
+    function getBkkDatePartsFromEpoch(epochMs = Date.now()) {
+        const ms = Number.isFinite(epochMs) ? epochMs : Date.now();
+        const bkk = new Date(ms + 7 * 3600 * 1000);
+        return {
+            year: bkk.getUTCFullYear(),
+            month: bkk.getUTCMonth() + 1,
+            day: bkk.getUTCDate(),
+            hours: bkk.getUTCHours(),
+            minutes: bkk.getUTCMinutes()
+        };
+    }
+
+    function getBkkCalendarTodayIso(epochMs = Date.now()) {
+        const Mat = window.PeaTechMaterials || null;
+        if (Mat && typeof Mat.getBkkCalendarTodayIso === 'function') {
+            return Mat.getBkkCalendarTodayIso(epochMs);
+        }
+        const p = getBkkDatePartsFromEpoch(epochMs);
+        return `${p.year}-${String(p.month).padStart(2, '0')}-${String(p.day).padStart(2, '0')}`;
+    }
+
+    function getShiftCycleTodayIso(epochMs = Date.now()) {
+        const Mat = window.PeaTechMaterials || null;
+        if (Mat && typeof Mat.getShiftCycleTodayIso === 'function') {
+            return Mat.getShiftCycleTodayIso(epochMs);
+        }
+        const cyc = new Date((Number.isFinite(epochMs) ? epochMs : Date.now()) + 7 * 3600 * 1000);
+        if (cyc.getUTCHours() * 60 + cyc.getUTCMinutes() < 30) cyc.setUTCDate(cyc.getUTCDate() - 1);
+        return `${cyc.getUTCFullYear()}-${String(cyc.getUTCMonth() + 1).padStart(2, '0')}-${String(cyc.getUTCDate()).padStart(2, '0')}`;
     }
 
     function getJobCreatedTimeMs(item) {
@@ -1506,9 +1557,14 @@
     }
 
     function rescueFalselyClosedRecentJobs() {
-        const cyc = new Date(); if (cyc.getHours() * 60 + cyc.getMinutes() < 30) cyc.setDate(cyc.getDate() - 1);
-        const cycleThai = `${String(cyc.getDate()).padStart(2, '0')}/${String(cyc.getMonth() + 1).padStart(2, '0')}/${cyc.getFullYear() + 543}`;
-        const now = new Date(), calThai = `${String(now.getDate()).padStart(2, '0')}/${String(now.getMonth() + 1).padStart(2, '0')}/${now.getFullYear() + 543}`;
+        const cycIso = getShiftCycleTodayIso();
+        const calIso = getBkkCalendarTodayIso();
+        const toTh = iso => {
+            const [y, m, d] = String(iso).split('-');
+            return `${d}/${m}/${parseInt(y, 10) + 543}`;
+        };
+        const cycleThai = toTh(cycIso);
+        const calThai = toTh(calIso);
         const closedMap = readClosedReg();
         let mapChanged = false, outagesChanged = false;
         const localOutages = JSON.parse(localStorage.getItem('elecReportsComplete_all') || '[]');
@@ -2683,14 +2739,17 @@
         if (item.reportDate && item.reportDate !== '-') {
             return normalizeThaiDateStr(item.reportDate) || item.reportDate;
         }
+        if (item.dateSaved && item.dateSaved !== '-') {
+            return normalizeThaiDateStr(item.dateSaved) || item.dateSaved;
+        }
         if (item.dateTimeSaved && item.dateTimeSaved !== 'TECH_LOC_REGISTRY') {
             return normalizeThaiDateStr(item.dateTimeSaved) || String(item.dateTimeSaved).split(' ')[0];
         }
         if (item.timestamp) {
             const ms = parseTechDateTimeMs(item.timestamp);
             if (ms > 0) {
-                const d = new Date(ms);
-                return `${String(d.getDate()).padStart(2, '0')}/${String(d.getMonth() + 1).padStart(2, '0')}/${d.getFullYear() + 543}`;
+                const p = getBkkDatePartsFromEpoch(ms);
+                return `${String(p.day).padStart(2, '0')}/${String(p.month).padStart(2, '0')}/${p.year + 543}`;
             }
         }
         return '-';
@@ -2712,8 +2771,8 @@
         if (item.timestamp) {
             const ms = parseTechDateTimeMs(item.timestamp);
             if (ms > 0) {
-                const d = new Date(ms);
-                const mins = d.getHours() * 60 + d.getMinutes();
+                const p = getBkkDatePartsFromEpoch(ms);
+                const mins = p.hours * 60 + p.minutes;
                 if (mins >= 30 && mins < 510) return '1';
                 if (mins >= 510 && mins < 990) return '2';
                 return '3';
@@ -2896,8 +2955,8 @@
         const targetGrp = normTechGrp(branchName || getTechDefaultResetBranch()) || 'กฟส.บึง';
         const delReg = getDeletedJobsRegistry();
         const closedReg = readClosedReg();
-        const now = new Date();
-        const curYm = `${now.getFullYear() + 543}-${String(now.getMonth() + 1).padStart(2, '0')}`;
+        const bkkNow = getBkkDatePartsFromEpoch();
+        const curYm = `${bkkNow.year + 543}-${String(bkkNow.month).padStart(2, '0')}`;
 
         const rawOutages = JSON.parse(localStorage.getItem('elecReportsComplete_all') || '[]')
             .filter(o => o?.dateTimeSaved && !delReg[o.dateTimeSaved] && normTechGrp(getJobGroupName(o) || 'กฟส.บึง') === targetGrp)
@@ -2925,7 +2984,7 @@
 
     async function buildTechArchiveWorkbook(stats, scope = 'all') {
         const safeBranch = stats.branch.replace(/[\\/:*?"<>|\s]+/g, '_');
-        const dateStamp = new Date().toISOString().split('T')[0];
+        const dateStamp = getBkkCalendarTodayIso();
         const filename = `PEA_สรุปตัดยอดใบงาน_${safeBranch}_${stats.curYm}_${dateStamp}.xlsx`;
 
         const outDone = scope === 'fault' ? [] : stats.doneOutages;
@@ -2975,6 +3034,10 @@
             XLSX.utils.book_append_sheet(wb, XLSX.utils.aoa_to_sheet([['หัวข้อสรุป', 'รายละเอียด'], ...sumRows]), 'สรุปสถิติ');
             if (scope !== 'fault') XLSX.utils.book_append_sheet(wb, XLSX.utils.aoa_to_sheet([outHeaders, ...outRows]), 'รับแจ้ง_เสร็จสิ้น');
             if (scope !== 'outage') XLSX.utils.book_append_sheet(wb, XLSX.utils.aoa_to_sheet([fltHeaders, ...fltRows]), 'TR_TL_เสร็จสิ้น');
+            const matSheetAoA = buildArchiveMaterialSheetAoA(outDone, fltDone, stats.closedReg, stats.branch);
+            if (matSheetAoA.length > 1) {
+                XLSX.utils.book_append_sheet(wb, XLSX.utils.aoa_to_sheet(matSheetAoA), 'สรุปพัสดุที่ใช้');
+            }
             XLSX.utils.book_append_sheet(wb, XLSX.utils.aoa_to_sheet([pendHeaders, ...pendRows]), 'งานค้างยกยอด');
             XLSX.writeFile(wb, filename);
             return { ok: true, filename };
@@ -3198,10 +3261,11 @@
         const shiftFilter = document.getElementById('filterJobShift')?.value || 'all';
         const sortOrder = document.getElementById('sortJobOrder')?.value || 'shift_job_asc';
         const selIsoDate = document.getElementById('filterJobDate')?.value || '';
-        const keyword = (document.getElementById('searchJobKeyword')?.value || '').toLowerCase().trim();
+        const keyword = normalizeThaiSearchStr(document.getElementById('searchJobKeyword')?.value || '');
         const isViewer = isViewerRole();
         const isAdmin = isCurrentUserAdmin();
         const adminSelBranch = isAdmin ? normTechGrp(localStorage.getItem('elec_app_current_group') || '') : '';
+        const activeCatalog = getActiveMaterialCatalog();
 
         let filterThaiDate = '';
         if (selIsoDate) {
@@ -3228,7 +3292,7 @@
         const dateAndKwMatched = sourceList.filter(item => {
             if (filterThaiDate && getJobDateDisplay(item) !== filterThaiDate) return false;
             const rep = getEffectiveJobReport(item, item[kf], closedReg);
-            return matchesJobSearchKeyword(item, rep, keyword);
+            return matchesJobSearchKeyword(item, rep, keyword, activeCatalog);
         });
 
         let cAll = 0, cPending = 0, cTraveling = 0, cDone = 0;
@@ -3302,14 +3366,18 @@
 
         const visibleItems = filtered.slice(0, techVisibleCardLimit);
 
+        const matCatRaw = localStorage.getItem('elec_pea_material_catalog_v1') || '';
+        const matCatSig = `${matCatRaw.length}:${matCatRaw.slice(-80)}`;
+
         const renderSig = JSON.stringify({
             jobType, statusFilter, shiftFilter, sortOrder, selIsoDate, keyword, isViewer, isAdmin, adminSelBranch,
+            matCatSig,
             limit: techVisibleCardLimit,
             totalFiltered: filtered.length,
             gpsOn: Boolean(isGpsTrackingEnabled && lastKnownTechCoords),
             items: visibleItems.map(it => {
                 const jk = it[kf], rep = getEffectiveJobReport(it, jk, closedReg);
-                return [jk, it.editedAt || '', rep?.updatedAt || '', it.techNav?.updatedAt || '', it.gps || '', getNormalizedReportPhotos(rep).length];
+                return [jk, it.editedAt || '', rep?.updatedAt || '', rep?.actionTaken || '', it.techNav?.updatedAt || '', it.gps || '', getNormalizedReportPhotos(rep).length, Array.isArray(rep?.materialsUsed) ? rep.materialsUsed.length : 0];
             })
         });
         if (!forceRender && renderSig === lastRenderedCardsSignature) {
@@ -3353,12 +3421,7 @@
                 : '';
 
             const doneBanner = rep
-                ? `<div class="p-2.5 rounded-xl border ${isDone ? 'bg-emerald-50 border-emerald-200 text-emerald-900' : 'bg-amber-50 border-amber-200 text-amber-900'} text-[11px] space-y-0.5">
-                    <div class="font-bold flex justify-between items-center"><span>${isDone ? '✅' : '🔧'} ${escapeHtmlStr(rep.status)}</span><span class="text-[10px]">⏰ ${escapeHtmlStr(rep.finishTime || '-')}</span></div>
-                    <div>🔍 สาเหตุจริง: <b>${escapeHtmlStr(rep.realCause || '-')}</b></div>
-                    <div>🛠️ การแก้ไข: ${escapeHtmlStr(rep.actionTaken || '-')}</div>
-                    <div class="text-[10px] opacity-80">👷 ผู้ตรวจสอบ: ${escapeHtmlStr(formatTechDisplayName(rep.inspector || '-'))}</div>
-                </div>`
+                ? buildCardReportBannerHtml(rep, isDone, activeCatalog)
                 : '';
 
             const photoStripHtml = buildCardPhotoStripHtml(rep);
@@ -3510,6 +3573,855 @@
         if (orphanIds.length > 0) {
             deletePhotosOnDriveQuietly(orphanIds, targetBr);
         }
+    }
+
+    // ========================================================================
+    // 9.1 ระบบเลือกรหัสพัสดุหลายรายการ, จัดการคลังรหัสพัสดุ & สรุปยอดของที่ใช้ไป
+    // ========================================================================
+    let modalSelectedMaterials = [];
+    let editingCatalogOriginalCode = '';
+    let matSummaryPeriod = 'month';
+    let hasUserPickedMatSummaryPeriod = false;
+
+    function getMatEngine() {
+        return window.PeaTechMaterials || null;
+    }
+
+    function getActiveMaterialCatalog() {
+        const Mat = getMatEngine();
+        return Mat ? Mat.loadMaterialCatalog(localStorage) : [];
+    }
+
+    function persistMaterialCatalog(items) {
+        const Mat = getMatEngine();
+        if (!Mat) return null;
+        let res = typeof Mat.saveMaterialCatalogSafe === 'function'
+            ? Mat.saveMaterialCatalogSafe(localStorage, items)
+            : { ok: true, items: Mat.saveMaterialCatalog(localStorage, items), error: '' };
+        if (!res.ok && typeof Core?.cleanTemporaryCacheSafe === 'function') {
+            try { Core.cleanTemporaryCacheSafe(); } catch (e) {}
+            res = Mat.saveMaterialCatalogSafe(localStorage, items);
+        }
+        if (!res.ok) {
+            showToast(`⚠️ ${res.error || 'พื้นที่จัดเก็บเต็ม ไม่สามารถบันทึกรหัสพัสดุได้'}`);
+            return null;
+        }
+        renderModalMaterialDropdown();
+        renderJobCards(true);
+        return res.items;
+    }
+
+    function composeModalLiveActionTaken() {
+        const rawNote = (document.getElementById('techActionInput')?.value || '').trim();
+        const Mat = getMatEngine();
+        if (!Mat) return rawNote;
+        return Mat.composeActionTakenWithMaterials(rawNote, modalSelectedMaterials, false);
+    }
+
+    function buildCardReportBannerHtml(rep, isDone, catalogOpt = null) {
+        const Mat = getMatEngine();
+        const cat = Array.isArray(catalogOpt) ? catalogOpt : getActiveMaterialCatalog();
+        const extracted = Mat ? Mat.extractMaterialsAndNoteFromReport(rep, cat) : { note: rep?.actionTaken || '', materials: [] };
+        const displayNote = extracted.note || (extracted.materials.length > 0 ? 'ดำเนินการแก้ไขและใช้อุปกรณ์พัสดุหน้างาน' : (rep?.actionTaken || '-'));
+        const matBadgesHtml = extracted.materials.length > 0
+            ? `<div class="pt-1 mt-1 border-t ${isDone ? 'border-emerald-200/80' : 'border-amber-200/80'} space-y-1">
+                <div class="font-bold text-[10px] ${isDone ? 'text-emerald-800' : 'text-amber-800'}">📦 พัสดุที่ใช้ (${extracted.materials.length} รายการ):</div>
+                <div class="flex flex-wrap gap-1">
+                    ${extracted.materials.map(m => `<span class="inline-flex items-center gap-1 px-2 py-0.5 rounded-lg bg-white/90 border ${isDone ? 'border-emerald-300 text-emerald-950' : 'border-amber-300 text-amber-950'} text-[10px] font-semibold shadow-sm"><code class="font-mono font-bold text-indigo-700">${escapeHtmlStr(m.code)}</code><span>${escapeHtmlStr(m.name)}</span><b class="text-indigo-900">×${escapeHtmlStr(Mat ? Mat.formatMaterialQty(m.qty) : String(m.qty))}</b></span>`).join('')}
+                </div>
+            </div>`
+            : '';
+
+        return `<div class="p-2.5 rounded-xl border ${isDone ? 'bg-emerald-50 border-emerald-200 text-emerald-900' : 'bg-amber-50 border-amber-200 text-amber-900'} text-[11px] space-y-0.5">
+            <div class="font-bold flex justify-between items-center"><span>${isDone ? '✅' : '🔧'} ${escapeHtmlStr(rep.status)}</span><span class="text-[10px]">⏰ ${escapeHtmlStr(rep.finishTime || '-')}</span></div>
+            <div>🔍 สาเหตุจริง: <b>${escapeHtmlStr(rep.realCause || '-')}</b></div>
+            <div>🛠️ การแก้ไข: ${escapeHtmlStr(displayNote)}</div>
+            ${matBadgesHtml}
+            <div class="text-[10px] opacity-80">👷 ผู้ตรวจสอบ: ${escapeHtmlStr(formatTechDisplayName(rep.inspector || '-'))}</div>
+        </div>`;
+    }
+
+    function buildArchiveMaterialSheetAoA(outDone, fltDone, closedReg, branchName) {
+        const Mat = getMatEngine();
+        if (!Mat) return [];
+        const records = [];
+        (outDone || []).forEach(o => {
+            const rep = getEffectiveJobReport(o, o.dateTimeSaved, closedReg);
+            const ext = Mat.extractMaterialsAndNoteFromReport(rep);
+            if (!ext.materials.length) return;
+            const dateDisp = getJobDateDisplay(o);
+            records.push({
+                jobKey: o.dateTimeSaved,
+                jobType: 'outage',
+                jobLabel: `งานที่ ${o.jobNo || '-'} กะ ${getEffectiveJobShift(o)}`,
+                dateDisplay: dateDisp,
+                dateIso: Mat.thaiSlashOrAnyDateToIso(dateDisp),
+                shift: getEffectiveJobShift(o),
+                inspector: formatTechDisplayName(rep?.inspector || '-'),
+                branch: branchName,
+                materials: ext.materials
+            });
+        });
+        (fltDone || []).forEach(f => {
+            const rep = getEffectiveJobReport(f, f.timestamp, closedReg);
+            const ext = Mat.extractMaterialsAndNoteFromReport(rep);
+            if (!ext.materials.length) return;
+            const dateDisp = getJobDateDisplay(f);
+            records.push({
+                jobKey: f.timestamp,
+                jobType: 'fault',
+                jobLabel: `วงจร ${f.circuit || '-'} สถานี${f.station || '-'}`,
+                dateDisplay: dateDisp,
+                dateIso: Mat.thaiSlashOrAnyDateToIso(dateDisp),
+                shift: getEffectiveJobShift(f),
+                inspector: formatTechDisplayName(rep?.inspector || '-'),
+                branch: branchName,
+                materials: ext.materials
+            });
+        });
+        const summary = Mat.buildMaterialUsageSummary(records, { period: 'all', branchLabel: branchName }, getActiveMaterialCatalog());
+        return [summary.summaryHeaders, ...summary.summaryRows];
+    }
+
+    function renderModalMaterialDropdown(preferredCode = '') {
+        const sel = document.getElementById('techMatSelectDropdown');
+        if (!sel) return;
+        const Mat = getMatEngine();
+        const searchInp = document.getElementById('techMatSearchInput');
+        const clearBtn = document.getElementById('clearTechMatSearchBtn');
+        const query = (searchInp?.value || '').trim();
+        if (clearBtn) clearBtn.classList.toggle('hidden', !query);
+
+        const catalog = getActiveMaterialCatalog();
+        const filtered = Mat ? Mat.filterMaterialCatalog(catalog, query) : catalog;
+        const prevVal = preferredCode || sel.value || '';
+
+        if (!filtered.length) {
+            sel.innerHTML = `<option value="">-- ไม่พบรหัสพัสดุที่ตรงคำค้น (กด ⚙️ จัดการรหัสพัสดุ เพื่อเพิ่มใหม่) --</option>`;
+            return;
+        }
+
+        const headerOpt = query
+            ? `<option value="" disabled>🔍 พบพัสดุที่ตรงคำค้น ${filtered.length} รายการ</option>`
+            : `<option value="">-- แตะเลือกรายการของ / รหัสพัสดุ (${filtered.length} รายการ) --</option>`;
+
+        sel.innerHTML = headerOpt + filtered.map(item =>
+            `<option value="${escapeHtmlStr(item.code)}">[${escapeHtmlStr(item.code)}] ${escapeHtmlStr(item.name)}</option>`
+        ).join('');
+
+        if (prevVal && filtered.some(it => it.code === prevVal)) {
+            sel.value = prevVal;
+        } else if (query && filtered.length > 0) {
+            sel.value = filtered[0].code;
+        } else {
+            sel.value = '';
+        }
+    }
+
+    function onTechMatSearchInput() {
+        cancelVoiceAutoSubmit();
+        renderModalMaterialDropdown();
+    }
+
+    function clearTechMatSearch() {
+        cancelVoiceAutoSubmit();
+        const inp = document.getElementById('techMatSearchInput');
+        if (inp) inp.value = '';
+        renderModalMaterialDropdown();
+    }
+
+    function adjustDraftMaterialQty(delta) {
+        cancelVoiceAutoSubmit();
+        const inp = document.getElementById('techMatQtyInput');
+        if (!inp) return;
+        const cur = parseFloat(inp.value);
+        const base = Number.isFinite(cur) && cur > 0 ? cur : 1;
+        const next = Math.max(1, Math.round((base + delta) * 100) / 100);
+        inp.value = String(next);
+    }
+
+    function renderModalSelectedMaterialsList() {
+        const Mat = getMatEngine();
+        const badge = document.getElementById('techSelectedMatCountBadge');
+        const listEl = document.getElementById('techSelectedMaterialsList');
+        modalSelectedMaterials = Mat ? Mat.normalizeSelectedMaterials(modalSelectedMaterials) : modalSelectedMaterials;
+
+        if (badge) {
+            badge.textContent = `${modalSelectedMaterials.length} รายการ`;
+        }
+        if (!listEl) return;
+
+        if (!modalSelectedMaterials.length) {
+            listEl.innerHTML = `<div class="text-[11px] text-slate-500 bg-white/75 border border-dashed border-indigo-200 rounded-xl px-3 py-2 text-center">ยังไม่ได้เลือกรายการพัสดุ (เลือกได้หลายตัวเลือก หรือเว้นว่างหากไม่ได้ใช้อุปกรณ์)</div>`;
+            return;
+        }
+
+        listEl.innerHTML = modalSelectedMaterials.map(m => {
+            const safeCodeJs = escJsAttr(m.code);
+            const qtyStr = Mat ? Mat.formatMaterialQty(m.qty) : String(m.qty);
+            return `<div class="p-2 bg-white border border-indigo-200 rounded-xl shadow-sm flex items-center justify-between gap-2">
+                <div class="min-w-0 flex-1">
+                    <div class="font-mono text-[10px] font-extrabold text-indigo-700">${escapeHtmlStr(m.code)}</div>
+                    <div class="text-xs font-bold text-slate-800 break-words leading-snug">${escapeHtmlStr(m.name)}</div>
+                </div>
+                <div class="flex items-center gap-1 shrink-0">
+                    <button type="button" onclick="stepModalMaterialQty('${safeCodeJs}', -1)" aria-label="ลดจำนวน ${escapeHtmlStr(m.name)}" class="w-7 h-7 rounded-lg bg-slate-100 hover:bg-slate-200 text-slate-700 font-extrabold text-xs">−</button>
+                    <input type="number" value="${escapeHtmlStr(qtyStr)}" min="0.1" step="any" aria-label="จำนวน ${escapeHtmlStr(m.name)}" onchange="setModalMaterialQty('${safeCodeJs}', this.value)" class="w-14 px-1.5 py-1 text-xs font-extrabold text-center border border-slate-300 rounded-lg bg-slate-50">
+                    <button type="button" onclick="stepModalMaterialQty('${safeCodeJs}', 1)" aria-label="เพิ่มจำนวน ${escapeHtmlStr(m.name)}" class="w-7 h-7 rounded-lg bg-slate-100 hover:bg-slate-200 text-slate-700 font-extrabold text-xs">+</button>
+                    <button type="button" onclick="removeModalSelectedMaterial('${safeCodeJs}')" aria-label="ลบรายการ ${escapeHtmlStr(m.name)}" class="w-7 h-7 rounded-lg bg-rose-50 hover:bg-rose-600 text-rose-600 hover:text-white border border-rose-200 font-extrabold text-xs transition">✕</button>
+                </div>
+            </div>`;
+        }).join('');
+    }
+
+    function addSelectedMaterialToModal() {
+        cancelVoiceAutoSubmit();
+        const Mat = getMatEngine();
+        if (!Mat) return;
+        const sel = document.getElementById('techMatSelectDropdown');
+        const qtyInp = document.getElementById('techMatQtyInput');
+        const code = (sel?.value || '').trim();
+        if (!code) {
+            showToast('⚠️ กรุณาเลือกรายการของ / รหัสพัสดุก่อนกดเพิ่ม');
+            sel?.focus();
+            return;
+        }
+        const qty = Mat.roundMaterialQty(qtyInp?.value);
+        if (qty === null) {
+            showToast('⚠️ กรุณาระบุจำนวนมากกว่า 0');
+            qtyInp?.focus();
+            return;
+        }
+        const catalog = getActiveMaterialCatalog();
+        const found = catalog.find(it => it.code.toLowerCase() === code.toLowerCase());
+        if (!found) {
+            showToast('⚠️ ไม่พบรหัสพัสดุที่เลือกในคลัง');
+            return;
+        }
+        const res = Mat.upsertSelectedMaterial(modalSelectedMaterials, found, qty);
+        if (!res.ok) {
+            showToast(`⚠️ ${res.error}`);
+            return;
+        }
+        modalSelectedMaterials = res.items;
+        if (qtyInp) qtyInp.value = '1';
+        renderModalSelectedMaterialsList();
+        showToast(`➕ เพิ่ม [${found.code}] ${found.name} × ${Mat.formatMaterialQty(qty)}`);
+    }
+
+    function stepModalMaterialQty(code, delta) {
+        cancelVoiceAutoSubmit();
+        const Mat = getMatEngine();
+        if (!Mat) return;
+        const target = modalSelectedMaterials.find(it => it.code.toLowerCase() === String(code || '').toLowerCase());
+        if (!target) return;
+        const nextQty = Math.round((target.qty + delta) * 100) / 100;
+        if (nextQty <= 0) {
+            modalSelectedMaterials = Mat.removeSelectedMaterial(modalSelectedMaterials, code);
+        } else {
+            modalSelectedMaterials = Mat.setSelectedMaterialQty(modalSelectedMaterials, code, nextQty);
+        }
+        renderModalSelectedMaterialsList();
+    }
+
+    function setModalMaterialQty(code, rawVal) {
+        cancelVoiceAutoSubmit();
+        const Mat = getMatEngine();
+        if (!Mat) return;
+        const parsed = parseFloat(String(rawVal ?? '').trim());
+        if (!Number.isFinite(parsed) || parsed <= 0) {
+            modalSelectedMaterials = Mat.removeSelectedMaterial(modalSelectedMaterials, code);
+            renderModalSelectedMaterialsList();
+            showToast('🗑️ นำรายการพัสดุออกเนื่องจากระบุจำนวนเป็น 0');
+            return;
+        }
+        modalSelectedMaterials = Mat.setSelectedMaterialQty(modalSelectedMaterials, code, parsed);
+        renderModalSelectedMaterialsList();
+    }
+
+    function removeModalSelectedMaterial(code) {
+        cancelVoiceAutoSubmit();
+        const Mat = getMatEngine();
+        if (!Mat) return;
+        modalSelectedMaterials = Mat.removeSelectedMaterial(modalSelectedMaterials, code);
+        renderModalSelectedMaterialsList();
+    }
+
+    // ---- Modal จัดการคลังรหัสพัสดุ (เพิ่ม / แก้ไข / ลบ / คืนค่าเริ่มต้น) ----
+    function ensureMaterialCatalogModalCreated() {
+        let modal = document.getElementById('techMaterialCatalogModal');
+        if (modal) return modal;
+        modal = document.createElement('div');
+        modal.id = 'techMaterialCatalogModal';
+        modal.className = 'fixed inset-0 bg-slate-950/65 hidden z-[1360] flex items-center justify-center p-3 backdrop-blur-sm';
+        modal.onclick = e => { if (e.target === modal) closeMaterialCatalogModal(); };
+        modal.innerHTML = `
+            <div class="bg-white rounded-2xl shadow-2xl w-full max-w-lg overflow-hidden flex flex-col max-h-[92vh] border border-slate-200">
+                <div class="px-4 py-3 bg-gradient-to-r from-indigo-700 to-violet-700 text-white flex justify-between items-center">
+                    <h3 class="font-bold text-sm flex items-center gap-1.5">⚙️ จัดการรายการของและรหัสพัสดุ กฟภ.</h3>
+                    <button type="button" aria-label="ปิดหน้าต่างจัดการรหัสพัสดุ" onclick="closeMaterialCatalogModal()" class="text-white/85 hover:text-white text-xl font-bold leading-none">&times;</button>
+                </div>
+
+                <div class="p-4 space-y-3 overflow-y-auto flex-1 bg-slate-50 text-xs">
+                    <div id="matCatFormBox" class="p-3 bg-white border-2 border-indigo-200 rounded-2xl space-y-2.5 shadow-sm">
+                        <div class="flex items-center justify-between gap-2">
+                            <span id="matCatFormModeLabel" class="font-extrabold text-indigo-900">➕ เพิ่มรายการของ / รหัสพัสดุใหม่</span>
+                            <button type="button" id="matCatCancelEditBtn" onclick="cancelEditMaterialCatalogItem()" class="hidden text-[11px] font-bold text-rose-600 hover:underline">✕ ยกเลิกการแก้ไข</button>
+                        </div>
+                        <div class="grid grid-cols-1 sm:grid-cols-5 gap-2">
+                            <div class="sm:col-span-2">
+                                <label for="matCatCodeInput" class="block text-[11px] font-bold text-slate-600 mb-0.5">รหัสพัสดุ</label>
+                                <input type="text" id="matCatCodeInput" placeholder="เช่น 1-04-003-0015" class="w-full px-3 py-2 text-xs font-mono font-bold bg-slate-50 border border-slate-300 rounded-xl">
+                            </div>
+                            <div class="sm:col-span-3">
+                                <label for="matCatNameInput" class="block text-[11px] font-bold text-slate-600 mb-0.5">รายการอุปกรณ์</label>
+                                <input type="text" id="matCatNameInput" placeholder="เช่น ฟิวส์แรงสูง 125 แอมป์..." onkeydown="if(event.key==='Enter'){ event.preventDefault(); saveMaterialCatalogForm(); }" class="w-full px-3 py-2 text-xs font-semibold bg-slate-50 border border-slate-300 rounded-xl">
+                            </div>
+                        </div>
+                        <button type="button" id="matCatSubmitBtn" onclick="saveMaterialCatalogForm()" class="w-full bg-indigo-600 hover:bg-indigo-700 text-white font-extrabold py-2 rounded-xl shadow-sm transition text-xs">➕ เพิ่มลงรายการรหัสพัสดุ</button>
+                    </div>
+
+                    <div class="flex flex-wrap items-center justify-between gap-2">
+                        <div class="flex-1 min-w-[180px]">
+                            <input type="text" id="matCatFilterInput" oninput="renderMaterialCatalogList()" aria-label="ค้นหารหัสพัสดุในคลัง" placeholder="🔍 ค้นหารหัสพัสดุ หรือ ชื่ออุปกรณ์ในคลัง..." class="w-full px-3 py-1.5 text-xs bg-white border border-slate-300 rounded-xl">
+                        </div>
+                        <div class="flex items-center gap-1.5">
+                            <span id="matCatTotalCountBadge" class="text-[11px] font-bold text-slate-700 bg-white border border-slate-200 px-2.5 py-1 rounded-xl">0 รายการ</span>
+                            <button type="button" onclick="confirmRestoreDefaultMaterials()" class="text-[11px] bg-amber-50 hover:bg-amber-100 text-amber-800 border border-amber-300 px-2.5 py-1 rounded-xl font-bold transition">♻️ คืนค่าเริ่มต้น</button>
+                        </div>
+                    </div>
+
+                    <div id="matCatItemsContainer" class="space-y-1.5 max-h-[42vh] overflow-y-auto pr-0.5"></div>
+                </div>
+
+                <div class="p-3 bg-white border-t flex justify-end">
+                    <button type="button" onclick="closeMaterialCatalogModal()" class="px-5 py-2 bg-slate-100 hover:bg-slate-200 text-slate-800 rounded-xl text-xs font-extrabold transition">เสร็จสิ้น / ปิดหน้าต่าง</button>
+                </div>
+            </div>`;
+        document.body.appendChild(modal);
+        return modal;
+    }
+
+    function openMaterialCatalogModal() {
+        if (isViewerRole()) { showToast(VIEWER_LOCK_MSG); return; }
+        const modal = ensureMaterialCatalogModalCreated();
+        cancelEditMaterialCatalogItem();
+        const filterInp = document.getElementById('matCatFilterInput');
+        if (filterInp) filterInp.value = '';
+        renderMaterialCatalogList();
+        modal.classList.remove('hidden');
+    }
+
+    function closeMaterialCatalogModal() {
+        editingCatalogOriginalCode = '';
+        document.getElementById('techMaterialCatalogModal')?.classList.add('hidden');
+        renderModalMaterialDropdown();
+        renderJobCards(true);
+        const sumModal = document.getElementById('techMaterialSummaryModal');
+        if (sumModal && !sumModal.classList.contains('hidden')) {
+            refreshMaterialSummaryView();
+        }
+    }
+
+    function startEditMaterialCatalogItem(code) {
+        if (isViewerRole()) { showToast(VIEWER_LOCK_MSG); return; }
+        const catalog = getActiveMaterialCatalog();
+        const target = catalog.find(it => it.code.toLowerCase() === String(code || '').toLowerCase());
+        if (!target) return;
+        editingCatalogOriginalCode = target.code;
+        const codeInp = document.getElementById('matCatCodeInput');
+        const nameInp = document.getElementById('matCatNameInput');
+        const modeLbl = document.getElementById('matCatFormModeLabel');
+        const cancelBtn = document.getElementById('matCatCancelEditBtn');
+        const submitBtn = document.getElementById('matCatSubmitBtn');
+
+        if (codeInp) codeInp.value = target.code;
+        if (nameInp) { nameInp.value = target.name; nameInp.focus(); }
+        if (modeLbl) modeLbl.textContent = `✏️ แก้ไขรายการพัสดุ (${target.code})`;
+        if (cancelBtn) cancelBtn.classList.remove('hidden');
+        if (submitBtn) {
+            submitBtn.textContent = '������ บันทึกการแก้ไขรหัสพัสดุ';
+            submitBtn.className = 'w-full bg-amber-500 hover:bg-amber-600 text-white font-extrabold py-2 rounded-xl shadow-sm transition text-xs';
+        }
+    }
+
+    function cancelEditMaterialCatalogItem() {
+        editingCatalogOriginalCode = '';
+        const codeInp = document.getElementById('matCatCodeInput');
+        const nameInp = document.getElementById('matCatNameInput');
+        const modeLbl = document.getElementById('matCatFormModeLabel');
+        const cancelBtn = document.getElementById('matCatCancelEditBtn');
+        const submitBtn = document.getElementById('matCatSubmitBtn');
+
+        if (codeInp) codeInp.value = '';
+        if (nameInp) nameInp.value = '';
+        if (modeLbl) modeLbl.textContent = '➕ เพิ่มรายการของ / รหัสพัสดุใหม่';
+        if (cancelBtn) cancelBtn.classList.add('hidden');
+        if (submitBtn) {
+            submitBtn.textContent = '➕ เพิ่มลงรายการรหัสพัสดุ';
+            submitBtn.className = 'w-full bg-indigo-600 hover:bg-indigo-700 text-white font-extrabold py-2 rounded-xl shadow-sm transition text-xs';
+        }
+    }
+
+    function saveMaterialCatalogForm() {
+        if (isViewerRole()) { showToast(VIEWER_LOCK_MSG); return; }
+        const Mat = getMatEngine();
+        if (!Mat) return;
+        const code = (document.getElementById('matCatCodeInput')?.value || '').trim();
+        const name = (document.getElementById('matCatNameInput')?.value || '').trim();
+        const catalog = getActiveMaterialCatalog();
+
+        if (editingCatalogOriginalCode) {
+            const origCode = editingCatalogOriginalCode;
+            const res = Mat.updateMaterialCatalogItem(catalog, origCode, { code, name });
+            if (!res.ok) {
+                showToast(`⚠️ ${res.error}`);
+                return;
+            }
+            if (!persistMaterialCatalog(res.items)) return;
+            modalSelectedMaterials = modalSelectedMaterials.map(m =>
+                m.code.toLowerCase() === origCode.toLowerCase()
+                    ? { ...m, code: res.item.code, name: res.item.name }
+                    : m
+            );
+            renderModalSelectedMaterialsList();
+            renderModalMaterialDropdown(res.item.code);
+            cancelEditMaterialCatalogItem();
+            renderMaterialCatalogList();
+            showToast(`✅ อัปเดตรหัสพัสดุ [${res.item.code}] เรียบร้อย`);
+        } else {
+            const res = Mat.addMaterialCatalogItem(catalog, { code, name });
+            if (!res.ok) {
+                showToast(`⚠️ ${res.error}`);
+                return;
+            }
+            if (!persistMaterialCatalog(res.items)) return;
+            renderModalMaterialDropdown(res.item.code);
+            cancelEditMaterialCatalogItem();
+            renderMaterialCatalogList();
+            showToast(`✅ เพิ่มรหัสพัสดุ [${res.item.code}] ${res.item.name} เรียบร้อย`);
+        }
+    }
+
+    function removeMaterialCatalogItemUI(code) {
+        if (isViewerRole()) { showToast(VIEWER_LOCK_MSG); return; }
+        const Mat = getMatEngine();
+        if (!Mat) return;
+        const catalog = getActiveMaterialCatalog();
+        const res = Mat.deleteMaterialCatalogItem(catalog, code);
+        if (!res.ok) return;
+        if (!persistMaterialCatalog(res.items)) return;
+        if (editingCatalogOriginalCode && editingCatalogOriginalCode.toLowerCase() === String(code || '').toLowerCase()) {
+            cancelEditMaterialCatalogItem();
+        }
+        renderMaterialCatalogList();
+        showToast(`🗑️ ลบรหัสพัสดุ [${res.removed.code}] แล้ว`);
+    }
+
+    function confirmRestoreDefaultMaterials() {
+        if (isViewerRole()) { showToast(VIEWER_LOCK_MSG); return; }
+        const Mat = getMatEngine();
+        if (!Mat) return;
+        showCustomConfirm(
+            'ต้องการคืนค่ารายการรหัสพัสดุมาตรฐาน กฟภ. ทั้ง 65 รายการใช่หรือไม่?\n(รายการรหัสพัสดุใหม่ที่คุณเคยเพิ่มเองจะยังคงอยู่ครบ)',
+            () => {
+                const restored = Mat.restoreDefaultMaterialCatalog(getActiveMaterialCatalog());
+                if (!persistMaterialCatalog(restored)) return;
+                cancelEditMaterialCatalogItem();
+                renderMaterialCatalogList();
+                showToast('♻️ คืนค่ารายการรหัสพัสดุมาตรฐานเรียบร้อย');
+            },
+            '♻️ คืนค่ารหัสพัสดุมาตรฐาน'
+        );
+    }
+
+    function renderMaterialCatalogList() {
+        const container = document.getElementById('matCatItemsContainer');
+        const countBadge = document.getElementById('matCatTotalCountBadge');
+        if (!container) return;
+        const Mat = getMatEngine();
+        const catalog = getActiveMaterialCatalog();
+        const q = (document.getElementById('matCatFilterInput')?.value || '').trim();
+        const filtered = Mat ? Mat.filterMaterialCatalog(catalog, q) : catalog;
+
+        if (countBadge) {
+            countBadge.textContent = q ? `พบ ${filtered.length} / ${catalog.length} รายการ` : `ทั้งหมด ${catalog.length} รายการ`;
+        }
+
+        if (!filtered.length) {
+            container.innerHTML = `<div class="p-6 text-center text-slate-400 bg-white rounded-xl border border-dashed border-slate-300">ไม่พบรายการพัสดุที่ตรงคำค้นหา</div>`;
+            return;
+        }
+
+        container.innerHTML = filtered.map(item => {
+            const safeJs = escJsAttr(item.code);
+            const customTag = !item.isDefault
+                ? `<span class="text-[9px] font-bold bg-emerald-100 text-emerald-700 px-1.5 py-0.5 rounded">เพิ่มใหม่</span>`
+                : '';
+            return `<div class="p-2.5 bg-white border border-slate-200 rounded-xl flex items-center justify-between gap-2 hover:border-indigo-300 transition">
+                <div class="min-w-0 flex-1">
+                    <div class="flex items-center gap-1.5 flex-wrap">
+                        <code class="font-mono text-[11px] font-extrabold text-indigo-700 bg-indigo-50 px-1.5 py-0.5 rounded">${escapeHtmlStr(item.code)}</code>
+                        ${customTag}
+                    </div>
+                    <div class="text-xs font-bold text-slate-800 mt-0.5 break-words">${escapeHtmlStr(item.name)}</div>
+                </div>
+                <div class="flex items-center gap-1 shrink-0">
+                    <button type="button" onclick="startEditMaterialCatalogItem('${safeJs}')" aria-label="แก้ไข ${escapeHtmlStr(item.code)}" class="px-2.5 py-1.5 rounded-lg bg-amber-50 hover:bg-amber-100 text-amber-800 border border-amber-200 text-[11px] font-bold">✏️ แก้ไข</button>
+                    <button type="button" onclick="removeMaterialCatalogItemUI('${safeJs}')" aria-label="ลบ ${escapeHtmlStr(item.code)}" class="px-2.5 py-1.5 rounded-lg bg-rose-50 hover:bg-rose-600 text-rose-600 hover:text-white border border-rose-200 text-[11px] font-bold transition">🗑️ ลบ</button>
+                </div>
+            </div>`;
+        }).join('');
+    }
+
+    // ---- Modal สรุปรายการของและรหัสพัสดุที่ใช้ไป (Material Usage Summary) ----
+    function collectVisibleMaterialJobRecords() {
+        const Mat = getMatEngine();
+        if (!Mat) return [];
+        const delReg = getDeletedJobsRegistry();
+        const closedReg = readClosedReg();
+        const records = [];
+
+        const rawOutages = JSON.parse(localStorage.getItem('elecReportsComplete_all') || '[]')
+            .filter(i => i?.dateTimeSaved && !delReg[i.dateTimeSaved] && isJobVisibleInCurrentTechView(i));
+        rawOutages.forEach(item => {
+            const rep = getEffectiveJobReport(item, item.dateTimeSaved, closedReg);
+            if (!rep) return;
+            const ext = Mat.extractMaterialsAndNoteFromReport(rep);
+            if (!ext.materials.length) return;
+            const dateDisplay = getJobDateDisplay(item);
+            const sh = getEffectiveJobShift(item);
+            records.push({
+                jobKey: item.dateTimeSaved,
+                jobType: 'outage',
+                jobLabel: `งานที่ ${item.jobNo || '-'} (กะ ${sh})`,
+                dateDisplay,
+                dateIso: Mat.thaiSlashOrAnyDateToIso(dateDisplay),
+                shift: sh,
+                inspector: formatTechDisplayName(rep.inspector || '-'),
+                branch: normTechGrp(getJobGroupName(item) || 'กฟส.บึง') || 'กฟส.บึง',
+                status: rep.status || '',
+                materials: ext.materials
+            });
+        });
+
+        const rawFaults = JSON.parse(localStorage.getItem('fault_reports_all') || '[]')
+            .filter(i => i?.timestamp && !delReg[i.timestamp] && isJobVisibleInCurrentTechView(i));
+        rawFaults.forEach(item => {
+            const rep = getEffectiveJobReport(item, item.timestamp, closedReg);
+            if (!rep) return;
+            const ext = Mat.extractMaterialsAndNoteFromReport(rep);
+            if (!ext.materials.length) return;
+            const dateDisplay = getJobDateDisplay(item);
+            const sh = getEffectiveJobShift(item);
+            records.push({
+                jobKey: item.timestamp,
+                jobType: 'fault',
+                jobLabel: `วงจร ${item.circuit || '-'} สถานี${item.station || '-'}`,
+                dateDisplay,
+                dateIso: Mat.thaiSlashOrAnyDateToIso(dateDisplay),
+                shift: sh,
+                inspector: formatTechDisplayName(rep.inspector || '-'),
+                branch: normTechGrp(getJobGroupName(item) || 'กฟส.บึง') || 'กฟส.บึง',
+                status: rep.status || '',
+                materials: ext.materials
+            });
+        });
+
+        return records;
+    }
+
+    function getCurrentMaterialSummaryBranchLabel() {
+        if (isCurrentUserAdmin()) {
+            const sel = normTechGrp(localStorage.getItem('elec_app_current_group') || '');
+            return sel || 'รวมทุกสาขา';
+        }
+        return normTechGrp(getCurrentUserGroup() || 'กฟส.บึง') || 'กฟส.บึง';
+    }
+
+    function ensureMaterialSummaryModalCreated() {
+        let modal = document.getElementById('techMaterialSummaryModal');
+        if (modal) return modal;
+        const todayIso = getShiftCycleTodayIso();
+        const curYm = todayIso.slice(0, 7);
+
+        modal = document.createElement('div');
+        modal.id = 'techMaterialSummaryModal';
+        modal.className = 'fixed inset-0 bg-slate-950/65 hidden z-[1320] flex items-center justify-center p-3 backdrop-blur-sm';
+        modal.onclick = e => { if (e.target === modal) closeMaterialSummaryModal(); };
+        modal.innerHTML = `
+            <div class="bg-white rounded-2xl shadow-2xl w-full max-w-xl overflow-hidden flex flex-col max-h-[92vh] border border-slate-200">
+                <div class="px-4 py-3 bg-gradient-to-r from-emerald-700 to-teal-600 text-white flex justify-between items-center gap-2">
+                    <div class="min-w-0">
+                        <h3 class="font-bold text-sm flex items-center gap-1.5">📦 สรุปรายการของและรหัสพัสดุที่ใช้ไป</h3>
+                        <p id="matSumBranchSubtitle" class="text-[11px] text-emerald-100 truncate">🏢 กฟส.บึง</p>
+                    </div>
+                    <div class="flex items-center gap-1.5 shrink-0">
+                        <button type="button" id="matSumManageCatalogBtn" onclick="openMaterialCatalogModal()" class="bg-white/20 hover:bg-white/30 text-white px-2.5 py-1 rounded-xl text-[11px] font-bold transition">⚙️ จัดการพัสดุ</button>
+                        <button type="button" aria-label="ปิดหน้าต่างสรุปพัสดุที่ใช้" onclick="closeMaterialSummaryModal()" class="text-white/85 hover:text-white text-xl font-bold leading-none px-1">&times;</button>
+                    </div>
+                </div>
+
+                <div class="p-3.5 sm:p-4 space-y-3 overflow-y-auto flex-1 bg-slate-50 text-xs">
+                    <div class="grid grid-cols-5 gap-1 bg-white p-1 rounded-xl border border-slate-200" role="group" aria-label="เลือกช่วงเวลาสรุปพัสดุ">
+                        <button type="button" id="matSumTab-today" onclick="setMaterialSummaryPeriod('today')" class="py-1.5 px-1 rounded-lg text-[11px] font-bold transition">วันนี้</button>
+                        <button type="button" id="matSumTab-7d" onclick="setMaterialSummaryPeriod('7d')" class="py-1.5 px-1 rounded-lg text-[11px] font-bold transition">7 วัน</button>
+                        <button type="button" id="matSumTab-month" onclick="setMaterialSummaryPeriod('month')" class="py-1.5 px-1 rounded-lg text-[11px] font-bold transition">รายเดือน</button>
+                        <button type="button" id="matSumTab-custom" onclick="setMaterialSummaryPeriod('custom')" class="py-1.5 px-1 rounded-lg text-[11px] font-bold transition">เลือกวัน</button>
+                        <button type="button" id="matSumTab-all" onclick="setMaterialSummaryPeriod('all')" class="py-1.5 px-1 rounded-lg text-[11px] font-bold transition">ทั้งหมด</button>
+                    </div>
+
+                    <div id="matSumMonthPickerRow" class="hidden bg-white p-2.5 rounded-xl border border-slate-200 flex items-center justify-between gap-2">
+                        <label for="matSumMonthInput" class="font-bold text-slate-700 shrink-0">🗓️ เลือกเดือน:</label>
+                        <input type="month" id="matSumMonthInput" value="${escapeHtmlStr(curYm)}" onchange="refreshMaterialSummaryView()" class="px-3 py-1 text-xs font-bold border border-slate-300 rounded-lg bg-slate-50">
+                    </div>
+
+                    <div id="matSumCustomRangeRow" class="hidden bg-white p-2.5 rounded-xl border border-slate-200 grid grid-cols-2 gap-2">
+                        <div>
+                            <label for="matSumStartInput" class="block text-[10px] font-bold text-slate-600 mb-0.5">ตั้งแต่วันที่</label>
+                            <input type="date" id="matSumStartInput" value="${escapeHtmlStr(todayIso)}" onchange="refreshMaterialSummaryView()" class="w-full px-2.5 py-1 text-xs font-bold border border-slate-300 rounded-lg bg-slate-50">
+                        </div>
+                        <div>
+                            <label for="matSumEndInput" class="block text-[10px] font-bold text-slate-600 mb-0.5">ถึงวันที่</label>
+                            <input type="date" id="matSumEndInput" value="${escapeHtmlStr(todayIso)}" onchange="refreshMaterialSummaryView()" class="w-full px-2.5 py-1 text-xs font-bold border border-slate-300 rounded-lg bg-slate-50">
+                        </div>
+                    </div>
+
+                    <div class="grid grid-cols-3 gap-1.5">
+                        <select id="matSumJobTypeSelect" aria-label="กรองประเภทงาน" onchange="refreshMaterialSummaryView()" class="min-w-0 px-1.5 py-1.5 text-[11px] font-bold bg-white border border-slate-200 rounded-xl text-slate-700">
+                            <option value="all">📋 ทุกประเภท</option>
+                            <option value="outage">📞 ไฟขัดข้อง</option>
+                            <option value="fault">🚨 สถานี TR/TL</option>
+                        </select>
+                        <select id="matSumShiftSelect" aria-label="กรองกะปฏิบัติงาน" onchange="refreshMaterialSummaryView()" class="min-w-0 px-1.5 py-1.5 text-[11px] font-bold bg-white border border-slate-200 rounded-xl text-slate-700">
+                            <option value="all">🕒 ทุกกะ</option>
+                            <option value="1">🌅 กะ 1</option>
+                            <option value="2">☀️ กะ 2</option>
+                            <option value="3">🌙 กะ 3</option>
+                        </select>
+                        <select id="matSumSortSelect" aria-label="เรียงลำดับรายการพัสดุ" onchange="refreshMaterialSummaryView()" class="min-w-0 px-1.5 py-1.5 text-[11px] font-bold bg-white border border-slate-200 rounded-xl text-slate-700">
+                            <option value="qty_desc">🔥 ใช้มากสุด</option>
+                            <option value="code">🔢 เรียงรหัส</option>
+                        </select>
+                    </div>
+
+                    <input type="text" id="matSumKeywordInput" oninput="refreshMaterialSummaryView()" aria-label="ค้นหารหัสพัสดุในหน้าสรุป" placeholder="🔍 ค้นหารหัสพัสดุ, ชื่ออุปกรณ์, เลขงาน หรือชื่อช่าง..." class="w-full px-3 py-1.5 text-xs bg-white border border-slate-200 rounded-xl">
+
+                    <div class="grid grid-cols-3 gap-2 text-center">
+                        <div class="p-2.5 bg-white border border-indigo-200 rounded-xl shadow-sm">
+                            <div class="text-[10px] font-bold text-slate-500">ชนิดพัสดุที่ใช้</div>
+                            <div id="matSumTotalTypes" class="text-lg font-extrabold text-indigo-700">0</div>
+                        </div>
+                        <div class="p-2.5 bg-white border border-emerald-200 rounded-xl shadow-sm">
+                            <div class="text-[10px] font-bold text-slate-500">จำนวนรวมทั้งหมด</div>
+                            <div id="matSumTotalUnits" class="text-lg font-extrabold text-emerald-700">0</div>
+                        </div>
+                        <div class="p-2.5 bg-white border border-amber-200 rounded-xl shadow-sm">
+                            <div class="text-[10px] font-bold text-slate-500">จำนวนใบงาน</div>
+                            <div id="matSumTotalJobs" class="text-lg font-extrabold text-amber-700">0</div>
+                        </div>
+                    </div>
+
+                    <div id="matSumListContainer" class="space-y-2"></div>
+
+                    <details class="bg-white border border-slate-200 rounded-xl p-2.5">
+                        <summary class="cursor-pointer font-bold text-slate-700 text-[11px]">📄 ดูตัวอย่างข้อความสรุปสำหรับส่งเบิก / ส่ง LINE</summary>
+                        <pre id="matSumPreviewText" class="mt-2 p-2.5 bg-slate-50 border border-slate-200 rounded-lg text-[11px] font-mono whitespace-pre-wrap break-words text-slate-700 max-h-40 overflow-y-auto"></pre>
+                    </details>
+                </div>
+
+                <div class="p-3 bg-white border-t grid grid-cols-3 gap-2">
+                    <button type="button" onclick="copyMaterialSummaryToClipboard()" class="bg-blue-600 hover:bg-blue-700 text-white font-extrabold py-2.5 px-2 rounded-xl shadow-sm text-xs transition text-center">📋 คัดลอกสรุป</button>
+                    <a id="matSumLineShareAnchor" href="https://line.me/R/share?text=" onclick="onMaterialSummaryLineShareClick()" target="_blank" rel="noopener noreferrer" class="bg-[#00B900] hover:bg-[#009900] text-white font-extrabold py-2.5 px-2 rounded-xl shadow-sm text-xs transition text-center flex items-center justify-center">💬 ส่งเข้า LINE</a>
+                    <button type="button" onclick="exportMaterialSummaryFile()" class="bg-emerald-700 hover:bg-emerald-800 text-white font-extrabold py-2.5 px-2 rounded-xl shadow-sm text-xs transition text-center">📊 ส่งออก Excel</button>
+                </div>
+            </div>`;
+        document.body.appendChild(modal);
+        return modal;
+    }
+
+    function computeCurrentMaterialSummaryPayload() {
+        const Mat = getMatEngine();
+        if (!Mat) return null;
+        const todayIso = getShiftCycleTodayIso();
+        const calendarTodayIso = getBkkCalendarTodayIso();
+        const records = collectVisibleMaterialJobRecords();
+        const filters = {
+            period: matSummaryPeriod,
+            todayIso,
+            calendarTodayIso,
+            monthYm: document.getElementById('matSumMonthInput')?.value || calendarTodayIso.slice(0, 7),
+            startDateIso: document.getElementById('matSumStartInput')?.value || todayIso,
+            endDateIso: document.getElementById('matSumEndInput')?.value || calendarTodayIso,
+            jobType: document.getElementById('matSumJobTypeSelect')?.value || 'all',
+            shift: document.getElementById('matSumShiftSelect')?.value || 'all',
+            sortBy: document.getElementById('matSumSortSelect')?.value || 'qty_desc',
+            keyword: document.getElementById('matSumKeywordInput')?.value || '',
+            branchLabel: getCurrentMaterialSummaryBranchLabel()
+        };
+        return Mat.buildMaterialUsageSummary(records, filters, getActiveMaterialCatalog());
+    }
+
+    function syncMaterialSummaryPeriodTabsUI() {
+        ['today', '7d', 'month', 'custom', 'all'].forEach(p => {
+            const btn = document.getElementById('matSumTab-' + p);
+            if (!btn) return;
+            btn.className = (p === matSummaryPeriod)
+                ? 'py-1.5 px-1 rounded-lg text-[11px] font-extrabold bg-emerald-600 text-white shadow-sm transition'
+                : 'py-1.5 px-1 rounded-lg text-[11px] font-bold text-slate-600 hover:bg-slate-100 transition';
+        });
+        document.getElementById('matSumMonthPickerRow')?.classList.toggle('hidden', matSummaryPeriod !== 'month');
+        document.getElementById('matSumCustomRangeRow')?.classList.toggle('hidden', matSummaryPeriod !== 'custom');
+    }
+
+    function setMaterialSummaryPeriod(period) {
+        hasUserPickedMatSummaryPeriod = true;
+        matSummaryPeriod = period || 'month';
+        syncMaterialSummaryPeriodTabsUI();
+        refreshMaterialSummaryView();
+    }
+
+    function openMaterialSummaryModal() {
+        const modal = ensureMaterialSummaryModalCreated();
+        const manageBtn = document.getElementById('matSumManageCatalogBtn');
+        if (manageBtn) manageBtn.classList.toggle('hidden', isViewerRole());
+
+        if (!hasUserPickedMatSummaryPeriod) {
+            matSummaryPeriod = 'month';
+            const monthCheck = computeCurrentMaterialSummaryPayload();
+            if (monthCheck && monthCheck.totalTypes === 0) {
+                matSummaryPeriod = 'all';
+                const allCheck = computeCurrentMaterialSummaryPayload();
+                if (!allCheck || allCheck.totalTypes === 0) {
+                    matSummaryPeriod = 'month';
+                }
+            }
+        }
+        syncMaterialSummaryPeriodTabsUI();
+        refreshMaterialSummaryView();
+        modal.classList.remove('hidden');
+    }
+
+    function closeMaterialSummaryModal() {
+        document.getElementById('techMaterialSummaryModal')?.classList.add('hidden');
+    }
+
+    function refreshMaterialSummaryView() {
+        const Mat = getMatEngine();
+        const payload = computeCurrentMaterialSummaryPayload();
+        if (!payload || !Mat) return;
+
+        const sub = document.getElementById('matSumBranchSubtitle');
+        if (sub) sub.textContent = `🏢 ${payload.branchLabel} • ${payload.periodLabel}`;
+
+        const setTxt = (id, v) => { const el = document.getElementById(id); if (el) el.textContent = String(v); };
+        setTxt('matSumTotalTypes', payload.totalTypes);
+        setTxt('matSumTotalUnits', Mat.formatMaterialQty(payload.totalUnits));
+        setTxt('matSumTotalJobs', payload.totalJobs);
+
+        const prevEl = document.getElementById('matSumPreviewText');
+        if (prevEl) prevEl.textContent = payload.summaryText;
+
+        const lineAnchor = document.getElementById('matSumLineShareAnchor');
+        if (lineAnchor) {
+            const safeLine = typeof Mat.buildLineShareSafeText === 'function'
+                ? Mat.buildLineShareSafeText(payload.summaryText)
+                : { text: payload.summaryText, truncated: false };
+            lineAnchor.href = 'https://line.me/R/share?text=' + encodeURIComponent(safeLine.text);
+            lineAnchor.dataset.truncated = safeLine.truncated ? '1' : '0';
+        }
+
+        const listEl = document.getElementById('matSumListContainer');
+        if (!listEl) return;
+
+        if (!payload.items.length) {
+            listEl.innerHTML = `<div class="p-8 text-center bg-white rounded-2xl border border-dashed border-slate-300 text-slate-500 space-y-1"><div class="text-2xl">📭</div><div class="font-bold">ยังไม่มีรายการเบิกใช้พัสดุในช่วงเวลาที่เลือก</div><div class="text-[11px] text-slate-400">เมื่อช่างบันทึกผลตรวจสอบพร้อมเลือกรหัสพัสดุ ยอดใช้จะถูกสรุปรวมที่นี่อัตโนมัติ</div></div>`;
+            return;
+        }
+
+        listEl.innerHTML = payload.items.map((it, idx) => {
+            const jobPills = it.jobs.map(j =>
+                `<span class="inline-flex items-center gap-1 px-2 py-0.5 rounded-md bg-slate-100 text-slate-700 text-[10px] font-medium">${escapeHtmlStr(j.jobLabel)} (${escapeHtmlStr(j.dateDisplay)}): <b class="text-indigo-700">×${escapeHtmlStr(Mat.formatMaterialQty(j.qty))}</b></span>`
+            ).join('');
+
+            return `<div class="p-3 bg-white border border-slate-200 rounded-xl shadow-sm space-y-1.5">
+                <div class="flex items-start justify-between gap-2">
+                    <div class="min-w-0 flex-1">
+                        <div class="flex items-center gap-1.5 flex-wrap">
+                            <span class="text-[10px] font-extrabold bg-slate-800 text-white px-1.5 py-0.5 rounded">#${idx + 1}</span>
+                            <code class="font-mono text-[11px] font-extrabold text-indigo-700 bg-indigo-50 border border-indigo-200 px-1.5 py-0.5 rounded">${escapeHtmlStr(it.code)}</code>
+                        </div>
+                        <div class="text-xs sm:text-sm font-bold text-slate-800 mt-1 break-words">${escapeHtmlStr(it.name)}</div>
+                    </div>
+                    <div class="text-right shrink-0 bg-emerald-50 border border-emerald-200 px-2.5 py-1 rounded-xl">
+                        <div class="text-[10px] font-bold text-emerald-700">รวมที่ใช้</div>
+                        <div class="text-base font-extrabold text-emerald-800 leading-tight">${escapeHtmlStr(Mat.formatMaterialQty(it.totalQty))}</div>
+                        <div class="text-[9px] font-semibold text-emerald-600">${it.jobCount} ใบงาน</div>
+                    </div>
+                </div>
+                <div class="flex flex-wrap gap-1 pt-1 border-t border-slate-100">${jobPills}</div>
+            </div>`;
+        }).join('');
+    }
+
+    function copyMaterialSummaryToClipboard() {
+        const payload = computeCurrentMaterialSummaryPayload();
+        if (!payload) return;
+        copyTextToClipboard(payload.summaryText, '📋 คัดลอกสรุปรายการพัสดุที่ใช้เรียบร้อยแล้ว!');
+    }
+
+    function onMaterialSummaryLineShareClick() {
+        const lineAnchor = document.getElementById('matSumLineShareAnchor');
+        if (lineAnchor?.dataset.truncated === '1') {
+            const payload = computeCurrentMaterialSummaryPayload();
+            if (payload?.summaryText) {
+                copyTextToClipboard(payload.summaryText, '📋 รายการยาวเกินลิงก์ LINE — คัดลอกสรุปฉบับเต็มไว้ในคลิปบอร์ดให้แล้ว!');
+            }
+        }
+    }
+
+    async function exportMaterialSummaryFile() {
+        const payload = computeCurrentMaterialSummaryPayload();
+        if (!payload || !payload.items.length) {
+            showToast('ℹ️ ไม่มีข้อมูลรายการพัสดุในช่วงเวลาที่เลือกสำหรับส่งออก');
+            return;
+        }
+        const safeBr = payload.branchLabel.replace(/[\\/:*?"<>|\s]+/g, '_');
+        const dateStamp = getBkkCalendarTodayIso();
+        const xlsxFilename = `PEA_สรุปพัสดุที่ใช้_${safeBr}_${dateStamp}.xlsx`;
+
+        if ((await ensureTechXlsxLoaded()) && typeof XLSX !== 'undefined') {
+            const wb = XLSX.utils.book_new();
+            const metaRows = [
+                ['หน่วยงาน / สาขา', payload.branchLabel],
+                ['ช่วงเวลาที่สรุป', payload.periodLabel],
+                ['จำนวนชนิดพัสดุที่ใช้', `${payload.totalTypes} รายการ`],
+                ['จำนวนรวมทั้งหมด', String(payload.totalUnits)],
+                ['จำนวนใบงานที่ใช้พัสดุ', `${payload.totalJobs} ใบงาน`],
+                ['วันเวลาที่ส่งออก', new Date().toLocaleString('th-TH')]
+            ];
+            XLSX.utils.book_append_sheet(wb, XLSX.utils.aoa_to_sheet([metaRows[0], ...metaRows.slice(1), [], payload.summaryHeaders, ...payload.summaryRows]), 'สรุปรวมรหัสพัสดุ');
+            XLSX.utils.book_append_sheet(wb, XLSX.utils.aoa_to_sheet([payload.detailHeaders, ...payload.detailRows]), 'รายละเอียดรายใบงาน');
+            XLSX.writeFile(wb, xlsxFilename);
+            showToast('📊 ดาวน์โหลดไฟล์ Excel สรุปรายการพัสดุเรียบร้อย!');
+            return;
+        }
+
+        const csvName = xlsxFilename.replace(/\.xlsx$/i, '.csv');
+        const esc = v => '"' + String(v ?? '').replace(/"/g, '""') + '"';
+        const csvBody = '\uFEFF' + [
+            payload.summaryHeaders.map(esc).join(','),
+            ...payload.summaryRows.map(r => r.map(esc).join(','))
+        ].join('\r\n');
+        const url = URL.createObjectURL(new Blob([csvBody], { type: 'text/csv;charset=utf-8;' }));
+        const a = document.createElement('a');
+        a.href = url;
+        a.download = csvName;
+        document.body.appendChild(a);
+        a.click();
+        a.remove();
+        setTimeout(() => URL.revokeObjectURL(url), 2000);
+        showToast('📊 ดาวน์โหลดไฟล์ CSV สรุปรายการพัสดุเรียบร้อย!');
     }
 
     function ensureInspectModalExtrasInjected() {
@@ -3763,11 +4675,24 @@
         const nowStr = `${String(now.getHours()).padStart(2, '0')}.${String(now.getMinutes()).padStart(2, '0')} น.`;
         const defaultInspector = formatTechDisplayName(localStorage.getItem('elec_app_current_user') || '');
 
+        const Mat = getMatEngine();
+        const extractedRep = Mat
+            ? Mat.extractMaterialsAndNoteFromReport(rep, getActiveMaterialCatalog())
+            : { note: (rep?.actionTaken && rep.actionTaken !== '-') ? rep.actionTaken : '', materials: [] };
+
         document.getElementById('techStatusInput').value = rep?.status || 'แก้ไขเสร็จสิ้น (จ่ายไฟคืนแล้ว)';
         document.getElementById('techCauseInput').value = (rep?.realCause && rep.realCause !== '-') ? rep.realCause : '';
-        document.getElementById('techActionInput').value = (rep?.actionTaken && rep.actionTaken !== '-') ? rep.actionTaken : '';
+        document.getElementById('techActionInput').value = extractedRep.note;
         document.getElementById('techFinishTimeInput').value = (rep?.finishTime && rep.finishTime !== '-') ? rep.finishTime : nowStr;
         document.getElementById('techInspectorInput').value = (rep?.inspector && rep.inspector !== '-') ? formatTechDisplayName(rep.inspector) : defaultInspector;
+
+        modalSelectedMaterials = extractedRep.materials;
+        const matSearchInp = document.getElementById('techMatSearchInput');
+        if (matSearchInp) matSearchInp.value = '';
+        const matQtyInp = document.getElementById('techMatQtyInput');
+        if (matQtyInp) matQtyInp.value = '1';
+        renderModalMaterialDropdown();
+        renderModalSelectedMaterialsList();
 
         let defaultGps = (rep?.fieldGps && rep.fieldGps !== '-') ? rep.fieldGps : ((item.gps && item.gps !== '-') ? item.gps : '');
         if (!defaultGps && isGpsTrackingEnabled && lastKnownTechCoords) {
@@ -3801,6 +4726,7 @@
         } else {
             modalStagedPhotos = [];
         }
+        modalSelectedMaterials = [];
         initialModalPhotoIds = new Set();
         document.getElementById('inspectModal')?.classList.add('hidden');
         currentEditingJobKey = null;
@@ -3825,9 +4751,15 @@
             const idx = list.findIndex(i => (jobType === 'fault' ? i?.timestamp : i?.dateTimeSaved) === key);
             if (idx === -1) { closeInspectModal(false); return; }
 
+            const Mat = getMatEngine();
+            const rawActionInput = (document.getElementById('techActionInput')?.value || '').trim();
+            const cleanMaterials = Mat ? Mat.normalizeSelectedMaterials(modalSelectedMaterials) : [];
+            const cleanActionNote = Mat ? Mat.parseMaterialsFromActionString(rawActionInput).note : rawActionInput;
             const status = (document.getElementById('techStatusInput')?.value || 'แก้ไขเสร็จสิ้น (จ่ายไฟคืนแล้ว)').trim();
             const realCause = (document.getElementById('techCauseInput')?.value || '').trim() || 'ตรวจสอบแล้วกระแสไฟปกติ';
-            const actionTaken = (document.getElementById('techActionInput')?.value || '').trim() || 'ดำเนินการแก้ไขและจ่ายไฟคืนเรียบร้อย';
+            const actionTaken = Mat
+                ? Mat.composeActionTakenWithMaterials(cleanActionNote, cleanMaterials, true)
+                : (rawActionInput || 'ดำเนินการแก้ไขและจ่ายไฟคืนเรียบร้อย');
             const fieldGps = normalizeCoordPairToMapsUrl((document.getElementById('techGpsInput')?.value || '').trim());
             const now = new Date();
             const finishTime = (document.getElementById('techFinishTimeInput')?.value || '').trim() || `${String(now.getHours()).padStart(2, '0')}.${String(now.getMinutes()).padStart(2, '0')} น.`;
@@ -3859,6 +4791,8 @@
                 status,
                 realCause,
                 actionTaken,
+                actionNote: cleanActionNote,
+                materialsUsed: cleanMaterials,
                 fieldGps: fieldGps || item.gps || '',
                 finishTime,
                 inspector,
@@ -4118,13 +5052,24 @@
         openInspectModal, closeInspectModal, submitTechReport, reopenClosedJob, startVoice,
         quickVoiceCloseJob, cancelVoiceAutoSubmit,
         openTechPhotoLightbox, removeModalPendingPhoto, retryModalPhotoUpload,
-        openTechMeterFormByKey, openTechMeterFormFromModal, buildTechMeterFormUrl
+        openTechMeterFormByKey, openTechMeterFormFromModal, buildTechMeterFormUrl,
+        onTechMatSearchInput, clearTechMatSearch, adjustDraftMaterialQty,
+        addSelectedMaterialToModal, stepModalMaterialQty, setModalMaterialQty, removeModalSelectedMaterial,
+        openMaterialCatalogModal, closeMaterialCatalogModal, renderMaterialCatalogList,
+        saveMaterialCatalogForm, startEditMaterialCatalogItem, cancelEditMaterialCatalogItem,
+        removeMaterialCatalogItemUI, confirmRestoreDefaultMaterials,
+        openMaterialSummaryModal, closeMaterialSummaryModal, setMaterialSummaryPeriod,
+        refreshMaterialSummaryView, copyMaterialSummaryToClipboard, onMaterialSummaryLineShareClick, exportMaterialSummaryFile
     });
 
     Core.onRealtimeChange(keys => {
-        if (keys.some(k => k === 'elecReportsComplete_all' || k === 'fault_reports_all' || k.includes('jobs_registry') || k.includes('cancelled'))) {
+        if (keys.some(k => k === 'elecReportsComplete_all' || k === 'fault_reports_all' || k.includes('jobs_registry') || k.includes('cancelled') || k === 'elec_pea_material_catalog_v1')) {
             checkNewIncomingPendingJobs();
             renderJobCards();
+            const sumModal = document.getElementById('techMaterialSummaryModal');
+            if (sumModal && !sumModal.classList.contains('hidden')) {
+                refreshMaterialSummaryView();
+            }
         }
         if (keys.some(k => k === 'elec_tech_locations_map' || k.includes('equip_nav'))) {
             updateEquipNavFloatingBanner();
