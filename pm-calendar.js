@@ -5539,6 +5539,9 @@
     let isExtractingZonePlaces = false;
     let currentAnnounceModalItem = null;
     let currentAnnounceStyleMode = 'facebook';
+    let currentAnnounceIsUnsavedDraft = false;
+    let pendingAnnounceDraftPlanId = '';
+    let lastGeneratedAnnounceText = '';
     let pendingRunScanAfterKeySave = false;
     let directGoogleTileBlockedUntilMs = 0;
 
@@ -6597,25 +6600,57 @@
         return fbRows.join('\n');
     }
 
+    function renderPmAnnounceDraftWarningBar(savedNow = false) {
+        const bar = document.getElementById('pmAnnounceDraftWarningBar');
+        if (!bar) return;
+        if (savedNow) {
+            bar.classList.remove('hidden');
+            bar.className = 'p-2.5 rounded-xl border-2 border-emerald-400 bg-emerald-50 text-emerald-950 text-[11px] font-bold flex items-center gap-2';
+            bar.innerHTML = '<span>✅ บันทึกแผนงานและซิงค์โซนเรดาร์ขึ้นคลาวด์เรียบร้อยแล้ว ลิงก์ด้านล่างพร้อมส่งให้ประชาชนทันที!</span>';
+            return;
+        }
+        if (!currentAnnounceIsUnsavedDraft) {
+            bar.classList.add('hidden');
+            bar.innerHTML = '';
+            return;
+        }
+        bar.classList.remove('hidden');
+        if (!tempPubEnabled) {
+            bar.className = 'p-2.5 rounded-xl border-2 border-rose-400 bg-rose-50 text-rose-950 space-y-1.5 text-[11px]';
+            bar.innerHTML = `<div class="font-extrabold text-rose-800">⚠️ ยังไม่ได้ติ๊กเปิด "แสดงโซนเรดาร์แจ้งประชาชน" และยังไม่ได้บันทึกแผนงาน!</div><div class="text-rose-700">หากส่งข้อความตอนนี้จะไม่มีลิงก์แผนที่เรดาร์ และประชาชนจะยังไม่เห็นเขตไฟดับบนเว็บ</div><div class="flex flex-wrap gap-1.5 pt-0.5"><button type="button" id="pmAnnounceEnableAndSaveBtn" onclick="enableRadarAndSaveDraftFromAnnounce()" class="bg-rose-600 hover:bg-rose-700 text-white font-extrabold px-2.5 py-1 rounded-lg text-[10.5px] shadow">📡 เปิดเรดาร์ + บันทึกขึ้นคลาวด์เดี๋ยวนี้</button><button type="button" id="pmAnnounceQuickSaveBtn" onclick="saveDraftFromAnnounceModalOnly()" class="bg-white hover:bg-rose-100 text-rose-800 border border-rose-300 font-bold px-2.5 py-1 rounded-lg text-[10.5px]">💾 บันทึกเฉพาะแผนงาน</button></div>`;
+        } else {
+            bar.className = 'p-2.5 rounded-xl border-2 border-amber-400 bg-amber-50 text-amber-950 space-y-1.5 text-[11px]';
+            bar.innerHTML = `<div class="font-extrabold text-amber-900">⚠️ แผนงานนี้ยังไม่ได้กดบันทึกขึ้นคลาวด์!</div><div class="text-amber-800">เมื่อกดปุ่มคัดลอกหรือส่ง LINE ด้านล่าง ระบบจะบันทึกหมุดแผนงานและเปิดโซนเรดาร์ขึ้นคลาวด์ให้อัตโนมัติทันที</div><div class="pt-0.5"><button type="button" id="pmAnnounceQuickSaveBtn" onclick="saveDraftFromAnnounceModalOnly()" class="bg-amber-500 hover:bg-amber-600 text-slate-950 font-extrabold px-2.5 py-1 rounded-lg text-[10.5px] shadow">💾 บันทึกขึ้นคลาวด์ตอนนี้เลย</button></div>`;
+        }
+    }
+
     function openPmPublicAnnounceModal(planIdOrDraft) {
         injectPmModalsDOM();
         ensurePmOutageZoneUiInjected();
         if (planIdOrDraft === '__FORM_DRAFT__') {
             addManualTempPubPlace();
+            currentAnnounceIsUnsavedDraft = true;
+            pendingAnnounceDraftPlanId = editingPlanId || ('pm_' + Date.now() + '_' + Math.random().toString(36).slice(2, 6));
+            const rawTitle = (document.getElementById('pmTitleInput')?.value || '').trim();
+            const rawPubNote = (document.getElementById('pmPubOutageNoteInput')?.value || '').trim();
             currentAnnounceModalItem = {
+                id: pendingAnnounceDraftPlanId,
                 ownerGroup: getEditingOrActivePmGroup(),
                 pub: Boolean(tempPubEnabled),
-                title: (document.getElementById('pmTitleInput')?.value || '').trim(),
+                title: rawTitle || rawPubNote,
                 date: (document.getElementById('pmDateInput')?.value || selectedDateIso || getTodayIso()).trim(),
                 timeSlot: (document.getElementById('pmTimeSlotInput')?.value || '09.00-16.00').trim(),
-                pubNote: (document.getElementById('pmPubOutageNoteInput')?.value || '').trim(),
+                pubNote: rawPubNote,
                 pubPlaces: (document.getElementById('pmPubOutagePlacesInput')?.value || tempPubPlacesList.join(', ')).trim()
             };
         } else {
             const found = getAllVisibleCalendarItems().find(x => x.id === planIdOrDraft);
             if (!found) return;
+            currentAnnounceIsUnsavedDraft = false;
+            pendingAnnounceDraftPlanId = '';
             currentAnnounceModalItem = found;
         }
+        renderPmAnnounceDraftWarningBar(false);
         switchPmAnnounceStyle(currentAnnounceStyleMode || 'facebook');
         document.getElementById('pmPublicAnnounceModal')?.classList.remove('hidden');
     }
@@ -6632,23 +6667,171 @@
         if (lnBtn) lnBtn.className = currentAnnounceStyleMode === 'line' ? 'flex-1 py-1.5 rounded-lg bg-[#00B900] text-white font-extrabold text-xs shadow' : 'flex-1 py-1.5 rounded-lg text-slate-600 hover:bg-slate-200 font-bold text-xs';
         const area = document.getElementById('pmPublicAnnounceTextarea');
         if (area && currentAnnounceModalItem) {
-            area.value = buildPublicOutageAnnouncementText(currentAnnounceModalItem, currentAnnounceStyleMode);
+            const generated = buildPublicOutageAnnouncementText(currentAnnounceModalItem, currentAnnounceStyleMode);
+            area.value = generated;
+            lastGeneratedAnnounceText = generated;
         }
     }
 
-    function copyPmPublicAnnounceText() {
+    function precheckDraftCanSaveForAnnounce() {
+        if (!currentAnnounceIsUnsavedDraft) return true;
+        if (!canManagePmSchedule()) {
+            closePmPublicAnnounceModal();
+            return false;
+        }
+        if (!editingPlanId && !requirePmTargetBranchForAdmin('บันทึกหมุดแผนงานก่อนแชร์ประกาศ')) {
+            closePmPublicAnnounceModal();
+            return false;
+        }
+        if (isUploadingModalPhotos) {
+            safeToast('⏳ กรุณารออัปโหลดรูปภาพให้เสร็จก่อนคัดลอกหรือแชร์ประกาศครับ');
+            return false;
+        }
+        const titleEl = document.getElementById('pmTitleInput');
+        const pubNoteVal = (document.getElementById('pmPubOutageNoteInput')?.value || '').trim();
+        if (titleEl && !titleEl.value.trim() && pubNoteVal) {
+            titleEl.value = pubNoteVal;
+        }
+        const finalTitle = (titleEl?.value || '').trim();
+        const dateVal = normalizePmDateIso(document.getElementById('pmDateInput')?.value || '');
+        if (!finalTitle) {
+            safeToast('⚠️ กรุณาระบุชื่อหมุดแผนงาน หรือสาเหตุที่แจ้งประชาชนก่อนคัดลอกโพสต์ครับ');
+            closePmPublicAnnounceModal();
+            titleEl?.focus?.();
+            return false;
+        }
+        if (!dateVal) {
+            safeToast('⚠️ กรุณาเลือกวันที่กำหนดดับไฟก่อนคัดลอกโพสต์ครับ');
+            closePmPublicAnnounceModal();
+            return false;
+        }
+        const alertMode = document.getElementById('pmAlertModeSelect')?.value || 'standard';
+        if (alertMode === 'custom_only') {
+            const customTimes = normalizeCustomTimesArray(tempFormCustomTimes);
+            const fbTime = normalizeTimeHHMM(document.getElementById('pmCustomTimePickerInput')?.value || '');
+            if (!customTimes.length && !fbTime) {
+                safeToast('⚠️ กรุณากด ➕ เพิ่มเวลาเตือนอย่างน้อย 1 เวลาก่อนบันทึกแผนงานครับ');
+                closePmPublicAnnounceModal();
+                return false;
+            }
+        }
+        if (tempPubEnabled) {
+            const rawCoord = (document.getElementById('pmCoordInput')?.value || '').trim();
+            const hasZoneDraft = (tempZoneType === 'p' && tempPolyPts.length >= 3) || (tempZoneType === 'c' && (Boolean(tempCircleCenter) || Boolean(rawCoord)));
+            if (!hasZoneDraft) {
+                safeToast(tempZoneType === 'p' ? '⚠️ กรุณาปักมุมหรือลากนิ้วตีกรอบเขตไฟดับบนแผนที่อย่างน้อย 3 มุมก่อนแชร์ลิงก์ครับ' : '⚠️ กรุณาแตะเลือกจุดศูนย์กลางวงเรดาร์บนแผนที่ก่อนแชร์ลิงก์ครับ');
+                closePmPublicAnnounceModal();
+                if (!isFormMiniMapOpen && typeof togglePmFormMiniMap === 'function') {
+                    togglePmFormMiniMap(true);
+                }
+                return false;
+            }
+        }
+        return true;
+    }
+
+    async function ensureAnnounceDraftSavedToCloud(btnEl, busyLabel) {
+        if (!currentAnnounceIsUnsavedDraft) return currentAnnounceModalItem;
+        if (!precheckDraftCanSaveForAnnounce()) return null;
+        const origTxt = btnEl ? btnEl.textContent : '';
+        if (btnEl) { btnEl.disabled = true; btnEl.textContent = busyLabel || '⏳ กำลังบันทึกขึ้นคลาวด์...'; }
+        try {
+            const saved = await savePmPlanFromModal({
+                preassignedId: pendingAnnounceDraftPlanId,
+                silentSuccessToast: true,
+                keepAnnounceModalOpen: true
+            });
+            if (!saved) {
+                closePmPublicAnnounceModal();
+                return null;
+            }
+            const area = document.getElementById('pmPublicAnnounceTextarea');
+            const userEditedManually = Boolean(area && lastGeneratedAnnounceText && area.value.trim() !== lastGeneratedAnnounceText.trim());
+            currentAnnounceIsUnsavedDraft = false;
+            pendingAnnounceDraftPlanId = '';
+            currentAnnounceModalItem = saved;
+            renderPmAnnounceDraftWarningBar(true);
+            if (area) {
+                const freshGenerated = buildPublicOutageAnnouncementText(saved, currentAnnounceStyleMode);
+                if (!userEditedManually) {
+                    area.value = freshGenerated;
+                }
+                lastGeneratedAnnounceText = freshGenerated;
+            }
+            return saved;
+        } finally {
+            if (btnEl) { btnEl.disabled = false; if (origTxt) btnEl.textContent = origTxt; }
+        }
+    }
+
+    async function saveDraftFromAnnounceModalOnly() {
+        const btn = document.getElementById('pmAnnounceQuickSaveBtn');
+        const saved = await ensureAnnounceDraftSavedToCloud(btn, '⏳ กำลังบันทึก...');
+        if (saved) {
+            safeToast('✅ บันทึกแผนงานและซิงค์โซนเรดาร์ขึ้นคลาวด์เรียบร้อย!');
+        }
+    }
+
+    async function enableRadarAndSaveDraftFromAnnounce() {
+        const chk = document.getElementById('pmPubOutageEnableChk');
+        if (chk && !chk.checked) {
+            chk.checked = true;
+            if (typeof onTogglePmPublicOutage === 'function') onTogglePmPublicOutage(true);
+        } else {
+            tempPubEnabled = true;
+        }
+        if (currentAnnounceModalItem) currentAnnounceModalItem.pub = true;
+        switchPmAnnounceStyle(currentAnnounceStyleMode || 'facebook');
+        const btn = document.getElementById('pmAnnounceEnableAndSaveBtn');
+        const saved = await ensureAnnounceDraftSavedToCloud(btn, '⏳ กำลังเปิดเรดาร์ & บันทึก...');
+        if (saved) {
+            safeToast('📡 เปิดโซนเรดาร์ประชาชนและบันทึกขึ้นคลาวด์เรียบร้อย!');
+        }
+    }
+
+    async function copyPmPublicAnnounceText() {
         const area = document.getElementById('pmPublicAnnounceTextarea');
         const txt = (area?.value || '').trim();
         if (!txt) return;
-        copyPmTextSafe(txt, '📋 คัดลอกประกาศแจ้งไฟดับแล้ว! กดวางโพสต์ใน Facebook หรือ LINE ได้เลย');
+        if (!precheckDraftCanSaveForAnnounce()) return;
+        const wasUnsaved = currentAnnounceIsUnsavedDraft;
+        // คัดลอกทันทีในจังหวะ User Gesture เพื่อให้เบราว์เซอร์มือถือ/iOS อนุญาต Clipboard เสมอ
+        copyPmTextSafe(txt, wasUnsaved ? '⏳ คัดลอกข้อความแล้ว กำลังบันทึกแผนงานขึ้นคลาวด์ให้อัตโนมัติ...' : '📋 คัดลอกประกาศแจ้งไฟดับแล้ว! กดวางโพสต์ใน Facebook หรือ LINE ได้เลย');
         try { area.select(); document.execCommand('copy'); } catch (e) {}
+
+        if (wasUnsaved) {
+            const copyBtn = document.getElementById('pmAnnounceCopyBtn');
+            const saved = await ensureAnnounceDraftSavedToCloud(copyBtn, '⏳ กำลังบันทึกขึ้นคลาวด์...');
+            if (saved) {
+                const updatedTxt = (area?.value || txt).trim();
+                if (updatedTxt && updatedTxt !== txt) {
+                    try { await navigator.clipboard?.writeText?.(updatedTxt); } catch (e) {}
+                }
+                safeToast('✅ บันทึกแผนงานขึ้นคลาวด์และคัดลอกโพสต์พร้อมส่ง LINE เรียบร้อย!');
+            } else {
+                try { await navigator.clipboard?.writeText?.(''); } catch (e) {}
+                safeToast('❌ บันทึกแผนงานไม่สำเร็จ ลิงก์จึงยังไม่พร้อมใช้งาน กรุณาตรวจสอบพิกัดแล้วคัดลอกใหม่อีกครั้งครับ');
+            }
+        }
     }
 
-    function sharePmPublicAnnounceToLine() {
-        const txt = (document.getElementById('pmPublicAnnounceTextarea')?.value || '').trim();
+    async function sharePmPublicAnnounceToLine() {
+        const area = document.getElementById('pmPublicAnnounceTextarea');
+        const txt = (area?.value || '').trim();
         if (!txt) return;
-        copyPmTextSafe(txt, '💬 คัดลอกข้อความและกำลังเปิดแอป LINE...');
-        openPmLineShareUrlSafe(txt);
+        if (!precheckDraftCanSaveForAnnounce()) return;
+        const wasUnsaved = currentAnnounceIsUnsavedDraft;
+        copyPmTextSafe(txt, wasUnsaved ? '⏳ กำลังบันทึกแผนงานขึ้นคลาวด์ก่อนเปิดแอป LINE...' : '💬 คัดลอกข้อความและกำลังเปิดแอป LINE...');
+        if (wasUnsaved) {
+            const shareBtn = document.getElementById('pmAnnounceLineShareBtn');
+            const saved = await ensureAnnounceDraftSavedToCloud(shareBtn, '⏳ บันทึกคลาวด์...');
+            if (!saved) {
+                try { await navigator.clipboard?.writeText?.(''); } catch (e) {}
+                return;
+            }
+        }
+        const finalTxt = (area?.value || txt).trim();
+        openPmLineShareUrlSafe(finalTxt);
     }
 
     function ensurePmOutageZoneUiInjected() {
@@ -6744,6 +6927,7 @@
                             <button type="button" onclick="closePmPublicAnnounceModal()" class="text-white/85 hover:text-white text-xl font-bold leading-none">&times;</button>
                         </div>
                         <div class="p-3.5 space-y-2.5 overflow-y-auto flex-1 bg-slate-50 text-xs">
+                            <div id="pmAnnounceDraftWarningBar" class="hidden"></div>
                             <div class="flex bg-slate-200 p-1 rounded-xl gap-1">
                                 <button type="button" id="pmAnnStyleBtn-facebook" onclick="switchPmAnnounceStyle('facebook')" class="flex-1 py-1.5 rounded-lg bg-blue-600 text-white font-extrabold text-xs shadow">📘 สไตล์เพจ Facebook</button>
                                 <button type="button" id="pmAnnStyleBtn-line" onclick="switchPmAnnounceStyle('line')" class="flex-1 py-1.5 rounded-lg text-slate-600 hover:bg-slate-200 font-bold text-xs">💬 สไตล์ส่งกลุ่ม LINE</button>
@@ -6752,8 +6936,8 @@
                             <p class="text-[10.5px] text-slate-500">✏️ แก้ไขตกแต่งข้อความในกล่องด้านบนเพิ่มเติมได้ตามต้องการ (ระบบตัดรหัสสวิตช์และโน้ตภายในของช่างออกให้อัตโนมัติแล้ว)</p>
                         </div>
                         <div class="p-3 bg-white border-t flex flex-wrap gap-2">
-                            <button type="button" onclick="copyPmPublicAnnounceText()" class="flex-1 bg-blue-600 hover:bg-blue-700 text-white font-extrabold py-2.5 px-3 rounded-xl text-xs shadow">📋 คัดลอกไปวาง Facebook / LINE</button>
-                            <button type="button" onclick="sharePmPublicAnnounceToLine()" class="bg-[#00B900] hover:bg-[#009900] text-white font-extrabold py-2.5 px-3.5 rounded-xl text-xs shadow">💬 ส่ง LINE ทันที</button>
+                            <button type="button" id="pmAnnounceCopyBtn" onclick="copyPmPublicAnnounceText()" class="flex-1 bg-blue-600 hover:bg-blue-700 text-white font-extrabold py-2.5 px-3 rounded-xl text-xs shadow">📋 คัดลอกไปวาง Facebook / LINE</button>
+                            <button type="button" id="pmAnnounceLineShareBtn" onclick="sharePmPublicAnnounceToLine()" class="bg-[#00B900] hover:bg-[#009900] text-white font-extrabold py-2.5 px-3.5 rounded-xl text-xs shadow">💬 ส่ง LINE ทันที</button>
                         </div>
                     </div>
                 </div>`);
@@ -7498,7 +7682,7 @@
         }
     }
 
-    function closePmPlanFormModal(skipOrphanClean = false) {
+    function closePmPlanFormModal(skipOrphanClean = false, keepAnnounceOpen = false) {
         const targetOwnerGrp = getEditingOrActivePmGroup();
         const quickAddInp = document.getElementById('pmMapQuickPlaceAddInput');
         if (quickAddInp) quickAddInp.value = '';
@@ -7513,17 +7697,18 @@
         activeEquipGroupIdxByVolt = { '22kV': 0, '115kV': 0 };
         tempEquipGroups22kV = [makeEmptyPmEquipDraftGroup()]; tempEquipGroups115kV = [makeEmptyPmEquipDraftGroup()]; autoPulledCoordPinId = '';
         tempPubEnabled = false; tempPubPlacesList = [];
-        closePmPublicAnnounceModal();
+        if (!keepAnnounceOpen) closePmPublicAnnounceModal();
         resetMiniMapLassoStatePm();
         if (isMiniMapFullscreen) togglePmMiniMapFullscreen(false);
         togglePmFormMiniMap(false);
         document.getElementById('pmPlanFormModal')?.classList.add('hidden');
     }
 
-    async function savePmPlanFromModal() {
-        if (!canManagePmSchedule()) return;
-        if (!editingPlanId && !requirePmTargetBranchForAdmin('บันทึกหมุดแผนงานใหม่')) return;
-        if (isUploadingModalPhotos) { safeToast('⏳ กรุณารออัปโหลดรูปภาพให้เสร็จก่อนกดบันทึกครับ'); return; }
+    async function savePmPlanFromModal(opts = {}) {
+        const saveOpts = (opts && typeof opts === 'object') ? opts : {};
+        if (!canManagePmSchedule()) return null;
+        if (!editingPlanId && !requirePmTargetBranchForAdmin('บันทึกหมุดแผนงานใหม่')) return null;
+        if (isUploadingModalPhotos) { safeToast('⏳ กรุณารออัปโหลดรูปภาพให้เสร็จก่อนกดบันทึกครับ'); return null; }
         addManualTempPubPlace();
         const title = (document.getElementById('pmTitleInput')?.value || '').trim(), category = document.getElementById('pmCategorySelect')?.value || 'scada';
         const pinColor = document.getElementById('pmPinColorInput')?.value || 'auto';
@@ -7616,6 +7801,10 @@
         const removedOldPhotos = originalEditingPhotoIds.filter(fid => !finalPhotoIds.includes(fid));
         const finalPub = Boolean(tempPubEnabled && finalOz);
 
+        const newRecordId = (typeof saveOpts.preassignedId === 'string' && saveOpts.preassignedId.startsWith('pm_'))
+            ? saveOpts.preassignedId
+            : ('pm_' + Date.now() + '_' + Math.random().toString(36).slice(2, 6));
+
         let savedRecord = null;
         if (editingPlanId) {
             const idx = pmPlans.findIndex(p => p.id === editingPlanId);
@@ -7628,17 +7817,20 @@
             }
         } else {
             const nowIso = nextPmUpdatedIso(safeGetLocMap()[PM_LOC_PREFIX + savedOwnerGroup]?.updatedAt);
-            savedRecord = { id: 'pm_' + Date.now() + '_' + Math.random().toString(36).slice(2, 6), title, category, pinColor, switchingStatus, siteNotifyStatus, equipGroups22kV, equipGroups115kV, equipChain22kV, equipChain115kV, photoIds: finalPhotoIds, oz: finalOz, pub: finalPub, pubNote, pubPlaces, date: dateVal, timeSlot, notifyDaysBefore: cleanNotify, repeatMonths: cleanRepeat, alertMode, customAlertTimes, alertBaselineAt: getMinuteFloorIso(), createdAt: nowIso, linkedPinId, equipCode, feeder, note, lat: parsedCoord ? parsedCoord.lat : null, lon: parsedCoord ? parsedCoord.lon : null, gpsLink, status: 'pending', ownerGroup: savedOwnerGroup, createdBy: curUser, updatedBy: curUser, updatedAt: nowIso };
+            savedRecord = { id: newRecordId, title, category, pinColor, switchingStatus, siteNotifyStatus, equipGroups22kV, equipGroups115kV, equipChain22kV, equipChain115kV, photoIds: finalPhotoIds, oz: finalOz, pub: finalPub, pubNote, pubPlaces, date: dateVal, timeSlot, notifyDaysBefore: cleanNotify, repeatMonths: cleanRepeat, alertMode, customAlertTimes, alertBaselineAt: getMinuteFloorIso(), createdAt: nowIso, linkedPinId, equipCode, feeder, note, lat: parsedCoord ? parsedCoord.lat : null, lon: parsedCoord ? parsedCoord.lon : null, gpsLink, status: 'pending', ownerGroup: savedOwnerGroup, createdBy: curUser, updatedBy: curUser, updatedAt: nowIso };
             pmPlans.push(savedRecord);
         }
         if (savedRecord) preAckPastSlotsForPlanToday(savedRecord);
         const qTitle = document.getElementById('pmQuickTitleInput'); if (qTitle) qTitle.value = '';
         selectedDateIso = dateVal; const [y, m] = dateVal.split('-').map(Number); if (y && m) { viewYear = y; viewMonth = m - 1; }
-        currentFilterStatus = 'day'; closePmPlanFormModal(true);
+        currentFilterStatus = 'day'; closePmPlanFormModal(true, Boolean(saveOpts.keepAnnounceModalOpen));
         await savePmPlansAndSync(true, [savedOwnerGroup]);
         renderZonesOnCalendarEmbeddedMap();
         if (removedOldPhotos.length > 0) trashUnusedPmPhotoIdsInBackground(removedOldPhotos, savedOwnerGroup);
-        safeToast(finalPub ? '📡 บันทึกแผนงานและเปิดโซนเรดาร์แจ้งประชาชนเรียบร้อย!' : (parsedCoord ? '📍 บันทึกหมุดแผนงานและรูปภาพเรียบร้อย!' : '✅ บันทึกแผนงานเรียบร้อย!'));
+        if (!saveOpts.silentSuccessToast) {
+            safeToast(finalPub ? '📡 บันทึกแผนงานและเปิดโซนเรดาร์แจ้งประชาชนเรียบร้อย!' : (parsedCoord ? '📍 บันทึกหมุดแผนงานและรูปภาพเรียบร้อย!' : '✅ บันทึกแผนงานเรียบร้อย!'));
+        }
+        return savedRecord;
     }
 
     function deletePmPlanById(planId, closeFormAfter = false) {
@@ -8802,6 +8994,7 @@
         clearAllTempPubPlaces, onPubPlacesTextareaInput, startPmZonePlaceVoiceInput,
         openPmPublicAnnounceModal, closePmPublicAnnounceModal, switchPmAnnounceStyle,
         copyPmPublicAnnounceText, sharePmPublicAnnounceToLine,
+        saveDraftFromAnnounceModalOnly, enableRadarAndSaveDraftFromAnnounce,
         openPmAiKeyModal, closePmAiKeyModal, savePmGroupAiKeyFromModal,
         clearPmGroupAiKeyFromModal, skipAiAndExtractBasicZonePlaces
     });
