@@ -11,7 +11,9 @@
     <link rel="stylesheet" href="https://unpkg.com/leaflet@1.9.4/dist/leaflet.css" onerror="this.onerror=null;this.href='https://cdn.jsdelivr.net/npm/leaflet@1.9.4/dist/leaflet.css';">
     <script src="https://unpkg.com/leaflet@1.9.4/dist/leaflet.js"></script>
     <style>
-        body { font-family: 'Prompt', sans-serif; background: #0f172a; color: #1e293b; min-height: 100dvh; overflow-x: clip; }
+        body { font-family: 'Prompt', sans-serif; background: #0f172a; color: #1e293b; min-height: 100vh; min-height: 100dvh; overflow-x: clip; }
+        #outageRadarMap { min-height: 360px; height: 54vh; height: 54dvh; }
+        @media (min-width: 640px) { #outageRadarMap { height: 480px; } }
         .leaflet-container img, .leaflet-container svg { max-width: none !important; max-height: none !important; }
         @keyframes radarSweep {
             0% { transform: scale(0.45); opacity: 0.9; }
@@ -23,7 +25,7 @@
             animation: radarSweep 1.9s ease-out infinite; pointer-events: none;
         }
         .zone-today-pulse { animation: zoneBlink 2s ease-in-out infinite; }
-        @keyframes zoneBlink { 0%, 100% { fill-opacity: 0.22; } 50% { fill-opacity: 0.40; } }
+        @keyframes zoneBlink { 0%, 100% { fill-opacity: 0.26; } 50% { fill-opacity: 0.44; } }
     </style>
 </head>
 <body class="bg-slate-100 flex flex-col min-h-[100dvh]">
@@ -38,11 +40,12 @@
                     <p class="text-[11px] text-purple-200">การไฟฟ้าส่วนภูมิภาค (แตะบนแผนที่ หรือกดเช็กพิกัด GPS ปัจจุบัน)</p>
                 </div>
             </div>
-            <div class="flex items-center gap-2">
-                <select id="branchSelect" onchange="onBranchChange(this.value)" class="px-2.5 py-1.5 rounded-xl bg-white/15 text-white border border-white/25 text-xs font-bold focus:outline-none">
+            <div class="flex flex-wrap items-center gap-2">
+                <select id="branchSelect" aria-label="เลือกการไฟฟ้าสาขา" onchange="onBranchChange(this.value)" class="px-2.5 py-1.5 rounded-xl bg-white/15 text-white border border-white/25 text-xs font-bold focus:outline-none">
                     <option value="กฟส.บึง" class="bg-white text-slate-900">🏢 กฟส.บึง</option>
                 </select>
                 <button type="button" onclick="loadOutagePlans(true)" class="bg-white/15 hover:bg-white/25 px-2.5 py-1.5 rounded-xl text-xs font-bold border border-white/20">🔄 รีเฟรช</button>
+                <button type="button" id="btnOpenExternalBrowserHdr" onclick="openInExternalBrowser()" class="hidden bg-emerald-500/25 hover:bg-emerald-500/40 text-emerald-100 px-2.5 py-1.5 rounded-xl text-xs font-bold border border-emerald-300/40">🌐 เปิดในเบราว์เซอร์หลัก</button>
             </div>
         </div>
     </header>
@@ -107,15 +110,20 @@
 
     <script src="pea-idb-store.js?v=211"></script>
     <script>
-        // เชื่อมต่อผ่าน Server Proxy (/api/public-radar) เพื่อเลี่ยงข้อจำกัด CORS และซ่อนลิงก์หลังบ้าน 100%
+        // รองรับทั้ง Server Proxy (/api/public-radar) และการดึงตรงจาก Google Apps Script (สำหรับ GitHub Pages / Static Host / LINE In-App Browser)
         const PUBLIC_RADAR_PROXY_URL = './api/public-radar';
+        const FALLBACK_CLOUD_API_URL = 'https://script.google.com/macros/s/AKfycbzLEIlMtJ2u9U8XsSCAbta_Df2mmhzlNN-O2ZKrxH4RiN8-DTyw8bIIn2PCzl9eokpI/exec';
         const NEAR_EDGE_BUFFER_METERS = 120;
         const AUTO_REFRESH_IDLE_MS = 5 * 60 * 1000;
         const TH_MONTHS = ['ม.ค.','ก.พ.','มี.ค.','เม.ย.','พ.ค.','มิ.ย.','ก.ค.','ส.ค.','ก.ย.','ต.ค.','พ.ย.','ธ.ค.'];
         const TH_DAYS = ['อา.','จ.','อ.','พ.','พฤ.','ศ.','ส.'];
+        const IS_LINE_IN_APP_BROWSER = /\bLine\//i.test(navigator.userAgent || '');
 
-        let activeApiUrl = '';
+        let proxyAvailability = (/\.github\.io$/i.test(location.hostname) || location.protocol === 'file:') ? 'unavailable' : 'unknown';
+        let customSessionGasUrl = '';
+        const learnedGroupNodeUrls = new Map();
         let activeGroup = 'กฟส.บึง';
+        let pendingFocusPlanId = '';
         let allPlans = [];
         let hasLoadedPlansSuccess = false;
         let isFetchingPlans = false;
@@ -138,9 +146,19 @@
                 .replace(/'/g, '&#39;');
         }
 
+        function isValidGasExecUrl(urlStr) {
+            const s = String(urlStr || '').trim();
+            return /^https:\/\/script\.google\.com\/(?:a\/macros\/[^\/]+\/|macros\/)s\/[A-Za-z0-9_-]+\/exec(?:\?.*)?$/i.test(s);
+        }
+
+        function cleanGasBaseUrl(urlStr) {
+            const s = String(urlStr || '').trim();
+            return isValidGasExecUrl(s) ? s.split('?')[0] : '';
+        }
+
         function safeDecodeParam(val) {
             let s = String(val || '').trim();
-            for (let i = 0; i < 2; i++) {
+            for (let i = 0; i < 3; i++) {
                 if (!/%[0-9A-Fa-f]{2}/.test(s)) break;
                 try {
                     const dec = decodeURIComponent(s);
@@ -152,9 +170,13 @@
         }
 
         function normalizeBranchName(raw) {
-            let g = safeDecodeParam(raw).replace(/[\r\n\t]+/g, ' ').trim().replace(/\s+/g, ' ');
+            let g = safeDecodeParam(raw)
+                .replace(/[\u200B-\u200D\uFEFF\r\n\t]+/g, ' ')
+                .replace(/^[(\[{"'“”‘’\s]+|[)\]}"'“”‘’\s,;!]+$/g, '')
+                .trim()
+                .replace(/\s+/g, ' ');
             if (!g || g.toLowerCase() === 'admin' || g.toUpperCase() === 'all' || g === '__ADMIN_ALL__') return 'กฟส.บึง';
-            if (/[()[\]{}<>\\\/]/.test(g) || /^\d+$/.test(g)) return 'กฟส.บึง';
+            if (/[<>{}\\/]/.test(g) || /^\d+$/.test(g)) return 'กฟส.บึง';
             g = g.replace(/^(กฟ[ก-ฮ]{1,2})\.\s+/, '$1.')
                  .replace(/^(กฟ[สฟจตอยภผกนฉ])\s+/, '$1.')
                  .replace(/^(กฟ[สฟจตอยภผกนฉ])(?![.\s]|[ก-ฮ]\.|$)/, '$1.');
@@ -162,8 +184,20 @@
         }
 
         function buildSafeBranchUrlQuery(grp) {
-            const clean = normalizeBranchName(grp);
-            return /[?\s&#=%+]/.test(clean) ? encodeURIComponent(clean) : clean;
+            return encodeURIComponent(normalizeBranchName(grp));
+        }
+
+        function openInExternalBrowser() {
+            try {
+                const target = new URL(window.location.href);
+                target.searchParams.set('g', normalizeBranchName(activeGroup));
+                if (lastCheckedLatLon) {
+                    target.searchParams.set('lat', lastCheckedLatLon[0].toFixed(6));
+                    target.searchParams.set('lon', lastCheckedLatLon[1].toFixed(6));
+                }
+                target.searchParams.set('openExternalBrowser', '1');
+                window.location.href = target.href;
+            } catch (e) {}
         }
 
         function fmtTimeSlot(ts) {
@@ -185,13 +219,17 @@
             }
         }
 
-        function showNoticeInBox(titleTxt, subTxt = '') {
+        function showNoticeInBox(titleTxt, subTxt = '', showExternalBtn = false) {
             const box = document.getElementById('radarResultBox');
             if (!box) return;
             box.classList.remove('hidden');
-            box.className = 'rounded-2xl p-3.5 border-2 border-amber-400 bg-amber-50 text-amber-950 space-y-1';
+            box.className = 'rounded-2xl p-3.5 border-2 border-amber-400 bg-amber-50 text-amber-950 space-y-1.5';
+            const extBtnHtml = showExternalBtn
+                ? `<div class="pt-1"><button type="button" onclick="openInExternalBrowser()" class="bg-indigo-600 hover:bg-indigo-700 text-white font-extrabold px-3 py-1.5 rounded-xl text-[11px] shadow">🌐 เปิดหน้านี้ใน Safari / Chrome</button></div>`
+                : '';
             box.innerHTML = `<div class="font-extrabold text-xs sm:text-sm text-amber-900">${escHtml(titleTxt)}</div>` +
-                (subTxt ? `<div class="text-[11px] text-amber-800">${escHtml(subTxt)}</div>` : '');
+                (subTxt ? `<div class="text-[11px] text-amber-800">${escHtml(subTxt)}</div>` : '') +
+                extBtnHtml;
         }
 
         function getTodayIsoBkk() {
@@ -270,7 +308,9 @@
 
         function isRawPmShardRecord(p) {
             if (!p || typeof p !== 'object') return false;
-            return ('oz' in p) || ('pbn' in p) || ('pbp' in p) || ('ownerGroup' in p) || ('category' in p) || ('notifyDaysBefore' in p) || ('alertMode' in p) || ('eqg22' in p) || ('eqg115' in p);
+            // ข้อมูลสาธารณะจาก getPublicOutages จะส่งฟิลด์ zone มาให้แล้ว (พร้อม category แต่ไม่มี pub/oz) จึงไม่ใช่ Raw Shard ภายใน
+            if (p.zone || p.outageZone) return false;
+            return ('oz' in p) || ('pbn' in p) || ('pbp' in p) || ('ownerGroup' in p) || ('notifyDaysBefore' in p) || ('alertMode' in p) || ('eqg22' in p) || ('eqg115' in p);
         }
 
         // สกัดเฉพาะข้อมูลสำหรับประชาชน (ไม่ดึง p.note ที่เป็นโน้ตภายในของช่าง และกรองรายการที่ลบ/เสร็จสิ้น/ไม่เปิดสาธารณะออกเสมอ)
@@ -389,10 +429,16 @@
                     detail: p.pubPlaces || p.pbp || '',
                     zone: p.oz
                 }));
+                const sanitized = sanitizePlanList(matched);
+                const activeUpcoming = sanitized.filter(p => calcDaysFromToday(p.date) >= 0 && p.zone);
+                // ป้องกันแคชเก่าที่ไม่มีโซนไฟดับปัจจุบันไปทับการแจ้งเตือนเมื่อออนไลน์แล้วเชื่อมต่อคลาวด์ไม่สำเร็จ
+                if (activeUpcoming.length === 0 && navigator.onLine !== false) {
+                    return null;
+                }
                 return {
                     group: normTarget,
                     groups: Array.from(groupsSet),
-                    plans: sanitizePlanList(matched),
+                    plans: sanitized,
                     isOfflineFallback: true
                 };
             } catch (e) {
@@ -450,8 +496,209 @@
             return { inside: false, edgeMeters: Infinity };
         }
 
-        async function discoverPublicApiUrl() {
-            return PUBLIC_RADAR_PROXY_URL.replace(/\/+$/, '');
+        function resolveDirectGasUrlForBranch(branchName) {
+            const cleanGrp = normalizeBranchName(branchName);
+            const learned = learnedGroupNodeUrls.get(cleanGrp);
+            if (learned && isValidGasExecUrl(learned)) return learned;
+
+            if (customSessionGasUrl && isValidGasExecUrl(customSessionGasUrl)) {
+                return customSessionGasUrl;
+            }
+
+            try {
+                const rawMap = localStorage.getItem('elec_group_nodes_route_map') || localStorage.getItem('elec_group_nodes_map');
+                if (rawMap) {
+                    const parsedMap = JSON.parse(rawMap);
+                    const wUrl = cleanGasBaseUrl(parsedMap?.[cleanGrp]?.customWebAppUrl);
+                    if (wUrl) return wUrl;
+                }
+            } catch (e) {}
+
+            try {
+                const customMaster = cleanGasBaseUrl(localStorage.getItem('elec_cloud_user_api_url'));
+                if (customMaster) return customMaster;
+            } catch (e) {}
+
+            return FALLBACK_CLOUD_API_URL;
+        }
+
+        function extractCloudPayloadPlans(data, targetGroup) {
+            if (!data || typeof data !== 'object' || data.status === 'error') return null;
+            const normTarget = normalizeBranchName(data.group || targetGroup);
+            const groupsSet = new Set([normTarget]);
+            if (Array.isArray(data.groups)) {
+                data.groups.forEach(g => { if (g) groupsSet.add(normalizeBranchName(g)); });
+            }
+            if (Array.isArray(data.plans)) {
+                return { group: normTarget, groups: Array.from(groupsSet), plans: data.plans };
+            }
+            // รองรับกรณีโหนด GAS รุ่นที่คืนค่าผ่าน TECH_LOC_REGISTRY -> pmPlansMap
+            if (Array.isArray(data.jobs)) {
+                const locReg = data.jobs.find(j => j && j.jobType === 'tech_loc');
+                const techLocs = locReg?.techLocations;
+                if (techLocs && typeof techLocs === 'object') {
+                    const prefix = '__PM_SCHEDULE__';
+                    const extracted = [];
+                    Object.keys(techLocs).forEach(k => {
+                        if (!k.startsWith(prefix)) return;
+                        const shardGrp = normalizeBranchName(k.slice(prefix.length));
+                        groupsSet.add(shardGrp);
+                        if (shardGrp !== normTarget) return;
+                        const mapObj = techLocs[k]?.pmPlansMap;
+                        if (mapObj && typeof mapObj === 'object') {
+                            Object.values(mapObj).forEach(p => {
+                                if (!p || p.pmDeleted) return;
+                                const isPub = (p.pub === true || p.pub === 1 || p.pub === '1' || p.pub === 'true');
+                                if (isPub && p.oz && String(p.status || '').toLowerCase() !== 'done') {
+                                    extracted.push(p);
+                                }
+                            });
+                        }
+                    });
+                    return { group: normTarget, groups: Array.from(groupsSet), plans: extracted };
+                }
+            }
+            return null;
+        }
+
+        async function fetchJsonWithAbort(url, initOpts, timeoutMs, parentSignal) {
+            const ctrl = typeof AbortController !== 'undefined' ? new AbortController() : null;
+            const onParentAbort = () => { try { ctrl?.abort(); } catch (e) {} };
+            if (parentSignal && ctrl) {
+                if (parentSignal.aborted) ctrl.abort();
+                else parentSignal.addEventListener('abort', onParentAbort, { once: true });
+            }
+            const timer = ctrl ? setTimeout(() => ctrl.abort(), timeoutMs) : null;
+            try {
+                const res = await fetch(url, { ...initOpts, signal: ctrl ? ctrl.signal : undefined });
+                if (!res.ok) {
+                    const err = new Error(`HTTP ${res.status}`);
+                    err.httpStatus = res.status;
+                    throw err;
+                }
+                const text = await res.text();
+                try {
+                    return JSON.parse(text);
+                } catch (parseErr) {
+                    const err = new Error('Non-JSON response');
+                    err.nonJson = true;
+                    throw err;
+                }
+            } finally {
+                if (timer) clearTimeout(timer);
+                if (parentSignal) parentSignal.removeEventListener?.('abort', onParentAbort);
+            }
+        }
+
+        async function fetchPublicOutagesSmart(reqGroup, forceFresh, outerSignal) {
+            const bust = `&_t=${Date.now()}`;
+            // 1) ลองเรียกผ่าน Server Proxy (/api/public-radar) ก่อนหากโฮสต์รองรับ Backend
+            if (proxyAvailability !== 'unavailable') {
+                try {
+                    const proxyBase = PUBLIC_RADAR_PROXY_URL.replace(/\/+$/, '');
+                    const sep = proxyBase.includes('?') ? '&' : '?';
+                    const pData = await fetchJsonWithAbort(
+                        `${proxyBase}${sep}action=getPublicOutages&group=${encodeURIComponent(reqGroup)}${forceFresh ? bust : ''}`,
+                        { cache: 'no-store' },
+                        5500,
+                        outerSignal
+                    );
+                    const normalized = extractCloudPayloadPlans(pData, reqGroup);
+                    if (normalized) {
+                        proxyAvailability = 'available';
+                        return normalized;
+                    }
+                    proxyAvailability = 'unavailable';
+                } catch (proxyErr) {
+                    if (outerSignal?.aborted) throw proxyErr;
+                    if (proxyAvailability === 'unknown' || proxyErr?.httpStatus === 404 || proxyErr?.httpStatus === 405 || proxyErr?.nonJson) {
+                        proxyAvailability = 'unavailable';
+                    }
+                }
+            }
+
+            // 2) ดึงตรงจาก Google Apps Script Web App พร้อมรองรับ Multi-Node wrongNode Redirect อัตโนมัติ
+            let gasUrl = resolveDirectGasUrlForBranch(reqGroup);
+            for (let hop = 0; hop < 3; hop++) {
+                try {
+                    const sep = gasUrl.includes('?') ? '&' : '?';
+                    const gData = await fetchJsonWithAbort(
+                        `${gasUrl}${sep}action=getPublicOutages&group=${encodeURIComponent(reqGroup)}${bust}`,
+                        { method: 'GET', redirect: 'follow' },
+                        11500,
+                        outerSignal
+                    );
+                    if (gData?.wrongNode === true && isValidGasExecUrl(gData.targetApiUrl)) {
+                        const nextUrl = cleanGasBaseUrl(gData.targetApiUrl);
+                        if (nextUrl && nextUrl !== gasUrl) {
+                            learnedGroupNodeUrls.set(normalizeBranchName(reqGroup), nextUrl);
+                            gasUrl = nextUrl;
+                            continue;
+                        }
+                    }
+                    const normalized = extractCloudPayloadPlans(gData, reqGroup);
+                    if (normalized) return normalized;
+                    throw new Error(gData?.message || 'Invalid GAS payload');
+                } catch (gasErr) {
+                    if (outerSignal?.aborted) throw gasErr;
+                    if (gasUrl !== FALLBACK_CLOUD_API_URL) {
+                        learnedGroupNodeUrls.delete(normalizeBranchName(reqGroup));
+                        gasUrl = FALLBACK_CLOUD_API_URL;
+                        continue;
+                    }
+                    throw gasErr;
+                }
+            }
+            throw new Error('Failed to load outage plans');
+        }
+
+        async function resolveShortUrlSmart(fullShortUrl, reqGroup, outerSignal) {
+            if (proxyAvailability !== 'unavailable') {
+                try {
+                    const proxyBase = PUBLIC_RADAR_PROXY_URL.replace(/\/+$/, '');
+                    const pRes = await fetchJsonWithAbort(
+                        proxyBase,
+                        {
+                            method: 'POST',
+                            headers: { 'Content-Type': 'text/plain;charset=utf-8' },
+                            body: JSON.stringify({ action: 'resolveShortUrl', group: reqGroup, url: fullShortUrl })
+                        },
+                        7500,
+                        outerSignal
+                    );
+                    if (pRes && (pRes.lat !== undefined || pRes.resolvedUrl || pRes.rateLimited)) {
+                        proxyAvailability = 'available';
+                        return pRes;
+                    }
+                } catch (e) {
+                    if (outerSignal?.aborted) throw e;
+                }
+            }
+
+            let gasUrl = resolveDirectGasUrlForBranch(reqGroup);
+            for (let hop = 0; hop < 2; hop++) {
+                const gRes = await fetchJsonWithAbort(
+                    gasUrl,
+                    {
+                        method: 'POST',
+                        redirect: 'follow',
+                        headers: { 'Content-Type': 'text/plain;charset=utf-8' },
+                        body: JSON.stringify({ action: 'resolveShortUrl', group: reqGroup, url: fullShortUrl })
+                    },
+                    9500,
+                    outerSignal
+                );
+                if (gRes?.wrongNode === true && isValidGasExecUrl(gRes.targetApiUrl)) {
+                    const nextUrl = cleanGasBaseUrl(gRes.targetApiUrl);
+                    if (nextUrl && nextUrl !== gasUrl) {
+                        learnedGroupNodeUrls.set(normalizeBranchName(reqGroup), nextUrl);
+                        gasUrl = nextUrl;
+                        continue;
+                    }
+                }
+                return gRes;
+            }
+            return null;
         }
 
         function ensureLeafletLoaded() {
@@ -514,6 +761,19 @@
             return { stroke: '#7c3aed', fill: '#8b5cf6', badgeCls: 'bg-violet-600 text-white', tag: `🗓️ อีก ${daysLeft} วัน`, cls: '' };
         }
 
+        function getZoneCentroidLatLon(z) {
+            if (!z) return null;
+            if (z.t === 'c' && Array.isArray(z.c) && z.c.length >= 2) {
+                return [Number(z.c[0]), Number(z.c[1])];
+            }
+            if (z.t === 'p' && Array.isArray(z.p) && z.p.length >= 3) {
+                let sumLat = 0, sumLon = 0;
+                z.p.forEach(pt => { sumLat += Number(pt[0]); sumLon += Number(pt[1]); });
+                return [sumLat / z.p.length, sumLon / z.p.length];
+            }
+            return null;
+        }
+
         function renderRadarZonesAndList() {
             lastRenderedDayIso = getTodayIsoBkk();
             if (zonesLayer) zonesLayer.clearLayers();
@@ -533,17 +793,33 @@
                     if (z.t !== 'c' && z.t !== 'p') return;
                     const dLeft = calcDaysFromToday(p.date), th = getZoneTheme(dLeft);
                     const opts = {
-                        color: th.stroke, weight: 2.8, fillColor: th.fill,
-                        fillOpacity: dLeft === 0 ? 0.28 : 0.20,
+                        color: th.stroke, weight: 3.4, fillColor: th.fill,
+                        fillOpacity: dLeft === 0 ? 0.34 : 0.26,
                         className: th.cls, bubblingMouseEvents: false
                     };
                     try {
+                        const popupHtml = `<div style="font-family:'Prompt',sans-serif;min-width:190px;max-height:190px;overflow-y:auto;" class="space-y-1 text-xs pr-0.5"><span class="inline-block px-2 py-0.5 rounded-full text-[10px] font-extrabold ${th.badgeCls}">${th.tag}</span><div class="font-extrabold text-slate-900 text-sm pt-0.5">${escHtml(p.title)}</div><div class="text-blue-700 font-bold">🗓️ ${escHtml(formatThaiDate(p.date))} (${escHtml(fmtTimeSlot(p.timeSlot))})</div>${p.detail ? `<div class="text-slate-600 leading-relaxed">🏘️ ${escHtml(p.detail)}</div>` : ''}</div>`;
                         const lyr = z.t === 'c' ? L.circle(z.c, { ...opts, radius: z.r }) : L.polygon(z.p, opts);
-                        lyr.bindPopup(`<div style="font-family:'Prompt',sans-serif;min-width:225px;max-height:200px;overflow-y:auto;" class="space-y-1 text-xs pr-0.5"><span class="inline-block px-2 py-0.5 rounded-full text-[10px] font-extrabold ${th.badgeCls}">${th.tag}</span><div class="font-extrabold text-slate-900 text-sm pt-0.5">${escHtml(p.title)}</div><div class="text-blue-700 font-bold">🗓️ ${escHtml(formatThaiDate(p.date))} (${escHtml(fmtTimeSlot(p.timeSlot))})</div>${p.detail ? `<div class="text-slate-600 leading-relaxed">🏘️ ${escHtml(p.detail)}</div>` : ''}</div>`, { maxWidth: 295 });
+                        lyr.bindPopup(popupHtml, { maxWidth: 245, autoPanPaddingTopLeft: [52, 16], autoPanPaddingBottomRight: [16, 44] });
                         // ป้องกัน Leaflet เปิด Popup โซนซ้อนชนกับบอลลูนหมุดบ้าน 🏠 เมื่อแตะตรวจพิกัดบนโซนโดยตรง (แต่ยังสั่ง openPopup จากการ์ดรายการได้ปกติ)
                         if (lyr._openPopup) lyr.off('click', lyr._openPopup, lyr);
                         lyr.on('click', ev => { if (ev.latlng) inspectUserCoordinate(ev.latlng.lat, ev.latlng.lng, false, true); });
                         lyr.addTo(zonesLayer);
+
+                        // ปักหมุดสัญลักษณ์ ⚡ กลางพื้นที่ไฟดับเพื่อให้มองเห็นตำแหน่งชัดเจนทันทีแม้เปิดผ่านจอเล็กใน LINE
+                        const centroid = getZoneCentroidLatLon(z);
+                        if (centroid && !isNaN(centroid[0]) && !isNaN(centroid[1])) {
+                            const pinIcon = L.divIcon({
+                                className: '',
+                                html: `<div title="${escHtml(p.title)}" style="display:inline-flex;align-items:center;justify-content:center;width:26px;height:26px;border-radius:9999px;background:${th.stroke};color:#fff;border:2.5px solid #fff;box-shadow:0 2px 8px rgba(0,0,0,0.45);font-size:13px;font-weight:800;">⚡</div>`,
+                                iconSize: [26, 26],
+                                iconAnchor: [13, 13]
+                            });
+                            const badgeMarker = L.marker(centroid, { icon: pinIcon, zIndexOffset: dLeft === 0 ? 700 : 600 });
+                            badgeMarker.on('click', () => { lyr.openPopup(); });
+                            badgeMarker.addTo(zonesLayer);
+                        }
+
                         zoneLayersById[p.id] = lyr;
                     } catch (e) {}
                 });
@@ -568,6 +844,7 @@
             }
             const lyr = zoneLayersById[planId];
             if (!lyr) return;
+            try { map.invalidateSize({ pan: false }); } catch (e) {}
             document.getElementById('outageRadarMap')?.scrollIntoView({ behavior: 'smooth', block: 'nearest' });
             const bounds = typeof lyr.getBounds === 'function' ? lyr.getBounds() : null;
             if (bounds && bounds.isValid()) {
@@ -580,6 +857,7 @@
             if (!map || typeof L === 'undefined') return;
             const layers = Object.values(zoneLayersById);
             if (!layers.length) return;
+            try { map.invalidateSize({ pan: false }); } catch (e) {}
             const fg = L.featureGroup(layers);
             const bounds = fg.getBounds();
             if (bounds && bounds.isValid()) {
@@ -596,7 +874,7 @@
         function setUserMarkerPopupHtml(htmlContent, shouldOpen) {
             if (!userMarker) return;
             if (!userMarker.getPopup()) {
-                userMarker.bindPopup(htmlContent, { maxWidth: 295, autoPanPadding: [24, 24] });
+                userMarker.bindPopup(htmlContent, { maxWidth: 245, autoPanPaddingTopLeft: [52, 16], autoPanPaddingBottomRight: [16, 44] });
             } else {
                 userMarker.setPopupContent(htmlContent);
             }
@@ -666,7 +944,7 @@
                     const th = getZoneTheme(calcDaysFromToday(h.date));
                     return `<div class="pt-1.5 border-t border-rose-100 space-y-0.5"><span class="inline-block px-1.5 py-0.5 rounded-full text-[9.5px] font-extrabold ${th.badgeCls}">${th.tag}</span><div class="font-extrabold text-slate-900">${escHtml(h.title)}</div><div class="text-rose-700 font-bold">🗓️ ${escHtml(formatThaiDate(h.date))} (${escHtml(fmtTimeSlot(h.timeSlot))})</div>${h.detail ? `<div class="text-[11px] text-slate-600 leading-snug">🏘️ ${escHtml(h.detail)}</div>` : ''}</div>`;
                 }).join('');
-                setUserMarkerPopupHtml(`<div style="font-family:'Prompt',sans-serif;min-width:225px;max-height:190px;overflow-y:auto;" class="text-xs space-y-1.5 pr-0.5"><div class="font-extrabold text-rose-600">🚨 อยู่ในเขตแผนดับไฟ (${hits.length} รายการ)</div>${popRows}</div>`, openPinPopup);
+                setUserMarkerPopupHtml(`<div style="font-family:'Prompt',sans-serif;min-width:190px;max-height:185px;overflow-y:auto;" class="text-xs space-y-1.5 pr-0.5"><div class="font-extrabold text-rose-600">🚨 อยู่ในเขตแผนดับไฟ (${hits.length} รายการ)</div>${popRows}</div>`, openPinPopup);
             } else if (nearHits.length > 0) {
                 box.className = 'rounded-2xl p-3.5 border-2 border-amber-400 bg-amber-50 text-amber-950 space-y-1.5';
                 box.innerHTML = `<div class="font-extrabold text-sm text-amber-800">⚠️ อยู่ใกล้ขอบเขตแผนดับไฟ (ห่างแนวเขตเพียง ${nearHits[0].dist} เมตร)</div><p class="text-xs text-amber-900">อาจได้รับผลกระทบหากรับไฟต่อเนื่องจากหม้อแปลงชุดเดียวกัน:</p>` +
@@ -686,7 +964,11 @@
 
         function checkCurrentMobileGps() {
             if (!navigator.geolocation) {
-                showNoticeInBox('⚠️ เบราว์เซอร์ไม่รองรับการดึงพิกัด GPS', 'กรุณาเลื่อนแผนที่ดาวเทียมด้านล่าง แล้วแตะเลือกหลังคาบ้านของคุณโดยตรง');
+                showNoticeInBox(
+                    '⚠️ เบราว์เซอร์ไม่รองรับการดึงพิกัด GPS',
+                    'กรุณาเลื่อนแผนที่ดาวเทียมด้านล่าง แล้วแตะเลือกหลังคาบ้านของคุณโดยตรง',
+                    IS_LINE_IN_APP_BROWSER
+                );
                 return;
             }
             const btn = document.getElementById('btnCheckMyGps');
@@ -701,7 +983,8 @@
                     const isDenied = err && err.code === 1;
                     showNoticeInBox(
                         isDenied ? '⚠️ ยังไม่ได้อนุญาตสิทธิ์เข้าถึงตำแหน่ง GPS' : '⚠️ ไม่สามารถดึงพิกัด GPS จากเครื่องได้',
-                        'หากเปิดผ่านแอป LINE แนะนำกดเปิดด้วย Safari/Chrome หรือเลื่อนแผนที่ดาวเทียมด้านล่างแตะเลือกหลังคาบ้านของคุณโดยตรงได้เลยครับ'
+                        'หากเปิดผ่านแอป LINE กดปุ่มเปิดใน Safari/Chrome ด้านล่าง หรือเลื่อนแผนที่ดาวเทียมแตะเลือกหลังคาบ้านของคุณโดยตรงได้เลยครับ',
+                        IS_LINE_IN_APP_BROWSER
                     );
                 },
                 { enableHighAccuracy: true, timeout: 10000, maximumAge: 30000 }
@@ -776,56 +1059,46 @@
             // 2. ตรวจจับลิงก์สั้น Google Maps (ก่อนจับตัวเลขทั่วไป เพื่อไม่ให้เลขซอย/หมู่บ้านในแชท LINE มาแย่งจับคู่)
             const shortLinkMatch = raw.match(/(?:https?:\/\/)?(?:maps\.app\.goo\.gl|goo\.gl\/maps)\/[^\s"<>)\]]+/i);
             if (shortLinkMatch) {
-                if (!activeApiUrl) activeApiUrl = await discoverPublicApiUrl();
-                if (activeApiUrl) {
-                    const fullShortUrl = /^https?:\/\//i.test(shortLinkMatch[0]) ? shortLinkMatch[0] : `https://${shortLinkMatch[0]}`;
-                    const sBtn = document.getElementById('btnSearchManualCoord');
-                    if (sBtn) { sBtn.disabled = true; sBtn.textContent = '⏳...'; }
-                    const sCtrl = typeof AbortController !== 'undefined' ? new AbortController() : null;
-                    const sTimer = sCtrl ? setTimeout(() => sCtrl.abort(), 10000) : null;
-                    let networkFailed = false;
-                    try {
-                        const resp = await fetch(activeApiUrl, {
-                            method: 'POST',
-                            headers: { 'Content-Type': 'text/plain;charset=utf-8' },
-                            body: JSON.stringify({ action: 'resolveShortUrl', group: activeGroup, url: fullShortUrl }),
-                            signal: sCtrl ? sCtrl.signal : undefined
-                        });
-                        if (!resp.ok) throw new Error(`HTTP ${resp.status}`);
-                        const r = await resp.json();
-                        if (r && r.rateLimited) {
-                            showNoticeInBox('⏳ มีผู้ใช้งานแปลงลิงก์สั้นจำนวนมากในขณะนี้', r.message || 'กรุณาแตะเลือกจุดบนแผนที่ดาวเทียมโดยตรง หรือวางพิกัดตัวเลข Lat, Lon');
-                            return;
-                        }
-                        let pair = r ? normalizeThaiLatLonPair(r.lat, r.lon) : null;
-                        if (!pair && r) {
-                            const expandedUrl = r.resolvedUrl || r.finalUrl || r.locationUrl || r.url || '';
-                            if (expandedUrl) pair = extractCoordsFromDecodedString(expandedUrl, true);
-                        }
-                        if (pair) {
-                            inspectUserCoordinate(pair[0], pair[1], true, true);
-                            return;
-                        }
-                    } catch (e) {
-                        networkFailed = true;
-                    } finally {
-                        if (sTimer) clearTimeout(sTimer);
-                        if (sBtn) { sBtn.disabled = false; sBtn.textContent = 'ค้นหา'; }
+                const fullShortUrl = /^https?:\/\//i.test(shortLinkMatch[0]) ? shortLinkMatch[0] : `https://${shortLinkMatch[0]}`;
+                const sBtn = document.getElementById('btnSearchManualCoord');
+                if (sBtn) { sBtn.disabled = true; sBtn.textContent = '⏳...'; }
+                const sCtrl = typeof AbortController !== 'undefined' ? new AbortController() : null;
+                const sTimer = sCtrl ? setTimeout(() => sCtrl.abort(), 11000) : null;
+                let networkFailed = false;
+                try {
+                    const r = await resolveShortUrlSmart(fullShortUrl, activeGroup, sCtrl ? sCtrl.signal : undefined);
+                    if (r && r.rateLimited) {
+                        showNoticeInBox('⏳ มีผู้ใช้งานแปลงลิงก์สั้นจำนวนมากในขณะนี้', r.message || 'กรุณาแตะเลือกจุดบนแผนที่ดาวเทียมโดยตรง หรือวางพิกัดตัวเลข Lat, Lon');
+                        return;
                     }
-
-                    if (networkFailed) {
-                        showNoticeInBox(
-                            '⚠️ เชื่อมต่อเซิร์ฟเวอร์คลายลิงก์สั้นไม่สำเร็จในขณะนี้',
-                            'กรุณาตรวจสอบอินเทอร์เน็ตแล้วกด "ค้นหา" อีกครั้ง หรือเลื่อนแผนที่ดาวเทียมด้านล่างแตะเลือกหลังคาบ้านโดยตรงครับ'
-                        );
-                    } else {
-                        showNoticeInBox(
-                            'ℹ️ ลิงก์แผนที่นี้เป็นป้ายชื่อสถานที่ซึ่งไม่ได้ฝังตัวเลขพิกัดโดยตรง',
-                            'แนะนำเปิดลิงก์ในแอป Google Maps แตะค้างที่หลังคาบ้านเพื่อคัดลอกตัวเลขพิกัด (เช่น 13.1361, 101.0322) หรือแตะเลือกจุดบนแผนที่ด้านล่างได้เลยครับ'
-                        );
+                    let pair = r ? normalizeThaiLatLonPair(r.lat, r.lon) : null;
+                    if (!pair && r) {
+                        const expandedUrl = r.resolvedUrl || r.finalUrl || r.locationUrl || r.url || '';
+                        if (expandedUrl) pair = extractCoordsFromDecodedString(expandedUrl, true);
                     }
-                    return;
+                    if (pair) {
+                        inspectUserCoordinate(pair[0], pair[1], true, true);
+                        return;
+                    }
+                } catch (e) {
+                    networkFailed = true;
+                } finally {
+                    if (sTimer) clearTimeout(sTimer);
+                    if (sBtn) { sBtn.disabled = false; sBtn.textContent = 'ค้นหา'; }
                 }
+
+                if (networkFailed) {
+                    showNoticeInBox(
+                        '⚠️ เชื่อมต่อเซิร์ฟเวอร์คลายลิงก์สั้นไม่สำเร็จในขณะนี้',
+                        'กรุณาตรวจสอบอินเทอร์เน็ตแล้วกด "ค้นหา" อีกครั้ง หรือเลื่อนแผนที่ดาวเทียมด้านล่างแตะเลือกหลังคาบ้านโดยตรงครับ'
+                    );
+                } else {
+                    showNoticeInBox(
+                        'ℹ️ ลิงก์แผนที่นี้เป็นป้ายชื่อสถานที่ซึ่งไม่ได้ฝังตัวเลขพิกัดโดยตรง',
+                        'แนะนำเปิดลิงก์ในแอป Google Maps แตะค้างที่หลังคาบ้านเพื่อคัดลอกตัวเลขพิกัด (เช่น 13.1361, 101.0322) หรือแตะเลือกจุดบนแผนที่ด้านล่างได้เลยครับ'
+                    );
+                }
+                return;
             }
 
             // 3. พิกัดทศนิยมทั่วไป (เช่น 13.1361, 101.0322)
@@ -886,12 +1159,9 @@
             }
 
             const ctrl = typeof AbortController !== 'undefined' ? new AbortController() : null;
-            const timer = ctrl ? setTimeout(() => ctrl.abort(), 12000) : null;
+            const timer = ctrl ? setTimeout(() => ctrl.abort(), 16000) : null;
 
             try {
-                if (!activeApiUrl) activeApiUrl = await discoverPublicApiUrl();
-                if (seq !== currentLoadSeq) return;
-
                 const reqGroup = activeGroup;
                 const navType = performance.getEntriesByType?.('navigation')?.[0]?.type;
                 const cacheKey = `pea_pub_plans_${getTodayIsoBkk()}_${reqGroup}`;
@@ -902,7 +1172,7 @@
                         const cached = sessionStorage.getItem(cacheKey);
                         if (cached) {
                             const parsed = JSON.parse(cached);
-                            if (Date.now() - parsed.ts < 45000) {
+                            if (parsed?.data && !parsed.data.isOfflineFallback && Date.now() - parsed.ts < 45000) {
                                 applyLoadedData(parsed.data, silentBackground);
                                 overlay.classList.add('hidden');
                                 return;
@@ -911,16 +1181,8 @@
                     } catch (e) {}
                 }
 
-                const sep = activeApiUrl.includes('?') ? '&' : '?';
-                const bustParam = forceFresh ? `&_t=${Date.now()}` : '';
-                const res = await fetch(`${activeApiUrl}${sep}action=getPublicOutages&group=${encodeURIComponent(reqGroup)}${bustParam}`, {
-                    cache: 'no-store',
-                    signal: ctrl ? ctrl.signal : undefined
-                });
-                if (!res.ok) throw new Error(`HTTP ${res.status}`);
-                const data = await res.json();
+                const data = await fetchPublicOutagesSmart(reqGroup, forceFresh, ctrl ? ctrl.signal : undefined);
                 if (seq !== currentLoadSeq) return;
-                if (!data || data.status === 'error') throw new Error(data?.message || 'Server error');
 
                 try { sessionStorage.setItem(cacheKey, JSON.stringify({ ts: Date.now(), data })); } catch (e) {}
                 applyLoadedData(data, silentBackground);
@@ -968,13 +1230,25 @@
                 : `อัปเดตล่าสุด: ${timeStr}`;
 
             renderRadarZonesAndList();
+
+            const targetPlanId = pendingFocusPlanId;
+            if (targetPlanId) pendingFocusPlanId = '';
+
             if (lastCheckedLatLon) {
-                inspectUserCoordinate(lastCheckedLatLon[0], lastCheckedLatLon[1], false, !branchJustChanged && !isSilentRefresh);
+                inspectUserCoordinate(lastCheckedLatLon[0], lastCheckedLatLon[1], !isSilentRefresh && !branchJustChanged, !branchJustChanged && !isSilentRefresh);
                 if (branchJustChanged && Object.keys(zoneLayersById).length > 0) {
                     fitAllZonesOnMap();
                 }
-            } else if (!isSilentRefresh && Object.keys(zoneLayersById).length > 0) {
-                fitAllZonesOnMap();
+            } else if (targetPlanId && zoneLayersById[targetPlanId]) {
+                focusSingleZone(targetPlanId);
+            } else if (!isSilentRefresh) {
+                const zoneIds = Object.keys(zoneLayersById);
+                if (zoneIds.length > 0) {
+                    fitAllZonesOnMap();
+                    if (zoneIds.length === 1) {
+                        try { zoneLayersById[zoneIds[0]]?.openPopup(); } catch (e) {}
+                    }
+                }
             }
             branchJustChanged = false;
         }
@@ -997,20 +1271,77 @@
             }
         }
 
-        (async function bootstrapRadarApp() {
-            try { localStorage.removeItem('pea_pub_outage_api_v1'); } catch (e) {}
+        function parseStartupUrlParameters() {
             const urlObj = new URL(window.location.href);
-            const gParam = (urlObj.searchParams.get('g') || urlObj.searchParams.get('group') || '').trim();
+            const mergedParams = new URLSearchParams(urlObj.search);
+
+            // รองรับพารามิเตอร์ที่ถูกห่อใน liff.state เมื่อเปิดลิงก์ผ่านระบบ LINE LIFF
+            const liffState = mergedParams.get('liff.state');
+            if (liffState) {
+                const decodedLiff = safeDecodeParam(liffState);
+                const qIdx = decodedLiff.indexOf('?');
+                const liffQuery = qIdx >= 0 ? decodedLiff.slice(qIdx + 1) : decodedLiff.replace(/^[\/?]+/, '');
+                const innerParams = new URLSearchParams(liffQuery);
+                innerParams.forEach((v, k) => {
+                    if (!mergedParams.has(k) || !String(mergedParams.get(k) || '').trim()) {
+                        mergedParams.set(k, v);
+                    }
+                });
+            }
+
+            const gParam = (mergedParams.get('g') || mergedParams.get('group') || mergedParams.get('branch') || '').trim();
             if (gParam) {
                 activeGroup = normalizeBranchName(gParam);
                 const sel = document.getElementById('branchSelect');
                 if (sel) sel.innerHTML = `<option value="${escHtml(activeGroup)}" class="bg-white text-slate-900" selected>🏢 ${escHtml(activeGroup)}</option>`;
             }
+
+            const pParam = safeDecodeParam(mergedParams.get('p') || mergedParams.get('plan') || mergedParams.get('id') || '');
+            if (pParam && pParam !== '__FORM_DRAFT__') {
+                pendingFocusPlanId = pParam;
+            }
+
+            const rawApi = safeDecodeParam(mergedParams.get('api') || mergedParams.get('u') || '');
+            if (isValidGasExecUrl(rawApi)) {
+                customSessionGasUrl = cleanGasBaseUrl(rawApi);
+            }
+
+            let startupCoords = null;
+            const latParam = mergedParams.get('lat');
+            const lonParam = mergedParams.get('lon') ?? mergedParams.get('lng');
+            if (latParam && lonParam) {
+                startupCoords = normalizeThaiLatLonPair(latParam, lonParam);
+            }
+            if (!startupCoords) {
+                const qParam = mergedParams.get('q') || mergedParams.get('coord') || mergedParams.get('ll') || '';
+                if (qParam) startupCoords = extractCoordsFromDecodedString(qParam, true);
+            }
+            if (startupCoords) {
+                lastCheckedLatLon = startupCoords;
+                const inp = document.getElementById('manualCoordInput');
+                if (inp && !inp.value) inp.value = `${startupCoords[0].toFixed(6)}, ${startupCoords[1].toFixed(6)}`;
+            }
+
             if (urlObj.searchParams.has('s') || urlObj.searchParams.has('u') || urlObj.searchParams.has('api')) {
                 try {
-                    window.history.replaceState(null, '', `${urlObj.pathname}?g=${buildSafeBranchUrlQuery(activeGroup)}`);
+                    const cleanQs = new URLSearchParams();
+                    cleanQs.set('g', normalizeBranchName(activeGroup));
+                    if (pendingFocusPlanId) cleanQs.set('p', pendingFocusPlanId);
+                    if (startupCoords) {
+                        cleanQs.set('lat', startupCoords[0].toFixed(6));
+                        cleanQs.set('lon', startupCoords[1].toFixed(6));
+                    }
+                    window.history.replaceState(null, '', `${urlObj.pathname}?${cleanQs.toString()}`);
                 } catch (e) {}
             }
+        }
+
+        (async function bootstrapRadarApp() {
+            try { localStorage.removeItem('pea_pub_outage_api_v1'); } catch (e) {}
+            if (IS_LINE_IN_APP_BROWSER) {
+                document.getElementById('btnOpenExternalBrowserHdr')?.classList.remove('hidden');
+            }
+            parseStartupUrlParameters();
 
             const isInternalSubframe = (function () {
                 if (window.self === window.top) return false;
@@ -1060,6 +1391,7 @@
 
             document.addEventListener('visibilitychange', handleWakeOrDayRollover);
             window.addEventListener('focus', handleWakeOrDayRollover);
+            window.addEventListener('online', () => { if (!isFetchingPlans) loadOutagePlans(true, hasLoadedPlansSuccess); });
             setInterval(() => {
                 if (!document.hidden && lastRenderedDayIso && getTodayIsoBkk() !== lastRenderedDayIso) {
                     handleWakeOrDayRollover();
