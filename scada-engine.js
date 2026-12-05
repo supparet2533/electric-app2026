@@ -4734,7 +4734,15 @@
                 ? `<div class="scada-sim-edge-btn mt-1.5 p-2 rounded-xl bg-purple-950 border border-purple-400"><button type="button" onclick="simulateEdgePowerToggle('${sFromId}',${edgeIdx})" class="w-full py-1.5 px-2.5 rounded-lg font-extrabold text-[11px] ${entry.off ? 'bg-emerald-500 text-slate-950' : 'bg-amber-400 text-slate-950'}">🧪 ${entry.off ? 'ซ้อมต่อสายไฟช่วงนี้คืน' : 'ซ้อมปลดสายไฟช่วงนี้'}</button></div>`
                 : '';
 
-            const makeEdgePopupHtml = (clickLLOpt = null) => `<div style="font-family:'Prompt',sans-serif;min-width:250px;" class="space-y-1.5 text-xs"><div class="flex justify-between items-center gap-1"><span class="px-2 py-0.5 rounded font-extrabold text-white text-[10px]" style="background:${escapeHtmlStr(eState.energized ? eState.color : eState.savedColor)}">${escapeHtmlStr(headerCircuitTitle)}</span>${stBdg}</div><div class="font-bold text-slate-800">${escapeHtmlStr(fromPin.name)} ➔ ${escapeHtmlStr(toPin.name)}</div>${srcTxt}${genAlertHtml}<div class="text-[11px] text-slate-600 flex flex-wrap items-center justify-between gap-1 bg-slate-50 px-2 py-1 rounded-lg border border-slate-200"><span>${isUg ? '╍ UG.' : '⎯ OH'} ${edge.lb ? `• <b>${escapeHtmlStr(edge.lb)}</b>` : ''}</span><span class="font-bold text-teal-800">📏 ท่อนนี้: ${escapeHtmlStr(distLabel)}</span></div>${buildEdgeRelayDistanceHtml(entry, eState, clickLLOpt)}${simEdgeHtml}<div class="scada-edit-only pt-1.5 border-t border-slate-200 grid grid-cols-2 gap-1"><button type="button" onclick="startInteractiveWireMove('${sFromId}', ${edgeIdx})" class="col-span-2 bg-gradient-to-r from-sky-600 to-cyan-600 text-white py-1.5 px-2 rounded-lg font-extrabold text-[10px]">✋ จับขยับ / ดัดแนวสายไฟเส้นนี้</button><button type="button" onclick="openScadaColorPaletteModal('edge', '${sFromId}', ${edgeIdx})" class="col-span-2 bg-gradient-to-r from-indigo-600 to-purple-600 text-white py-1.5 px-2 rounded-lg font-extrabold text-[10px]">🎨 เปลี่ยนสีสายไฟ (แยกจากสีหมุด)</button><button type="button" onclick="cycleScadaEdgeJumpLayer('${sFromId}', ${edgeIdx})" class="bg-teal-50 text-teal-800 border border-teal-200 py-1 px-2 rounded-lg font-bold text-[10px]">⌒ ชั้น: ${lMode}</button><button type="button" onclick="flipScadaEdgeJumpDir('${sFromId}', ${edgeIdx})" class="bg-teal-50 text-teal-800 border border-teal-200 py-1 px-2 rounded-lg font-bold text-[10px]">🔄 กลับโค้ง</button><button type="button" onclick="createTTapOnScadaEdge('${sFromId}', ${edgeIdx})" class="col-span-2 bg-indigo-50 text-indigo-700 border border-indigo-200 py-1 px-2 rounded-lg font-bold text-[10px]">✂️ แทปสาย (T-Tap) / แยกวงจรตรงนี้</button><button type="button" onclick="toggleScadaEdgePower('${sFromId}', ${edgeIdx})" class="bg-slate-100 text-slate-800 py-1 px-2 rounded-lg font-bold text-[10px]">${entry.off ? '⚡ ต่อสายคืน' : '🔌 จำลองปลดสาย'}</button><button type="button" onclick="toggleScadaEdgeUgStyle('${sFromId}', ${edgeIdx})" class="bg-sky-50 text-sky-800 py-1 px-2 rounded-lg font-bold text-[10px]">🔄 OH / UG.</button><button type="button" onclick="cycleScadaEdgeSide('${sFromId}', ${edgeIdx})" class="bg-emerald-50 text-emerald-800 py-1 px-2 rounded-lg font-bold text-[10px]">↔️ สลับฝั่งขนาน (${Math.abs(laneOffset) > 0.3 ? `${laneOffset.toFixed(1)}px` : 'กลาง'})</button><button type="button" onclick="straightenScadaEdge('${sFromId}', ${edgeIdx})" class="bg-amber-50 text-amber-800 py-1 px-2 rounded-lg font-bold text-[10px]">📐 เส้นตรง</button><button type="button" onclick="deleteScadaEdge('${sFromId}', ${edgeIdx})" class="col-span-2 bg-rose-50 text-rose-600 py-1 px-2 rounded-lg font-bold text-[10px]">🗑️ ลบเส้นสายไฟช่วงนี้</button></div></div>`;
+            const makeEdgePopupHtml = (clickLLOpt = null) => {
+                const flisrLatArg = clickLLOpt && isFinite(clickLLOpt.lat) ? Number(clickLLOpt.lat.toFixed(6)) : 'null';
+                const flisrLonArg = clickLLOpt && isFinite(clickLLOpt.lng) ? Number(clickLLOpt.lng.toFixed(6)) : 'null';
+                const cleanFlisrFd = (eState.energized && eState.primarySource?.feeder && eState.primarySource.feeder !== '-')
+                    ? eState.primarySource.feeder
+                    : (eFdNorm || '');
+                const flisrBtnHtml = `<button type="button" onclick="window.openTieAdvisorForScadaEdge?.('${sFromId}',${edgeIdx},'${escScadaJsAttr(toPin.id)}','${escScadaJsAttr(cleanFlisrFd)}',${flisrLatArg},${flisrLonArg})" class="w-full py-1.5 px-2.5 rounded-lg bg-teal-700 hover:bg-teal-600 text-white font-extrabold text-[11px] shadow-sm">🔀 วางแผนปลดกั้น &amp; สับพ่วงช่วงสายนี้ (FLISR)</button>`;
+                return `<div style="font-family:'Prompt',sans-serif;min-width:250px;" class="space-y-1.5 text-xs"><div class="flex justify-between items-center gap-1"><span class="px-2 py-0.5 rounded font-extrabold text-white text-[10px]" style="background:${escapeHtmlStr(eState.energized ? eState.color : eState.savedColor)}">${escapeHtmlStr(headerCircuitTitle)}</span>${stBdg}</div><div class="font-bold text-slate-800">${escapeHtmlStr(fromPin.name)} ➔ ${escapeHtmlStr(toPin.name)}</div>${srcTxt}${genAlertHtml}<div class="text-[11px] text-slate-600 flex flex-wrap items-center justify-between gap-1 bg-slate-50 px-2 py-1 rounded-lg border border-slate-200"><span>${isUg ? '╍ UG.' : '⎯ OH'} ${edge.lb ? `• <b>${escapeHtmlStr(edge.lb)}</b>` : ''}</span><span class="font-bold text-teal-800">📏 ท่อนนี้: ${escapeHtmlStr(distLabel)}</span></div>${buildEdgeRelayDistanceHtml(entry, eState, clickLLOpt)}${flisrBtnHtml}${simEdgeHtml}<div class="scada-edit-only pt-1.5 border-t border-slate-200 grid grid-cols-2 gap-1"><button type="button" onclick="startInteractiveWireMove('${sFromId}', ${edgeIdx})" class="col-span-2 bg-gradient-to-r from-sky-600 to-cyan-600 text-white py-1.5 px-2 rounded-lg font-extrabold text-[10px]">✋ จับขยับ / ดัดแนวสายไฟเส้นนี้</button><button type="button" onclick="openScadaColorPaletteModal('edge', '${sFromId}', ${edgeIdx})" class="col-span-2 bg-gradient-to-r from-indigo-600 to-purple-600 text-white py-1.5 px-2 rounded-lg font-extrabold text-[10px]">🎨 เปลี่ยนสีสายไฟ (แยกจากสีหมุด)</button><button type="button" onclick="cycleScadaEdgeJumpLayer('${sFromId}', ${edgeIdx})" class="bg-teal-50 text-teal-800 border border-teal-200 py-1 px-2 rounded-lg font-bold text-[10px]">⌒ ชั้น: ${lMode}</button><button type="button" onclick="flipScadaEdgeJumpDir('${sFromId}', ${edgeIdx})" class="bg-teal-50 text-teal-800 border border-teal-200 py-1 px-2 rounded-lg font-bold text-[10px]">🔄 กลับโค้ง</button><button type="button" onclick="createTTapOnScadaEdge('${sFromId}', ${edgeIdx})" class="col-span-2 bg-indigo-50 text-indigo-700 border border-indigo-200 py-1 px-2 rounded-lg font-bold text-[10px]">✂️ แทปสาย (T-Tap) / แยกวงจรตรงนี้</button><button type="button" onclick="toggleScadaEdgePower('${sFromId}', ${edgeIdx})" class="bg-slate-100 text-slate-800 py-1 px-2 rounded-lg font-bold text-[10px]">${entry.off ? '⚡ ต่อสายคืน' : '🔌 จำลองปลดสาย'}</button><button type="button" onclick="toggleScadaEdgeUgStyle('${sFromId}', ${edgeIdx})" class="bg-sky-50 text-sky-800 py-1 px-2 rounded-lg font-bold text-[10px]">🔄 OH / UG.</button><button type="button" onclick="cycleScadaEdgeSide('${sFromId}', ${edgeIdx})" class="bg-emerald-50 text-emerald-800 py-1 px-2 rounded-lg font-bold text-[10px]">↔️ สลับฝั่งขนาน (${Math.abs(laneOffset) > 0.3 ? `${laneOffset.toFixed(1)}px` : 'กลาง'})</button><button type="button" onclick="straightenScadaEdge('${sFromId}', ${edgeIdx})" class="bg-amber-50 text-amber-800 py-1 px-2 rounded-lg font-bold text-[10px]">📐 เส้นตรง</button><button type="button" onclick="deleteScadaEdge('${sFromId}', ${edgeIdx})" class="col-span-2 bg-rose-50 text-rose-600 py-1 px-2 rounded-lg font-bold text-[10px]">🗑️ ลบเส้นสายไฟช่วงนี้</button></div></div>`;
+            };
 
             const hit = L.polyline(finalLL, { ...rOpt, pane: 'scadaUnifiedLinesPane', color: '#000', weight: 18, opacity: 0, interactive: true }).addTo(unifiedLinesLayer);
             if (enableDesktopHover) {
@@ -6713,6 +6721,41 @@
         openScadaSimPlanModal, closeScadaSimPlanModal, rebuildScadaSimPlanText, copyScadaSimPlanToClipboard, shareScadaSimPlanToLine
     });
 
+    window.__peaScadaGetRenderedEdgesSnapshot = () => {
+        const list = [];
+        if (scadaSettings.showLines && cachedTopology?.edgesList?.length) {
+            const hasRenderedMap = renderedEdgePathsMap.size > 0;
+            cachedTopology.edgesList.forEach(entry => {
+                const eState = cachedTopology.edgeStates?.get(entry.edgeKey);
+                if (!hasRenderedMap && scadaSettings.feederFilter !== 'ALL' && normFd(entry.edge?.fd) !== normFd(scadaSettings.feederFilter) && normFd(eState?.primarySource?.feeder) !== normFd(scadaSettings.feederFilter)) {
+                    return;
+                }
+                const pts = hasRenderedMap
+                    ? renderedEdgePathsMap.get(entry.edgeKey)
+                    : (entry.fromPin && entry.toPin
+                        ? [[Number(entry.fromPin.lat), Number(entry.fromPin.lon)], ...(entry.edge?.w || []), [Number(entry.toPin.lat), Number(entry.toPin.lon)]]
+                        : null);
+                if (!pts || pts.length < 2) return;
+                list.push({
+                    rawEdgeKey: entry.edgeKey,
+                    fromId: entry.fromId,
+                    toId: entry.toId,
+                    edgeIdx: entry.edgeIdx,
+                    fd: normFd(entry.edge?.fd) || normFd(eState?.primarySource?.feeder) || '',
+                    liveFeeder: normFd(eState?.primarySource?.feeder) || '',
+                    off: Boolean(entry.off),
+                    energized: Boolean(eState?.energized),
+                    pts
+                });
+            });
+        }
+        return {
+            feederFilter: scadaSettings.feederFilter || 'ALL',
+            showLines: Boolean(scadaSettings.showLines),
+            edges: list
+        };
+    };
+
     window.__peascadaTestHooks = {
         isValidCalendarYmd,
         normalizeDueDateIso,
@@ -6736,6 +6779,7 @@
         commitWireWaypoints,
         syncLiveCloudLotoIntoActiveSim,
         safeLocalStorageSet,
+        getRenderedEdgesSnapshot: window.__peaScadaGetRenderedEdgesSnapshot,
         getInternalState: () => ({
             labeledPlaces,
             deletedLabeledMap,
