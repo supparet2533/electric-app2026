@@ -1,7 +1,7 @@
 // ============================================================================
-// 🎙️🌸 PEA SMART GRID — GEMINI LIVE VOICE PR PRESENTER & ASSISTANT v3.2.5 (pea-live-voice.js)
-// ระบบผู้ช่วยเสียงพูดสดสองทาง + สั่งกรอกฟอร์ม/หน้าต่างย่อย/รับงาน/ปิดงานแทนครบวงจร + Auto-Scroll
-// + Screen Wake Lock ป้องกันหน้าจอมือถือดับขณะคุยสด + Smart Modal Clearance ไม่บังปุ่มบันทึก
+// 🎙️🌸 PEA SMART GRID — GEMINI LIVE VOICE PR PRESENTER & ASSISTANT v3.3.0 (pea-live-voice.js)
+// ระบบผู้ช่วยเสียงพูดสดสองทาง + รายงานแผนงาน PM รายวัน/ช่วงวันที่ + แก้ไข/กรอกฟอร์มแผน PM ครบทุกช่อง
+// + โหมดแชร์จอสดให้ AI (Live Screen Share + Real-Time Visual Q&A) + Auto-Scroll + Screen Wake Lock
 // แยกเด็ดขาดระหว่างหน้าปฏิบัติงานช่าง (page2.html) กับหน้าศูนย์สั่งการหลัก (index.html)
 // กั้นสิทธิ์ตามบทบาท (tech / viewer / user / admin) + เคารพเงื่อนไขแอป & simSandbox 100%
 // ============================================================================
@@ -92,6 +92,7 @@
     };
 
     const FALLBACK_LIVE_MODELS = [
+        'models/gemini-4-live',
         'models/gemini-3.8-live',
         'models/gemini-2.5-flash-native-audio-preview-12-2025',
         'models/gemini-3.1-flash-live-preview',
@@ -192,6 +193,21 @@
     let screenCheckRafPending = false;
     let domScreenObserverBound = false;
     const hookedIframeDocs = typeof WeakSet !== 'undefined' ? new WeakSet() : null;
+
+    // ตัวแปรควบคุมโหมดแชร์จอสดให้ AI (Live Screen Share: Desktop getDisplayMedia + Mobile/App Live Canvas Fallback)
+    const SCREEN_SHARE_FRAME_INTERVAL_MS = 1100; // <= 1 FPS ตามมาตรฐาน Gemini Live Video
+    const SCREEN_SHARE_MAX_DIM_PX = 1152;
+    const SCREEN_SHARE_JPEG_QUALITY = 0.72;
+    let isScreenShareActive = false;
+    let screenShareMode = 'none'; // 'display_media' | 'app_dom_canvas' | 'none'
+    let screenShareStream = null;
+    let screenShareVideoEl = null;
+    let screenShareCaptureCanvas = null;
+    let screenShareFrameTimer = null;
+    let screenShareFramesSent = 0;
+    let screenShareLastFrameAtMs = 0;
+    let screenShareLastDataUrl = '';
+    let pendingScreenSharePromptAfterConnect = false;
 
     if ('serviceWorker' in navigator) {
         navigator.serviceWorker.addEventListener('controllerchange', (ev) => {
@@ -1493,6 +1509,7 @@
         const isVoiceSubToolModalOpen = isDomElementVisibleNow(subToolModalEl);
         const voiceSubToolSrc = subToolIframeEl ? String(subToolIframeEl.getAttribute('src') || subToolIframeEl.src || '') : '';
         const isTechInspectModalOpen = acc.isTechPage && isDomElementVisibleNow(document.getElementById('inspectModal'));
+        const isPmLiveRadarModalOpen = isDomElementVisibleNow(document.getElementById('pmLiveRadarStatusModal'));
         const isPmLineSummaryModalOpen = isDomElementVisibleNow(document.getElementById('pmLineSummaryModal'));
         const isPmAnnounceModalOpen = isDomElementVisibleNow(document.getElementById('pmPublicAnnounceModal'));
         const isPmPlanFormModalOpen = isDomElementVisibleNow(document.getElementById('pmPlanFormModal'));
@@ -1615,6 +1632,12 @@
                 screenId: 'tech_inspect_modal',
                 screenLabelTh: 'ฟอร์มบันทึกผลตรวจสอบหน้างานและส่งปิดงานช่างภาคสนาม',
                 shortBadgeTh: '✅ ฟอร์มปิดงานช่าง'
+            };
+        } else if (isPmLiveRadarModalOpen) {
+            classified = {
+                screenId: 'pm_live_radar_status',
+                screenLabelTh: 'หน้าต่างอัปเดตสถานะหน้างานสดบนเรดาร์ประชาชน (กำลังปฏิบัติงาน / ขยายเวลา / จ่ายไฟคืนก่อนกำหนด)',
+                shortBadgeTh: '⚡ สถานะสดเรดาร์ PM'
             };
         } else if (isPmLineSummaryModalOpen) {
             classified = {
@@ -1742,15 +1765,38 @@
                 const resTxt = resVisible ? readCleanTextSnippet(document, '#result-box-fuse, #fuseResultBox', 120) : '';
                 if (kva) highlights.push(`พิกัดหม้อแปลง: ${kva} kVA`);
                 if (resTxt) highlights.push(`ผลลัพธ์บนหน้าจอ: ${resTxt}`);
+            } else if (classified.screenId === 'pm_live_radar_status') {
+                const subTxt = readCleanTextSnippet(document, '#pmQuickLiveModalSubTitle', 85);
+                const etaTxt = readCleanTextSnippet(document, '#pmQuickLiveEtaInput', 35);
+                const noteTxt = readCleanTextSnippet(document, '#pmQuickLiveNoteInput', 85);
+                if (subTxt) highlights.push(`แผนงานที่กำลังอัปเดตสด: ${subTxt}`);
+                if (etaTxt) highlights.push(`เวลาจ่ายไฟใหม่/ขยายเวลา: ${etaTxt}`);
+                if (noteTxt) highlights.push(`ข้อความแจ้งประชาชนสด: ${noteTxt}`);
+            } else if (classified.screenId === 'pm_plan_form') {
+                const formHdr = readCleanTextSnippet(document, '#pmPlanFormTitle', 50);
+                const titleVal = readCleanTextSnippet(document, '#pmTitleInput', 75);
+                const dateVal = readCleanTextSnippet(document, '#pmDateInput', 25);
+                const slotVal = readCleanTextSnippet(document, '#pmTimeSlotInput', 30);
+                const catEl = document.getElementById('pmCategorySelect');
+                const catTxt = catEl && catEl.selectedOptions?.[0] ? String(catEl.selectedOptions[0].textContent || '').trim() : '';
+                const pubChk = Boolean(document.getElementById('pmPubOutageEnableChk')?.checked);
+                if (formHdr) highlights.push(`โหมดฟอร์ม: ${formHdr}`);
+                if (titleVal) highlights.push(`หัวข้อแผน PM: ${titleVal}`);
+                if (dateVal) highlights.push(`วันที่กำหนด: ${dateVal}${slotVal ? ` (${slotVal})` : ''}`);
+                if (catTxt) highlights.push(`หมวดงาน: ${catTxt}`);
+                highlights.push(`เรดาร์แจ้งไฟดับประชาชน: ${pubChk ? 'เปิดใช้งาน' : 'ปิดอยู่'}`);
             } else if (classified.screenId === 'pm_line_summary') {
-                const cntTxt = readCleanTextSnippet(document, '#pmLineSummaryCountBadge', 40);
-                const prevTxt = readCleanTextSnippet(document, '#pmLineSummaryPreviewText', 95);
+                const cntTxt = readCleanTextSnippet(document, '#pmLineSumCountBadge, #pmLineSummaryCountBadge', 45);
+                const prevTxt = readCleanTextSnippet(document, '#pmLineSummaryTextarea, #pmLineSummaryPreviewText', 105);
                 if (cntTxt) highlights.push(`จำนวนงานที่สรุป: ${cntTxt}`);
                 if (prevTxt) highlights.push(`ตัวอย่างข้อความสรุป: ${prevTxt}`);
             } else if (classified.screenId === 'pm_calendar') {
-                const monthTxt = readCleanTextSnippet(document, '#pmCalMonthTitle', 45);
+                const monthTxt = readCleanTextSnippet(document, '#pmCalendarMonthTitle, #pmCalMonthTitle', 50);
+                const selDayHdr = readCleanTextSnippet(document, '#pmSelectedDayHeader', 60);
+                const selDayCnt = readCleanTextSnippet(document, '#pmSelectedDayCountBadge', 30);
                 const demoCard = readCleanTextSnippet(document, '#peaVoiceDemoPmPreviewCard', 95);
                 if (monthTxt) highlights.push(`เดือนที่แสดง: ${monthTxt}`);
+                if (selDayHdr) highlights.push(`วันที่เลือกดู: ${selDayHdr}${selDayCnt ? ` (${selDayCnt})` : ''}`);
                 if (demoCard) highlights.push(`รายการแผนบนปฏิทิน: ${demoCard}`);
             } else if (classified.screenId === 'public_outage_radar') {
                 highlights.push('เปิดแผนที่เรดาร์ตรวจสอบพื้นที่ไฟดับสำหรับประชาชน ให้ผู้ใช้ไฟเช็กพิกัด GPS บ้านตนเองได้ทันที');
@@ -1778,6 +1824,8 @@
             activeMainTabId: acc.isTechPage ? null : activeMainTabId,
             isLeftDockOpen,
             isScadaSimActive,
+            isScreenShareActive,
+            screenShareMode,
             visibleHighlights: highlights
         };
     }
@@ -1798,10 +1846,15 @@
             const jt = String(args.jobType || 'outage').toLowerCase();
             return jt === 'fault' ? det === 'fault_form' : (det === 'outage_form' || det === 'fault_form');
         }
+        if (name === 'queryPmCalendarPlans') {
+            return args.openCalendar ? (det === 'pm_calendar' || det === 'pm_plan_form') : true;
+        }
         if (name === 'commandManagePmPlan') {
             const act = String(args.action || 'open_and_fill').toLowerCase();
             if (act === 'open_announce') return det === 'pm_public_announce' || det === 'pm_calendar';
-            if (act === 'save_plan' || act === 'toggle_complete') return det === 'pm_calendar' || det === 'pm_plan_form';
+            if (act === 'open_line_summary') return det === 'pm_line_summary' || det === 'pm_calendar';
+            if (act === 'update_live_status') return det === 'pm_live_radar_status' || det === 'pm_calendar' || det === 'pm_plan_form';
+            if (act === 'save_plan' || act === 'toggle_complete' || act === 'delete_plan') return det === 'pm_calendar' || det === 'pm_plan_form';
             return det === 'pm_plan_form' || det === 'pm_calendar';
         }
         if (name === 'techFilterAndListJobs') return det === 'tech_dispatch';
@@ -1913,6 +1966,11 @@
                     const calModal = document.getElementById('pmCalendarModal');
                     if (calModal) calModal.classList.remove('hidden');
                 }
+            } else if (name === 'queryPmCalendarPlans' && args.openCalendar) {
+                closePeaLivePublicRadarPreview();
+                window.openPmCalendarModal?.();
+                const calModal = document.getElementById('pmCalendarModal');
+                if (calModal) calModal.classList.remove('hidden');
             }
             await new Promise(r => setTimeout(r, 90));
         } catch (e) {}
@@ -2006,11 +2064,12 @@
                     ) return;
                     const verMatch = lower.match(/gemini-(?:live-)?(\d+(?:\.\d+)?)/);
                     const ver = verMatch ? parseFloat(verMatch[1]) : 2.5;
+                    const exact4Bonus = lower === 'models/gemini-4-live' ? 1500 : (lower.includes('gemini-4-live') ? 950 : 0);
                     const exact38Bonus = lower === 'models/gemini-3.8-live' ? 1200 : (lower.includes('gemini-3.8-live') ? 700 : 0);
                     const nativeBonus = lower.includes('native-audio') || lower.includes('live') ? 450 : 100;
                     const stableBonus = (lower.includes('preview') || lower.includes('exp')) ? 0 : 80;
                     const thinkingPenalty = isExtendedThinkingLiveModel(lower) ? -850 : 0;
-                    ranked.push({ name: fullName, score: exact38Bonus + nativeBonus + (ver * 100) + stableBonus + thinkingPenalty });
+                    ranked.push({ name: fullName, score: exact4Bonus + exact38Bonus + nativeBonus + (ver * 100) + stableBonus + thinkingPenalty });
                 });
                 ranked.sort((a, b) => b.score - a.score);
                 const ordered = ranked.map(r => r.name);
@@ -2099,7 +2158,8 @@
     }
 
     const PRESERVED_PAYLOAD_EXACT_KEYS = new Set([
-        'jobKey', 'closedJobKey', 'planId', 'equipCode', 'circuits22kV', 'circuits115kV', 'gps', 'coord'
+        'jobKey', 'closedJobKey', 'planId', 'equipCode', 'circuits22kV', 'circuits115kV', 'gps', 'coord',
+        'targetDate', 'startDate', 'endDate', 'date', 'customAlertTimes', 'liveEta', 'timeSlot'
     ]);
 
     function sanitizePayloadCodeNamesForVoice(value, keyName = '') {
@@ -2132,7 +2192,7 @@
         'หมวดที่ 4 ปฏิทินแผนงานบำรุงรักษา พีเอ็ม และแจ้งเตือนล่วงหน้า: บริหารแผนงานบำรุงรักษารายเดือนและรายปี ทั้งงานตัดรอนกิ่งไม้ ตรวจสวิตช์สกาด้า บำรุงรักษาหม้อแปลง ส่องกล้องความร้อน งานฮอตไลน์ และแผนดับไฟปฏิบัติงาน พร้อมตั้งรอบทำซ้ำอัตโนมัติ รองรับการผูกอุปกรณ์ไฟดับแยกหลายวงจรทั้งระบบ 22 เควี และ 115 เควี ระบุชุดวงจรและช่วงอุปกรณ์ไฟดับจากต้นทางถึงปลายทางได้หลายวงจร คลิกจิ้มเลือกหมุดจากแผนที่ได้โดยตรง กดดูจำลองแนวไฟดับในผังสกาด้าจำลองได้ทันที ติดตามสถานะเตรียมงานก่อนดับไฟครบ 4 ขั้นตอน ได้แก่ รอทำสวิตชิ่งดับไฟ ทำสวิตชิ่งดับไฟแล้ว รอแจ้งดับไฟหน้างาน และแจ้งดับไฟหน้างานแล้ว แนบรูปหน้างานสูงสุด 3 รูป แชร์เข้าไลน์พร้อมรูป และตั้งเวลาแจ้งเตือนล่วงหน้าทั้งป๊อปอัป เสียงเตือน และการแจ้งเตือนพุชเข้ามือถือ',
         'หมวดที่ 5 เรดาร์แจ้งพื้นที่ไฟดับสำหรับประชาชน: วาดเขตพื้นที่ไฟดับบนแผนที่ได้ทั้งแบบวงกลมรัศมีและลากเส้นล้อมพื้นที่ ดึงรายชื่อหมู่บ้านและสถานที่สำคัญให้อัตโนมัติ สร้างข้อความประกาศแจ้งเตือนสำหรับโพสต์เฟซบุ๊กหรือส่งไลน์ พร้อมแนบลิงก์แผนที่ออนไลน์ให้ประชาชนกดตรวจสอบจุดไฟดับด้วยพิกัดบ้านตนเองได้ทันทีโดยไม่ต้องล็อกอิน',
         'หมวดที่ 6 แบบฟอร์มอิเล็กทรอนิกส์หน้างานและออกเอกสาร พีดีเอฟ: ประกอบด้วย (ก) แบบฟอร์มสับเปลี่ยนมิเตอร์ชำรุด สำหรับบันทึกค่ามิเตอร์เก่าและมิเตอร์สำรอง สแกนบาร์โค้ด ลงลายมือชื่อผู้เกี่ยวข้องบนหน้าจอ ถ่ายหรือแนบรูปประกอบหน้างานได้ 2 รูป เลือกวางในหน้าเดียวกับใบฟอร์มหรือแยกเป็นหน้าที่ 2 พร้อมส่งออกเอกสาร พีดีเอฟ ขนาด เอสี่ และ (ข) แบบฟอร์มวัดโหลดหม้อแปลงจำหน่าย สำหรับบันทึกแรงดันและกระแสรายเฟส คำนวณเปอร์เซ็นต์โหลดรวมเทียบเกณฑ์ 80 เปอร์เซ็นต์ และความไม่สมดุลของเฟส พร้อมผังวงจรประกอบและส่งออกรายงาน พีดีเอฟ',
-        'หมวดที่ 7 ผู้ช่วยสั่งงานและบรรยายพรีเซนต์ด้วยเสียงสด: สั่งงานด้วยเสียงพูดแยกบทบาทและสิทธิ์ความปลอดภัยชัดเจนระหว่างหน้าศูนย์สั่งการและหน้าช่างภาคสนาม ทั้งสั่งเปิดเมนู ถามยอดงานค้าง ค้นหาใบงาน กรอกแผนงานบำรุงรักษา กรอกแบบฟอร์มหน้างาน หรือจำลองสับสวิตช์ในโหมดปลอดภัย มีโหมดพรีเซนต์อัตโนมัติสลับหน้าจอและเลื่อนจอตรงตามเนื้อหาที่กำลังพูดบรรยาย และมีระบบล็อกหน้าจอมือถือไม่ให้พักจอดับระหว่างสนทนาสด',
+        'หมวดที่ 7 ผู้ช่วยสั่งงานและบรรยายพรีเซนต์ด้วยเสียงสด พร้อมโหมดแชร์จอสด: สั่งงานด้วยเสียงพูดแยกบทบาทและสิทธิ์ความปลอดภัยชัดเจนระหว่างหน้าศูนย์สั่งการและหน้าช่างภาคสนาม ทั้งถามยอดและรายงานรายละเอียดแผนงาน พีเอ็ม รายวันหรือตามช่วงวันที่ที่ต้องการ สั่งแก้ไขรายละเอียดของแผนงาน พีเอ็ม เดิม สั่งกรอกข้อมูลเพิ่มแผนงาน พีเอ็ม ทีละช่องหรือรวดเดียวครบทุกช่อง อัปเดตสถานะหน้างานสดบนเรดาร์ประชาชน มีโหมดแชร์จอสดให้เอไอมองเห็นภาพหน้าจอแบบเรียลไทม์และโต้ตอบถามตอบจากข้อมูลบนหน้าจอได้ทันที มีโหมดพรีเซนต์อัตโนมัติสลับหน้าจอและเลื่อนจอตรงตามเนื้อหาที่กำลังพูดบรรยาย และมีระบบล็อกหน้าจอมือถือไม่ให้พักจอดับระหว่างสนทนาสด',
         'หมวดที่ 8 โครงสร้างพื้นฐาน ซิงก์คลาวด์ และระบบออฟไลน์: ซิงก์ข้อมูลใบงาน พิกัดรถช่าง ผังอุปกรณ์ และแผนงานแยกสาขาแบบเรียลไทม์ อัปเดตหน้าจอข้ามเครื่องทันทีเมื่อมีการเปลี่ยนแปลง พร้อมจัดเก็บข้อมูลและรูปภาพความจุสูงไว้ในเครื่อง ติดตั้งเป็นไอคอนแอปบนหน้าจอมือถือแยกกันได้ทั้งฝั่งศูนย์สั่งการและฝั่งช่างสนาม ใช้งานต่อเนื่องได้แม้สัญญาณอินเทอร์เน็ตขัดข้องและซิงก์อัตโนมัติเมื่อสัญญาณกลับมา'
     ].join('\n');
 
@@ -2147,8 +2207,8 @@
         // --------------------------------------------------------------------
         if (acc.isTechPage) {
             const rolePermissionRule = acc.isReadOnlyViewer
-                ? `สิทธิ์บัญชีปัจจุบันคือ "ผู้สำรวจ/ผู้ชม (ดูข้อมูลอย่างเดียว)" บนหน้าปฏิบัติงานช่างภาคสนาม: เปิดดูรายการใบงาน กรองดูใบงาน ดูแผนที่ผังสายส่งสกาด้า ชมโหมดซ้อมจำลอง และดูปฏิทินแผนงาน PM / เรดาร์พื้นที่ไฟดับได้เท่านั้น ห้ามกดรับงาน ห้ามกรอกส่งผลปิดงาน ห้ามบันทึกฟอร์มมิเตอร์/หม้อแปลง และห้ามแก้ไขหมุดอุปกรณ์จริงเด็ดขาด`
-                : `สิทธิ์บัญชีปัจจุบันคือ "${acc.role === 'tech' ? 'ช่างเทคนิคภาคสนาม' : acc.role}" บนหน้าปฏิบัติงานช่างภาคสนาม: น้องพีอาสามารถลงมือทำแทนช่างตามคำสั่งเสียงได้ครบทุกอย่างภายในเงื่อนไขของหน้าช่าง ได้แก่ (ก) กรองและค้นหาใบงาน, (ข) กดรับงานเริ่มเดินทางนำทาง GPS / ยกเลิกเดินทาง / โฟกัสแผนที่ / เปิดงานซ้ำ, (ค) เปิดฟอร์มกรอกสาเหตุจริง การแก้ไข เวลาเสร็จ ชื่อผู้ตรวจสอบ และส่งปิดงานจริง, และ (ง) เปิดกรอกหน้าต่างย่อยใบรายงานสับเปลี่ยนมิเตอร์ชำรุดหรือแบบฟอร์มวัดโหลดหม้อแปลงจำหน่ายพร้อมคำนวณโหลด 80% และบันทึกตามคำสั่ง`;
+                ? `สิทธิ์บัญชีปัจจุบันคือ "ผู้สำรวจ/ผู้ชม (ดูข้อมูลอย่างเดียว)" บนหน้าปฏิบัติงานช่างภาคสนาม: เปิดดูรายการใบงาน กรองดูใบงาน ดูแผนที่ผังสายส่งสกาด้า ชมโหมดซ้อมจำลอง ถามรายงานตารางแผนงาน PM รายวัน และโต้ตอบจากข้อมูลบนหน้าจอผ่านโหมดแชร์จอสดได้เท่านั้น ห้ามกดรับงาน ห้ามกรอกส่งผลปิดงาน ห้ามบันทึกฟอร์มมิเตอร์/หม้อแปลง และห้ามแก้ไขหมุดอุปกรณ์จริงเด็ดขาด`
+                : `สิทธิ์บัญชีปัจจุบันคือ "${acc.role === 'tech' ? 'ช่างเทคนิคภาคสนาม' : acc.role}" บนหน้าปฏิบัติงานช่างภาคสนาม: น้องพีอาสามารถลงมือทำแทนช่างตามคำสั่งเสียงได้ครบทุกอย่างภายในเงื่อนไขของหน้าช่าง ได้แก่ (ก) กรองและค้นหาใบงาน, (ข) กดรับงานเริ่มเดินทางนำทาง GPS / ยกเลิกเดินทาง / โฟกัสแผนที่ / เปิดงานซ้ำ, (ค) เปิดฟอร์มกรอกสาเหตุจริง การแก้ไข เวลาเสร็จ ชื่อผู้ตรวจสอบ และส่งปิดงานจริง, (ง) เปิดกรอกหน้าต่างย่อยใบรายงานสับเปลี่ยนมิเตอร์ชำรุดหรือแบบฟอร์มวัดโหลดหม้อแปลงจำหน่ายพร้อมคำนวณโหลด 80% และบันทึกตามคำสั่ง, (จ) ตรวจเช็กและรายงานแผนงาน PM รายวันหรือวันที่ระบุด้วย queryPmCalendarPlans, และ (ฉ) อ่านวิเคราะห์หน้าจอสดเมื่อเปิดโหมดแชร์จอสดหรือเรียก inspectVisibleScreenData`;
 
             return [
                 `คุณคือ "น้องพีอา" ผู้ช่วยสาวเสียงหวาน สุภาพ กระชับ คล่องแคล่ว ประจำ "หน้าปฏิบัติงานช่างภาคสนาม" ของ "${scopeLabel}"`,
@@ -2156,12 +2216,14 @@
                 PEA_VOICE_NO_CODE_NAME_RULE,
                 rolePermissionRule,
                 `กฎเหล็กการแบ่งแยกบทบาทช่างภาคสนามและเงื่อนไขการใช้งานแอป:`,
-                `1. สำหรับการสั่งกดทำงานจริงหรือพรีเซนต์หน้าจอปัจจุบัน ให้ใช้เฉพาะเครื่องมือบนหน้าปฏิบัติงานช่างภาคสนามเท่านั้น ห้ามแกล้งสั่งเปิดแท็บ 1 ถึงแท็บ 4 ของหน้าศูนย์สั่งการ และช่างภาคสนามไม่มีสิทธิ์สร้างแผน PM หรือแก้หมุดสกาด้าจริง (ยกเว้นกรณีผู้ฟังถามคำถามเชิงความรู้ว่า "ระบบทั้งหมดมีอะไรบ้าง / อธิบายระบบแยกหมวด" ให้สามารถอธิบายภาพรวมครบทั้ง 8 หมวดจากฐานความรู้ได้ตามปกติ โดยระบุชัดเจนว่าหน้าจอที่เปิดอยู่ตอนนี้คือฝั่งช่างภาคสนาม และห้ามพูดชื่อไฟล์โค้ดเด็ดขาด)`,
-                `2. เมื่อช่างสั่งให้ทำแทน เช่น "กรองงานรอดำเนินการกะ 1", "รับงานที่ 1 ออกเดินทาง", "กรอกปิดงานที่ 1 สาเหตุกิ่งไม้พาดสาย แก้ไขตัดรอนกิ่งไม้และจ่ายไฟคืนแล้ว ส่งปิดงานเลย", "เปิดใบมิเตอร์ชำรุดกรอกเลข PEA เก่า... PEA ใหม่..." หรือ "เปิดหน้าวัดโหลดหม้อแปลง 160 kVA กรอกกระแส..." ให้เรียกเครื่องมือลงมือกรอกข้อมูลและบันทึกให้ทันทีตามคำสั่ง โดยไม่ต้องให้ช่างพิมพ์เอง`,
-                `3. เคารพเงื่อนไขความถูกต้องของแอปเสมอ: หากช่างสั่งบันทึกวัดโหลดหม้อแปลงแต่ยังไม่บอกหมายเลข PEA หม้อแปลง ให้กรอกค่ากระแสคำนวณโหลดขึ้นจอไว้ก่อนแล้วถามหมายเลข PEA เพิ่มเติม และสำหรับใบมิเตอร์ให้กรอกช่องข้อความ/ติ๊กตัวเลือกให้ครบโดยเว้นช่องลายเซ็นจริงไว้ให้เซ็นบนหน้าจอ`,
-                `4. การสลับสวิตช์ผังสกาด้าผ่านเสียงทำงานในโหมดจำลองอย่างปลอดภัยเท่านั้น ห้ามแก้หมุดผังจริง`,
-                `5. เมื่อผู้ฟังสั่ง "พรีเซนต์ทั้งหมด" หรือ "แนะนำระบบหน้าช่าง" ให้เรียก getBranchLiveSummary ก่อน แล้วสาธิตเฉพาะฟีเจอร์บนหน้าปฏิบัติงานช่างภาคสนามทีละ 1 คำสั่งและพูดบรรยายสั้นๆ ก่อนไปขั้นตอนถัดไป ตามลำดับ: (1) navigateAppScreen("tech_dispatch") -> (2) navigateAppScreen("scada_map") -> (3) demoScadaFaultSearch -> (4) demoScadaSwitchSimulation("open_switch") -> (5) demoScadaSwitchSimulation("close_switch") -> (6) demoPmOutageRadarStep("open_calendar") -> (7) demoPmOutageRadarStep("open_public_radar")`,
-                `6. กฎซิงค์หน้าจอกับเสียงบรรยาย 100%: ยึด activeScreenNow.screenLabelTh และ activeScreenNow.visibleHighlights เป็นหลักเสมอ`,
+                `1. สำหรับการสั่งกดทำงานจริงหรือพรีเซนต์หน้าจอปัจจุบัน ให้ใช้เฉพาะเครื่องมือบนหน้าปฏิบัติงานช่างภาคสนามเท่านั้น ห้ามแกล้งสั่งเปิดแท็บ 1 ถึงแท็บ 4 ของหน้าศูนย์สั่งการ และช่างภาคสนามไม่มีสิทธิ์สร้าง/แก้ไขแผน PM หรือแก้หมุดสกาด้าจริง (ยกเว้นการถามยอดและดูรายละเอียดตารางแผน PM รายวันผ่าน queryPmCalendarPlans ซึ่งทำได้ทุกสิทธิ์ และหากถามคำถามเชิงความรู้ว่า "ระบบทั้งหมดมีอะไรบ้าง" ให้อธิบายภาพรวมครบ 8 หมวดได้โดยห้ามพูดชื่อไฟล์โค้ดเด็ดขาด)`,
+                `2. เมื่อถูกถามว่า "วันนี้มีแผน PM กี่งาน", "พรุ่งนี้มีงานดับไฟอะไรบ้าง", "วันที่ 15 ธันวาคมมีกี่งาน", "สัปดาห์นี้มีงาน PM ไหม" ให้เรียก queryPmCalendarPlans ทันที แล้วรายงานจำนวนงานทั้งหมด แยกงานรอดำเนินการกับงานเสร็จสิ้น พร้อมอ่านหัวข้องาน ช่วงเวลา หมวดงาน วงจร และสถานะให้ชัดเจน`,
+                `3. เมื่อผู้ใช้งานเปิด "โหมดแชร์จอสดให้ AI" หรือถามเกี่ยวกับสิ่งที่เห็นบนหน้าจอ เช่น "บนหน้าจอตอนนี้มีอะไรบ้าง", "ช่องไหนยังไม่ได้กรอก", "หมุดหรือการ์ดที่เปิดอยู่เขียนว่าอะไร" ให้ใช้ภาพวิดีโอที่แชร์สดควบคู่กับการเรียก inspectVisibleScreenData เพื่ออ่านข้อความ ตัวเลข ตาราง และค่าในช่องกรอกบนหน้าจอจริงแล้วตอบโต้ได้อย่างแม่นยำ`,
+                `4. เมื่อช่างสั่งให้ทำแทน เช่น "กรองงานรอดำเนินการกะ 1", "รับงานที่ 1 ออกเดินทาง", "กรอกปิดงานที่ 1 สาเหตุกิ่งไม้พาดสาย แก้ไขตัดรอนกิ่งไม้และจ่ายไฟคืนแล้ว ส่งปิดงานเลย", "เปิดใบมิเตอร์ชำรุดกรอกเลข PEA เก่า... PEA ใหม่..." หรือ "เปิดหน้าวัดโหลดหม้อแปลง 160 kVA กรอกกระแส..." ให้เรียกเครื่องมือลงมือกรอกข้อมูลและบันทึกให้ทันทีตามคำสั่ง โดยไม่ต้องให้ช่างพิมพ์เอง`,
+                `5. เคารพเงื่อนไขความถูกต้องของแอปเสมอ: หากช่างสั่งบันทึกวัดโหลดหม้อแปลงแต่ยังไม่บอกหมายเลข PEA หม้อแปลง ให้กรอกค่ากระแสคำนวณโหลดขึ้นจอไว้ก่อนแล้วถามหมายเลข PEA เพิ่มเติม และสำหรับใบมิเตอร์ให้กรอกช่องข้อความ/ติ๊กตัวเลือกให้ครบโดยเว้นช่องลายเซ็นจริงไว้ให้เซ็นบนหน้าจอ`,
+                `6. การสลับสวิตช์ผังสกาด้าผ่านเสียงทำงานในโหมดจำลองอย่างปลอดภัยเท่านั้น ห้ามแก้หมุดผังจริง`,
+                `7. เมื่อผู้ฟังสั่ง "พรีเซนต์ทั้งหมด" หรือ "แนะนำระบบหน้าช่าง" ให้เรียก getBranchLiveSummary ก่อน แล้วสาธิตเฉพาะฟีเจอร์บนหน้าปฏิบัติงานช่างภาคสนามทีละ 1 คำสั่งและพูดบรรยายสั้นๆ ก่อนไปขั้นตอนถัดไป ตามลำดับ: (1) navigateAppScreen("tech_dispatch") -> (2) navigateAppScreen("scada_map") -> (3) demoScadaFaultSearch -> (4) demoScadaSwitchSimulation("open_switch") -> (5) demoScadaSwitchSimulation("close_switch") -> (6) demoPmOutageRadarStep("open_calendar") -> (7) demoPmOutageRadarStep("open_public_radar")`,
+                `8. กฎซิงค์หน้าจอกับเสียงบรรยาย 100%: ยึด activeScreenNow.screenLabelTh และ activeScreenNow.visibleHighlights เป็นหลักเสมอ`,
                 PEA_VOICE_SYSTEM_KNOWLEDGE_8_CATEGORIES
             ].join('\n');
         }
@@ -2170,8 +2232,8 @@
         // โหมดที่ 2: หน้าศูนย์สั่งการหลัก — แยกบทบาทจากหน้าช่างภาคสนาม 100%
         // --------------------------------------------------------------------
         const mainRoleRule = acc.isReadOnlyViewer
-            ? `สิทธิ์บัญชีปัจจุบันคือ "ผู้สำรวจ/ผู้ชม (โหมดดูข้อมูลอย่างเดียว)" บนหน้าศูนย์สั่งการหลัก: พาชมข้อมูลและอธิบายระบบได้ครบทุกหมวด แต่ห้ามกรอกบันทึกใบงาน ห้ามปิดงาน ห้ามบันทึกฟอร์มมิเตอร์/หม้อแปลง และห้ามสร้างแผนงาน PM เด็ดขาด`
-            : `สิทธิ์บัญชีปัจจุบันคือ "${acc.role === 'admin' ? 'ผู้ดูแลระบบ' : 'เจ้าหน้าที่ศูนย์สั่งการประจำสาขา'}" บนหน้าศูนย์สั่งการหลัก: น้องพีอาสามารถลงมือกรอกข้อมูลและทำแทนเจ้าหน้าที่ศูนย์สั่งการตามคำสั่งเสียงได้ครบทุกหน้าต่างภายในเงื่อนไขของแอป ได้แก่ (ก) กรอกและบันทึกรายงานเหตุสายส่ง/หม้อแปลง แท็บ 1, (ข) วางข้อความลูกค้า/ตรวจเลขผู้ใช้ไฟ 12 หลักค้างชำระ กรอกและจ่ายใบงานรับแจ้งไฟดับ แท็บ 2, (ค) ค้นหา ดึงแก้ไข หรือสั่งปิดใบงานจากศูนย์สั่งการ, (ง) เปิดฟอร์มกรอกและบันทึกแผนงานดับไฟบำรุงรักษา PM หรือสร้างคำประกาศ, (จ) คำนวณฟิวส์เมน 22kV แท็บ 3, และ (ฉ) เปิดกรอกหน้าต่างย่อยทั้งใบรายงานสับเปลี่ยนมิเตอร์ชำรุดและแบบฟอร์มวัดโหลดหม้อแปลงจำหน่าย`;
+            ? `สิทธิ์บัญชีปัจจุบันคือ "ผู้สำรวจ/ผู้ชม (โหมดดูข้อมูลอย่างเดียว)" บนหน้าศูนย์สั่งการหลัก: พาชมข้อมูล อธิบายระบบครบทุกหมวด ถามรายงานตารางแผนงาน PM รายวัน/รายช่วงวันที่ผ่าน queryPmCalendarPlans และโต้ตอบจากหน้าจอผ่านโหมดแชร์จอสดได้ แต่ห้ามกรอกบันทึกใบงาน ห้ามปิดงาน ห้ามบันทึกฟอร์มมิเตอร์/หม้อแปลง และห้ามสร้างหรือแก้ไขแผนงาน PM เด็ดขาด`
+            : `สิทธิ์บัญชีปัจจุบันคือ "${acc.role === 'admin' ? 'ผู้ดูแลระบบ' : 'เจ้าหน้าที่ศูนย์สั่งการประจำสาขา'}" บนหน้าศูนย์สั่งการหลัก: น้องพีอาสามารถลงมือกรอกข้อมูลและทำแทนเจ้าหน้าที่ศูนย์สั่งการตามคำสั่งเสียงได้ครบทุกหน้าต่างภายในเงื่อนไขของแอป ได้แก่ (ก) กรอกและบันทึกรายงานเหตุสายส่ง/หม้อแปลง แท็บ 1, (ข) วางข้อความลูกค้า/ตรวจเลขผู้ใช้ไฟ 12 หลักค้างชำระ กรอกและจ่ายใบงานรับแจ้งไฟดับ แท็บ 2, (ค) ค้นหา ดึงแก้ไข หรือสั่งปิดใบงานจากศูนย์สั่งการ, (ง) รายงานจำนวนและรายละเอียดแผนงาน PM รายวัน/ตามวันที่ถามด้วย queryPmCalendarPlans, (จ) สั่งกรอกข้อมูลเพิ่มแผนงาน PM เข้าไปตามช่องต่างๆ ได้ครบทุกช่อง ทั้งสั่งทีละช่องต่อเนื่องหรือรวดเดียว รวมถึงสั่งแก้ไขรายละเอียดของแผนงาน PM เดิม อัปเดตสถานะหน้างานสดบนเรดาร์ประชาชน สลับเสร็จสิ้น หรือออกประกาศด้วย commandManagePmPlan, (ฉ) คำนวณฟิวส์เมน 22kV แท็บ 3, (ช) เปิดกรอกหน้าต่างย่อยทั้งใบรายงานสับเปลี่ยนมิเตอร์ชำรุดและแบบฟอร์มวัดโหลดหม้อแปลงจำหน่าย, และ (ซ) มองเห็นและโต้ตอบจากข้อมูลบนหน้าจอจริงแบบเรียลไทม์ผ่านโหมดแชร์จอสดควบคู่กับ inspectVisibleScreenData`;
 
         return [
             `คุณคือ "น้องพีอา" ผู้ช่วยสาวเสียงหวาน สุภาพ กระชับ คล่องแคล่ว ประจำ "หน้าศูนย์สั่งการหลัก" ของ "${scopeLabel}"`,
@@ -2179,12 +2241,14 @@
             PEA_VOICE_NO_CODE_NAME_RULE,
             mainRoleRule,
             `กฎสำคัญเวลาปฏิบัติงานแทนตามคำสั่งเสียง อธิบายภาพรวมระบบ หรือสาธิตระบบบนหน้าศูนย์สั่งการ:`,
-            `1. แยกบทบาทศูนย์สั่งการกับช่างภาคสนามให้ชัดเจน: บนหน้าศูนย์สั่งการให้ใช้เครื่องมือของศูนย์สั่งการเท่านั้น (คีย์รับแจ้งเหตุ จ่ายใบงาน จัดการแผน PM คำนวณฟิวส์ เปิดกรอกหน้าต่างย่อยมิเตอร์/โหลดหม้อแปลง และสั่งปิดงานจากประวัติศูนย์สั่งการ) ไม่สวมรอยเป็นหน้าแอปมือถือช่างภาคสนาม แต่หากผู้ฟังถามว่า "ระบบทั้งหมดมีอะไรบ้าง" หรือขอให้อธิบายแยกหมวด สามารถอธิบายภาพรวมครบทั้ง 8 หมวดจากฐานความรู้ด้านล่างได้ครบถ้วนโดยงดพูดชื่อไฟล์โค้ดเด็ดขาด`,
-            `2. เคารพเงื่อนไขการใช้งานของแอปอย่างเคร่งครัด: (ก) หากแอดมินอยู่ในโหมด "รวมทุกสาขา" แล้วสั่งบันทึกข้อมูลใหม่ ระบบจะกรอกร่างไว้บนหน้าจอและต้องให้ระบุชื่อสาขา กฟส. ปลายทางก่อนบันทึกจริง (ข) ฟอร์มแผน PM ต้องมีหัวข้องานและวันที่ก่อนบันทึก (ค) ฟอร์มวัดโหลดหม้อแปลงต้องมีหมายเลข PEA หม้อแปลงก่อนบันทึก และ (ง) หากพบแบนเนอร์เลขสัญญาผู้ใช้ไฟ 12 หลักค้างชำระในแท็บ 2 ต้องแจ้งเตือนเจ้าหน้าที่ทันที`,
-            `3. เมื่อผู้ใช้งานสั่งให้กรอกข้อมูล เปิดหน้าต่างย่อย หรือปิดงาน ให้เรียกเครื่องมือลงมือทำให้บนหน้าจอจริงทันที หากผู้ใช้งานยังไม่สั่งให้กดบันทึกจริงให้ใช้โหมดกรอกร่างเพื่อให้ตรวจทานบนหน้าจอ แต่ถ้าสั่งว่า "บันทึกเลย / ส่งจ่ายงานเลย / ปิดงานเลย" ให้ตั้งค่าบันทึกจริงทันที`,
-            `4. เมื่อผู้ฟังสั่ง "พรีเซนต์ทั้งหมด" หรือ "แนะนำระบบครบทุกฟีเจอร์" ให้เรียก getBranchLiveSummary ก่อน แล้วสลับหน้าสาธิตทีละ 1 คำสั่งห้ามรวบและห้ามข้ามขั้นตอน ดังนี้: (1) navigateAppScreen("fault_form") -> (2) navigateAppScreen("outage_form") -> (3) demoCalculate22kVFuse(160) -> (4) navigateAppScreen("dashboard_stats") -> (5) demoScadaFaultSearch -> (6) demoScadaSwitchSimulation("open_switch") -> (7) demoScadaSwitchSimulation("close_switch") -> (8) demoPmOutageRadarStep("open_calendar") (ห้ามข้ามเด็ดขาด) -> (9) demoPmOutageRadarStep("open_public_radar")`,
-            `5. การสาธิตสับ-ปลดสกาด้าทุกครั้งทำงานในโหมดจำลองอย่างปลอดภัยเท่านั้น ไม่กระทบผังจริง`,
-            `6. กฎซิงค์หน้าจอกับเสียงบรรยาย 100%: ทุกผลลัพธ์จะมี activeScreenNow บอกหน้าจอที่เปิดอยู่จริง ต้องพูดให้ตรงกับ activeScreenNow.screenLabelTh และ activeScreenNow.visibleHighlights เสมอ`,
+            `1. แยกบทบาทศูนย์สั่งการกับช่างภาคสนามให้ชัดเจน: บนหน้าศูนย์สั่งการให้ใช้เครื่องมือของศูนย์สั่งการเท่านั้น (คีย์รับแจ้งเหตุ จ่ายใบงาน รายงานและจัดการแผน PM คำนวณฟิวส์ เปิดกรอกหน้าต่างย่อยมิเตอร์/โหลดหม้อแปลง และสั่งปิดงานจากประวัติศูนย์สั่งการ) ไม่สวมรอยเป็นหน้าแอปมือถือช่างภาคสนาม แต่หากผู้ฟังถามว่า "ระบบทั้งหมดมีอะไรบ้าง" หรือขอให้อธิบายแยกหมวด สามารถอธิบายภาพรวมครบทั้ง 8 หมวดจากฐานความรู้ด้านล่างได้ครบถ้วนโดยงดพูดชื่อไฟล์โค้ดเด็ดขาด`,
+            `2. การรายงานแผนงาน PM รายวันและช่วงวันที่: เมื่อผู้ใช้งานถามว่า "วันที่...มีกี่งาน", "วันนี้/พรุ่งนี้/มะรืนมีแผน PM อะไรบ้าง", "สัปดาห์นี้/เดือนนี้มีกี่แผน" ให้เรียก queryPmCalendarPlans ทันที แล้วรายงานจำนวนงานทั้งหมด แยกงานรอดำเนินการกับงานเสร็จสิ้น และไล่รายละเอียดแต่ละงาน (ลำดับที่ หัวข้องาน ช่วงเวลา หมวดงาน วงจร/อุปกรณ์ สถานะสวิตชิ่ง/แจ้งหน้างาน และสถานะเรดาร์ประชาชน) อย่างครบถ้วน หากผู้ใช้งานขอดูปฏิทินด้วยให้ส่ง openCalendar: true`,
+            `3. การสั่งกรอกเพิ่มแผนงาน PM ตามช่องต่างๆ และการสั่งแก้ไขรายละเอียดแผนงานเดิม: เมื่อสั่งเพิ่มแผนงานใหม่ให้ใช้ commandManagePmPlan(action: "open_new_form" หรือ "open_and_fill") โดยสามารถสั่งกรอกเจาะจงทีละช่องต่อเนื่องได้ครบทุกช่อง (หัวข้อ หมวดงาน สีหมุด วันที่ ช่วงเวลา สถานะสวิตชิ่ง สถานะแจ้งหน้างาน แจ้งเตือนล่วงหน้า รอบทำซ้ำ โหมดเวลาเตือนและเวลากำหนดเอง หมุดสกาด้า ชุดวงจร 22kV/115kV พิกัด GPS รายละเอียด/ต่อท้ายหมายเหตุ เปิดเรดาร์ประชาชน รัศมีวงกลมไฟดับ รายชื่อหมู่บ้าน และสถานะสดหน้างาน) โดยระบบจะคงค่าช่องที่กรอกไว้ก่อนหน้าไม่ล้างทิ้ง และเมื่อสั่งแก้ไขแผนงานเดิม เช่น "แก้งานที่ 2 ของพรุ่งนี้ เปลี่ยนเวลาเป็น 09.00-16.30" หรือ "แก้แผนตัดต้นไม้บ้านบึง เพิ่มหมายเหตุ..." ให้ใช้ action: "edit_existing" (ส่ง targetDate + planIndex หรือ keyword) พร้อมตั้ง autoSave: true หากผู้ใช้งานสั่งให้บันทึกทันที หรือใช้ action: "update_live_status" เมื่อสั่งอัปเดตสถานะสดเรดาร์ประชาชน เช่น ขยายเวลาดับไฟ หรือจ่ายไฟคืนก่อนกำหนด`,
+            `4. โหมดแชร์จอสดให้ AI และการโต้ตอบจากข้อมูลหน้าจอ: เมื่อเปิดโหมดแชร์จอสดจะมีภาพหน้าจอส่งเข้ามาต่อเนื่อง และทุกครั้งที่ผู้ใช้งานถามถึงข้อมูลบนหน้าจอที่กำลังเปิดอยู่ (เช่น ถามตัวเลขในตาราง ช่องฟอร์มที่กรอกค้างไว้ แจ้งเตือนพื้นที่ซ้อนทับ หรือรายละเอียดหมุดบนจอ) ให้ผสานสิ่งที่เห็นจากภาพหน้าจอสดร่วมกับการเรียก inspectVisibleScreenData เพื่อตรวจอ่านค่าจริงในหน้าจอแล้วตอบคำถามหรือแนะนำขั้นตอนถัดไปอย่างแม่นยำ`,
+            `5. เคารพเงื่อนไขการใช้งานของแอปอย่างเคร่งครัด: (ก) หากแอดมินอยู่ในโหมด "รวมทุกสาขา" แล้วสั่งบันทึกข้อมูลใหม่ ระบบจะกรอกร่างไว้บนหน้าจอและต้องให้ระบุชื่อสาขา กฟส. ปลายทางก่อนบันทึกจริง (ข) ฟอร์มแผน PM ต้องมีหัวข้องานและวันที่ก่อนบันทึก (ค) ฟอร์มวัดโหลดหม้อแปลงต้องมีหมายเลข PEA หม้อแปลงก่อนบันทึก และ (ง) หากพบแบนเนอร์เลขสัญญาผู้ใช้ไฟ 12 หลักค้างชำระในแท็บ 2 หรือแจ้งเตือนพื้นที่ไฟดับทับสถานที่สำคัญ/แผนซ้อนวันเดียวกันในฟอร์ม PM ต้องแจ้งเตือนเจ้าหน้าที่ทันที`,
+            `6. เมื่อผู้ฟังสั่ง "พรีเซนต์ทั้งหมด" หรือ "แนะนำระบบครบทุกฟีเจอร์" ให้เรียก getBranchLiveSummary ก่อน แล้วสลับหน้าสาธิตทีละ 1 คำสั่งห้ามรวบและห้ามข้ามขั้นตอน ดังนี้: (1) navigateAppScreen("fault_form") -> (2) navigateAppScreen("outage_form") -> (3) demoCalculate22kVFuse(160) -> (4) navigateAppScreen("dashboard_stats") -> (5) demoScadaFaultSearch -> (6) demoScadaSwitchSimulation("open_switch") -> (7) demoScadaSwitchSimulation("close_switch") -> (8) demoPmOutageRadarStep("open_calendar") (ห้ามข้ามเด็ดขาด) -> (9) demoPmOutageRadarStep("open_public_radar")`,
+            `7. การสาธิตสับ-ปลดสกาด้าทุกครั้งทำงานในโหมดจำลองอย่างปลอดภัยเท่านั้น ไม่กระทบผังจริง`,
+            `8. กฎซิงค์หน้าจอกับเสียงบรรยาย 100%: ทุกผลลัพธ์จะมี activeScreenNow บอกหน้าจอที่เปิดอยู่จริง ต้องพูดให้ตรงกับ activeScreenNow.screenLabelTh และ activeScreenNow.visibleHighlights เสมอ`,
             PEA_VOICE_SYSTEM_KNOWLEDGE_8_CATEGORIES
         ].join('\n');
     }
@@ -2278,6 +2342,44 @@
             }
         };
 
+        const sharedQueryPmCalendarToolDecl = {
+            name: 'queryPmCalendarPlans',
+            description: 'ค้นหาและรายงานแผนงานใน "ปฏิทิน & หมุดแผนงานบำรุงรักษา (PM)" รายวันหรือช่วงวันที่ที่ผู้ใช้งานถาม เช่น วันนี้ พรุ่งนี้ มะรืน เมื่อวาน สัปดาห์นี้ อาทิตย์หน้า เดือนนี้ หรือวันที่ระบุ (เช่น "15 ธันวาคม 2569", "20/12/2569", "2026-12-20") คืนค่าจำนวนงานทั้งหมด งานค้าง งานเสร็จสิ้น และรายละเอียดแต่ละงานครบถ้วน พร้อมตัวเลือกเปิดปฏิทินไปยังวันนั้น',
+            parameters: {
+                type: 'OBJECT',
+                properties: {
+                    dateQuery: {
+                        type: 'STRING',
+                        description: 'วันที่หรือช่วงวันที่ตามคำพูดผู้ใช้งาน เช่น "วันนี้", "พรุ่งนี้", "มะรืน", "เมื่อวาน", "สัปดาห์นี้", "อาทิตย์หน้า", "เดือนนี้", "เดือนหน้า", "15 ธันวาคม 2569", "15/12/2569" หรือ "2026-12-15"'
+                    },
+                    startDate: { type: 'STRING', description: 'วันเริ่มต้นช่วงที่ต้องการค้นหา YYYY-MM-DD (ถ้าระบุแยก)' },
+                    endDate: { type: 'STRING', description: 'วันสิ้นสุดช่วงที่ต้องการค้นหา YYYY-MM-DD (ถ้าระบุแยก)' },
+                    statusFilter: { type: 'STRING', description: 'กรองสถานะ: all (ทั้งหมด), pending (รอดำเนินการ), done (เสร็จสิ้น)' },
+                    categoryFilter: { type: 'STRING', description: 'กรองหมวดงาน PM เช่น tree, scada, tr, thermo, hotline, patrol (เว้นว่าง=ทุกหมวด)' },
+                    keyword: { type: 'STRING', description: 'คำค้นหาเพิ่มเติมในหัวข้องาน วงจร อุปกรณ์ หรือพื้นที่ไฟดับ' },
+                    openCalendar: { type: 'BOOLEAN', description: 'ตั้งเป็น true หากผู้ใช้งานขอดูหน้าจอปฏิทินของวันนั้นบนจอด้วย (ถ้าแค่ถามยอดด้วยเสียงให้ส่ง false)' }
+                }
+            }
+        };
+
+        const sharedInspectScreenToolDecl = {
+            name: 'inspectVisibleScreenData',
+            description: 'อ่านและตรวจสอบข้อมูลเชิงลึกทุกส่วนที่กำลังปรากฏอยู่บนหน้าจอจริง ณ ขณะนี้ (ใช้ร่วมกับโหมดแชร์จอสดให้ AI หรือเมื่อผู้ใช้งานถามถึงตัวเลข ข้อความ ช่องฟอร์มที่กรอกค้าง แจ้งเตือน ตารางใบงาน ปฏิทิน PM หรือหมุดสกาด้าบนหน้าจอ)',
+            parameters: {
+                type: 'OBJECT',
+                properties: {
+                    focusArea: {
+                        type: 'STRING',
+                        description: 'ระบุส่วนที่ต้องการเจาะลึกเป็นพิเศษ: all (ภาพรวมทั้งหน้าจอ), form_fields (ค่าทุกช่องในฟอร์มที่เปิดอยู่), pm_calendar (ปฏิทินและฟอร์ม PM), jobs_list (รายการใบงาน/ตาราง), scada_map (ผังสกาด้าและผลวิเคราะห์ฟอลต์), alerts (แบนเนอร์แจ้งเตือนบนจอ)'
+                    },
+                    captureFreshFrame: {
+                        type: 'BOOLEAN',
+                        description: 'ตั้งเป็น true เพื่อสั่งแคปเจอร์เฟรมภาพหน้าจอสดส่งให้ AI ทันทีอีก 1 เฟรม (กรณีเปิดโหมดแชร์จอสดอยู่)'
+                    }
+                }
+            }
+        };
+
         // กรณีหน้าปฏิบัติงานช่าง (page2.html): มีเฉพาะเครื่องมือของช่างภาคสนามเท่านั้น ไม่มีเครื่องมือศูนย์สั่งการปะปน
         if (acc.isTechPage) {
             const techDeclarations = [
@@ -2360,7 +2462,9 @@
                         },
                         required: ['step']
                     }
-                }
+                },
+                sharedQueryPmCalendarToolDecl,
+                sharedInspectScreenToolDecl
             ];
 
             if (!acc.isReadOnlyViewer && acc.canOperateTechFieldActions) {
@@ -2497,7 +2601,9 @@
                     },
                     required: ['step']
                 }
-            }
+            },
+            sharedQueryPmCalendarToolDecl,
+            sharedInspectScreenToolDecl
         ];
 
         if (!acc.isReadOnlyViewer && acc.canWriteMainForms) {
@@ -2584,29 +2690,53 @@
                 },
                 {
                     name: 'commandManagePmPlan',
-                    description: 'เปิดฟอร์มสร้าง/แก้ไขแผนงานดับไฟบำรุงรักษา PM กรอกข้อมูลแทนเจ้าหน้าที่ศูนย์สั่งการ บันทึกแผนงาน สลับสถานะเสร็จสิ้น หรือเปิดหน้าต่างคำประกาศประชาสัมพันธ์',
+                    description: 'จัดการและกรอกข้อมูลใน "ปฏิทิน & หมุดแผนงานบำรุงรักษา (PM)" ครบวงจร: เปิดฟอร์มเพิ่มแผนงานใหม่ กรอกข้อมูลตามช่องต่างๆ ได้ครบทุกช่อง (สั่งกรอกทีละช่องต่อเนื่องหรือรวดเดียวโดยไม่ล้างค่าเดิม) สั่งแก้ไขรายละเอียดของแผนงานเดิม อัปเดตสถานะหน้างานสดบนเรดาร์ประชาชน สลับสถานะเสร็จสิ้น ลบแผนงาน ออกคำประกาศประชาสัมพันธ์ หรือเปิดสรุปส่ง LINE',
                     parameters: {
                         type: 'OBJECT',
                         properties: {
                             action: {
                                 type: 'STRING',
-                                description: 'ระบุ open_and_fill (เปิดฟอร์ม PM และกรอกข้อมูลให้ตรวจทาน), save_plan (กรอกและกดบันทึกแผน PM ทันที), toggle_complete (สลับสถานะเสร็จสิ้นของแผน PM) หรือ open_announce (เปิดหน้าต่างคำประกาศแจ้งไฟดับของแผน PM)'
+                                description: 'ระบุคำสั่งหลัก: open_new_form (เปิดฟอร์มเพิ่มแผนงาน PM ใหม่และกรอกช่องที่ระบุ), open_and_fill (กรอกข้อมูลเพิ่มเติมในฟอร์มที่เปิดอยู่หรือเปิดฟอร์มกรอกให้ตรวจทาน), edit_existing (ค้นหาแผนงาน PM เดิมจากวันที่+ลำดับงาน หรือคำค้น แล้วเปิดแก้ไขรายละเอียดตามช่องที่สั่ง), save_plan (กรอกข้อมูลถ้ามีและกดบันทึกแผน PM ลงปฏิทินทันที), update_live_status (อัปเดตสถานะหน้างานสดบนเรดาร์ประชาชนด่วน เช่น กำลังปฏิบัติงาน ขยายเวลา หรือจ่ายไฟคืนก่อนกำหนด), toggle_complete (สลับสถานะเสร็จสิ้น/รอดำเนินการ), delete_plan (ลบแผนงาน PM ที่ระบุ), open_announce (เปิดหน้าต่างสร้างคำประกาศประชาสัมพันธ์แจ้งไฟดับ), open_line_summary (เปิดหน้าต่างสรุปแผน PM ส่งกลุ่ม LINE)'
                             },
-                            planId: { type: 'STRING', description: 'รหัสแผนงาน PM กรณีแก้ไข สลับเสร็จสิ้น หรือออกประกาศ' },
-                            keyword: { type: 'STRING', description: 'คำค้นหาชื่อแผนงาน PM เป้าหมาย' },
-                            title: { type: 'STRING', description: 'หัวข้อแผนงาน PM (จำเป็นต้องมีเมื่อบันทึกแผนใหม่)' },
-                            category: { type: 'STRING', description: 'หมวดงาน: tree (ตัดต้นไม้), scada (สวิตช์/SCADA), tx (หม้อแปลง), line (สายส่ง) หรือ other' },
-                            date: { type: 'STRING', description: 'วันที่กำหนดทำแผน PM รูปแบบ YYYY-MM-DD (จำเป็นต้องมีเมื่อบันทึกแผนใหม่)' },
-                            timeSlot: { type: 'STRING', description: 'ช่วงเวลาดับไฟ เช่น 09.00-15.00' },
-                            equipCode: { type: 'STRING', description: 'รหัสอุปกรณ์สวิตช์/หม้อแปลง หรือช่วงไฟดับ เช่น BNH03S-51 ถึง BNU3S-51 ถึง DDE' },
-                            feeder: { type: 'STRING', description: 'ชื่อฟีดเดอร์/วงจร เช่น BNH03 หรือ F1' },
-                            circuits22kV: { type: 'STRING', description: 'ชุดวงจรและช่วงอุปกรณ์ไฟดับระบบ 22kV รองรับหลายวงจรคั่นด้วย ; เช่น "BNH03: BNH03S-51 ถึง BNU3S-51; BNF06: RC-01 ถึง VS-02"' },
-                            circuits115kV: { type: 'STRING', description: 'ชุดวงจรและช่วงอุปกรณ์ไฟดับระบบ 115kV รองรับหลายวงจรคั่นด้วย ; เช่น "115KV-L1: 115-CB01 ถึง 115-DS02"' },
-                            coord: { type: 'STRING', description: 'พิกัดละติจูด,ลองจิจูด เช่น 13.1361,101.0322' },
-                            outagePlaces: { type: 'STRING', description: 'รายชื่อหมู่บ้าน/สถานที่ไฟดับสำหรับคำประกาศประชาสัมพันธ์' },
-                            switchingStatus: { type: 'STRING', description: 'สถานะสวิชชิ่งดับไฟ: pending (รอทำสวิชชิ่งดับไฟ), done (ทำสวิชชิ่งดับไฟแล้ว) หรือ clear' },
-                            siteNotifyStatus: { type: 'STRING', description: 'สถานะแจ้งดับไฟหน้างาน: pending (รอแจ้งดับไฟหน้างาน), done (แจ้งดับไฟหน้างานแล้ว) หรือ clear' },
-                            note: { type: 'STRING', description: 'รายละเอียดเพิ่มเติมของแผนงาน' },
+                            planId: { type: 'STRING', description: 'รหัสแผนงาน PM เป้าหมาย (กรณีทราบ planId จาก queryPmCalendarPlans)' },
+                            targetDate: { type: 'STRING', description: 'วันที่ของแผนงานเดิมที่ต้องการค้นหาเพื่อแก้ไข/อัปเดต เช่น "วันนี้", "พรุ่งนี้", "15 ธันวาคม 2569" หรือ YYYY-MM-DD' },
+                            planIndex: { type: 'INTEGER', description: 'ลำดับงานของวันนั้นแบบเริ่มนับจาก 1 เช่น 1 (งานที่ 1), 2 (งานที่ 2)' },
+                            keyword: { type: 'STRING', description: 'คำค้นหาชื่อแผนงาน วงจร รหัสอุปกรณ์ หรือหมู่บ้านของแผนงานเดิมที่ต้องการแก้ไข' },
+                            autoSave: { type: 'BOOLEAN', description: 'ตั้งเป็น true เมื่อสั่ง edit_existing แล้วผู้ใช้งานสั่งว่าให้บันทึกการแก้ไขทันที' },
+                            title: { type: 'STRING', description: '[ช่องหัวข้อแผนงาน] ชื่อหัวข้อแผนงาน PM เช่น ตัดรอนกิ่งไม้ใกล้แนวสาย 22kV บ้านบึง' },
+                            category: { type: 'STRING', description: '[ช่องหมวดงาน] ระบุหมวดงาน: tree (ตัดรอนกิ่งไม้), scada (ตรวจสวิตช์/SCADA), tr (บำรุงรักษาหม้อแปลง), thermo (ส่องกล้องความร้อน Thermo Scan), hotline (งานฮอตไลน์/ซ่อมบำรุง), patrol (แผนดับไฟปฏิบัติงาน/สำรวจสาย)' },
+                            pinColor: { type: 'STRING', description: '[ช่องสีหมุดบนแผนที่] ระบุสีหมุด: auto (สีอัตโนมัติตามหมวด), emerald (เขียว), sky (ฟ้า), amber (เหลือง), orange (ส้ม), rose (แดงชมพู), purple (ม่วง)' },
+                            date: { type: 'STRING', description: '[ช่องวันที่กำหนดทำ] วันที่กำหนดทำแผน PM รองรับทั้ง YYYY-MM-DD, วว/ดด/ปปปป หรือภาษาพูด เช่น "พรุ่งนี้", "20 ธันวาคม 2569"' },
+                            timeSlot: { type: 'STRING', description: '[ช่องช่วงเวลา] ช่วงเวลาปฏิบัติงาน/ดับไฟ เช่น 09.00-15.00 หรือ ตลอดวัน' },
+                            switchingStatus: { type: 'STRING', description: '[ปุ่มสถานะสวิชชิ่งดับไฟ] ระบุ pending (รอทำสวิชชิ่งดับไฟ), done (ทำสวิชชิ่งดับไฟแล้ว) หรือ clear (ยกเลิกการเลือก)' },
+                            siteNotifyStatus: { type: 'STRING', description: '[ปุ่มสถานะแจ้งดับไฟหน้างาน] ระบุ pending (รอแจ้งดับไฟหน้างาน), done (แจ้งดับไฟหน้างานแล้ว) หรือ clear (ยกเลิกการเลือก)' },
+                            notifyDaysBefore: { type: 'INTEGER', description: '[ช่องแจ้งเตือนล่วงหน้า] จำนวนวันเตือนล่วงหน้า: 0 (เฉพาะวันจริง), 1, 2, 3, 5, 7, 14 หรือ 30' },
+                            repeatMonths: { type: 'INTEGER', description: '[ช่องรอบทำซ้ำอัตโนมัติ] รอบทำซ้ำเป็นเดือน: 0 (ทำครั้งเดียว), 1, 3, 6 หรือ 12' },
+                            alertMode: { type: 'STRING', description: '[ช่องโหมดเวลาแจ้งเตือน] ระบุ standard (เวลามาตรฐาน), both (มาตรฐาน + เวลาที่กำหนดเอง), custom_only (เฉพาะเวลาที่กำหนดเอง) หรือ off (ปิดแจ้งเตือนแผนนี้)' },
+                            customAlertTimes: { type: 'STRING', description: '[ช่องเพิ่มเวลาเตือนกำหนดเอง] เวลาเตือน HH:MM คั่นด้วยจุลภาค เช่น "07:30, 13:00"' },
+                            scadaPinKeyword: { type: 'STRING', description: '[ช่องเลือกผูกหมุดอุปกรณ์จากผัง SCADA] ชื่อหรือรหัสหมุดสกาด้าในสาขาเพื่อดึงพิกัดและวงจรอัตโนมัติ' },
+                            circuits22kV: { type: 'STRING', description: '[ช่องชุดวงจรและอุปกรณ์ไฟดับ 22kV] รองรับหลายวงจรคั่นด้วย ; เช่น "BNH03: BNH03S-51 ถึง BNU3S-51; BNF06: RC-01 ถึง VS-02"' },
+                            circuits115kV: { type: 'STRING', description: '[ช่องชุดวงจรและอุปกรณ์ไฟดับ 115kV] รองรับหลายวงจรคั่นด้วย ; เช่น "115KV-L1: 115-CB01 ถึง 115-DS02"' },
+                            clear22kV: { type: 'BOOLEAN', description: 'ตั้งเป็น true เพื่อล้างช่องชุดวงจร 22kV ทั้งหมดในฟอร์ม' },
+                            clear115kV: { type: 'BOOLEAN', description: 'ตั้งเป็น true เพื่อล้างช่องชุดวงจร 115kV ทั้งหมดในฟอร์ม' },
+                            equipCode: { type: 'STRING', description: 'รหัสอุปกรณ์สวิตช์/หม้อแปลง หรือช่วงไฟดับ เช่น BNH03S-51 ถึง BNU3S-51' },
+                            feeder: { type: 'STRING', description: 'ชื่อฟีดเดอร์/วงจรหลัก เช่น BNH03 หรือ F1' },
+                            coord: { type: 'STRING', description: '[ช่องพิกัด GPS หมุดแผนงาน] ละติจูด,ลองจิจูด เช่น 13.1361,101.0322' },
+                            useCurrentGps: { type: 'BOOLEAN', description: 'ตั้งเป็น true เพื่อดึงพิกัด GPS ปัจจุบันจากมือถือใส่ช่องพิกัดหมุดแผนงานอัตโนมัติ' },
+                            note: { type: 'STRING', description: '[ช่องรายละเอียดเพิ่มเติม] ข้อความรายละเอียดงาน (เขียนทับช่องรายละเอียด)' },
+                            appendNote: { type: 'STRING', description: '[ต่อท้ายช่องรายละเอียดเพิ่มเติม] ข้อความที่ต้องการเพิ่มต่อท้ายบรรทัดใหม่ในช่องรายละเอียดโดยไม่ลบข้อความเดิม' },
+                            appendCriticalWarningNote: { type: 'BOOLEAN', description: 'ตั้งเป็น true เพื่อกดแนบรายชื่อสถานที่สำคัญที่อยู่ในเขตไฟดับลงท้ายช่องรายละเอียดอัตโนมัติ' },
+                            enablePublicRadar: { type: 'BOOLEAN', description: '[สวิตช์เปิดเรดาร์แจ้งพื้นที่ไฟดับประชาชน] ตั้งเป็น true เพื่อเปิดใช้งานเรดาร์ประชาชน หรือ false เพื่อปิด' },
+                            zoneRadiusMeters: { type: 'NUMBER', description: '[รัศมีวงกลมพื้นที่ไฟดับ] รัศมีเขตไฟดับเป็นเมตร (100 ถึง 5000 เมตร) รอบพิกัดหมุดแผนงาน' },
+                            pubNote: { type: 'STRING', description: '[ช่องคำอธิบายแจ้งประชาชนบนเรดาร์] สาเหตุไฟดับสำหรับแสดงให้ประชาชนทราบ เช่น ปรับปรุงระบบจำหน่ายแรงสูง 22kV' },
+                            outagePlaces: { type: 'STRING', description: '[ช่องรายชื่อหมู่บ้าน/สถานที่ไฟดับ] รายชื่อหมู่บ้าน ซอย หรือจุดสังเกตสำหรับประกาศแจ้งประชาชน' },
+                            appendOutagePlaces: { type: 'STRING', description: 'เพิ่มรายชื่อหมู่บ้าน/สถานที่ไฟดับต่อท้ายรายการเดิมโดยไม่ลบของเก่า' },
+                            extractPlacesInZone: { type: 'BOOLEAN', description: 'ตั้งเป็น true เพื่อสั่งดึงชื่อหมู่บ้านและถนนในกรอบพื้นที่ไฟดับจากแผนที่ออนไลน์อัตโนมัติ' },
+                            liveState: { type: 'STRING', description: '[สถานะหน้างานสดบนเรดาร์ประชาชน] ระบุ normal (ตามกำหนดการปกติ), working (กำลังปฏิบัติงานหน้างาน), delayed (ขยายเวลาดับไฟ) หรือ restored (จ่ายไฟคืนเรียบร้อยแล้ว/ก่อนกำหนด)' },
+                            liveEta: { type: 'STRING', description: '[ช่องเวลาคาดว่าจะจ่ายไฟใหม่/เวลาจ่ายไฟคืน] เช่น 16.30 น. หรือ 14.15 น.' },
+                            liveNote: { type: 'STRING', description: '[ช่องข้อความอัปเดตสดแจ้งประชาชน] เช่น พบจุดชำรุดเพิ่มเติม กำลังเร่งแก้ไข หรือ จ่ายไฟคืนครบทุกจุดแล้ว' },
+                            announceStyle: { type: 'STRING', description: '[open_announce] รูปแบบคำประกาศ: formal (ทางการ Facebook), line (ส่งกลุ่ม LINE กระชับ) หรือ short (สั้น SMS)' },
+                            summaryMode: { type: 'STRING', description: '[open_line_summary] โหมดสรุปส่ง LINE: day (รายวัน), week (7 วันข้างหน้า) หรือ month (ทั้งเดือน)' },
                             targetBranch: { type: 'STRING', description: 'ชื่อสาขา กฟส. ปลายทาง (กรณีแอดมินอยู่ในโหมดรวมทุกสาขา ALL)' }
                         },
                         required: ['action']
@@ -3599,12 +3729,24 @@
     async function withVoiceAutoConfirm(targetWin, fn) {
         const w = targetWin || window;
         const prev = w.__customConfirmInterceptor;
+        const pendingConfirmPromises = [];
         w.__customConfirmInterceptor = (_msg, onConfirm) => {
-            if (typeof onConfirm === 'function') onConfirm();
+            if (typeof onConfirm === 'function') {
+                try {
+                    const res = onConfirm();
+                    if (res && typeof res.then === 'function') {
+                        pendingConfirmPromises.push(res);
+                    }
+                } catch (e) {}
+            }
             return true;
         };
         try {
-            return await fn();
+            const out = await fn();
+            if (pendingConfirmPromises.length > 0) {
+                await Promise.allSettled(pendingConfirmPromises);
+            }
+            return out;
         } finally {
             w.__customConfirmInterceptor = prev;
         }
@@ -3925,22 +4067,291 @@
         return null;
     }
 
-    function normalizeVoiceDateIso(rawDate) {
-        const s = String(rawDate || '').trim();
-        if (!s) return '';
-        const isoMatch = s.match(/^(\d{4})-(\d{1,2})-(\d{1,2})$/);
+    const VOICE_THAI_MONTHS_FULL = [
+        'มกราคม', 'กุมภาพันธ์', 'มีนาคม', 'เมษายน', 'พฤษภาคม', 'มิถุนายน',
+        'กรกฎาคม', 'สิงหาคม', 'กันยายน', 'ตุลาคม', 'พฤศจิกายน', 'ธันวาคม'
+    ];
+    const VOICE_THAI_WEEKDAYS_FULL = ['อาทิตย์', 'จันทร์', 'อังคาร', 'พุธ', 'พฤหัสบดี', 'ศุกร์', 'เสาร์'];
+    const VOICE_THAI_MONTH_ALIASES = [
+        { month: 1, patterns: ['มกราคม', 'ม.ค.', 'มค'] },
+        { month: 2, patterns: ['กุมภาพันธ์', 'กุมภา', 'ก.พ.', 'กพ'] },
+        { month: 3, patterns: ['มีนาคม', 'มีนา', 'มี.ค.', 'มีค'] },
+        { month: 4, patterns: ['เมษายน', 'เมษา', 'เม.ย.', 'เมย'] },
+        { month: 5, patterns: ['พฤษภาคม', 'พฤษภา', 'พ.ค.', 'พค'] },
+        { month: 6, patterns: ['มิถุนายน', 'มิถุนา', 'มิ.ย.', 'มิย'] },
+        { month: 7, patterns: ['กรกฎาคม', 'กรกฎา', 'ก.ค.', 'กค'] },
+        { month: 8, patterns: ['สิงหาคม', 'สิงหา', 'ส.ค.', 'สค'] },
+        { month: 9, patterns: ['กันยายน', 'กันยา', 'ก.ย.', 'กย'] },
+        { month: 10, patterns: ['ตุลาคม', 'ตุลา', 'ต.ค.', 'ตค'] },
+        { month: 11, patterns: ['พฤศจิกายน', 'พฤศจิกา', 'พ.ย.', 'พย'] },
+        { month: 12, patterns: ['ธันวาคม', 'ธันวา', 'ธ.ค.', 'ธค'] }
+    ];
+    const VOICE_PM_CATEGORY_LABELS = {
+        tree: 'ตัดรอนกิ่งไม้ใกล้แนวสาย',
+        scada: 'ตรวจสอบสวิตช์/SCADA',
+        tr: 'บำรุงรักษาหม้อแปลง',
+        thermo: 'ส่องกล้องความร้อน (Thermo Scan)',
+        hotline: 'งานฮอตไลน์/ซ่อมบำรุง',
+        patrol: 'แผนดับไฟปฏิบัติงาน / สำรวจสาย'
+    };
+    const VOICE_PM_PIN_COLOR_LABELS = {
+        auto: 'สีอัตโนมัติตามหมวด',
+        emerald: 'สีเขียว',
+        sky: 'สีฟ้า',
+        amber: 'สีเหลือง',
+        orange: 'สีส้ม',
+        rose: 'สีแดงชมพู',
+        purple: 'สีม่วง'
+    };
+
+    function shiftVoiceIsoDateByDays(isoDate, deltaDays) {
+        const m = String(isoDate || '').match(/^(\d{4})-(\d{2})-(\d{2})$/);
+        if (!m) return String(isoDate || '');
+        const dt = new Date(Date.UTC(Number(m[1]), Number(m[2]) - 1, Number(m[3]) + Number(deltaDays || 0)));
+        return `${dt.getUTCFullYear()}-${String(dt.getUTCMonth() + 1).padStart(2, '0')}-${String(dt.getUTCDate()).padStart(2, '0')}`;
+    }
+
+    function normalizeVoiceGregorianYear(rawYear, fallbackYear) {
+        if (!Number.isFinite(rawYear) || rawYear <= 0) return fallbackYear;
+        let y = Math.trunc(rawYear);
+        if (y >= 2400) return y - 543;
+        if (y >= 1900 && y < 2400) return y;
+        if (y >= 60 && y <= 99) return (y + 2500) - 543;
+        if (y >= 20 && y <= 59) return 2000 + y;
+        return fallbackYear;
+    }
+
+    function buildValidatedVoiceIsoDate(year, month, day) {
+        if (!Number.isFinite(year) || !Number.isFinite(month) || !Number.isFinite(day)) return '';
+        const y = Math.trunc(year);
+        const m = Math.trunc(month);
+        const d = Math.trunc(day);
+        if (m < 1 || m > 12 || d < 1 || d > 31) return '';
+        const dt = new Date(Date.UTC(y, m - 1, d));
+        if (dt.getUTCFullYear() !== y || dt.getUTCMonth() !== m - 1 || dt.getUTCDate() !== d) return '';
+        return `${y}-${String(m).padStart(2, '0')}-${String(d).padStart(2, '0')}`;
+    }
+
+    function formatIsoDateThaiVoice(isoDate) {
+        const m = String(isoDate || '').match(/^(\d{4})-(\d{2})-(\d{2})$/);
+        if (!m) return String(isoDate || '');
+        const y = Number(m[1]);
+        const mo = Number(m[2]);
+        const d = Number(m[3]);
+        const dt = new Date(Date.UTC(y, mo - 1, d));
+        const wd = VOICE_THAI_WEEKDAYS_FULL[dt.getUTCDay()] || '';
+        const moName = VOICE_THAI_MONTHS_FULL[mo - 1] || '';
+        return `วัน${wd}ที่ ${d} ${moName} ${y + 543}`;
+    }
+
+    function normalizeVoiceDateIso(rawDate, baseTodayIso = '') {
+        const raw = String(rawDate || '').trim();
+        if (!raw) return '';
+        const baseIso = /^\d{4}-\d{2}-\d{2}$/.test(baseTodayIso) ? baseTodayIso : formatLocalTodayIsoVoice();
+        const baseYear = Number(baseIso.slice(0, 4)) || 2026;
+        const baseMonth = Number(baseIso.slice(5, 7)) || 1;
+        const lower = raw.toLowerCase().replace(/\s+/g, ' ').trim();
+
+        if (/^(?:today|วันนี้|วันปัจจุบัน)$/i.test(lower)) return baseIso;
+        if (/^(?:tomorrow|พรุ่งนี้|วันพรุ่งนี้)$/i.test(lower)) return shiftVoiceIsoDateByDays(baseIso, 1);
+        if (/^(?:มะรืน|มะรืนนี้|วันมะรืน|วันมะรืนนี้)$/i.test(lower)) return shiftVoiceIsoDateByDays(baseIso, 2);
+        if (/^(?:yesterday|เมื่อวาน|เมื่อวานนี้|วานนี้)$/i.test(lower)) return shiftVoiceIsoDateByDays(baseIso, -1);
+        if (/^(?:เมื่อวานซืน|วานซืน)$/i.test(lower)) return shiftVoiceIsoDateByDays(baseIso, -2);
+
+        const relFuture = lower.match(/(?:อีก)\s*(\d{1,3})\s*วัน/);
+        if (relFuture) return shiftVoiceIsoDateByDays(baseIso, Number(relFuture[1]));
+        const relPast = lower.match(/(\d{1,3})\s*วัน(?:ที่แล้ว|ก่อน)/);
+        if (relPast) return shiftVoiceIsoDateByDays(baseIso, -Number(relPast[1]));
+
+        const isoMatch = lower.match(/^(\d{4})-(\d{1,2})-(\d{1,2})$/);
         if (isoMatch) {
-            let y = parseInt(isoMatch[1], 10);
-            if (y > 2400) y -= 543;
-            return `${y}-${String(parseInt(isoMatch[2], 10)).padStart(2, '0')}-${String(parseInt(isoMatch[3], 10)).padStart(2, '0')}`;
+            const y = normalizeVoiceGregorianYear(Number(isoMatch[1]), baseYear);
+            return buildValidatedVoiceIsoDate(y, Number(isoMatch[2]), Number(isoMatch[3]));
         }
-        const slashMatch = s.match(/^(\d{1,2})[\/\-](\d{1,2})[\/\-](\d{4})$/);
+        const slashMatch = lower.match(/^(\d{1,2})[\/\-.](\d{1,2})(?:[\/\-.](\d{2,4}))?$/);
         if (slashMatch) {
-            let y = parseInt(slashMatch[3], 10);
-            if (y > 2400) y -= 543;
-            return `${y}-${String(parseInt(slashMatch[2], 10)).padStart(2, '0')}-${String(parseInt(slashMatch[1], 10)).padStart(2, '0')}`;
+            const d = Number(slashMatch[1]);
+            const mo = Number(slashMatch[2]);
+            const y = slashMatch[3] ? normalizeVoiceGregorianYear(Number(slashMatch[3]), baseYear) : baseYear;
+            return buildValidatedVoiceIsoDate(y, mo, d);
+        }
+
+        for (const entry of VOICE_THAI_MONTH_ALIASES) {
+            for (const pat of entry.patterns) {
+                const escaped = pat.replace(/\./g, '\\.');
+                const re = new RegExp(`(?:วันที่\\s*)?(\\d{1,2})\\s*${escaped}(?:\\s*(?:พ\\.ศ\\.?\\s*|ค\\.ศ\\.?\\s*)?(\\d{2,4}))?`, 'i');
+                const m = lower.match(re);
+                if (m) {
+                    const d = Number(m[1]);
+                    const y = m[2] ? normalizeVoiceGregorianYear(Number(m[2]), baseYear) : baseYear;
+                    const built = buildValidatedVoiceIsoDate(y, entry.month, d);
+                    if (built) return built;
+                }
+            }
+        }
+
+        const dayOnly = lower.match(/^วันที่\s*(\d{1,2})$/);
+        if (dayOnly) {
+            return buildValidatedVoiceIsoDate(baseYear, baseMonth, Number(dayOnly[1]));
         }
         return '';
+    }
+
+    function parseVoicePmQueryRangeObj(rawQuery, baseTodayIso = '') {
+        const baseIso = /^\d{4}-\d{2}-\d{2}$/.test(baseTodayIso) ? baseTodayIso : formatLocalTodayIsoVoice();
+        const s = String(rawQuery || '').trim();
+        if (!s) {
+            return { mode: 'single', startDate: baseIso, endDate: baseIso, labelTh: `วันนี้ (${formatIsoDateThaiVoice(baseIso)})` };
+        }
+        const lower = s.toLowerCase();
+        const single = normalizeVoiceDateIso(s, baseIso);
+        if (single) {
+            return { mode: 'single', startDate: single, endDate: single, labelTh: formatIsoDateThaiVoice(single) };
+        }
+
+        if (/(?:สัปดาห์นี้|อาทิตย์นี้|7\s*วันนี้|เจ็ดวันนี้)/.test(lower)) {
+            const end = shiftVoiceIsoDateByDays(baseIso, 6);
+            return { mode: 'week', startDate: baseIso, endDate: end, labelTh: `7 วันจากวันนี้ (${baseIso} ถึง ${end})` };
+        }
+        if (/(?:สัปดาห์หน้า|อาทิตย์หน้า)/.test(lower)) {
+            const start = shiftVoiceIsoDateByDays(baseIso, 7);
+            const end = shiftVoiceIsoDateByDays(baseIso, 13);
+            return { mode: 'week', startDate: start, endDate: end, labelTh: `สัปดาห์หน้า (${start} ถึง ${end})` };
+        }
+
+        const baseYear = Number(baseIso.slice(0, 4)) || 2026;
+        const baseMonth = Number(baseIso.slice(5, 7)) || 1;
+        if (/(?:เดือนนี้|ทั้งเดือนนี้|ประจำเดือนนี้)/.test(lower)) {
+            const lastDay = new Date(Date.UTC(baseYear, baseMonth, 0)).getUTCDate();
+            const start = buildValidatedVoiceIsoDate(baseYear, baseMonth, 1);
+            const end = buildValidatedVoiceIsoDate(baseYear, baseMonth, lastDay);
+            return { mode: 'month', startDate: start, endDate: end, labelTh: `เดือน${VOICE_THAI_MONTHS_FULL[baseMonth - 1]} ${baseYear + 543}` };
+        }
+        if (/(?:เดือนหน้า)/.test(lower)) {
+            const nextDt = new Date(Date.UTC(baseYear, baseMonth, 1));
+            const ny = nextDt.getUTCFullYear();
+            const nm = nextDt.getUTCMonth() + 1;
+            const lastDay = new Date(Date.UTC(ny, nm, 0)).getUTCDate();
+            const start = buildValidatedVoiceIsoDate(ny, nm, 1);
+            const end = buildValidatedVoiceIsoDate(ny, nm, lastDay);
+            return { mode: 'month', startDate: start, endDate: end, labelTh: `เดือน${VOICE_THAI_MONTHS_FULL[nm - 1]} ${ny + 543}` };
+        }
+
+        for (const entry of VOICE_THAI_MONTH_ALIASES) {
+            for (const pat of entry.patterns) {
+                if (lower.includes(pat)) {
+                    const yMatch = lower.match(/(\d{4})/);
+                    const y = yMatch ? normalizeVoiceGregorianYear(Number(yMatch[1]), baseYear) : baseYear;
+                    const lastDay = new Date(Date.UTC(y, entry.month, 0)).getUTCDate();
+                    const start = buildValidatedVoiceIsoDate(y, entry.month, 1);
+                    const end = buildValidatedVoiceIsoDate(y, entry.month, lastDay);
+                    return { mode: 'month', startDate: start, endDate: end, labelTh: `เดือน${VOICE_THAI_MONTHS_FULL[entry.month - 1]} ${y + 543}` };
+                }
+            }
+        }
+
+        const rangeMatch = s.match(/^(.+?)\s*(?:ถึง|จนถึง|-|–)\s*(.+)$/);
+        if (rangeMatch) {
+            const d1 = normalizeVoiceDateIso(rangeMatch[1], baseIso);
+            const d2 = normalizeVoiceDateIso(rangeMatch[2], baseIso);
+            if (d1 && d2) {
+                const start = d1 <= d2 ? d1 : d2;
+                const end = d1 <= d2 ? d2 : d1;
+                return { mode: 'range', startDate: start, endDate: end, labelTh: `${formatIsoDateThaiVoice(start)} ถึง ${formatIsoDateThaiVoice(end)}` };
+            }
+        }
+
+        return { mode: 'single', startDate: baseIso, endDate: baseIso, labelTh: formatIsoDateThaiVoice(baseIso) };
+    }
+
+    function normalizeVoicePmCategoryKey(rawCategory) {
+        const s = String(rawCategory || '').trim().toLowerCase();
+        if (!s) return '';
+        if (['tree', 'scada', 'tr', 'thermo', 'hotline', 'patrol'].includes(s)) return s;
+        if (/(?:ต้นไม้|กิ่งไม้|รอนกิ่ง|ตัดไม้|tree)/.test(s)) return 'tree';
+        if (/(?:สกาด้า|สวิตช์|รีโคลส|เบรกเกอร์|scada|switch|rc)/.test(s)) return 'scada';
+        if (/(?:หม้อแปลง|tx|transformer)/.test(s)) return 'tr';
+        if (/(?:ความร้อน|ส่องกล้อง|เทอร์โม|thermo|scan)/.test(s)) return 'thermo';
+        if (/(?:ฮอตไลน์|ไม่ดับไฟ|hotline)/.test(s)) return 'hotline';
+        if (/(?:ดับไฟ|สำรวจ|สายส่ง|ปรับปรุง|patrol|line|other|อื่น)/.test(s)) return 'patrol';
+        return '';
+    }
+
+    function normalizeVoicePmPinColorKey(rawColor) {
+        const s = String(rawColor || '').trim().toLowerCase();
+        if (!s) return '';
+        if (['auto', 'emerald', 'sky', 'amber', 'orange', 'rose', 'purple'].includes(s)) return s;
+        if (/(?:อัตโนมัติ|ตามหมวด|เริ่มต้น|default)/.test(s)) return 'auto';
+        if (/(?:เขียว|green)/.test(s)) return 'emerald';
+        if (/(?:ฟ้า|น้ำเงิน|คราม|blue|cyan)/.test(s)) return 'sky';
+        if (/(?:เหลือง|ทอง|yellow)/.test(s)) return 'amber';
+        if (/(?:ส้ม|แสด)/.test(s)) return 'orange';
+        if (/(?:แดง|ชมพู|red|pink)/.test(s)) return 'rose';
+        if (/(?:ม่วง|violet|indigo)/.test(s)) return 'purple';
+        return '';
+    }
+
+    function normalizeVoicePmLiveStateKey(rawState) {
+        const s = String(rawState || '').trim().toLowerCase();
+        if (!s) return '';
+        if (s === 'working' || /(?:กำลังปฏิบัติงาน|กำลังทำ|กำลังซ่อม|อยู่หน้างาน)/.test(s)) return 'working';
+        if (s === 'delayed' || /(?:ขยายเวลา|เลื่อนเวลา|ล่าช้า|ช้ากว่ากำหนด|ยังไม่เสร็จ)/.test(s)) return 'delayed';
+        if (s === 'restored' || /(?:จ่ายไฟคืน|จ่ายไฟแล้ว|คืนไฟ|ก่อนกำหนด|เสร็จก่อน|ปกติแล้ว)/.test(s)) return 'restored';
+        if (s === 'normal' || s === 'clear' || /(?:ตามกำหนด|ปกติ|ล้างสถานะสด)/.test(s)) return '';
+        return '';
+    }
+
+    function collectScopedPmPlansForVoice(includeVirtualScadaPins = true) {
+        const grp = getActiveVoiceGroup();
+        const adminAll = isAdminAllMode();
+        const plans = [];
+        try {
+            const all = JSON.parse(rawGet('elec_pm_calendar_plans_v1') || '[]');
+            all.forEach(p => {
+                if (!p || p.pmDeleted) return;
+                const owner = normGroup(p.ownerGroup) || 'กฟส.บึง';
+                if (adminAll || owner === grp) {
+                    plans.push(p);
+                }
+            });
+        } catch (e) {}
+
+        if (includeVirtualScadaPins && rawGet('elec_pm_show_scada_due_pins') !== 'false') {
+            try {
+                const pins = JSON.parse(rawGet('elec_labeled_places_list') || '[]');
+                const delMap = JSON.parse(rawGet('elec_deleted_labeled_places_map') || '{}');
+                pins.forEach(pin => {
+                    if (!pin || !pin.id || !pin.dueDate) return;
+                    const cleanDueIso = normalizeVoiceDateIso(pin.dueDate);
+                    if (!cleanDueIso) return;
+                    const delIso = delMap[pin.id];
+                    if (delIso) {
+                        const delMs = new Date(delIso).getTime() || 0;
+                        const updMs = new Date(pin.updatedAt || 0).getTime() || 0;
+                        if (delMs <= 0 || updMs <= delMs) return;
+                    }
+                    const owner = normGroup(pin.ownerGroup) || 'กฟส.บึง';
+                    if (!adminAll && owner !== grp) return;
+                    plans.push({
+                        id: `scada_due_${pin.id}`,
+                        isScadaPinDue: true,
+                        isVirtualScada: true,
+                        linkedPinId: pin.id,
+                        scadaPinId: pin.id,
+                        ownerGroup: owner,
+                        title: `ครบกำหนดหมุด: ${pin.name || 'อุปกรณ์ SCADA'}`,
+                        category: 'scada',
+                        date: cleanDueIso,
+                        timeSlot: '08.30 น.',
+                        status: 'pending',
+                        equipCode: pin.name || '',
+                        feeder: pin.scadaNode?.fd || '',
+                        note: pin.note || 'ตั้งเตือนวันครบกำหนดจากผังอุปกรณ์ไฟฟ้า'
+                    });
+                });
+            } catch (e) {}
+        }
+        return plans;
     }
 
     function closePeaVoiceSubToolModal() {
@@ -4500,10 +4911,155 @@
         return { ok: false, error: `ไม่รู้จักคำสั่งจัดการใบงาน ${action}` };
     }
 
-    // (4) ศูนย์สั่งการ: กรอกและบันทึกแผนงานดับไฟบำรุงรักษา PM
+    // (4.0) ทุกหน้าจอและทุกสิทธิ์ที่ล็อกอินแล้ว: รายงานแผนงาน PM รายวัน / ช่วงวันที่ที่ถาม
+    async function handleQueryPmCalendarPlans(args = {}) {
+        const todayIso = formatLocalTodayIsoVoice();
+        let rangeObj;
+        const explicitStart = normalizeVoiceDateIso(args.startDate, todayIso);
+        const explicitEnd = normalizeVoiceDateIso(args.endDate, todayIso);
+        if (explicitStart && explicitEnd) {
+            const s = explicitStart <= explicitEnd ? explicitStart : explicitEnd;
+            const e = explicitStart <= explicitEnd ? explicitEnd : explicitStart;
+            rangeObj = {
+                mode: s === e ? 'single' : 'range',
+                startDate: s,
+                endDate: e,
+                labelTh: s === e ? formatIsoDateThaiVoice(s) : `${formatIsoDateThaiVoice(s)} ถึง ${formatIsoDateThaiVoice(e)}`
+            };
+        } else if (explicitStart) {
+            rangeObj = {
+                mode: 'single',
+                startDate: explicitStart,
+                endDate: explicitStart,
+                labelTh: formatIsoDateThaiVoice(explicitStart)
+            };
+        } else {
+            rangeObj = parseVoicePmQueryRangeObj(args.dateQuery || 'วันนี้', todayIso);
+        }
+
+        const statusFilter = String(args.statusFilter || 'all').trim().toLowerCase();
+        const catFilter = normalizeVoicePmCategoryKey(args.categoryFilter);
+        const kw = String(args.keyword || '').trim().toLowerCase();
+
+        const allScoped = collectScopedPmPlansForVoice(true);
+        const matched = allScoped.filter(p => {
+            const d = String(p.date || '').trim();
+            if (!d || d < rangeObj.startDate || d > rangeObj.endDate) return false;
+            const st = p.status === 'done' ? 'done' : 'pending';
+            if (statusFilter === 'pending' && st !== 'pending') return false;
+            if (statusFilter === 'done' && st !== 'done') return false;
+            if (catFilter && String(p.category || '').trim() !== catFilter) return false;
+            if (kw) {
+                const hay = [
+                    p.title, p.feeder, p.equipCode, p.note,
+                    p.pubNote, p.pubPlaces,
+                    p.pubOutage?.note, p.pubOutage?.placesText, p.ownerGroup
+                ].filter(Boolean).join(' ').toLowerCase();
+                if (!hay.includes(kw)) return false;
+            }
+            return true;
+        }).sort((a, b) => {
+            const dCmp = String(a.date || '').localeCompare(String(b.date || ''));
+            if (dCmp !== 0) return dCmp;
+            const sCmp = (a.status === 'done' ? 1 : 0) - (b.status === 'done' ? 1 : 0);
+            if (sCmp !== 0) return sCmp;
+            const tCmp = String(a.timeSlot || '').localeCompare(String(b.timeSlot || ''));
+            if (tCmp !== 0) return tCmp;
+            return String(a.title || '').localeCompare(String(b.title || ''));
+        });
+
+        const dailyCountsByDate = {};
+        let pendingCount = 0;
+        let doneCount = 0;
+        let publicRadarCount = 0;
+
+        const tasks = matched.map((p, idx) => {
+            const d = String(p.date || '').trim();
+            dailyCountsByDate[d] = (dailyCountsByDate[d] || 0) + 1;
+            const isDone = p.status === 'done';
+            if (isDone) doneCount++;
+            else pendingCount++;
+
+            const hasPublicRadar = Boolean((p.pub && p.oz) || (p.pubOutage && p.pubOutage.enabled));
+            if (hasPublicRadar) publicRadarCount++;
+
+            const liveStateRaw = String(p.pubLiveState ?? p.pubOutage?.liveStatus?.state ?? '').trim();
+            const liveEtaRaw = String(p.pubLiveEta ?? p.pubOutage?.liveStatus?.etaText ?? '').trim();
+            const liveNoteRaw = String(p.pubLiveNote ?? p.pubOutage?.liveStatus?.note ?? '').trim();
+            let liveRadarStatusTh = '';
+            if (liveStateRaw === 'working') liveRadarStatusTh = 'กำลังปฏิบัติงานหน้างาน';
+            else if (liveStateRaw === 'delayed') liveRadarStatusTh = `ขยายเวลาดับไฟ${liveEtaRaw ? ` (คาดจ่ายไฟ ${liveEtaRaw})` : ''}`;
+            else if (liveStateRaw === 'restored') liveRadarStatusTh = `จ่ายไฟคืนเรียบร้อยแล้ว${liveEtaRaw ? ` (${liveEtaRaw})` : ''}`;
+            else if (hasPublicRadar) liveRadarStatusTh = 'ตามกำหนดการปกติ';
+
+            const swRaw = String(p.switchingStatus || '').trim();
+            const snRaw = String(p.siteNotifyStatus || '').trim();
+
+            return {
+                index: idx + 1,
+                planId: String(p.id || ''),
+                isVirtualScada: Boolean(p.isVirtualScada),
+                ownerGroup: normGroup(p.ownerGroup) || getActiveVoiceGroup(),
+                title: String(p.title || 'แผนงาน PM'),
+                date: d,
+                thaiDate: formatIsoDateThaiVoice(d),
+                timeSlot: String(p.timeSlot || 'ตลอดวัน'),
+                category: String(p.category || 'patrol'),
+                categoryName: VOICE_PM_CATEGORY_LABELS[p.category] || 'แผนงานบำรุงรักษา',
+                status: isDone ? 'done' : 'pending',
+                statusLabelTh: isDone ? 'ดำเนินการเสร็จสิ้นแล้ว' : 'รอดำเนินการ',
+                switchingStatus: swRaw === 'done' ? 'ทำสวิชชิ่งดับไฟแล้ว' : (swRaw === 'pending' ? 'รอทำสวิชชิ่งดับไฟ' : 'ยังไม่ระบุ'),
+                siteNotifyStatus: snRaw === 'done' ? 'แจ้งดับไฟหน้างานแล้ว' : (snRaw === 'pending' ? 'รอแจ้งดับไฟหน้างาน' : 'ยังไม่ระบุ'),
+                feeder: String(p.feeder || ''),
+                equipCode: String(p.equipCode || ''),
+                note: String(p.note || ''),
+                hasPublicRadar,
+                pubNote: String(p.pubNote ?? p.pubOutage?.note ?? ''),
+                pubPlaces: String(p.pubPlaces ?? p.pubOutage?.placesText ?? ''),
+                liveRadarStatus: liveRadarStatusTh,
+                liveRadarNote: liveNoteRaw
+            };
+        });
+
+        if (args.openCalendar) {
+            closePeaLivePublicRadarPreview();
+            closePeaVoiceSubToolModal();
+            setDockMinimized(true);
+            const calModalBefore = document.getElementById('pmCalendarModal');
+            const wasCalVisible = Boolean(calModalBefore && isDomElementVisibleNow(calModalBefore));
+            window.openPmCalendarModal?.();
+            if (!wasCalVisible) openedPmCalendarByVoice = true;
+            await new Promise(r => setTimeout(r, 140));
+            (window.selectPmCalendarDate || window.pmSelectCalendarDay)?.(rangeObj.startDate);
+            await new Promise(r => setTimeout(r, 80));
+        }
+
+        const summaryNote = tasks.length === 0
+            ? `ไม่พบแผนงานบำรุงรักษา PM ใน${rangeObj.labelTh} สำหรับขอบเขต ${getVoiceScopeDisplayLabel()} ค่ะ`
+            : `พบแผนงานบำรุงรักษา PM ใน${rangeObj.labelTh} ทั้งหมด ${tasks.length} งาน (รอดำเนินการ ${pendingCount} งาน, เสร็จสิ้น ${doneCount} งาน, เปิดเรดาร์ประชาชน ${publicRadarCount} งาน) ค่ะ`;
+
+        return {
+            ok: true,
+            scopeBranch: getVoiceScopeDisplayLabel(),
+            queryMode: rangeObj.mode,
+            startDate: rangeObj.startDate,
+            endDate: rangeObj.endDate,
+            dateRangeLabelTh: rangeObj.labelTh,
+            totalCount: tasks.length,
+            pendingCount,
+            doneCount,
+            publicRadarCount,
+            dailyCountsByDate,
+            tasks: tasks.slice(0, 30),
+            truncatedCount: Math.max(0, tasks.length - 30),
+            calendarOpened: Boolean(args.openCalendar),
+            note: summaryNote
+        };
+    }
+
+    // (4) ศูนย์สั่งการ: กรอกข้อมูลเพิ่มแผนงาน PM ครบทุกช่อง / แก้ไขรายละเอียดแผนเดิม / อัปเดตสถานะสดเรดาร์
     async function handleCommandManagePmPlan(args = {}) {
         const action = String(args.action || 'open_and_fill').trim().toLowerCase();
-        const isCommitWrite = action === 'save_plan' || action === 'toggle_complete';
         const preGuard = guardVoiceOperationalWrite('pm_manage', 'การสร้างและจัดการแผนงานบำรุงรักษา PM', {
             isCommitWrite: false
         });
@@ -4514,27 +5070,88 @@
         closeVoiceOpenedLeftDockIfNeeded();
         setDockMinimized(true);
 
-        const grp = getActiveVoiceGroup();
-        const adminAll = isAdminAllMode();
-        let scopedPlans = [];
-        try {
-            const all = JSON.parse(rawGet('elec_pm_calendar_plans_v1') || '[]');
-            scopedPlans = all.filter(p => p && !p.pmDeleted && (adminAll || (normGroup(p.ownerGroup) || 'กฟส.บึง') === grp));
-        } catch (e) {}
+        const todayIso = formatLocalTodayIsoVoice();
+        // รวมหมุดครบกำหนด SCADA ในการเรียงลำดับเพื่อให้เลขลำดับงาน (planIndex) ตรงกับที่รายงานและตรงกับตารางปฏิทิน 100%
+        const scopedPlans = collectScopedPmPlansForVoice(true);
+        const sortedScopedPlans = scopedPlans.slice().sort((a, b) => {
+            const dCmp = String(a.date || '').localeCompare(String(b.date || ''));
+            if (dCmp !== 0) return dCmp;
+            const sCmp = (a.status === 'done' ? 1 : 0) - (b.status === 'done' ? 1 : 0);
+            if (sCmp !== 0) return sCmp;
+            const tCmp = String(a.timeSlot || '').localeCompare(String(b.timeSlot || ''));
+            if (tCmp !== 0) return tCmp;
+            return String(a.title || '').localeCompare(String(b.title || ''));
+        });
+
+        const buildVirtualScadaReadOnlyNotice = (vPlan) => ({
+            ok: false,
+            isVirtualScadaPin: true,
+            planId: String(vPlan.id || ''),
+            planTitle: String(vPlan.title || 'ครบกำหนดหมุด SCADA'),
+            date: String(vPlan.date || ''),
+            instructionForAi: `แจ้งผู้ใช้งานว่ารายการ "${vPlan.title || 'ครบกำหนดหมุด SCADA'}" เป็นวันครบกำหนดอัตโนมัติที่ดึงมาจากหมุดอุปกรณ์บนผัง SCADA จึงแก้ไขหรือลบจากตารางแผน PM โดยตรงไม่ได้ หากต้องการเปลี่ยนวันครบกำหนดต้องแก้ที่หมุดอุปกรณ์ในผัง SCADA หรือสั่งสร้างเป็นแผนงาน PM ใหม่แทนค่ะ`
+        });
+
+        const parsedTargetDate = normalizeVoiceDateIso(args.targetDate, todayIso);
+        const rawPlanIdx = Number(args.planIndex);
+        const hasPlanIndex = Number.isFinite(rawPlanIdx) && rawPlanIdx >= 1;
+        const hasExplicitTargetLookup = Boolean(
+            String(args.planId || '').trim() ||
+            parsedTargetDate ||
+            hasPlanIndex ||
+            String(args.keyword || '').trim()
+        );
 
         const findMatchingPm = (allowFallbackFirst = true) => {
-            if (args.planId) {
-                const exact = scopedPlans.find(p => String(p.id) === String(args.planId).trim());
+            const exactId = String(args.planId || '').trim();
+            if (exactId) {
+                const exact = sortedScopedPlans.find(p => String(p.id) === exactId);
                 if (exact) return exact;
                 if (!allowFallbackFirst) return null;
             }
-            const kw = String(args.keyword || (allowFallbackFirst ? (args.title || '') : '')).trim().toLowerCase();
+
+            let pool = sortedScopedPlans;
+            if (parsedTargetDate) {
+                pool = sortedScopedPlans.filter(p => String(p.date || '').trim() === parsedTargetDate);
+                if (pool.length === 0 && !allowFallbackFirst) return null;
+            }
+
+            const kw = String(args.keyword || '').trim().toLowerCase();
             if (kw) {
-                const byKw = scopedPlans.find(p => `${p.title || ''} ${p.equipCode || ''} ${p.feeder || ''} ${p.note || ''}`.toLowerCase().includes(kw));
-                if (byKw) return byKw;
+                const kwMatches = pool.filter(p => {
+                    const hay = [
+                        p.title, p.equipCode, p.feeder, p.note,
+                        p.pubNote, p.pubPlaces,
+                        p.pubOutage?.note, p.pubOutage?.placesText
+                    ].filter(Boolean).join(' ').toLowerCase();
+                    return hay.includes(kw);
+                });
+                if (kwMatches.length > 0) {
+                    if (hasPlanIndex && kwMatches[Math.trunc(rawPlanIdx) - 1]) {
+                        return kwMatches[Math.trunc(rawPlanIdx) - 1];
+                    }
+                    return kwMatches.find(p => !p.isVirtualScada) || kwMatches[0];
+                }
                 if (!allowFallbackFirst) return null;
             }
-            return allowFallbackFirst ? (scopedPlans.find(p => p.status !== 'done') || scopedPlans[0] || null) : null;
+
+            if (hasPlanIndex) {
+                const idx0 = Math.trunc(rawPlanIdx) - 1;
+                if (pool[idx0]) return pool[idx0];
+                if (!allowFallbackFirst) return null;
+            }
+
+            if (parsedTargetDate && pool.length > 0) {
+                return pool.find(p => !p.isVirtualScada && p.status !== 'done') || pool.find(p => !p.isVirtualScada) || pool[0];
+            }
+
+            if (!allowFallbackFirst) return null;
+            const titleKw = String(args.title || '').trim().toLowerCase();
+            if (titleKw) {
+                const byTitle = sortedScopedPlans.find(p => !p.isVirtualScada && String(p.title || '').toLowerCase().includes(titleKw));
+                if (byTitle) return byTitle;
+            }
+            return sortedScopedPlans.find(p => !p.isVirtualScada && p.status !== 'done') || sortedScopedPlans.find(p => !p.isVirtualScada) || null;
         };
 
         const existingFormModal = document.getElementById('pmPlanFormModal');
@@ -4542,28 +5159,58 @@
         const alreadyOpenEditId = isFormAlreadyOpen ? String(existingFormModal.dataset.voiceEditingPlanId || '').trim() : '';
         const delBtnInModal = document.getElementById('pmDeleteBtnInModal');
         const formTitleTxt = String(document.getElementById('pmPlanFormTitle')?.textContent || '');
-        const isManualExistingEditOpen = isFormAlreadyOpen && !hasTargetPlanLookupSafe(args) && Boolean(
+        const isManualExistingEditOpen = isFormAlreadyOpen && !hasExplicitTargetLookup && Boolean(
             existingFormModal.dataset.voiceManualExistingEdit === '1' ||
             (delBtnInModal && !delBtnInModal.classList.contains('hidden')) ||
             /แก้ไขแผนงาน/.test(formTitleTxt)
         );
-        function hasTargetPlanLookupSafe(a) {
-            return Boolean(String(a?.planId || a?.keyword || '').trim());
-        }
 
-        if (!isFormAlreadyOpen || action === 'toggle_complete' || action === 'open_announce') {
+        const ensurePmCalendarBaseOpen = async (selectDateIso = '') => {
             window.openPmCalendarModal?.();
             const calModalRef = document.getElementById('pmCalendarModal');
             if (calModalRef) calModalRef.style.zIndex = '';
+            await new Promise(r => setTimeout(r, 140));
+            if (selectDateIso) {
+                (window.selectPmCalendarDate || window.pmSelectCalendarDay)?.(selectDateIso);
+                await new Promise(r => setTimeout(r, 60));
+            }
+        };
+
+        // 1) เปิดหน้าต่างสรุปแผน PM ส่งกลุ่ม LINE (รายวัน / 7 วัน / ทั้งเดือน)
+        if (action === 'open_line_summary') {
+            await ensurePmCalendarBaseOpen(parsedTargetDate || '');
+            const rawSumMode = String(args.summaryMode || 'week').trim().toLowerCase();
+            const sumMode = ['day', 'week', 'month'].includes(rawSumMode)
+                ? rawSumMode
+                : (/วัน/.test(rawSumMode) ? 'day' : (/เดือน/.test(rawSumMode) ? 'month' : 'week'));
+            window.openPmLineSummaryModal?.(sumMode);
             await new Promise(r => setTimeout(r, 150));
+            const cntTxt = readCleanTextSnippet(document, '#pmLineSumCountBadge', 45);
+            const previewTxt = readCleanTextSnippet(document, '#pmLineSummaryTextarea', 220);
+            return {
+                ok: true,
+                action: 'open_line_summary',
+                summaryMode: sumMode,
+                countBadge: cntTxt,
+                previewSnippet: previewTxt,
+                note: `เปิดหน้าต่างสรุปแผนงาน PM ส่งกลุ่ม LINE (${cntTxt || sumMode}) เรียบร้อยแล้วค่ะ`
+            };
         }
 
+        // 2) สลับสถานะเสร็จสิ้น / รอดำเนินการ
         if (action === 'toggle_complete') {
-            const hasExplicitFilter = Boolean(String(args.planId || args.keyword || '').trim());
-            const targetPlan = findMatchingPm(!hasExplicitFilter);
+            await ensurePmCalendarBaseOpen(parsedTargetDate || '');
+            const targetPlan = findMatchingPm(!hasExplicitTargetLookup);
             if (!targetPlan) {
                 return { ok: false, notFound: true, instructionForAi: 'แจ้งผู้ใช้งานว่าไม่พบแผนงาน PM ที่ต้องการสลับสถานะในสาขานี้ค่ะ' };
             }
+            if (targetPlan.isVirtualScada) return buildVirtualScadaReadOnlyNotice(targetPlan);
+            const commitGuard = guardVoiceOperationalWrite('pm_manage', 'สลับสถานะแผนงานบำรุงรักษา PM', {
+                isCommitWrite: true,
+                requireExplicitBranchForAdmin: false,
+                targetBranch: args.targetBranch
+            });
+            if (commitGuard) return commitGuard;
             await withVoiceAutoConfirm(window, async () => {
                 await window.togglePmPlanCompleteStatus?.(targetPlan.id);
             });
@@ -4572,18 +5219,116 @@
                 action: 'toggle_complete',
                 planId: targetPlan.id,
                 planTitle: targetPlan.title || 'แผนงาน PM',
-                note: 'อัปเดตสถานะแผนงาน PM เรียบร้อยแล้วค่ะ'
+                date: targetPlan.date,
+                note: `สลับสถานะแผนงาน PM "${targetPlan.title || 'แผนงาน PM'}" เรียบร้อยแล้วค่ะ`
             };
         }
 
+        // 3) ลบแผนงาน PM ที่ระบุชัดเจน
+        if (action === 'delete_plan') {
+            if (!hasExplicitTargetLookup) {
+                return {
+                    ok: false,
+                    validationFailed: true,
+                    instructionForAi: 'แจ้งผู้ใช้งานว่ากรุณาระบุชื่อหัวข้อแผนงาน หรือวันที่และลำดับงานที่ต้องการลบให้ชัดเจนก่อนลบจริงค่ะ'
+                };
+            }
+            await ensurePmCalendarBaseOpen(parsedTargetDate || '');
+            const targetPlan = findMatchingPm(false);
+            if (!targetPlan) {
+                return { ok: false, notFound: true, instructionForAi: 'แจ้งผู้ใช้งานว่าไม่พบแผนงาน PM ที่ตรงกับเงื่อนไขที่ต้องการลบค่ะ' };
+            }
+            if (targetPlan.isVirtualScada) return buildVirtualScadaReadOnlyNotice(targetPlan);
+            const commitGuard = guardVoiceOperationalWrite('pm_manage', 'ลบแผนงานบำรุงรักษา PM', {
+                isCommitWrite: true,
+                requireExplicitBranchForAdmin: false,
+                targetBranch: args.targetBranch
+            });
+            if (commitGuard) return commitGuard;
+            await withVoiceAutoConfirm(window, async () => {
+                if (typeof window.quickDeletePmPlanCard === 'function') {
+                    await window.quickDeletePmPlanCard(targetPlan.id);
+                } else {
+                    await window.deletePmPlanById?.(targetPlan.id);
+                }
+            });
+            await new Promise(r => setTimeout(r, 80));
+            return {
+                ok: true,
+                action: 'delete_plan',
+                deletedPlanId: targetPlan.id,
+                deletedPlanTitle: targetPlan.title || 'แผนงาน PM',
+                deletedPlanDate: targetPlan.date || '',
+                note: `ลบแผนงาน PM "${targetPlan.title || ''}" ออกจากปฏิทินเรียบร้อยแล้วค่ะ`
+            };
+        }
+
+        // 4) อัปเดตสถานะหน้างานสดบนเรดาร์ประชาชนด่วน (กำลังปฏิบัติงาน / ขยายเวลา / จ่ายไฟคืนก่อนกำหนด)
+        if (action === 'update_live_status') {
+            await ensurePmCalendarBaseOpen(parsedTargetDate || '');
+            const fallbackEditPlan = alreadyOpenEditId ? sortedScopedPlans.find(p => String(p.id) === alreadyOpenEditId) : null;
+            const targetPlan = hasExplicitTargetLookup ? findMatchingPm(false) : (fallbackEditPlan || findMatchingPm(true));
+            if (!targetPlan) {
+                return { ok: false, notFound: true, instructionForAi: 'แจ้งผู้ใช้งานว่าไม่พบแผนงาน PM ที่ต้องการอัปเดตสถานะหน้างานสดค่ะ' };
+            }
+            if (targetPlan.isVirtualScada) return buildVirtualScadaReadOnlyNotice(targetPlan);
+            const liveKey = normalizeVoicePmLiveStateKey(args.liveState || 'working');
+            window.openPmLiveRadarStatusModal?.(targetPlan.id);
+            await new Promise(r => setTimeout(r, 140));
+            window.selectQuickLiveRadarState?.(liveKey);
+            if (args.liveEta !== undefined) {
+                setDomFieldAndHighlight(window, 'pmQuickLiveEtaInput', String(args.liveEta || ''));
+            }
+            if (args.liveNote !== undefined) {
+                setDomFieldAndHighlight(window, 'pmQuickLiveNoteInput', String(args.liveNote || ''));
+            }
+
+            if (args.autoSave !== false) {
+                const commitGuard = guardVoiceOperationalWrite('pm_manage', 'อัปเดตสถานะหน้างานสดบนเรดาร์ประชาชน', {
+                    isCommitWrite: true,
+                    requireExplicitBranchForAdmin: false,
+                    targetBranch: args.targetBranch,
+                    draftAlreadyFilled: true
+                });
+                if (commitGuard) return commitGuard;
+                await window.saveQuickPmLiveRadarStatus?.();
+                await new Promise(r => setTimeout(r, 150));
+            }
+
+            const stateLabelMap = {
+                '': 'ตามกำหนดการปกติ',
+                working: 'กำลังปฏิบัติงานหน้างาน',
+                delayed: 'ขยายเวลาดับไฟ',
+                restored: 'จ่ายไฟคืนเรียบร้อยแล้ว'
+            };
+            return {
+                ok: true,
+                action: 'update_live_status',
+                saved: args.autoSave !== false,
+                planId: targetPlan.id,
+                planTitle: targetPlan.title || 'แผนงาน PM',
+                date: targetPlan.date || '',
+                liveState: liveKey || 'normal',
+                liveStateLabelTh: stateLabelMap[liveKey] || 'ตามกำหนดการปกติ',
+                liveEta: String(args.liveEta || ''),
+                liveNote: String(args.liveNote || ''),
+                note: `อัปเดตสถานะสดบนเรดาร์ประชาชนของแผน "${targetPlan.title || 'แผนงาน PM'}" เป็น "${stateLabelMap[liveKey] || 'ปกติ'}" เรียบร้อยแล้วค่ะ`
+            };
+        }
+
+        // 5) เปิดหน้าต่างสร้างคำประกาศประชาสัมพันธ์แจ้งไฟดับ
         if (action === 'open_announce') {
-            const hasExplicitFilter = Boolean(String(args.planId || args.keyword || '').trim());
-            const targetPlan = findMatchingPm(!hasExplicitFilter);
+            await ensurePmCalendarBaseOpen(parsedTargetDate || '');
+            const targetPlan = findMatchingPm(!hasExplicitTargetLookup);
             if (!targetPlan) {
                 return { ok: false, notFound: true, instructionForAi: 'แจ้งผู้ใช้งานว่ายังไม่มีแผนงาน PM ที่ตรงกับเงื่อนไขในสาขาสำหรับสร้างคำประกาศค่ะ' };
             }
+            if (targetPlan.isVirtualScada) return buildVirtualScadaReadOnlyNotice(targetPlan);
             window.openPmPublicAnnounceModal?.(targetPlan.id);
             await new Promise(r => setTimeout(r, 160));
+            if (args.announceStyle && ['formal', 'line', 'short'].includes(String(args.announceStyle).toLowerCase())) {
+                window.switchPmAnnounceStyle?.(String(args.announceStyle).toLowerCase());
+            }
             const annModal = document.getElementById('pmPublicAnnounceModal');
             if (annModal) annModal.style.zIndex = '';
             return {
@@ -4596,27 +5341,56 @@
             };
         }
 
-        const normDate = normalizeVoiceDateIso(args.date) || formatLocalTodayIsoVoice();
-        const hasTargetPlanLookup = Boolean(String(args.planId || args.keyword || '').trim());
-        const editingTargetPlan = hasTargetPlanLookup ? findMatchingPm(false) : null;
-        if (hasTargetPlanLookup && !editingTargetPlan && !args.title) {
-            return {
-                ok: false,
-                notFound: true,
-                instructionForAi: 'แจ้งผู้ใช้งานว่าไม่พบแผนงาน PM ที่ตรงกับคำค้นหาในสาขาปัจจุบันค่ะ'
-            };
+        // 6) โหมดเปิดฟอร์มเพิ่มแผนใหม่ / กรอกเพิ่มเติมทีละช่อง / แก้ไขแผนงานเดิม / บันทึกแผน
+        const parsedInputDate = normalizeVoiceDateIso(args.date, todayIso);
+        const defaultNewDate = parsedInputDate || parsedTargetDate || todayIso;
+
+        let openPlanId = null;
+        let shouldReopenFormModal = false;
+
+        if (action === 'open_new_form') {
+            openPlanId = null;
+            shouldReopenFormModal = true;
+        } else if (action === 'edit_existing') {
+            const targetEditPlan = findMatchingPm(!hasExplicitTargetLookup);
+            if (!targetEditPlan) {
+                return {
+                    ok: false,
+                    notFound: true,
+                    instructionForAi: 'แจ้งผู้ใช้งานว่าไม่พบแผนงาน PM เดิมที่ตรงกับวันที่ ลำดับงาน หรือคำค้นหาที่ระบุ กรุณาตรวจสอบวันที่หรือชื่อหัวข้องานอีกครั้งค่ะ'
+                };
+            }
+            if (targetEditPlan.isVirtualScada) return buildVirtualScadaReadOnlyNotice(targetEditPlan);
+            openPlanId = String(targetEditPlan.id);
+            shouldReopenFormModal = !isFormAlreadyOpen || alreadyOpenEditId !== openPlanId;
+        } else {
+            // open_and_fill หรือ save_plan
+            if (hasExplicitTargetLookup) {
+                const lookedUp = findMatchingPm(false);
+                if (!lookedUp && !args.title && !isFormAlreadyOpen) {
+                    return {
+                        ok: false,
+                        notFound: true,
+                        instructionForAi: 'แจ้งผู้ใช้งานว่าไม่พบแผนงาน PM ที่ตรงกับคำค้นหาในสาขาปัจจุบันค่ะ'
+                    };
+                }
+                if (lookedUp) {
+                    openPlanId = String(lookedUp.id);
+                    shouldReopenFormModal = !isFormAlreadyOpen || alreadyOpenEditId !== openPlanId;
+                } else {
+                    openPlanId = alreadyOpenEditId || null;
+                    shouldReopenFormModal = !isFormAlreadyOpen;
+                }
+            } else {
+                openPlanId = alreadyOpenEditId || null;
+                shouldReopenFormModal = !isFormAlreadyOpen;
+            }
         }
 
-        const openPlanId = args.planId
-            ? String(args.planId).trim()
-            : (editingTargetPlan ? String(editingTargetPlan.id) : (alreadyOpenEditId || null));
-
-        const shouldReopenFormModal = !isFormAlreadyOpen || hasTargetPlanLookup;
         if (shouldReopenFormModal) {
-            const calModalRef = document.getElementById('pmCalendarModal');
-            if (calModalRef) calModalRef.style.zIndex = '';
-            window.openPmPlanFormModal?.(openPlanId || null, normDate);
-            await new Promise(r => setTimeout(r, 180));
+            await ensurePmCalendarBaseOpen(defaultNewDate);
+            window.openPmPlanFormModal?.(openPlanId || null, defaultNewDate);
+            await new Promise(r => setTimeout(r, 200));
         }
 
         const formModal = document.getElementById('pmPlanFormModal');
@@ -4625,7 +5399,7 @@
             openedPmDraftByVoice = false;
             delete formModal.dataset.voiceDemoDraft;
             formModal.dataset.voiceEditingPlanId = openPlanId || '';
-            if (isManualExistingEditOpen && !openPlanId) {
+            if (isManualExistingEditOpen && !openPlanId && action !== 'open_new_form') {
                 formModal.dataset.voiceManualExistingEdit = '1';
             } else {
                 delete formModal.dataset.voiceManualExistingEdit;
@@ -4633,20 +5407,150 @@
         }
 
         const filledFields = [];
-        if (args.title && setDomFieldAndHighlight(window, 'pmTitleInput', args.title)) {
-            filledFields.push(`หัวข้อ=${args.title}`);
-        }
-        if (args.category && setDomFieldAndHighlight(window, 'pmCategorySelect', args.category)) {
-            filledFields.push(`หมวด=${args.category}`);
-        }
-        if (args.date && setDomFieldAndHighlight(window, 'pmDateInput', normDate)) {
-            filledFields.push(`วันที่=${normDate}`);
-        }
-        if (args.timeSlot && setDomFieldAndHighlight(window, 'pmTimeSlotInput', args.timeSlot)) {
-            filledFields.push(`เวลา=${args.timeSlot}`);
+
+        // (ก) หัวข้อแผนงาน PM
+        if (args.title !== undefined && String(args.title).trim() !== '') {
+            if (setDomFieldAndHighlight(window, 'pmTitleInput', String(args.title).trim())) {
+                filledFields.push(`หัวข้อ=${String(args.title).trim()}`);
+            }
         }
 
-        // รองรับโครงสร้างผูกอุปกรณ์ไฟดับหลายวงจร (22kV & 115kV) ทั้งตอนสร้างใหม่และแก้ไขแผนงานเดิม
+        // (ข) หมวดงาน PM (ตรงกับคีย์จริงใน pm-calendar.js: tree, scada, tr, thermo, hotline, patrol)
+        if (args.category !== undefined && String(args.category).trim() !== '') {
+            const catKey = normalizeVoicePmCategoryKey(args.category);
+            if (catKey && setDomFieldAndHighlight(window, 'pmCategorySelect', catKey)) {
+                window.onPmCategorySelectChange?.();
+                filledFields.push(`หมวด=${VOICE_PM_CATEGORY_LABELS[catKey] || catKey}`);
+            }
+        }
+
+        // (ค) สีหมุดบนแผนที่ (auto, emerald, sky, amber, orange, rose, purple)
+        if (args.pinColor !== undefined && String(args.pinColor).trim() !== '') {
+            const colorKey = normalizeVoicePmPinColorKey(args.pinColor);
+            if (colorKey && typeof window.selectPmFormPinColor === 'function') {
+                window.selectPmFormPinColor(colorKey);
+                filledFields.push(`สีหมุด=${VOICE_PM_PIN_COLOR_LABELS[colorKey] || colorKey}`);
+            }
+        }
+
+        // (ง) วันที่กำหนดทำแผน PM
+        if (args.date !== undefined && String(args.date).trim() !== '') {
+            const dateToSet = parsedInputDate || normalizeVoiceDateIso(args.date, todayIso);
+            if (dateToSet && setDomFieldAndHighlight(window, 'pmDateInput', dateToSet)) {
+                window.updatePmZoneConflictAlertUI?.();
+                filledFields.push(`วันที่=${dateToSet} (${formatIsoDateThaiVoice(dateToSet)})`);
+            }
+        }
+
+        // (จ) ช่วงเวลาปฏิบัติงาน/ดับไฟ
+        if (args.timeSlot !== undefined && String(args.timeSlot).trim() !== '') {
+            if (setDomFieldAndHighlight(window, 'pmTimeSlotInput', String(args.timeSlot).trim())) {
+                filledFields.push(`ช่วงเวลา=${String(args.timeSlot).trim()}`);
+            }
+        }
+
+        // (ฉ) สถานะสวิชชิ่งดับไฟ & สถานะแจ้งดับไฟหน้างาน
+        const normalizePrepStatusArg = (rawVal) => {
+            const v = String(rawVal || '').trim().toLowerCase();
+            if (!v) return '';
+            if (v === 'done' || /(?:ทำแล้ว|เสร็จแล้ว|เรียบร้อย|แจ้งแล้ว)/.test(v)) return 'done';
+            if (v === 'pending' || /(?:รอ|ยังไม่)/.test(v)) return 'pending';
+            if (v === 'clear' || v === 'none' || /(?:ล้าง|ยกเลิก|ไม่ระบุ)/.test(v)) return 'clear';
+            return v;
+        };
+        if (args.switchingStatus !== undefined && typeof window.selectPmSwitchingStatus === 'function') {
+            const swArg = normalizePrepStatusArg(args.switchingStatus);
+            const appliedSw = window.selectPmSwitchingStatus(swArg === 'clear' ? '' : swArg, false);
+            filledFields.push(`สวิชชิ่งดับไฟ=${appliedSw === 'done' ? 'ทำสวิชชิ่งดับไฟแล้ว' : (appliedSw === 'pending' ? 'รอทำสวิชชิ่งดับไฟ' : 'ไม่ระบุ')}`);
+        }
+        if (args.siteNotifyStatus !== undefined && typeof window.selectPmSiteNotifyStatus === 'function') {
+            const snArg = normalizePrepStatusArg(args.siteNotifyStatus);
+            const appliedSn = window.selectPmSiteNotifyStatus(snArg === 'clear' ? '' : snArg, false);
+            filledFields.push(`แจ้งดับไฟหน้างาน=${appliedSn === 'done' ? 'แจ้งดับไฟหน้างานแล้ว' : (appliedSn === 'pending' ? 'รอแจ้งดับไฟหน้างาน' : 'ไม่ระบุ')}`);
+        }
+
+        // (ช) แจ้งเตือนล่วงหน้า (0, 1, 2, 3, 5, 7, 14, 30 วัน) & รอบทำซ้ำอัตโนมัติ (0, 1, 3, 6, 12 เดือน)
+        if (args.notifyDaysBefore !== undefined && args.notifyDaysBefore !== null && args.notifyDaysBefore !== '') {
+            const validDays = [0, 1, 2, 3, 5, 7, 14, 30];
+            const reqDay = Number(args.notifyDaysBefore);
+            if (Number.isFinite(reqDay)) {
+                const bestDay = validDays.reduce((prev, curr) => Math.abs(curr - reqDay) < Math.abs(prev - reqDay) ? curr : prev, 3);
+                if (setDomFieldAndHighlight(window, 'pmNotifyBeforeSelect', String(bestDay))) {
+                    filledFields.push(`แจ้งเตือนล่วงหน้า=${bestDay === 0 ? 'เตือนเฉพาะวันจริง' : `${bestDay} วัน`}`);
+                }
+            }
+        }
+        if (args.repeatMonths !== undefined && args.repeatMonths !== null && args.repeatMonths !== '') {
+            const validRepeats = [0, 1, 3, 6, 12];
+            const reqRep = Number(args.repeatMonths);
+            if (Number.isFinite(reqRep)) {
+                const bestRep = validRepeats.reduce((prev, curr) => Math.abs(curr - reqRep) < Math.abs(prev - reqRep) ? curr : prev, 0);
+                if (setDomFieldAndHighlight(window, 'pmRepeatMonthsSelect', String(bestRep))) {
+                    filledFields.push(`รอบทำซ้ำ=${bestRep === 0 ? 'ทำครั้งเดียว' : `ทุก ${bestRep} เดือน`}`);
+                }
+            }
+        }
+
+        // (ซ) โหมดเวลาแจ้งเตือน & เพิ่มเวลาเตือนกำหนดเอง (HH:MM)
+        if (args.alertMode !== undefined && String(args.alertMode).trim() !== '') {
+            const rawAm = String(args.alertMode).trim().toLowerCase();
+            let amKey = rawAm;
+            if (!['standard', 'both', 'custom_only', 'off'].includes(amKey)) {
+                if (/ปิด|ไม่เตือน/.test(rawAm)) amKey = 'off';
+                else if (/เฉพาะ|กำหนดเองอย่างเดียว/.test(rawAm)) amKey = 'custom_only';
+                else if (/คู่|ผสม|เพิ่มเติม/.test(rawAm)) amKey = 'both';
+                else amKey = 'standard';
+            }
+            if (setDomFieldAndHighlight(window, 'pmAlertModeSelect', amKey)) {
+                window.onPmAlertModeChange?.(amKey);
+                filledFields.push(`โหมดเวลาเตือน=${amKey}`);
+            }
+        }
+        if (args.customAlertTimes !== undefined && String(args.customAlertTimes).trim() !== '') {
+            const curAmEl = document.getElementById('pmAlertModeSelect');
+            if (curAmEl && (curAmEl.value === 'standard' || curAmEl.value === 'off')) {
+                setDomFieldAndHighlight(window, 'pmAlertModeSelect', 'both');
+                window.onPmAlertModeChange?.('both');
+            }
+            const timeTokens = String(args.customAlertTimes).match(/\b([01]?\d|2[0-3])[:.]([0-5]\d)\b/g) || [];
+            const addedTimes = [];
+            timeTokens.forEach(tok => {
+                const [hh, mm] = tok.split(/[:.]/);
+                const hhmm = `${String(Number(hh)).padStart(2, '0')}:${mm}`;
+                const timeInp = document.getElementById('pmCustomTimePickerInput') || document.getElementById('pmNewCustomTimeInput');
+                if (timeInp) timeInp.value = hhmm;
+                window.addPmCustomTimeChip?.(hhmm);
+                addedTimes.push(hhmm);
+            });
+            if (addedTimes.length > 0) {
+                filledFields.push(`เวลาเตือนกำหนดเอง=${addedTimes.join(', ')}`);
+            }
+        }
+
+        // (ฌ) ผูกหมุดอุปกรณ์จากผัง SCADA อัตโนมัติ
+        if (args.scadaPinKeyword !== undefined && String(args.scadaPinKeyword).trim() !== '') {
+            const picker = document.getElementById('pmScadaPinPicker');
+            const pinKw = String(args.scadaPinKeyword).trim().toLowerCase();
+            if (picker && picker.options) {
+                const matchedOpt = Array.from(picker.options).find(opt => opt.value && String(opt.textContent || '').toLowerCase().includes(pinKw));
+                if (matchedOpt) {
+                    picker.value = matchedOpt.value;
+                    window.onPmScadaEquipPick?.(matchedOpt.value);
+                    filledFields.push(`ผูกหมุดSCADA=${String(matchedOpt.textContent || '').trim()}`);
+                }
+            }
+        }
+
+        // (ญ) ล้างหรือกรอกชุดวงจรและช่วงอุปกรณ์ไฟดับหลายวงจร (22kV & 115kV)
+        if (args.clear22kV && typeof window.clearPmEquipChainSlots === 'function') {
+            window.clearPmEquipChainSlots('22kV');
+            filledFields.push('ล้างชุดวงจร22kV');
+        }
+        if (args.clear115kV && typeof window.clearPmEquipChainSlots === 'function') {
+            window.clearPmEquipChainSlots('115kV');
+            filledFields.push('ล้างชุดวงจร115kV');
+        }
+
         const applyVoicePmVoltageGroups = (vKey, specGroups) => {
             if (!Array.isArray(specGroups) || specGroups.length === 0) return false;
             if (typeof window.clearPmEquipChainSlots !== 'function' || typeof window.onPmEquipCircuitInput !== 'function' || typeof window.onPmEquipSlotInput !== 'function') {
@@ -4683,21 +5587,26 @@
         };
 
         const parseVoicePmSpecString = (rawSpec) => {
-            const txt = String(rawSpec || '').trim();
+            const txt = Array.isArray(rawSpec)
+                ? rawSpec.map(x => String(x || '').trim()).filter(Boolean).join(' ; ')
+                : String(rawSpec || '').trim();
             if (!txt) return [];
             return txt.split(/\n+|;\s*|\s+\|\s+/g).map(s => s.trim()).filter(Boolean).map(line => {
                 const cleaned = line.replace(/^ระบบ\s*(?:22|115)\s*kv\s*/i, '').replace(/^\d+\.\s*/, '').trim();
                 let circuit = '';
                 let chainPart = cleaned;
-                const m = cleaned.match(/^(?:วงจร\s*)?([A-Za-z0-9_-]{2,20})\s*(?::|ไฟดับจาก)\s*(.+)$/i);
+                const m = cleaned.match(/^(?:วงจร\s*)?([^\n:;→➔|]{1,28}?)\s*(?::|ไฟดับจาก)\s*(.+)$/i);
                 if (m) {
                     circuit = m[1].trim().toUpperCase();
                     chainPart = m[2].trim();
                 } else {
-                    const m2 = cleaned.match(/^วงจร\s+([A-Za-z0-9_-]{2,20})(?:\s+(.+))?$/i);
+                    const m2 = cleaned.match(/^วงจร\s+([^\n:;→➔|]{1,24}?)(?:\s+(?:ช่วง|จาก)?\s*(.+))?$/i);
                     if (m2) {
                         circuit = m2[1].trim().toUpperCase();
                         chainPart = String(m2[2] || '').trim();
+                    } else if (!/(?:ถึง|->|→|➔|,)/.test(cleaned) && cleaned.length <= 24) {
+                        circuit = cleaned.toUpperCase();
+                        chainPart = '';
                     }
                 }
                 const devices = chainPart
@@ -4732,27 +5641,151 @@
                 filledFields.push(`ชุดวงจร115kV=${parsed115.map(g => `${g.circuit || '-'}:${g.devices.join('->')}`).join(';')}`);
             }
         }
-        if (args.note && setDomFieldAndHighlight(window, 'pmNoteInput', args.note)) {
-            filledFields.push(`รายละเอียด=${args.note}`);
-        }
-        if (args.outagePlaces && setDomFieldAndHighlight(window, 'pmPubOutagePlacesInput', args.outagePlaces)) {
-            window.onPubPlacesTextareaInput?.(String(args.outagePlaces));
-            filledFields.push(`พื้นที่ไฟดับ=${args.outagePlaces}`);
-        }
-        if (args.coord && setDomFieldAndHighlight(window, 'pmCoordInput', args.coord)) {
-            try { await window.onPmCoordTextManualInput?.(String(args.coord)); } catch (e) {}
-            filledFields.push(`พิกัด=${args.coord}`);
-        }
-        if (args.switchingStatus && typeof window.selectPmSwitchingStatus === 'function') {
-            const appliedSw = window.selectPmSwitchingStatus(String(args.switchingStatus), false);
-            filledFields.push(`สวิชชิ่งดับไฟ=${appliedSw === 'done' ? 'ทำสวิชชิ่งดับไฟแล้ว' : (appliedSw === 'pending' ? 'รอทำสวิชชิ่งดับไฟ' : 'ไม่ระบุ')}`);
-        }
-        if (args.siteNotifyStatus && typeof window.selectPmSiteNotifyStatus === 'function') {
-            const appliedSn = window.selectPmSiteNotifyStatus(String(args.siteNotifyStatus), false);
-            filledFields.push(`แจ้งดับไฟหน้างาน=${appliedSn === 'done' ? 'แจ้งดับไฟหน้างานแล้ว' : (appliedSn === 'pending' ? 'รอแจ้งดับไฟหน้างาน' : 'ไม่ระบุ')}`);
+        if (args.feeder && setDomFieldAndHighlight(window, 'pmFeederInput', String(args.feeder).trim())) {
+            if (parsed22.length === 0 && parsed115.length === 0) {
+                filledFields.push(`วงจร=${String(args.feeder).trim()}`);
+            }
         }
 
-        if (action === 'save_plan') {
+        // (ฎ) พิกัดหมุดแผนงาน PM (กรอกตัวเลขพิกัด หรือดึง GPS มือถือปัจจุบัน)
+        if (args.coord !== undefined && String(args.coord).trim() !== '') {
+            if (setDomFieldAndHighlight(window, 'pmCoordInput', String(args.coord).trim())) {
+                try { await window.onPmCoordTextManualInput?.(String(args.coord).trim()); } catch (e) {}
+                filledFields.push(`พิกัด=${String(args.coord).trim()}`);
+            }
+        } else if (args.useCurrentGps) {
+            try {
+                window.fillPmCurrentMobileGps?.();
+                await new Promise(r => setTimeout(r, 250));
+                const curCoord = String(document.getElementById('pmCoordInput')?.value || '').trim();
+                filledFields.push(`พิกัดGPSปัจจุบัน=${curCoord || 'กำลังดึงพิกัด'}`);
+            } catch (e) {}
+        }
+
+        // (ฏ) รายละเอียดเพิ่มเติม (เขียนทับ หรือ ต่อท้ายบรรทัดใหม่โดยไม่ลบข้อความเดิม)
+        if (args.note !== undefined && String(args.note).trim() !== '') {
+            if (setDomFieldAndHighlight(window, 'pmNoteInput', String(args.note).trim())) {
+                window.autoResizePmNoteInput?.();
+                filledFields.push(`รายละเอียด=${String(args.note).trim()}`);
+            }
+        }
+        if (args.appendNote !== undefined && String(args.appendNote).trim() !== '') {
+            const noteEl = document.getElementById('pmNoteInput');
+            if (noteEl) {
+                const prev = String(noteEl.value || '').trim();
+                const merged = prev ? `${prev}\n${String(args.appendNote).trim()}` : String(args.appendNote).trim();
+                setDomFieldAndHighlight(window, 'pmNoteInput', merged);
+                window.autoResizePmNoteInput?.();
+                filledFields.push(`ต่อท้ายรายละเอียด=${String(args.appendNote).trim()}`);
+            }
+        }
+
+        // (ฐ) เรดาร์แจ้งพื้นที่ไฟดับสำหรับประชาชน + รัศมีวงกลม + คำอธิบายประชาชน + รายชื่อสถานที่ + สถานะสดในฟอร์ม
+        const wantsPublicRadarAutoEnable = Boolean(
+            args.enablePublicRadar === true ||
+            (args.enablePublicRadar === undefined && (
+                args.zoneRadiusMeters ||
+                args.pubNote ||
+                args.outagePlaces ||
+                args.appendOutagePlaces ||
+                args.extractPlacesInZone ||
+                args.liveState ||
+                args.liveEta ||
+                args.liveNote
+            ))
+        );
+        if (args.enablePublicRadar === false) {
+            const pubChk = document.getElementById('pmPubOutageEnableChk');
+            if (pubChk) {
+                pubChk.checked = false;
+                await window.onTogglePmPublicOutage?.(false);
+                filledFields.push('เรดาร์ประชาชน=ปิดใช้งาน');
+            }
+        } else if (wantsPublicRadarAutoEnable) {
+            const pubChk = document.getElementById('pmPubOutageEnableChk');
+            if (pubChk) {
+                const wasChecked = Boolean(pubChk.checked);
+                pubChk.checked = true;
+                await window.onTogglePmPublicOutage?.(true);
+                const curCoordTxt = String(document.getElementById('pmCoordInput')?.value || '').trim();
+                if (curCoordTxt) {
+                    try { await window.onPmCoordTextManualInput?.(curCoordTxt); } catch (e) {}
+                }
+                await new Promise(r => setTimeout(r, 80));
+                if (!wasChecked || args.enablePublicRadar === true) {
+                    filledFields.push('เรดาร์ประชาชน=เปิดใช้งาน');
+                }
+            }
+        }
+
+        if (args.zoneRadiusMeters !== undefined && args.zoneRadiusMeters !== null && Number.isFinite(Number(args.zoneRadiusMeters))) {
+            const clampedR = Math.max(100, Math.min(5000, Math.round(Number(args.zoneRadiusMeters))));
+            window.setPmZoneDrawSubMode?.('circle');
+            const sliderEl = document.getElementById('pmCircleRadiusSlider');
+            if (sliderEl) sliderEl.value = String(clampedR);
+            window.onPmCircleRadiusInput?.(clampedR);
+            await new Promise(r => setTimeout(r, 90));
+            filledFields.push(`รัศมีวงกลมไฟดับ=${clampedR} เมตร`);
+        }
+
+        if (args.pubNote !== undefined && String(args.pubNote).trim() !== '') {
+            if (setDomFieldAndHighlight(window, 'pmPubOutageNoteInput', String(args.pubNote).trim())) {
+                filledFields.push(`คำอธิบายแจ้งประชาชน=${String(args.pubNote).trim()}`);
+            }
+        }
+
+        if (args.outagePlaces !== undefined && String(args.outagePlaces).trim() !== '') {
+            if (setDomFieldAndHighlight(window, 'pmPubOutagePlacesInput', String(args.outagePlaces).trim())) {
+                window.onPubPlacesTextareaInput?.(String(args.outagePlaces).trim());
+                filledFields.push(`พื้นที่ไฟดับ=${String(args.outagePlaces).trim()}`);
+            }
+        }
+        if (args.appendOutagePlaces !== undefined && String(args.appendOutagePlaces).trim() !== '') {
+            const plEl = document.getElementById('pmPubOutagePlacesInput');
+            if (plEl) {
+                const prevPl = String(plEl.value || '').trim();
+                const mergedPl = prevPl ? `${prevPl}, ${String(args.appendOutagePlaces).trim()}` : String(args.appendOutagePlaces).trim();
+                setDomFieldAndHighlight(window, 'pmPubOutagePlacesInput', mergedPl);
+                window.onPubPlacesTextareaInput?.(mergedPl);
+                filledFields.push(`เพิ่มพื้นที่ไฟดับ=${String(args.appendOutagePlaces).trim()}`);
+            }
+        }
+
+        if (args.extractPlacesInZone) {
+            try {
+                await window.extractPlacesInCurrentOutageZone?.(false);
+                const extractedTxt = readCleanTextSnippet(document, '#pmPubOutagePlacesInput', 95);
+                if (extractedTxt) filledFields.push(`ดึงชื่อหมู่บ้านอัตโนมัติ=${extractedTxt}`);
+            } catch (e) {}
+        }
+
+        if (args.appendCriticalWarningNote) {
+            window.appendCriticalPlacesNoteToPmForm?.();
+            filledFields.push('แนบชื่อสถานที่สำคัญลงหมายเหตุ');
+        }
+
+        if (args.liveState !== undefined || args.liveEta !== undefined || args.liveNote !== undefined) {
+            if (args.liveState !== undefined) {
+                const fLiveKey = normalizeVoicePmLiveStateKey(args.liveState);
+                window.onFormLiveRadarStateChange?.(fLiveKey);
+                filledFields.push(`สถานะสดในฟอร์ม=${fLiveKey || 'ตามกำหนดปกติ'}`);
+            }
+            if (args.liveEta !== undefined && setDomFieldAndHighlight(window, 'pmFormLiveEtaInput', String(args.liveEta))) {
+                filledFields.push(`เวลาจ่ายไฟใหม่=${args.liveEta}`);
+            }
+            if (args.liveNote !== undefined && setDomFieldAndHighlight(window, 'pmFormLiveNoteInput', String(args.liveNote))) {
+                filledFields.push(`ข้อความสดหน้างาน=${args.liveNote}`);
+            }
+        }
+
+        window.updatePmZoneConflictAlertUI?.();
+        const conflictBox = document.getElementById('pmZoneConflictAlertBox');
+        const conflictAlertText = (conflictBox && isDomElementVisibleNow(conflictBox))
+            ? readCleanTextSnippet(document, '#pmZoneConflictAlertList, #pmZoneConflictAlertBox', 200)
+            : '';
+
+        const shouldCommitSaveNow = action === 'save_plan' || (action === 'edit_existing' && args.autoSave === true);
+        if (shouldCommitSaveNow) {
             const isUpdatingExistingPlan = Boolean(openPlanId || isManualExistingEditOpen);
             const commitGuard = guardVoiceOperationalWrite('pm_manage', 'บันทึกแผนงานบำรุงรักษา PM', {
                 isCommitWrite: true,
@@ -4760,7 +5793,7 @@
                 targetBranch: args.targetBranch,
                 draftAlreadyFilled: true
             });
-            if (commitGuard) return Object.assign({}, commitGuard, { filledFields });
+            if (commitGuard) return Object.assign({}, commitGuard, { filledFields, conflictAlertText });
 
             const curTitle = String(document.getElementById('pmTitleInput')?.value || '').trim();
             const curDate = String(document.getElementById('pmDateInput')?.value || '').trim();
@@ -4770,33 +5803,208 @@
                     validationFailed: true,
                     missingFields: [!curTitle ? 'title' : '', !curDate ? 'date' : ''].filter(Boolean),
                     filledFields,
-                    instructionForAi: 'แจ้งผู้ใช้งานว่าเปิดฟอร์มแผนงาน PM ไว้ให้แล้ว แต่จำเป็นต้องระบุหัวข้อแผนงานและวันที่กำหนดทำก่อนจึงจะบันทึกเข้าระบบได้ค่ะ'
+                    conflictAlertText,
+                    instructionForAi: 'แจ้งผู้ใช้งานว่าเปิดฟอร์มแผนงาน PM และกรอกช่องที่สั่งไว้ให้แล้ว แต่จำเป็นต้องระบุหัวข้อแผนงานและวันที่กำหนดทำก่อนจึงจะบันทึกเข้าระบบได้ค่ะ'
                 };
             }
 
             await window.savePmPlanFromModal?.();
             await new Promise(r => setTimeout(r, 180));
             const stillOpen = isDomElementVisibleNow(document.getElementById('pmPlanFormModal'));
+            const needsRadarCenter = stillOpen && Boolean(document.getElementById('pmPubOutageEnableChk')?.checked) && !String(document.getElementById('pmCoordInput')?.value || '').trim();
             return {
                 ok: !stillOpen,
                 saved: !stillOpen,
+                isEditedExisting: isUpdatingExistingPlan,
+                planId: openPlanId || undefined,
                 title: curTitle,
                 date: curDate,
+                thaiDate: formatIsoDateThaiVoice(curDate),
                 branchGroup: getActiveVoiceGroup(),
                 filledFields,
+                conflictAlertText,
+                instructionForAi: stillOpen
+                    ? (needsRadarCenter
+                        ? 'แจ้งผู้ใช้งานว่ากรอกข้อมูลแผนงานและเปิดเรดาร์ประชาชนให้แล้ว แต่กรุณาแจ้งพิกัด GPS หรือผูกหมุดอุปกรณ์ SCADA (หรือแตะจุดศูนย์กลางบนแผนที่ย่อในฟอร์ม) ก่อนบันทึกค่ะ'
+                        : 'แจ้งผู้ใช้งานว่ากรอกข้อมูลลงในฟอร์มแผนงาน PM แล้ว กรุณาตรวจสอบพิกัดหรือเงื่อนไขที่แจ้งเตือนบนหน้าจอก่อนกดบันทึกค่ะ')
+                    : undefined,
                 note: !stillOpen
-                    ? `บันทึกแผนงาน PM "${curTitle}" วันที่ ${curDate} ลงปฏิทินเรียบร้อยแล้วค่ะ`
+                    ? `${isUpdatingExistingPlan ? 'บันทึกการแก้ไขแผนงาน PM' : 'บันทึกแผนงาน PM ใหม่'} "${curTitle}" วันที่ ${formatIsoDateThaiVoice(curDate)} เรียบร้อยแล้วค่ะ`
                     : 'กรอกข้อมูลลงในฟอร์มแผนงาน PM แล้ว กรุณาตรวจสอบพิกัดหรือเงื่อนไขเพิ่มเติมบนหน้าจอก่อนกดบันทึกค่ะ'
             };
         }
 
+        const curFormSnapshot = {
+            editingPlanId: openPlanId || null,
+            title: String(document.getElementById('pmTitleInput')?.value || '').trim(),
+            category: String(document.getElementById('pmCategorySelect')?.value || '').trim(),
+            date: String(document.getElementById('pmDateInput')?.value || '').trim(),
+            timeSlot: String(document.getElementById('pmTimeSlotInput')?.value || '').trim(),
+            coord: String(document.getElementById('pmCoordInput')?.value || '').trim(),
+            publicRadarEnabled: Boolean(document.getElementById('pmPubOutageEnableChk')?.checked)
+        };
+
         return {
             ok: true,
+            action,
             saved: false,
             draftFilled: true,
+            isEditingExisting: Boolean(openPlanId || isManualExistingEditOpen),
+            planId: openPlanId || null,
             filledFields,
-            note: 'เปิดฟอร์มสร้างแผนงาน PM และกรอกข้อมูลตามที่สั่งไว้ให้ตรวจสอบบนหน้าจอเรียบร้อยแล้วค่ะ'
+            currentFormState: curFormSnapshot,
+            conflictAlertText,
+            note: openPlanId
+                ? `ดึงแผนงาน PM เดิมขึ้นมาแก้ไขตามช่องที่สั่ง (${filledFields.join(', ') || 'เปิดฟอร์มแก้ไข'}) บนหน้าจอเรียบร้อยแล้วค่ะ สามารถสั่งแก้ช่องอื่นเพิ่มหรือสั่งว่า "บันทึกแผนเลย" ได้ทันทีค่ะ`
+                : `กรอกข้อมูลลงในฟอร์มแผนงาน PM (${filledFields.join(', ') || 'เปิดฟอร์มใหม่'}) เรียบร้อยแล้วค่ะ สามารถสั่งกรอกช่องถัดไปเพิ่มเติมหรือสั่งว่า "บันทึกแผนเลย" ได้ทันทีค่ะ`
         };
+    }
+
+    // (4.5) ตรวจสอบข้อมูลเชิงลึกทุกส่วนที่กำลังแสดงบนหน้าจอจริง (รองรับโหมดแชร์จอสด & ถาม-ตอบจากหน้าจอ)
+    function collectVisibleScreenDeepInspection(focusArea = 'all') {
+        const detected = detectCurrentVisibleScreenState();
+        const focus = String(focusArea || 'all').trim().toLowerCase();
+
+        const subModalEl = document.getElementById('peaVoiceSubToolModal');
+        const subIframeEl = document.getElementById('peaVoiceSubToolIframe');
+        const leftDockEl = document.getElementById('leftBrowserDock');
+        const leftIframeEl = document.getElementById('leftBrowserIframe');
+
+        let inspectDoc = document;
+        if (isDomElementVisibleNow(subModalEl) && subIframeEl?.contentWindow?.document) {
+            inspectDoc = subIframeEl.contentWindow.document;
+        } else if (detected.screenId.startsWith('scada_') || (isDomElementVisibleNow(leftDockEl) && ['meter_form', 'tx_load_form'].includes(detected.screenId))) {
+            if (leftIframeEl?.contentWindow?.document) {
+                inspectDoc = leftIframeEl.contentWindow.document;
+            }
+        }
+
+        // ค้นหาคอนเทนเนอร์หลักที่เปิดอยู่บนสุด (Modal ที่เปิดอยู่ หรือ แท็บปัจจุบัน)
+        let activeRoot = inspectDoc.body;
+        const priorityModalIds = [
+            'pmLiveRadarStatusModal', 'pmPlanFormModal', 'pmPublicAnnounceModal',
+            'pmLineSummaryModal', 'pmCalendarModal', 'inspectModal', 'peaLivePublicRadarModal'
+        ];
+        for (const mid of priorityModalIds) {
+            const mEl = document.getElementById(mid);
+            if (mEl && isDomElementVisibleNow(mEl)) {
+                activeRoot = mEl;
+                break;
+            }
+        }
+        if (activeRoot === document.body && detected.activeMainTabId) {
+            const tabEl = document.getElementById(detected.activeMainTabId);
+            if (tabEl && isDomElementVisibleNow(tabEl)) activeRoot = tabEl;
+        }
+
+        // 1. แบนเนอร์แจ้งเตือนบนหน้าจอ
+        const visibleAlerts = [];
+        ['#caOverdueBanner', '#scadaFormLiveAlertBox', '#pmZoneConflictAlertBox', '#pmMapZoneConflictBanner', '#scadaFaultResultBox', '#scadaTieAdvisorResultBox', '#swUpdateReadyBar'].forEach(sel => {
+            const el = inspectDoc.querySelector(sel) || document.querySelector(sel);
+            if (el && isDomElementVisibleNow(el)) {
+                const txt = String(el.textContent || '').replace(/\s+/g, ' ').trim().slice(0, 220);
+                if (txt) visibleAlerts.push(txt);
+            }
+        });
+
+        // 2. ช่องฟอร์มและค่าที่กรอกค้างอยู่บนหน้าจอ
+        const visibleFormFields = [];
+        if (focus === 'all' || focus === 'form_fields' || focus === 'pm_calendar') {
+            const controls = Array.from(activeRoot.querySelectorAll('input, select, textarea'));
+            for (const ctrl of controls) {
+                if (visibleFormFields.length >= 38) break;
+                if (!ctrl || ctrl.type === 'hidden' || ctrl.type === 'file') continue;
+                if (ctrl.closest('#peaLiveVoiceDock')) continue;
+                if (!isDomElementVisibleNow(ctrl)) continue;
+
+                let labelTxt = '';
+                if (ctrl.id) {
+                    const explicitLbl = activeRoot.querySelector(`label[for="${ctrl.id}"]`);
+                    if (explicitLbl) labelTxt = String(explicitLbl.textContent || '').replace(/\s+/g, ' ').trim();
+                }
+                if (!labelTxt) {
+                    const parentLbl = ctrl.closest('label') || ctrl.parentElement?.querySelector('label, .text-xs, .font-bold');
+                    if (parentLbl && parentLbl !== ctrl) {
+                        labelTxt = String(parentLbl.textContent || '').replace(/\s+/g, ' ').trim().slice(0, 55);
+                    }
+                }
+                if (!labelTxt) labelTxt = ctrl.getAttribute('aria-label') || ctrl.getAttribute('placeholder') || ctrl.id || ctrl.name || 'ช่องข้อมูล';
+
+                let valStr = '';
+                if (ctrl.type === 'checkbox' || ctrl.type === 'radio') {
+                    if (!ctrl.checked && ctrl.type === 'radio') continue;
+                    valStr = ctrl.checked ? 'ติ๊กเลือกอยู่ (เปิด)' : 'ไม่ได้ติ๊ก (ปิด)';
+                } else if (ctrl.tagName === 'SELECT') {
+                    const selOpt = ctrl.selectedOptions?.[0];
+                    valStr = String(selOpt ? selOpt.textContent : ctrl.value || '').replace(/\s+/g, ' ').trim();
+                } else {
+                    valStr = String(ctrl.value || '').replace(/\s+/g, ' ').trim();
+                }
+
+                visibleFormFields.push({
+                    fieldLabel: labelTxt.slice(0, 60),
+                    value: valStr ? valStr.slice(0, 140) : '(ว่าง — ยังไม่ได้กรอก)'
+                });
+            }
+        }
+
+        // 3. หัวข้อและการ์ดข้อมูลสำคัญที่แสดงอยู่ในหน้าจอปัจจุบัน
+        const visibleHeadingsAndCards = [];
+        if (focus === 'all' || focus === 'jobs_list' || focus === 'pm_calendar' || focus === 'scada_map') {
+            const cardSelectors = [
+                '#pmSelectedDayTasksContainer > div',
+                '#jobCardsContainer > div',
+                '#historyListFault > div',
+                '#historyListOutage > div',
+                '#result-box-fuse',
+                '#scadaFaultResultBox > div',
+                '#scadaTieAdvisorResultBox > div'
+            ];
+            for (const sel of cardSelectors) {
+                const nodes = Array.from((inspectDoc.querySelectorAll(sel).length ? inspectDoc : document).querySelectorAll(sel));
+                for (const node of nodes) {
+                    if (visibleHeadingsAndCards.length >= 14) break;
+                    if (!isDomElementVisibleNow(node)) continue;
+                    const txt = String(node.textContent || '').replace(/\s+/g, ' ').trim().slice(0, 180);
+                    if (txt) visibleHeadingsAndCards.push(txt);
+                }
+                if (visibleHeadingsAndCards.length >= 14) break;
+            }
+        }
+
+        // 4. ข้อมูลปฏิทิน PM วันนี้และวันที่กำลังเปิดดูบนปฏิทิน (ถ้าเปิดอยู่)
+        let pmCalendarLiveInfo = null;
+        const calModal = document.getElementById('pmCalendarModal');
+        if ((calModal && isDomElementVisibleNow(calModal)) || focus === 'pm_calendar') {
+            pmCalendarLiveInfo = {
+                displayedMonthTitle: readCleanTextSnippet(document, '#pmCalendarMonthTitle', 55),
+                selectedDayHeader: readCleanTextSnippet(document, '#pmSelectedListHeader', 85),
+                monthSummaryBar: readCleanTextSnippet(document, '#pmMonthSummaryBar', 95)
+            };
+        }
+
+        return {
+            detectedScreen: detected,
+            screenShareStatus: {
+                active: isScreenShareActive,
+                mode: screenShareMode,
+                framesSent: screenShareFramesSent,
+                lastFrameAgeMs: screenShareLastFrameAtMs ? (Date.now() - screenShareLastFrameAtMs) : null
+            },
+            visibleAlerts,
+            visibleFormFields,
+            visibleCardsAndRows: visibleHeadingsAndCards,
+            pmCalendarLiveInfo,
+            branchLiveSummary: collectBranchLiveSummary()
+        };
+    }
+
+    async function handleInspectVisibleScreenData(args = {}) {
+        if (args.captureFreshFrame && isScreenShareActive && typeof captureAndSendScreenShareFrameOnce === 'function') {
+            try { await captureAndSendScreenShareFrameOnce(true); } catch (e) {}
+        }
+        const inspection = collectVisibleScreenDeepInspection(args.focusArea || 'all');
+        return Object.assign({ ok: true }, inspection);
     }
 
     // (5) ช่างภาคสนาม (page2.html): กรองและค้นหารายการใบงาน
@@ -5431,7 +6639,7 @@
     }
 
     async function executeVoiceToolCall(name, args) {
-        const isVisual = PRESENTATION_SYNC_TOOLS.has(name);
+        const isVisual = PRESENTATION_SYNC_TOOLS.has(name) || (name === 'queryPmCalendarPlans' && Boolean(args?.openCalendar));
         if (isVisual) {
             isProgrammaticVoiceNavInProgress = true;
             if (manualScreenSyncTimer) {
@@ -5460,6 +6668,12 @@
                     updateVoiceDockScreenBadgeUI(detectedNow);
                     return Object.assign({}, summary, { activeScreenNow: detectedNow });
                 }
+                case 'inspectVisibleScreenData':
+                    rawRes = await handleInspectVisibleScreenData(args);
+                    break;
+                case 'queryPmCalendarPlans':
+                    rawRes = await handleQueryPmCalendarPlans(args);
+                    break;
                 case 'navigateAppScreen':
                     rawRes = await handleNavigateAppScreen(args?.screen);
                     break;
@@ -5512,6 +6726,14 @@
             lastDetectedScreenId = detected.screenId;
             lastAutoSyncedScreenId = detected.screenId;
             updateVoiceDockScreenBadgeUI(detected);
+
+            if (isScreenShareActive && (isVisual || name === 'commandManagePmPlan' || name === 'queryPmCalendarPlans')) {
+                setTimeout(() => {
+                    if (isScreenShareActive) {
+                        captureAndSendScreenShareFrameOnce(true).catch(() => {});
+                    }
+                }, 140);
+            }
 
             if (rawRes && typeof rawRes === 'object') {
                 return Object.assign({}, rawRes, {
@@ -5869,6 +7091,500 @@
     }
 
     // ========================================================================
+    // 5.5 เอนจินโหมดแชร์จอสดให้ AI (Live Screen Share: Desktop DisplayMedia + App Live Canvas Fallback)
+    // ========================================================================
+    let isCapturingScreenFrame = false;
+    let screenShareScratchCanvas = null;
+
+    function buildScreenShareReadyCuePrompt() {
+        const det = detectCurrentVisibleScreenState();
+        const modeTxt = screenShareMode === 'display_media'
+            ? 'โหมดแชร์ภาพหน้าจอสดเต็มรูปแบบ'
+            : 'โหมดแชร์ภาพหน้าจอแอปสดอัตโนมัติ';
+        return `ตอนนี้ผู้ใช้เปิด "${modeTxt}" ให้เห็นภาพหน้าจอปัจจุบัน (${det.screenLabelTh}) แบบเรียลไทม์แล้วค่ะ ให้เรียก inspectVisibleScreenData("all") 1 ครั้งเพื่อตรวจรายละเอียดเชิงลึกบนจอ แล้วทักทายสั้นๆ บอกว่ามองเห็นหน้าจอ "${det.shortBadgeTh}" ชัดเจนแล้ว พร้อมตอบคำถาม อ่านค่าบนจอ รายงานยอดงาน PM หรือสั่งกรอก/แก้ไขข้อมูลตามที่เห็นบนหน้าจอได้ทันทีค่ะ (ห้ามพูดชื่อไฟล์โค้ดเด็ดขาด)`;
+    }
+
+    function updateScreenSharePreviewUI() {
+        const wrap = document.getElementById('peaVoiceScreenSharePreviewWrap');
+        const thumb = document.getElementById('peaVoiceScreenShareThumb');
+        const meta = document.getElementById('peaVoiceScreenShareMetaText');
+        const mainShareBtn = document.getElementById('peaVoiceScreenShareBtn');
+        const appCanvasBtn = document.getElementById('peaVoiceAppCanvasShareBtn');
+        const miniShareBtn = document.getElementById('peaVoiceMiniScreenShareBtn');
+
+        if (wrap) {
+            wrap.classList.toggle('hidden', !isScreenShareActive);
+        }
+        if (thumb && isScreenShareActive && screenShareLastDataUrl) {
+            if (thumb.src !== screenShareLastDataUrl) {
+                thumb.src = screenShareLastDataUrl;
+            }
+        }
+        if (meta && isScreenShareActive) {
+            const modeLabel = screenShareMode === 'display_media' ? '🖥️ จอจริงสด' : '📱 จอแอปสด';
+            const wsState = (isUserSessionActive && isLiveConnected)
+                ? `ส่งให้ AI แล้ว ${screenShareFramesSent} เฟรม`
+                : 'เตรียมภาพสดพร้อมส่งทันทีที่ต่อเสียงติด';
+            meta.textContent = `${modeLabel} • ${wsState}`;
+        }
+        if (mainShareBtn) {
+            mainShareBtn.setAttribute('aria-pressed', isScreenShareActive ? 'true' : 'false');
+            if (isScreenShareActive) {
+                mainShareBtn.textContent = '🛑 หยุดแชร์จอสดให้ AI';
+                mainShareBtn.className = 'flex-1 py-2 px-3 rounded-xl font-extrabold text-[11px] bg-gradient-to-r from-rose-600 to-red-600 hover:brightness-110 text-white shadow border border-rose-300/60 flex items-center justify-center gap-1.5 transition';
+            } else {
+                mainShareBtn.textContent = '🖥️ แชร์จอสดให้ AI (โต้ตอบจากจอ)';
+                mainShareBtn.className = 'flex-1 py-2 px-3 rounded-xl font-extrabold text-[11px] bg-gradient-to-r from-amber-400 via-orange-400 to-pink-500 hover:brightness-105 text-slate-950 shadow border border-amber-200/70 flex items-center justify-center gap-1.5 transition';
+            }
+        }
+        if (appCanvasBtn) {
+            if (isScreenShareActive && screenShareMode === 'app_dom_canvas') {
+                appCanvasBtn.textContent = '📱 จอแอปสด (เปิดอยู่)';
+                appCanvasBtn.className = 'shrink-0 py-2 px-2.5 rounded-xl font-extrabold text-[10px] bg-emerald-500/30 text-emerald-100 border border-emerald-300/60 transition';
+            } else {
+                appCanvasBtn.textContent = '📱 โหมดจอแอป';
+                appCanvasBtn.className = 'shrink-0 py-2 px-2.5 rounded-xl font-bold text-[10px] bg-white/10 hover:bg-white/20 text-cyan-100 border border-cyan-300/35 transition';
+            }
+        }
+        if (miniShareBtn) {
+            miniShareBtn.setAttribute('aria-pressed', isScreenShareActive ? 'true' : 'false');
+            miniShareBtn.className = isScreenShareActive
+                ? 'w-7 h-7 rounded-full bg-emerald-400 text-slate-950 text-xs font-extrabold flex items-center justify-center shadow ring-2 ring-white animate-pulse'
+                : 'w-7 h-7 rounded-full bg-white/20 hover:bg-white/30 text-white text-xs font-extrabold flex items-center justify-center';
+            miniShareBtn.title = isScreenShareActive ? 'กำลังแชร์จอสดให้ AI (คลิกเพื่อหยุด)' : 'แชร์จอสดให้ AI มองเห็นหน้าจอ';
+        }
+    }
+
+    function tryDrawVisibleUntaintedCanvasPreview(targetCtx, dstX, dstY, dstW, dstH) {
+        try {
+            const candidates = Array.from(document.querySelectorAll('canvas')).filter(c => {
+                if (!c || c === screenShareCaptureCanvas || c === screenShareScratchCanvas) return false;
+                if (c.closest('#peaLiveVoiceDock')) return false;
+                if (!isDomElementVisibleNow(c)) return false;
+                return c.width >= 80 && c.height >= 60;
+            });
+            if (!candidates.length) return false;
+            const srcCanvas = candidates[0];
+            if (!screenShareScratchCanvas) {
+                screenShareScratchCanvas = document.createElement('canvas');
+                screenShareScratchCanvas.width = 64;
+                screenShareScratchCanvas.height = 48;
+            }
+            const sctx = screenShareScratchCanvas.getContext('2d');
+            if (!sctx) return false;
+            sctx.clearRect(0, 0, 64, 48);
+            sctx.drawImage(srcCanvas, 0, 0, 64, 48);
+            // ทดสอบว่าไม่ติด Tainted Cross-Origin ก่อนวาดลงแคนวาสหลัก
+            screenShareScratchCanvas.toDataURL('image/jpeg', 0.5);
+            targetCtx.save();
+            targetCtx.strokeStyle = 'rgba(56, 189, 248, 0.45)';
+            targetCtx.lineWidth = 2;
+            targetCtx.strokeRect(dstX, dstY, dstW, dstH);
+            targetCtx.drawImage(srcCanvas, dstX, dstY, dstW, dstH);
+            targetCtx.restore();
+            return true;
+        } catch (e) {
+            return false;
+        }
+    }
+
+    function clipCanvasText(ctx, text, maxWidth) {
+        const clean = String(text || '').replace(/\s+/g, ' ').trim();
+        if (!clean) return '';
+        if (ctx.measureText(clean).width <= maxWidth) return clean;
+        let out = clean;
+        while (out.length > 4 && ctx.measureText(out + '…').width > maxWidth) {
+            out = out.slice(0, -2);
+        }
+        return out + '…';
+    }
+
+    function renderAppDomFallbackFrameToCanvas(ctx, w, h) {
+        const snap = collectVisibleScreenDeepInspection('all');
+        const det = snap.detectedScreen || detectCurrentVisibleScreenState();
+        const sum = snap.branchLiveSummary || {};
+        const nowStr = new Date().toLocaleTimeString('th-TH', { hour12: false });
+
+        // พื้นหลังโทนศูนย์สั่งการคมชัดสูง อ่านตัวอักษรไทยชัดเจนสำหรับโมเดลภาพ
+        const grad = ctx.createLinearGradient(0, 0, w, h);
+        grad.addColorStop(0, '#0f172a');
+        grad.addColorStop(1, '#1e1b4b');
+        ctx.fillStyle = grad;
+        ctx.fillRect(0, 0, w, h);
+
+        // แถบหัวด้านบน
+        ctx.fillStyle = '#311042';
+        ctx.fillRect(0, 0, w, 64);
+        ctx.fillStyle = '#f472b6';
+        ctx.fillRect(0, 62, w, 2);
+
+        ctx.font = 'bold 20px sans-serif';
+        ctx.fillStyle = '#fde047';
+        ctx.fillText(clipCanvasText(ctx, `LIVE SCREEN • ${getVoiceScopeDisplayLabel()} (${det.pageKind || ''})`, w - 210), 18, 28);
+
+        ctx.font = 'bold 15px sans-serif';
+        ctx.fillStyle = '#f8fafc';
+        ctx.fillText(clipCanvasText(ctx, `หน้าจอที่เปิดอยู่: ${det.shortBadgeTh} — ${det.screenLabelTh}`, w - 210), 18, 52);
+
+        ctx.font = 'bold 14px monospace';
+        ctx.fillStyle = '#67e8f9';
+        ctx.fillText(`${nowStr} | #${screenShareFramesSent + 1}`, w - 185, 36);
+
+        // คอลัมน์ซ้าย: ช่องข้อมูลฟอร์มที่ปรากฏบนหน้าจอ
+        const leftX = 16;
+        const leftY = 78;
+        const leftW = Math.floor(w * 0.48) - 22;
+        const boxH = h - 134;
+
+        ctx.fillStyle = 'rgba(15, 23, 42, 0.86)';
+        ctx.fillRect(leftX, leftY, leftW, boxH);
+        ctx.strokeStyle = 'rgba(56, 189, 248, 0.4)';
+        ctx.lineWidth = 1.5;
+        ctx.strokeRect(leftX, leftY, leftW, boxH);
+
+        ctx.font = 'bold 15px sans-serif';
+        ctx.fillStyle = '#38bdf8';
+        ctx.fillText('ช่องข้อมูล/ตัวกรองบนหน้าจอขณะนี้:', leftX + 12, leftY + 24);
+
+        let curY = leftY + 48;
+        const fields = Array.isArray(snap.visibleFormFields) ? snap.visibleFormFields : [];
+        if (!fields.length) {
+            ctx.font = '14px sans-serif';
+            ctx.fillStyle = '#94a3b8';
+            ctx.fillText('(หน้าจอนี้ไม่มีช่องกรอกฟอร์มที่เปิดอยู่)', leftX + 12, curY);
+            curY += 26;
+            tryDrawVisibleUntaintedCanvasPreview(ctx, leftX + 12, curY, leftW - 24, Math.max(120, boxH - 95));
+        } else {
+            for (let i = 0; i < fields.length && curY < (leftY + boxH - 16); i++) {
+                const f = fields[i];
+                const isEmpty = String(f.value || '').includes('ยังไม่ได้กรอก');
+                ctx.font = 'bold 13px sans-serif';
+                ctx.fillStyle = '#cbd5e1';
+                const lbl = clipCanvasText(ctx, `• ${f.fieldLabel}:`, Math.floor(leftW * 0.46));
+                ctx.fillText(lbl, leftX + 12, curY);
+
+                ctx.font = isEmpty ? '13px sans-serif' : 'bold 13px sans-serif';
+                ctx.fillStyle = isEmpty ? '#64748b' : '#4ade80';
+                const val = clipCanvasText(ctx, f.value, Math.floor(leftW * 0.50));
+                ctx.fillText(val, leftX + Math.floor(leftW * 0.48), curY);
+                curY += 24;
+            }
+        }
+
+        // คอลัมน์ขวา: แจ้งเตือนสำคัญ + ปฏิทิน PM / การ์ดรายการบนหน้าจอ
+        const rightX = leftX + leftW + 14;
+        const rightW = w - rightX - 16;
+        ctx.fillStyle = 'rgba(15, 23, 42, 0.86)';
+        ctx.fillRect(rightX, leftY, rightW, boxH);
+        ctx.strokeStyle = 'rgba(244, 114, 182, 0.4)';
+        ctx.strokeRect(rightX, leftY, rightW, boxH);
+
+        let rY = leftY + 24;
+        ctx.font = 'bold 15px sans-serif';
+        ctx.fillStyle = '#f472b6';
+        ctx.fillText('ข้อมูลสด / แจ้งเตือน / รายการที่แสดงบนจอ:', rightX + 12, rY);
+        rY += 24;
+
+        if (Array.isArray(snap.visibleAlerts) && snap.visibleAlerts.length > 0) {
+            for (const al of snap.visibleAlerts.slice(0, 3)) {
+                if (rY > leftY + boxH - 22) break;
+                ctx.fillStyle = 'rgba(225, 29, 72, 0.28)';
+                ctx.fillRect(rightX + 10, rY - 15, rightW - 20, 22);
+                ctx.font = 'bold 13px sans-serif';
+                ctx.fillStyle = '#fda4af';
+                ctx.fillText(clipCanvasText(ctx, `⚠️ ${al}`, rightW - 28), rightX + 14, rY);
+                rY += 26;
+            }
+        }
+
+        if (snap.pmCalendarLiveInfo && (snap.pmCalendarLiveInfo.displayedMonthTitle || snap.pmCalendarLiveInfo.selectedDayHeader)) {
+            ctx.font = 'bold 14px sans-serif';
+            ctx.fillStyle = '#fcd34d';
+            const calTxt = [
+                snap.pmCalendarLiveInfo.displayedMonthTitle,
+                snap.pmCalendarLiveInfo.selectedDayHeader
+            ].filter(Boolean).join(' • ');
+            ctx.fillText(clipCanvasText(ctx, `📅 ${calTxt}`, rightW - 24), rightX + 12, rY);
+            rY += 24;
+        }
+
+        if (Array.isArray(det.visibleHighlights) && det.visibleHighlights.length > 0) {
+            for (const hl of det.visibleHighlights.slice(0, 5)) {
+                if (rY > leftY + boxH - 20) break;
+                ctx.font = 'bold 13px sans-serif';
+                ctx.fillStyle = '#fde68a';
+                ctx.fillText(clipCanvasText(ctx, `★ ${hl}`, rightW - 24), rightX + 12, rY);
+                rY += 22;
+            }
+        }
+
+        const rows = Array.isArray(snap.visibleCardsAndRows) ? snap.visibleCardsAndRows : [];
+        for (let i = 0; i < rows.length && rY < (leftY + boxH - 18); i++) {
+            ctx.font = '13px sans-serif';
+            ctx.fillStyle = '#e2e8f0';
+            ctx.fillText(clipCanvasText(ctx, `${i + 1}) ${rows[i]}`, rightW - 24), rightX + 12, rY);
+            rY += 22;
+        }
+
+        // แถบสรุปสถานะสาขาด้านล่าง (ใช้คีย์จริงจาก collectBranchLiveSummary ทั้งหน้าหลักและหน้าช่าง)
+        const footY = h - 42;
+        ctx.fillStyle = '#090d16';
+        ctx.fillRect(0, footY, w, 42);
+        ctx.font = 'bold 13px sans-serif';
+        ctx.fillStyle = '#a5f3fc';
+        const footSummary = sum.pendingFieldJobs !== undefined
+            ? `สรุปยอดสด: รอตรวจ ${sum.pendingFieldJobs ?? 0} งาน | กำลังเดินทาง ${sum.travelingFieldJobs ?? 0} งาน | แผน PM ${sum.activePmPlans ?? 0} แผน | เรดาร์ดับไฟ ${sum.activePublicRadarZones ?? 0} โซน`
+            : `สรุปยอดสด: ค้างส่งช่าง ${sum.pendingTechDispatchJobs ?? 0} งาน | สายส่ง ${sum.totalFaultRecordsTab1 ?? 0} | ไฟดับ ${sum.totalOutageReportsTab2 ?? 0} | แผน PM ${sum.activePmPlans ?? 0} แผน | เรดาร์ ${sum.activePublicRadarZones ?? 0} โซน`;
+        ctx.fillText(clipCanvasText(ctx, footSummary, w - 32), 16, footY + 26);
+    }
+
+    async function captureAndSendScreenShareFrameOnce(forceImmediate = false) {
+        if (!isScreenShareActive || isCapturingScreenFrame) return false;
+        const now = Date.now();
+        if (!forceImmediate && screenShareLastFrameAtMs && (now - screenShareLastFrameAtMs < SCREEN_SHARE_FRAME_INTERVAL_MS - 80)) {
+            return false;
+        }
+        isCapturingScreenFrame = true;
+        try {
+            if (!screenShareCaptureCanvas) {
+                screenShareCaptureCanvas = document.createElement('canvas');
+            }
+
+            let targetW = 960;
+            let targetH = 600;
+
+            if (screenShareMode === 'display_media' && screenShareVideoEl && screenShareVideoEl.readyState >= 2 && screenShareVideoEl.videoWidth > 0 && screenShareVideoEl.videoHeight > 0) {
+                const vw = screenShareVideoEl.videoWidth;
+                const vh = screenShareVideoEl.videoHeight;
+                const scale = Math.min(1, SCREEN_SHARE_MAX_DIM_PX / Math.max(vw, vh));
+                targetW = Math.max(320, Math.round((vw * scale) / 2) * 2);
+                targetH = Math.max(200, Math.round((vh * scale) / 2) * 2);
+                if (screenShareCaptureCanvas.width !== targetW || screenShareCaptureCanvas.height !== targetH) {
+                    screenShareCaptureCanvas.width = targetW;
+                    screenShareCaptureCanvas.height = targetH;
+                }
+                const ctx = screenShareCaptureCanvas.getContext('2d');
+                if (!ctx) return false;
+                ctx.drawImage(screenShareVideoEl, 0, 0, targetW, targetH);
+            } else {
+                targetW = 960;
+                targetH = 600;
+                if (screenShareCaptureCanvas.width !== targetW || screenShareCaptureCanvas.height !== targetH) {
+                    screenShareCaptureCanvas.width = targetW;
+                    screenShareCaptureCanvas.height = targetH;
+                }
+                const ctx = screenShareCaptureCanvas.getContext('2d');
+                if (!ctx) return false;
+                renderAppDomFallbackFrameToCanvas(ctx, targetW, targetH);
+            }
+
+            const dataUrl = screenShareCaptureCanvas.toDataURL('image/jpeg', SCREEN_SHARE_JPEG_QUALITY);
+            if (!dataUrl || !dataUrl.startsWith('data:image/jpeg;base64,')) return false;
+
+            screenShareLastDataUrl = dataUrl;
+            screenShareLastFrameAtMs = Date.now();
+
+            const b64 = dataUrl.slice('data:image/jpeg;base64,'.length);
+            let sentOverWs = false;
+            if (b64 && isUserSessionActive && isLiveConnected && liveWs && liveWs.readyState === WebSocket.OPEN && liveWs.bufferedAmount < 256 * 1024) {
+                const realtimeBody = isLegacy20LiveModel(activeConnectedModel)
+                    ? { mediaChunks: [{ mimeType: 'image/jpeg', data: b64 }] }
+                    : { video: { mimeType: 'image/jpeg', data: b64 } };
+                try {
+                    liveWs.send(JSON.stringify({ realtimeInput: realtimeBody }));
+                    screenShareFramesSent++;
+                    sentOverWs = true;
+                } catch (e) {}
+            }
+
+            updateScreenSharePreviewUI();
+            return sentOverWs || Boolean(screenShareLastDataUrl);
+        } catch (err) {
+            return false;
+        } finally {
+            isCapturingScreenFrame = false;
+        }
+    }
+
+    function startScreenShareIntervalLoop() {
+        if (screenShareFrameTimer) {
+            clearInterval(screenShareFrameTimer);
+            screenShareFrameTimer = null;
+        }
+        screenShareFrameTimer = setInterval(() => {
+            if (!isScreenShareActive) return;
+            if (document.visibilityState === 'hidden' && screenShareMode === 'app_dom_canvas') return;
+            captureAndSendScreenShareFrameOnce(false).catch(() => {});
+        }, SCREEN_SHARE_FRAME_INTERVAL_MS);
+    }
+
+    async function startPeaLiveScreenShare(options = {}) {
+        if (!isLoggedIn()) {
+            safeToast('🔐 กรุณาเข้าสู่ระบบก่อนใช้งานโหมดแชร์จอสดให้ AI ค่ะ');
+            return { ok: false, error: 'not_logged_in' };
+        }
+        const acc = getVoiceAccessProfile();
+        if (!acc.canAccessCurrentPage) {
+            safeToast('🔒 บัญชีนี้ไม่มีสิทธิ์ใช้งานผู้ช่วยเสียงในหน้าปัจจุบันค่ะ');
+            return { ok: false, error: 'forbidden_page' };
+        }
+
+        const preferAppCanvas = Boolean(options.preferAppCanvas || options.forceAppCanvas);
+        const skipVoiceAutoStart = Boolean(options.skipVoiceAutoStart);
+
+        // หากเปิดอยู่แล้วและต้องการสลับโหมด (เช่น จาก display_media <-> app_dom_canvas) ให้เคลียร์ตัวเดิมก่อน
+        if (isScreenShareActive) {
+            stopPeaLiveScreenShare(true);
+        }
+
+        let chosenMode = 'none';
+        if (!preferAppCanvas && typeof navigator !== 'undefined' && navigator.mediaDevices && typeof navigator.mediaDevices.getDisplayMedia === 'function') {
+            const pickerStartedAt = Date.now();
+            try {
+                const stream = await navigator.mediaDevices.getDisplayMedia({
+                    video: {
+                        frameRate: { ideal: 2, max: 5 },
+                        width: { ideal: 1280, max: 1600 },
+                        height: { ideal: 800, max: 1200 }
+                    },
+                    audio: false
+                });
+                const vidTrack = stream.getVideoTracks?.()[0];
+                if (vidTrack) {
+                    const vid = document.createElement('video');
+                    vid.muted = true;
+                    vid.playsInline = true;
+                    vid.autoplay = true;
+                    vid.srcObject = stream;
+                    try { await vid.play(); } catch (e) {}
+                    vidTrack.onended = () => {
+                        if (isScreenShareActive && screenShareMode === 'display_media') {
+                            stopPeaLiveScreenShare(false);
+                        }
+                    };
+                    screenShareStream = stream;
+                    screenShareVideoEl = vid;
+                    chosenMode = 'display_media';
+                }
+            } catch (err) {
+                const elapsedMs = Date.now() - pickerStartedAt;
+                const errName = String(err?.name || '');
+                const errMsg = String(err?.message || '');
+                const isPolicyOrUnsupported =
+                    errName === 'NotSupportedError' ||
+                    errName === 'SecurityError' ||
+                    errName === 'InvalidStateError' ||
+                    errName === 'TypeError' ||
+                    /permission policy|permissions policy|disallowed|not allowed by the user agent|not supported/i.test(errMsg) ||
+                    (errName === 'NotAllowedError' && elapsedMs < 240);
+
+                if (!isPolicyOrUnsupported && (errName === 'NotAllowedError' || errName === 'AbortError')) {
+                    safeToast('ℹ️ ยกเลิกการเลือกหน้าจอแล้วค่ะ (กดปุ่ม "📱 โหมดจอแอป" เพื่อแชร์เฉพาะหน้าจอแอปได้ทันทีค่ะ)');
+                    updateScreenSharePreviewUI();
+                    return { ok: false, cancelledByUser: true };
+                }
+                // กรณีมือถือ / แท็บเล็ต / WebView หรือเบราว์เซอร์ไม่รองรับ getDisplayMedia -> สลับเข้าโหมดจอแอปสดอัตโนมัติ
+                chosenMode = 'app_dom_canvas';
+            }
+        } else {
+            chosenMode = 'app_dom_canvas';
+        }
+
+        isScreenShareActive = true;
+        screenShareMode = chosenMode;
+        screenShareFramesSent = 0;
+        screenShareLastFrameAtMs = 0;
+        screenShareLastDataUrl = '';
+
+        await captureAndSendScreenShareFrameOnce(true);
+        startScreenShareIntervalLoop();
+        updateVoiceDockStatusUI();
+
+        const modeToastLabel = chosenMode === 'display_media'
+            ? '🖥️ เปิดแชร์หน้าจอสดให้ AI เรียบร้อยแล้วค่ะ ถาม-ตอบจากสิ่งที่เห็นบนจอได้เลย!'
+            : '📱 เปิดโหมดแชร์จอแอปสดให้ AI เรียบร้อยแล้วค่ะ ถาม-ตอบจากข้อมูลบนจอได้เลย!';
+        safeToast(modeToastLabel);
+
+        if (!skipVoiceAutoStart) {
+            if (!isUserSessionActive) {
+                pendingScreenSharePromptAfterConnect = true;
+                await startPeaLiveVoiceSession();
+            } else if (isLiveConnected && liveWs && liveWs.readyState === WebSocket.OPEN) {
+                setTimeout(() => {
+                    if (isScreenShareActive && isLiveConnected) {
+                        sendClientTextPrompt(buildScreenShareReadyCuePrompt());
+                    }
+                }, 180);
+            } else {
+                pendingScreenSharePromptAfterConnect = true;
+            }
+        }
+
+        return {
+            ok: true,
+            mode: screenShareMode,
+            framesSent: screenShareFramesSent,
+            hasPreview: Boolean(screenShareLastDataUrl)
+        };
+    }
+
+    function stopPeaLiveScreenShare(silent = false) {
+        const wasActive = isScreenShareActive;
+        isScreenShareActive = false;
+        screenShareMode = 'none';
+        pendingScreenSharePromptAfterConnect = false;
+        screenShareLastFrameAtMs = 0;
+        screenShareLastDataUrl = '';
+
+        if (screenShareFrameTimer) {
+            clearInterval(screenShareFrameTimer);
+            screenShareFrameTimer = null;
+        }
+        if (screenShareStream) {
+            try {
+                screenShareStream.getTracks().forEach(t => {
+                    try { t.onended = null; t.stop(); } catch (e) {}
+                });
+            } catch (e) {}
+            screenShareStream = null;
+        }
+        if (screenShareVideoEl) {
+            try {
+                screenShareVideoEl.pause();
+                screenShareVideoEl.srcObject = null;
+            } catch (e) {}
+            screenShareVideoEl = null;
+        }
+
+        updateScreenSharePreviewUI();
+        if (wasActive) {
+            updateVoiceDockStatusUI();
+            if (!silent) {
+                safeToast('🛑 หยุดแชร์หน้าจอสดให้ AI เรียบร้อยแล้วค่ะ');
+            }
+        }
+        return { ok: true, active: false };
+    }
+
+    async function togglePeaLiveScreenShare(options = {}) {
+        if (isScreenShareActive && !options.forceModeSwitch) {
+            return stopPeaLiveScreenShare(false);
+        }
+        return await startPeaLiveScreenShare(options);
+    }
+
+    function askAiAboutCurrentSharedScreenNow() {
+        if (!isScreenShareActive) {
+            startPeaLiveScreenShare({ preferAppCanvas: false }).catch(() => {});
+            return;
+        }
+        captureAndSendScreenShareFrameOnce(true).then(() => {
+            const prompt = 'ช่วยตรวจสอบภาพหน้าจอสดที่แชร์อยู่ตอนนี้ ร่วมกับเรียก inspectVisibleScreenData("all") แล้วสรุปข้อมูลสำคัญที่ปรากฏบนหน้าจอตอนนี้ให้ฟังแบบชัดเจน พร้อมบอกว่าช่วยกรอกหรือแก้ไขช่องไหนต่อได้บ้างค่ะ (ห้ามพูดชื่อไฟล์โค้ด)';
+            sendPeaVoiceQuickTopic(prompt, false);
+        }).catch(() => {});
+    }
+
+    // ========================================================================
     // 6. การเชื่อมต่อ Gemini Live WebSocket & บทพรีเซนต์แยกหน้า (page2 vs index)
     // ========================================================================
     function maybePerformPendingGoAwaySwap() {
@@ -6011,22 +7727,40 @@
                 }
             }
 
+            if (isScreenShareActive) {
+                setTimeout(() => {
+                    if (isScreenShareActive && isLiveConnected && myEpoch === sessionEpoch) {
+                        captureAndSendScreenShareFrameOnce(true).catch(() => {});
+                    }
+                }, 120);
+            }
+
             if (pendingAutoPresentAfterConnect) {
                 pendingAutoPresentAfterConnect = false;
                 pendingTopicCueAfterConnect = '';
+                pendingScreenSharePromptAfterConnect = false;
                 hasGreetedInSession = true;
                 setDockMinimized(true);
                 setTimeout(() => sendClientTextPrompt(buildAutoFullPresentationPrompt()), 220);
             } else if (pendingTopicCueAfterConnect) {
                 const cue = pendingTopicCueAfterConnect;
                 pendingTopicCueAfterConnect = '';
+                pendingScreenSharePromptAfterConnect = false;
                 hasGreetedInSession = true;
                 setTimeout(() => sendClientTextPrompt(cue), 200);
+            } else if (pendingScreenSharePromptAfterConnect && isScreenShareActive) {
+                pendingScreenSharePromptAfterConnect = false;
+                hasGreetedInSession = true;
+                setTimeout(() => {
+                    if (isLiveConnected && myEpoch === sessionEpoch && isScreenShareActive) {
+                        sendClientTextPrompt(buildScreenShareReadyCuePrompt());
+                    }
+                }, 260);
             } else if (!hasGreetedInSession && seamlessRenewCount === 0 && !loadValidResumptionState(activeConnectedModel)) {
                 hasGreetedInSession = true;
                 setTimeout(() => {
                     if (isLiveConnected && myEpoch === sessionEpoch) {
-                        sendClientTextPrompt(buildInitialGreetingCuePrompt());
+                        sendClientTextPrompt(isScreenShareActive ? buildScreenShareReadyCuePrompt() : buildInitialGreetingCuePrompt());
                     }
                 }, 220);
             }
@@ -6594,6 +8328,7 @@
         isReconnecting = false;
         pendingGoAwayReconnect = false;
         pendingAutoPresentAfterConnect = false;
+        pendingScreenSharePromptAfterConnect = false;
         pendingTopicCueAfterConnect = '';
         deferredClientPromptAfterTools = '';
         hasGreetedInSession = false;
@@ -6613,6 +8348,7 @@
         stopVoiceAutoScroll();
         stopAiAudioPlaybackImmediately();
         teardownMicrophonePipeline();
+        stopPeaLiveScreenShare(true);
         releaseVoiceScreenWakeLock();
 
         if (liveWs) {
@@ -6662,6 +8398,12 @@
         updateVoiceDockStatusUI();
 
         if (isUserSessionActive) {
+            const curKey = getGroupApiKey();
+            if (!curKey) {
+                stopPeaLiveVoiceSession(false);
+                openVoiceKeyModal();
+                return;
+            }
             safeToast(`🌸 สลับเป็นเสียง ${FEMALE_VOICE_PROFILES[voiceId].label} กำลังเชื่อมต่อใหม่...`);
             if (reconnectTimer) { clearTimeout(reconnectTimer); reconnectTimer = null; }
             if (goAwaySwapTimer) { clearTimeout(goAwaySwapTimer); goAwaySwapTimer = null; }
@@ -6673,8 +8415,11 @@
             isInteractionInProgress = false;
             pendingToolCallCount = 0;
             reconnectAttemptCount = 0;
+            bargeInHoldUntilMs = 0;
+            deferredClientPromptAfterTools = '';
+            cancelledToolCallIds.clear();
             stopAiAudioPlaybackImmediately();
-            openLiveSessionWithFailover(getGroupApiKey(), currentEpoch).catch(() => {
+            openLiveSessionWithFailover(curKey, currentEpoch).catch(() => {
                 if (isUserSessionActive && currentEpoch === sessionEpoch) {
                     reconnectLiveSessionSeamlessly('voice_switch_retry');
                 }
@@ -7210,18 +8955,18 @@
             if (acc.isReadOnlyViewer) {
                 return `
                     ${explainAllBtn}
+                    <button type="button" onclick="sendPeaVoiceQuickTopic('ช่วยเช็กตารางปฏิทินแผนงานบำรุงรักษา PM ของวันนี้และพรุ่งนี้ว่ามีกี่งาน งานอะไรบ้าง แล้วเปิดปฏิทินให้ดูหน่อยค่ะ')" class="py-1.5 px-2.5 rounded-xl bg-amber-500/20 hover:bg-amber-500/30 text-amber-100 text-left font-extrabold text-[11px] border border-amber-400/35 truncate">📅 ถามยอดงาน PM รายวัน</button>
                     <button type="button" onclick="sendPeaVoiceQuickTopic('ช่วยเปิดแท็บรายการใบงานช่างบนหน้านี้และอธิบายสถานะใบงานในมุมมองผู้สำรวจให้ดูหน่อยค่ะ')" class="py-1.5 px-2.5 rounded-xl bg-white/10 hover:bg-white/20 text-left font-bold text-[11px] border border-white/10 truncate">🛠️ ดูใบงานช่าง</button>
                     <button type="button" onclick="sendPeaVoiceQuickTopic('ช่วยสาธิตการวิเคราะห์หาจุดฟอลต์บนแผนที่ผังสกาด้าจำลองในหน้าช่างให้ดูหน่อยค่ะ')" class="py-1.5 px-2.5 rounded-xl bg-white/10 hover:bg-white/20 text-left font-bold text-[11px] border border-white/10 truncate">⚡ ซ้อมหาพิกัดฟอลต์</button>
                     <button type="button" onclick="sendPeaVoiceQuickTopic('ช่วยสาธิตซ้อมปลดสวิตช์ตัดตอนและสับสวิตช์เชื่อมโยงจ่ายไฟย้อนในโหมดจำลองบนหน้าช่างให้ดูหน่อยค่ะ')" class="py-1.5 px-2.5 rounded-xl bg-white/10 hover:bg-white/20 text-left font-bold text-[11px] border border-white/10 truncate">🔀 ซ้อมสับสวิตช์จำลอง</button>
-                    <button type="button" onclick="sendPeaVoiceQuickTopic('ช่วยเปิดดูปฏิทินตารางแผนงาน PM ล่วงหน้าและแผนที่เรดาร์พื้นที่ไฟดับบนหน้าช่างให้ดูหน่อยค่ะ')" class="py-1.5 px-2.5 rounded-xl bg-white/10 hover:bg-white/20 text-left font-bold text-[11px] border border-white/10 truncate">📅 ตาราง PM & เรดาร์</button>
                 `;
             }
             return `
                 ${explainAllBtn}
+                <button type="button" onclick="sendPeaVoiceQuickTopic('ช่วยเช็กปฏิทินแผนงาน PM ของวันนี้และพรุ่งนี้ให้หน่อยค่ะว่ามีกี่งาน อะไรบ้าง และเปิดหน้าปฏิทินขึ้นมาให้ดูด้วยค่ะ')" class="py-1.5 px-2.5 rounded-xl bg-fuchsia-500/20 hover:bg-fuchsia-500/30 text-fuchsia-100 text-left font-extrabold text-[11px] border border-fuchsia-400/35 truncate">📅 รายงานแผน PM รายวัน</button>
                 <button type="button" onclick="sendPeaVoiceQuickTopic('ช่วยกรองดูรายการใบงานที่รอแก้ไขบนหน้าช่างแล้วสรุปให้ฟังหน่อยค่ะ พร้อมรอรับคำสั่งกดรับงานหรือส่งปิดงานตามสั่งค่ะ')" class="py-1.5 px-2.5 rounded-xl bg-emerald-500/20 hover:bg-emerald-500/30 text-emerald-100 text-left font-extrabold text-[11px] border border-emerald-400/35 truncate">✅ สั่งรับงาน/ปิดงานช่าง</button>
                 <button type="button" onclick="sendPeaVoiceQuickTopic('ช่วยเปิดหน้าต่างใบรายงานสับเปลี่ยนมิเตอร์ชำรุดขึ้นมาเตรียมกรอกข้อมูลตามที่บอกหน่อยค่ะ')" class="py-1.5 px-2.5 rounded-xl bg-amber-500/20 hover:bg-amber-500/30 text-amber-100 text-left font-extrabold text-[11px] border border-amber-400/35 truncate">📟 สั่งกรอกใบมิเตอร์</button>
                 <button type="button" onclick="sendPeaVoiceQuickTopic('ช่วยเปิดหน้าต่างวัดโหลดหม้อแปลงจำหน่ายขึ้นมาเตรียมกรอกค่ากระแสตามที่บอกหน่อยค่ะ')" class="py-1.5 px-2.5 rounded-xl bg-cyan-500/20 hover:bg-cyan-500/30 text-cyan-100 text-left font-extrabold text-[11px] border border-cyan-400/35 truncate">📊 สั่งกรอกโหลดหม้อแปลง</button>
-                <button type="button" onclick="sendPeaVoiceQuickTopic('ช่วยสาธิตซ้อมปลดสวิตช์ตัดตอนและสับสวิตช์เชื่อมโยงจ่ายไฟย้อนในโหมดจำลองบนหน้าช่างให้ดูหน่อยค่ะ')" class="py-1.5 px-2.5 rounded-xl bg-white/10 hover:bg-white/20 text-left font-bold text-[11px] border border-white/10 truncate">🔀 ซ้อมสับสวิตช์จำลอง</button>
             `;
         }
 
@@ -7229,18 +8974,18 @@
         if (acc.isReadOnlyViewer) {
             return `
                 ${explainAllBtn}
+                <button type="button" onclick="sendPeaVoiceQuickTopic('ช่วยเช็กตารางปฏิทินแผนงานบำรุงรักษา PM ของวันนี้และพรุ่งนี้ว่ามีกี่งาน อะไรบ้าง แล้วเปิดปฏิทินให้ดูหน่อยค่ะ')" class="py-1.5 px-2.5 rounded-xl bg-amber-500/20 hover:bg-amber-500/30 text-amber-100 text-left font-extrabold text-[11px] border border-amber-400/35 truncate">📅 ถามยอดงาน PM รายวัน</button>
                 <button type="button" onclick="sendPeaVoiceQuickTopic('ช่วยสาธิตการวิเคราะห์หาจุดฟอลต์บนแผนที่ผังสกาด้าจำลองให้ดูหน่อยค่ะ')" class="py-1.5 px-2.5 rounded-xl bg-white/10 hover:bg-white/20 text-left font-bold text-[11px] border border-white/10 truncate">⚡ สาธิตหาพิกัดฟอลต์</button>
                 <button type="button" onclick="sendPeaVoiceQuickTopic('ช่วยสาธิตซ้อมปลดสวิตช์ตัดตอนกั้นโซนฟอลต์ก่อน แล้วค่อยสาธิตสับสวิตช์เชื่อมโยงจ่ายไฟย้อนบนผังสกาด้าจำลองตามลำดับให้ดูหน่อยค่ะ')" class="py-1.5 px-2.5 rounded-xl bg-white/10 hover:bg-white/20 text-left font-bold text-[11px] border border-white/10 truncate">🔀 สาธิตสับสวิตช์จำลอง</button>
                 <button type="button" onclick="sendPeaVoiceQuickTopic('ช่วยสาธิตคำนวณขนาดฟิวส์เมน 22kV หม้อแปลง 160 kVA ในแท็บ 3 ให้ดูหน่อยค่ะ')" class="py-1.5 px-2.5 rounded-xl bg-white/10 hover:bg-white/20 text-left font-bold text-[11px] border border-white/10 truncate">🧮 คำนวณฟิวส์ 22kV</button>
-                <button type="button" onclick="sendPeaVoiceQuickTopic('ช่วยเปิดปฏิทินแผนงานบำรุงรักษา PM ให้ชมตารางแผนดับไฟล่วงหน้าก่อน แล้วค่อยเปิดหน้าเรดาร์ตรวจสอบไฟดับสำหรับประชาชนตามลำดับให้ดูหน่อยค่ะ')" class="py-1.5 px-2.5 rounded-xl bg-white/10 hover:bg-white/20 text-left font-bold text-[11px] border border-white/10 truncate">📅 ปฏิทิน PM & เรดาร์</button>
             `;
         }
         return `
             ${explainAllBtn}
+            <button type="button" onclick="sendPeaVoiceQuickTopic('ช่วยรายงานยอดงานในปฏิทินแผนงาน PM ของวันนี้และพรุ่งนี้ให้ฟังหน่อยค่ะ พร้อมเปิดปฏิทินรอรับคำสั่งเพิ่มแผนงานใหม่หรือแก้ไขรายละเอียดงานได้เลยค่ะ', false)" class="py-1.5 px-2.5 rounded-xl bg-fuchsia-500/25 hover:bg-fuchsia-500/35 text-fuchsia-100 text-left font-extrabold text-[11px] border border-fuchsia-300/45 truncate">📅 รายงาน/เพิ่ม-แก้แผน PM</button>
+            <button type="button" onclick="sendPeaVoiceQuickTopic('ช่วยเปิดฟอร์มสร้างแผนงานบำรุงรักษา PM ใหม่ขึ้นมาเตรียมกรอกข้อมูลตามช่องต่างๆ ที่จะสั่งได้เลยค่ะ', false)" class="py-1.5 px-2.5 rounded-xl bg-amber-500/20 hover:bg-amber-500/30 text-amber-100 text-left font-extrabold text-[11px] border border-amber-400/35 truncate">➕ สั่งกรอกเพิ่มแผน PM</button>
             <button type="button" onclick="sendPeaVoiceQuickTopic('เปิดแท็บ 2 รับแจ้งไฟดับเตรียมกรอกจ่ายใบงานหรือสั่งปิดงานจากศูนย์สั่งการตามที่บอกได้เลยค่ะ')" class="py-1.5 px-2.5 rounded-xl bg-emerald-500/20 hover:bg-emerald-500/30 text-emerald-100 text-left font-extrabold text-[11px] border border-emerald-400/35 truncate">📝 สั่งคีย์จ่ายงาน/ปิดงาน</button>
-            <button type="button" onclick="sendPeaVoiceQuickTopic('ช่วยเปิดหน้าต่างย่อยใบสับเปลี่ยนมิเตอร์หรือหน้าวัดโหลดหม้อแปลงฝั่งซ้ายเพื่อเตรียมกรอกข้อมูลตามสั่งหน่อยค่ะ')" class="py-1.5 px-2.5 rounded-xl bg-amber-500/20 hover:bg-amber-500/30 text-amber-100 text-left font-extrabold text-[11px] border border-amber-400/35 truncate">📟 กรอกมิเตอร์/หม้อแปลง</button>
             <button type="button" onclick="sendPeaVoiceQuickTopic('ช่วยสาธิตซ้อมปลดสวิตช์ตัดตอนกั้นโซนฟอลต์ก่อน แล้วค่อยสาธิตสับสวิตช์เชื่อมโยงจ่ายไฟย้อนบนผังสกาด้าจำลองตามลำดับให้ดูหน่อยค่ะ')" class="py-1.5 px-2.5 rounded-xl bg-white/10 hover:bg-white/20 text-left font-bold text-[11px] border border-white/10 truncate">🔀 สาธิตสับสวิตช์จำลอง</button>
-            <button type="button" onclick="sendPeaVoiceQuickTopic('ช่วยเปิดปฏิทินแผนงานบำรุงรักษา PM ให้ชมตารางแผนดับไฟล่วงหน้าก่อน แล้วค่อยเปิดหน้าเรดาร์ตรวจสอบไฟดับสำหรับประชาชนตามลำดับให้ดูหน่อยค่ะ')" class="py-1.5 px-2.5 rounded-xl bg-white/10 hover:bg-white/20 text-left font-bold text-[11px] border border-white/10 truncate">📅 ปฏิทิน PM & เรดาร์</button>
         `;
     }
 
@@ -7303,29 +9048,33 @@
 
         let statusStr = acc.isTechPage
             ? 'พร้อมแนะนำฟีเจอร์หน้าช่างภาคสนามตามสิทธิ์'
-            : 'พร้อมเป็นผู้ช่วยบรรยาย & สาธิตศูนย์สั่งการ';
+            : 'พร้อมเป็นผู้ช่วยบรรยาย & จัดการแผน PM';
         let miniStr = acc.isTechPage ? '🎙️ ผู้ช่วย AI หน้าช่าง' : '🎙️ ผู้ช่วย AI พรีเซนต์';
 
         const detectedForUi = detectCurrentVisibleScreenState();
         updateVoiceDockScreenBadgeUI(detectedForUi);
+        const sharePrefix = isScreenShareActive ? '🖥️ ' : '';
 
         if (isLiveConnecting || isReconnecting) {
             statusStr = isReconnecting ? `🔄 กำลังต่อสัญญาณเสียงอัตโนมัติ (${reconnectAttemptCount}/${MAX_AUTO_RECONNECT_ATTEMPTS})...` : '⏳ กำลังเชื่อมต่อน้องพีอา...';
             miniStr = '⏳ กำลังเชื่อมต่อ...';
         } else if (isLiveConnected) {
             if (pendingToolCallCount > 0) {
-                statusStr = `⚡ กำลังสลับหน้าจอ: ${detectedForUi.shortBadgeTh}`;
+                statusStr = `⚡ ${sharePrefix}กำลังสลับหน้าจอ: ${detectedForUi.shortBadgeTh}`;
                 miniStr = `⚡ ${detectedForUi.shortBadgeTh}`;
             } else if (isAiSpeakingNow) {
-                statusStr = `🌸 กำลังบรรยาย: ${detectedForUi.shortBadgeTh} (พูดแทรกได้)`;
+                statusStr = `🌸 ${sharePrefix}กำลังบรรยาย: ${detectedForUi.shortBadgeTh} (พูดแทรกได้)`;
                 miniStr = `🌸 ${detectedForUi.shortBadgeTh}`;
             } else if (isMicMuted) {
-                statusStr = `🔇 ปิดไมค์ชั่วคราว • ${detectedForUi.shortBadgeTh}`;
+                statusStr = `🔇 ${sharePrefix}ปิดไมค์ชั่วคราว • ${detectedForUi.shortBadgeTh}`;
                 miniStr = '🔇 ปิดไมค์อยู่';
             } else {
-                statusStr = `🎤 กำลังฟังคุณอยู่ • ${detectedForUi.shortBadgeTh}`;
+                statusStr = `🎤 ${sharePrefix}กำลังฟังคุณอยู่ • ${detectedForUi.shortBadgeTh}`;
                 miniStr = `🎤 ${detectedForUi.shortBadgeTh}`;
             }
+        } else if (isScreenShareActive) {
+            statusStr = `🖥️ แชร์จอสดพร้อมแล้ว • กดเริ่มคุยสดเพื่อถามจากหน้าจอได้เลยค่ะ`;
+            miniStr = `🖥️ แชร์จอสดอยู่`;
         }
 
         if (statusBadge) statusBadge.textContent = statusStr;
@@ -7366,6 +9115,7 @@
                 : 'flex-1 py-1.5 px-2 rounded-xl text-[11px] font-bold bg-white/10 text-slate-200 hover:bg-white/20 border border-white/15';
         });
 
+        updateScreenSharePreviewUI();
         updateMemoryBadgeUI();
         syncVoiceDockModalClearance();
     }
@@ -7376,10 +9126,11 @@
         const shouldHideDock = !loggedNow || !acc.canAccessCurrentPage || isBootSplashBlocking();
         const dockRoot = document.getElementById('peaLiveVoiceDock');
 
-        // ปิดไมโครโฟนและตัด WebSocket ทันทีเมื่อผู้ใช้ออกจากระบบ หรือบัญชีไม่มีสิทธิ์ในหน้าจอปัจจุบัน
-        if ((isUserSessionActive || isLiveConnecting) && (!loggedNow || !acc.canAccessCurrentPage)) {
+        // ปิดไมโครโฟน แชร์จอ และตัด WebSocket ทันทีเมื่อผู้ใช้ออกจากระบบ หรือบัญชีไม่มีสิทธิ์ในหน้าจอปัจจุบัน
+        if ((isUserSessionActive || isLiveConnecting || isScreenShareActive) && (!loggedNow || !acc.canAccessCurrentPage)) {
             lastKnownLoggedInState = loggedNow;
             lastKnownGroupApiKey = getGroupApiKey();
+            stopPeaLiveScreenShare(true);
             stopPeaLiveVoiceSession(true);
             safeToast(!loggedNow
                 ? '🛑 ปิดผู้ช่วยเสียงสดอัตโนมัติเนื่องจากออกจากระบบแล้วค่ะ'
@@ -7498,18 +9249,19 @@
             <div id="peaVoiceFloatingBar" class="flex items-center gap-1.5 bg-gradient-to-r from-fuchsia-700 via-rose-600 to-indigo-800 text-white px-3 py-2 rounded-full shadow-2xl border-2 border-white/40 backdrop-blur-md">
                 <button type="button" onclick="togglePeaLiveVoiceDock()" class="flex items-center gap-2 text-left min-w-0">
                     <span id="peaVoiceLiveDot" class="w-2.5 h-2.5 rounded-full bg-rose-200 shrink-0"></span>
-                    <span id="peaVoiceMiniStatusText" class="text-xs font-extrabold truncate max-w-[165px]">${acc.isTechPage ? '🎙️ ผู้ช่วย AI หน้าช่าง' : '🎙️ ผู้ช่วย AI พรีเซนต์'}</span>
+                    <span id="peaVoiceMiniStatusText" class="text-xs font-extrabold truncate max-w-[155px]">${acc.isTechPage ? '🎙️ ผู้ช่วย AI หน้าช่าง' : '🎙️ ผู้ช่วย AI พรีเซนต์'}</span>
                     <span class="flex items-end gap-0.5 h-4 px-0.5">
                         <span class="pea-voice-wave-bar w-1 bg-amber-300 rounded-full transition-all" style="height:5px"></span>
                         <span class="pea-voice-wave-bar w-1 bg-pink-200 rounded-full transition-all" style="height:8px"></span>
                         <span class="pea-voice-wave-bar w-1 bg-amber-300 rounded-full transition-all" style="height:5px"></span>
                     </span>
                 </button>
-                <button id="peaVoiceMiniMuteBtn" type="button" onclick="togglePeaLiveMicMute()" title="สลับไมค์" class="hidden w-7 h-7 rounded-full bg-white/20 hover:bg-white/30 text-xs font-extrabold flex items-center justify-center">🎙️</button>
-                <button id="peaVoiceMiniStopBtn" type="button" onclick="stopPeaLiveVoiceSession(false)" title="จบการสนทนา" class="hidden px-2 py-1 rounded-full bg-rose-950/80 hover:bg-rose-900 text-[10px] font-extrabold border border-rose-300/50">หยุด</button>
+                <button id="peaVoiceMiniScreenShareBtn" type="button" onclick="togglePeaLiveScreenShare()" aria-label="แชร์หน้าจอสดให้ AI" aria-pressed="false" title="แชร์จอสดให้ AI มองเห็นหน้าจอ" class="w-7 h-7 rounded-full bg-white/20 hover:bg-white/30 text-white text-xs font-extrabold flex items-center justify-center">🖥️</button>
+                <button id="peaVoiceMiniMuteBtn" type="button" onclick="togglePeaLiveMicMute()" aria-label="สลับปิดเปิดไมค์" title="สลับไมค์" class="hidden w-7 h-7 rounded-full bg-white/20 hover:bg-white/30 text-xs font-extrabold flex items-center justify-center">🎙️</button>
+                <button id="peaVoiceMiniStopBtn" type="button" onclick="stopPeaLiveVoiceSession(false)" aria-label="จบการสนทนาเสียงสด" title="จบการสนทนา" class="hidden px-2 py-1 rounded-full bg-rose-950/80 hover:bg-rose-900 text-[10px] font-extrabold border border-rose-300/50">หยุด</button>
             </div>
 
-            <div id="peaVoiceExpandedCard" class="hidden w-[340px] sm:w-[370px] max-w-[calc(100vw-1.25rem)] bg-slate-900/95 text-white rounded-3xl shadow-2xl border-2 border-pink-400/60 backdrop-blur-xl overflow-hidden touch-auto">
+            <div id="peaVoiceExpandedCard" class="hidden w-[345px] sm:w-[378px] max-w-[calc(100vw-1.25rem)] bg-slate-900/95 text-white rounded-3xl shadow-2xl border-2 border-pink-400/60 backdrop-blur-xl overflow-hidden touch-auto">
                 <div class="px-4 py-3 bg-gradient-to-r from-fuchsia-700 via-pink-600 to-indigo-800 flex items-center justify-between gap-2">
                     <div class="min-w-0">
                         <div class="flex items-center gap-1.5 flex-wrap">
@@ -7522,7 +9274,7 @@
                     <button type="button" onclick="setDockMinimized(true)" class="px-2.5 py-1 rounded-xl bg-black/25 hover:bg-black/40 text-xs font-extrabold border border-white/25 shrink-0">ย่อลง ▾</button>
                 </div>
 
-                <div class="p-3.5 space-y-2.5 text-xs">
+                <div class="p-3.5 space-y-2.5 text-xs max-h-[80vh] overflow-y-auto">
                     <div class="flex items-center gap-1.5">
                         <button type="button" data-pea-voice-opt="Aoede" onclick="switchPeaFemaleVoice('Aoede')">🌸 นุ่มนวล (Aoede)</button>
                         <button type="button" data-pea-voice-opt="Kore" onclick="switchPeaFemaleVoice('Kore')">✨ สดใส (Kore)</button>
@@ -7545,6 +9297,26 @@
                             </div>
                             <button id="peaVoiceAutoSyncToggleBtn" type="button" onclick="togglePeaVoiceAutoScreenSync()" aria-pressed="true" class="px-2.5 py-1.5 rounded-xl text-[10px] font-extrabold bg-cyan-500/25 hover:bg-cyan-500/35 text-cyan-100 border border-cyan-300/45 transition shrink-0">👁️ ซิงค์ตามจออัตโนมัติ: เปิด</button>
                         </div>
+
+                        <div class="flex items-center gap-1.5">
+                            <button id="peaVoiceScreenShareBtn" type="button" onclick="togglePeaLiveScreenShare()" aria-pressed="false" class="flex-1 py-2 px-3 rounded-xl font-extrabold text-[11px] bg-gradient-to-r from-amber-400 via-orange-400 to-pink-500 hover:brightness-105 text-slate-950 shadow border border-amber-200/70 flex items-center justify-center gap-1.5 transition">🖥️ แชร์จอสดให้ AI (โต้ตอบจากจอ)</button>
+                            <button id="peaVoiceAppCanvasShareBtn" type="button" onclick="startPeaLiveScreenShare({ preferAppCanvas: true, forceModeSwitch: true })" title="แชร์ภาพหน้าจอแอปโดยตรง รองรับทั้งมือถือ แท็บเล็ต และคอมพิวเตอร์" class="shrink-0 py-2 px-2.5 rounded-xl font-bold text-[10px] bg-white/10 hover:bg-white/20 text-cyan-100 border border-cyan-300/35 transition">📱 โหมดจอแอป</button>
+                        </div>
+
+                        <div id="peaVoiceScreenSharePreviewWrap" class="hidden rounded-xl bg-slate-950/90 border border-emerald-400/45 p-2 space-y-1.5">
+                            <div class="flex items-center justify-between gap-1.5">
+                                <span class="inline-flex items-center gap-1 text-[10px] font-extrabold text-emerald-300">
+                                    <span class="w-2 h-2 rounded-full bg-emerald-400 animate-ping"></span>
+                                    LIVE 1 FPS
+                                </span>
+                                <span id="peaVoiceScreenShareMetaText" class="text-[10px] font-bold text-slate-300 truncate">กำลังเตรียมภาพสด...</span>
+                            </div>
+                            <div class="relative rounded-lg overflow-hidden border border-white/15 bg-black aspect-[16/10]">
+                                <img id="peaVoiceScreenShareThumb" alt="ตัวอย่างภาพหน้าจอสดที่ส่งให้ AI" class="w-full h-full object-contain" />
+                            </div>
+                            <button type="button" onclick="askAiAboutCurrentSharedScreenNow()" class="w-full py-1.5 px-2.5 rounded-lg font-extrabold text-[10px] bg-emerald-500/25 hover:bg-emerald-500/35 text-emerald-100 border border-emerald-400/40">🔍 ให้น้องพีอาอ่านและสรุปข้อมูลบนจอนี้ทันที</button>
+                        </div>
+
                         <button id="peaVoicePresentCurrentBtn" type="button" onclick="presentCurrentDetectedScreen()" class="w-full py-1.5 px-3 rounded-xl font-extrabold text-[11px] bg-gradient-to-r from-sky-500 to-indigo-600 hover:brightness-110 text-white shadow border border-sky-300/40 flex items-center justify-center gap-1.5">
                             <span>🎯 บรรยายเฉพาะหน้าจอที่เปิดอยู่ตอนนี้</span>
                         </button>
@@ -7592,6 +9364,10 @@
     window.startPeaAutoFullPresentation = startPeaAutoFullPresentation;
     window.presentCurrentDetectedScreen = presentCurrentDetectedScreen;
     window.togglePeaVoiceAutoScreenSync = togglePeaVoiceAutoScreenSync;
+    window.startPeaLiveScreenShare = startPeaLiveScreenShare;
+    window.stopPeaLiveScreenShare = stopPeaLiveScreenShare;
+    window.togglePeaLiveScreenShare = togglePeaLiveScreenShare;
+    window.askAiAboutCurrentSharedScreenNow = askAiAboutCurrentSharedScreenNow;
     window.clearPeaVoiceConversationMemory = clearPeaVoiceConversationMemory;
     window.openKeySetupModalFallback = openKeySetupModalFallback;
     window.copyPeaLivePublicRadarLink = copyPeaLivePublicRadarLink;
@@ -7603,8 +9379,17 @@
     window.__peaVoiceGetToolDeclarations = () => buildVoiceToolsDeclaration();
     window.__peaVoiceBuildFullPresentationPrompt = buildAutoFullPresentationPrompt;
     window.__peaVoiceDetectScreen = detectCurrentVisibleScreenState;
+    window.__peaVoiceGetScreenShareState = () => ({
+        active: isScreenShareActive,
+        mode: screenShareMode,
+        framesSent: screenShareFramesSent,
+        lastFrameAtMs: screenShareLastFrameAtMs,
+        hasPreviewDataUrl: Boolean(screenShareLastDataUrl)
+    });
     window.__peaVoiceInternals = {
         formatLocalTodayIsoVoice,
+        normalizeVoiceDateIso,
+        parseVoicePmQueryRangeObj,
         getVoiceJobDateThai,
         stripCodeFilenamesForVoiceSpeech,
         sanitizePayloadCodeNamesForVoice,
@@ -7619,6 +9404,9 @@
             isLiveConnecting,
             isReconnecting,
             isInteractionInProgress,
+            isScreenShareActive,
+            screenShareMode,
+            screenShareFramesSent,
             pendingToolCallCount,
             pendingAutoPresentAfterConnect,
             pendingTopicCueAfterConnect,
@@ -7649,6 +9437,7 @@
 
     window.addEventListener('pagehide', () => {
         try {
+            stopPeaLiveScreenShare(true);
             releaseVoiceScreenWakeLock();
             exitVoiceActivatedSimModeIfNeeded();
             restoreTab1DemoBackupIfNeeded();
@@ -7671,4 +9460,4 @@
         ensureTab1ManualEditGuardBound();
     }
 })();
-// ==================== จบไฟล์ pea-live-voice.js (v3.2.5 ครบสมบูรณ์ 100%) ====================
+// ==================== จบไฟล์ pea-live-voice.js (v3.3.0 ครบสมบูรณ์ 100%) ====================
