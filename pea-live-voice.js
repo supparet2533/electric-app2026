@@ -1026,6 +1026,7 @@
     function closeVoiceOpenedPmAndRadarModals() {
         closePeaLivePublicRadarPreview();
         closeVoiceOpenedPmDraftOnly();
+        window.closePmLiveRadarStatusModal?.();
         openedPmCalendarByVoice = false;
         const calModal = document.getElementById('pmCalendarModal');
         if (calModal) calModal.style.zIndex = '';
@@ -6830,6 +6831,7 @@
         '#pmAlertPopupModal',
         '#pmLineSummaryModal',
         '#pmPublicAnnounceModal',
+        '#pmLiveRadarStatusModal',
         '#pmLineShareReadyModal',
         '#pmAiKeyConfigModal',
         '#pmPhotoLightboxModal',
