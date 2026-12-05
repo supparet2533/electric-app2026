@@ -884,6 +884,83 @@
         return `<div class="${opts.compact ? 'space-y-1' : 'space-y-1.5 bg-teal-50/55 border border-teal-200/80 rounded-xl px-2.5 py-1.5'}">${blocks.join('')}${simBtn}</div>`;
     }
 
+    function sanitizePmLiveFieldPart(raw, maxLen = 80) {
+        return String(raw ?? '')
+            .replace(/[\r\n\t|]+/g, ' ')
+            .replace(/\[+/g, '(')
+            .replace(/\]+/g, ')')
+            .replace(/\s+/g, ' ')
+            .trim()
+            .slice(0, maxLen);
+    }
+
+    function normalizePmEtaTimeText(raw) {
+        const s = String(raw ?? '').replace(/\s*น\.?\s*$/g, '').trim();
+        const m = s.match(/^(\d{1,2})[:.](\d{2})$/);
+        if (!m) return '';
+        const hh = Number(m[1]), mm = Number(m[2]);
+        if (hh < 0 || hh > 24 || mm < 0 || mm > 59 || (hh === 24 && mm > 0)) return '';
+        return `${String(hh).padStart(2, '0')}.${String(mm).padStart(2, '0')}`;
+    }
+
+    function encodePmPublicLiveStatusTag(statusObj, basePublicTitle, maxTotalLen = 180) {
+        const cleanBase = String(basePublicTitle || '').replace(/^\[\[PLS:(?:(?!\]\]).)*\]\]\s*/i, '').trim();
+        const st = String(statusObj?.state || '').toLowerCase();
+        if (st !== 'working' && st !== 'delayed' && st !== 'restored') {
+            return cleanBase.slice(0, maxTotalLen);
+        }
+        const eta = st === 'delayed' ? normalizePmEtaTimeText(statusObj?.eta) : '';
+        const at = sanitizePmLiveFieldPart(statusObj?.at, 12);
+        const note = sanitizePmLiveFieldPart(statusObj?.note, 65);
+        const prefix = `[[PLS:${st}|${eta}|${at}|${note}]] `;
+        const avail = Math.max(12, maxTotalLen - prefix.length);
+        return `${prefix}${(cleanBase || 'แผนดับไฟปฏิบัติงาน').slice(0, avail)}`.trim();
+    }
+
+    function parsePmPublicLiveStatusFromTitle(rawTitle, explicitPls = null) {
+        let cleanText = String(rawTitle ?? '').trim();
+        let liveStatus = null;
+        let hadTag = false;
+        const m = cleanText.match(/^\[\[PLS:(working|delayed|restored)\|([^|]*)\|([^|]*)\|((?:(?!\]\]).)*)\]\]\s*/i);
+        if (m) {
+            hadTag = true;
+            cleanText = cleanText.slice(m[0].length).trim();
+            liveStatus = {
+                state: m[1].toLowerCase(),
+                eta: normalizePmEtaTimeText(m[2]) || sanitizePmLiveFieldPart(m[2], 12),
+                at: sanitizePmLiveFieldPart(m[3], 12),
+                note: sanitizePmLiveFieldPart(m[4], 90)
+            };
+        }
+        if (explicitPls && typeof explicitPls === 'object') {
+            const rawState = String(explicitPls.state ?? explicitPls.s ?? '').toLowerCase();
+            if (rawState === 'working' || rawState === 'delayed' || rawState === 'restored') {
+                liveStatus = {
+                    state: rawState,
+                    eta: normalizePmEtaTimeText(explicitPls.eta ?? explicitPls.e) || sanitizePmLiveFieldPart(explicitPls.eta ?? explicitPls.e, 12),
+                    at: sanitizePmLiveFieldPart(explicitPls.at ?? explicitPls.a, 12),
+                    note: sanitizePmLiveFieldPart(explicitPls.note ?? explicitPls.n, 90)
+                };
+            }
+        }
+        return { cleanText, liveStatus, hadTag };
+    }
+
+    function getPmLiveRadarBadgeHtml(item) {
+        if (!item || item.status === 'done' || !item.pub || !item.oz) return '';
+        const st = String(item.pubLiveState || '').toLowerCase();
+        if (st === 'restored') {
+            return `<span class="bg-emerald-600 text-white text-[10px] font-extrabold px-1.5 py-0.5 rounded">⚡ จ่ายไฟคืนแล้ว${item.pubLiveAt ? ` (${safeEscHtml(item.pubLiveAt)} น.)` : ''}</span>`;
+        }
+        if (st === 'delayed') {
+            return `<span class="bg-amber-500 text-slate-950 text-[10px] font-extrabold px-1.5 py-0.5 rounded">⏳ ขยายเวลา${item.pubLiveEta ? ` → ${safeEscHtml(item.pubLiveEta)} น.` : ''}</span>`;
+        }
+        if (st === 'working') {
+            return `<span class="bg-rose-600 text-white text-[10px] font-extrabold px-1.5 py-0.5 rounded">🔧 กำลังปฏิบัติงานสด</span>`;
+        }
+        return '';
+    }
+
     function slimPlanForCloud(p, grp) {
         if (!p || !p.id) return null;
         if (p.pmDeleted) return { id: p.id, ownerGroup: grp, pmDeleted: true, updatedAt: p.updatedAt };
@@ -939,7 +1016,27 @@
         if (pIds.length > 0) out.ph = pIds;
         if (cleanOz && !isArchivedDone) out.oz = cleanOz;
         out.pub = (isPubActive && p.status !== 'done') ? 1 : 0;
-        if (p.pubNote && !isArchivedDone) out.pbn = String(p.pubNote).slice(0, 180);
+        const cleanPubNote = String(p.pubNote || '').replace(/^\[\[PLS:(?:(?!\]\]).)*\]\]\s*/i, '').trim();
+        const liveSt = String(p.pubLiveState || '').toLowerCase();
+        const hasValidLive = (liveSt === 'working' || liveSt === 'delayed' || liveSt === 'restored');
+        if (!isArchivedDone && hasValidLive) {
+            const liveEta = liveSt === 'delayed' ? normalizePmEtaTimeText(p.pubLiveEta) : '';
+            const liveAt = sanitizePmLiveFieldPart(p.pubLiveAt, 12);
+            const liveNote = sanitizePmLiveFieldPart(p.pubLiveNote, 65);
+            out.pls = { s: liveSt, e: liveEta, a: liveAt, n: liveNote };
+            out.hasPbn = cleanPubNote ? 1 : 0;
+            if (isPubActive && p.status !== 'done') {
+                out.pbn = encodePmPublicLiveStatusTag(
+                    { state: liveSt, eta: liveEta, at: liveAt, note: liveNote },
+                    cleanPubNote || p.title || 'แผนดับไฟปฏิบัติงาน',
+                    180
+                );
+            } else if (cleanPubNote) {
+                out.pbn = cleanPubNote.slice(0, 180);
+            }
+        } else if (cleanPubNote && !isArchivedDone) {
+            out.pbn = cleanPubNote.slice(0, 180);
+        }
         if (p.pubPlaces && !isArchivedDone) out.pbp = String(p.pubPlaces).slice(0, 900);
         if (!isNaN(parseFloat(p.lat)) && !isNaN(parseFloat(p.lon))) {
             out.lat = Number(Number(p.lat).toFixed(6));
@@ -964,7 +1061,20 @@
         const photoIds = normalizePmPhotoIds(raw);
         const oz = normalizePmOutageZone(raw.oz);
         const pub = Boolean((raw.pub === 1 || raw.pub === true) && oz);
-        const pubNote = String(raw.pubNote ?? raw.pbn ?? '').trim();
+        const parsedPls = parsePmPublicLiveStatusFromTitle(raw.pubNote ?? raw.pbn ?? '', raw.pls);
+        let pubNote = '';
+        if (raw.pubNote !== undefined) {
+            pubNote = String(raw.pubNote || '').replace(/^\[\[PLS:(?:(?!\]\]).)*\]\]\s*/i, '').trim();
+        } else if (raw.hasPbn === 0) {
+            pubNote = '';
+        } else {
+            pubNote = parsedPls.hadTag ? parsedPls.cleanText : String(raw.pbn ?? '').trim();
+        }
+        const pubLiveState = String(raw.pubLiveState ?? parsedPls.liveStatus?.state ?? '').toLowerCase();
+        const validLiveState = (pubLiveState === 'working' || pubLiveState === 'delayed' || pubLiveState === 'restored') ? pubLiveState : '';
+        const pubLiveEta = validLiveState === 'delayed' ? (normalizePmEtaTimeText(raw.pubLiveEta ?? parsedPls.liveStatus?.eta) || '') : '';
+        const pubLiveAt = validLiveState ? sanitizePmLiveFieldPart(raw.pubLiveAt ?? parsedPls.liveStatus?.at, 12) : '';
+        const pubLiveNote = validLiveState ? sanitizePmLiveFieldPart(raw.pubLiveNote ?? parsedPls.liveStatus?.note, 90) : '';
         const pubPlaces = String(raw.pubPlaces ?? raw.pbp ?? '').trim();
         const switchingStatus = normalizePmPrepStatus(raw.switchingStatus ?? raw.sws);
         const siteNotifyStatus = normalizePmPrepStatus(raw.siteNotifyStatus ?? raw.sns);
@@ -980,6 +1090,8 @@
         delete cleanedRaw.ph;
         delete cleanedRaw.pbn;
         delete cleanedRaw.pbp;
+        delete cleanedRaw.pls;
+        delete cleanedRaw.hasPbn;
         delete cleanedRaw.sws;
         delete cleanedRaw.sns;
         delete cleanedRaw.eq22;
@@ -990,6 +1102,7 @@
             ...cleanedRaw,
             date: normDate,
             photoIds, oz, pub, pubNote, pubPlaces,
+            pubLiveState: validLiveState, pubLiveEta, pubLiveAt, pubLiveNote,
             switchingStatus, siteNotifyStatus,
             equipGroups22kV, equipGroups115kV,
             equipChain22kV, equipChain115kV,
@@ -1712,6 +1825,11 @@
         rememberActiveAuthForLoggedOutAlerts();
         pmPlans = prunePmPlansArray(pmPlans);
         rawSet(PM_STORAGE_KEY, JSON.stringify(pmPlans));
+        try {
+            Object.keys(sessionStorage).forEach(k => {
+                if (k.startsWith('pea_pub_plans_')) sessionStorage.removeItem(k);
+            });
+        } catch (e) {}
 
         const targetGroups = [];
         if (touchedGroupsOpt) {
@@ -3328,12 +3446,15 @@
             const grpBadge = isGlobal ? `<span class="bg-teal-50 text-teal-800 border border-teal-200 text-[10px] font-bold px-1.5 py-0.5 rounded">🏢 ${safeEscHtml(ownerGrp)}</span>` : '';
             const pCount = normalizePmPhotoIds(item).length;
             const hasPublicAnnounce = !item.isScadaPinDue && ((item.pub && item.oz) || Boolean(item.pubPlaces));
+            const canLiveRadar = !isDone && !item.isScadaPinDue && Boolean(item.pub && item.oz);
+            const liveRadarBadge = getPmLiveRadarBadgeHtml(item);
+            const liveNoteLine = (canLiveRadar && item.pubLiveNote) ? `<div class="text-[11px] text-amber-950 bg-amber-50/90 border border-amber-200 rounded-lg px-2 py-1 break-words">📡 <b>สถานะสดหน้างาน:</b> ${safeEscHtml(item.pubLiveNote)}</div>` : '';
             const dueBadge = isDone ? '<span class="bg-emerald-100 text-emerald-800 border border-emerald-300 text-[10px] font-bold px-2 py-0.5 rounded-full">✅ เสร็จแล้ว</span>'
                 : (daysLeft < 0 ? `<span class="bg-rose-100 text-rose-700 border border-rose-300 text-[10px] font-extrabold px-2 py-0.5 rounded-full">🚨 เลย ${Math.abs(daysLeft)} วัน</span>`
                 : (daysLeft === 0 ? '<span class="bg-amber-100 text-amber-900 border border-amber-300 text-[10px] font-extrabold px-2 py-0.5 rounded-full">📌 วันนี้</span>' : `<span class="bg-slate-100 text-slate-600 text-[10px] font-bold px-2 py-0.5 rounded-full">อีก ${daysLeft} วัน</span>`));
             const prepCardHtml = buildPmPrepStatusBadgesHtml(item, !item.isScadaPinDue && (allowEdit || allowDone));
             const equipCardHtml = buildPmEquipOutageDisplayHtml(item, { showSimBtn: isUserCurrentlyLoggedIn() });
-            return `<div class="p-3 rounded-2xl border ${isDone ? 'bg-slate-50 border-slate-200 opacity-75' : 'bg-white border-slate-200 shadow-sm'} space-y-1.5 text-xs"><div class="flex items-start justify-between gap-2"><div class="space-y-0.5 min-w-0 flex-1"><div class="flex items-center gap-1 flex-wrap">${grpBadge}<span class="border text-[10px] font-bold px-1.5 py-0.5 rounded ${cat.pillCls}">${cat.icon} ${cat.name}</span>${(hasCoord && !isDone) ? '<span class="bg-indigo-50 text-indigo-700 border border-indigo-200 text-[10px] font-bold px-1.5 py-0.5 rounded">📍 มีหมุด</span>' : ''}${(!isDone && item.pub && item.oz) ? `<span onclick="openPublicOutageMapPage('${safeOwnerGrp}')" title="คลิกเปิดดูแมพเรดาร์ประชาชน (${safeEscHtml(ownerGrp)})" class="cursor-pointer bg-rose-50 hover:bg-rose-100 text-rose-700 border border-rose-200 text-[10px] font-extrabold px-1.5 py-0.5 rounded">📡 เรดาร์ประชาชน</span>` : ''}${pCount > 0 ? `<span onclick="openPmPhotoLightbox('${safeId}', 0)" class="cursor-pointer bg-violet-50 hover:bg-violet-100 text-violet-700 border border-violet-200 text-[10px] font-bold px-1.5 py-0.5 rounded">📷 ${pCount} รูป</span>` : ''}</div><div ${(!item.isScadaPinDue && allowEdit) ? `onclick="quickEditPmPlanTitle('${safeId}')" title="คลิกเพื่อแก้ข้อความด่วน"` : ''} class="font-extrabold text-slate-800 text-xs sm:text-sm break-words ${(!item.isScadaPinDue && allowEdit) ? 'cursor-pointer hover:text-indigo-700' : ''} ${isDone ? 'line-through' : ''}">${safeEscHtml(item.title)}</div></div><div class="shrink-0 flex items-center gap-1">${dueBadge}${(!item.isScadaPinDue && allowEdit) ? `<button type="button" onclick="quickDeletePmPlanCard('${safeId}')" class="text-slate-300 hover:text-rose-600 font-bold text-sm px-1" title="ลบแผนงาน">&times;</button>` : ''}</div></div><div class="flex flex-wrap items-center gap-1.5 text-[11px] text-slate-600"><span>📅 ${formatThaiDateShort(item.date)} (${safeEscHtml(item.timeSlot || '-')})</span><span>• เตือนล่วงหน้า ${Number(item.notifyDaysBefore ?? 3)} วัน</span><span ${(!item.isScadaPinDue && allowEdit) ? `onclick="openPmPlanFormModal('${safeId}')" title="คลิกเพื่อตั้งเวลาเตือนของงานนี้"` : ''} class="bg-indigo-50 text-indigo-800 border border-indigo-200 px-1.5 py-0.5 rounded font-bold text-[10px] ${(!item.isScadaPinDue && allowEdit) ? 'cursor-pointer hover:bg-indigo-100' : ''}">${safeEscHtml(alCfg.badgeLabel)}</span></div>${prepCardHtml}${equipCardHtml}${item.note ? `<div class="text-[11px] text-slate-600 whitespace-pre-line break-words">📝 ${safeEscHtml(item.note)}</div>` : ''}${item.pubPlaces ? `<div class="text-[11px] text-rose-900 bg-rose-50/80 border border-rose-200 rounded-lg px-2 py-1 break-words">🏘️ <b>พื้นที่ไฟดับ:</b> ${safeEscHtml(item.pubPlaces)}</div>` : ''}${pCount > 0 ? buildPmPhotoStripHtml(item, 'card') : ''}<div class="pt-1.5 border-t border-slate-100 flex flex-wrap items-center justify-between gap-1.5"><div class="flex flex-wrap gap-1">${(hasCoord && !isDone) ? `<button type="button" onclick="focusPmPlanPinOnMap('${safeId}')" class="bg-indigo-50 hover:bg-indigo-100 text-indigo-700 border border-indigo-200 px-2 py-1 rounded-lg text-[10px] font-bold">📍 ดูหมุด</button>` : ''}${hasCoord ? `<button type="button" onclick="navigatePmPlanGps('${safeId}')" class="bg-blue-600 hover:bg-blue-700 text-white px-2.5 py-1 rounded-lg text-[10px] font-bold">🗺️ นำทาง</button>` : ''}<button type="button" onclick="shareSinglePmPlanToLine('${safeId}')" class="bg-[#00B900] hover:bg-[#009900] text-white px-2.5 py-1 rounded-lg text-[10px] font-bold">${pCount > 0 ? `💬 LINE (${pCount} รูป)` : '💬 LINE'}</button>${hasPublicAnnounce ? `<button type="button" onclick="openPmPublicAnnounceModal('${safeId}')" class="bg-rose-600 hover:bg-rose-700 text-white px-2.5 py-1 rounded-lg text-[10px] font-extrabold shadow-sm">📢 โพสต์ FB/LINE</button>` : ''}${(!item.isScadaPinDue && allowEdit) ? `<button type="button" onclick="openPmPlanFormModal('${safeId}')" class="bg-amber-50 hover:bg-amber-100 text-amber-800 border border-amber-200 px-2 py-1 rounded-lg text-[10px] font-bold">✏️ แก้ไข/รูป</button>` : ''}</div>${(!item.isScadaPinDue && allowDone) ? `<button type="button" onclick="togglePmPlanCompleteStatus('${safeId}')" class="${isDone ? 'bg-slate-200 text-slate-700' : 'bg-emerald-600 hover:bg-emerald-700 text-white'} px-2.5 py-1 rounded-lg text-[10px] font-extrabold shadow-sm">${isDone ? '↩️ เปิดใหม่' : '✅ เสร็จสิ้น'}</button>` : ''}</div></div>`;
+            return `<div class="p-3 rounded-2xl border ${isDone ? 'bg-slate-50 border-slate-200 opacity-75' : 'bg-white border-slate-200 shadow-sm'} space-y-1.5 text-xs"><div class="flex items-start justify-between gap-2"><div class="space-y-0.5 min-w-0 flex-1"><div class="flex items-center gap-1 flex-wrap">${grpBadge}<span class="border text-[10px] font-bold px-1.5 py-0.5 rounded ${cat.pillCls}">${cat.icon} ${cat.name}</span>${(hasCoord && !isDone) ? '<span class="bg-indigo-50 text-indigo-700 border border-indigo-200 text-[10px] font-bold px-1.5 py-0.5 rounded">📍 มีหมุด</span>' : ''}${canLiveRadar ? `<span onclick="openPublicOutageMapPage('${safeOwnerGrp}')" title="คลิกเปิดดูแมพเรดาร์ประชาชน (${safeEscHtml(ownerGrp)})" class="cursor-pointer bg-rose-50 hover:bg-rose-100 text-rose-700 border border-rose-200 text-[10px] font-extrabold px-1.5 py-0.5 rounded">📡 เรดาร์ประชาชน</span>` : ''}${liveRadarBadge}${pCount > 0 ? `<span onclick="openPmPhotoLightbox('${safeId}', 0)" class="cursor-pointer bg-violet-50 hover:bg-violet-100 text-violet-700 border border-violet-200 text-[10px] font-bold px-1.5 py-0.5 rounded">📷 ${pCount} รูป</span>` : ''}</div><div ${(!item.isScadaPinDue && allowEdit) ? `onclick="quickEditPmPlanTitle('${safeId}')" title="คลิกเพื่อแก้ข้อความด่วน"` : ''} class="font-extrabold text-slate-800 text-xs sm:text-sm break-words ${(!item.isScadaPinDue && allowEdit) ? 'cursor-pointer hover:text-indigo-700' : ''} ${isDone ? 'line-through' : ''}">${safeEscHtml(item.title)}</div></div><div class="shrink-0 flex items-center gap-1">${dueBadge}${(!item.isScadaPinDue && allowEdit) ? `<button type="button" onclick="quickDeletePmPlanCard('${safeId}')" class="text-slate-300 hover:text-rose-600 font-bold text-sm px-1" title="ลบแผนงาน">&times;</button>` : ''}</div></div><div class="flex flex-wrap items-center gap-1.5 text-[11px] text-slate-600"><span>📅 ${formatThaiDateShort(item.date)} (${safeEscHtml(item.timeSlot || '-')})</span><span>• เตือนล่วงหน้า ${Number(item.notifyDaysBefore ?? 3)} วัน</span><span ${(!item.isScadaPinDue && allowEdit) ? `onclick="openPmPlanFormModal('${safeId}')" title="คลิกเพื่อตั้งเวลาเตือนของงานนี้"` : ''} class="bg-indigo-50 text-indigo-800 border border-indigo-200 px-1.5 py-0.5 rounded font-bold text-[10px] ${(!item.isScadaPinDue && allowEdit) ? 'cursor-pointer hover:bg-indigo-100' : ''}">${safeEscHtml(alCfg.badgeLabel)}</span></div>${prepCardHtml}${equipCardHtml}${item.note ? `<div class="text-[11px] text-slate-600 whitespace-pre-line break-words">📝 ${safeEscHtml(item.note)}</div>` : ''}${liveNoteLine}${item.pubPlaces ? `<div class="text-[11px] text-rose-900 bg-rose-50/80 border border-rose-200 rounded-lg px-2 py-1 break-words">🏘️ <b>พื้นที่ไฟดับ:</b> ${safeEscHtml(item.pubPlaces)}</div>` : ''}${pCount > 0 ? buildPmPhotoStripHtml(item, 'card') : ''}<div class="pt-1.5 border-t border-slate-100 flex flex-wrap items-center justify-between gap-1.5"><div class="flex flex-wrap gap-1">${(hasCoord && !isDone) ? `<button type="button" onclick="focusPmPlanPinOnMap('${safeId}')" class="bg-indigo-50 hover:bg-indigo-100 text-indigo-700 border border-indigo-200 px-2 py-1 rounded-lg text-[10px] font-bold">📍 ดูหมุด</button>` : ''}${hasCoord ? `<button type="button" onclick="navigatePmPlanGps('${safeId}')" class="bg-blue-600 hover:bg-blue-700 text-white px-2.5 py-1 rounded-lg text-[10px] font-bold">🗺️ นำทาง</button>` : ''}<button type="button" onclick="shareSinglePmPlanToLine('${safeId}')" class="bg-[#00B900] hover:bg-[#009900] text-white px-2.5 py-1 rounded-lg text-[10px] font-bold">${pCount > 0 ? `💬 LINE (${pCount} รูป)` : '💬 LINE'}</button>${hasPublicAnnounce ? `<button type="button" onclick="openPmPublicAnnounceModal('${safeId}')" class="bg-rose-600 hover:bg-rose-700 text-white px-2.5 py-1 rounded-lg text-[10px] font-extrabold shadow-sm">📢 โพสต์ FB/LINE</button>` : ''}${(canLiveRadar && (allowEdit || allowDone)) ? `<button type="button" onclick="openPmLiveRadarStatusModal('${safeId}')" class="bg-amber-400 hover:bg-amber-500 text-slate-950 px-2.5 py-1 rounded-lg text-[10px] font-extrabold shadow-sm">📡 อัปเดตสถานะสด</button>` : ''}${(!item.isScadaPinDue && allowEdit) ? `<button type="button" onclick="openPmPlanFormModal('${safeId}')" class="bg-amber-50 hover:bg-amber-100 text-amber-800 border border-amber-200 px-2 py-1 rounded-lg text-[10px] font-bold">✏️ แก้ไข/รูป</button>` : ''}</div>${(!item.isScadaPinDue && allowDone) ? `<button type="button" onclick="togglePmPlanCompleteStatus('${safeId}')" class="${isDone ? 'bg-slate-200 text-slate-700' : 'bg-emerald-600 hover:bg-emerald-700 text-white'} px-2.5 py-1 rounded-lg text-[10px] font-extrabold shadow-sm">${isDone ? '↩️ เปิดใหม่' : '✅ เสร็จสิ้น'}</button>` : ''}</div></div>`;
         }).join('');
     }
 
@@ -3350,11 +3471,12 @@
             const cat = getCategoryMeta(c.category), alCfg = getPlanEffectiveAlertConfig(c), safeId = escPmJsAttr(c.id), hasCoord = !isNaN(parseFloat(c.lat)) && !isNaN(parseFloat(c.lon));
             const pCount = normalizePmPhotoIds(c).length;
             const hasPublicAnnounce = !c.isScadaPinDue && ((c.pub && c.oz) || Boolean(c.pubPlaces));
+            const canLiveRadar = isLogged && !c.isScadaPinDue && c.status !== 'done' && Boolean(c.pub && c.oz) && (canManagePmSchedule() || canCompletePmTask());
             const grpTag = isGlobal ? `<span class="bg-teal-50 text-teal-800 border border-teal-200 text-[10px] font-bold px-1.5 py-0.5 rounded mr-1">🏢 ${safeEscHtml(normPmGrp(c.ownerGroup))}</span>` : '';
             const badge = c.daysLeft < 0 ? `<span class="bg-rose-600 text-white text-[10px] font-extrabold px-2 py-0.5 rounded-full">เลยกำหนด ${Math.abs(c.daysLeft)} วัน</span>` : (c.daysLeft === 0 ? `<span class="bg-amber-500 text-slate-950 text-[10px] font-extrabold px-2 py-0.5 rounded-full">📌 วันนี้ (${safeEscHtml(c.timeSlot || '-')})</span>` : `<span class="bg-sky-600 text-white text-[10px] font-bold px-2 py-0.5 rounded-full">อีก ${c.daysLeft} วัน (${formatThaiDateShort(c.date)})</span>`);
             const prepAlertHtml = buildPmPrepStatusBadgesHtml(c, isLogged && !c.isScadaPinDue && (canManagePmSchedule() || canCompletePmTask()));
             const equipAlertHtml = buildPmEquipOutageDisplayHtml(c, { compact: true, showSimBtn: isLogged });
-            return `<div class="p-3 bg-white rounded-2xl border border-slate-200 shadow-sm space-y-1.5"><div class="flex items-center justify-between gap-2 flex-wrap"><div>${grpTag}${badge}</div><span class="text-[10px] font-bold text-indigo-700">${safeEscHtml(alCfg.badgeLabel)}</span></div><div class="font-extrabold text-slate-800 text-xs sm:text-sm">${cat.icon} ${safeEscHtml(c.title)}</div>${prepAlertHtml}${equipAlertHtml}${pCount > 0 ? buildPmPhotoStripHtml(c, 'popup') : ''}<div class="pt-1 flex flex-wrap gap-1.5">${hasCoord && isLogged ? `<button type="button" onclick="focusPmPlanPinOnMap('${safeId}')" class="bg-indigo-50 text-indigo-700 border border-indigo-200 px-2.5 py-1 rounded-lg text-[10px] font-bold">📍 ดูหมุดบนแมพ</button>` : ''}${hasCoord ? `<button type="button" onclick="navigatePmPlanGps('${safeId}')" class="bg-blue-600 text-white px-2.5 py-1 rounded-lg text-[10px] font-bold">🗺️ นำทาง Maps</button>` : ''}<button type="button" onclick="shareSinglePmPlanToLine('${safeId}')" class="bg-[#00B900] text-white px-2.5 py-1 rounded-lg text-[10px] font-bold">${pCount > 0 ? `💬 LINE (${pCount} รูป)` : '💬 LINE'}</button>${hasPublicAnnounce ? `<button type="button" onclick="openPmPublicAnnounceModal('${safeId}')" class="bg-rose-600 text-white px-2.5 py-1 rounded-lg text-[10px] font-extrabold">📢 โพสต์ FB/LINE</button>` : ''}</div></div>`;
+            return `<div class="p-3 bg-white rounded-2xl border border-slate-200 shadow-sm space-y-1.5"><div class="flex items-center justify-between gap-2 flex-wrap"><div>${grpTag}${badge} ${getPmLiveRadarBadgeHtml(c)}</div><span class="text-[10px] font-bold text-indigo-700">${safeEscHtml(alCfg.badgeLabel)}</span></div><div class="font-extrabold text-slate-800 text-xs sm:text-sm">${cat.icon} ${safeEscHtml(c.title)}</div>${prepAlertHtml}${equipAlertHtml}${pCount > 0 ? buildPmPhotoStripHtml(c, 'popup') : ''}<div class="pt-1 flex flex-wrap gap-1.5">${hasCoord && isLogged ? `<button type="button" onclick="focusPmPlanPinOnMap('${safeId}')" class="bg-indigo-50 text-indigo-700 border border-indigo-200 px-2.5 py-1 rounded-lg text-[10px] font-bold">📍 ดูหมุดบนแมพ</button>` : ''}${hasCoord ? `<button type="button" onclick="navigatePmPlanGps('${safeId}')" class="bg-blue-600 text-white px-2.5 py-1 rounded-lg text-[10px] font-bold">🗺️ นำทาง Maps</button>` : ''}<button type="button" onclick="shareSinglePmPlanToLine('${safeId}')" class="bg-[#00B900] text-white px-2.5 py-1 rounded-lg text-[10px] font-bold">${pCount > 0 ? `💬 LINE (${pCount} รูป)` : '💬 LINE'}</button>${hasPublicAnnounce ? `<button type="button" onclick="openPmPublicAnnounceModal('${safeId}')" class="bg-rose-600 text-white px-2.5 py-1 rounded-lg text-[10px] font-extrabold">📢 โพสต์ FB/LINE</button>` : ''}${canLiveRadar ? `<button type="button" onclick="openPmLiveRadarStatusModal('${safeId}')" class="bg-amber-400 text-slate-950 px-2.5 py-1 rounded-lg text-[10px] font-extrabold">📡 อัปเดตสถานะสด</button>` : ''}</div></div>`;
         }).join('');
         const calOrLoginBtn = document.getElementById('pmAlertModalCalOrLoginBtn');
         if (calOrLoginBtn) {
@@ -5536,6 +5658,12 @@
     const resolvedModelsByKeyCache = new Map();
     const unsupportedGeminiModels = new Set();
     let tempPubPlacesList = [];
+    let tempPubLiveState = '';
+    let tempPubLiveEta = '';
+    let tempPubLiveAt = '';
+    let tempPubLiveNote = '';
+    let quickLiveModalPlanId = '';
+    let quickLiveModalSelectedState = '';
     let isExtractingZonePlaces = false;
     let currentAnnounceModalItem = null;
     let currentAnnounceStyleMode = 'facebook';
@@ -5890,6 +6018,446 @@
         if (mapChipBox) mapChipBox.innerHTML = chipsHtml;
         const formChipBox = document.getElementById('pmFormZonePlacesChipsWrap');
         if (formChipBox) formChipBox.innerHTML = chipsHtml;
+        updatePmZoneConflictAlertUI();
+    }
+
+    // ========================================================================
+    // 9.1 ระบบเตือนอัตโนมัติเมื่อตีกรอบทับ "สถานที่สำคัญ / แผนงานซ้อนวันเดียวกัน"
+    //     + อัปเดตสถานะหน้างานสดบนเรดาร์ประชาชน (working / delayed / restored)
+    // ========================================================================
+    function classifyCriticalFacilityNamePm(rawName) {
+        const s = String(rawName ?? '').trim();
+        if (!s || s.length < 2) return null;
+        if (/โรงพยาบาล|(?:^|[\s(])รพ\.(?:สต\.?)?|อนามัย|สาธารณสุข|ฟอกไต|ไตเทียม|ศูนย์การแพทย์|ศูนย์แพทย์|ผู้ป่วยติดเตียง/i.test(s)) {
+            return { tier: 1, categoryLabel: 'สถานพยาบาล/การแพทย์', icon: '🏥' };
+        }
+        if (/การประปา|โรงสูบน้ำ|สถานีสูบน้ำ|ประปาหมู่บ้าน|ประปาเทศบาล|ระบบประปา/i.test(s)) {
+            return { tier: 1, categoryLabel: 'ระบบประปา/สถานีสูบน้ำ', icon: '🚰' };
+        }
+        if (/สถานีตำรวจ|(?:^|[\s(])สภ\.|ดับเพลิง|บรรเทาสาธารณภัย|เรือนจำ|ศาลจังหวัด|ศาลแขวง|ท่าอากาศยาน|สนามบิน|ชุมสายโทรศัพท์|ศูนย์สื่อสาร/i.test(s)) {
+            return { tier: 1, categoryLabel: 'หน่วยงานความมั่นคง/ฉุกเฉิน', icon: '🚨' };
+        }
+        if (/โรงเรียน|(?:^|[\s(])รร\.|วิทยาลัย|มหาวิทยาลัย|ศูนย์พัฒนาเด็กเล็ก|อนุบาล/i.test(s)) {
+            return { tier: 2, categoryLabel: 'สถานศึกษา', icon: '🏫' };
+        }
+        if (/เทศบาล|องค์การบริหารส่วนตำบล|(?:^|[\s(])อบต\.|ที่ว่าการอำเภอ|ศาลากลาง/i.test(s)) {
+            return { tier: 2, categoryLabel: 'หน่วยงานราชการท้องถิ่น', icon: '🏛️' };
+        }
+        if (/นิคมอุตสาหกรรม|โรงงาน|ห้องเย็น|โรงน้ำแข็ง|ฟาร์มไก่|ฟาร์มหมู/i.test(s)) {
+            return { tier: 2, categoryLabel: 'โรงงาน/ห้องเย็น/ผู้ใช้ไฟรายใหญ่', icon: '🏭' };
+        }
+        return null;
+    }
+
+    function distPointToPolyEdgeMetersPm(lat, lon, pts) {
+        if (!Array.isArray(pts) || pts.length < 2) return Infinity;
+        const mLat = 111320, mLon = 111320 * Math.max(0.2, Math.cos((lat * Math.PI) / 180));
+        let minD = Infinity;
+        for (let i = 0; i < pts.length; i++) {
+            const j = (i + 1) % pts.length;
+            const ax = (Number(pts[i][1]) - lon) * mLon, ay = (Number(pts[i][0]) - lat) * mLat;
+            const bx = (Number(pts[j][1]) - lon) * mLon, by = (Number(pts[j][0]) - lat) * mLat;
+            const dx = bx - ax, dy = by - ay, lenSq = dx * dx + dy * dy;
+            const t = lenSq > 0 ? Math.max(0, Math.min(1, -(ax * dx + ay * dy) / lenSq)) : 0;
+            const d = Math.hypot(ax + t * dx, ay + t * dy);
+            if (d < minD) minD = d;
+        }
+        return minD;
+    }
+
+    function distPointToPmZoneMeters(lat, lon, oz) {
+        if (!oz || isNaN(lat) || isNaN(lon)) return Infinity;
+        if (isPointInsidePmZone(lat, lon, oz)) return 0;
+        if (oz.t === 'c' && Array.isArray(oz.c)) {
+            return Math.max(0, haversineMetersPm(lat, lon, oz.c[0], oz.c[1]) - (Number(oz.r) || 0));
+        }
+        if (oz.t === 'p' && Array.isArray(oz.p)) {
+            return distPointToPolyEdgeMetersPm(lat, lon, oz.p);
+        }
+        return Infinity;
+    }
+
+    function segmentsIntersect2dPm(p1, p2, p3, p4) {
+        const ccw = (A, B, C) => (C[0] - A[0]) * (B[1] - A[1]) > (B[0] - A[0]) * (C[1] - A[1]);
+        return (ccw(p1, p3, p4) !== ccw(p2, p3, p4)) && (ccw(p1, p2, p3) !== ccw(p1, p2, p4));
+    }
+
+    function doPmZonesOverlapOrNear(ozA, ozB, nearBufferMeters = 80) {
+        if (!ozA || !ozB) return false;
+        if (ozA.t === 'c' && ozB.t === 'c') {
+            const d = haversineMetersPm(ozA.c[0], ozA.c[1], ozB.c[0], ozB.c[1]);
+            return d <= (Number(ozA.r) || 0) + (Number(ozB.r) || 0) + nearBufferMeters;
+        }
+        if (ozA.t === 'c' && ozB.t === 'p') {
+            return distPointToPmZoneMeters(ozA.c[0], ozA.c[1], ozB) <= (Number(ozA.r) || 0) + nearBufferMeters ||
+                ozB.p.some(pt => distPointToPmZoneMeters(pt[0], pt[1], ozA) <= nearBufferMeters);
+        }
+        if (ozA.t === 'p' && ozB.t === 'c') {
+            return doPmZonesOverlapOrNear(ozB, ozA, nearBufferMeters);
+        }
+        if (ozA.t === 'p' && ozB.t === 'p') {
+            if (ozA.p.some(pt => distPointToPmZoneMeters(pt[0], pt[1], ozB) <= nearBufferMeters)) return true;
+            if (ozB.p.some(pt => distPointToPmZoneMeters(pt[0], pt[1], ozA) <= nearBufferMeters)) return true;
+            for (let i = 0; i < ozA.p.length; i++) {
+                const a1 = ozA.p[i], a2 = ozA.p[(i + 1) % ozA.p.length];
+                for (let j = 0; j < ozB.p.length; j++) {
+                    const b1 = ozB.p[j], b2 = ozB.p[(j + 1) % ozB.p.length];
+                    if (segmentsIntersect2dPm(a1, a2, b1, b2)) return true;
+                }
+            }
+        }
+        return false;
+    }
+
+    function parsePmTimeSlotWindow(slot) {
+        const s = String(slot || '').trim();
+        const m = s.match(/(\d{1,2})[:.](\d{2})\s*(?:[-–—~]|ถึง|to)\s*(\d{1,2})[:.](\d{2})/i);
+        if (!m) return null;
+        const h1 = Number(m[1]), m1 = Number(m[2]), h2 = Number(m[3]), m2 = Number(m[4]);
+        if (h1 < 0 || h1 > 24 || m1 < 0 || m1 > 59 || h2 < 0 || h2 > 24 || m2 < 0 || m2 > 59) return null;
+        const startMin = h1 * 60 + m1, endMin = h2 * 60 + m2;
+        if (startMin > 1440 || endMin > 1440 || endMin <= startMin) return null;
+        return { startMin, endMin };
+    }
+
+    function doPmTimeSlotsOverlap(slotA, slotB) {
+        const a = parsePmTimeSlotWindow(slotA);
+        const b = parsePmTimeSlotWindow(slotB);
+        if (!a || !b) return true;
+        return a.startMin < b.endMin && b.startMin < a.endMin;
+    }
+
+    function getCurrentDraftOutageZoneSyncPm() {
+        if (!tempPubEnabled) return null;
+        if (tempZoneType === 'p') {
+            if (tempPolyPts.length < 3) return null;
+            return normalizePmOutageZone({ t: 'p', p: tempPolyPts });
+        }
+        let center = tempCircleCenter;
+        if (!center) {
+            const rawCoord = String(document.getElementById('pmCoordInput')?.value || '').trim();
+            const direct = rawCoord.match(/^\s*(-?\d+\.\d+)\s*,\s*(-?\d+\.\d+)\s*$/);
+            if (direct) {
+                const la = parseFloat(direct[1]), lo = parseFloat(direct[2]);
+                if (!isNaN(la) && !isNaN(lo) && Math.abs(la) <= 90 && Math.abs(lo) <= 180) {
+                    center = [Number(la.toFixed(5)), Number(lo.toFixed(5))];
+                }
+            }
+        }
+        if (!center) return null;
+        return normalizePmOutageZone({ t: 'c', c: center, r: tempCircleRadius });
+    }
+
+    function analyzeCurrentDraftZoneConflictsPm() {
+        const oz = getCurrentDraftOutageZoneSyncPm();
+        const targetGrp = getEditingOrActivePmGroup();
+        const draftDate = normalizePmDateIso(document.getElementById('pmDateInput')?.value || '');
+        const draftSlot = (document.getElementById('pmTimeSlotInput')?.value || '').trim();
+        if (!oz) {
+            return { hasZone: false, criticalPlaces: [], overlappingPlans: [], targetGrp, draftDate };
+        }
+
+        const criticalMap = new Map();
+        const addCriticalCandidate = (rawName, sourceTag) => {
+            const clean = String(rawName || '').trim();
+            if (!clean) return;
+            const cls = classifyCriticalFacilityNamePm(clean);
+            if (!cls) return;
+            const key = clean.toLowerCase();
+            if (!criticalMap.has(key)) {
+                criticalMap.set(key, { name: clean, ...cls, source: sourceTag });
+            }
+        };
+
+        try {
+            const branchPins = getVisibleBranchScadaPinsPm(targetGrp);
+            branchPins.forEach(p => {
+                if (!p || p.scadaNode) return;
+                const la = parseFloat(p.lat), lo = parseFloat(p.lon);
+                if (isNaN(la) || isNaN(lo)) return;
+                const pName = String(p.name || '').trim();
+                if (!pName || isLikelyInternalScadaCode(pName)) return;
+                if (distPointToPmZoneMeters(la, lo, oz) <= 60) {
+                    addCriticalCandidate(pName, 'หมุดสาขา');
+                }
+            });
+        } catch (e) {}
+
+        tempPubPlacesList.forEach(name => addCriticalCandidate(name, 'รายชื่อในกรอบ'));
+        const criticalPlaces = Array.from(criticalMap.values()).sort((a, b) => a.tier - b.tier);
+
+        const overlappingPlans = [];
+        if (draftDate) {
+            pmPlans.forEach(p => {
+                if (!p || p.pmDeleted || p.status === 'done' || p.id === editingPlanId) return;
+                if (normPmGrp(p.ownerGroup || 'กฟส.บึง') !== targetGrp) return;
+                if (normalizePmDateIso(p.date) !== draftDate) return;
+                const otherOz = normalizePmOutageZone(p.oz) ||
+                    ((!isNaN(parseFloat(p.lat)) && !isNaN(parseFloat(p.lon)))
+                        ? { t: 'c', c: [Number(p.lat), Number(p.lon)], r: 60 }
+                        : null);
+                if (!otherOz) return;
+                if (doPmZonesOverlapOrNear(oz, otherOz, 80)) {
+                    overlappingPlans.push({
+                        id: p.id,
+                        title: p.title || 'แผนงานไม่มีชื่อ',
+                        timeSlot: p.timeSlot || '-',
+                        timeOverlap: doPmTimeSlotsOverlap(draftSlot, p.timeSlot),
+                        hasPublicZone: Boolean(p.pub && p.oz)
+                    });
+                }
+            });
+        }
+
+        return { hasZone: true, criticalPlaces, overlappingPlans, targetGrp, draftDate };
+    }
+
+    function updatePmZoneConflictAlertUI() {
+        const boxEl = document.getElementById('pmZoneConflictAlertBox');
+        const mapBannerEl = document.getElementById('pmMapZoneConflictBanner');
+        if (!boxEl && !mapBannerEl) return;
+
+        if (!tempPubEnabled) {
+            boxEl?.classList.add('hidden');
+            mapBannerEl?.classList.add('hidden');
+            return;
+        }
+
+        const res = analyzeCurrentDraftZoneConflictsPm();
+        if (!res.hasZone) {
+            boxEl?.classList.add('hidden');
+            mapBannerEl?.classList.add('hidden');
+            return;
+        }
+
+        const { criticalPlaces, overlappingPlans } = res;
+        if (criticalPlaces.length === 0 && overlappingPlans.length === 0) {
+            if (boxEl) {
+                boxEl.className = 'rounded-xl px-2.5 py-1.5 bg-emerald-50 border border-emerald-200 text-[11px] font-bold text-emerald-800';
+                boxEl.innerHTML = '✅ ตรวจสอบโซนอัตโนมัติ: ไม่พบแผนงานอื่นทับซ้อนในวันเดียวกัน และยังไม่พบสถานที่สำคัญวิกฤตในกรอบ';
+                boxEl.classList.remove('hidden');
+            }
+            mapBannerEl?.classList.add('hidden');
+            return;
+        }
+
+        const sectionsHtml = [];
+        const bannerParts = [];
+
+        if (overlappingPlans.length > 0) {
+            const hasConcurrent = overlappingPlans.some(op => op.timeOverlap);
+            bannerParts.push(`${hasConcurrent ? '🔴 แผนซ้อนเวลาชนกัน' : '🟠 แผนซ้ำพื้นที่วันเดียวกัน'} ${overlappingPlans.length} งาน`);
+            sectionsHtml.push(`
+                <div class="p-2.5 rounded-xl ${hasConcurrent ? 'bg-rose-100/90 border border-rose-400 text-rose-950' : 'bg-amber-100/90 border border-amber-400 text-amber-950'} space-y-1">
+                    <div class="font-extrabold text-[11.5px]">${hasConcurrent ? `🔴 เตือนแผนงานซ้อนทับพื้นที่และเวลาชนกันในวันเดียวกัน (${overlappingPlans.length} งาน)` : `🟠 เตือนมีแผนงานอื่นลงพื้นที่เดียวกันซ้ำในวันเดียวกัน (${overlappingPlans.length} งาน)`}</div>
+                    <div class="space-y-1">
+                        ${overlappingPlans.map(op => `<div class="flex items-center justify-between gap-2 bg-white/90 rounded-lg px-2 py-1 text-[11px] border border-black/10"><div class="min-w-0 truncate"><b>${safeEscHtml(op.title)}</b> <span class="text-slate-600">(${safeEscHtml(op.timeSlot)} ${op.timeOverlap ? '• เวลาชนกัน!' : '• คนละช่วงเวลา'})</span></div><button type="button" onclick="focusConflictPmPlanFromAlert('${escPmJsAttr(op.id)}')" class="shrink-0 bg-indigo-600 hover:bg-indigo-700 text-white px-2 py-0.5 rounded font-extrabold text-[10px]">👁️ ดูจุดชน</button></div>`).join('')}
+                    </div>
+                    <div class="text-[10.5px] opacity-90">💡 แนะนำประสานชุดปฏิบัติงานเพื่อรวมรอบดับไฟครั้งเดียว ลดผลกระทบชาวบ้านถูกดับไฟซ้ำซ้อน</div>
+                </div>
+            `);
+        }
+
+        if (criticalPlaces.length > 0) {
+            const hasTier1 = criticalPlaces.some(cp => cp.tier === 1);
+            bannerParts.push(`${hasTier1 ? '🏥 ทับสถานที่สำคัญวิกฤต' : '🏫 ทับสถานที่สำคัญ'} ${criticalPlaces.length} แห่ง`);
+            sectionsHtml.push(`
+                <div class="p-2.5 rounded-xl ${hasTier1 ? 'bg-rose-50 border-2 border-rose-400 text-rose-950' : 'bg-amber-50 border-2 border-amber-400 text-amber-950'} space-y-1.5">
+                    <div class="flex items-center justify-between gap-2 flex-wrap">
+                        <span class="font-extrabold text-[11.5px]">${hasTier1 ? `🚨 พบสถานที่สำคัญวิกฤตในแนวเขตไฟดับ (${criticalPlaces.length} แห่ง)` : `⚠️ พบสถานที่สำคัญ/ผู้ใช้ไฟรายใหญ่ในแนวเขตไฟดับ (${criticalPlaces.length} แห่ง)`}</span>
+                        <button type="button" onclick="appendCriticalPlacesNoteToPmForm()" class="bg-slate-900 hover:bg-slate-800 text-amber-300 px-2 py-0.5 rounded-lg text-[10px] font-extrabold shadow-sm">📝 บันทึกเตือนลงโน้ตช่าง</button>
+                    </div>
+                    <div class="flex flex-wrap gap-1">
+                        ${criticalPlaces.map(cp => `<span class="inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-[10.5px] font-extrabold ${cp.tier === 1 ? 'bg-rose-600 text-white' : 'bg-amber-200 text-amber-950 border border-amber-400'}">${cp.icon} ${safeEscHtml(cp.name)} <span class="opacity-85 font-semibold">(${safeEscHtml(cp.categoryLabel)})</span></span>`).join('')}
+                    </div>
+                    <div class="text-[10.5px] opacity-90">💡 กรุณาทำหนังสือแจ้งล่วงหน้า / ประสานเตรียมเครื่องกำเนิดไฟฟ้าสำรองก่อนปฏิบัติงานดับไฟ</div>
+                </div>
+            `);
+        }
+
+        if (boxEl) {
+            boxEl.className = 'space-y-1.5';
+            boxEl.innerHTML = sectionsHtml.join('');
+            boxEl.classList.remove('hidden');
+        }
+        if (mapBannerEl) {
+            mapBannerEl.className = 'rounded-lg px-2.5 py-1.5 bg-rose-950/95 border border-amber-400 text-amber-200 text-[10.5px] font-extrabold flex items-center justify-between gap-2';
+            mapBannerEl.innerHTML = `<span class="truncate">⚠️ เตือนอัตโนมัติ: ${safeEscHtml(bannerParts.join(' • '))}</span>` +
+                (criticalPlaces.length > 0 ? `<button type="button" onclick="appendCriticalPlacesNoteToPmForm()" class="shrink-0 bg-amber-400 hover:bg-amber-300 text-slate-950 px-2 py-0.5 rounded text-[10px] font-extrabold">📝 จดลงโน้ตช่าง</button>` : '');
+            mapBannerEl.classList.remove('hidden');
+        }
+    }
+
+    function appendCriticalPlacesNoteToPmForm() {
+        const res = analyzeCurrentDraftZoneConflictsPm();
+        if (!res.criticalPlaces.length) {
+            safeToast('ℹ️ ยังไม่พบรายชื่อสถานที่สำคัญในกรอบนี้');
+            return;
+        }
+        const noteEl = document.getElementById('pmNoteInput');
+        if (!noteEl) return;
+        const namesSummary = res.criticalPlaces.map(cp => `${cp.icon}${cp.name}`).join(', ');
+        const lineToAppend = `⚠️ ประสานแจ้งล่วงหน้าสถานที่สำคัญในเขตไฟดับ: ${namesSummary}`;
+        const cur = String(noteEl.value || '').trim();
+        if (cur.includes(namesSummary)) {
+            safeToast('ℹ️ บันทึกรายชื่อสถานที่สำคัญไว้ในโน้ตช่างแล้ว');
+            return;
+        }
+        noteEl.value = cur ? `${cur}\n${lineToAppend}` : lineToAppend;
+        autoResizePmNoteInput(noteEl);
+        safeToast('📝 เพิ่มคำเตือนประสานงานสถานที่สำคัญลงในช่องโน้ตช่างแล้ว!');
+    }
+
+    function focusConflictPmPlanFromAlert(conflictPlanId) {
+        const target = pmPlans.find(p => p.id === conflictPlanId && !p.pmDeleted);
+        if (!target) return;
+        if (formMiniMap && typeof L !== 'undefined') {
+            const oz = normalizePmOutageZone(target.oz);
+            const cen = oz ? getZoneCentroidPm(oz) : ((!isNaN(parseFloat(target.lat)) && !isNaN(parseFloat(target.lon))) ? { lat: Number(target.lat), lon: Number(target.lon) } : null);
+            if (cen) {
+                formMiniMap.setView([cen.lat, cen.lon], Math.max(formMiniMap.getZoom(), 16));
+                safeToast(`👁️ เลื่อนแมพไปยังจุดแผนที่ชน: "${target.title}" (${target.timeSlot || '-'})`);
+                return;
+            }
+        }
+        safeToast(`📌 แผนที่ชน: "${target.title}" เวลา ${target.timeSlot || '-'}`);
+    }
+
+    function applyLiveRadarButtonsVisual(prefix, selectedState) {
+        const states = [
+            { key: '', id: 'normal', activeCls: 'bg-slate-800 text-white border-slate-900 shadow-sm' },
+            { key: 'working', id: 'working', activeCls: 'bg-rose-600 text-white border-rose-700 shadow-sm' },
+            { key: 'delayed', id: 'delayed', activeCls: 'bg-amber-500 text-slate-950 border-amber-600 shadow-sm' },
+            { key: 'restored', id: 'restored', activeCls: 'bg-emerald-600 text-white border-emerald-700 shadow-sm' }
+        ];
+        states.forEach(s => {
+            const b = document.getElementById(`${prefix}-${s.id}`);
+            if (!b) return;
+            const isSel = selectedState === s.key;
+            b.setAttribute('aria-pressed', isSel ? 'true' : 'false');
+            b.className = isSel
+                ? `py-1.5 px-2 rounded-lg border-2 text-[10.5px] font-extrabold transition ${s.activeCls}`
+                : 'py-1.5 px-2 rounded-lg border border-slate-200 bg-white hover:bg-slate-50 text-slate-700 text-[10.5px] font-bold transition';
+        });
+    }
+
+    function onFormLiveRadarStateChange(nextState) {
+        const clean = (nextState === 'working' || nextState === 'delayed' || nextState === 'restored') ? nextState : '';
+        tempPubLiveState = clean;
+        applyLiveRadarButtonsVisual('pmFormLiveBtn', clean);
+        document.getElementById('pmFormLiveExtraWrap')?.classList.toggle('hidden', !clean);
+        document.getElementById('pmFormLiveEtaRow')?.classList.toggle('hidden', clean !== 'delayed');
+    }
+
+    function applyQuickLiveEtaPreset(mode, targetInputId = 'pmQuickLiveEtaInput', timeSlotRef = '') {
+        const inp = document.getElementById(targetInputId);
+        if (!inp) return;
+        if (mode === '17.00' || mode === '18.00') {
+            inp.value = mode;
+            return;
+        }
+        const addMin = mode === '+30' ? 30 : 60;
+        const win = parsePmTimeSlotWindow(timeSlotRef);
+        const nowParts = getBangkokNowParts(Date.now());
+        const nowMin = nowParts.hours * 60 + nowParts.minutes;
+        const baseMin = Math.max(nowMin, win ? win.endMin : nowMin);
+        const nextMin = Math.min(23 * 60 + 59, Math.ceil((baseMin + addMin) / 5) * 5);
+        const hh = String(Math.floor(nextMin / 60)).padStart(2, '0');
+        const mm = String(nextMin % 60).padStart(2, '0');
+        inp.value = `${hh}.${mm}`;
+    }
+
+    function selectQuickLiveRadarState(nextState) {
+        const clean = (nextState === 'working' || nextState === 'delayed' || nextState === 'restored') ? nextState : '';
+        quickLiveModalSelectedState = clean;
+        applyLiveRadarButtonsVisual('pmQuickLiveBtn', clean);
+        document.getElementById('pmQuickLiveExtraWrap')?.classList.toggle('hidden', !clean);
+        document.getElementById('pmQuickLiveEtaRow')?.classList.toggle('hidden', clean !== 'delayed');
+        const restoredHint = document.getElementById('pmQuickLiveRestoredHint');
+        if (restoredHint) restoredHint.classList.toggle('hidden', clean !== 'restored');
+    }
+
+    function openPmLiveRadarStatusModal(planId) {
+        if (!canManagePmSchedule() && !canCompletePmTask()) {
+            safeToast('🔒 กรุณาเข้าสู่ระบบเพื่ออัปเดตสถานะหน้างานสด');
+            return;
+        }
+        ensurePmOutageZoneUiInjected();
+        loadPmPlansFromStorage();
+        const target = pmPlans.find(p => p.id === planId && !p.pmDeleted);
+        if (!target || !target.pub || !target.oz) {
+            safeToast('⚠️ แผนงานนี้ยังไม่ได้เปิดโซนเรดาร์ประชาชน');
+            return;
+        }
+        quickLiveModalPlanId = target.id;
+        const modal = document.getElementById('pmLiveRadarStatusModal');
+        if (!modal) return;
+        const titleEl = document.getElementById('pmQuickLivePlanTitle');
+        const subEl = document.getElementById('pmQuickLivePlanSub');
+        const etaInp = document.getElementById('pmQuickLiveEtaInput');
+        const noteInp = document.getElementById('pmQuickLiveNoteInput');
+        const planDaysDiff = calcDaysUntil(target.date);
+        if (titleEl) titleEl.textContent = target.title || 'แผนดับไฟปฏิบัติงาน';
+        if (subEl) {
+            subEl.textContent = planDaysDiff === 0
+                ? `📅 วันนี้ (${formatThaiDateFull(target.date)}) • เวลาตามแผน ${target.timeSlot || '-'}`
+                : `📅 ${formatThaiDateFull(target.date)} • เวลาตามแผน ${target.timeSlot || '-'} (แสดงสดในวันปฏิบัติงานจริง)`;
+        }
+        if (etaInp) etaInp.value = target.pubLiveEta || '';
+        if (noteInp) noteInp.value = target.pubLiveNote || '';
+        selectQuickLiveRadarState(target.pubLiveState || '');
+        if (planDaysDiff > 0) {
+            safeToast('ℹ️ หมายเหตุ: สถานะหน้างานสดจะแสดงบนเรดาร์ประชาชนเฉพาะในวันปฏิบัติงานจริงเท่านั้น');
+        }
+        modal.classList.remove('hidden');
+    }
+
+    function closePmLiveRadarStatusModal() {
+        quickLiveModalPlanId = '';
+        document.getElementById('pmLiveRadarStatusModal')?.classList.add('hidden');
+    }
+
+    async function saveQuickPmLiveRadarStatus() {
+        if (!quickLiveModalPlanId) return;
+        if (!canManagePmSchedule() && !canCompletePmTask()) return;
+        loadPmPlansFromStorage();
+        const idx = pmPlans.findIndex(p => p.id === quickLiveModalPlanId && !p.pmDeleted);
+        if (idx === -1) { closePmLiveRadarStatusModal(); return; }
+        const plan = pmPlans[idx];
+        const st = quickLiveModalSelectedState;
+        const rawEta = (document.getElementById('pmQuickLiveEtaInput')?.value || '').trim();
+        const normEta = st === 'delayed' ? normalizePmEtaTimeText(rawEta) : '';
+        if (st === 'delayed' && rawEta && !normEta) {
+            safeToast('⚠️ กรุณาระบุเวลาคาดว่าจะจ่ายไฟในรูปแบบ HH.MM เช่น 17.30');
+            document.getElementById('pmQuickLiveEtaInput')?.focus();
+            return;
+        }
+        const noteTxt = st ? sanitizePmLiveFieldPart(document.getElementById('pmQuickLiveNoteInput')?.value || '', 65) : '';
+        const nowHhMm = getBangkokNowParts(Date.now()).hhmm;
+        const ownerGrp = normPmGrp(plan.ownerGroup || getActivePmGroup());
+
+        const btn = document.getElementById('pmQuickLiveSaveBtn');
+        if (btn) { btn.disabled = true; btn.textContent = '⏳ กำลังอัปเดตขึ้นเรดาร์...'; }
+        try {
+            plan.pubLiveState = st;
+            plan.pubLiveEta = normEta;
+            plan.pubLiveAt = st ? nowHhMm : '';
+            plan.pubLiveNote = noteTxt;
+            plan.ownerGroup = ownerGrp;
+            plan.updatedBy = (rawGet('elec_app_current_user') || 'admin').trim();
+            plan.updatedAt = nextPmUpdatedIso(plan.updatedAt);
+            await savePmPlansAndSync(true, [ownerGrp]);
+            closePmLiveRadarStatusModal();
+            const labelMap = {
+                '': '📅 รีเซ็ตกลับเป็นสถานะตามกำหนดการปกติแล้ว',
+                working: '🔧 อัปเดตเรดาร์ประชาชน: เจ้าหน้าที่กำลังปฏิบัติงานหน้างาน!',
+                delayed: `⏳ อัปเดตเรดาร์ประชาชน: ขยายเวลาดับไฟ${normEta ? ` (คาดจ่ายไฟ ${normEta} น.)` : ''} เรียบร้อย!`,
+                restored: `⚡ อัปเดตเรดาร์ประชาชน: จ่ายไฟคืนเรียบร้อยแล้ว (${nowHhMm} น.)!`
+            };
+            safeToast(labelMap[st] || '✅ อัปเดตสถานะเรดาร์ประชาชนเรียบร้อย!');
+        } finally {
+            if (btn) { btn.disabled = false; btn.textContent = '📡 อัปเดตขึ้นเรดาร์ประชาชนทันที'; }
+        }
     }
 
     function onPubPlacesTextareaInput(val) {
@@ -6854,7 +7422,33 @@
                         </label>
                     </div>
                     <div id="pmPubOutageConfigBody" class="hidden space-y-2 pt-1.5 border-t border-rose-200/80">
+                        <div id="pmZoneConflictAlertBox" class="hidden"></div>
                         <input type="text" id="pmPubOutageNoteInput" placeholder="💬 สาเหตุที่แจ้งประชาชน เช่น ดับไฟตัดรอนกิ่งไม้ / ปรับปรุงสายแรงสูง" class="w-full px-2.5 py-1.5 bg-white border border-rose-300 rounded-lg text-xs font-semibold text-slate-800">
+                        <div id="pmFormLiveRadarBox" class="p-2.5 bg-white rounded-xl border border-rose-200 space-y-1.5">
+                            <div class="flex items-center justify-between gap-1 flex-wrap">
+                                <span class="font-extrabold text-slate-800 text-[11px]">📡 อัปเดตสถานะหน้างานสดบนเรดาร์ประชาชน</span>
+                                <span class="text-[10px] text-slate-500">แสดงผลทันทีบน outage-map.html</span>
+                            </div>
+                            <div class="grid grid-cols-2 sm:grid-cols-4 gap-1">
+                                <button type="button" id="pmFormLiveBtn-normal" onclick="onFormLiveRadarStateChange('')" class="py-1.5 px-2 rounded-lg border-2 text-[10.5px] font-extrabold">📅 ตามแผนปกติ</button>
+                                <button type="button" id="pmFormLiveBtn-working" onclick="onFormLiveRadarStateChange('working')" class="py-1.5 px-2 rounded-lg border text-[10.5px] font-bold">🔧 กำลังทำงาน</button>
+                                <button type="button" id="pmFormLiveBtn-delayed" onclick="onFormLiveRadarStateChange('delayed')" class="py-1.5 px-2 rounded-lg border text-[10.5px] font-bold">⏳ ขยายเวลา</button>
+                                <button type="button" id="pmFormLiveBtn-restored" onclick="onFormLiveRadarStateChange('restored')" class="py-1.5 px-2 rounded-lg border text-[10.5px] font-bold">⚡ จ่ายไฟคืนแล้ว</button>
+                            </div>
+                            <div id="pmFormLiveExtraWrap" class="hidden space-y-1.5 pt-1 border-t border-slate-100">
+                                <div id="pmFormLiveEtaRow" class="hidden flex flex-wrap items-center gap-1.5">
+                                    <label for="pmFormLiveEtaInput" class="text-[10.5px] font-extrabold text-amber-900 shrink-0">⏰ เวลาคาดจ่ายไฟคืนใหม่:</label>
+                                    <input type="text" id="pmFormLiveEtaInput" placeholder="เช่น 17.30" class="w-24 px-2 py-1 bg-amber-50 border border-amber-300 rounded-lg text-xs font-extrabold text-slate-900 text-center">
+                                    <div class="flex gap-1 flex-wrap">
+                                        <button type="button" onclick="applyQuickLiveEtaPreset('+30','pmFormLiveEtaInput',document.getElementById('pmTimeSlotInput')?.value||'')" class="px-2 py-0.5 rounded bg-amber-100 hover:bg-amber-200 text-amber-900 text-[10px] font-bold">+30นาที</button>
+                                        <button type="button" onclick="applyQuickLiveEtaPreset('+60','pmFormLiveEtaInput',document.getElementById('pmTimeSlotInput')?.value||'')" class="px-2 py-0.5 rounded bg-amber-100 hover:bg-amber-200 text-amber-900 text-[10px] font-bold">+1ชม.</button>
+                                        <button type="button" onclick="applyQuickLiveEtaPreset('17.00','pmFormLiveEtaInput')" class="px-2 py-0.5 rounded bg-slate-100 hover:bg-slate-200 text-slate-700 text-[10px] font-bold">17.00</button>
+                                        <button type="button" onclick="applyQuickLiveEtaPreset('18.00','pmFormLiveEtaInput')" class="px-2 py-0.5 rounded bg-slate-100 hover:bg-slate-200 text-slate-700 text-[10px] font-bold">18.00</button>
+                                    </div>
+                                </div>
+                                <input type="text" id="pmFormLiveNoteInput" maxlength="65" placeholder="💬 ข้อความแจ้งหน้างานสั้นๆ (ไม่บังคับ) เช่น ติดงานเข้าหัวสายแรงสูง / จ่ายไฟคืนก่อนกำหนด" class="w-full px-2.5 py-1 bg-slate-50 border border-slate-300 rounded-lg text-[11px] font-semibold text-slate-800">
+                            </div>
+                        </div>
                         <div class="p-2.5 bg-white rounded-xl border border-rose-200 space-y-1.5">
                             <div class="flex flex-wrap items-center justify-between gap-1">
                                 <label class="font-extrabold text-rose-900 text-[11px]">🏘️ ชื่อสถานที่/ซอยในเขตไฟดับ (<span id="pmZonePlacesCountBadge">0</span>)</label>
@@ -6898,6 +7492,7 @@
                             </div>
                         </div>
                         <div id="pmPolyStatusHint" class="hidden text-[10.5px] text-emerald-300 font-semibold"></div>
+                        <div id="pmMapZoneConflictBanner" class="hidden"></div>
                         <div class="pt-1.5 border-t border-slate-700/90 space-y-1.5">
                             <div class="flex flex-wrap items-center gap-1">
                                 <button type="button" id="btnExtractZonePlacesMap" onclick="extractPlacesInCurrentOutageZone(false)" class="bg-emerald-500 hover:bg-emerald-400 text-slate-950 px-2.5 py-1 rounded-lg text-[10.5px] font-extrabold shadow shrink-0">🔍 ดูดชื่อสถานที่ในกรอบ</button>
@@ -6916,6 +7511,65 @@
                         </div>
                     </div>`);
             }
+
+            ['pmDateInput', 'pmTimeSlotInput'].forEach(fid => {
+                const fEl = document.getElementById(fid);
+                if (fEl && !fEl.__pmConflictBound) {
+                    fEl.__pmConflictBound = true;
+                    fEl.addEventListener('change', () => updatePmZoneConflictAlertUI());
+                    fEl.addEventListener('input', () => updatePmZoneConflictAlertUI());
+                }
+            });
+        }
+
+        if (!document.getElementById('pmLiveRadarStatusModal')) {
+            document.body.insertAdjacentHTML('beforeend', `
+                <div id="pmLiveRadarStatusModal" onclick="if(event.target===this) closePmLiveRadarStatusModal();" class="fixed inset-0 bg-slate-950/80 hidden z-[1496] flex items-center justify-center p-3 backdrop-blur-sm">
+                    <div class="bg-white rounded-3xl shadow-2xl w-full max-w-md overflow-hidden border-2 border-amber-400 flex flex-col max-h-[90dvh]">
+                        <div class="px-4 py-3 bg-gradient-to-r from-slate-900 via-indigo-950 to-rose-900 text-white flex justify-between items-center gap-2">
+                            <h3 class="font-extrabold text-sm text-amber-300">📡 อัปเดตสถานะหน้างานสด (เรดาร์ประชาชน)</h3>
+                            <button type="button" aria-label="ปิดหน้าต่างอัปเดตสถานะสด" onclick="closePmLiveRadarStatusModal()" class="text-white/85 hover:text-white text-xl font-bold leading-none">&times;</button>
+                        </div>
+                        <div class="p-4 space-y-3 overflow-y-auto flex-1 bg-slate-50 text-xs">
+                            <div class="p-2.5 rounded-xl bg-white border border-slate-200 space-y-0.5">
+                                <div id="pmQuickLivePlanTitle" class="font-extrabold text-slate-900 text-sm">-</div>
+                                <div id="pmQuickLivePlanSub" class="text-[11px] font-bold text-indigo-700">-</div>
+                            </div>
+                            <div class="space-y-1.5">
+                                <label class="font-extrabold text-slate-700 text-[11px]">เลือกสถานะที่จะแสดงสดบนหน้าเว็บประชาชน (outage-map.html):</label>
+                                <div class="grid grid-cols-2 gap-1.5">
+                                    <button type="button" id="pmQuickLiveBtn-normal" onclick="selectQuickLiveRadarState('')" class="py-2 px-2.5 rounded-xl border text-xs font-bold">📅 ตามกำหนดการปกติ</button>
+                                    <button type="button" id="pmQuickLiveBtn-working" onclick="selectQuickLiveRadarState('working')" class="py-2 px-2.5 rounded-xl border text-xs font-bold">🔧 กำลังปฏิบัติงานหน้างาน</button>
+                                    <button type="button" id="pmQuickLiveBtn-delayed" onclick="selectQuickLiveRadarState('delayed')" class="py-2 px-2.5 rounded-xl border text-xs font-bold">⏳ ขยายเวลาปฏิบัติงาน</button>
+                                    <button type="button" id="pmQuickLiveBtn-restored" onclick="selectQuickLiveRadarState('restored')" class="py-2 px-2.5 rounded-xl border text-xs font-bold">⚡ จ่ายไฟคืนเรียบร้อยแล้ว</button>
+                                </div>
+                            </div>
+                            <div id="pmQuickLiveExtraWrap" class="hidden p-3 bg-white rounded-2xl border border-slate-200 space-y-2">
+                                <div id="pmQuickLiveEtaRow" class="hidden space-y-1.5">
+                                    <label for="pmQuickLiveEtaInput" class="font-extrabold text-amber-900 text-[11px]">⏰ เวลาที่คาดว่าจะจ่ายไฟคืนใหม่ (เช่น 17.30):</label>
+                                    <div class="flex items-center gap-1.5 flex-wrap">
+                                        <input type="text" id="pmQuickLiveEtaInput" placeholder="HH.MM เช่น 17.30" class="w-32 px-3 py-1.5 bg-amber-50 border border-amber-300 rounded-xl text-xs font-extrabold text-slate-900 text-center">
+                                        <button type="button" onclick="applyQuickLiveEtaPreset('+30','pmQuickLiveEtaInput',(pmPlans.find(x=>x.id===quickLiveModalPlanId)?.timeSlot||''))" class="px-2 py-1 rounded-lg bg-amber-100 hover:bg-amber-200 text-amber-900 text-[10.5px] font-extrabold">+30 นาที</button>
+                                        <button type="button" onclick="applyQuickLiveEtaPreset('+60','pmQuickLiveEtaInput',(pmPlans.find(x=>x.id===quickLiveModalPlanId)?.timeSlot||''))" class="px-2 py-1 rounded-lg bg-amber-100 hover:bg-amber-200 text-amber-900 text-[10.5px] font-extrabold">+1 ชม.</button>
+                                        <button type="button" onclick="applyQuickLiveEtaPreset('17.00','pmQuickLiveEtaInput')" class="px-2 py-1 rounded-lg bg-slate-100 hover:bg-slate-200 text-slate-700 text-[10.5px] font-bold">17.00</button>
+                                        <button type="button" onclick="applyQuickLiveEtaPreset('18.00','pmQuickLiveEtaInput')" class="px-2 py-1 rounded-lg bg-slate-100 hover:bg-slate-200 text-slate-700 text-[10.5px] font-bold">18.00</button>
+                                    </div>
+                                </div>
+                                <div class="space-y-1">
+                                    <label for="pmQuickLiveNoteInput" class="font-extrabold text-slate-700 text-[11px]">💬 ข้อความแจ้งประชาชนเพิ่มเติม (ไม่บังคับ):</label>
+                                    <input type="text" id="pmQuickLiveNoteInput" maxlength="65" placeholder="เช่น ติดงานเข้าหัวสายแรงสูง / จ่ายไฟคืนครบทุกเฟสแล้ว" class="w-full px-3 py-1.5 bg-slate-50 border border-slate-300 rounded-xl text-xs font-semibold text-slate-800">
+                                </div>
+                                <div id="pmQuickLiveRestoredHint" class="hidden text-[11px] font-semibold text-emerald-800 bg-emerald-50 border border-emerald-200 rounded-xl p-2">
+                                    💡 ระบบจะขึ้นป้ายสีเขียว <b>"⚡ จ่ายไฟคืนเรียบร้อยแล้ว"</b> บนหน้าเรดาร์ประชาชนตลอดวันนี้ เพื่อให้ชาวบ้านตรวจสอบสถานะล่าสุดได้ชัดเจน (และซ่อนอัตโนมัติในวันถัดไป)
+                                </div>
+                            </div>
+                        </div>
+                        <div class="p-3 bg-white border-t flex gap-2">
+                            <button type="button" onclick="closePmLiveRadarStatusModal()" class="px-4 py-2.5 rounded-xl bg-slate-100 hover:bg-slate-200 text-slate-700 font-bold text-xs">ยกเลิก</button>
+                            <button type="button" id="pmQuickLiveSaveBtn" onclick="saveQuickPmLiveRadarStatus()" class="flex-1 bg-indigo-600 hover:bg-indigo-700 text-white font-extrabold py-2.5 px-4 rounded-xl text-xs shadow">📡 อัปเดตขึ้นเรดาร์ประชาชนทันที</button>
+                        </div>
+                    </div>
+                </div>`);
         }
 
         if (!document.getElementById('pmPublicAnnounceModal')) {
@@ -7166,6 +7820,7 @@
     }
 
     function renderFormZoneOverlay() {
+        updatePmZoneConflictAlertUI();
         if (!formMiniMap || typeof L === 'undefined') return;
         if (!formZoneHandlesLayer) formZoneHandlesLayer = L.layerGroup().addTo(formMiniMap);
         formZoneHandlesLayer.clearLayers();
@@ -7215,6 +7870,7 @@
                     tempPolyPts[idx] = [Number(ll.lat.toFixed(5)), Number(ll.lng.toFixed(5))];
                     if (formZoneShapeLayer?.setLatLngs) formZoneShapeLayer.setLatLngs(tempPolyPts);
                 });
+                vm.on('dragend', () => updatePmZoneConflictAlertUI());
             });
         }
     }
@@ -7544,6 +8200,7 @@
         resetMiniMapLassoStatePm();
         tempPubEnabled = false; tempZoneType = 'c'; tempCircleCenter = null; tempCircleRadius = 300; tempPolyPts = []; pubDrawSubMode = 'circle';
         tempPubPlacesList = [];
+        tempPubLiveState = ''; tempPubLiveEta = ''; tempPubLiveAt = ''; tempPubLiveNote = '';
         const quickAddInp = document.getElementById('pmMapQuickPlaceAddInput');
         if (quickAddInp) quickAddInp.value = '';
         let shouldOpenMiniMap = false;
@@ -7592,12 +8249,21 @@
             tempPubEnabled = Boolean(target.pub && savedOz);
             const pubNoteEl = document.getElementById('pmPubOutageNoteInput');
             if (pubNoteEl) pubNoteEl.value = target.pubNote || '';
-            tempPubPlacesList = parsePlacesTextToList(target.pubPlaces || '');
-            renderTempPubPlacesUI();
+            tempPubLiveState = target.pubLiveState || '';
+            tempPubLiveEta = target.pubLiveEta || '';
+            tempPubLiveAt = target.pubLiveAt || '';
+            tempPubLiveNote = target.pubLiveNote || '';
+            const formEtaEl = document.getElementById('pmFormLiveEtaInput');
+            const formLiveNoteEl = document.getElementById('pmFormLiveNoteInput');
+            if (formEtaEl) formEtaEl.value = tempPubLiveEta;
+            if (formLiveNoteEl) formLiveNoteEl.value = tempPubLiveNote;
+            onFormLiveRadarStateChange(tempPubLiveState);
             if (savedOz) {
                 if (savedOz.t === 'c') { tempZoneType = 'c'; pubDrawSubMode = 'circle'; tempCircleCenter = [...savedOz.c]; tempCircleRadius = savedOz.r; }
                 else if (savedOz.t === 'p') { tempZoneType = 'p'; pubDrawSubMode = 'poly_click'; tempPolyPts = savedOz.p.map(pt => [...pt]); }
             }
+            tempPubPlacesList = parsePlacesTextToList(target.pubPlaces || '');
+            renderTempPubPlacesUI();
             shouldOpenMiniMap = (window.innerWidth >= 1024) || tempPubEnabled || (hasC && isFormMiniMapOpen);
         } else {
             const activeGrp = getActivePmGroup();
@@ -7622,13 +8288,19 @@
             document.getElementById('pmNoteInput').value = ''; delBtn?.classList.add('hidden');
             const pubNoteEl = document.getElementById('pmPubOutageNoteInput');
             if (pubNoteEl) pubNoteEl.value = '';
+            const formEtaEl = document.getElementById('pmFormLiveEtaInput');
+            const formLiveNoteEl = document.getElementById('pmFormLiveNoteInput');
+            if (formEtaEl) formEtaEl.value = '';
+            if (formLiveNoteEl) formLiveNoteEl.value = '';
+            onFormLiveRadarStateChange('');
+            if (presetLat != null && presetLon != null) tempCircleCenter = [Number(Number(presetLat).toFixed(5)), Number(Number(presetLon).toFixed(5))];
             tempPubPlacesList = [];
             renderTempPubPlacesUI();
-            if (presetLat != null && presetLon != null) tempCircleCenter = [Number(Number(presetLat).toFixed(5)), Number(Number(presetLon).toFixed(5))];
             if (presetScadaPinId) onPmScadaEquipPick(presetScadaPinId);
             shouldOpenMiniMap = (window.innerWidth >= 1024) || (presetLat != null && presetLon != null);
         }
         updatePmZoneDrawToolbarUI();
+        updatePmZoneConflictAlertUI();
         modal.classList.remove('hidden');
         const scrollBody = document.getElementById('pmPlanFormScrollBody');
         if (scrollBody) scrollBody.scrollTop = 0;
@@ -7697,6 +8369,7 @@
         activeEquipGroupIdxByVolt = { '22kV': 0, '115kV': 0 };
         tempEquipGroups22kV = [makeEmptyPmEquipDraftGroup()]; tempEquipGroups115kV = [makeEmptyPmEquipDraftGroup()]; autoPulledCoordPinId = '';
         tempPubEnabled = false; tempPubPlacesList = [];
+        tempPubLiveState = ''; tempPubLiveEta = ''; tempPubLiveAt = ''; tempPubLiveNote = '';
         if (!keepAnnounceOpen) closePmPublicAnnounceModal();
         resetMiniMapLassoStatePm();
         if (isMiniMapFullscreen) togglePmMiniMapFullscreen(false);
@@ -7800,6 +8473,27 @@
         const finalPhotoIds = normalizePmPhotoIds(tempFormPhotoIds);
         const removedOldPhotos = originalEditingPhotoIds.filter(fid => !finalPhotoIds.includes(fid));
         const finalPub = Boolean(tempPubEnabled && finalOz);
+        const rescheduledAwayFromToday = Boolean(existingTarget && normalizePmDateIso(existingTarget.date) !== dateVal && calcDaysUntil(dateVal) !== 0);
+        const rawFormEta = (document.getElementById('pmFormLiveEtaInput')?.value || '').trim();
+        const pubLiveState = (!rescheduledAwayFromToday && finalPub && (tempPubLiveState === 'working' || tempPubLiveState === 'delayed' || tempPubLiveState === 'restored'))
+            ? tempPubLiveState
+            : '';
+        const pubLiveEta = pubLiveState === 'delayed' ? normalizePmEtaTimeText(rawFormEta) : '';
+        if (pubLiveState === 'delayed' && rawFormEta && !pubLiveEta) {
+            safeToast('⚠️ กรุณาระบุเวลาคาดจ่ายไฟคืนใหม่ในรูปแบบ HH.MM เช่น 17.30');
+            document.getElementById('pmFormLiveEtaInput')?.focus();
+            return null;
+        }
+        const pubLiveNote = pubLiveState
+            ? sanitizePmLiveFieldPart(document.getElementById('pmFormLiveNoteInput')?.value || '', 65)
+            : '';
+        const prevLiveChanged = !existingTarget ||
+            (existingTarget.pubLiveState || '') !== pubLiveState ||
+            (existingTarget.pubLiveEta || '') !== pubLiveEta ||
+            (existingTarget.pubLiveNote || '') !== pubLiveNote;
+        const pubLiveAt = pubLiveState
+            ? (prevLiveChanged ? getBangkokNowParts(Date.now()).hhmm : (existingTarget?.pubLiveAt || getBangkokNowParts(Date.now()).hhmm))
+            : '';
 
         const newRecordId = (typeof saveOpts.preassignedId === 'string' && saveOpts.preassignedId.startsWith('pm_'))
             ? saveOpts.preassignedId
@@ -7812,12 +8506,12 @@
                 const prev = pmPlans[idx];
                 const alertChanged = (prev.date !== dateVal) || ((prev.alertMode || 'standard') !== alertMode) || (Number(prev.notifyDaysBefore ?? 3) !== cleanNotify) || (JSON.stringify(normalizeCustomTimesArray(prev.customAlertTimes || [])) !== JSON.stringify(customAlertTimes));
                 const nextBaseline = alertChanged ? getMinuteFloorIso() : (prev.alertBaselineAt || prev.createdAt || getMinuteFloorIso());
-                pmPlans[idx] = { ...prev, title, category, pinColor, switchingStatus, siteNotifyStatus, equipGroups22kV, equipGroups115kV, equipChain22kV, equipChain115kV, photoIds: finalPhotoIds, oz: finalOz, pub: finalPub, pubNote, pubPlaces, date: dateVal, timeSlot, notifyDaysBefore: cleanNotify, repeatMonths: cleanRepeat, alertMode, customAlertTimes, alertBaselineAt: nextBaseline, linkedPinId, equipCode, feeder, note, lat: parsedCoord ? parsedCoord.lat : null, lon: parsedCoord ? parsedCoord.lon : null, gpsLink, ownerGroup: savedOwnerGroup, updatedBy: curUser, updatedAt: nextPmUpdatedIso(prev.updatedAt) };
+                pmPlans[idx] = { ...prev, title, category, pinColor, switchingStatus, siteNotifyStatus, equipGroups22kV, equipGroups115kV, equipChain22kV, equipChain115kV, photoIds: finalPhotoIds, oz: finalOz, pub: finalPub, pubNote, pubPlaces, pubLiveState, pubLiveEta, pubLiveAt, pubLiveNote, date: dateVal, timeSlot, notifyDaysBefore: cleanNotify, repeatMonths: cleanRepeat, alertMode, customAlertTimes, alertBaselineAt: nextBaseline, linkedPinId, equipCode, feeder, note, lat: parsedCoord ? parsedCoord.lat : null, lon: parsedCoord ? parsedCoord.lon : null, gpsLink, ownerGroup: savedOwnerGroup, updatedBy: curUser, updatedAt: nextPmUpdatedIso(prev.updatedAt) };
                 savedRecord = pmPlans[idx];
             }
         } else {
             const nowIso = nextPmUpdatedIso(safeGetLocMap()[PM_LOC_PREFIX + savedOwnerGroup]?.updatedAt);
-            savedRecord = { id: newRecordId, title, category, pinColor, switchingStatus, siteNotifyStatus, equipGroups22kV, equipGroups115kV, equipChain22kV, equipChain115kV, photoIds: finalPhotoIds, oz: finalOz, pub: finalPub, pubNote, pubPlaces, date: dateVal, timeSlot, notifyDaysBefore: cleanNotify, repeatMonths: cleanRepeat, alertMode, customAlertTimes, alertBaselineAt: getMinuteFloorIso(), createdAt: nowIso, linkedPinId, equipCode, feeder, note, lat: parsedCoord ? parsedCoord.lat : null, lon: parsedCoord ? parsedCoord.lon : null, gpsLink, status: 'pending', ownerGroup: savedOwnerGroup, createdBy: curUser, updatedBy: curUser, updatedAt: nowIso };
+            savedRecord = { id: newRecordId, title, category, pinColor, switchingStatus, siteNotifyStatus, equipGroups22kV, equipGroups115kV, equipChain22kV, equipChain115kV, photoIds: finalPhotoIds, oz: finalOz, pub: finalPub, pubNote, pubPlaces, pubLiveState, pubLiveEta, pubLiveAt, pubLiveNote, date: dateVal, timeSlot, notifyDaysBefore: cleanNotify, repeatMonths: cleanRepeat, alertMode, customAlertTimes, alertBaselineAt: getMinuteFloorIso(), createdAt: nowIso, linkedPinId, equipCode, feeder, note, lat: parsedCoord ? parsedCoord.lat : null, lon: parsedCoord ? parsedCoord.lon : null, gpsLink, status: 'pending', ownerGroup: savedOwnerGroup, createdBy: curUser, updatedBy: curUser, updatedAt: nowIso };
             pmPlans.push(savedRecord);
         }
         if (savedRecord) preAckPastSlotsForPlanToday(savedRecord);
@@ -7871,7 +8565,7 @@
             const spawnedIso = nextPmUpdatedIso(nowIso);
             const nextSw = normalizePmPrepStatus(plan.switchingStatus) ? 'pending' : '';
             const nextSn = normalizePmPrepStatus(plan.siteNotifyStatus) ? 'pending' : '';
-            pmPlans.push({ ...plan, id: 'pm_' + Date.now() + '_' + Math.random().toString(36).slice(2, 6), ownerGroup: ownerGrp, pub: false, switchingStatus: nextSw, siteNotifyStatus: nextSn, photoIds: [], date: spawnedNextDate, status: 'pending', alertBaselineAt: getMinuteFloorIso(), createdAt: spawnedIso, completedAt: undefined, completedBy: undefined, spawnedNextCycle: undefined, updatedAt: spawnedIso });
+            pmPlans.push({ ...plan, id: 'pm_' + Date.now() + '_' + Math.random().toString(36).slice(2, 6), ownerGroup: ownerGrp, pub: false, pubLiveState: '', pubLiveEta: '', pubLiveAt: '', pubLiveNote: '', switchingStatus: nextSw, siteNotifyStatus: nextSn, photoIds: [], date: spawnedNextDate, status: 'pending', alertBaselineAt: getMinuteFloorIso(), createdAt: spawnedIso, completedAt: undefined, completedBy: undefined, spawnedNextCycle: undefined, updatedAt: spawnedIso });
         }
         scadaMapRef?.closePopup(); repairMapRef?.closePopup(); calendarMapInstance?.closePopup();
         await savePmPlansAndSync(true, [ownerGrp]);
@@ -8996,7 +9690,12 @@
         copyPmPublicAnnounceText, sharePmPublicAnnounceToLine,
         saveDraftFromAnnounceModalOnly, enableRadarAndSaveDraftFromAnnounce,
         openPmAiKeyModal, closePmAiKeyModal, savePmGroupAiKeyFromModal,
-        clearPmGroupAiKeyFromModal, skipAiAndExtractBasicZonePlaces
+        clearPmGroupAiKeyFromModal, skipAiAndExtractBasicZonePlaces,
+        openPmLiveRadarStatusModal, closePmLiveRadarStatusModal,
+        selectQuickLiveRadarState, saveQuickPmLiveRadarStatus,
+        onFormLiveRadarStateChange, applyQuickLiveEtaPreset,
+        appendCriticalPlacesNoteToPmForm, focusConflictPmPlanFromAlert,
+        analyzeCurrentDraftZoneConflictsPm, updatePmZoneConflictAlertUI
     });
 
     function ensureSwitchTechTabWrapped() {
@@ -9041,7 +9740,7 @@
                 renderPmModalAdminBranchBar();
                 updateGroupAiKeyButtonsUI();
                 if (nowLogged) { rememberActiveAuthForLoggedOutAlerts(); syncPmPlansFromLocationsMap(); refreshPmAllViews(); }
-                else { closePmPlanFormModal(); closePmCalendarModal(); closePmPhotoLightbox(); closePmLineShareReadyModal(); closePmLineSummaryModal(); closePmPublicAnnounceModal(); closePmAiKeyModal(); document.getElementById('pmFallbackPromptModal')?.classList.add('hidden'); const alBtn = document.getElementById('pmAlertModalCalOrLoginBtn'); if (alBtn) alBtn.textContent = '🔐 ล็อกอินเพื่อจัดการ'; updatePmHeaderBadgesAndStrip(); }
+                else { closePmPlanFormModal(); closePmCalendarModal(); closePmPhotoLightbox(); closePmLineShareReadyModal(); closePmLineSummaryModal(); closePmPublicAnnounceModal(); closePmAiKeyModal(); closePmLiveRadarStatusModal(); document.getElementById('pmFallbackPromptModal')?.classList.add('hidden'); const alBtn = document.getElementById('pmAlertModalCalOrLoginBtn'); if (alBtn) alBtn.textContent = '🔐 ล็อกอินเพื่อจัดการ'; updatePmHeaderBadgesAndStrip(); }
             }
         }, 1200);
         setTimeout(async () => { ensureSwitchTechTabWrapped(); rememberActiveAuthForLoggedOutAlerts(); if (!isUserCurrentlyLoggedIn()) await pullPmPlansWhileLoggedOut(); else syncPmPlansFromLocationsMap(); if (isUserCurrentlyLoggedIn()) refreshPmAllViews(); checkAndTriggerScheduledPmAlerts(false); }, 1400);
