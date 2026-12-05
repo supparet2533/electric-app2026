@@ -92,6 +92,7 @@
     let panelOpen = false;
     let calibDrawerOpen = false;
     let lastFaultResult = null;
+    let selectedFaultCandidateIdx = 0;
     let lastEditedMetric = 'auto'; // 'km' | 'amp' | 'auto'
     let incomingReporterCoords = null;
     const excludedNotPassIds = new Set();
@@ -700,9 +701,10 @@
     function extractPinFeederCode(pin) {
         if (!pin) return '';
         const explicitFd = String(pin.scadaNode?.fd || '').trim().replace(/\s+/g, '').toUpperCase();
-        const mExp = explicitFd.match(/\b([A-Z]{2,4}\d{1,2})\b/);
-        if (mExp) return mExp[1];
-        if (explicitFd) return explicitFd;
+        if (explicitFd && !/^[-–—]+$/.test(explicitFd) && explicitFd !== 'N/A' && explicitFd !== 'NA' && explicitFd !== 'NONE' && explicitFd !== 'NULL' && explicitFd !== 'ALL') {
+            const mExp = explicitFd.match(/\b([A-Z]{2,4}\d{1,2})\b/);
+            return mExp ? mExp[1] : explicitFd;
+        }
         const m = String(pin.name || '').trim().match(/\b([A-Z]{2,4}\d{1,2})(?:S|VS|VSC|RC|CB|VB|DF|F|-)/i);
         return m ? m[1].toUpperCase() : '';
     }
@@ -2130,6 +2132,7 @@
     function clearFaultLocatorOverlay() {
         faultLayerGroup?.clearLayers();
         lastFaultResult = null;
+        selectedFaultCandidateIdx = 0;
         const resBox = document.getElementById('scadaFaultResultBox');
         if (resBox) { resBox.innerHTML = ''; resBox.classList.add('hidden'); }
     }
@@ -2706,6 +2709,7 @@
     function navigateToFaultCandidate(idx) {
         const c = lastFaultResult?.candidates?.[idx];
         if (!c) return;
+        selectedFaultCandidateIdx = idx;
         const mapsUrl = `https://www.google.com/maps/dir/?api=1&destination=${c.lat},${c.lon}&travelmode=driving`;
         if (typeof window.recordEquipmentNavStart === 'function' && !(typeof window.isViewerRole === 'function' && window.isViewerRole())) {
             const startCoord = window.lastKnownTechCoords;
@@ -2778,6 +2782,7 @@
         });
         if (res.error) return window.showToast?.('⚠️ ' + res.error);
         lastFaultResult = res;
+        selectedFaultCandidateIdx = 0;
         const activeAmpCfg = res.ampCalcCfg || ampCfg;
 
         if ((res.redirectedFromUnwired || res.autoSteppedBackInfo) && sel && Array.from(sel.options).some((o) => o.value === res.srcPin.id)) {
@@ -2785,7 +2790,8 @@
             onFaultFilterPinsChanged(false);
         }
         const fdFilterEl = document.getElementById('scadaFeederFilterSelect');
-        if (fdFilterEl && fdFilterEl.value !== 'ALL' && fdFilterEl.value !== (res.srcPin?.scadaNode?.fd || '')) {
+        const resolvedSrcFd = extractPinFeederCode(res.srcPin);
+        if (fdFilterEl && fdFilterEl.value !== 'ALL' && resolvedSrcFd && fdFilterEl.value.trim().toUpperCase() !== resolvedSrcFd) {
             fdFilterEl.value = 'ALL'; window.onScadaFeederFilterChange?.('ALL');
         }
 
@@ -2826,7 +2832,7 @@
                 html: `<div style="position:relative;width:44px;height:40px;display:flex;align-items:center;justify-content:center;"><div style="position:absolute;inset:0;border-radius:9999px;background:${isTopPick ? 'rgba(16,185,129,0.34)' : 'rgba(239,68,68,0.32)'};border:2px solid ${zoneColor};animation:peaFaultTargetPulse 1.2s infinite ease-out;"></div><div style="position:relative;z-index:2;background:${badgeBg};color:#fff;border:2px solid #fde047;border-radius:9999px;padding:1px 6px;font-size:10.5px;font-weight:900;white-space:nowrap;box-shadow:0 3px 10px rgba(0,0,0,0.55);">${badgePrefix}#${badgeNo}</div></div>`,
                 iconSize: [44, 40], iconAnchor: [22, 20], popupAnchor: [0, -16]
             });
-            L.marker([numLat, numLon], { icon, pane: 'scadaFaultLocatorPane' }).addTo(faultLayerGroup).bindPopup(
+            const candMarker = L.marker([numLat, numLon], { icon, pane: 'scadaFaultLocatorPane' }).addTo(faultLayerGroup).bindPopup(
                 `<div style="font-family:'Prompt',sans-serif;min-width:265px;" class="space-y-1.5 text-xs">` +
                 `<div style="background:${badgeBg};" class="text-white px-2.5 py-1 rounded-lg font-extrabold flex justify-between items-center gap-2"><span>${badgePrefix} จุดคาดการณ์ #${badgeNo} (${c.confidencePct}%)</span><span>${c.totalActualKm.toFixed(2)} กม.${escHtml(ampTag)}</span></div>` +
                 `<div class="font-bold text-slate-800">📍 เลย <u>${escHtml(c.refPinName)}</u> ไป ${offsetStr}</div>` +
@@ -2837,10 +2843,12 @@
                 `<div class="pt-1 grid grid-cols-2 gap-1">` +
                 `<button type="button" onclick="navigateToFaultCandidate(${idx})" style="background:#2563eb;color:#fff;padding:5px 6px;border-radius:8px;font-weight:700;font-size:10.5px;white-space:nowrap;">🚗 นำทาง Maps</button>` +
                 `<button type="button" onclick="openFaultStreetView(${numLat},${numLon})" style="background:#d97706;color:#fff;padding:5px 6px;border-radius:8px;font-weight:700;font-size:10.5px;white-space:nowrap;">🛣️ ส่องเสาจริง</button>` +
+                `<button type="button" onclick="window.importFaultToTieAdvisor?.(${numLat},${numLon},${idx})" style="grid-column:span 2;background:#0d9488;color:#fff;padding:5px 6px;border-radius:8px;font-weight:800;font-size:10.5px;white-space:nowrap;">🔀 วางแผนปลดกั้น &amp; สับพ่วงจุดนี้ (FLISR)</button>` +
                 `<button type="button" onclick="copyFaultLocatorReport(this)" style="background:#334155;color:#fde047;border:1px solid rgba(251,191,36,0.55);padding:5px 6px;border-radius:8px;font-weight:700;font-size:10.5px;white-space:nowrap;">📋 คัดลอก</button>` +
                 `<button type="button" onclick="shareFaultLocatorReportToLine()" style="background:#00B900;color:#fff;padding:5px 6px;border-radius:8px;font-weight:700;font-size:10.5px;white-space:nowrap;">💬 ส่งเข้า LINE</button>` +
                 `</div></div>`
             );
+            candMarker.on('popupopen', () => { selectedFaultCandidateIdx = idx; });
         });
 
         const resBox = document.getElementById('scadaFaultResultBox');
@@ -2888,7 +2896,7 @@
                         const offTxt = c.refOffsetMeters >= 1000 ? `${(c.refOffsetMeters / 1000).toFixed(2)} กม.` : `${c.refOffsetMeters} ม.`;
                         const topCls = (i === 0 && res.candidates.length > 1) ? 'border-emerald-400/80 bg-emerald-950/50' : 'border-rose-400/40 bg-slate-950/90';
                         const nearShort = c.nearbyLandmark ? ` • ใกล้ ${c.nearbyLandmark.name}` : (c.reasons?.[0] ? ` • ${c.reasons[0]}` : '');
-                        return `<div class="flex items-center gap-1 rounded-lg border ${topCls} pr-1"><button type="button" onclick="zoomToFaultCandidate(${i})" class="flex-1 min-w-0 text-left px-2 py-1.5 text-[10px] text-white truncate"><b class="${i === 0 ? 'text-emerald-300' : 'text-amber-300'}">${i === 0 && res.candidates.length > 1 ? '⭐' : '#'}${i + 1} [${c.confidencePct}%]</b> เลย ${escHtml(c.refPinName)} (${offTxt}) ➔ ${escHtml(c.towardName)}${escHtml(nearShort)}</button><button type="button" onclick="openFaultStreetView(${Number(c.lat)},${Number(c.lon)})" title="ส่องเสาไฟจริงบน Google Street View" class="shrink-0 bg-amber-600/85 hover:bg-amber-500 text-white px-1.5 py-1 rounded text-[9.5px] font-bold">🛣️</button></div>`;
+                        return `<div class="flex items-center gap-1 rounded-lg border ${topCls} pr-1"><button type="button" onclick="zoomToFaultCandidate(${i})" class="flex-1 min-w-0 text-left px-2 py-1.5 text-[10px] text-white truncate"><b class="${i === 0 ? 'text-emerald-300' : 'text-amber-300'}">${i === 0 && res.candidates.length > 1 ? '⭐' : '#'}${i + 1} [${c.confidencePct}%]</b> เลย ${escHtml(c.refPinName)} (${offTxt}) ➔ ${escHtml(c.towardName)}${escHtml(nearShort)}</button><button type="button" data-fault-cand-idx="${i}" onclick="openFaultStreetView(${Number(c.lat)},${Number(c.lon)})" title="ส่องเสาไฟจริงบน Google Street View" class="shrink-0 bg-amber-600/85 hover:bg-amber-500 text-white px-1.5 py-1 rounded text-[9.5px] font-bold">🛣️</button></div>`;
                     }).join('') + `</div>`;
             }
         }
@@ -2896,9 +2904,42 @@
         else if (bounds.length === 1) capturedMap.setView(bounds[0], 16);
     }
 
+    function getFaultLocatorTargetForTie(candIdxOpt = null, candLatOpt = null, candLonOpt = null) {
+        const r = lastFaultResult;
+        if (!r || !Array.isArray(r.candidates) || r.candidates.length === 0) return null;
+        let idx = (typeof candIdxOpt === 'number' && candIdxOpt >= 0 && candIdxOpt < r.candidates.length)
+            ? candIdxOpt
+            : -1;
+        if (idx < 0 && candLatOpt != null && candLonOpt != null && !isNaN(Number(candLatOpt)) && !isNaN(Number(candLonOpt))) {
+            const qLat = Number(candLatOpt), qLon = Number(candLonOpt);
+            idx = r.candidates.findIndex((c) => Math.abs(Number(c.lat) - qLat) < 1e-4 && Math.abs(Number(c.lon) - qLon) < 1e-4);
+        }
+        if (idx < 0) {
+            idx = (selectedFaultCandidateIdx >= 0 && selectedFaultCandidateIdx < r.candidates.length) ? selectedFaultCandidateIdx : 0;
+        }
+        const c = r.candidates[idx];
+        if (!c) return null;
+        const srcPin = r.srcPin || null;
+        const fdCode = extractPinFeederCode(srcPin) || '';
+        return {
+            idx,
+            lat: Number(c.lat),
+            lon: Number(c.lon),
+            fromId: String(c.fromId || ''),
+            toId: String(c.toId || ''),
+            srcPinId: String(srcPin?.id || ''),
+            srcPinName: String(srcPin?.name || ''),
+            feederCode: fdCode,
+            refPinName: String(c.refPinName || ''),
+            towardName: String(c.towardName || ''),
+            confidencePct: Number(c.confidencePct || 0)
+        };
+    }
+
     function zoomToFaultCandidate(idx) {
         const c = lastFaultResult?.candidates?.[idx];
         if (!c || !capturedMap) return;
+        selectedFaultCandidateIdx = idx;
         capturedMap.setView([c.lat, c.lon], 17);
         faultLayerGroup?.eachLayer((ly) => {
             const ll = ly.getLatLng?.();
@@ -3351,7 +3392,8 @@
         onFaultAmpParamsChanged, onFaultKmManualInput, onFaultFilterPinsChanged, onFaultConstraintChanged,
         addFaultExcludedNotPassPin, removeFaultExcludedNotPassPin, clearAllFaultExcludedPins,
         openFaultCalibrateModal, saveFaultFeederCalibration, clearFaultFeederCalibration,
-        syncMainFormFaultCurrentsToQuickBar
+        syncMainFormFaultCurrentsToQuickBar,
+        __peaGetFaultLocatorTarget: getFaultLocatorTargetForTie
     });
 
     function initFaultLocatorModule() {
