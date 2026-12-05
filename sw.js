@@ -12,7 +12,7 @@
 //   8) Legacy Opaque Poison Filter During Version-Upgrade Install Fallback
 //   9) Full FCM snake_case (fcm_options.link) Support & Sanitized Non-Empty Push Tag
 // ============================================================================
-const CACHE_NAME = 'pea-smart-tools-v220';
+const CACHE_NAME = 'pea-smart-tools-v222';
 const TILE_CACHE_NAME = 'pea-map-tiles-v2';
 const FONT_CACHE_NAME = 'pea-fonts-v1';
 
@@ -738,7 +738,7 @@ self.addEventListener('fetch', (event) => {
                         let resUrlObj = null;
                         try { resUrlObj = new URL(netRes.url); } catch (e) {}
                         if (!resUrlObj || resUrlObj.origin !== self.location.origin) {
-                            return cachedFallback || Response.redirect(netRes.url, 302);
+                            return cachedFallback || (req.mode === 'navigate' ? buildOfflineFallbackResponse() : Response.error());
                         }
                         if (req.mode === 'navigate' && resUrlObj.pathname !== verifyPathname) {
                             return Response.redirect(resUrlObj.href, 302);
@@ -795,18 +795,19 @@ self.addEventListener('fetch', (event) => {
                     if (timer) clearTimeout(timer);
                     if (cachedFallback) return cachedFallback;
                     if (req.mode === 'navigate' && cache) {
+                        const resolveShellHref = (relPath) => new URL(relPath, self.location.href).href;
                         let fallbackPage = null;
                         if (isOutageMapRoute) {
-                            fallbackPage = await cache.match(new URL('./outage-map.html', self.location.href).href, { ignoreSearch: true, ignoreVary: true });
+                            fallbackPage = await cache.match(resolveShellHref('./outage-map.html'), { ignoreSearch: true, ignoreVary: true });
                         } else if (isMeterFormRoute) {
-                            fallbackPage = await cache.match('./meter-form.html', { ignoreSearch: true, ignoreVary: true });
+                            fallbackPage = await cache.match(resolveShellHref('./meter-form.html'), { ignoreSearch: true, ignoreVary: true });
                         } else if (isTxLoadFormRoute) {
-                            fallbackPage = await cache.match('./tx-load-form.html', { ignoreSearch: true, ignoreVary: true });
+                            fallbackPage = await cache.match(resolveShellHref('./tx-load-form.html'), { ignoreSearch: true, ignoreVary: true });
                         } else if (isPage2Route) {
-                            fallbackPage = await cache.match('./page2.html', { ignoreSearch: true, ignoreVary: true });
+                            fallbackPage = await cache.match(resolveShellHref('./page2.html'), { ignoreSearch: true, ignoreVary: true });
                         } else if (isRootOrIndex) {
-                            fallbackPage = await cache.match('./index.html', { ignoreSearch: true, ignoreVary: true }) ||
-                                           await cache.match('./', { ignoreSearch: true, ignoreVary: true });
+                            fallbackPage = await cache.match(resolveShellHref('./index.html'), { ignoreSearch: true, ignoreVary: true }) ||
+                                           await cache.match(resolveShellHref('./'), { ignoreSearch: true, ignoreVary: true });
                         }
                         return fallbackPage || buildOfflineFallbackResponse();
                     }
