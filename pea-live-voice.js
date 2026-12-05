@@ -1472,17 +1472,30 @@
     // 1.9 ระบบตรวจจับหน้าจอจริงแบบเรียลไทม์ (Real-Time DOM Screen Sync & Audio Drain Gate)
     // ========================================================================
     function isDomElementVisibleNow(el) {
-        if (!el) return false;
-        if (el.style && el.style.display === 'none') return false;
+        if (!el || el.nodeType !== 1) return false;
+        const win = el.ownerDocument?.defaultView || window;
         try {
-            const win = el.ownerDocument?.defaultView || window;
-            const cs = win.getComputedStyle(el);
-            if (cs) {
-                if (cs.display === 'none' || cs.visibility === 'hidden') return false;
-                return true;
-            }
+            if (el.style && el.style.visibility === 'hidden') return false;
+            const selfCs = win.getComputedStyle(el);
+            if (selfCs && selfCs.visibility === 'hidden') return false;
         } catch (e) {}
-        if (el.classList?.contains('hidden') && !(el.style && el.style.display && el.style.display !== 'none')) return false;
+
+        let cur = el;
+        while (cur && cur.nodeType === 1) {
+            if (cur.hidden) return false;
+            if (cur.style && cur.style.display === 'none') return false;
+            try {
+                const cs = win.getComputedStyle(cur);
+                if (cs) {
+                    if (cs.display === 'none') return false;
+                } else if (cur.classList?.contains('hidden')) {
+                    return false;
+                }
+            } catch (e) {
+                if (cur.classList?.contains('hidden')) return false;
+            }
+            cur = cur.parentElement;
+        }
         return true;
     }
 
@@ -1503,18 +1516,6 @@
 
     function detectCurrentVisibleScreenState() {
         const acc = getVoiceAccessProfile();
-        const isPublicRadarModalOpen = isDomElementVisibleNow(document.getElementById('peaLivePublicRadarModal'));
-        const subToolModalEl = document.getElementById('peaVoiceSubToolModal');
-        const subToolIframeEl = document.getElementById('peaVoiceSubToolIframe');
-        const isVoiceSubToolModalOpen = isDomElementVisibleNow(subToolModalEl);
-        const voiceSubToolSrc = subToolIframeEl ? String(subToolIframeEl.getAttribute('src') || subToolIframeEl.src || '') : '';
-        const isTechInspectModalOpen = acc.isTechPage && isDomElementVisibleNow(document.getElementById('inspectModal'));
-        const isPmLiveRadarModalOpen = isDomElementVisibleNow(document.getElementById('pmLiveRadarStatusModal'));
-        const isPmLineSummaryModalOpen = isDomElementVisibleNow(document.getElementById('pmLineSummaryModal'));
-        const isPmAnnounceModalOpen = isDomElementVisibleNow(document.getElementById('pmPublicAnnounceModal'));
-        const isPmPlanFormModalOpen = isDomElementVisibleNow(document.getElementById('pmPlanFormModal'));
-        const isPmCalendarModalOpen = isDomElementVisibleNow(document.getElementById('pmCalendarModal'));
-
         const leftDockEl = document.getElementById('leftBrowserDock');
         const leftIframeEl = document.getElementById('leftBrowserIframe');
         const isLeftDockOpen = !acc.isTechPage && isDomElementVisibleNow(leftDockEl);
@@ -1554,6 +1555,31 @@
                 isFaultLocatorOpen = Boolean(flPanel && isDomElementVisibleNow(flPanel));
             } catch (e) {}
         }
+
+        const findVisibleModalDoc = (id) => {
+            const mainEl = document.getElementById(id);
+            if (mainEl && isDomElementVisibleNow(mainEl)) return document;
+            if (scadaDoc && scadaDoc !== document) {
+                const subEl = scadaDoc.getElementById(id);
+                if (subEl && isDomElementVisibleNow(subEl)) return scadaDoc;
+            }
+            return null;
+        };
+
+        const isPublicRadarModalOpen = Boolean(findVisibleModalDoc('peaLivePublicRadarModal'));
+        const subToolModalEl = document.getElementById('peaVoiceSubToolModal') || scadaDoc?.getElementById('peaVoiceSubToolModal');
+        const subToolIframeEl = document.getElementById('peaVoiceSubToolIframe') || scadaDoc?.getElementById('peaVoiceSubToolIframe');
+        const isVoiceSubToolModalOpen = isDomElementVisibleNow(subToolModalEl);
+        const voiceSubToolSrc = subToolIframeEl ? String(subToolIframeEl.getAttribute('src') || subToolIframeEl.src || '') : '';
+
+        const techInspectDoc = findVisibleModalDoc('inspectModal');
+        const pmLiveRadarDoc = findVisibleModalDoc('pmLiveRadarStatusModal');
+        const pmLineSummaryDoc = findVisibleModalDoc('pmLineSummaryModal');
+        const pmAnnounceDoc = findVisibleModalDoc('pmPublicAnnounceModal');
+        const pmPlanFormDoc = findVisibleModalDoc('pmPlanFormModal');
+        const pmCalendarDoc = findVisibleModalDoc('pmCalendarModal');
+        const switchingPlanDoc = findVisibleModalDoc('scadaSimPlanModal');
+        const equipPinDoc = findVisibleModalDoc('scadaNodeConfigModal') || findVisibleModalDoc('equipPinModal');
 
         let activeMainTabId = 'tab1';
         if (!acc.isTechPage) {
@@ -1627,41 +1653,53 @@
                     shortBadgeTh: '📟 ฟอร์มสับเปลี่ยนมิเตอร์'
                 };
             }
-        } else if (isTechInspectModalOpen) {
+        } else if (techInspectDoc) {
             classified = {
                 screenId: 'tech_inspect_modal',
                 screenLabelTh: 'ฟอร์มบันทึกผลตรวจสอบหน้างานและส่งปิดงานช่างภาคสนาม',
                 shortBadgeTh: '✅ ฟอร์มปิดงานช่าง'
             };
-        } else if (isPmLiveRadarModalOpen) {
+        } else if (pmLiveRadarDoc) {
             classified = {
                 screenId: 'pm_live_radar_status',
                 screenLabelTh: 'หน้าต่างอัปเดตสถานะหน้างานสดบนเรดาร์ประชาชน (กำลังปฏิบัติงาน / ขยายเวลา / จ่ายไฟคืนก่อนกำหนด)',
                 shortBadgeTh: '⚡ สถานะสดเรดาร์ PM'
             };
-        } else if (isPmLineSummaryModalOpen) {
+        } else if (pmLineSummaryDoc) {
             classified = {
                 screenId: 'pm_line_summary',
                 screenLabelTh: 'หน้าต่างสรุปแผนงานบำรุงรักษา PM ส่งกลุ่ม LINE (รายวัน / อาทิตย์ 7 วัน / ทั้งเดือน)',
                 shortBadgeTh: '💬 สรุปแผน PM ส่ง LINE'
             };
-        } else if (isPmAnnounceModalOpen) {
+        } else if (pmAnnounceDoc) {
             classified = {
                 screenId: 'pm_public_announce',
                 screenLabelTh: 'หน้าต่างสร้างคำประกาศประชาสัมพันธ์แจ้งแผนดับไฟ',
                 shortBadgeTh: '📢 ประกาศแจ้งไฟดับ'
             };
-        } else if (isPmPlanFormModalOpen) {
+        } else if (pmPlanFormDoc) {
             classified = {
                 screenId: 'pm_plan_form',
                 screenLabelTh: 'ฟอร์มสร้างและกำหนดพื้นที่แผนงานบำรุงรักษา PM',
                 shortBadgeTh: '📝 ฟอร์มแผนงาน PM'
             };
-        } else if (isPmCalendarModalOpen) {
+        } else if (pmCalendarDoc) {
             classified = {
                 screenId: 'pm_calendar',
                 screenLabelTh: 'ปฏิทินตารางแผนงานบำรุงรักษา PM และการแจ้งเตือนล่วงหน้า',
                 shortBadgeTh: '📅 ปฏิทินแผนงาน PM'
+            };
+        } else if (switchingPlanDoc) {
+            classified = {
+                screenId: 'switching_order_modal',
+                screenLabelTh: 'หน้าต่างแผนลำดับการสับ-ปลดสวิตช์ (Switching Order)',
+                shortBadgeTh: '📋 แผนสับ-ปลดสวิตช์'
+            };
+        } else if (equipPinDoc) {
+            classified = {
+                screenId: 'equip_pin_modal',
+                screenLabelTh: 'หน้าต่างตั้งค่าหมุดอุปกรณ์และสวิตช์ผังสายส่ง SCADA',
+                shortBadgeTh: '📍 ตั้งค่าหมุด SCADA'
             };
         } else if (acc.isTechPage) {
             classified = classifyFieldOrScada(false);
@@ -1734,9 +1772,10 @@
                     if (warnTxt) highlights.push(`แจ้งเตือน CA ค้างชำระ: ${warnTxt}`);
                 }
             } else if (classified.screenId === 'tech_inspect_modal') {
-                const sumTxt = readCleanTextSnippet(document, '#modalJobSummary', 90);
-                const stTxt = readCleanTextSnippet(document, '#techStatusInput', 45);
-                const causeTxt = readCleanTextSnippet(document, '#techCauseInput', 55);
+                const mDoc = techInspectDoc || document;
+                const sumTxt = readCleanTextSnippet(mDoc, '#modalJobSummary', 90);
+                const stTxt = readCleanTextSnippet(mDoc, '#techStatusInput', 45);
+                const causeTxt = readCleanTextSnippet(mDoc, '#techCauseInput', 55);
                 if (sumTxt) highlights.push(`ใบงานที่เปิด: ${sumTxt}`);
                 if (stTxt) highlights.push(`สถานะปิดงาน: ${stTxt}`);
                 if (causeTxt) highlights.push(`สาเหตุหน้างาน: ${causeTxt}`);
@@ -1766,38 +1805,55 @@
                 if (kva) highlights.push(`พิกัดหม้อแปลง: ${kva} kVA`);
                 if (resTxt) highlights.push(`ผลลัพธ์บนหน้าจอ: ${resTxt}`);
             } else if (classified.screenId === 'pm_live_radar_status') {
-                const subTxt = readCleanTextSnippet(document, '#pmQuickLiveModalSubTitle', 85);
-                const etaTxt = readCleanTextSnippet(document, '#pmQuickLiveEtaInput', 35);
-                const noteTxt = readCleanTextSnippet(document, '#pmQuickLiveNoteInput', 85);
-                if (subTxt) highlights.push(`แผนงานที่กำลังอัปเดตสด: ${subTxt}`);
+                const mDoc = pmLiveRadarDoc || document;
+                const planTitleTxt = readCleanTextSnippet(mDoc, '#pmQuickLivePlanTitle', 75);
+                const planSubTxt = readCleanTextSnippet(mDoc, '#pmQuickLivePlanSub', 55);
+                const etaTxt = readCleanTextSnippet(mDoc, '#pmQuickLiveEtaInput', 35);
+                const noteTxt = readCleanTextSnippet(mDoc, '#pmQuickLiveNoteInput', 85);
+                if (planTitleTxt) highlights.push(`แผนงานที่กำลังอัปเดตสด: ${planTitleTxt}${planSubTxt ? ` (${planSubTxt})` : ''}`);
                 if (etaTxt) highlights.push(`เวลาจ่ายไฟใหม่/ขยายเวลา: ${etaTxt}`);
                 if (noteTxt) highlights.push(`ข้อความแจ้งประชาชนสด: ${noteTxt}`);
             } else if (classified.screenId === 'pm_plan_form') {
-                const formHdr = readCleanTextSnippet(document, '#pmPlanFormTitle', 50);
-                const titleVal = readCleanTextSnippet(document, '#pmTitleInput', 75);
-                const dateVal = readCleanTextSnippet(document, '#pmDateInput', 25);
-                const slotVal = readCleanTextSnippet(document, '#pmTimeSlotInput', 30);
-                const catEl = document.getElementById('pmCategorySelect');
+                const mDoc = pmPlanFormDoc || document;
+                const formHdr = readCleanTextSnippet(mDoc, '#pmPlanFormTitle', 50);
+                const titleVal = readCleanTextSnippet(mDoc, '#pmTitleInput', 75);
+                const dateVal = readCleanTextSnippet(mDoc, '#pmDateInput', 25);
+                const slotVal = readCleanTextSnippet(mDoc, '#pmTimeSlotInput', 30);
+                const catEl = mDoc.getElementById('pmCategorySelect');
                 const catTxt = catEl && catEl.selectedOptions?.[0] ? String(catEl.selectedOptions[0].textContent || '').trim() : '';
-                const pubChk = Boolean(document.getElementById('pmPubOutageEnableChk')?.checked);
+                const pubChk = Boolean(mDoc.getElementById('pmPubOutageEnableChk')?.checked);
                 if (formHdr) highlights.push(`โหมดฟอร์ม: ${formHdr}`);
                 if (titleVal) highlights.push(`หัวข้อแผน PM: ${titleVal}`);
                 if (dateVal) highlights.push(`วันที่กำหนด: ${dateVal}${slotVal ? ` (${slotVal})` : ''}`);
                 if (catTxt) highlights.push(`หมวดงาน: ${catTxt}`);
                 highlights.push(`เรดาร์แจ้งไฟดับประชาชน: ${pubChk ? 'เปิดใช้งาน' : 'ปิดอยู่'}`);
             } else if (classified.screenId === 'pm_line_summary') {
-                const cntTxt = readCleanTextSnippet(document, '#pmLineSumCountBadge, #pmLineSummaryCountBadge', 45);
-                const prevTxt = readCleanTextSnippet(document, '#pmLineSummaryTextarea, #pmLineSummaryPreviewText', 105);
-                if (cntTxt) highlights.push(`จำนวนงานที่สรุป: ${cntTxt}`);
+                const mDoc = pmLineSummaryDoc || document;
+                const cntTxt = readCleanTextSnippet(mDoc, '#pmLineSumCountBadge', 45);
+                const scopeTxt = readCleanTextSnippet(mDoc, '#pmLineSumScopeBadge', 45);
+                const prevTxt = readCleanTextSnippet(mDoc, '#pmLineSummaryTextarea', 105);
+                if (cntTxt || scopeTxt) highlights.push(`สรุปแผน: ${[scopeTxt, cntTxt].filter(Boolean).join(' • ')}`);
                 if (prevTxt) highlights.push(`ตัวอย่างข้อความสรุป: ${prevTxt}`);
             } else if (classified.screenId === 'pm_calendar') {
-                const monthTxt = readCleanTextSnippet(document, '#pmCalendarMonthTitle, #pmCalMonthTitle', 50);
-                const selDayHdr = readCleanTextSnippet(document, '#pmSelectedDayHeader', 60);
-                const selDayCnt = readCleanTextSnippet(document, '#pmSelectedDayCountBadge', 30);
-                const demoCard = readCleanTextSnippet(document, '#peaVoiceDemoPmPreviewCard', 95);
+                const mDoc = pmCalendarDoc || document;
+                const monthTxt = readCleanTextSnippet(mDoc, '#pmCalendarMonthTitle', 50);
+                const selDayHdr = readCleanTextSnippet(mDoc, '#pmSelectedListHeader', 75);
+                const monthSum = readCleanTextSnippet(mDoc, '#pmMonthSummaryBar', 85);
+                const demoCard = readCleanTextSnippet(mDoc, '#peaVoiceDemoPmPreviewCard', 95);
                 if (monthTxt) highlights.push(`เดือนที่แสดง: ${monthTxt}`);
-                if (selDayHdr) highlights.push(`วันที่เลือกดู: ${selDayHdr}${selDayCnt ? ` (${selDayCnt})` : ''}`);
+                if (selDayHdr) highlights.push(`วันที่เลือกดู: ${selDayHdr}`);
+                if (monthSum) highlights.push(`สรุปภาพรวมเดือน: ${monthSum}`);
                 if (demoCard) highlights.push(`รายการแผนบนปฏิทิน: ${demoCard}`);
+            } else if (classified.screenId === 'equip_pin_modal' && equipPinDoc) {
+                const scadaTitle = readCleanTextSnippet(equipPinDoc, '#scadaModalPinTitle, #equipPinNameInput', 65);
+                const fdVal = readCleanTextSnippet(equipPinDoc, '#scadaModalFeederInput', 25);
+                const lotoVal = readCleanTextSnippet(equipPinDoc, '#scadaModalLotoInput', 60);
+                if (scadaTitle) highlights.push(`อุปกรณ์ที่กำลังตั้งค่า: ${scadaTitle}`);
+                if (fdVal) highlights.push(`รหัสวงจร: ${fdVal}`);
+                if (lotoVal) highlights.push(`ป้ายล็อก LOTO: ${lotoVal}`);
+            } else if (classified.screenId === 'switching_order_modal' && switchingPlanDoc) {
+                const swTitle = readCleanTextSnippet(switchingPlanDoc, '#scadaSimPlanTitleInput', 70);
+                if (swTitle) highlights.push(`หัวข้อแผนสับ-ปลด: ${swTitle}`);
             } else if (classified.screenId === 'public_outage_radar') {
                 highlights.push('เปิดแผนที่เรดาร์ตรวจสอบพื้นที่ไฟดับสำหรับประชาชน ให้ผู้ใช้ไฟเช็กพิกัด GPS บ้านตนเองได้ทันที');
             } else if (classified.screenId.startsWith('scada_') && scadaDoc) {
@@ -1813,6 +1869,19 @@
                 if (isScadaSimActive) highlights.push(`โหมดซ้อมจำลองทำงานอยู่ (บันทึกซ้อม ${simSteps} ขั้นตอน)`);
                 if (flKm || flAmp) highlights.push(`พารามิเตอร์หาฟอลต์: ${flKm || '-'} กม. / ${flAmp || '-'} A`);
                 if (suspectTxt) highlights.push(`จุดสงสัยบนจอ: ${suspectTxt}`);
+                const mapSnapLite = collectVisibleScadaMapViewportSnapshot(scadaWin, { maxPins: 4, skipWires: true });
+                if (mapSnapLite && mapSnapLite.mapVisible) {
+                    if (mapSnapLite.breakerStatsText) {
+                        highlights.push(`สถานะผังสด: ${mapSnapLite.breakerStatsText}`);
+                    }
+                    if (mapSnapLite.openedPopupText) {
+                        highlights.push(`ป๊อปอัปหมุดที่เปิดอยู่: ${mapSnapLite.openedPopupText.slice(0, 130)}`);
+                    }
+                    if (Array.isArray(mapSnapLite.visiblePins) && mapSnapLite.visiblePins.length > 0) {
+                        const topLabels = mapSnapLite.visiblePins.slice(0, 3).map(p => p.labelText).join(' | ');
+                        highlights.push(`หมุดอุปกรณ์กลางจอ (${mapSnapLite.totalPinsInViewport} จุดในกรอบแผนที่): ${topLabels}`);
+                    }
+                }
             }
         } catch (e) {}
 
@@ -2158,7 +2227,8 @@
     }
 
     const PRESERVED_PAYLOAD_EXACT_KEYS = new Set([
-        'jobKey', 'closedJobKey', 'planId', 'equipCode', 'circuits22kV', 'circuits115kV', 'gps', 'coord',
+        'jobKey', 'closedJobKey', 'planId', 'equipCode', 'equipType', 'switchState', 'feeder', 'symbol',
+        'circuits22kV', 'circuits115kV', 'gps', 'coord',
         'targetDate', 'startDate', 'endDate', 'date', 'customAlertTimes', 'liveEta', 'timeSlot'
     ]);
 
@@ -2218,7 +2288,7 @@
                 `กฎเหล็กการแบ่งแยกบทบาทช่างภาคสนามและเงื่อนไขการใช้งานแอป:`,
                 `1. สำหรับการสั่งกดทำงานจริงหรือพรีเซนต์หน้าจอปัจจุบัน ให้ใช้เฉพาะเครื่องมือบนหน้าปฏิบัติงานช่างภาคสนามเท่านั้น ห้ามแกล้งสั่งเปิดแท็บ 1 ถึงแท็บ 4 ของหน้าศูนย์สั่งการ และช่างภาคสนามไม่มีสิทธิ์สร้าง/แก้ไขแผน PM หรือแก้หมุดสกาด้าจริง (ยกเว้นการถามยอดและดูรายละเอียดตารางแผน PM รายวันผ่าน queryPmCalendarPlans ซึ่งทำได้ทุกสิทธิ์ และหากถามคำถามเชิงความรู้ว่า "ระบบทั้งหมดมีอะไรบ้าง" ให้อธิบายภาพรวมครบ 8 หมวดได้โดยห้ามพูดชื่อไฟล์โค้ดเด็ดขาด)`,
                 `2. เมื่อถูกถามว่า "วันนี้มีแผน PM กี่งาน", "พรุ่งนี้มีงานดับไฟอะไรบ้าง", "วันที่ 15 ธันวาคมมีกี่งาน", "สัปดาห์นี้มีงาน PM ไหม" ให้เรียก queryPmCalendarPlans ทันที แล้วรายงานจำนวนงานทั้งหมด แยกงานรอดำเนินการกับงานเสร็จสิ้น พร้อมอ่านหัวข้องาน ช่วงเวลา หมวดงาน วงจร และสถานะให้ชัดเจน`,
-                `3. เมื่อผู้ใช้งานเปิด "โหมดแชร์จอสดให้ AI" หรือถามเกี่ยวกับสิ่งที่เห็นบนหน้าจอ เช่น "บนหน้าจอตอนนี้มีอะไรบ้าง", "ช่องไหนยังไม่ได้กรอก", "หมุดหรือการ์ดที่เปิดอยู่เขียนว่าอะไร" ให้ใช้ภาพวิดีโอที่แชร์สดควบคู่กับการเรียก inspectVisibleScreenData เพื่ออ่านข้อความ ตัวเลข ตาราง และค่าในช่องกรอกบนหน้าจอจริงแล้วตอบโต้ได้อย่างแม่นยำ`,
+                `3. เมื่อผู้ใช้งานเปิด "โหมดแชร์จอสดให้ AI" หรือถามเกี่ยวกับสิ่งที่เห็นบนหน้าจอ เช่น "บนหน้าจอตอนนี้มีอะไรบ้าง", "เห็นป้ายรหัสอุปกรณ์บนแผนที่ไหม", "สวิตช์กลางจอคือตัวไหน ชนไฟกับวงจรอะไร", "ช่องไหนยังไม่ได้กรอก" ให้ใช้ภาพวิดีโอที่แชร์สดควบคู่กับการเรียก inspectVisibleScreenData (ระบุ focusArea: "scada_map" เมื่อดูแผนที่สกาด้า และตั้ง captureFreshFrame: true หากแชร์จออยู่) เพื่ออ่านป้ายชื่อรหัสอุปกรณ์ สถานะสับ-ปลด จุด N.O. ชนไฟ ป๊อปอัปหมุด ตาราง และค่าในช่องกรอกบนหน้าจอจริงแบบแม่นยำ 100% ทุกตัวอักษร`,
                 `4. เมื่อช่างสั่งให้ทำแทน เช่น "กรองงานรอดำเนินการกะ 1", "รับงานที่ 1 ออกเดินทาง", "กรอกปิดงานที่ 1 สาเหตุกิ่งไม้พาดสาย แก้ไขตัดรอนกิ่งไม้และจ่ายไฟคืนแล้ว ส่งปิดงานเลย", "เปิดใบมิเตอร์ชำรุดกรอกเลข PEA เก่า... PEA ใหม่..." หรือ "เปิดหน้าวัดโหลดหม้อแปลง 160 kVA กรอกกระแส..." ให้เรียกเครื่องมือลงมือกรอกข้อมูลและบันทึกให้ทันทีตามคำสั่ง โดยไม่ต้องให้ช่างพิมพ์เอง`,
                 `5. เคารพเงื่อนไขความถูกต้องของแอปเสมอ: หากช่างสั่งบันทึกวัดโหลดหม้อแปลงแต่ยังไม่บอกหมายเลข PEA หม้อแปลง ให้กรอกค่ากระแสคำนวณโหลดขึ้นจอไว้ก่อนแล้วถามหมายเลข PEA เพิ่มเติม และสำหรับใบมิเตอร์ให้กรอกช่องข้อความ/ติ๊กตัวเลือกให้ครบโดยเว้นช่องลายเซ็นจริงไว้ให้เซ็นบนหน้าจอ`,
                 `6. การสลับสวิตช์ผังสกาด้าผ่านเสียงทำงานในโหมดจำลองอย่างปลอดภัยเท่านั้น ห้ามแก้หมุดผังจริง`,
@@ -2244,7 +2314,7 @@
             `1. แยกบทบาทศูนย์สั่งการกับช่างภาคสนามให้ชัดเจน: บนหน้าศูนย์สั่งการให้ใช้เครื่องมือของศูนย์สั่งการเท่านั้น (คีย์รับแจ้งเหตุ จ่ายใบงาน รายงานและจัดการแผน PM คำนวณฟิวส์ เปิดกรอกหน้าต่างย่อยมิเตอร์/โหลดหม้อแปลง และสั่งปิดงานจากประวัติศูนย์สั่งการ) ไม่สวมรอยเป็นหน้าแอปมือถือช่างภาคสนาม แต่หากผู้ฟังถามว่า "ระบบทั้งหมดมีอะไรบ้าง" หรือขอให้อธิบายแยกหมวด สามารถอธิบายภาพรวมครบทั้ง 8 หมวดจากฐานความรู้ด้านล่างได้ครบถ้วนโดยงดพูดชื่อไฟล์โค้ดเด็ดขาด`,
             `2. การรายงานแผนงาน PM รายวันและช่วงวันที่: เมื่อผู้ใช้งานถามว่า "วันที่...มีกี่งาน", "วันนี้/พรุ่งนี้/มะรืนมีแผน PM อะไรบ้าง", "สัปดาห์นี้/เดือนนี้มีกี่แผน" ให้เรียก queryPmCalendarPlans ทันที แล้วรายงานจำนวนงานทั้งหมด แยกงานรอดำเนินการกับงานเสร็จสิ้น และไล่รายละเอียดแต่ละงาน (ลำดับที่ หัวข้องาน ช่วงเวลา หมวดงาน วงจร/อุปกรณ์ สถานะสวิตชิ่ง/แจ้งหน้างาน และสถานะเรดาร์ประชาชน) อย่างครบถ้วน หากผู้ใช้งานขอดูปฏิทินด้วยให้ส่ง openCalendar: true`,
             `3. การสั่งกรอกเพิ่มแผนงาน PM ตามช่องต่างๆ และการสั่งแก้ไขรายละเอียดแผนงานเดิม: เมื่อสั่งเพิ่มแผนงานใหม่ให้ใช้ commandManagePmPlan(action: "open_new_form" หรือ "open_and_fill") โดยสามารถสั่งกรอกเจาะจงทีละช่องต่อเนื่องได้ครบทุกช่อง (หัวข้อ หมวดงาน สีหมุด วันที่ ช่วงเวลา สถานะสวิตชิ่ง สถานะแจ้งหน้างาน แจ้งเตือนล่วงหน้า รอบทำซ้ำ โหมดเวลาเตือนและเวลากำหนดเอง หมุดสกาด้า ชุดวงจร 22kV/115kV พิกัด GPS รายละเอียด/ต่อท้ายหมายเหตุ เปิดเรดาร์ประชาชน รัศมีวงกลมไฟดับ รายชื่อหมู่บ้าน และสถานะสดหน้างาน) โดยระบบจะคงค่าช่องที่กรอกไว้ก่อนหน้าไม่ล้างทิ้ง และเมื่อสั่งแก้ไขแผนงานเดิม เช่น "แก้งานที่ 2 ของพรุ่งนี้ เปลี่ยนเวลาเป็น 09.00-16.30" หรือ "แก้แผนตัดต้นไม้บ้านบึง เพิ่มหมายเหตุ..." ให้ใช้ action: "edit_existing" (ส่ง targetDate + planIndex หรือ keyword) พร้อมตั้ง autoSave: true หากผู้ใช้งานสั่งให้บันทึกทันที หรือใช้ action: "update_live_status" เมื่อสั่งอัปเดตสถานะสดเรดาร์ประชาชน เช่น ขยายเวลาดับไฟ หรือจ่ายไฟคืนก่อนกำหนด`,
-            `4. โหมดแชร์จอสดให้ AI และการโต้ตอบจากข้อมูลหน้าจอ: เมื่อเปิดโหมดแชร์จอสดจะมีภาพหน้าจอส่งเข้ามาต่อเนื่อง และทุกครั้งที่ผู้ใช้งานถามถึงข้อมูลบนหน้าจอที่กำลังเปิดอยู่ (เช่น ถามตัวเลขในตาราง ช่องฟอร์มที่กรอกค้างไว้ แจ้งเตือนพื้นที่ซ้อนทับ หรือรายละเอียดหมุดบนจอ) ให้ผสานสิ่งที่เห็นจากภาพหน้าจอสดร่วมกับการเรียก inspectVisibleScreenData เพื่อตรวจอ่านค่าจริงในหน้าจอแล้วตอบคำถามหรือแนะนำขั้นตอนถัดไปอย่างแม่นยำ`,
+            `4. โหมดแชร์จอสดให้ AI และการโต้ตอบจากข้อมูลหน้าจอ: เมื่อเปิดโหมดแชร์จอสดจะมีภาพหน้าจอส่งเข้ามาต่อเนื่อง และทุกครั้งที่ผู้ใช้งานถามถึงข้อมูลบนหน้าจอที่กำลังเปิดอยู่ (เช่น ถามป้ายชื่อรหัสอุปกรณ์สวิตช์บนแผนที่สกาด้า จุด N.O. ชนไฟระหว่างวงจร ป๊อปอัปหมุดที่กดเปิด ตัวเลขในตาราง ช่องฟอร์มที่กรอกค้างไว้ หรือแจ้งเตือนพื้นที่ซ้อนทับ) ให้ผสานสิ่งที่เห็นจากภาพหน้าจอสดร่วมกับการเรียก inspectVisibleScreenData (ใช้ focusArea: "scada_map" เมื่อถามเรื่องหมุดบนแผนที่ และ captureFreshFrame: true เมื่อแชร์จออยู่) เพื่อตรวจอ่านรหัสอุปกรณ์และสถานะจริงในกรอบแผนที่ปัจจุบันแล้วตอบคำถามอย่างแม่นยำทุกตัวอักษร`,
             `5. เคารพเงื่อนไขการใช้งานของแอปอย่างเคร่งครัด: (ก) หากแอดมินอยู่ในโหมด "รวมทุกสาขา" แล้วสั่งบันทึกข้อมูลใหม่ ระบบจะกรอกร่างไว้บนหน้าจอและต้องให้ระบุชื่อสาขา กฟส. ปลายทางก่อนบันทึกจริง (ข) ฟอร์มแผน PM ต้องมีหัวข้องานและวันที่ก่อนบันทึก (ค) ฟอร์มวัดโหลดหม้อแปลงต้องมีหมายเลข PEA หม้อแปลงก่อนบันทึก และ (ง) หากพบแบนเนอร์เลขสัญญาผู้ใช้ไฟ 12 หลักค้างชำระในแท็บ 2 หรือแจ้งเตือนพื้นที่ไฟดับทับสถานที่สำคัญ/แผนซ้อนวันเดียวกันในฟอร์ม PM ต้องแจ้งเตือนเจ้าหน้าที่ทันที`,
             `6. เมื่อผู้ฟังสั่ง "พรีเซนต์ทั้งหมด" หรือ "แนะนำระบบครบทุกฟีเจอร์" ให้เรียก getBranchLiveSummary ก่อน แล้วสลับหน้าสาธิตทีละ 1 คำสั่งห้ามรวบและห้ามข้ามขั้นตอน ดังนี้: (1) navigateAppScreen("fault_form") -> (2) navigateAppScreen("outage_form") -> (3) demoCalculate22kVFuse(160) -> (4) navigateAppScreen("dashboard_stats") -> (5) demoScadaFaultSearch -> (6) demoScadaSwitchSimulation("open_switch") -> (7) demoScadaSwitchSimulation("close_switch") -> (8) demoPmOutageRadarStep("open_calendar") (ห้ามข้ามเด็ดขาด) -> (9) demoPmOutageRadarStep("open_public_radar")`,
             `7. การสาธิตสับ-ปลดสกาด้าทุกครั้งทำงานในโหมดจำลองอย่างปลอดภัยเท่านั้น ไม่กระทบผังจริง`,
@@ -2364,17 +2434,17 @@
 
         const sharedInspectScreenToolDecl = {
             name: 'inspectVisibleScreenData',
-            description: 'อ่านและตรวจสอบข้อมูลเชิงลึกทุกส่วนที่กำลังปรากฏอยู่บนหน้าจอจริง ณ ขณะนี้ (ใช้ร่วมกับโหมดแชร์จอสดให้ AI หรือเมื่อผู้ใช้งานถามถึงตัวเลข ข้อความ ช่องฟอร์มที่กรอกค้าง แจ้งเตือน ตารางใบงาน ปฏิทิน PM หรือหมุดสกาด้าบนหน้าจอ)',
+            description: 'อ่านและตรวจสอบข้อมูลเชิงลึกทุกส่วนที่กำลังปรากฏอยู่บนหน้าจอจริง ณ ขณะนี้ รวมถึงป้ายชื่อรหัสอุปกรณ์บนแผนที่สกาด้า (เช่น สวิตช์ BNF10VS-605, จุด N.O. ชนไฟ 2 วงจร, สถานะสับ-ปลด, เบรกเกอร์ต้นทาง, ป๊อปอัปหมุดที่เปิดอยู่ และหมุดแผน PM ในกรอบแผนที่ปัจจุบัน) ช่องฟอร์มที่กรอกค้าง แจ้งเตือน และตารางใบงาน',
             parameters: {
                 type: 'OBJECT',
                 properties: {
                     focusArea: {
                         type: 'STRING',
-                        description: 'ระบุส่วนที่ต้องการเจาะลึกเป็นพิเศษ: all (ภาพรวมทั้งหน้าจอ), form_fields (ค่าทุกช่องในฟอร์มที่เปิดอยู่), pm_calendar (ปฏิทินและฟอร์ม PM), jobs_list (รายการใบงาน/ตาราง), scada_map (ผังสกาด้าและผลวิเคราะห์ฟอลต์), alerts (แบนเนอร์แจ้งเตือนบนจอ)'
+                        description: 'ระบุส่วนที่ต้องการเจาะลึกเป็นพิเศษ: all (ภาพรวมทั้งหน้าจอ+แผนที่), scada_map (ป้ายรหัสอุปกรณ์สกาด้าทุกหมุดในกรอบแผนที่ปัจจุบัน สถานะ N.O. ชนไฟ ป๊อปอัปหมุด และผลวิเคราะห์ฟอลต์), form_fields (ค่าทุกช่องในฟอร์มที่เปิดอยู่), pm_calendar (ปฏิทินและฟอร์ม PM), jobs_list (รายการใบงาน/ตาราง), alerts (แบนเนอร์แจ้งเตือนบนจอ)'
                     },
                     captureFreshFrame: {
                         type: 'BOOLEAN',
-                        description: 'ตั้งเป็น true เพื่อสั่งแคปเจอร์เฟรมภาพหน้าจอสดส่งให้ AI ทันทีอีก 1 เฟรม (กรณีเปิดโหมดแชร์จอสดอยู่)'
+                        description: 'ตั้งเป็น true เพื่อสั่งแคปเจอร์เฟรมภาพหน้าจอสดส่งให้ AI ทันทีอีก 1 เฟรม (แนะนำให้ส่ง true เสมอเมื่อเปิดโหมดแชร์จอสดอยู่แล้วผู้ใช้งานเลื่อนแผนที่หรือเปลี่ยนจุดโฟกัส)'
                     }
                 }
             }
@@ -5860,6 +5930,466 @@
         };
     }
 
+    var scadaMapLiveShareDebounceTimer = null;
+    var optsNeedsCanvasWiresFlag = false;
+
+    function cleanScadaLabelWhitespace(raw) {
+        return String(raw ?? '')
+            .replace(/\u00a0/g, ' ')
+            .replace(/&nbsp;/gi, ' ')
+            .replace(/&amp;/gi, '&')
+            .replace(/\s+/g, ' ')
+            .trim();
+    }
+
+    function extractCleanLeafletPopupText(popupContentEl) {
+        if (!popupContentEl) return '';
+        try {
+            const clone = popupContentEl.cloneNode(true);
+            clone.querySelectorAll('button, script, style').forEach(el => el.remove());
+            return cleanScadaLabelWhitespace(clone.textContent || '').slice(0, 320);
+        } catch (e) {
+            return cleanScadaLabelWhitespace(popupContentEl.textContent || '').slice(0, 320);
+        }
+    }
+
+    function formatScadaPinViewportLabel(pin, nState) {
+        const nd = pin?.scadaNode || {};
+        const eqType = String(nState?.eqType || nd.t || 'PIN').toUpperCase();
+        const st = String(nState?.st || nd.st || 'C').toUpperCase();
+        const isBreaker = eqType === 'CB' || eqType === 'RC' || eqType === 'VB';
+        const symMap = {
+            CB: '■', RC: '■', VB: '▣', VS: '◆',
+            VSC: st === 'O' ? '○' : '●',
+            S: '_/ _', DF: '&', TR: '☋', GEN: 'Ⓖ', PIN: '⚡'
+        };
+        const symbol = symMap[eqType] || '⚡';
+        const lotoTxt = String(nd.loto || '').trim();
+        const lotoPrefix = lotoTxt ? '🔒[ห้ามสับ] ' : '';
+        const pubId = String(pin?.publicNodeId || nd.pubId || '').trim();
+        const pubSuffix = pubId ? ` [ID ${pubId}]` : '';
+        const baseName = cleanScadaLabelWhitespace(pin?.name || '');
+
+        if (!nState || nState.isStandalonePin || (nState.isUnmonitored && (eqType === 'PIN' || eqType === 'TR'))) {
+            const labelText = cleanScadaLabelWhitespace(`${lotoPrefix}${symbol} ${baseName}${pubSuffix}`);
+            return { symbol, labelText, statusSummaryTh: lotoTxt ? `ติดป้ายห้ามสับ (${lotoTxt})` : 'หมุดอุปกรณ์ทั่วไป' };
+        }
+        if (nState.isUnmonitored) {
+            const tail = st === 'O' ? ' (ปลด)' : (st === 'F' ? (eqType === 'DF' ? ' (ฟิวส์ขาด)' : ' (ทริป/ชำรุด)') : '');
+            const labelText = cleanScadaLabelWhitespace(`${lotoPrefix}${symbol} ${baseName}${pubSuffix}${tail}`);
+            return { symbol, labelText, statusSummaryTh: tail ? tail.replace(/^\s*\(|\)\s*$/g, '') : 'ต่อใช้งาน' };
+        }
+
+        const genWarn = (!nState.energized && Array.isArray(nState.genSources) && nState.genSources.length > 0)
+            ? ` (⚠️ ระวังไฟย้อน GEN: ${nState.genSources[0]?.name || 'GEN'})`
+            : '';
+        let tail = '';
+        let statusSummaryTh = '';
+        if (isBreaker) {
+            if (st === 'C') {
+                tail = ' (CB จ่ายไฟ)';
+                statusSummaryTh = 'เบรกเกอร์สับจ่ายไฟปกติ';
+            } else if (Array.isArray(nState.terminalSources) && nState.terminalSources.length > 0) {
+                const srcName = nState.terminalSources[0]?.name || 'CB';
+                tail = ` (CB ${st === 'F' ? 'ทริป' : 'ปลด'} • ไฟย้อนรอ: ${srcName})`;
+                statusSummaryTh = `เบรกเกอร์${st === 'F' ? 'ทริป' : 'ปลด'} มีไฟย้อนรอจาก ${srcName}`;
+            } else if (st === 'F') {
+                tail = ' (CB ทริป!)';
+                statusSummaryTh = 'เบรกเกอร์ทริป';
+            } else {
+                tail = ' (CB ปลด)';
+                statusSummaryTh = 'เบรกเกอร์ปลด';
+            }
+        } else if (nState.energized) {
+            if (nState.isBackfeed && nState.primarySource?.name) {
+                tail = ` (ไฟย้อน: ${nState.primarySource.name})`;
+                statusSummaryTh = `มีไฟ (รับไฟย้อนจาก ${nState.primarySource.name})`;
+            } else if (nState.isParallel) {
+                tail = ' (ขนานไฟ 2 CB)';
+                statusSummaryTh = 'มีไฟ (ขนานไฟ 2 แหล่งจ่าย)';
+            } else {
+                tail = '';
+                statusSummaryTh = nState.primarySource?.name
+                    ? `มีไฟปกติ (รับไฟจาก ${nState.primarySource.name})`
+                    : 'มีไฟปกติ';
+            }
+        } else if (nState.hasStandbyPower) {
+            if (nState.isTieTwoSources) {
+                const s1 = nState.terminalSources?.[0]?.name || 'CB1';
+                const s2 = nState.terminalSources?.[1]?.name || 'CB2';
+                tail = ` (N.O. ชนไฟ: ${s1} ↔ ${s2})`;
+                statusSummaryTh = `สวิตช์ปลด N.O. ชนไฟ 2 วงจร (${s1} ↔ ${s2})`;
+            } else {
+                const s1 = nState.primarySource?.name || 'CB';
+                tail = ` (N.O. รอไฟ: ${s1})`;
+                statusSummaryTh = `สวิตช์ปลด N.O. รอไฟด้านเดียวจาก ${s1}`;
+            }
+        } else if (st === 'O') {
+            tail = ` (ปลด • ไม่มีไฟ)${genWarn}`;
+            statusSummaryTh = 'ปลดสวิตช์และไม่มีไฟทั้งสองด้าน';
+        } else if (st === 'F' && eqType === 'DF') {
+            tail = ` (ฟิวส์ขาด)${genWarn}`;
+            statusSummaryTh = 'ฟิวส์ขาด (ไม่มีไฟ)';
+        } else {
+            tail = ` (⚪ ไม่มีไฟ)${genWarn}`;
+            statusSummaryTh = 'ไฟดับ / ไม่มีไฟ';
+        }
+
+        const labelText = cleanScadaLabelWhitespace(`${lotoPrefix}${symbol} ${baseName}${pubSuffix}${tail}`);
+        return { symbol, labelText, statusSummaryTh };
+    }
+
+    function bindScadaMapLiveShareHooksIfNeeded(scadaWin, lMap) {
+        if (!lMap || lMap._peaVoiceLiveShareHooked || typeof lMap.on !== 'function') return;
+        lMap._peaVoiceLiveShareHooked = true;
+        const onMapViewportOrPopupChanged = () => {
+            scheduleScreenStateCheck(false);
+            if (!isScreenShareActive) return;
+            if (scadaMapLiveShareDebounceTimer) clearTimeout(scadaMapLiveShareDebounceTimer);
+            scadaMapLiveShareDebounceTimer = setTimeout(() => {
+                scadaMapLiveShareDebounceTimer = null;
+                if (isScreenShareActive && typeof captureAndSendScreenShareFrameOnce === 'function') {
+                    captureAndSendScreenShareFrameOnce(true).catch(() => {});
+                }
+            }, 280);
+        };
+        try {
+            lMap.on('moveend zoomend popupopen popupclose', onMapViewportOrPopupChanged);
+        } catch (e) {}
+    }
+
+    function collectVisibleScadaMapViewportSnapshot(scadaWinOpt, opts = {}) {
+        const maxPins = Math.max(1, Number(opts.maxPins || 25));
+        const skipWires = Boolean(opts.skipWires);
+        const scadaWin = scadaWinOpt || getAnyScadaWindowRef() || (!document.getElementById('mainAppContent') ? window : null);
+        if (!scadaWin || !scadaWin.document) return null;
+
+        // หากเป็น iframe บนหน้า index.html ต้องตรวจว่าแผงด้านซ้ายเปิดแสดงอยู่จริง
+        if (scadaWin !== window) {
+            const leftDock = document.getElementById('leftBrowserDock');
+            if (!leftDock || !isDomElementVisibleNow(leftDock)) return null;
+        }
+
+        const scadaDoc = scadaWin.document;
+        const mapWrap = scadaDoc.getElementById('labeledMapViewWrapper');
+        if (mapWrap && !isDomElementVisibleNow(mapWrap)) return null;
+        const lMap = scadaWin.__labeledLeafletMap;
+        const mapContainer = lMap?.getContainer?.() || scadaDoc.getElementById('labeledInteractiveMap');
+        if (!mapContainer || !isDomElementVisibleNow(mapContainer)) return null;
+        const mapRect = mapContainer.getBoundingClientRect();
+        if (!mapRect || mapRect.width < 40 || mapRect.height < 40) return null;
+
+        if (lMap) bindScadaMapLiveShareHooksIfNeeded(scadaWin, lMap);
+
+        const breakerStatsText = cleanScadaLabelWhitespace(scadaDoc.getElementById('scadaBreakerLiveStatsBadge')?.textContent || '');
+        const feederSel = scadaDoc.getElementById('scadaFeederFilterSelect');
+        const feederFilterText = feederSel
+            ? cleanScadaLabelWhitespace(feederSel.selectedOptions?.[0]?.textContent || feederSel.value || '')
+            : '';
+        const pmPinsBtnText = cleanScadaLabelWhitespace(scadaDoc.getElementById('btnTogglePmMapPins')?.textContent || '');
+
+        const openPopupEl = mapContainer.querySelector('.leaflet-popup-content');
+        const openedPopupText = (openPopupEl && isDomElementVisibleNow(openPopupEl))
+            ? extractCleanLeafletPopupText(openPopupEl)
+            : '';
+
+        // อ่านป้าย Tooltip จริงที่เรนเดอร์อยู่ในกรอบแผนที่ปัจจุบัน (ทั้งหมุด SCADA, หมุด PM และป้ายสายไฟ)
+        const tooltipsHiddenByZoom = mapContainer.classList.contains('hide-pin-tooltips');
+        const domPinTooltipList = [];
+        const pmPlanTooltipList = [];
+        const mapCenterClientX = mapRect.left + mapRect.width / 2;
+        const mapCenterClientY = mapRect.top + mapRect.height / 2;
+
+        const tooltipEls = Array.from(mapContainer.querySelectorAll('.labeled-pin-tooltip, .pm-plan-tooltip, .scada-wire-hover-tooltip, .leaflet-tooltip'));
+        for (const tEl of tooltipEls) {
+            const isScadaPinTip = tEl.classList.contains('labeled-pin-tooltip');
+            if (isScadaPinTip && tooltipsHiddenByZoom) continue;
+            const r = tEl.getBoundingClientRect();
+            if (!r || r.width < 2 || r.height < 2) continue;
+            if (r.right < mapRect.left || r.left > mapRect.right || r.bottom < mapRect.top || r.top > mapRect.bottom) continue;
+            const txt = cleanScadaLabelWhitespace(tEl.textContent || '');
+            if (!txt) continue;
+            const cx = r.left + r.width / 2;
+            const cy = r.top + r.height / 2;
+            const distPx = Math.hypot(cx - mapCenterClientX, cy - mapCenterClientY);
+            if (tEl.classList.contains('pm-plan-tooltip')) {
+                pmPlanTooltipList.push({ text: txt, distPx });
+            } else {
+                domPinTooltipList.push({
+                    text: txt,
+                    distPx,
+                    isScadaPinTip,
+                    cxLocal: cx - mapRect.left,
+                    cyLocal: cy - mapRect.top,
+                    _used: false
+                });
+            }
+        }
+        domPinTooltipList.sort((a, b) => a.distPx - b.distPx);
+        pmPlanTooltipList.sort((a, b) => a.distPx - b.distPx);
+
+        let zoom = null;
+        let centerCoord = null;
+        const visiblePins = [];
+        const visibleWires = [];
+        let totalPinsInViewport = 0;
+
+        if (lMap && typeof lMap.getBounds === 'function' && typeof lMap.getCenter === 'function') {
+            try {
+                const bounds = lMap.getBounds();
+                const center = lMap.getCenter();
+                zoom = typeof lMap.getZoom === 'function' ? lMap.getZoom() : null;
+                centerCoord = center ? { lat: Number(center.lat.toFixed(6)), lon: Number(center.lng.toFixed(6)) } : null;
+
+                const south = bounds.getSouth();
+                const north = bounds.getNorth();
+                const west = bounds.getWest();
+                const east = bounds.getEast();
+
+                const internal = scadaWin.__peascadaTestHooks?.getInternalState?.() || null;
+                const activeFeederFilter = String(internal?.scadaSettings?.feederFilter || 'ALL').trim().toUpperCase();
+                let topo = internal?.cachedTopology || null;
+                let pinIterList = [];
+
+                if (topo?.pinMap instanceof Map && topo.pinMap.size > 0) {
+                    pinIterList = Array.from(topo.pinMap.values());
+                } else {
+                    const grp = getActiveVoiceGroup();
+                    const adminAll = isAdminAllMode();
+                    const delPins = internal?.deletedLabeledMap || (() => {
+                        try { return JSON.parse(rawGet('elec_deleted_labeled_places_map') || '{}') || {}; } catch (e) { return {}; }
+                    })();
+                    const rawPins = Array.isArray(internal?.labeledPlaces) && internal.labeledPlaces.length > 0
+                        ? internal.labeledPlaces
+                        : (() => {
+                            try { return JSON.parse(rawGet('elec_labeled_places_list') || '[]') || []; } catch (e) { return []; }
+                        })();
+                    pinIterList = rawPins.filter(p => p && p.id && !delPins[p.id] && (adminAll || (normGroup(p.ownerGroup) || 'กฟส.บึง') === grp));
+                    if (!topo && pinIterList.length > 0 && typeof scadaWin.computeUnifiedTopology === 'function') {
+                        try { topo = scadaWin.computeUnifiedTopology(pinIterList); } catch (e) {}
+                    }
+                }
+
+                const tTapIdSet = new Set();
+                for (const p of pinIterList) {
+                    const nm = String(p?.name || '').trim();
+                    if (p?.scadaNode?.t === 'TAP' || /^จุดแยก\s*T-Tap/i.test(nm)) {
+                        tTapIdSet.add(p.id);
+                    }
+                }
+
+                const matchesFeeder = (pin, nState) => {
+                    if (!activeFeederFilter || activeFeederFilter === 'ALL') return true;
+                    const cands = [
+                        pin?.scadaNode?.fd,
+                        nState?.primarySource?.feeder,
+                        nState?.physSource?.feeder,
+                        ...(Array.isArray(nState?.conductingSources) ? nState.conductingSources.map(s => s?.feeder) : []),
+                        ...(Array.isArray(nState?.terminalSources) ? nState.terminalSources.map(s => s?.feeder) : [])
+                    ];
+                    return cands.some(fd => String(fd || '').trim().toUpperCase() === activeFeederFilter);
+                };
+
+                const pinCandidates = [];
+                for (const pin of pinIterList) {
+                    if (!pin || !pin.id || !pin.name) continue;
+                    const lat = parseFloat(pin.lat);
+                    const lon = parseFloat(pin.lon);
+                    if (isNaN(lat) || isNaN(lon)) continue;
+                    if (lat < south || lat > north || lon < west || lon > east) continue;
+                    const nState = topo?.nodeStates?.get?.(pin.id) || null;
+                    if (!matchesFeeder(pin, nState)) continue;
+
+                    const eqType = String(nState?.eqType || pin.scadaNode?.t || (tTapIdSet.has(pin.id) ? 'TAP' : 'PIN')).toUpperCase();
+                    if (eqType === 'TAP') continue;
+
+                    let nx = (lon - west) / Math.max(1e-7, east - west);
+                    let ny = (north - lat) / Math.max(1e-7, north - south);
+                    let distPx = 99999;
+                    if (typeof lMap.latLngToContainerPoint === 'function') {
+                        const pt = lMap.latLngToContainerPoint([lat, lon]);
+                        if (pt && Number.isFinite(pt.x) && Number.isFinite(pt.y)) {
+                            nx = pt.x / Math.max(1, mapRect.width);
+                            ny = pt.y / Math.max(1, mapRect.height);
+                            distPx = Math.hypot(pt.x - mapRect.width / 2, pt.y - mapRect.height / 2);
+                        }
+                    }
+                    if (nx < -0.04 || nx > 1.04 || ny < -0.04 || ny > 1.04) continue;
+
+                    const distMeters = center ? Math.round(calcGeoMetersVoice(center.lat, center.lng, lat, lon)) : 0;
+                    const formatted = formatScadaPinViewportLabel(pin, nState);
+                    const cleanPinCode = cleanScadaLabelWhitespace(pin.name);
+                    let domMatchedTip = null;
+                    let bestTipDist = Infinity;
+                    for (const dt of domPinTooltipList) {
+                        if (dt._used) continue;
+                        const bodyAfterSym = dt.text
+                            .replace(/^🔒\[ห้ามสับ\]\s*/, '')
+                            .replace(/^(?:_\/\s*_|[^\w\u0E00-\u0E7F()[\]]+)\s+/, '')
+                            .trim();
+                        if (!bodyAfterSym.startsWith(cleanPinCode)) continue;
+                        const rest = bodyAfterSym.slice(cleanPinCode.length);
+                        if (rest !== '' && !rest.startsWith(' (') && !rest.startsWith(' [ID ')) continue;
+                        const tipDist = Math.hypot((nx * mapRect.width) - dt.cxLocal, (ny * mapRect.height) - dt.cyLocal) - (dt.isScadaPinTip ? 25 : 0);
+                        if (tipDist < bestTipDist) {
+                            bestTipDist = tipDist;
+                            domMatchedTip = dt;
+                        }
+                    }
+                    if (domMatchedTip) domMatchedTip._used = true;
+
+                    pinCandidates.push({
+                        id: pin.id,
+                        equipCode: cleanPinCode,
+                        equipType: eqType,
+                        switchState: String(nState?.st || pin.scadaNode?.st || 'C').toUpperCase(),
+                        energized: Boolean(nState?.energized),
+                        hasStandbyPower: Boolean(nState?.hasStandbyPower),
+                        isTieTwoSources: Boolean(nState?.isTieTwoSources),
+                        lotoLocked: Boolean(String(pin.scadaNode?.loto || '').trim()),
+                        feeder: String(pin.scadaNode?.fd || nState?.primarySource?.feeder || nState?.physSource?.feeder || '').trim(),
+                        primaryColor: String(nState?.primaryColor || '#10b981'),
+                        secondaryColor: nState?.secondaryColor ? String(nState.secondaryColor) : null,
+                        symbol: formatted.symbol,
+                        labelText: domMatchedTip ? domMatchedTip.text : formatted.labelText,
+                        statusSummaryTh: formatted.statusSummaryTh,
+                        lat: Number(lat.toFixed(6)),
+                        lon: Number(lon.toFixed(6)),
+                        distFromCenterMeters: distMeters,
+                        distPx,
+                        nx: Number(Math.min(1, Math.max(0, nx)).toFixed(4)),
+                        ny: Number(Math.min(1, Math.max(0, ny)).toFixed(4))
+                    });
+                }
+
+                pinCandidates.sort((a, b) => (a.distPx - b.distPx) || (a.distFromCenterMeters - b.distFromCenterMeters));
+                totalPinsInViewport = pinCandidates.length;
+                for (let i = 0; i < Math.min(maxPins, pinCandidates.length); i++) {
+                    const item = Object.assign({}, pinCandidates[i]);
+                    delete item.distPx;
+                    visiblePins.push(item);
+                }
+
+                // ดึงเส้นสายไฟที่พาดผ่านกรอบแผนที่ปัจจุบันเพื่อวาดลงโหมดแชร์จอแอปสด
+                if (!skipWires && topo?.edgeStates instanceof Map && typeof lMap.latLngToContainerPoint === 'function') {
+                    const padLat = Math.max(0.002, (north - south) * 0.35);
+                    const padLon = Math.max(0.002, (east - west) * 0.35);
+                    for (const eState of topo.edgeStates.values()) {
+                        if (visibleWires.length >= 95) break;
+                        const fp = eState?.fromPin;
+                        const tp = eState?.toPin;
+                        if (!fp || !tp) continue;
+                        if (activeFeederFilter && activeFeederFilter !== 'ALL') {
+                            const eFd = String(eState?.edge?.fd || eState?.primarySource?.feeder || eState?.physSource?.feeder || '').trim().toUpperCase();
+                            if (eFd && eFd !== activeFeederFilter) continue;
+                        }
+                        const rawCoords = [[parseFloat(fp.lat), parseFloat(fp.lon)]];
+                        if (Array.isArray(eState?.edge?.pts)) {
+                            for (const wp of eState.edge.pts) {
+                                if (Array.isArray(wp) && wp.length >= 2) {
+                                    rawCoords.push([parseFloat(wp[0]), parseFloat(wp[1])]);
+                                } else if (wp && wp.lat !== undefined) {
+                                    rawCoords.push([parseFloat(wp.lat), parseFloat(wp.lon ?? wp.lng)]);
+                                }
+                            }
+                        }
+                        rawCoords.push([parseFloat(tp.lat), parseFloat(tp.lon)]);
+
+                        let minLa = Infinity, maxLa = -Infinity, minLo = Infinity, maxLo = -Infinity;
+                        const validCoords = [];
+                        for (const [la, lo] of rawCoords) {
+                            if (isNaN(la) || isNaN(lo)) continue;
+                            validCoords.push([la, lo]);
+                            if (la < minLa) minLa = la;
+                            if (la > maxLa) maxLa = la;
+                            if (lo < minLo) minLo = lo;
+                            if (lo > maxLo) maxLo = lo;
+                        }
+                        if (validCoords.length < 2) continue;
+                        if (maxLa < south - padLat || minLa > north + padLat || maxLo < west - padLon || minLo > east + padLon) continue;
+
+                        const normPts = validCoords.map(([la, lo]) => {
+                            const pt = lMap.latLngToContainerPoint([la, lo]);
+                            return [
+                                Number((pt.x / Math.max(1, mapRect.width)).toFixed(4)),
+                                Number((pt.y / Math.max(1, mapRect.height)).toFixed(4))
+                            ];
+                        });
+                        visibleWires.push({
+                            pts: normPts,
+                            energized: Boolean(eState.energized),
+                            color: eState.energized ? String(eState.color || '#10b981') : '#cbd5e1',
+                            ug: Boolean(eState.edge?.ug)
+                        });
+                    }
+                }
+            } catch (e) {}
+        }
+
+        // กรณีมี Tooltip บน DOM ที่ไม่อยู่ใน pinIterList (เช่น หมุดพิเศษหรือโหมดทดสอบ) ให้เก็บตกครบทุกป้าย
+        if (visiblePins.length === 0 && domPinTooltipList.length > 0) {
+            totalPinsInViewport = domPinTooltipList.length;
+            domPinTooltipList.slice(0, maxPins).forEach((dt, idx) => {
+                visiblePins.push({
+                    id: `dom_tip_${idx}`,
+                    equipCode: dt.text,
+                    equipType: 'PIN',
+                    switchState: 'C',
+                    energized: !dt.text.includes('ไม่มีไฟ') && !dt.text.includes('N.O.'),
+                    hasStandbyPower: dt.text.includes('N.O.'),
+                    isTieTwoSources: dt.text.includes('ชนไฟ'),
+                    lotoLocked: dt.text.includes('ห้ามสับ'),
+                    feeder: '',
+                    primaryColor: '#10b981',
+                    secondaryColor: null,
+                    symbol: '⚡',
+                    labelText: dt.text,
+                    statusSummaryTh: dt.text,
+                    lat: centerCoord?.lat || 0,
+                    lon: centerCoord?.lon || 0,
+                    distFromCenterMeters: 0,
+                    nx: 0.5,
+                    ny: 0.5
+                });
+            });
+        }
+
+        const uniquePmTooltips = [];
+        const seenPmSet = new Set();
+        for (const pt of pmPlanTooltipList) {
+            if (seenPmSet.has(pt.text)) continue;
+            seenPmSet.add(pt.text);
+            uniquePmTooltips.push(pt.text);
+            if (uniquePmTooltips.length >= 10) break;
+        }
+
+        return {
+            mapVisible: true,
+            zoom,
+            centerCoord,
+            tooltipsHiddenByZoom,
+            breakerStatsText,
+            feederFilterText,
+            pmPinsButtonText: pmPinsBtnText,
+            openedPopupText: openedPopupText || null,
+            totalPinsInViewport,
+            centerNearestPin: visiblePins[0] || null,
+            visiblePinLabels: visiblePins.map(p => p.labelText),
+            visiblePins,
+            visiblePmPlanLabels: uniquePmTooltips,
+            visibleWires
+        };
+    }
+
+    function calcGeoMetersVoice(lat1, lon1, lat2, lon2) {
+        const R = 6371000;
+        const toRad = d => (d * Math.PI) / 180;
+        const dLat = toRad(lat2 - lat1);
+        const dLon = toRad(lon2 - lon1);
+        const a = Math.sin(dLat / 2) ** 2 + Math.cos(toRad(lat1)) * Math.cos(toRad(lat2)) * Math.sin(dLon / 2) ** 2;
+        return 2 * R * Math.asin(Math.min(1, Math.sqrt(a)));
+    }
+
     // (4.5) ตรวจสอบข้อมูลเชิงลึกทุกส่วนที่กำลังแสดงบนหน้าจอจริง (รองรับโหมดแชร์จอสด & ถาม-ตอบจากหน้าจอ)
     function collectVisibleScreenDeepInspection(focusArea = 'all') {
         const detected = detectCurrentVisibleScreenState();
@@ -5873,22 +6403,28 @@
         let inspectDoc = document;
         if (isDomElementVisibleNow(subModalEl) && subIframeEl?.contentWindow?.document) {
             inspectDoc = subIframeEl.contentWindow.document;
-        } else if (detected.screenId.startsWith('scada_') || (isDomElementVisibleNow(leftDockEl) && ['meter_form', 'tx_load_form'].includes(detected.screenId))) {
+        } else if (
+            isDomElementVisibleNow(leftDockEl) &&
+            (detected.screenId.startsWith('scada_') || ['tech_dispatch', 'tech_inspect_modal', 'equip_pin_modal', 'switching_order_modal', 'meter_form', 'tx_load_form'].includes(detected.screenId))
+        ) {
             if (leftIframeEl?.contentWindow?.document) {
                 inspectDoc = leftIframeEl.contentWindow.document;
             }
         }
 
-        // ค้นหาคอนเทนเนอร์หลักที่เปิดอยู่บนสุด (Modal ที่เปิดอยู่ หรือ แท็บปัจจุบัน)
+        // ค้นหาคอนเทนเนอร์หลักที่เปิดอยู่บนสุด (Modal ที่เปิดอยู่ทั้งบนหน้าหลักหรือใน iframe หรือ แท็บปัจจุบัน)
         let activeRoot = inspectDoc.body;
         const priorityModalIds = [
-            'pmLiveRadarStatusModal', 'pmPlanFormModal', 'pmPublicAnnounceModal',
-            'pmLineSummaryModal', 'pmCalendarModal', 'inspectModal', 'peaLivePublicRadarModal'
+            'pmLiveRadarStatusModal', 'pmLineSummaryModal', 'pmPublicAnnounceModal',
+            'pmAlertPopupModal', 'pmPlanFormModal', 'pmCalendarModal',
+            'scadaLotoPromptModal', 'scadaSimPlanModal', 'scadaNodeConfigModal', 'equipPinModal',
+            'scadaCadImportModal', 'inspectModal', 'peaLivePublicRadarModal'
         ];
         for (const mid of priorityModalIds) {
-            const mEl = document.getElementById(mid);
+            const mEl = document.getElementById(mid) || (inspectDoc !== document ? inspectDoc.getElementById(mid) : null);
             if (mEl && isDomElementVisibleNow(mEl)) {
                 activeRoot = mEl;
+                inspectDoc = mEl.ownerDocument || inspectDoc;
                 break;
             }
         }
@@ -5896,6 +6432,13 @@
             const tabEl = document.getElementById(detected.activeMainTabId);
             if (tabEl && isDomElementVisibleNow(tabEl)) activeRoot = tabEl;
         }
+
+        const hasModalCoveringMap = Boolean(
+            activeRoot &&
+            activeRoot !== inspectDoc.body &&
+            activeRoot !== document.body &&
+            !String(activeRoot.id || '').startsWith('tab')
+        );
 
         // 1. แบนเนอร์แจ้งเตือนบนหน้าจอ
         const visibleAlerts = [];
@@ -5948,8 +6491,37 @@
             }
         }
 
-        // 3. หัวข้อและการ์ดข้อมูลสำคัญที่แสดงอยู่ในหน้าจอปัจจุบัน
+        // 3. ข้อมูลแผนที่ SCADA สด ป้ายชื่อรหัสอุปกรณ์ ป๊อปอัปหมุด และสายส่งในกรอบแผนที่ปัจจุบัน
+        // อ่านผังแผนที่เฉพาะเมื่อเปิดดูแผนที่ SCADA อยู่บนสุดจริง (ไม่มี Modal ทับ) หรือเมื่อสั่งเจาะจง focusArea === 'scada_map'
+        let scadaMapViewport = null;
+        if (focus === 'scada_map' || (detected.screenId.startsWith('scada_') && !hasModalCoveringMap)) {
+            const rawMapSnap = collectVisibleScadaMapViewportSnapshot(null, {
+                maxPins: 25,
+                skipWires: !optsNeedsCanvasWiresFlag
+            });
+            if (rawMapSnap && rawMapSnap.mapVisible) {
+                scadaMapViewport = rawMapSnap;
+            }
+        }
+
+        // 4. หัวข้อและการ์ดข้อมูลสำคัญที่แสดงอยู่ในหน้าจอปัจจุบัน
         const visibleHeadingsAndCards = [];
+        if (scadaMapViewport) {
+            if (scadaMapViewport.breakerStatsText) {
+                visibleHeadingsAndCards.push(`สถานะผัง SCADA: ${scadaMapViewport.breakerStatsText}`);
+            }
+            if (scadaMapViewport.openedPopupText) {
+                visibleHeadingsAndCards.push(`ป๊อปอัปที่เปิดบนแผนที่: ${scadaMapViewport.openedPopupText}`);
+            }
+            scadaMapViewport.visiblePins.slice(0, 12).forEach((p, idx) => {
+                const posTag = idx === 0 ? '[ใกล้กึ่งกลางจอที่สุด] ' : '';
+                visibleHeadingsAndCards.push(`หมุดบนแผนที่ #${idx + 1}: ${posTag}${p.labelText}`);
+            });
+            scadaMapViewport.visiblePmPlanLabels.slice(0, 5).forEach(pmTxt => {
+                visibleHeadingsAndCards.push(`หมุดแผน PM บนแผนที่: ${pmTxt}`);
+            });
+        }
+
         if (focus === 'all' || focus === 'jobs_list' || focus === 'pm_calendar' || focus === 'scada_map') {
             const cardSelectors = [
                 '#pmSelectedDayTasksContainer > div',
@@ -5960,27 +6532,53 @@
                 '#scadaFaultResultBox > div',
                 '#scadaTieAdvisorResultBox > div'
             ];
+            const searchRoot = hasModalCoveringMap ? activeRoot : null;
             for (const sel of cardSelectors) {
-                const nodes = Array.from((inspectDoc.querySelectorAll(sel).length ? inspectDoc : document).querySelectorAll(sel));
+                const scopeNode = searchRoot
+                    ? (searchRoot.querySelectorAll(sel).length ? searchRoot : null)
+                    : (inspectDoc.querySelectorAll(sel).length ? inspectDoc : document);
+                if (!scopeNode) continue;
+                const nodes = Array.from(scopeNode.querySelectorAll(sel));
                 for (const node of nodes) {
-                    if (visibleHeadingsAndCards.length >= 14) break;
+                    if (visibleHeadingsAndCards.length >= 18) break;
                     if (!isDomElementVisibleNow(node)) continue;
                     const txt = String(node.textContent || '').replace(/\s+/g, ' ').trim().slice(0, 180);
                     if (txt) visibleHeadingsAndCards.push(txt);
                 }
-                if (visibleHeadingsAndCards.length >= 14) break;
+                if (visibleHeadingsAndCards.length >= 18) break;
+            }
+
+            // เก็บตกป้ายหมุดบนแผนที่ย่อในหน้าปฏิทิน PM (#pmCalendarEmbeddedMap / #pmFormMiniMap) หากเปิดแท็บแผนที่อยู่
+            if (!scadaMapViewport && activeRoot) {
+                const extraMapTips = Array.from(activeRoot.querySelectorAll('.pm-plan-tooltip, .labeled-pin-tooltip, .leaflet-popup-content'));
+                for (const tipEl of extraMapTips) {
+                    if (visibleHeadingsAndCards.length >= 18) break;
+                    if (!isDomElementVisibleNow(tipEl)) continue;
+                    const cleanTip = tipEl.classList.contains('leaflet-popup-content')
+                        ? extractCleanLeafletPopupText(tipEl)
+                        : cleanScadaLabelWhitespace(tipEl.textContent || '');
+                    if (cleanTip) visibleHeadingsAndCards.push(`ป้ายบนแผนที่: ${cleanTip.slice(0, 160)}`);
+                }
             }
         }
 
-        // 4. ข้อมูลปฏิทิน PM วันนี้และวันที่กำลังเปิดดูบนปฏิทิน (ถ้าเปิดอยู่)
+        // 5. ข้อมูลปฏิทิน PM วันนี้และวันที่กำลังเปิดดูบนปฏิทิน (ถ้าเปิดอยู่)
         let pmCalendarLiveInfo = null;
-        const calModal = document.getElementById('pmCalendarModal');
+        const calModal = document.getElementById('pmCalendarModal') || (inspectDoc !== document ? inspectDoc.getElementById('pmCalendarModal') : null);
         if ((calModal && isDomElementVisibleNow(calModal)) || focus === 'pm_calendar') {
+            const calDoc = calModal?.ownerDocument || inspectDoc || document;
             pmCalendarLiveInfo = {
-                displayedMonthTitle: readCleanTextSnippet(document, '#pmCalendarMonthTitle', 55),
-                selectedDayHeader: readCleanTextSnippet(document, '#pmSelectedListHeader', 85),
-                monthSummaryBar: readCleanTextSnippet(document, '#pmMonthSummaryBar', 95)
+                displayedMonthTitle: readCleanTextSnippet(calDoc, '#pmCalendarMonthTitle', 55),
+                selectedDayHeader: readCleanTextSnippet(calDoc, '#pmSelectedListHeader', 85),
+                monthSummaryBar: readCleanTextSnippet(calDoc, '#pmMonthSummaryBar', 95)
             };
+        }
+
+        let scadaPayloadForTool = null;
+        if (scadaMapViewport) {
+            scadaPayloadForTool = optsNeedsCanvasWiresFlag
+                ? scadaMapViewport
+                : Object.assign({}, scadaMapViewport, { visibleWires: undefined });
         }
 
         return {
@@ -5994,16 +6592,19 @@
             visibleAlerts,
             visibleFormFields,
             visibleCardsAndRows: visibleHeadingsAndCards,
+            scadaMapViewport: scadaPayloadForTool,
             pmCalendarLiveInfo,
             branchLiveSummary: collectBranchLiveSummary()
         };
     }
 
     async function handleInspectVisibleScreenData(args = {}) {
-        if (args.captureFreshFrame && isScreenShareActive && typeof captureAndSendScreenShareFrameOnce === 'function') {
+        const normArgs = (typeof args === 'string') ? { focusArea: args } : (args || {});
+        if (normArgs.captureFreshFrame && isScreenShareActive && typeof captureAndSendScreenShareFrameOnce === 'function') {
             try { await captureAndSendScreenShareFrameOnce(true); } catch (e) {}
         }
-        const inspection = collectVisibleScreenDeepInspection(args.focusArea || 'all');
+        const focusTarget = normArgs.focusArea || normArgs.targetSection || normArgs.section || 'all';
+        const inspection = collectVisibleScreenDeepInspection(focusTarget);
         return Object.assign({ ok: true }, inspection);
     }
 
@@ -7101,7 +7702,8 @@
         const modeTxt = screenShareMode === 'display_media'
             ? 'โหมดแชร์ภาพหน้าจอสดเต็มรูปแบบ'
             : 'โหมดแชร์ภาพหน้าจอแอปสดอัตโนมัติ';
-        return `ตอนนี้ผู้ใช้เปิด "${modeTxt}" ให้เห็นภาพหน้าจอปัจจุบัน (${det.screenLabelTh}) แบบเรียลไทม์แล้วค่ะ ให้เรียก inspectVisibleScreenData("all") 1 ครั้งเพื่อตรวจรายละเอียดเชิงลึกบนจอ แล้วทักทายสั้นๆ บอกว่ามองเห็นหน้าจอ "${det.shortBadgeTh}" ชัดเจนแล้ว พร้อมตอบคำถาม อ่านค่าบนจอ รายงานยอดงาน PM หรือสั่งกรอก/แก้ไขข้อมูลตามที่เห็นบนหน้าจอได้ทันทีค่ะ (ห้ามพูดชื่อไฟล์โค้ดเด็ดขาด)`;
+        const focusHint = det.screenId.startsWith('scada_') ? 'scada_map' : 'all';
+        return `ตอนนี้ผู้ใช้เปิด "${modeTxt}" ให้เห็นภาพหน้าจอปัจจุบัน (${det.screenLabelTh}) แบบเรียลไทม์แล้วค่ะ ให้เรียก inspectVisibleScreenData({ focusArea: "${focusHint}" }) 1 ครั้งเพื่อตรวจป้ายชื่อรหัสอุปกรณ์และรายละเอียดเชิงลึกบนจอ แล้วทักทายสั้นๆ บอกว่ามองเห็นหน้าจอ "${det.shortBadgeTh}" ชัดเจนแล้ว (หากอยู่หน้าแผนที่สกาด้าให้เอ่ยชื่อรหัสอุปกรณ์กลางจอที่เห็น 1 จุดเพื่อยืนยันว่ามองเห็นป้ายชื่ออุปกรณ์ชัดเจน) พร้อมตอบคำถาม อ่านค่าบนจอ รายงานยอดงาน PM หรือสั่งกรอก/แก้ไขข้อมูลตามที่เห็นบนหน้าจอได้ทันทีค่ะ (ห้ามพูดชื่อไฟล์โค้ดเด็ดขาด)`;
     }
 
     function updateScreenSharePreviewUI() {
@@ -7199,10 +7801,154 @@
         return out + '…';
     }
 
+    function renderScadaMapViewportPanelOnCanvas(ctx, mapSnap, boxX, boxY, boxW, boxH) {
+        ctx.save();
+        ctx.fillStyle = '#071120';
+        ctx.fillRect(boxX, boxY, boxW, boxH);
+        ctx.strokeStyle = 'rgba(45, 212, 191, 0.55)';
+        ctx.lineWidth = 1.5;
+        ctx.strokeRect(boxX, boxY, boxW, boxH);
+
+        // แถบหัวกรอบแผนที่ SCADA
+        const hdrH = 30;
+        ctx.fillStyle = '#0f293a';
+        ctx.fillRect(boxX + 1, boxY + 1, boxW - 2, hdrH);
+        ctx.font = 'bold 13px sans-serif';
+        ctx.fillStyle = '#5eead4';
+        const zoomTxt = mapSnap.zoom != null ? `ซูม ${mapSnap.zoom}` : 'ผังสด';
+        const hdrTitle = `🗺️ แผนที่ SCADA สด (${zoomTxt} • หมุดในจอ ${mapSnap.totalPinsInViewport || 0} จุด)`;
+        ctx.fillText(clipCanvasText(ctx, hdrTitle, boxW - 20), boxX + 10, boxY + 20);
+
+        const plotX = boxX + 8;
+        const plotY = boxY + hdrH + 6;
+        const plotW = boxW - 16;
+        const plotH = boxH - hdrH - 14;
+
+        ctx.beginPath();
+        ctx.rect(plotX, plotY, plotW, plotH);
+        ctx.clip();
+
+        // ตารางกริดพิกัดพื้นหลังให้อ่านตำแหน่งซ้าย-ขวา-กลางจอได้แม่นยำ
+        ctx.strokeStyle = 'rgba(148, 163, 184, 0.12)';
+        ctx.lineWidth = 1;
+        for (let g = 1; g <= 3; g++) {
+            const gx = plotX + (plotW * g) / 4;
+            const gy = plotY + (plotH * g) / 4;
+            ctx.beginPath(); ctx.moveTo(gx, plotY); ctx.lineTo(gx, plotY + plotH); ctx.stroke();
+            ctx.beginPath(); ctx.moveTo(plotX, gy); ctx.lineTo(plotX + plotW, gy); ctx.stroke();
+        }
+
+        // เป้ากึ่งกลางแผนที่ (Center Crosshair)
+        const midX = plotX + plotW / 2;
+        const midY = plotY + plotH / 2;
+        ctx.strokeStyle = 'rgba(250, 204, 21, 0.35)';
+        ctx.setLineDash([4, 4]);
+        ctx.beginPath();
+        ctx.arc(midX, midY, 18, 0, Math.PI * 2);
+        ctx.stroke();
+        ctx.setLineDash([]);
+
+        // วาดเส้นสายส่งไฟฟ้าในกรอบแผนที่ปัจจุบัน
+        const wires = Array.isArray(mapSnap.visibleWires) ? mapSnap.visibleWires : [];
+        for (const wSeg of wires) {
+            if (!Array.isArray(wSeg.pts) || wSeg.pts.length < 2) continue;
+            ctx.beginPath();
+            wSeg.pts.forEach(([nx, ny], idx) => {
+                const px = plotX + nx * plotW;
+                const py = plotY + ny * plotH;
+                if (idx === 0) ctx.moveTo(px, py);
+                else ctx.lineTo(px, py);
+            });
+            ctx.strokeStyle = wSeg.energized ? (wSeg.color || '#10b981') : 'rgba(203, 213, 225, 0.65)';
+            ctx.lineWidth = wSeg.energized ? 3 : 2;
+            if (!wSeg.energized || wSeg.ug) ctx.setLineDash([5, 4]);
+            else ctx.setLineDash([]);
+            ctx.stroke();
+            ctx.setLineDash([]);
+        }
+
+        // วาดสัญลักษณ์อุปกรณ์และป้ายชื่อรหัสอุปกรณ์ (ป้องกันป้ายซ้อนทับกัน)
+        const pins = Array.isArray(mapSnap.visiblePins) ? mapSnap.visiblePins : [];
+        for (let i = pins.length - 1; i >= 0; i--) {
+            const p = pins[i];
+            const px = plotX + p.nx * plotW;
+            const py = plotY + p.ny * plotH;
+            if (p.isTieTwoSources) {
+                ctx.fillStyle = 'rgba(244, 114, 182, 0.32)';
+                ctx.beginPath();
+                ctx.arc(px, py, 12, 0, Math.PI * 2);
+                ctx.fill();
+            }
+            ctx.fillStyle = p.energized ? (p.primaryColor || '#10b981') : '#ffffff';
+            ctx.strokeStyle = p.isTieTwoSources ? '#38bdf8' : (p.energized ? '#ffffff' : (p.primaryColor || '#64748b'));
+            ctx.lineWidth = 2;
+            ctx.beginPath();
+            ctx.arc(px, py, i === 0 ? 7.5 : 6, 0, Math.PI * 2);
+            ctx.fill();
+            ctx.stroke();
+        }
+
+        const occupiedLabelBands = [];
+        const maxCallouts = Math.min(9, pins.length);
+        ctx.font = 'bold 12px sans-serif';
+        for (let i = 0; i < maxCallouts; i++) {
+            const p = pins[i];
+            const px = plotX + p.nx * plotW;
+            const py = plotY + p.ny * plotH;
+            const badgeTxt = clipCanvasText(ctx, p.labelText, plotW - 24);
+            const txtW = Math.min(plotW - 14, Math.ceil(ctx.measureText(badgeTxt).width) + 14);
+            const pillH = 21;
+            let pillX = Math.round(px - txtW / 2);
+            pillX = Math.max(plotX + 4, Math.min(plotX + plotW - txtW - 4, pillX));
+            let pillY = Math.round(py - 28);
+            if (pillY < plotY + 4) pillY = Math.round(py + 10);
+
+            // ขยับหลบกรณีป้ายชื่อใกล้กันเพื่อให้อ่านรหัสอุปกรณ์ชัดเจนทุกตัว
+            for (let tries = 0; tries < 5; tries++) {
+                const hit = occupiedLabelBands.find(b =>
+                    !(pillX + txtW < b.x || pillX > b.x + b.w || pillY + pillH < b.y || pillY > b.y + b.h)
+                );
+                if (!hit) break;
+                pillY = hit.y + hit.h + 3;
+                if (pillY + pillH > plotY + plotH - 4) {
+                    pillY = Math.max(plotY + 4, hit.y - pillH - 3);
+                    break;
+                }
+            }
+            occupiedLabelBands.push({ x: pillX, y: pillY, w: txtW, h: pillH });
+
+            ctx.fillStyle = i === 0 ? 'rgba(6, 78, 59, 0.96)' : 'rgba(15, 23, 42, 0.93)';
+            ctx.fillRect(pillX, pillY, txtW, pillH);
+            ctx.strokeStyle = p.isTieTwoSources ? '#2dd4bf' : (i === 0 ? '#fde047' : 'rgba(148, 163, 184, 0.65)');
+            ctx.lineWidth = i === 0 ? 1.8 : 1.2;
+            ctx.strokeRect(pillX, pillY, txtW, pillH);
+
+            ctx.fillStyle = '#ffffff';
+            ctx.fillText(badgeTxt, pillX + 7, pillY + 15);
+        }
+
+        if (pins.length === 0) {
+            ctx.font = 'bold 13px sans-serif';
+            ctx.fillStyle = '#94a3b8';
+            ctx.fillText('(ไม่พบหมุดอุปกรณ์ SCADA ในพิกัดกรอบแผนที่ที่ซูมอยู่ขณะนี้)', plotX + 14, midY);
+        }
+
+        ctx.restore();
+    }
+
     function renderAppDomFallbackFrameToCanvas(ctx, w, h) {
-        const snap = collectVisibleScreenDeepInspection('all');
+        optsNeedsCanvasWiresFlag = true;
+        let snap;
+        try {
+            snap = collectVisibleScreenDeepInspection('all');
+        } finally {
+            optsNeedsCanvasWiresFlag = false;
+        }
         const det = snap.detectedScreen || detectCurrentVisibleScreenState();
         const sum = snap.branchLiveSummary || {};
+        const scadaMap = (det.screenId && det.screenId.startsWith('scada_') && snap.scadaMapViewport && snap.scadaMapViewport.mapVisible)
+            ? snap.scadaMapViewport
+            : null;
         const nowStr = new Date().toLocaleTimeString('th-TH', { hour12: false });
 
         // พื้นหลังโทนศูนย์สั่งการคมชัดสูง อ่านตัวอักษรไทยชัดเจนสำหรับโมเดลภาพ
@@ -7230,48 +7976,52 @@
         ctx.fillStyle = '#67e8f9';
         ctx.fillText(`${nowStr} | #${screenShareFramesSent + 1}`, w - 185, 36);
 
-        // คอลัมน์ซ้าย: ช่องข้อมูลฟอร์มที่ปรากฏบนหน้าจอ
+        // คอลัมน์ซ้าย: หากเปิดหน้าแผนที่ SCADA วาดผังสายส่งและป้ายชื่อรหัสอุปกรณ์สดในกรอบแผนที่จริง มิฉะนั้นแสดงช่องข้อมูลฟอร์ม
         const leftX = 16;
         const leftY = 78;
-        const leftW = Math.floor(w * 0.48) - 22;
+        const leftW = Math.floor(w * 0.50) - 20;
         const boxH = h - 134;
 
-        ctx.fillStyle = 'rgba(15, 23, 42, 0.86)';
-        ctx.fillRect(leftX, leftY, leftW, boxH);
-        ctx.strokeStyle = 'rgba(56, 189, 248, 0.4)';
-        ctx.lineWidth = 1.5;
-        ctx.strokeRect(leftX, leftY, leftW, boxH);
-
-        ctx.font = 'bold 15px sans-serif';
-        ctx.fillStyle = '#38bdf8';
-        ctx.fillText('ช่องข้อมูล/ตัวกรองบนหน้าจอขณะนี้:', leftX + 12, leftY + 24);
-
-        let curY = leftY + 48;
-        const fields = Array.isArray(snap.visibleFormFields) ? snap.visibleFormFields : [];
-        if (!fields.length) {
-            ctx.font = '14px sans-serif';
-            ctx.fillStyle = '#94a3b8';
-            ctx.fillText('(หน้าจอนี้ไม่มีช่องกรอกฟอร์มที่เปิดอยู่)', leftX + 12, curY);
-            curY += 26;
-            tryDrawVisibleUntaintedCanvasPreview(ctx, leftX + 12, curY, leftW - 24, Math.max(120, boxH - 95));
+        if (scadaMap) {
+            renderScadaMapViewportPanelOnCanvas(ctx, scadaMap, leftX, leftY, leftW, boxH);
         } else {
-            for (let i = 0; i < fields.length && curY < (leftY + boxH - 16); i++) {
-                const f = fields[i];
-                const isEmpty = String(f.value || '').includes('ยังไม่ได้กรอก');
-                ctx.font = 'bold 13px sans-serif';
-                ctx.fillStyle = '#cbd5e1';
-                const lbl = clipCanvasText(ctx, `• ${f.fieldLabel}:`, Math.floor(leftW * 0.46));
-                ctx.fillText(lbl, leftX + 12, curY);
+            ctx.fillStyle = 'rgba(15, 23, 42, 0.86)';
+            ctx.fillRect(leftX, leftY, leftW, boxH);
+            ctx.strokeStyle = 'rgba(56, 189, 248, 0.4)';
+            ctx.lineWidth = 1.5;
+            ctx.strokeRect(leftX, leftY, leftW, boxH);
 
-                ctx.font = isEmpty ? '13px sans-serif' : 'bold 13px sans-serif';
-                ctx.fillStyle = isEmpty ? '#64748b' : '#4ade80';
-                const val = clipCanvasText(ctx, f.value, Math.floor(leftW * 0.50));
-                ctx.fillText(val, leftX + Math.floor(leftW * 0.48), curY);
-                curY += 24;
+            ctx.font = 'bold 15px sans-serif';
+            ctx.fillStyle = '#38bdf8';
+            ctx.fillText('ช่องข้อมูล/ตัวกรองบนหน้าจอขณะนี้:', leftX + 12, leftY + 24);
+
+            let curY = leftY + 48;
+            const fields = Array.isArray(snap.visibleFormFields) ? snap.visibleFormFields : [];
+            if (!fields.length) {
+                ctx.font = '14px sans-serif';
+                ctx.fillStyle = '#94a3b8';
+                ctx.fillText('(หน้าจอนี้ไม่มีช่องกรอกฟอร์มที่เปิดอยู่)', leftX + 12, curY);
+                curY += 26;
+                tryDrawVisibleUntaintedCanvasPreview(ctx, leftX + 12, curY, leftW - 24, Math.max(120, boxH - 95));
+            } else {
+                for (let i = 0; i < fields.length && curY < (leftY + boxH - 16); i++) {
+                    const f = fields[i];
+                    const isEmpty = String(f.value || '').includes('ยังไม่ได้กรอก');
+                    ctx.font = 'bold 13px sans-serif';
+                    ctx.fillStyle = '#cbd5e1';
+                    const lbl = clipCanvasText(ctx, `• ${f.fieldLabel}:`, Math.floor(leftW * 0.46));
+                    ctx.fillText(lbl, leftX + 12, curY);
+
+                    ctx.font = isEmpty ? '13px sans-serif' : 'bold 13px sans-serif';
+                    ctx.fillStyle = isEmpty ? '#64748b' : '#4ade80';
+                    const val = clipCanvasText(ctx, f.value, Math.floor(leftW * 0.50));
+                    ctx.fillText(val, leftX + Math.floor(leftW * 0.48), curY);
+                    curY += 24;
+                }
             }
         }
 
-        // คอลัมน์ขวา: แจ้งเตือนสำคัญ + ปฏิทิน PM / การ์ดรายการบนหน้าจอ
+        // คอลัมน์ขวา: รายชื่อรหัสอุปกรณ์ SCADA ในแผนที่ / แจ้งเตือนสำคัญ / การ์ดรายการบนหน้าจอ
         const rightX = leftX + leftW + 14;
         const rightW = w - rightX - 16;
         ctx.fillStyle = 'rgba(15, 23, 42, 0.86)';
@@ -7282,7 +8032,7 @@
         let rY = leftY + 24;
         ctx.font = 'bold 15px sans-serif';
         ctx.fillStyle = '#f472b6';
-        ctx.fillText('ข้อมูลสด / แจ้งเตือน / รายการที่แสดงบนจอ:', rightX + 12, rY);
+        ctx.fillText(scadaMap ? '⚡ รหัสอุปกรณ์ & สถานะบนแผนที่ขณะนี้:' : 'ข้อมูลสด / แจ้งเตือน / รายการที่แสดงบนจอ:', rightX + 12, rY);
         rY += 24;
 
         if (Array.isArray(snap.visibleAlerts) && snap.visibleAlerts.length > 0) {
@@ -7297,33 +8047,66 @@
             }
         }
 
-        if (snap.pmCalendarLiveInfo && (snap.pmCalendarLiveInfo.displayedMonthTitle || snap.pmCalendarLiveInfo.selectedDayHeader)) {
-            ctx.font = 'bold 14px sans-serif';
-            ctx.fillStyle = '#fcd34d';
-            const calTxt = [
-                snap.pmCalendarLiveInfo.displayedMonthTitle,
-                snap.pmCalendarLiveInfo.selectedDayHeader
-            ].filter(Boolean).join(' • ');
-            ctx.fillText(clipCanvasText(ctx, `📅 ${calTxt}`, rightW - 24), rightX + 12, rY);
-            rY += 24;
-        }
-
-        if (Array.isArray(det.visibleHighlights) && det.visibleHighlights.length > 0) {
-            for (const hl of det.visibleHighlights.slice(0, 5)) {
-                if (rY > leftY + boxH - 20) break;
+        if (scadaMap) {
+            if (scadaMap.breakerStatsText && rY < leftY + boxH - 22) {
                 ctx.font = 'bold 13px sans-serif';
-                ctx.fillStyle = '#fde68a';
-                ctx.fillText(clipCanvasText(ctx, `★ ${hl}`, rightW - 24), rightX + 12, rY);
+                ctx.fillStyle = '#67e8f9';
+                ctx.fillText(clipCanvasText(ctx, `${scadaMap.breakerStatsText}${scadaMap.feederFilterText ? ' • ' + scadaMap.feederFilterText : ''}`, rightW - 24), rightX + 12, rY);
                 rY += 22;
             }
-        }
+            if (scadaMap.openedPopupText && rY < leftY + boxH - 24) {
+                ctx.fillStyle = 'rgba(234, 179, 8, 0.22)';
+                ctx.fillRect(rightX + 10, rY - 15, rightW - 20, 22);
+                ctx.font = 'bold 13px sans-serif';
+                ctx.fillStyle = '#fde047';
+                ctx.fillText(clipCanvasText(ctx, `📌 ป๊อปอัป: ${scadaMap.openedPopupText}`, rightW - 28), rightX + 14, rY);
+                rY += 24;
+            }
+            const pins = Array.isArray(scadaMap.visiblePins) ? scadaMap.visiblePins : [];
+            for (let i = 0; i < pins.length && rY < (leftY + boxH - 18); i++) {
+                const p = pins[i];
+                ctx.font = i === 0 ? 'bold 13px sans-serif' : '13px sans-serif';
+                ctx.fillStyle = i === 0 ? '#4ade80' : (p.isTieTwoSources ? '#5eead4' : '#e2e8f0');
+                const prefix = i === 0 ? `1) [กลางจอ] ` : `${i + 1}) `;
+                ctx.fillText(clipCanvasText(ctx, `${prefix}${p.labelText}`, rightW - 24), rightX + 12, rY);
+                rY += 21;
+            }
+            const pmLabels = Array.isArray(scadaMap.visiblePmPlanLabels) ? scadaMap.visiblePmPlanLabels : [];
+            for (let j = 0; j < pmLabels.length && rY < (leftY + boxH - 18); j++) {
+                ctx.font = 'bold 12px sans-serif';
+                ctx.fillStyle = '#c4b5fd';
+                ctx.fillText(clipCanvasText(ctx, `📅 หมุดแผน: ${pmLabels[j]}`, rightW - 24), rightX + 12, rY);
+                rY += 20;
+            }
+        } else {
+            if (snap.pmCalendarLiveInfo && (snap.pmCalendarLiveInfo.displayedMonthTitle || snap.pmCalendarLiveInfo.selectedDayHeader)) {
+                ctx.font = 'bold 14px sans-serif';
+                ctx.fillStyle = '#fcd34d';
+                const calTxt = [
+                    snap.pmCalendarLiveInfo.displayedMonthTitle,
+                    snap.pmCalendarLiveInfo.selectedDayHeader
+                ].filter(Boolean).join(' • ');
+                ctx.fillText(clipCanvasText(ctx, `📅 ${calTxt}`, rightW - 24), rightX + 12, rY);
+                rY += 24;
+            }
 
-        const rows = Array.isArray(snap.visibleCardsAndRows) ? snap.visibleCardsAndRows : [];
-        for (let i = 0; i < rows.length && rY < (leftY + boxH - 18); i++) {
-            ctx.font = '13px sans-serif';
-            ctx.fillStyle = '#e2e8f0';
-            ctx.fillText(clipCanvasText(ctx, `${i + 1}) ${rows[i]}`, rightW - 24), rightX + 12, rY);
-            rY += 22;
+            if (Array.isArray(det.visibleHighlights) && det.visibleHighlights.length > 0) {
+                for (const hl of det.visibleHighlights.slice(0, 5)) {
+                    if (rY > leftY + boxH - 20) break;
+                    ctx.font = 'bold 13px sans-serif';
+                    ctx.fillStyle = '#fde68a';
+                    ctx.fillText(clipCanvasText(ctx, `★ ${hl}`, rightW - 24), rightX + 12, rY);
+                    rY += 22;
+                }
+            }
+
+            const rows = Array.isArray(snap.visibleCardsAndRows) ? snap.visibleCardsAndRows : [];
+            for (let i = 0; i < rows.length && rY < (leftY + boxH - 18); i++) {
+                ctx.font = '13px sans-serif';
+                ctx.fillStyle = '#e2e8f0';
+                ctx.fillText(clipCanvasText(ctx, `${i + 1}) ${rows[i]}`, rightW - 24), rightX + 12, rY);
+                rY += 22;
+            }
         }
 
         // แถบสรุปสถานะสาขาด้านล่าง (ใช้คีย์จริงจาก collectBranchLiveSummary ทั้งหน้าหลักและหน้าช่าง)
@@ -7539,6 +8322,10 @@
         if (screenShareFrameTimer) {
             clearInterval(screenShareFrameTimer);
             screenShareFrameTimer = null;
+        }
+        if (scadaMapLiveShareDebounceTimer) {
+            clearTimeout(scadaMapLiveShareDebounceTimer);
+            scadaMapLiveShareDebounceTimer = null;
         }
         if (screenShareStream) {
             try {
@@ -9393,6 +10180,8 @@
         getVoiceJobDateThai,
         stripCodeFilenamesForVoiceSpeech,
         sanitizePayloadCodeNamesForVoice,
+        formatScadaPinViewportLabel,
+        collectVisibleScadaMapViewportSnapshot,
         cleanupStaleVoiceModalOverridesIfHidden,
         rawGet,
         rawSet,
