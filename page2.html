@@ -15,9 +15,9 @@
     <meta name="application-name" content="ช่างไฟฟ้า">
     <meta name="theme-color" content="#0f766e">
 
-    <link id="favIconPng" rel="icon" type="image/png" sizes="192x192" href="./icon-tech-192.png?v=225">
-    <link id="appleTouchIconPng" rel="apple-touch-icon" sizes="192x192" href="./icon-tech-maskable-192.png?v=225">
-    <link id="webManifestLink" rel="manifest" href="./manifest.json?v=225">
+    <link id="favIconPng" rel="icon" type="image/png" sizes="192x192" href="./icon-tech-192.png?v=227">
+    <link id="appleTouchIconPng" rel="apple-touch-icon" sizes="192x192" href="./icon-tech-maskable-192.png?v=227">
+    <link id="webManifestLink" rel="manifest" href="./manifest.json?v=227">
 
     <script>
         (function () {
@@ -116,7 +116,7 @@
         #techOnlineModal { z-index: 1250 !important; }
         #customAlertModal, #customConfirmModal, #customPromptModal { z-index: 1480 !important; }
         #toast { z-index: 1500 !important; }
-        body:has(#techLoginScreen:not(.hidden)) #peaLiveVoiceDock { display: none !important; }
+        body:has(#techLoginScreen:not(.hidden)) :is(#peaLiveVoiceDock, #peaGroupCallFloatingBar, #peaGroupCallRingBanner) { display: none !important; }
 
         body.role-viewer-readonly #inspectModal button[onclick^="submitTechReport"],
         body.role-viewer-readonly #modalMaterialsPickerBox,
@@ -224,6 +224,7 @@
                 </div>
                 <div class="flex flex-wrap items-center gap-1.5 w-full max-w-full pt-1 sm:justify-end">
                     <button type="button" id="backToMainBtn" onclick="goBackToMainPage()" class="hidden bg-white/20 hover:bg-white/30 text-white px-2.5 py-1.5 rounded-xl text-xs font-semibold transition items-center gap-1 shadow-sm">⬅️ <span>หน้าหลัก</span></button>
+                    <button type="button" id="peaGroupCallTechBtn" onclick="if(typeof openPeaGroupCallModal==='function') openPeaGroupCallModal()" class="bg-sky-600/95 hover:bg-sky-500 text-white px-2.5 py-1.5 rounded-xl text-xs font-bold transition shadow-sm flex items-center gap-1 border border-sky-300/45 whitespace-nowrap shrink-0">📞 <span>โทรกลุ่ม</span></button>
                     <button type="button" id="gpsToggleBtn" onclick="toggleGpsTracking()" class="bg-white/20 hover:bg-white/30 text-white px-2.5 py-1.5 rounded-xl text-xs font-bold transition shadow-sm">📍 GPS: เปิด</button>
                     <button type="button" id="soundAlertToggleBtn" onclick="toggleSoundAlert()" class="bg-white/20 hover:bg-white/30 text-white px-2.5 py-1.5 rounded-xl text-xs font-bold transition shadow-sm">🔔 เสียง: เปิด</button>
                     <a href="tx-load-form.html" class="bg-indigo-500/90 hover:bg-indigo-600 text-white px-2.5 py-1.5 rounded-xl text-xs font-bold transition shadow-sm flex items-center gap-1">📊 <span>วัดโหลด</span></a>
@@ -428,16 +429,17 @@
     <!-- 📦 โหลดไลบรารีแผนที่, MQTT, IndexedDB Engine และโมดูลระบบครบทุกไฟล์ตามลำดับ -->
     <script src="https://cdn.jsdelivr.net/npm/leaflet@1.9.4/dist/leaflet.js"></script>
     <script src="https://cdn.jsdelivr.net/npm/mqtt@5.3.4/dist/mqtt.min.js"></script>
-    <script src="pea-idb-store.js?v=225"></script>
-    <script src="shared-core.js?v=225"></script>
-    <script src="tech-materials.js?v=225"></script>
-    <script src="tech-jobs.js?v=225"></script>
-    <script src="scada-engine.js?v=225"></script>
-    <script src="pm-calendar.js?v=225"></script>
-    <script src="scada-fault-locator.js?v=225"></script>
-    <script src="scada-tie-advisor.js?v=225"></script>
-    <script src="pm-push.js?v=225"></script>
-    <script src="pea-live-voice.js?v=225"></script>
+    <script src="pea-idb-store.js?v=227"></script>
+    <script src="shared-core.js?v=227"></script>
+    <script src="tech-materials.js?v=227"></script>
+    <script src="tech-jobs.js?v=227"></script>
+    <script src="scada-engine.js?v=227"></script>
+    <script src="pm-calendar.js?v=227"></script>
+    <script src="scada-fault-locator.js?v=227"></script>
+    <script src="scada-tie-advisor.js?v=227"></script>
+    <script src="pm-push.js?v=227"></script>
+    <script src="pea-live-voice.js?v=227"></script>
+    <script src="pea-group-call.js?v=227"></script>
 
     <!-- 🛡️ ป้องกันลูกกลิ้งเมาส์เลื่อนค่าตัวเลขเพี้ยนขณะซูมแผนที่ + ลงทะเบียน Service Worker -->
     <script>
@@ -462,8 +464,8 @@
                     const isTypingOrModal = ['INPUT', 'TEXTAREA', 'SELECT'].includes(tag) ||
                         isSimActive || hasPendingPush ||
                         Boolean(document.querySelector(
-                            '#inspectModal:not(.hidden), #techMaterialCatalogModal:not(.hidden), #techMaterialSummaryModal:not(.hidden), #equipPinModal:not(.hidden), #scadaNodeConfigModal:not(.hidden), #scadaLotoPromptModal:not(.hidden), #scadaSimPlanModal:not(.hidden), #scadaColorPaletteModal:not(.hidden), #pmCalendarModal:not(.hidden), #pmPlanFormModal:not(.hidden), #pmSimReturnFloatingBar:not(.hidden), #pmFallbackPromptModal:not(.hidden), #pmAlertPopupModal:not(.hidden), #pmPublicAnnounceModal:not(.hidden), #pmLiveRadarStatusModal:not(.hidden), #pmLineSummaryModal:not(.hidden), #pmAiKeyConfigModal:not(.hidden), #pmPhotoLightboxModal:not(.hidden), #pmLineShareReadyModal:not(.hidden), .pm-pin-drop-banner, #clearEquipPasswordModal:not(.hidden), #deletedEquipAuditModal:not(.hidden), #techOnlineModal:not(.hidden), #scadaDrawActivePanel:not(.hidden), #scadaMoveWirePanel:not(.hidden), #scadaMovePinPanel:not(.hidden), #scadaFaultLocatorPanel:not(.hidden), #scadaTieAdvisorPanel:not(.hidden), #scadaTieSimFloatingBadge:not(.hidden), #scadaTiePickBanner:not(.hidden), #peaLivePublicRadarModal:not(.hidden), #peaVoiceSubToolModal:not(.hidden), #peaVoiceExpandedCard:not(.hidden), #peaVoiceMiniStopBtn:not(.hidden), #peaVoiceScreenSharePreviewWrap:not(.hidden)'
-                        ));
+                            '#inspectModal:not(.hidden), #techMaterialCatalogModal:not(.hidden), #techMaterialSummaryModal:not(.hidden), #equipPinModal:not(.hidden), #scadaNodeConfigModal:not(.hidden), #scadaLotoPromptModal:not(.hidden), #scadaSimPlanModal:not(.hidden), #scadaColorPaletteModal:not(.hidden), #pmCalendarModal:not(.hidden), #pmPlanFormModal:not(.hidden), #pmSimReturnFloatingBar:not(.hidden), #pmFallbackPromptModal:not(.hidden), #pmAlertPopupModal:not(.hidden), #pmPublicAnnounceModal:not(.hidden), #pmLiveRadarStatusModal:not(.hidden), #pmLineSummaryModal:not(.hidden), #pmAiKeyConfigModal:not(.hidden), #pmPhotoLightboxModal:not(.hidden), #pmLineShareReadyModal:not(.hidden), .pm-pin-drop-banner, #clearEquipPasswordModal:not(.hidden), #deletedEquipAuditModal:not(.hidden), #techOnlineModal:not(.hidden), #scadaDrawActivePanel:not(.hidden), #scadaMoveWirePanel:not(.hidden), #scadaMovePinPanel:not(.hidden), #scadaFaultLocatorPanel:not(.hidden), #scadaTieAdvisorPanel:not(.hidden), #scadaTieSimFloatingBadge:not(.hidden), #scadaTiePickBanner:not(.hidden), #peaLivePublicRadarModal:not(.hidden), #peaVoiceSubToolModal:not(.hidden), #peaVoiceExpandedCard:not(.hidden), #peaVoiceMiniStopBtn:not(.hidden), #peaVoiceScreenSharePreviewWrap:not(.hidden), #peaGroupCallModal:not(.hidden), #peaGroupCallFloatingBar:not(.hidden), #peaGroupCallRingBanner:not(.hidden)'
+                        )) || Boolean(window.__peaGroupCallState && (window.__peaGroupCallState.isOnline || window.__peaGroupCallState.inCall || window.__peaGroupCallState.isJoiningCall || window.__peaGroupCallState.isRinging));
 
                     if (!isTypingOrModal) {
                         isSwReloading = true;
