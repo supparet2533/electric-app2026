@@ -1,10 +1,12 @@
 // ============================================================================
-// 📞🔊 PEA SMART GRID — LINE-STYLE FULL-DUPLEX GROUP CALL & ONLINE STANDBY v2.0 (pea-group-call.js)
-// ระบบออนไลน์สแตนด์บาย + โทรกลุ่มพูดพร้อมกันได้อิสระ (Full-Duplex WebRTC Mesh + E2EE AES-256-GCM)
+// 📞🔊 PEA SMART GRID — LINE-STYLE FULL-DUPLEX GROUP CALL & ONLINE STANDBY v2.1 (pea-group-call.js)
+// ระบบออนไลน์สแตนด์บาย + โทรกลุ่มพูดพร้อมกันได้อิสระ (Full-Duplex WebRTC Mesh + E2EE AES-256-GCM + Ultra-Low-Latency)
 // เชื่อมระหว่าง "ศูนย์สั่งการ (index.html)" และ "หน้าช่าง / ผัง SCADA (page2.html)"
 // - เข้ารหัสปลายทาง AES-256-GCM (128-bit Tag + AAD) ทั้งสัญญาณเรียกสายและท่อเสียงสำรองด้วย elec_mqtt_secret_key
 // - ป้องกันการดักบันทึกส่งซ้ำ (Timestamp Skew + CSPRNG 96-bit IV Nonce + 64-Bit Sliding Window Sequence)
 // - สุ่มและพรางชื่อหัวข้อ MQTT / รหัสห้องด้วย HMAC-SHA-256 ไม่เปิดเผยชื่อสาขาหรือรหัสห้องบนโบรกเกอร์สาธารณะ
+// - โหมดความหน่วงต่ำพิเศษ: AudioWorklet (สำรอง ScriptProcessor 1024), เฟรมเสียงสำรอง 60ms, เพดานคิว 160ms,
+//   AudioContext({ latencyHint: 'interactive' }), WebRTC playoutDelayHint 25ms และ Opus minptime=10/ptime=10
 // ============================================================================
 (function () {
     'use strict';
@@ -16,6 +18,16 @@
     const SIG_MAX_SKEW_MS = 90000;
     const AUD_MAX_SKEW_MS = 15000;
     const REPLAY_WINDOW_SIZE = 64;
+
+    const AUDIO_RELAY_SAMPLE_RATE = 12000;
+    const AUDIO_RELAY_FRAME_SAMPLES = 720; // 60 ms @ 12 kHz (ลดจาก 1920 = 160 ms)
+    const AUDIO_WORKLET_CHUNK_SAMPLES = 512; // ~10.67 ms @ 48 kHz off-main-thread micro-batch
+    const SCRIPT_PROCESSOR_FALLBACK_SAMPLES = 1024; // ~21.3 ms @ 48 kHz (ลดจาก 4096 = 85.3 ms)
+    const RELAY_MIN_LEAD_SEC = 0.015; // 15 ms underrun floor
+    const RELAY_INITIAL_JITTER_SEC = 0.038; // 38 ms initial jitter lead (ลดจาก 85 ms)
+    const RELAY_MAX_QUEUE_SEC = 0.160; // 160 ms max queued latency ceiling (ลดจาก 450 ms)
+    const WEBRTC_PLAYOUT_DELAY_HINT_SEC = 0.025; // 25 ms WebRTC receiver playout buffer hint
+    const OPUS_TARGET_PTIME_MS = 10; // 10 ms Opus packetization
 
     const utf8Encoder = new TextEncoder();
     const utf8Decoder = new TextDecoder();
@@ -360,6 +372,98 @@
         };
     }
 
+    function computeRelayPlayheadStart(prevHeadSec, nowSec, frameDurationSec) {
+        const now = Number(nowSec) || 0;
+        const prev = Number(prevHeadSec) || 0;
+        const dur = Math.max(0, Number(frameDurationSec) || 0);
+        const underrun = prev < now + RELAY_MIN_LEAD_SEC;
+        const overflow = prev > now + RELAY_MAX_QUEUE_SEC;
+        const startAt = (underrun || overflow) ? (now + RELAY_INITIAL_JITTER_SEC) : prev;
+        return {
+            startAt,
+            nextHead: startAt + dur,
+            underrun,
+            trimmed: overflow
+        };
+    }
+
+    function tuneOpusLowLatencySdp(rawSdp) {
+        if (typeof rawSdp !== 'string' || !rawSdp) return rawSdp || '';
+        const eol = rawSdp.includes('\r\n') ? '\r\n' : '\n';
+        const lines = rawSdp.split(/\r?\n/);
+        const opusPts = new Set();
+        for (let i = 0; i < lines.length; i++) {
+            const m = /^a=rtpmap:(\d+)\s+opus\/48000\/2/i.exec(lines[i].trim());
+            if (m) opusPts.add(m[1]);
+        }
+        if (!opusPts.size) return rawSdp;
+
+        const desiredParams = [
+            ['minptime', String(OPUS_TARGET_PTIME_MS)],
+            ['ptime', String(OPUS_TARGET_PTIME_MS)],
+            ['useinbandfec', '1'],
+            ['usedtx', '1'],
+            ['maxaveragebitrate', '32000']
+        ];
+
+        const updatedFmtpPts = new Set();
+        const out = [];
+        for (let i = 0; i < lines.length; i++) {
+            const line = lines[i];
+            const fmtpMatch = /^a=fmtp:(\d+)\s+(.*)$/i.exec(line.trim());
+            if (fmtpMatch && opusPts.has(fmtpMatch[1])) {
+                const pt = fmtpMatch[1];
+                updatedFmtpPts.add(pt);
+                const paramOrder = [];
+                const paramMap = new Map();
+                fmtpMatch[2].split(';').forEach((part) => {
+                    const clean = part.trim();
+                    if (!clean) return;
+                    const eqIdx = clean.indexOf('=');
+                    if (eqIdx > 0) {
+                        const k = clean.slice(0, eqIdx).trim().toLowerCase();
+                        const v = clean.slice(eqIdx + 1).trim();
+                        if (!paramMap.has(k)) paramOrder.push(k);
+                        paramMap.set(k, v);
+                    } else {
+                        const k = clean.toLowerCase();
+                        if (!paramMap.has(k)) paramOrder.push(k);
+                        paramMap.set(k, '');
+                    }
+                });
+                for (const [dk, dv] of desiredParams) {
+                    if (!paramMap.has(dk)) paramOrder.push(dk);
+                    paramMap.set(dk, dv);
+                }
+                const merged = paramOrder
+                    .map((k) => {
+                        const v = paramMap.get(k);
+                        return v === '' ? k : `${k}=${v}`;
+                    })
+                    .join(';');
+                out.push(`a=fmtp:${pt} ${merged}`);
+                continue;
+            }
+            out.push(line);
+        }
+
+        if (updatedFmtpPts.size < opusPts.size) {
+            const finalLines = [];
+            const defaultFmtpSuffix = desiredParams.map(([k, v]) => `${k}=${v}`).join(';');
+            for (let i = 0; i < out.length; i++) {
+                finalLines.push(out[i]);
+                const rtpmapMatch = /^a=rtpmap:(\d+)\s+opus\/48000\/2/i.exec(out[i].trim());
+                if (rtpmapMatch && !updatedFmtpPts.has(rtpmapMatch[1])) {
+                    finalLines.push(`a=fmtp:${rtpmapMatch[1]} ${defaultFmtpSuffix}`);
+                    updatedFmtpPts.add(rtpmapMatch[1]);
+                }
+            }
+            return finalLines.join(eol);
+        }
+
+        return out.join(eol);
+    }
+
     if (typeof window === 'undefined') {
         globalThis.__PeaGroupCallCryptoTestApi = {
             isValidMqttSecretKey,
@@ -369,7 +473,18 @@
             getPeerDirectTag,
             createAntiReplayGuard,
             encryptGroupCallPacket,
-            decryptGroupCallPacket
+            decryptGroupCallPacket,
+            computeRelayPlayheadStart,
+            tuneOpusLowLatencySdp,
+            constants: {
+                AUDIO_RELAY_SAMPLE_RATE,
+                AUDIO_RELAY_FRAME_SAMPLES,
+                SCRIPT_PROCESSOR_FALLBACK_SAMPLES,
+                RELAY_INITIAL_JITTER_SEC,
+                RELAY_MAX_QUEUE_SEC,
+                WEBRTC_PLAYOUT_DELAY_HINT_SEC,
+                OPUS_TARGET_PTIME_MS
+            }
         };
         return;
     }
@@ -505,12 +620,45 @@
     const DISCONNECT_GRACE_MS = 5500;
     const HANDSHAKE_WATCHDOG_MS = 7500;
     const RING_AUTO_STOP_MS = 35000;
-    const AUDIO_RELAY_SAMPLE_RATE = 12000;
-    const AUDIO_RELAY_FRAME_SAMPLES = 1920;
     const NICK_SESSION_KEY = 'pea_group_call_nick_v1';
     const AUTO_ONLINE_SESSION_KEY = 'pea_group_call_auto_online_v1';
     const ROOM_STORAGE_KEY = 'pea_group_call_room_code_v1';
     const LOCAL_BC_NAME = 'pea_group_call_local_bus_v1';
+    const AUDIO_WORKLET_PROCESSOR_NAME = 'pea-gc-relay-capture-v1';
+    const AUDIO_WORKLET_SOURCE = [
+        'class PeaGcRelayCaptureProcessor extends AudioWorkletProcessor {',
+        '  constructor() {',
+        '    super();',
+        `    this._buf = new Float32Array(${AUDIO_WORKLET_CHUNK_SAMPLES});`,
+        '    this._idx = 0;',
+        '    this._active = true;',
+        '    this.port.onmessage = (e) => {',
+        '      if (e && e.data && e.data.cmd === "stop") this._active = false;',
+        '    };',
+        '  }',
+        '  process(inputs) {',
+        '    if (!this._active) return false;',
+        '    const input = inputs && inputs[0];',
+        '    const ch = input && input[0];',
+        '    if (!ch || !ch.length) return true;',
+        '    let offset = 0;',
+        '    while (offset < ch.length) {',
+        '      const space = this._buf.length - this._idx;',
+        '      const copyLen = Math.min(space, ch.length - offset);',
+        '      this._buf.set(ch.subarray(offset, offset + copyLen), this._idx);',
+        '      this._idx += copyLen;',
+        '      offset += copyLen;',
+        '      if (this._idx >= this._buf.length) {',
+        '        const out = this._buf.slice(0);',
+        '        this.port.postMessage(out, [out.buffer]);',
+        '        this._idx = 0;',
+        '      }',
+        '    }',
+        '    return true;',
+        '  }',
+        '}',
+        `registerProcessor('${AUDIO_WORKLET_PROCESSOR_NAME}', PeaGcRelayCaptureProcessor);`
+    ].join('\n');
 
     const IMA_INDEX_TABLE = [-1, -1, -1, -1, 2, 4, 6, 8, -1, -1, -1, -1, 2, 4, 6, 8];
     const IMA_STEP_TABLE = [
@@ -587,14 +735,19 @@
     let sharedAudioCtx = null;
     let sharedRelayOutputGain = null;
     let localStream = null;
+    let micMonitorEpoch = 0;
     let micAnalyserTimer = null;
     let micAnalyserSource = null;
     let audioRelayFilter = null;
+    let audioRelayWorkletNode = null;
     let audioRelayProcessor = null;
     let audioRelaySilentGain = null;
+    let activeCaptureEngine = 'idle';
     let audioRelaySampleCarry = [];
     let audioRelayLastVoiceMs = 0;
     let audioRelayEncState = { predictor: 0, stepIndex: 0 };
+    const registeredWorkletContexts = typeof WeakSet !== 'undefined' ? new WeakSet() : null;
+    const pendingWorkletLoads = typeof WeakMap !== 'undefined' ? new WeakMap() : null;
     let presenceSyncTimer = null;
     let lastKnownLoggedIn = false;
     let lastAutoSyncedUser = '';
@@ -609,6 +762,8 @@
     const pendingIceQueues = new Map();
     // Map<peerId, number> (AudioContext scheduled playback cursor)
     const remoteRelayPlayHeads = new Map();
+    // Map<peerId, Array<{ node: AudioBufferSourceNode, endAt: number }>> (Active queued chunks for clean anti-drift trimming)
+    const remoteRelayScheduledNodes = new Map();
     // Map<peerId, TimeoutId>
     const remoteSpeakingTimers = new Map();
     // Map<peerId, number> (Monotonic sequence guard for presence/call state updates)
@@ -821,7 +976,7 @@
         if (!clean) return false;
         if (seenAudioPacketIds.has(clean)) return true;
         seenAudioPacketIds.add(clean);
-        if (seenAudioPacketIds.size > 180) {
+        if (seenAudioPacketIds.size > 360) {
             const first = seenAudioPacketIds.values().next().value;
             if (first !== undefined) seenAudioPacketIds.delete(first);
         }
@@ -965,13 +1120,59 @@
         } catch (e) {}
     }
 
+    function ensureCaptureWorkletModule(ctx) {
+        if (
+            !ctx ||
+            !ctx.audioWorklet ||
+            typeof ctx.audioWorklet.addModule !== 'function' ||
+            typeof AudioWorkletNode === 'undefined' ||
+            typeof Blob === 'undefined' ||
+            typeof URL === 'undefined' ||
+            typeof URL.createObjectURL !== 'function'
+        ) {
+            return Promise.resolve(false);
+        }
+        if (registeredWorkletContexts && registeredWorkletContexts.has(ctx)) {
+            return Promise.resolve(true);
+        }
+        if (pendingWorkletLoads && pendingWorkletLoads.has(ctx)) {
+            return pendingWorkletLoads.get(ctx);
+        }
+
+        const loadPromise = (async () => {
+            let blobUrl = '';
+            try {
+                const blob = new Blob([AUDIO_WORKLET_SOURCE], { type: 'application/javascript' });
+                blobUrl = URL.createObjectURL(blob);
+                await ctx.audioWorklet.addModule(blobUrl);
+                if (registeredWorkletContexts) registeredWorkletContexts.add(ctx);
+                return true;
+            } catch (e) {
+                return false;
+            } finally {
+                if (blobUrl && typeof URL.revokeObjectURL === 'function') {
+                    try { URL.revokeObjectURL(blobUrl); } catch (e) {}
+                }
+                if (pendingWorkletLoads) pendingWorkletLoads.delete(ctx);
+            }
+        })();
+
+        if (pendingWorkletLoads) pendingWorkletLoads.set(ctx, loadPromise);
+        return loadPromise;
+    }
+
     function ensureAudioContextUnlocked() {
         resumePausedRemoteAudios();
         try {
             const Ctx = window.AudioContext || window.webkitAudioContext;
             if (!Ctx) return null;
             if (!sharedAudioCtx || sharedAudioCtx.state === 'closed') {
-                sharedAudioCtx = new Ctx();
+                try {
+                    sharedAudioCtx = new Ctx({ latencyHint: 'interactive' });
+                } catch (e) {
+                    sharedAudioCtx = new Ctx();
+                }
+                sharedRelayOutputGain = null;
                 try {
                     sharedAudioCtx.onstatechange = () => {
                         if (sharedAudioCtx && sharedAudioCtx.state !== 'running' && (inCall || ringTimer)) {
@@ -979,6 +1180,7 @@
                         }
                     };
                 } catch (e) {}
+                ensureCaptureWorkletModule(sharedAudioCtx).catch(() => {});
             }
             if (sharedAudioCtx.state !== 'running') {
                 sharedAudioCtx.resume?.().catch(() => {});
@@ -1405,9 +1607,27 @@
         return false;
     }
 
+    function stopScheduledRelayNodesForPeer(peerId) {
+        const list = remoteRelayScheduledNodes.get(peerId);
+        if (list && list.length) {
+            for (let i = 0; i < list.length; i++) {
+                try { list[i].node.stop(0); } catch (e) {}
+                try { list[i].node.disconnect(); } catch (e) {}
+            }
+        }
+        remoteRelayScheduledNodes.delete(peerId);
+    }
+
+    function clearAllScheduledRelayNodes() {
+        for (const peerId of Array.from(remoteRelayScheduledNodes.keys())) {
+            stopScheduledRelayNodesForPeer(peerId);
+        }
+        remoteRelayPlayHeads.clear();
+    }
+
     function publishAudioRelayFrame(pcmBase64, sampleRate) {
         if (!inCall || !activeRoomKey || !activeCryptoBundle || !pcmBase64) return;
-        if (inFlightAudioEncrypts >= 3) return;
+        if (inFlightAudioEncrypts >= 5) return;
 
         const snap = captureActiveTransportSnapshot();
         if (!snap || !snap.roomToken || !snap.cryptoBundle) return;
@@ -1467,7 +1687,7 @@
                     m.speaking = false;
                     renderGroupCallUI();
                 }
-            }, 680));
+            }, 320));
         }
 
         const ctx = ensureAudioContextUnlocked();
@@ -1488,17 +1708,38 @@
                 sharedRelayOutputGain.connect(ctx.destination);
             }
 
+            const now = ctx.currentTime;
+            const prevHead = remoteRelayPlayHeads.get(peerId) || 0;
+            const sched = computeRelayPlayheadStart(prevHead, now, audioBuf.duration);
+
+            let activeQueue = remoteRelayScheduledNodes.get(peerId);
+            if (!activeQueue) {
+                activeQueue = [];
+                remoteRelayScheduledNodes.set(peerId, activeQueue);
+            } else if (activeQueue.length) {
+                // ล้างโหนดที่เล่นจบแล้ว และหากคิวสะสมค้างเกินเพดาน 160ms ให้ตัดเสียงค้างเก่าทิ้งทันทีเพื่อเข้าสู่เสียงปัจจุบันโดยไม่ซ้อนกัน
+                const kept = [];
+                for (let i = 0; i < activeQueue.length; i++) {
+                    const entry = activeQueue[i];
+                    if (entry.endAt <= now) continue;
+                    if (sched.trimmed && entry.endAt > sched.startAt + 0.005) {
+                        try { entry.node.stop(sched.startAt); } catch (e) {
+                            try { entry.node.disconnect(); } catch (_) {}
+                        }
+                        continue;
+                    }
+                    kept.push(entry);
+                }
+                activeQueue = kept;
+                remoteRelayScheduledNodes.set(peerId, activeQueue);
+            }
+
             const srcNode = ctx.createBufferSource();
             srcNode.buffer = audioBuf;
             srcNode.connect(sharedRelayOutputGain || ctx.destination);
-
-            const now = ctx.currentTime;
-            let startAt = remoteRelayPlayHeads.get(peerId) || 0;
-            if (startAt < now + 0.02 || startAt > now + 0.45) {
-                startAt = now + 0.085;
-            }
-            srcNode.start(startAt);
-            remoteRelayPlayHeads.set(peerId, startAt + audioBuf.duration);
+            srcNode.start(sched.startAt);
+            activeQueue.push({ node: srcNode, endAt: sched.nextHead });
+            remoteRelayPlayHeads.set(peerId, sched.nextHead);
         } catch (e) {}
     }
 
@@ -1684,6 +1925,70 @@
         } catch (e) {}
     }
 
+    function applyLowLatencyReceiverHints(receiver) {
+        if (!receiver || (receiver.track && receiver.track.kind && receiver.track.kind !== 'audio')) return;
+        try {
+            if ('playoutDelayHint' in receiver) {
+                receiver.playoutDelayHint = WEBRTC_PLAYOUT_DELAY_HINT_SEC;
+            }
+        } catch (e) {}
+        try {
+            if ('jitterBufferTarget' in receiver) {
+                receiver.jitterBufferTarget = Math.round(WEBRTC_PLAYOUT_DELAY_HINT_SEC * 1000);
+            }
+        } catch (e) {}
+    }
+
+    function applyAllPeerReceiversLowLatency(pc) {
+        if (!pc || typeof pc.getReceivers !== 'function') return;
+        try {
+            const receivers = pc.getReceivers() || [];
+            for (let i = 0; i < receivers.length; i++) {
+                applyLowLatencyReceiverHints(receivers[i]);
+            }
+        } catch (e) {}
+    }
+
+    async function setLowLatencyLocalDescription(pc, desc) {
+        if (!desc || !desc.sdp) {
+            await pc.setLocalDescription(desc);
+            return pc.localDescription;
+        }
+        const tunedSdp = tuneOpusLowLatencySdp(desc.sdp);
+        if (tunedSdp !== desc.sdp) {
+            try {
+                await pc.setLocalDescription({ type: desc.type, sdp: tunedSdp });
+                return {
+                    type: pc.localDescription.type,
+                    sdp: tuneOpusLowLatencySdp(pc.localDescription.sdp)
+                };
+            } catch (e) {}
+        }
+        await pc.setLocalDescription(desc);
+        return {
+            type: pc.localDescription.type,
+            sdp: tuneOpusLowLatencySdp(pc.localDescription.sdp)
+        };
+    }
+
+    async function setLowLatencyRemoteDescription(pc, rawDesc) {
+        if (rawDesc && typeof rawDesc.sdp === 'string' && rawDesc.sdp) {
+            const tunedRemoteSdp = tuneOpusLowLatencySdp(rawDesc.sdp);
+            if (tunedRemoteSdp !== rawDesc.sdp) {
+                try {
+                    await pc.setRemoteDescription(new RTCSessionDescription({
+                        type: rawDesc.type,
+                        sdp: tunedRemoteSdp
+                    }));
+                    applyAllPeerReceiversLowLatency(pc);
+                    return;
+                } catch (e) {}
+            }
+        }
+        await pc.setRemoteDescription(new RTCSessionDescription(rawDesc));
+        applyAllPeerReceiversLowLatency(pc);
+    }
+
     function ensurePeerSession(peerId) {
         const existing = peerSessions.get(peerId);
         if (existing && existing.pc.connectionState !== 'closed') return existing;
@@ -1728,6 +2033,11 @@
         };
 
         pc.ontrack = (ev) => {
+            if (ev.receiver) applyLowLatencyReceiverHints(ev.receiver);
+            applyAllPeerReceiversLowLatency(pc);
+            stopScheduledRelayNodesForPeer(peerId);
+            remoteRelayPlayHeads.delete(peerId);
+
             const container = document.getElementById('peaGroupCallRemoteAudios');
             const stream = (ev.streams && ev.streams[0]) ? ev.streams[0] : new MediaStream([ev.track]);
             session.remoteStream = stream;
@@ -1745,6 +2055,10 @@
                 audioEl.playsInline = true;
                 audioEl.muted = false;
                 audioEl.volume = 1.0;
+                try {
+                    if ('preservesPitch' in audioEl) audioEl.preservesPitch = false;
+                    else if ('webkitPreservesPitch' in audioEl) audioEl.webkitPreservesPitch = false;
+                } catch (e) {}
                 audioEl.setAttribute?.('playsinline', '');
                 audioEl.setAttribute?.('webkit-playsinline', '');
                 audioEl.setAttribute?.('autoplay', '');
@@ -1791,6 +2105,7 @@
 
         const handlePeerStateUpdate = () => {
             if (isPeerWebRtcConnected(peerId)) {
+                applyAllPeerReceiversLowLatency(pc);
                 peerRetryCounts.set(peerId, 0);
                 if (session.connectWatchdogTimer) {
                     clearTimeout(session.connectWatchdogTimer);
@@ -1857,10 +2172,11 @@
                     pc.addTransceiver('audio', { direction: 'recvonly' });
                 } catch (e) {}
             }
+            applyAllPeerReceiversLowLatency(pc);
             const offer = await pc.createOffer();
             if (pc.signalingState !== 'stable') return;
-            await pc.setLocalDescription(offer);
-            publishDirectPeerSignal(peerId, 'offer', { sdp: pc.localDescription });
+            const localOfferDesc = await setLowLatencyLocalDescription(pc, offer);
+            publishDirectPeerSignal(peerId, 'offer', { sdp: localOfferDesc });
         } catch (e) {
         } finally {
             session.makingOffer = false;
@@ -1887,17 +2203,17 @@
                         await pc.setLocalDescription({ type: 'rollback' });
                     } catch (e) {}
                 }
-                await pc.setRemoteDescription(new RTCSessionDescription(data.sdp));
+                await setLowLatencyRemoteDescription(pc, data.sdp);
                 await flushPendingIce(peerId, pc);
                 const answer = await pc.createAnswer();
-                await pc.setLocalDescription(answer);
-                publishDirectPeerSignal(peerId, 'answer', { sdp: pc.localDescription });
+                const localAnswerDesc = await setLowLatencyLocalDescription(pc, answer);
+                publishDirectPeerSignal(peerId, 'answer', { sdp: localAnswerDesc });
                 renderGroupCallUI();
             } else if (data.type === 'answer' && data.sdp) {
                 // ต้องปลด ignoreOffer เป็น false ทันทีที่ได้รับ Answer เพื่อไม่ให้ทิ้ง ICE Candidates ของอีกฝั่ง
                 session.ignoreOffer = false;
                 if (pc.signalingState === 'have-local-offer') {
-                    await pc.setRemoteDescription(new RTCSessionDescription(data.sdp));
+                    await setLowLatencyRemoteDescription(pc, data.sdp);
                     await flushPendingIce(peerId, pc);
                     renderGroupCallUI();
                 }
@@ -1928,6 +2244,7 @@
             peerSessions.delete(peerId);
         }
         pendingIceQueues.delete(peerId);
+        stopScheduledRelayNodesForPeer(peerId);
         remoteRelayPlayHeads.delete(peerId);
         const spTimer = remoteSpeakingTimers.get(peerId);
         if (spTimer) {
@@ -1947,10 +2264,74 @@
     // ========================================================================
     // 4. คำสั่งหลัก: ออนไลน์ / ออฟไลน์ / โทรกลุ่ม / รับสาย / ปิดไมค์ / วางสาย
     // ========================================================================
+    function handleCapturedMicSamples(inputData, inputSampleRate) {
+        if (!doesAnyInCallPeerNeedRelay()) {
+            if (audioRelaySampleCarry.length) audioRelaySampleCarry = [];
+            return;
+        }
+        if (!inputData || !inputData.length) return;
+
+        let sqSum = 0;
+        const step = inputData.length >= 64 ? 2 : 1;
+        let count = 0;
+        for (let i = 0; i < inputData.length; i += step) {
+            const s = inputData[i];
+            sqSum += s * s;
+            count++;
+        }
+        const rms = Math.sqrt(sqSum / Math.max(1, count));
+        const nowMs = Date.now();
+        if (rms > 0.004 || isSelfSpeaking) {
+            audioRelayLastVoiceMs = nowMs;
+        }
+        if (nowMs - audioRelayLastVoiceMs > 420) {
+            if (audioRelaySampleCarry.length) audioRelaySampleCarry = [];
+            return;
+        }
+
+        const downsampled = downsampleFloat32ToInt16(inputData, inputSampleRate || 48000, AUDIO_RELAY_SAMPLE_RATE);
+        for (let i = 0; i < downsampled.length; i++) {
+            audioRelaySampleCarry.push(downsampled[i]);
+        }
+
+        while (audioRelaySampleCarry.length >= AUDIO_RELAY_FRAME_SAMPLES) {
+            const chunkArr = Int16Array.from(audioRelaySampleCarry.splice(0, AUDIO_RELAY_FRAME_SAMPLES));
+            const adpcmBytes = encodeImaAdpcmBytes(chunkArr, audioRelayEncState);
+            if (adpcmBytes.length > 4) {
+                publishAudioRelayFrame(uint8ToBase64(adpcmBytes), AUDIO_RELAY_SAMPLE_RATE);
+            }
+        }
+    }
+
+    function attachScriptProcessorCaptureFallback(ctx, feedNode) {
+        if (typeof ctx.createScriptProcessor !== 'function') return false;
+        try {
+            const proc = ctx.createScriptProcessor(SCRIPT_PROCESSOR_FALLBACK_SAMPLES, 1, 1);
+            const zeroGain = ctx.createGain();
+            zeroGain.gain.value = 0;
+            feedNode.connect(proc);
+            proc.connect(zeroGain);
+            zeroGain.connect(ctx.destination);
+            audioRelayProcessor = proc;
+            audioRelaySilentGain = zeroGain;
+            activeCaptureEngine = 'scriptprocessor-1024';
+
+            proc.onaudioprocess = (ev) => {
+                const inputData = ev.inputBuffer ? ev.inputBuffer.getChannelData(0) : null;
+                handleCapturedMicSamples(inputData, ctx.sampleRate || 48000);
+            };
+            return true;
+        } catch (e) {
+            return false;
+        }
+    }
+
     function startMicVoiceActivityMonitor(stream) {
         stopMicVoiceActivityMonitor();
         const ctx = ensureAudioContextUnlocked();
         if (!ctx || !stream || !stream.getAudioTracks().length) return;
+        const myMicEpoch = ++micMonitorEpoch;
+
         try {
             const src = ctx.createMediaStreamSource(stream);
             const analyser = ctx.createAnalyser();
@@ -1958,67 +2339,66 @@
             src.connect(analyser);
             micAnalyserSource = src;
 
-            // ติดตั้งตัวส่งเสียงสำรองผ่าน WSS (12kHz IMA-ADPCM) ซึ่งทำงานเฉพาะตอนที่ WebRTC ติดบล็อก NAT 4G/5G เท่านั้น
-            if (typeof ctx.createScriptProcessor === 'function') {
-                audioRelaySampleCarry = [];
-                audioRelayLastVoiceMs = 0;
-                audioRelayEncState = { predictor: 0, stepIndex: 0 };
+            audioRelaySampleCarry = [];
+            audioRelayLastVoiceMs = 0;
+            audioRelayEncState = { predictor: 0, stepIndex: 0 };
 
-                let feedNode = src;
-                if (typeof ctx.createBiquadFilter === 'function') {
-                    const hp = ctx.createBiquadFilter();
-                    hp.type = 'highpass';
-                    hp.frequency.value = 100;
-                    src.connect(hp);
-                    audioRelayFilter = hp;
-                    feedNode = hp;
-                }
+            let feedNode = src;
+            if (typeof ctx.createBiquadFilter === 'function') {
+                const hp = ctx.createBiquadFilter();
+                hp.type = 'highpass';
+                hp.frequency.value = 100;
+                src.connect(hp);
+                audioRelayFilter = hp;
+                feedNode = hp;
+            }
 
-                const proc = ctx.createScriptProcessor(4096, 1, 1);
+            // ติดตั้งตัวดักไมค์ความหน่วงต่ำด้วย AudioWorklet (ก้อนย่อย ~10.7ms นอก Main Thread + แพ็กส่งทุก 60ms) พร้อมถอยกลับสู่ ScriptProcessor(1024) อัตโนมัติ
+            const connectWorkletNodeSync = () => {
+                const workletNode = new AudioWorkletNode(ctx, AUDIO_WORKLET_PROCESSOR_NAME, {
+                    numberOfInputs: 1,
+                    numberOfOutputs: 1,
+                    outputChannelCount: [1],
+                    channelCount: 1
+                });
                 const zeroGain = ctx.createGain();
                 zeroGain.gain.value = 0;
-                feedNode.connect(proc);
-                proc.connect(zeroGain);
-                zeroGain.connect(ctx.destination);
-                audioRelayProcessor = proc;
-                audioRelaySilentGain = zeroGain;
-
-                proc.onaudioprocess = (ev) => {
-                    if (!doesAnyInCallPeerNeedRelay()) {
-                        if (audioRelaySampleCarry.length) audioRelaySampleCarry = [];
-                        return;
-                    }
-                    const inputData = ev.inputBuffer.getChannelData(0);
-                    if (!inputData || !inputData.length) return;
-
-                    let sqSum = 0;
-                    for (let i = 0; i < inputData.length; i += 2) {
-                        const s = inputData[i];
-                        sqSum += s * s;
-                    }
-                    const rms = Math.sqrt(sqSum / Math.max(1, inputData.length >> 1));
-                    const nowMs = Date.now();
-                    if (rms > 0.004 || isSelfSpeaking) {
-                        audioRelayLastVoiceMs = nowMs;
-                    }
-                    if (nowMs - audioRelayLastVoiceMs > 500) {
-                        if (audioRelaySampleCarry.length) audioRelaySampleCarry = [];
-                        return;
-                    }
-
-                    const downsampled = downsampleFloat32ToInt16(inputData, ctx.sampleRate || 48000, AUDIO_RELAY_SAMPLE_RATE);
-                    for (let i = 0; i < downsampled.length; i++) {
-                        audioRelaySampleCarry.push(downsampled[i]);
-                    }
-
-                    while (audioRelaySampleCarry.length >= AUDIO_RELAY_FRAME_SAMPLES) {
-                        const chunkArr = Int16Array.from(audioRelaySampleCarry.splice(0, AUDIO_RELAY_FRAME_SAMPLES));
-                        const adpcmBytes = encodeImaAdpcmBytes(chunkArr, audioRelayEncState);
-                        if (adpcmBytes.length > 4) {
-                            publishAudioRelayFrame(uint8ToBase64(adpcmBytes), AUDIO_RELAY_SAMPLE_RATE);
-                        }
+                workletNode.port.onmessage = (ev) => {
+                    if (myMicEpoch !== micMonitorEpoch) return;
+                    const chunk = ev && ev.data;
+                    if (chunk && chunk.length) {
+                        handleCapturedMicSamples(chunk, ctx.sampleRate || 48000);
                     }
                 };
+                feedNode.connect(workletNode);
+                workletNode.connect(zeroGain);
+                zeroGain.connect(ctx.destination);
+                audioRelayWorkletNode = workletNode;
+                audioRelaySilentGain = zeroGain;
+                activeCaptureEngine = 'audioworklet';
+            };
+
+            if (registeredWorkletContexts && registeredWorkletContexts.has(ctx) && typeof AudioWorkletNode !== 'undefined') {
+                try {
+                    connectWorkletNodeSync();
+                } catch (e) {
+                    attachScriptProcessorCaptureFallback(ctx, feedNode);
+                }
+            } else {
+                ensureCaptureWorkletModule(ctx).then((ready) => {
+                    if (myMicEpoch !== micMonitorEpoch || !inCall || micAnalyserSource !== src) return;
+                    if (ready) {
+                        try {
+                            connectWorkletNodeSync();
+                            return;
+                        } catch (e) {}
+                    }
+                    attachScriptProcessorCaptureFallback(ctx, feedNode);
+                }).catch(() => {
+                    if (myMicEpoch === micMonitorEpoch && inCall && micAnalyserSource === src) {
+                        attachScriptProcessorCaptureFallback(ctx, feedNode);
+                    }
+                });
             }
 
             const bins = new Uint8Array(analyser.frequencyBinCount);
@@ -2040,14 +2420,24 @@
                     publishRoomSignal('presence');
                     renderGroupCallUI();
                 }
-            }, 400);
+            }, 320);
         } catch (e) {}
     }
 
     function stopMicVoiceActivityMonitor() {
+        micMonitorEpoch++;
+        activeCaptureEngine = 'idle';
         if (micAnalyserTimer) {
             clearInterval(micAnalyserTimer);
             micAnalyserTimer = null;
+        }
+        if (audioRelayWorkletNode) {
+            try {
+                audioRelayWorkletNode.port.onmessage = null;
+                audioRelayWorkletNode.port.postMessage({ cmd: 'stop' });
+            } catch (e) {}
+            try { audioRelayWorkletNode.disconnect(); } catch (e) {}
+            audioRelayWorkletNode = null;
         }
         if (audioRelayProcessor) {
             try {
@@ -2289,7 +2679,7 @@
         peerMaxPresenceSeq.clear();
         seenMessageIds.clear();
         seenAudioPacketIds.clear();
-        remoteRelayPlayHeads.clear();
+        clearAllScheduledRelayNodes();
         activeConnectedBranch = '';
         activeLogicalRoomKey = '';
         activeRoomKey = '';
@@ -2332,7 +2722,9 @@
                             echoCancellation: true,
                             noiseSuppression: true,
                             autoGainControl: true,
-                            channelCount: 1
+                            channelCount: { ideal: 1 },
+                            sampleRate: { ideal: 48000 },
+                            latency: { ideal: 0.01 }
                         },
                         video: false
                     });
@@ -2448,7 +2840,7 @@
 
         Array.from(peerSessions.keys()).forEach(closePeerSession);
         peerRetryCounts.clear();
-        remoteRelayPlayHeads.clear();
+        clearAllScheduledRelayNodes();
         seenAudioPacketIds.clear();
         for (const tm of remoteSpeakingTimers.values()) clearTimeout(tm);
         remoteSpeakingTimers.clear();
@@ -3006,6 +3398,21 @@
                 signalTopic: activeMqttSignalTopic || '',
                 directTopic: activeMqttDirectTopic || '',
                 audioTopic: activeMqttAudioTopic || ''
+            },
+            audioLatencyProfile: {
+                contextLatencyHint: 'interactive',
+                contextBaseLatencyMs: sharedAudioCtx && typeof sharedAudioCtx.baseLatency === 'number'
+                    ? Math.round(sharedAudioCtx.baseLatency * 10000) / 10
+                    : null,
+                workletReady: Boolean(sharedAudioCtx && registeredWorkletContexts && registeredWorkletContexts.has(sharedAudioCtx)),
+                captureEngine: activeCaptureEngine,
+                scriptProcessorFallbackSamples: SCRIPT_PROCESSOR_FALLBACK_SAMPLES,
+                relayFrameSamples: AUDIO_RELAY_FRAME_SAMPLES,
+                relayFrameMs: Math.round((AUDIO_RELAY_FRAME_SAMPLES / AUDIO_RELAY_SAMPLE_RATE) * 1000),
+                relayInitialLeadMs: Math.round(RELAY_INITIAL_JITTER_SEC * 1000),
+                relayMaxQueueMs: Math.round(RELAY_MAX_QUEUE_SEC * 1000),
+                webrtcPlayoutDelayHintMs: Math.round(WEBRTC_PLAYOUT_DELAY_HINT_SEC * 1000),
+                opusPtimeMs: OPUS_TARGET_PTIME_MS
             },
             rejectedPackets: rejectedCryptoPacketCount,
             lastError: lastCryptoStatusError || ''
