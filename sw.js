@@ -12,7 +12,7 @@
 //   8) Legacy Opaque Poison Filter During Version-Upgrade Install Fallback
 //   9) Full FCM snake_case (fcm_options.link) Support & Sanitized Non-Empty Push Tag
 // ============================================================================
-const CACHE_NAME = 'pea-smart-tools-v225';
+const CACHE_NAME = 'pea-smart-tools-v227';
 const TILE_CACHE_NAME = 'pea-map-tiles-v2';
 const FONT_CACHE_NAME = 'pea-fonts-v1';
 
@@ -43,6 +43,7 @@ const APP_SHELL_ASSETS = [
     './pm-calendar.js',
     './pm-push.js',
     './pea-live-voice.js',
+    './pea-group-call.js',
     './manifest.json',
     './manifest-main.json',
     './icon-main-192.png',
@@ -81,7 +82,8 @@ const REQUIRED_LOCAL_SHELL = new Set([
     './scada-tie-advisor.js',
     './pm-calendar.js',
     './pm-push.js',
-    './pea-live-voice.js'
+    './pea-live-voice.js',
+    './pea-group-call.js'
 ]);
 
 const STATIC_CDN_HOSTS = [
@@ -293,7 +295,7 @@ function isValidShellPayload(pathname, res, buf, destination = '') {
     if (isMainHtml || isOutageHtml || isMeterHtml || isTxLoadHtml) {
         try {
             const text = new TextDecoder('utf-8').decode(buf);
-            if (isMainHtml && !/(?:pea-idb-store|shared-core|main-app|tech-jobs|scada-engine|scada-fault-locator|scada-tie-advisor|pm-calendar|pea-live-voice)\.js/i.test(text)) {
+            if (isMainHtml && !/(?:pea-idb-store|shared-core|main-app|tech-jobs|scada-engine|scada-fault-locator|scada-tie-advisor|pm-calendar|pea-live-voice|pea-group-call)\.js/i.test(text)) {
                 return false;
             }
             if (isOutageHtml && !text.includes('outageRadarMap')) return false;
@@ -561,8 +563,8 @@ self.addEventListener('fetch', (event) => {
     if (!url.protocol.startsWith('http')) return;
     if (/\/sw\.js$/i.test(url.pathname)) return;
     if (BYPASS_HOSTS.some((host) => url.hostname === host || url.hostname.endsWith('.' + host))) return;
-    // ข้ามคำขอ API ไดนามิกบนโดเมนเดียวกัน และลิงก์เช็กเน็ตของ gstatic
-    if (url.searchParams.has('action') || /\/api(?:\/|$)/i.test(url.pathname)) return;
+    // ข้ามคำขอ API / WebSocket ไดนามิกบนโดเมนเดียวกัน และลิงก์เช็กเน็ตของ gstatic
+    if (url.searchParams.has('action') || /\/(?:api|ws)(?:\/|$)/i.test(url.pathname)) return;
     if (url.hostname === 'www.gstatic.com' && !/^\/firebasejs\//i.test(url.pathname)) return;
 
     // ------------------------------------------------------------------------
