@@ -12,7 +12,7 @@
 //   8) Legacy Opaque Poison Filter During Version-Upgrade Install Fallback
 //   9) Full FCM snake_case (fcm_options.link) Support & Sanitized Non-Empty Push Tag
 // ============================================================================
-const CACHE_NAME = 'pea-smart-tools-v222';
+const CACHE_NAME = 'pea-smart-tools-v224';
 const TILE_CACHE_NAME = 'pea-map-tiles-v2';
 const FONT_CACHE_NAME = 'pea-fonts-v1';
 
@@ -741,7 +741,10 @@ self.addEventListener('fetch', (event) => {
                             return cachedFallback || (req.mode === 'navigate' ? buildOfflineFallbackResponse() : Response.error());
                         }
                         if (req.mode === 'navigate' && resUrlObj.pathname !== verifyPathname) {
-                            return Response.redirect(resUrlObj.href, 302);
+                            const redirectHref = (!resUrlObj.search && url.search)
+                                ? (resUrlObj.origin + resUrlObj.pathname + url.search)
+                                : resUrlObj.href;
+                            return Response.redirect(redirectHref, 302);
                         }
                     }
 
