@@ -15,9 +15,9 @@
     <meta name="application-name" content="ระบบงานไฟฟ้า">
     <meta name="theme-color" content="#1e3a8a">
 
-    <link id="favIconPng" rel="icon" type="image/png" sizes="192x192" href="./icon-main-192.png?v=225">
-    <link id="appleTouchIconPng" rel="apple-touch-icon" sizes="192x192" href="./icon-main-maskable-192.png?v=225">
-    <link id="webManifestLink" rel="manifest" href="./manifest-main.json?v=225">
+    <link id="favIconPng" rel="icon" type="image/png" sizes="192x192" href="./icon-main-192.png?v=227">
+    <link id="appleTouchIconPng" rel="apple-touch-icon" sizes="192x192" href="./icon-main-maskable-192.png?v=227">
+    <link id="webManifestLink" rel="manifest" href="./manifest-main.json?v=227">
     <script src="https://cdn.tailwindcss.com"></script>
     <link href="https://fonts.googleapis.com/css2?family=Prompt:wght@300;400;500;600;700&display=swap" rel="stylesheet">
     <script src="https://cdn.jsdelivr.net/npm/sortablejs@latest/Sortable.min.js"></script>
@@ -345,6 +345,7 @@
                 <div class="flex flex-wrap gap-2.5 text-[11px] font-semibold text-slate-600">
                     <button type="button" onclick="openScadaDiagramWorkspace()" class="flex items-center gap-1 bg-teal-600 hover:bg-teal-700 text-white px-3 py-1.5 rounded-lg shadow-sm transition">⚡ เปิดผังวงจร SCADA</button>
                     <button type="button" onclick="if(typeof openPmCalendarModal==='function') openPmCalendarModal()" class="flex items-center gap-1 bg-indigo-600 hover:bg-indigo-700 text-white px-3 py-1.5 rounded-lg shadow-sm transition">📅 ปฏิทินแผน PM</button>
+                    <button type="button" id="peaGroupCallLeftHeroBtn" onclick="if(typeof openPeaGroupCallModal==='function') openPeaGroupCallModal()" class="flex items-center gap-1 bg-sky-600 hover:bg-sky-700 text-white px-3 py-1.5 rounded-lg shadow-sm transition">📞 โทรกลุ่ม</button>
                     <button type="button" onclick="openLeftWebBrowser()" class="flex items-center gap-1 bg-blue-600 hover:bg-blue-700 text-white px-3 py-1.5 rounded-lg shadow-sm transition">🌐 เปิดเว็บฝั่งซ้าย</button>
                 </div>
             </div>
@@ -403,6 +404,7 @@
                         <button type="button" id="adminUserManageBtn" onclick="openUserManageModal()" class="hidden bg-amber-500/90 hover:bg-amber-600 text-white px-2.5 py-1.5 rounded-xl text-xs transition shadow-sm items-center gap-1 font-semibold">👤 <span>ผู้ใช้</span></button>
                         <a href="page2.html" class="bg-teal-500/90 hover:bg-teal-600 text-white px-2.5 py-1.5 rounded-xl text-xs transition shadow-sm flex items-center gap-1 font-semibold">🛠️ <span>หน้าช่าง</span></a>
                         <a href="tx-load-form.html" class="bg-emerald-500/90 hover:bg-emerald-600 text-white px-2.5 py-1.5 rounded-xl text-xs transition shadow-sm flex items-center gap-1 font-semibold">📊 <span>วัดโหลด</span></a>
+                        <button type="button" id="peaGroupCallMainBtn" onclick="if(typeof openPeaGroupCallModal==='function') openPeaGroupCallModal()" class="bg-sky-600/95 hover:bg-sky-500 text-white px-2.5 py-1.5 rounded-xl text-xs font-bold transition shadow-sm flex items-center gap-1 border border-sky-300/45 whitespace-nowrap shrink-0">📞 <span>โทรกลุ่ม</span></button>
                         <button type="button" id="pmMainHeaderBtn" onclick="if(typeof openPmCalendarModal==='function') openPmCalendarModal()" class="bg-indigo-500/95 hover:bg-indigo-600 text-white px-2.5 py-1.5 rounded-xl text-xs transition shadow-sm flex items-center gap-1 font-semibold border border-indigo-300/50">📅 <span>ปฏิทินแผน PM</span><span id="pmMainAlertCountBadge" class="hidden bg-rose-500 text-white text-[10px] font-extrabold px-1.5 rounded-full">0</span></button>
                         <button type="button" onclick="openBackupModal()" class="bg-white/20 hover:bg-white/30 text-white px-2.5 py-1.5 rounded-xl text-xs transition shadow-sm flex items-center gap-1 font-semibold">💾 <span>สำรอง</span></button>
                         <button type="button" onclick="handleLogout()" class="bg-rose-500/90 hover:bg-rose-600 text-white px-2.5 py-1.5 rounded-xl text-xs transition shadow-sm flex items-center gap-1 font-semibold">🚪 <span>ออก</span></button>
@@ -904,14 +906,15 @@
 
     <!-- 📦 โหลด MQTT, IndexedDB Engine และโมดูลระบบตามลำดับ (สำหรับหน้าหลัก index.html) -->
     <script src="https://cdn.jsdelivr.net/npm/mqtt@5.3.4/dist/mqtt.min.js"></script>
-    <script src="pea-idb-store.js?v=225"></script>
-    <script src="shared-core.js?v=225"></script>
-    <script src="main-app.js?v=225"></script>
-    <script src="pm-calendar.js?v=225"></script>
-    <script src="scada-fault-locator.js?v=225"></script>
-    <script src="scada-tie-advisor.js?v=225"></script>
-    <script src="pm-push.js?v=225"></script>
-    <script src="pea-live-voice.js?v=225"></script>
+    <script src="pea-idb-store.js?v=227"></script>
+    <script src="shared-core.js?v=227"></script>
+    <script src="main-app.js?v=227"></script>
+    <script src="pm-calendar.js?v=227"></script>
+    <script src="scada-fault-locator.js?v=227"></script>
+    <script src="scada-tie-advisor.js?v=227"></script>
+    <script src="pm-push.js?v=227"></script>
+    <script src="pea-live-voice.js?v=227"></script>
+    <script src="pea-group-call.js?v=227"></script>
 
     <!-- 🛡️ ระบบเฟดปิดหน้าเปิดตัวสายฟ้าสีทองอัตโนมัติ + ป้องกันลูกกลิ้งเมาส์เพี้ยน + ลงทะเบียน SW -->
     <script>
@@ -1004,8 +1007,8 @@
                     if (!hadSwController || isSwReloading) return;
                     const tag = (document.activeElement && document.activeElement.tagName) || '';
                     const hasOpenModalOrDock = Boolean(document.querySelector(
-                        '#leftBrowserDock:not(.hidden), #stationModal:not(.hidden), #issueModal:not(.hidden), #tambonModal:not(.hidden), #apiKeyModal:not(.hidden), #meterLinkModal:not(.hidden), #backupModal:not(.hidden), #caModal:not(.hidden), #stripWordsModal:not(.hidden), #scadaCadImportModal:not(.hidden), #userManageModal:not(.hidden), #onlineUsersModal:not(.hidden), #pmCalendarModal:not(.hidden), #pmPlanFormModal:not(.hidden), #pmSimReturnFloatingBar:not(.hidden), #pmFallbackPromptModal:not(.hidden), #pmAlertPopupModal:not(.hidden), #pmPublicAnnounceModal:not(.hidden), #pmLiveRadarStatusModal:not(.hidden), #pmLineSummaryModal:not(.hidden), #pmLineShareReadyModal:not(.hidden), #pmAiKeyConfigModal:not(.hidden), #pmPhotoLightboxModal:not(.hidden), #peaLivePublicRadarModal:not(.hidden), #peaVoiceSubToolModal:not(.hidden), #peaVoiceExpandedCard:not(.hidden), #peaVoiceMiniStopBtn:not(.hidden), #peaVoiceScreenSharePreviewWrap:not(.hidden)'
-                    ));
+                        '#leftBrowserDock:not(.hidden), #stationModal:not(.hidden), #issueModal:not(.hidden), #tambonModal:not(.hidden), #apiKeyModal:not(.hidden), #meterLinkModal:not(.hidden), #backupModal:not(.hidden), #caModal:not(.hidden), #stripWordsModal:not(.hidden), #scadaCadImportModal:not(.hidden), #userManageModal:not(.hidden), #onlineUsersModal:not(.hidden), #pmCalendarModal:not(.hidden), #pmPlanFormModal:not(.hidden), #pmSimReturnFloatingBar:not(.hidden), #pmFallbackPromptModal:not(.hidden), #pmAlertPopupModal:not(.hidden), #pmPublicAnnounceModal:not(.hidden), #pmLiveRadarStatusModal:not(.hidden), #pmLineSummaryModal:not(.hidden), #pmLineShareReadyModal:not(.hidden), #pmAiKeyConfigModal:not(.hidden), #pmPhotoLightboxModal:not(.hidden), #peaLivePublicRadarModal:not(.hidden), #peaVoiceSubToolModal:not(.hidden), #peaVoiceExpandedCard:not(.hidden), #peaVoiceMiniStopBtn:not(.hidden), #peaVoiceScreenSharePreviewWrap:not(.hidden), #peaGroupCallModal:not(.hidden), #peaGroupCallFloatingBar:not(.hidden), #peaGroupCallRingBanner:not(.hidden)'
+                    )) || Boolean(window.__peaGroupCallState && (window.__peaGroupCallState.isOnline || window.__peaGroupCallState.inCall || window.__peaGroupCallState.isJoiningCall || window.__peaGroupCallState.isRinging));
                     const hasUnsavedFormDraft = [
                         'currA', 'currB', 'currC', 'currG', 'tab1QuickFaultAmpInput', 'tab1QuickFaultKmInput',
                         'deviceInput', 'disconnectDeviceInput', 'reporterInput', 'gpsInput',
