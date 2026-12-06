@@ -1057,8 +1057,9 @@
         const grp = normPmGrp(raw.ownerGroup || 'กฟส.บึง');
         if (raw.pmDeleted) return { id: raw.id, ownerGroup: grp, pmDeleted: true, updatedAt: raw.updatedAt };
         const expCoord = normalizeValidPmLatLonPairSync(raw.lat, raw.lon);
-        const lat = expCoord ? expCoord.lat : null;
-        const lon = expCoord ? expCoord.lon : null;
+        const hasCoord = Boolean(expCoord);
+        const lat = hasCoord ? expCoord.lat : null;
+        const lon = hasCoord ? expCoord.lon : null;
         const cTimes = normalizeCustomTimesArray(raw.customAlertTimes || []);
         const photoIds = normalizePmPhotoIds(raw);
         const oz = normalizePmOutageZone(raw.oz);
@@ -1128,7 +1129,8 @@
         if (!Array.isArray(rawArr)) return [];
         const now = Date.now(), byId = new Map();
         rawArr.forEach(rawItem => {
-            const item = expandPlanDefaults(rawItem);
+            let item = null;
+            try { item = expandPlanDefaults(rawItem); } catch (e) { item = null; }
             if (!item) return;
             const updMs = new Date(item.updatedAt || 0).getTime() || 0;
             if (item.pmDeleted && updMs > 0 && (now - updMs > MAX_TOMBSTONE_AGE_MS)) return;
@@ -1255,12 +1257,13 @@
             });
         }
 
+        const fallbackLocMap = safeGetLocMap() || {};
         const fallbackIso = new Date().toISOString();
         groups.forEach(grp => {
             if (!grp) return;
             const shardKey = PM_LOC_PREFIX + grp;
-            const exShard = locMap[shardKey];
-            const combinedShard = { ...(exShard?.pmPlansMap || {}) };
+            const exShard = locMap[shardKey] || fallbackLocMap[shardKey];
+            const combinedShard = { ...(fallbackLocMap[shardKey]?.pmPlansMap || {}), ...(locMap[shardKey]?.pmPlansMap || {}) };
 
             pmPlans.forEach(p => {
                 if (!p?.id || normPmGrp(p.ownerGroup || 'กฟส.บึง') !== grp) return;
@@ -1273,7 +1276,7 @@
             });
 
             const trimmedEntries = selectPrioritizedCloudEntries(Object.entries(combinedShard), grp);
-            if (trimmedEntries.length === 0 && !exShard && !explicitTargetGrp) return;
+            if (trimmedEntries.length === 0 && !exShard && !hasPendingPmCloudSync) return;
 
             const nextPlansMap = Object.fromEntries(trimmedEntries);
             const prevMapSig = JSON.stringify(exShard?.pmPlansMap || {});
@@ -1425,7 +1428,8 @@
                             attachedGroup = effGrp;
                         } else if (bodyObj.action === 'patchDelta') {
                             const hasExistingLocMap = Boolean(bodyObj.techLocDelta && bodyObj.techLocDelta.techLocations && typeof bodyObj.techLocDelta.techLocations === 'object');
-                            if (hasExistingLocMap) {
+                            const deltaHasPmKey = hasExistingLocMap && Object.keys(bodyObj.techLocDelta.techLocations).some(k => k.startsWith(PM_LOC_PREFIX));
+                            if (hasExistingLocMap && (deltaHasPmKey || (hasPendingPmCloudSync && (!effGrp || !pendingTouchedGroupsSet.size || pendingTouchedGroupsSet.has(effGrp))))) {
                                 bodyObj.techLocDelta.techLocations = writePmShardsIntoLocMap(bodyObj.techLocDelta.techLocations, effGrp || null);
                                 const nextBodyStr = JSON.stringify(bodyObj);
                                 init = { ...init, body: nextBodyStr, ...(init.keepalive && new Blob([nextBodyStr]).size > 55000 ? { keepalive: false } : {}) };
