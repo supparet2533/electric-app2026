@@ -13,7 +13,7 @@
     <meta property="og:locale" content="th_TH">
     <meta id="ogTitleMeta" property="og:title" content="📡 เรดาร์ตรวจสอบพื้นที่แผนดับไฟล่วงหน้า — กฟภ.">
     <meta id="ogDescMeta" property="og:description" content="แตะตรวจเช็กพิกัดบ้านของคุณด้วย GPS หรือพิมพ์ชื่อหมู่บ้าน/ซอย เพื่อดูขอบเขตและช่วงเวลาแผนดับไฟปฏิบัติงานล่วงหน้าบนแผนที่ดาวเทียม">
-    <meta property="og:image" content="./icon-main-512.png?v=222">
+    <meta property="og:image" content="./icon-main-512.png?v=224">
     <meta property="og:image:type" content="image/png">
     <meta property="og:image:width" content="512">
     <meta property="og:image:height" content="512">
@@ -21,10 +21,10 @@
     <meta name="twitter:card" content="summary">
     <meta id="twTitleMeta" name="twitter:title" content="📡 เรดาร์ตรวจสอบพื้นที่แผนดับไฟล่วงหน้า — กฟภ.">
     <meta name="twitter:description" content="แตะตรวจเช็กพิกัดบ้านของคุณด้วย GPS หรือพิมพ์ชื่อหมู่บ้าน/ซอย เพื่อดูขอบเขตและช่วงเวลาแผนดับไฟปฏิบัติงานล่วงหน้าบนแผนที่ดาวเทียม">
-    <meta name="twitter:image" content="./icon-main-512.png?v=222">
+    <meta name="twitter:image" content="./icon-main-512.png?v=224">
 
-    <link rel="icon" type="image/png" sizes="192x192" href="./icon-main-192.png?v=222">
-    <link rel="apple-touch-icon" sizes="192x192" href="./icon-main-maskable-192.png?v=222">
+    <link rel="icon" type="image/png" sizes="192x192" href="./icon-main-192.png?v=224">
+    <link rel="apple-touch-icon" sizes="192x192" href="./icon-main-maskable-192.png?v=224">
     <script type="application/ld+json">
     {
       "@context": "https://schema.org",
@@ -139,7 +139,7 @@
         หมายเหตุ: เวลาจ่ายไฟอาจเร็วหรือช้ากว่ากำหนดขึ้นอยู่กับสภาพหน้างานและความปลอดภัยของระบบไฟฟ้า
     </footer>
 
-    <script src="pea-idb-store.js?v=222"></script>
+    <script src="pea-idb-store.js?v=224"></script>
     <script>
         // รองรับทั้ง Server Proxy (/api/public-radar) และการดึงตรงจาก Google Apps Script (สำหรับ GitHub Pages / Static Host / LINE In-App Browser)
         const PUBLIC_RADAR_PROXY_URL = './api/public-radar';
@@ -1040,13 +1040,42 @@
             if (z.t === 'p' && Array.isArray(z.p) && z.p.length >= 3) {
                 let sumLat = 0, sumLon = 0;
                 z.p.forEach(pt => { sumLat += Number(pt[0]); sumLon += Number(pt[1]); });
-                return [sumLat / z.p.length, sumLon / z.p.length];
+                const cenLat = sumLat / z.p.length, cenLon = sumLon / z.p.length;
+                if (typeof isPointInPoly === 'function' && !isPointInPoly(cenLat, cenLon, z.p)) {
+                    let bestPt = null, bestSq = Infinity;
+                    for (let i = 0; i < z.p.length; i++) {
+                        for (let j = i + 1; j < z.p.length; j++) {
+                            const midLat = (Number(z.p[i][0]) + Number(z.p[j][0])) / 2;
+                            const midLon = (Number(z.p[i][1]) + Number(z.p[j][1])) / 2;
+                            if (isPointInPoly(midLat, midLon, z.p)) {
+                                const sq = (midLat - cenLat) * (midLat - cenLat) + (midLon - cenLon) * (midLon - cenLon);
+                                if (sq < bestSq) { bestSq = sq; bestPt = [midLat, midLon]; }
+                            }
+                        }
+                    }
+                    if (bestPt) return bestPt;
+                    for (let k = 0; k < z.p.length; k++) {
+                        const vLat = Number(z.p[k][0]), vLon = Number(z.p[k][1]);
+                        const sq = (vLat - cenLat) * (vLat - cenLat) + (vLon - cenLon) * (vLon - cenLon);
+                        if (sq < bestSq) { bestSq = sq; bestPt = [vLat, vLon]; }
+                    }
+                    if (bestPt) return bestPt;
+                }
+                return [cenLat, cenLon];
             }
             return null;
         }
 
         function renderRadarZonesAndList() {
             lastRenderedDayIso = getTodayIsoBkk();
+            let prevOpenPopupPlanId = '';
+            Object.keys(zoneLayersById || {}).forEach(pid => {
+                try {
+                    if (!prevOpenPopupPlanId && zoneLayersById[pid] && typeof zoneLayersById[pid].isPopupOpen === 'function' && zoneLayersById[pid].isPopupOpen()) {
+                        prevOpenPopupPlanId = pid;
+                    }
+                } catch (e) {}
+            });
             if (zonesLayer) zonesLayer.clearLayers();
             zoneLayersById = {};
             const validAll = allPlans.filter(p => calcDaysFromToday(p.date) >= 0 && p.zone);
@@ -1081,6 +1110,7 @@
                         // ปักหมุดสัญลักษณ์ ⚡ กลางพื้นที่ไฟดับเพื่อให้มองเห็นตำแหน่งชัดเจนทันทีแม้เปิดผ่านจอเล็กใน LINE
                         const centroid = getZoneCentroidLatLon(z);
                         if (centroid && !isNaN(centroid[0]) && !isNaN(centroid[1])) {
+                            lyr._safeAnchor = centroid;
                             const pinGlyph = th.isEndedToday ? '✓' : (th.state === 'delayed_live' ? '⏳' : '⚡');
                             const pinIcon = L.divIcon({
                                 className: '',
@@ -1089,13 +1119,24 @@
                                 iconAnchor: [13, 13]
                             });
                             const badgeMarker = L.marker(centroid, { icon: pinIcon, zIndexOffset: dLeft === 0 ? 700 : 600 });
-                            badgeMarker.on('click', () => { lyr.openPopup(); });
+                            badgeMarker.on('click', () => { lyr.openPopup(lyr._safeAnchor || undefined); });
                             badgeMarker.addTo(zonesLayer);
                         }
 
                         zoneLayersById[p.id] = lyr;
                     } catch (e) {}
                 });
+
+                if (prevOpenPopupPlanId && zoneLayersById[prevOpenPopupPlanId]) {
+                    try {
+                        const restoreLyr = zoneLayersById[prevOpenPopupPlanId];
+                        const pop = typeof restoreLyr.getPopup === 'function' ? restoreLyr.getPopup() : null;
+                        const prevAutoPan = pop && pop.options ? pop.options.autoPan : true;
+                        if (pop && pop.options) pop.options.autoPan = false;
+                        restoreLyr.openPopup(restoreLyr._safeAnchor || undefined);
+                        if (pop && pop.options) pop.options.autoPan = prevAutoPan;
+                    } catch (e) {}
+                }
             }
 
             const listEl = document.getElementById('outagePlanList');
@@ -1127,7 +1168,7 @@
             if (bounds && bounds.isValid()) {
                 map.fitBounds(bounds, { paddingTopLeft: [58, 44], paddingBottomRight: [48, 44], maxZoom: 16, animate: false });
             }
-            lyr.openPopup();
+            lyr.openPopup(lyr._safeAnchor || undefined);
         }
 
         function fitAllZonesOnMap() {
@@ -1340,12 +1381,15 @@
         }
 
         function normalizeThaiLatLonPair(valA, valB) {
-            let la = parseFloat(valA), lo = parseFloat(valB);
-            if (isNaN(la) || isNaN(lo)) return null;
-            if ((Math.abs(la) > 90 && Math.abs(lo) <= 90) || (la >= 95 && la <= 108 && lo >= 4 && lo <= 23)) {
+            if (valA === null || valA === undefined || valB === null || valB === undefined) return null;
+            const sA = String(valA).trim(), sB = String(valB).trim();
+            if (!sA || !sB) return null;
+            let la = parseFloat(sA), lo = parseFloat(sB);
+            if (!Number.isFinite(la) || !Number.isFinite(lo)) return null;
+            if ((Math.abs(la) > 90 && Math.abs(lo) <= 90 && Math.abs(la) <= 180) || (la >= 95 && la <= 108 && lo >= 4 && lo <= 23)) {
                 const t = la; la = lo; lo = t;
             }
-            if (Math.abs(la) > 90 || Math.abs(lo) > 180) return null;
+            if (Math.abs(la) > 90 || Math.abs(lo) > 180 || (la === 0 && lo === 0)) return null;
             return [la, lo];
         }
 
