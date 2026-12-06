@@ -13,7 +13,7 @@
     <meta property="og:locale" content="th_TH">
     <meta id="ogTitleMeta" property="og:title" content="📡 เรดาร์ตรวจสอบพื้นที่แผนดับไฟล่วงหน้า — กฟภ.">
     <meta id="ogDescMeta" property="og:description" content="แตะตรวจเช็กพิกัดบ้านของคุณด้วย GPS หรือพิมพ์ชื่อหมู่บ้าน/ซอย เพื่อดูขอบเขตและช่วงเวลาแผนดับไฟปฏิบัติงานล่วงหน้าบนแผนที่ดาวเทียม">
-    <meta property="og:image" content="./icon-main-512.png?v=225">
+    <meta property="og:image" content="./icon-main-512.png?v=227">
     <meta property="og:image:type" content="image/png">
     <meta property="og:image:width" content="512">
     <meta property="og:image:height" content="512">
@@ -21,10 +21,10 @@
     <meta name="twitter:card" content="summary">
     <meta id="twTitleMeta" name="twitter:title" content="📡 เรดาร์ตรวจสอบพื้นที่แผนดับไฟล่วงหน้า — กฟภ.">
     <meta name="twitter:description" content="แตะตรวจเช็กพิกัดบ้านของคุณด้วย GPS หรือพิมพ์ชื่อหมู่บ้าน/ซอย เพื่อดูขอบเขตและช่วงเวลาแผนดับไฟปฏิบัติงานล่วงหน้าบนแผนที่ดาวเทียม">
-    <meta name="twitter:image" content="./icon-main-512.png?v=225">
+    <meta name="twitter:image" content="./icon-main-512.png?v=227">
 
-    <link rel="icon" type="image/png" sizes="192x192" href="./icon-main-192.png?v=225">
-    <link rel="apple-touch-icon" sizes="192x192" href="./icon-main-maskable-192.png?v=225">
+    <link rel="icon" type="image/png" sizes="192x192" href="./icon-main-192.png?v=227">
+    <link rel="apple-touch-icon" sizes="192x192" href="./icon-main-maskable-192.png?v=227">
     <script type="application/ld+json">
     {
       "@context": "https://schema.org",
@@ -139,7 +139,7 @@
         หมายเหตุ: เวลาจ่ายไฟอาจเร็วหรือช้ากว่ากำหนดขึ้นอยู่กับสภาพหน้างานและความปลอดภัยของระบบไฟฟ้า
     </footer>
 
-    <script src="pea-idb-store.js?v=225"></script>
+    <script src="pea-idb-store.js?v=227"></script>
     <script>
         // รองรับทั้ง Server Proxy (/api/public-radar) และการดึงตรงจาก Google Apps Script (สำหรับ GitHub Pages / Static Host / LINE In-App Browser)
         const PUBLIC_RADAR_PROXY_URL = './api/public-radar';
@@ -164,6 +164,9 @@
         let map = null, zonesLayer = null, userMarker = null;
         let zoneLayersById = {};
         let lastCheckedLatLon = null;
+        let lastCheckedPlaceLabel = '';
+        let activeResultMode = '';
+        let lastMatchedPlaceQuery = '';
         let currentLoadSeq = 0;
         let lastRenderedDayIso = '';
         let lastSuccessLoadMs = 0;
@@ -1201,12 +1204,18 @@
             }
         }
 
-        function inspectUserCoordinate(lat, lon, flyToPoint = true, openPinPopup = true, placeLabel = '', gpsAccuracyNote = '') {
+        function inspectUserCoordinate(lat, lon, flyToPoint = true, openPinPopup = true, placeLabel = null, gpsAccuracyNote = '') {
             const numLat = Number(lat), numLon = Number(lon);
             if (isNaN(numLat) || isNaN(numLon) || Math.abs(numLat) > 90 || Math.abs(numLon) > 180) return;
             lastCheckedLatLon = [numLat, numLon];
+            if (placeLabel !== null && placeLabel !== undefined) {
+                lastCheckedPlaceLabel = String(placeLabel).trim();
+            }
+            activeResultMode = 'coord';
+            const effectiveLabel = lastCheckedPlaceLabel;
             const coordTxt = `${numLat.toFixed(5)}, ${numLon.toFixed(5)}`;
-            const targetNameTxt = placeLabel ? `${placeLabel} (${coordTxt})` : `พิกัด (${coordTxt})`;
+            const targetNameTxt = effectiveLabel ? `${effectiveLabel} (${coordTxt})` : `พิกัด (${coordTxt})`;
+            placeLabel = effectiveLabel;
             const accNoteHtml = gpsAccuracyNote
                 ? `<div class="text-[11px] font-semibold text-indigo-700 bg-indigo-50 border border-indigo-200 rounded-lg px-2.5 py-1 mt-1">${escHtml(gpsAccuracyNote)}</div>`
                 : '';
@@ -1505,9 +1514,11 @@
             return scored.map(s => s.plan);
         }
 
-        function renderMatchedPlacePlansInBox(queryTxt, matchedPlans) {
+        function renderMatchedPlacePlansInBox(queryTxt, matchedPlans, shouldFocusFirst = true) {
             const box = document.getElementById('radarResultBox');
             if (!box) return;
+            activeResultMode = 'keyword';
+            lastMatchedPlaceQuery = String(queryTxt || '').trim();
             box.classList.remove('hidden');
             box.className = 'rounded-2xl p-3.5 border-2 border-indigo-500 bg-indigo-50 text-slate-900 space-y-2';
             box.innerHTML = `<div class="font-extrabold text-xs sm:text-sm text-indigo-900">🏘️ พบพื้นที่แผนดับไฟที่ตรงกับคำค้นหา "${escHtml(queryTxt)}" จำนวน ${matchedPlans.length} รายการ</div>` +
@@ -1517,7 +1528,7 @@
                     return `<div data-plan-id="${escHtml(h.id)}" onclick="focusSingleZone(this.dataset.planId)" class="cursor-pointer p-2.5 bg-white hover:bg-indigo-50/70 rounded-xl border border-indigo-200 text-xs space-y-1 transition"><div class="flex items-center justify-between gap-2"><span class="px-2 py-0.5 rounded-full text-[10px] font-extrabold ${th.badgeCls}">${escHtml(th.tag)}</span><span class="shrink-0 text-[10px] font-extrabold text-indigo-600">🔍 ดูขอบเขตบนแมพ</span></div><div class="font-extrabold text-slate-900 pt-0.5">${escHtml(h.title)}</div><div class="font-bold text-indigo-700">🗓️ ${escHtml(formatThaiDate(h.date))} • เวลา ${escHtml(fmtTimeSlot(h.timeSlot))}</div>${liveCalloutHtml}${h.detail ? `<div class="text-slate-600">🏘️ ${escHtml(h.detail)}</div>` : ''}</div>`;
                 }).join('') +
                 `<div class="text-[11px] text-indigo-800 pt-0.5">💡 แตะจุดหลังคาบ้านของคุณบนแผนที่ดาวเทียมด้านล่าง เพื่อเช็กระยะห่างจากแนวเขตไฟดับแบบแม่นยำ</div>`;
-            if (matchedPlans[0]?.id) {
+            if (shouldFocusFirst && matchedPlans[0]?.id) {
                 focusSingleZone(matchedPlans[0].id);
             }
         }
@@ -1715,6 +1726,8 @@
             });
             const listEl = document.getElementById('outagePlanList');
             if (listEl) listEl.innerHTML = '<div class="col-span-full text-center py-6 text-xs text-slate-400 bg-slate-50 rounded-xl border border-dashed border-slate-200">⏳ กำลังโหลดแผนดับไฟของสาขาที่เลือก...</div>';
+            activeResultMode = '';
+            lastMatchedPlaceQuery = '';
             document.getElementById('radarResultBox')?.classList.add('hidden');
             userMarker?.closePopup?.();
 
@@ -1818,8 +1831,14 @@
             const targetPlanId = pendingFocusPlanId;
             if (targetPlanId) pendingFocusPlanId = '';
 
-            if (lastCheckedLatLon) {
-                inspectUserCoordinate(lastCheckedLatLon[0], lastCheckedLatLon[1], !isSilentRefresh && !branchJustChanged, !branchJustChanged && !isSilentRefresh);
+            if (activeResultMode === 'keyword' && lastMatchedPlaceQuery) {
+                const activePlans = allPlans.filter(p => calcDaysFromToday(p.date) >= 0 && p.zone);
+                const refreshedMatches = searchPlansByPlaceKeyword(activePlans, lastMatchedPlaceQuery);
+                if (refreshedMatches.length > 0) {
+                    renderMatchedPlacePlansInBox(lastMatchedPlaceQuery, refreshedMatches, false);
+                }
+            } else if (lastCheckedLatLon && (!branchJustChanged || activeResultMode === 'coord')) {
+                inspectUserCoordinate(lastCheckedLatLon[0], lastCheckedLatLon[1], !isSilentRefresh && !branchJustChanged, !branchJustChanged && !isSilentRefresh, null);
                 if (branchJustChanged && Object.keys(zoneLayersById).length > 0) {
                     fitAllZonesOnMap();
                 }
@@ -1837,6 +1856,18 @@
             branchJustChanged = false;
         }
 
+        function refreshActiveResultBoxSilently() {
+            if (activeResultMode === 'keyword' && lastMatchedPlaceQuery) {
+                const activePlans = allPlans.filter(p => calcDaysFromToday(p.date) >= 0 && p.zone);
+                const refreshedMatches = searchPlansByPlaceKeyword(activePlans, lastMatchedPlaceQuery);
+                if (refreshedMatches.length > 0) {
+                    renderMatchedPlacePlansInBox(lastMatchedPlaceQuery, refreshedMatches, false);
+                }
+            } else if (lastCheckedLatLon && activeResultMode === 'coord') {
+                inspectUserCoordinate(lastCheckedLatLon[0], lastCheckedLatLon[1], false, false, null);
+            }
+        }
+
         function handleWakeOrDayRollover() {
             if (document.hidden) return;
             const nowMs = Date.now();
@@ -1847,7 +1878,7 @@
             const dayRolledOver = Boolean(lastRenderedDayIso && todayIso !== lastRenderedDayIso);
             if (dayRolledOver && hasLoadedPlansSuccess) {
                 renderRadarZonesAndList();
-                if (lastCheckedLatLon) inspectUserCoordinate(lastCheckedLatLon[0], lastCheckedLatLon[1], false, false);
+                refreshActiveResultBoxSilently();
             }
             if (isFetchingPlans) return;
             if (dayRolledOver || (lastSuccessLoadMs > 0 && (nowMs - lastSuccessLoadMs >= AUTO_REFRESH_IDLE_MS))) {
@@ -1903,6 +1934,7 @@
             }
             if (startupCoords) {
                 lastCheckedLatLon = startupCoords;
+                activeResultMode = 'coord';
                 const inp = document.getElementById('manualCoordInput');
                 if (inp && !inp.value) inp.value = `${startupCoords[0].toFixed(6)}, ${startupCoords[1].toFixed(6)}`;
             }
@@ -1984,7 +2016,7 @@
                 } else if (hasLoadedPlansSuccess && allPlans.some(p => calcDaysFromToday(p.date) === 0)) {
                     // อัปเดตป้ายสถานะเวลาจริงทุก 1 นาที (เช่น เริ่มดับไฟใน X นาที -> กำลังดับไฟขณะนี้ -> สิ้นสุดช่วงเวลาตามแผนแล้ว)
                     renderRadarZonesAndList();
-                    if (lastCheckedLatLon) inspectUserCoordinate(lastCheckedLatLon[0], lastCheckedLatLon[1], false, false);
+                    refreshActiveResultBoxSilently();
                 }
             }, 60000);
 
