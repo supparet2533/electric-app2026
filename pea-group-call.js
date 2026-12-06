@@ -1,12 +1,378 @@
 // ============================================================================
-// 📞🔊 PEA SMART GRID — LINE-STYLE FULL-DUPLEX GROUP CALL & ONLINE STANDBY v1.0 (pea-group-call.js)
-// ระบบออนไลน์สแตนด์บาย + โทรกลุ่มพูดพร้อมกันได้อิสระ (Full-Duplex WebRTC Mesh)
+// 📞🔊 PEA SMART GRID — LINE-STYLE FULL-DUPLEX GROUP CALL & ONLINE STANDBY v2.0 (pea-group-call.js)
+// ระบบออนไลน์สแตนด์บาย + โทรกลุ่มพูดพร้อมกันได้อิสระ (Full-Duplex WebRTC Mesh + E2EE AES-256-GCM)
 // เชื่อมระหว่าง "ศูนย์สั่งการ (index.html)" และ "หน้าช่าง / ผัง SCADA (page2.html)"
-// - ชั้นที่ 1: ปุ่มออนไลน์ (MQTT WSS + Same-Origin WS Hub) เช็คชื่อคนพร้อมรับสาย ไม่กินไมค์ คนไม่ออนไลน์ไม่ถูกรบกวน
-// - ชั้นที่ 2: ปุ่มโทรกลุ่ม (WebRTC Mesh + Perfect Negotiation Glare Guard) คุยสวนกันได้ทันทีผ่าน 4G/5G/Wi-Fi
+// - เข้ารหัสปลายทาง AES-256-GCM (128-bit Tag + AAD) ทั้งสัญญาณเรียกสายและท่อเสียงสำรองด้วย elec_mqtt_secret_key
+// - ป้องกันการดักบันทึกส่งซ้ำ (Timestamp Skew + CSPRNG 96-bit IV Nonce + 64-Bit Sliding Window Sequence)
+// - สุ่มและพรางชื่อหัวข้อ MQTT / รหัสห้องด้วย HMAC-SHA-256 ไม่เปิดเผยชื่อสาขาหรือรหัสห้องบนโบรกเกอร์สาธารณะ
 // ============================================================================
 (function () {
     'use strict';
+
+    const MQTT_SECRET_STORAGE_KEY = 'elec_mqtt_secret_key';
+    const SAFE_PEER_ID_RE = /^[A-Za-z0-9_-]{3,64}$/;
+    const SAFE_ROOM_TOKEN_RE = /^rk_[A-Za-z0-9_-]{20,80}$/;
+    const GAS_EXEC_URL_RE = /^https:\/\/script\.google\.com\/(?:a\/macros\/[^/]+\/|macros\/)s\/[A-Za-z0-9_-]{20,}\/exec$/i;
+    const SIG_MAX_SKEW_MS = 90000;
+    const AUD_MAX_SKEW_MS = 15000;
+    const REPLAY_WINDOW_SIZE = 64;
+
+    const utf8Encoder = new TextEncoder();
+    const utf8Decoder = new TextDecoder();
+
+    function getWebCrypto() {
+        const c = typeof globalThis !== 'undefined' ? globalThis.crypto : null;
+        return c && c.subtle && typeof c.getRandomValues === 'function' ? c : null;
+    }
+
+    function uint8ToBase64(u8) {
+        let bin = '';
+        const chunk = 0x8000;
+        for (let i = 0; i < u8.length; i += chunk) {
+            bin += String.fromCharCode.apply(null, u8.subarray(i, i + chunk));
+        }
+        return globalThis.btoa(bin);
+    }
+
+    function base64ToUint8(b64) {
+        const clean = String(b64 || '').trim();
+        if (!clean) return new Uint8Array(0);
+        try {
+            const bin = globalThis.atob(clean);
+            const out = new Uint8Array(bin.length);
+            for (let i = 0; i < bin.length; i++) out[i] = bin.charCodeAt(i);
+            return out;
+        } catch (e) {
+            return new Uint8Array(0);
+        }
+    }
+
+    function uint8ToBase64Url(u8) {
+        return uint8ToBase64(u8).replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/g, '');
+    }
+
+    function generateSecureRandomId(prefix = 'u_', byteLen = 9) {
+        const c = getWebCrypto();
+        if (c) {
+            const buf = new Uint8Array(byteLen);
+            c.getRandomValues(buf);
+            return prefix + uint8ToBase64Url(buf);
+        }
+        throw new Error('WebCrypto CSPRNG unavailable');
+    }
+
+    function isValidMqttSecretKey(rawKey) {
+        return typeof rawKey === 'string' && rawKey.trim().length >= 32;
+    }
+
+    function normalizeMasterScope(rawUrl) {
+        const cleaned = String(rawUrl || '').trim().split('?')[0].replace(/\/+$/, '').toLowerCase();
+        return cleaned || 'pea-smartgrid-default-org';
+    }
+
+    async function deriveGroupCallCryptoBundle(secretKeyStr, masterScopeUrl) {
+        const c = getWebCrypto();
+        if (!c) throw new Error('WebCrypto API unavailable');
+        const cleanSecret = String(secretKeyStr || '').trim();
+        if (!isValidMqttSecretKey(cleanSecret)) {
+            throw new Error('Invalid elec_mqtt_secret_key');
+        }
+        const normScope = normalizeMasterScope(masterScopeUrl);
+
+        const [fpDigest, hmacDigest, aeadDigest] = await Promise.all([
+            c.subtle.digest('SHA-256', utf8Encoder.encode('PEA_GC_KEY_FP_V2|' + cleanSecret)),
+            c.subtle.digest('SHA-256', utf8Encoder.encode('PEA_GC_HMAC_TOPIC_V2|' + cleanSecret)),
+            c.subtle.digest('SHA-256', utf8Encoder.encode('PEA_GC_AEAD_AES256GCM_V2|' + cleanSecret))
+        ]);
+
+        const [hmacKey, aeadKey] = await Promise.all([
+            c.subtle.importKey('raw', hmacDigest, { name: 'HMAC', hash: 'SHA-256' }, false, ['sign']),
+            c.subtle.importKey('raw', aeadDigest, { name: 'AES-GCM', length: 256 }, false, ['encrypt', 'decrypt'])
+        ]);
+
+        const orgMac = await c.subtle.sign('HMAC', hmacKey, utf8Encoder.encode('ORG_V2|' + normScope));
+        const orgTag = 'og_' + uint8ToBase64Url(new Uint8Array(orgMac)).slice(0, 22);
+        const keyFingerprint = uint8ToBase64Url(new Uint8Array(fpDigest)).slice(0, 10);
+
+        return {
+            hmacKey,
+            aeadKey,
+            orgTag,
+            masterScope: normScope,
+            keyFingerprint,
+            directTagCache: new Map()
+        };
+    }
+
+    async function getPeerDirectTag(bundle, roomToken, peerId) {
+        const cleanPeer = String(peerId || '').trim();
+        const cacheKey = roomToken + '|' + cleanPeer;
+        if (bundle.directTagCache.has(cacheKey)) {
+            return bundle.directTagCache.get(cacheKey);
+        }
+        const c = getWebCrypto();
+        const mac = await c.subtle.sign('HMAC', bundle.hmacKey, utf8Encoder.encode('DIR_V2|' + roomToken + '|' + cleanPeer));
+        const tag = 'dt_' + uint8ToBase64Url(new Uint8Array(mac)).slice(0, 22);
+        if (bundle.directTagCache.size >= 512) {
+            const oldest = bundle.directTagCache.keys().next().value;
+            if (oldest !== undefined) bundle.directTagCache.delete(oldest);
+        }
+        bundle.directTagCache.set(cacheKey, tag);
+        return tag;
+    }
+
+    async function deriveSecretRoomTopics(bundle, logicalRoomId, selfPeerId) {
+        const c = getWebCrypto();
+        const cleanLogical = String(logicalRoomId || 'default');
+        const roomMac = await c.subtle.sign(
+            'HMAC',
+            bundle.hmacKey,
+            utf8Encoder.encode('ROOM_V2|' + bundle.masterScope + '|' + cleanLogical)
+        );
+        const roomToken = 'rk_' + uint8ToBase64Url(new Uint8Array(roomMac)).slice(0, 28);
+        const myDirectTag = await getPeerDirectTag(bundle, roomToken, selfPeerId);
+        const baseTopic = `pgc2/${bundle.orgTag}/${roomToken}`;
+        return {
+            roomToken,
+            baseTopic,
+            signalTopic: `${baseTopic}/s`,
+            directTopic: `${baseTopic}/d/${myDirectTag}`,
+            audioTopic: `${baseTopic}/a`,
+            myDirectTag
+        };
+    }
+
+    function buildPacketAadBytes(kind, roomToken, fromPeerId, toPeerId, ts, seq, byeFlag) {
+        const aadStr = `PGC_V2|${kind}|${roomToken}|${fromPeerId}|${toPeerId || '*'}|${ts}|${seq}|${byeFlag ? 1 : 0}`;
+        return utf8Encoder.encode(aadStr);
+    }
+
+    function createAntiReplayGuard(opts = {}) {
+        const sigMaxSkewMs = Number(opts.sigMaxSkewMs) || SIG_MAX_SKEW_MS;
+        const audMaxSkewMs = Number(opts.audMaxSkewMs) || AUD_MAX_SKEW_MS;
+        const windowSize = Number(opts.windowSize) || REPLAY_WINDOW_SIZE;
+        const maxNonces = Number(opts.maxNonces) || 4096;
+        const maxStreams = Number(opts.maxStreams) || 512;
+        const fullWindowMask = (1n << BigInt(windowSize)) - 1n;
+
+        const seenNonces = new Set();
+        const streams = new Map();
+
+        function preCheck(roomToken, peerId, kind, seq, ivBytes, ts, nowMs = Date.now()) {
+            const maxSkew = kind === 'aud' ? audMaxSkewMs : sigMaxSkewMs;
+            if (!Number.isSafeInteger(ts) || Math.abs(nowMs - ts) > maxSkew) {
+                return { ok: false, reason: 'stale_timestamp' };
+            }
+            if (!Number.isSafeInteger(seq) || seq < 1 || seq > 0x7fffffff) {
+                return { ok: false, reason: 'invalid_seq' };
+            }
+            if (!ivBytes || ivBytes.length !== 12) {
+                return { ok: false, reason: 'invalid_iv' };
+            }
+            const nonceKey = `${roomToken}|${uint8ToBase64(ivBytes)}`;
+            if (seenNonces.has(nonceKey)) {
+                return { ok: false, reason: 'replayed_nonce' };
+            }
+            const streamKey = `${roomToken}|${peerId}|${kind}`;
+            const st = streams.get(streamKey);
+            if (st && seq <= st.maxSeq) {
+                const diff = st.maxSeq - seq;
+                if (diff >= windowSize) {
+                    return { ok: false, reason: 'seq_outside_window' };
+                }
+                const bit = 1n << BigInt(diff);
+                if ((st.mask & bit) !== 0n) {
+                    return { ok: false, reason: 'replayed_seq' };
+                }
+            }
+            return { ok: true, nonceKey, streamKey };
+        }
+
+        function commit(roomToken, peerId, kind, seq, ivBytes, ts, nowMs = Date.now()) {
+            const check = preCheck(roomToken, peerId, kind, seq, ivBytes, ts, nowMs);
+            if (!check.ok) return check;
+
+            seenNonces.add(check.nonceKey);
+            if (seenNonces.size > maxNonces) {
+                const oldestNonce = seenNonces.values().next().value;
+                if (oldestNonce !== undefined) seenNonces.delete(oldestNonce);
+            }
+
+            let st = streams.get(check.streamKey);
+            if (!st) {
+                if (streams.size >= maxStreams) {
+                    const oldestStream = streams.keys().next().value;
+                    if (oldestStream !== undefined) streams.delete(oldestStream);
+                }
+                streams.set(check.streamKey, { maxSeq: seq, mask: 1n });
+            } else if (seq > st.maxSeq) {
+                const shift = seq - st.maxSeq;
+                st.mask = shift >= windowSize
+                    ? 1n
+                    : (((st.mask << BigInt(shift)) | 1n) & fullWindowMask);
+                st.maxSeq = seq;
+            } else {
+                const diff = st.maxSeq - seq;
+                st.mask |= (1n << BigInt(diff));
+            }
+
+            return { ok: true };
+        }
+
+        function clear() {
+            seenNonces.clear();
+            streams.clear();
+        }
+
+        return { preCheck, commit, clear };
+    }
+
+    async function encryptGroupCallPacket(bundle, params) {
+        const c = getWebCrypto();
+        if (!c || !bundle || !bundle.aeadKey) {
+            throw new Error('Encryption key unavailable');
+        }
+        const kind = params.kind === 'aud' ? 'aud' : 'sig';
+        const roomToken = String(params.roomToken || '');
+        const fromPeerId = String(params.fromPeerId || '');
+        const toPeerId = params.toPeerId ? String(params.toPeerId) : '';
+        const seq = Number(params.seq);
+        const ts = Number.isSafeInteger(params.ts) ? params.ts : Date.now();
+        const byeFlag = Boolean(params.bye);
+
+        const iv = new Uint8Array(12);
+        c.getRandomValues(iv);
+        const aad = buildPacketAadBytes(kind, roomToken, fromPeerId, toPeerId, ts, seq, byeFlag);
+        const plaintextBytes = utf8Encoder.encode(JSON.stringify(params.payload || {}));
+
+        const cipherBuf = await c.subtle.encrypt(
+            { name: 'AES-GCM', iv, additionalData: aad, tagLength: 128 },
+            bundle.aeadKey,
+            plaintextBytes
+        );
+
+        const packed = new Uint8Array(12 + cipherBuf.byteLength);
+        packed.set(iv, 0);
+        packed.set(new Uint8Array(cipherBuf), 12);
+
+        const wire = {
+            v: 2,
+            k: kind,
+            rk: roomToken,
+            p: fromPeerId,
+            t: ts,
+            s: seq,
+            d: 'GC2_' + uint8ToBase64(packed)
+        };
+        if (toPeerId) wire.to = toPeerId;
+        if (byeFlag) wire.b = 1;
+        return wire;
+    }
+
+    async function decryptGroupCallPacket(bundle, rawWire, expectedRoomToken, replayGuard, nowMs = Date.now()) {
+        const c = getWebCrypto();
+        if (!c || !bundle || !bundle.aeadKey) {
+            return { ok: false, reason: 'missing_crypto_bundle' };
+        }
+        if (!rawWire || typeof rawWire !== 'object' || rawWire.v !== 2) {
+            return { ok: false, reason: 'unsupported_version' };
+        }
+        const kind = String(rawWire.k || '');
+        if (kind !== 'sig' && kind !== 'aud') {
+            return { ok: false, reason: 'invalid_kind' };
+        }
+        const roomToken = String(rawWire.rk || '');
+        if (!SAFE_ROOM_TOKEN_RE.test(roomToken)) {
+            return { ok: false, reason: 'invalid_room_token' };
+        }
+        if (expectedRoomToken && roomToken !== expectedRoomToken) {
+            return { ok: false, reason: 'wrong_room' };
+        }
+        const fromPeerId = String(rawWire.p || '');
+        if (!SAFE_PEER_ID_RE.test(fromPeerId)) {
+            return { ok: false, reason: 'invalid_sender' };
+        }
+        const toPeerId = rawWire.to !== undefined && rawWire.to !== null ? String(rawWire.to) : '';
+        if (toPeerId && !SAFE_PEER_ID_RE.test(toPeerId)) {
+            return { ok: false, reason: 'invalid_target' };
+        }
+        const ts = rawWire.t;
+        const seq = rawWire.s;
+        const byeFlag = rawWire.b === 1;
+        const rawData = rawWire.d;
+
+        if (typeof rawData !== 'string' || !rawData.startsWith('GC2_') || rawData.length < 44 || rawData.length > 28672) {
+            return { ok: false, reason: 'invalid_ciphertext_envelope' };
+        }
+
+        const packed = base64ToUint8(rawData.slice(4));
+        if (packed.length < 29) {
+            return { ok: false, reason: 'ciphertext_too_short' };
+        }
+        const iv = packed.subarray(0, 12);
+        const cipherAndTag = packed.subarray(12);
+
+        if (replayGuard) {
+            const pre = replayGuard.preCheck(roomToken, fromPeerId, kind, seq, iv, ts, nowMs);
+            if (!pre.ok) return pre;
+        }
+
+        const aad = buildPacketAadBytes(kind, roomToken, fromPeerId, toPeerId, ts, seq, byeFlag);
+        let plainBuf;
+        try {
+            plainBuf = await c.subtle.decrypt(
+                { name: 'AES-GCM', iv, additionalData: aad, tagLength: 128 },
+                bundle.aeadKey,
+                cipherAndTag
+            );
+        } catch (e) {
+            return { ok: false, reason: 'auth_tag_failed' };
+        }
+
+        let payload;
+        try {
+            payload = JSON.parse(utf8Decoder.decode(plainBuf));
+        } catch (e) {
+            return { ok: false, reason: 'invalid_inner_json' };
+        }
+        if (!payload || typeof payload !== 'object') {
+            return { ok: false, reason: 'invalid_inner_payload' };
+        }
+        if (payload.from !== undefined && String(payload.from) !== fromPeerId) {
+            return { ok: false, reason: 'inner_sender_mismatch' };
+        }
+
+        if (replayGuard) {
+            const committed = replayGuard.commit(roomToken, fromPeerId, kind, seq, iv, ts, nowMs);
+            if (!committed.ok) return committed;
+        }
+
+        return {
+            ok: true,
+            kind,
+            roomToken,
+            fromPeerId,
+            toPeerId,
+            ts,
+            seq,
+            bye: byeFlag,
+            payload
+        };
+    }
+
+    if (typeof window === 'undefined') {
+        globalThis.__PeaGroupCallCryptoTestApi = {
+            isValidMqttSecretKey,
+            generateSecureRandomId,
+            deriveGroupCallCryptoBundle,
+            deriveSecretRoomTopics,
+            getPeerDirectTag,
+            createAntiReplayGuard,
+            encryptGroupCallPacket,
+            decryptGroupCallPacket
+        };
+        return;
+    }
 
     const pathLower = String(window.location?.pathname || '').toLowerCase();
     if (/(?:outage-map|meter-form|tx-load-form)\.html$/i.test(pathLower)) return;
@@ -163,7 +529,7 @@
         { code: 'SCADA', label: 'ชุดสับเปลี่ยนไฟ' }
     ];
 
-    const myId = 'u_' + Math.random().toString(36).slice(2, 8) + '_' + Date.now().toString(36).slice(-4);
+    const myId = generateSecureRandomId('u_', 9);
     const isTechPage = /page2(?:\.html)?$/i.test(pathLower) || Boolean(document.getElementById('techMainApp'));
 
     let mqttClient = null;
@@ -173,12 +539,17 @@
     let wsClient = null;
     let wsReconnectTimer = null;
     let localBc = null;
+    let authSyncBc = null;
     try {
         if ('BroadcastChannel' in window) localBc = new BroadcastChannel(LOCAL_BC_NAME);
+    } catch (e) {}
+    try {
+        if ('BroadcastChannel' in window) authSyncBc = new BroadcastChannel('pea_smart_grid_hyper_v4');
     } catch (e) {}
 
     let isOnline = false;
     let isConnectingOnline = false;
+    let onlineSessionEpoch = 0;
     let pendingSilentOnlineToast = false;
     let inCall = false;
     let isJoiningCall = false;
@@ -187,10 +558,24 @@
     let isListenOnlyMode = false;
     let isSelfSpeaking = false;
     let activeConnectedBranch = '';
+    let activeLogicalRoomKey = '';
     let activeRoomKey = '';
+    let activeMqttBaseTopic = '';
     let activeMqttSignalTopic = '';
     let activeMqttDirectTopic = '';
     let activeMqttAudioTopic = '';
+    let activeCryptoBundle = null;
+    let cachedSecretKeyRaw = '';
+    let cachedSecretScope = '';
+    let cachedCryptoBundle = null;
+    let secretKeyFetchPromise = null;
+    let lastCryptoStatusError = '';
+    let txSigSeq = 0;
+    let txAudSeq = 0;
+    let inFlightAudioEncrypts = 0;
+    let txSignalChain = Promise.resolve();
+    let rxSignalChain = Promise.resolve();
+    let rejectedCryptoPacketCount = 0;
     let callStartedAtMs = 0;
     let callClockTimer = null;
     let heartbeatTimer = null;
@@ -226,7 +611,11 @@
     const remoteRelayPlayHeads = new Map();
     // Map<peerId, TimeoutId>
     const remoteSpeakingTimers = new Map();
-    // Bounded deduplication sets for dual MQTT + WS + BroadcastChannel delivery
+    // Map<peerId, number> (Monotonic sequence guard for presence/call state updates)
+    const peerMaxPresenceSeq = new Map();
+    // Sliding-window + IV nonce anti-replay guard across WS + MQTT + BroadcastChannel
+    const antiReplayGuard = createAntiReplayGuard();
+    // Bounded deduplication sets for inner message IDs
     const seenMessageIds = new Set();
     const seenAudioPacketIds = new Set();
 
@@ -334,16 +723,85 @@
         return `b_${bSlug}__r_${rAscii.slice(0, 18)}_${fnv1aSlug(normCode).slice(0, 5)}`;
     }
 
-    function buildMqttTopics(roomKey) {
-        const safeRoom = String(roomKey || 'default').replace(/[^a-zA-Z0-9_-]/g, '_');
-        const safePeer = String(myId).replace(/[^a-zA-Z0-9_-]/g, '_');
-        const baseTopic = `pea-smartgrid-call-v1/${safeRoom}`;
-        return {
-            baseTopic,
-            signalTopic: `${baseTopic}/signal`,
-            directTopic: `${baseTopic}/direct/${safePeer}`,
-            audioTopic: `${baseTopic}/audio`
-        };
+    function getMasterScopeUrl() {
+        try {
+            if (typeof window.getMasterCloudApiUrl === 'function') {
+                const m = window.getMasterCloudApiUrl();
+                if (m) return normalizeMasterScope(m);
+            }
+        } catch (e) {}
+        return normalizeMasterScope(rawGet('elec_cloud_api_url') || '');
+    }
+
+    function readStoredMqttSecretKey() {
+        const val = String(rawGet(MQTT_SECRET_STORAGE_KEY) || '').trim();
+        return isValidMqttSecretKey(val) ? val : '';
+    }
+
+    function clearCachedCryptoState() {
+        activeCryptoBundle = null;
+        cachedCryptoBundle = null;
+        cachedSecretKeyRaw = '';
+        cachedSecretScope = '';
+    }
+
+    async function ensureMqttSecretKey() {
+        const stored = readStoredMqttSecretKey();
+        if (stored) return stored;
+        if (!isAppLoggedIn()) return '';
+        const sessionToken = String(rawGet('elec_app_session_token') || '').trim();
+        if (!sessionToken) return '';
+        if (secretKeyFetchPromise) return secretKeyFetchPromise;
+
+        secretKeyFetchPromise = (async () => {
+            try {
+                let gasUrl = String(rawGet('elec_cloud_api_url') || '').trim().split('?')[0];
+                if (!gasUrl && typeof window.getMasterCloudApiUrl === 'function') {
+                    gasUrl = String(window.getMasterCloudApiUrl() || '').trim().split('?')[0];
+                }
+                if (!gasUrl && typeof window.getActiveCloudApiUrl === 'function') {
+                    gasUrl = String(window.getActiveCloudApiUrl() || '').trim().split('?')[0];
+                }
+                if (!GAS_EXEC_URL_RE.test(gasUrl)) return '';
+
+                const ctrl = typeof AbortController !== 'undefined' ? new AbortController() : null;
+                const timer = ctrl ? setTimeout(() => ctrl.abort(), 6000) : null;
+                try {
+                    const resp = await fetch(`${gasUrl}?action=getUsers&_t=${Date.now()}`, {
+                        method: 'GET',
+                        cache: 'no-store',
+                        signal: ctrl ? ctrl.signal : undefined
+                    });
+                    if (!resp.ok) return '';
+                    const data = await resp.json();
+                    const fetchedKey = String(data?.mqttKey || '').trim();
+                    if (isValidMqttSecretKey(fetchedKey)) {
+                        try { localStorage.setItem(MQTT_SECRET_STORAGE_KEY, fetchedKey); } catch (e) {}
+                        return fetchedKey;
+                    }
+                } finally {
+                    if (timer) clearTimeout(timer);
+                }
+            } catch (e) {}
+            return '';
+        })().finally(() => {
+            secretKeyFetchPromise = null;
+        });
+
+        return secretKeyFetchPromise;
+    }
+
+    async function getOrDeriveCryptoBundle(secretKey) {
+        const cleanSecret = String(secretKey || '').trim();
+        const scope = getMasterScopeUrl();
+        if (cachedCryptoBundle && cachedSecretKeyRaw === cleanSecret && cachedSecretScope === scope) {
+            return cachedCryptoBundle;
+        }
+        const bundle = await deriveGroupCallCryptoBundle(cleanSecret, scope);
+        cachedSecretKeyRaw = cleanSecret;
+        cachedSecretScope = scope;
+        cachedCryptoBundle = bundle;
+        return bundle;
     }
 
     function markAndCheckDuplicateMsgId(mid) {
@@ -368,32 +826,6 @@
             if (first !== undefined) seenAudioPacketIds.delete(first);
         }
         return false;
-    }
-
-    function uint8ToBase64(u8) {
-        let bin = '';
-        const len = u8.length;
-        for (let i = 0; i < len; i++) {
-            bin += String.fromCharCode(u8[i]);
-        }
-        if (typeof window.btoa === 'function') return window.btoa(bin);
-        return Buffer.from(u8).toString('base64');
-    }
-
-    function base64ToUint8(b64) {
-        const clean = String(b64 || '').trim();
-        if (!clean) return new Uint8Array(0);
-        try {
-            if (typeof window.atob === 'function') {
-                const bin = window.atob(clean);
-                const out = new Uint8Array(bin.length);
-                for (let i = 0; i < bin.length; i++) out[i] = bin.charCodeAt(i);
-                return out;
-            }
-            return new Uint8Array(Buffer.from(clean, 'base64'));
-        } catch (e) {
-            return new Uint8Array(0);
-        }
     }
 
     function downsampleFloat32ToInt16(input, inRate, outRate) {
@@ -508,7 +940,7 @@
     }
 
     function makeMessageId() {
-        return `${myId}_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 7)}`;
+        return generateSecureRandomId('m_', 7);
     }
 
     function notifyToast(msg) {
@@ -662,88 +1094,146 @@
         return normalizeRoomCode(inp ? inp.value : (localStorage.getItem(ROOM_STORAGE_KEY) || 'MAIN'));
     }
 
-    function dispatchEnvelope(envelope, targetPeerId = '') {
-        if (!envelope || !activeRoomKey) return;
-        markAndCheckDuplicateMsgId(envelope.mid);
-        const rawJson = JSON.stringify(envelope);
-
-        // 1) Same-Origin WebSocket Hub (สำหรับ Localhost / Cloud Run ทะลุไฟร์วอลล์ทันที)
-        if (wsClient && wsClient.readyState === WebSocket.OPEN) {
-            try {
-                wsClient.send(rawJson);
-            } catch (e) {}
-        }
-
-        // 2) MQTT over WSS (สำหรับ GitHub Pages / 4G / 5G / Wi-Fi ข้ามเครือข่ายทั่วโลก)
-        if (mqttClient && mqttClient.connected) {
-            try {
-                if (targetPeerId) {
-                    const safePeer = String(targetPeerId).replace(/[^a-zA-Z0-9_-]/g, '_');
-                    const base = activeMqttSignalTopic.replace(/\/signal$/, '');
-                    mqttClient.publish(`${base}/direct/${safePeer}`, rawJson);
-                } else if (activeMqttSignalTopic) {
-                    mqttClient.publish(activeMqttSignalTopic, rawJson);
-                }
-            } catch (e) {}
-        }
-
-        // 3) BroadcastChannel (สำหรับทดสอบเปิดหลายแท็บในเบราว์เซอร์เดียวกันแบบความหน่วง 0ms)
-        if (localBc) {
-            try {
-                localBc.postMessage(envelope);
-            } catch (e) {}
-        }
-    }
-
-    function publishRoomSignal(type, extra = {}) {
-        if (!activeRoomKey) return;
-        const env = {
-            v: 1,
-            mid: makeMessageId(),
-            type,
-            from: myId,
-            roomKey: activeRoomKey,
+    function buildSelfPresenceFields(extra = {}) {
+        return {
             name: getCurrentNameValue(),
             roleLabel: getCurrentRoleLabel(),
             branch: activeConnectedBranch || getActiveBranchName(),
             inCall,
             muted: isMuted || isListenOnlyMode,
             listenOnly: Boolean(inCall && isListenOnlyMode),
-            speaking: inCall && !isMuted && !isListenOnlyMode && isSelfSpeaking,
+            speaking: Boolean(inCall && !isMuted && !isListenOnlyMode && isSelfSpeaking),
             rtcOk: inCall ? getVerifiedPlayingWebRtcPeerIds() : [],
-            ts: Date.now(),
             ...extra
         };
-        dispatchEnvelope(env, '');
+    }
+
+    function captureActiveTransportSnapshot() {
+        return {
+            ws: wsClient,
+            mqtt: mqttClient,
+            bc: localBc,
+            cryptoBundle: activeCryptoBundle,
+            roomToken: activeRoomKey,
+            mqttBaseTopic: activeMqttBaseTopic,
+            mqttSignalTopic: activeMqttSignalTopic,
+            mqttAudioTopic: activeMqttAudioTopic
+        };
+    }
+
+    function closeSnapshotSockets(snap) {
+        if (!snap) return;
+        if (snap.ws) {
+            try { snap.ws.close(); } catch (e) {}
+        }
+        if (snap.mqtt) {
+            try { snap.mqtt.end(true); } catch (e) {}
+        }
+    }
+
+    function transmitRawWirePacket(wirePkt, targetPeerId, directMqttTopic, snap) {
+        if (!wirePkt || !snap || !snap.roomToken) return;
+        const rawJson = JSON.stringify(wirePkt);
+
+        // 1) Same-Origin Zero-Knowledge WebSocket Hub (ส่งต่อเฉพาะซองเข้ารหัส GC2_)
+        if (snap.ws && snap.ws.readyState === WebSocket.OPEN) {
+            try {
+                snap.ws.send(rawJson);
+            } catch (e) {}
+        }
+
+        // 2) MQTT over WSS บนหัวข้อลับ HMAC-SHA-256 (pgc2/<orgTag>/<roomToken>/...)
+        if (snap.mqtt && snap.mqtt.connected) {
+            try {
+                if (wirePkt.k === 'aud') {
+                    if (snap.mqttAudioTopic) {
+                        snap.mqtt.publish(snap.mqttAudioTopic, rawJson, { qos: 0 });
+                    }
+                } else if (targetPeerId && directMqttTopic) {
+                    snap.mqtt.publish(directMqttTopic, rawJson, { qos: 0 });
+                } else if (snap.mqttSignalTopic) {
+                    snap.mqtt.publish(snap.mqttSignalTopic, rawJson, { qos: 0 });
+                }
+            } catch (e) {}
+        }
+
+        // 3) BroadcastChannel ในเครื่องเดียวกัน (ส่งซองเข้ารหัส GC2_ เช่นเดียวกัน)
+        if (snap.bc) {
+            try {
+                snap.bc.postMessage(wirePkt);
+            } catch (e) {}
+        }
+    }
+
+    function queueEncryptedSignalSend(innerPayload, targetPeerId = '', isBye = false, transportSnapshot = null) {
+        const snap = transportSnapshot || captureActiveTransportSnapshot();
+        if (!snap || !snap.roomToken || !snap.cryptoBundle) {
+            return Promise.resolve(false);
+        }
+        if (innerPayload && innerPayload.mid) {
+            markAndCheckDuplicateMsgId(innerPayload.mid);
+        }
+        const seq = ++txSigSeq;
+        const ts = Date.now();
+
+        txSignalChain = txSignalChain.then(async () => {
+            const wirePkt = await encryptGroupCallPacket(snap.cryptoBundle, {
+                kind: 'sig',
+                roomToken: snap.roomToken,
+                fromPeerId: myId,
+                toPeerId: targetPeerId,
+                seq,
+                ts,
+                bye: isBye,
+                payload: innerPayload
+            });
+            let directMqttTopic = '';
+            if (targetPeerId && snap.mqttBaseTopic) {
+                const peerTag = await getPeerDirectTag(snap.cryptoBundle, snap.roomToken, targetPeerId);
+                directMqttTopic = `${snap.mqttBaseTopic}/d/${peerTag}`;
+            }
+            transmitRawWirePacket(wirePkt, targetPeerId, directMqttTopic, snap);
+            return true;
+        }).catch(() => false);
+
+        return txSignalChain;
+    }
+
+    function publishRoomSignal(type, extra = {}) {
+        if (!activeRoomKey || !activeCryptoBundle) return;
+        const inner = {
+            mid: makeMessageId(),
+            type,
+            from: myId,
+            ...buildSelfPresenceFields(extra)
+        };
+        queueEncryptedSignalSend(inner, '', type === 'offline');
     }
 
     function schedulePresenceSync() {
         if (presenceSyncTimer) return;
         presenceSyncTimer = setTimeout(() => {
             presenceSyncTimer = null;
-            if (isOnline && activeRoomKey) {
+            if (isOnline && activeRoomKey && activeCryptoBundle) {
                 publishRoomSignal('presence');
             }
         }, 220);
     }
 
     function publishDirectPeerSignal(targetPeerId, type, extra = {}) {
-        if (!activeRoomKey || !targetPeerId) return;
-        const env = {
-            v: 1,
+        if (!activeRoomKey || !activeCryptoBundle || !targetPeerId) return;
+        const inner = {
             mid: makeMessageId(),
             type,
             from: myId,
             to: targetPeerId,
-            roomKey: activeRoomKey,
-            ts: Date.now(),
             ...extra
         };
-        dispatchEnvelope(env, targetPeerId);
+        queueEncryptedSignalSend(inner, targetPeerId, false);
     }
 
     function connectSameOriginWsHub() {
-        if ((!isOnline && !isConnectingOnline) || !activeRoomKey) return;
+        if ((!isOnline && !isConnectingOnline) || !activeRoomKey || !activeCryptoBundle) return;
         if (wsReconnectTimer) {
             clearTimeout(wsReconnectTimer);
             wsReconnectTimer = null;
@@ -757,7 +1247,7 @@
             wsClient = sock;
 
             sock.onopen = () => {
-                if (wsClient !== sock || (!isOnline && !isConnectingOnline)) {
+                if (wsClient !== sock || (!isOnline && !isConnectingOnline) || !activeCryptoBundle) {
                     try { sock.close(); } catch (e) {}
                     return;
                 }
@@ -772,7 +1262,7 @@
                 if (wsClient !== sock || (!isOnline && !isConnectingOnline)) return;
                 try {
                     const parsed = JSON.parse(String(ev.data || '{}'));
-                    handleIncomingEnvelope(parsed);
+                    handleRawIncomingPacket(parsed);
                 } catch (e) {}
             };
 
@@ -780,9 +1270,9 @@
 
             sock.onclose = () => {
                 if (wsClient === sock) wsClient = null;
-                if (isOnline && activeRoomKey) {
+                if (isOnline && activeRoomKey && activeCryptoBundle) {
                     wsReconnectTimer = setTimeout(() => {
-                        if (isOnline) connectSameOriginWsHub();
+                        if (isOnline && activeCryptoBundle) connectSameOriginWsHub();
                     }, 5000);
                 }
             };
@@ -798,23 +1288,36 @@
             clearTimeout(mqttFailoverTimer);
             mqttFailoverTimer = null;
         }
-        if (sendBye && activeRoomKey) {
-            publishRoomSignal('offline');
-        }
-        if (wsClient) {
-            try { wsClient.close(); } catch (e) {}
-            wsClient = null;
-        }
-        if (mqttClient) {
-            try { mqttClient.end(true); } catch (e) {}
-            mqttClient = null;
+        const closingSnap = captureActiveTransportSnapshot();
+        wsClient = null;
+        mqttClient = null;
+
+        if (sendBye && closingSnap.roomToken && closingSnap.cryptoBundle) {
+            let closed = false;
+            const safeCloseOnce = () => {
+                if (closed) return;
+                closed = true;
+                closeSnapshotSockets(closingSnap);
+            };
+            const fallbackCloseTimer = setTimeout(safeCloseOnce, 600);
+            queueEncryptedSignalSend(
+                { mid: makeMessageId(), type: 'offline', from: myId },
+                '',
+                true,
+                closingSnap
+            ).finally(() => {
+                clearTimeout(fallbackCloseTimer);
+                safeCloseOnce();
+            });
+        } else {
+            closeSnapshotSockets(closingSnap);
         }
     }
 
     if (localBc) {
         localBc.onmessage = (ev) => {
             if (!isOnline && !isConnectingOnline) return;
-            handleIncomingEnvelope(ev.data);
+            handleRawIncomingPacket(ev.data);
         };
     }
 
@@ -903,29 +1406,38 @@
     }
 
     function publishAudioRelayFrame(pcmBase64, sampleRate) {
-        if (!inCall || !activeRoomKey || !pcmBase64) return;
-        const env = {
-            v: 1,
+        if (!inCall || !activeRoomKey || !activeCryptoBundle || !pcmBase64) return;
+        if (inFlightAudioEncrypts >= 3) return;
+
+        const snap = captureActiveTransportSnapshot();
+        if (!snap || !snap.roomToken || !snap.cryptoBundle) return;
+
+        const inner = {
             mid: makeMessageId(),
             type: 'audio',
             from: myId,
-            roomKey: activeRoomKey,
             sr: sampleRate || AUDIO_RELAY_SAMPLE_RATE,
-            pcm: pcmBase64,
-            ts: Date.now()
+            pcm: pcmBase64
         };
-        markAndCheckDuplicateAudioId(env.mid);
-        const rawJson = JSON.stringify(env);
+        markAndCheckDuplicateAudioId(inner.mid);
+        const seq = ++txAudSeq;
+        const ts = Date.now();
+        inFlightAudioEncrypts++;
 
-        if (wsClient && wsClient.readyState === WebSocket.OPEN) {
-            try { wsClient.send(rawJson); } catch (e) {}
-        }
-        if (mqttClient && mqttClient.connected && activeMqttAudioTopic) {
-            try { mqttClient.publish(activeMqttAudioTopic, rawJson, { qos: 0 }); } catch (e) {}
-        }
-        if (localBc) {
-            try { localBc.postMessage(env); } catch (e) {}
-        }
+        encryptGroupCallPacket(snap.cryptoBundle, {
+            kind: 'aud',
+            roomToken: snap.roomToken,
+            fromPeerId: myId,
+            toPeerId: '',
+            seq,
+            ts,
+            bye: false,
+            payload: inner
+        }).then((wirePkt) => {
+            transmitRawWirePacket(wirePkt, '', '', snap);
+        }).catch(() => {}).finally(() => {
+            inFlightAudioEncrypts = Math.max(0, inFlightAudioEncrypts - 1);
+        });
     }
 
     function playIncomingAudioRelayPacket(data) {
@@ -1004,30 +1516,79 @@
         }
     }
 
-    async function handleIncomingEnvelope(data) {
+    function handleRawIncomingPacket(rawWire) {
+        if ((!isOnline && !isConnectingOnline) || !activeRoomKey || !activeCryptoBundle) return;
+        if (!rawWire || typeof rawWire !== 'object') return;
+        if (rawWire.v !== 2) {
+            rejectedCryptoPacketCount++;
+            return;
+        }
+        if (rawWire.p === myId) return;
+        if (rawWire.rk !== activeRoomKey) return;
+        if (rawWire.to && rawWire.to !== myId) return;
+
+        const bundleSnap = activeCryptoBundle;
+        const roomSnap = activeRoomKey;
+
+        if (rawWire.k === 'aud') {
+            if (!inCall) return;
+            decryptGroupCallPacket(bundleSnap, rawWire, roomSnap, antiReplayGuard).then((res) => {
+                if (!res.ok) {
+                    if (res.reason !== 'replayed_nonce' && res.reason !== 'replayed_seq') {
+                        rejectedCryptoPacketCount++;
+                    }
+                    return;
+                }
+                if (!inCall || activeRoomKey !== roomSnap) return;
+                playIncomingAudioRelayPacket({
+                    ...res.payload,
+                    from: res.fromPeerId
+                });
+            }).catch(() => {});
+            return;
+        }
+
+        if (rawWire.k === 'sig') {
+            rxSignalChain = rxSignalChain.then(async () => {
+                if ((!isOnline && !isConnectingOnline) || activeRoomKey !== roomSnap || activeCryptoBundle !== bundleSnap) {
+                    return;
+                }
+                const res = await decryptGroupCallPacket(bundleSnap, rawWire, roomSnap, antiReplayGuard);
+                if (!res.ok) {
+                    if (res.reason !== 'replayed_nonce' && res.reason !== 'replayed_seq') {
+                        rejectedCryptoPacketCount++;
+                    }
+                    return;
+                }
+                await processVerifiedSignal({
+                    ...res.payload,
+                    from: res.fromPeerId,
+                    to: res.toPeerId || undefined,
+                    _seq: res.seq,
+                    _bye: res.bye
+                });
+            }).catch(() => {});
+        }
+    }
+
+    function checkAndAdvancePresenceSeq(peerId, seq) {
+        if (!Number.isSafeInteger(seq)) return true;
+        const prev = peerMaxPresenceSeq.get(peerId) || 0;
+        if (seq < prev) return false;
+        peerMaxPresenceSeq.set(peerId, seq);
+        return true;
+    }
+
+    async function processVerifiedSignal(data) {
         if (!data || typeof data !== 'object') return;
         if (data.from === myId) return;
-        if (data.roomKey && activeRoomKey && data.roomKey !== activeRoomKey) return;
         if (data.to && data.to !== myId) return;
-
-        const t = String(data.type || '');
-        if (t === 'audio') {
-            playIncomingAudioRelayPacket(data);
-            return;
-        }
-
         if (markAndCheckDuplicateMsgId(data.mid)) return;
 
-        if (t === 'room-snapshot' && Array.isArray(data.members)) {
-            data.members.forEach((m) => {
-                if (m && m.id && m.id !== myId) upsertRemoteMember(m);
-            });
-            reconcileActiveCallMesh();
-            renderGroupCallUI();
-            return;
-        }
+        const t = data._bye ? 'offline' : String(data.type || '');
 
         if (t === 'offline') {
+            if (!checkAndAdvancePresenceSeq(data.from, data._seq)) return;
             peerRetryCounts.delete(data.from);
             closePeerSession(data.from);
             remoteUsers.delete(data.from);
@@ -1036,28 +1597,31 @@
         }
 
         if (t === 'hello' || t === 'ping' || t === 'presence' || t === 'call-join' || t === 'call-leave') {
-            upsertRemoteMember({
-                id: data.from,
-                name: data.name,
-                roleLabel: data.roleLabel,
-                branch: data.branch,
-                inCall: t === 'call-leave' ? false : data.inCall,
-                muted: data.muted,
-                listenOnly: data.listenOnly,
-                speaking: data.speaking,
-                rtcOk: Array.isArray(data.rtcOk) ? data.rtcOk : undefined
-            });
+            const isFreshState = checkAndAdvancePresenceSeq(data.from, data._seq);
+            if (isFreshState) {
+                upsertRemoteMember({
+                    id: data.from,
+                    name: data.name,
+                    roleLabel: data.roleLabel,
+                    branch: data.branch,
+                    inCall: t === 'call-leave' ? false : data.inCall,
+                    muted: data.muted,
+                    listenOnly: data.listenOnly,
+                    speaking: data.speaking,
+                    rtcOk: Array.isArray(data.rtcOk) ? data.rtcOk : undefined
+                });
+            }
 
             if (t === 'hello') {
-                publishRoomSignal('presence');
+                publishDirectPeerSignal(data.from, 'presence', buildSelfPresenceFields());
             }
-            if (t === 'call-leave') {
+            if (t === 'call-leave' && isFreshState) {
                 peerRetryCounts.delete(data.from);
                 closePeerSession(data.from);
             }
             renderGroupCallUI();
 
-            if (t === 'call-join' && inCall) {
+            if (t === 'call-join' && inCall && isFreshState) {
                 peerRetryCounts.set(data.from, 0);
                 if (myId < data.from) {
                     const existing = peerSessions.get(data.from);
@@ -1065,17 +1629,7 @@
                         await initiateOfferToPeer(data.from);
                     }
                 } else {
-                    // ให้ฝั่งที่มี ID น้อยกว่าเป็นฝ่ายส่ง Offer เสมอ 100% ป้องกัน Offer ชนกันจน ICE ค้าง
-                    publishDirectPeerSignal(data.from, 'presence', {
-                        name: getCurrentNameValue(),
-                        roleLabel: getCurrentRoleLabel(),
-                        branch: activeConnectedBranch || getActiveBranchName(),
-                        inCall: true,
-                        muted: isMuted || isListenOnlyMode,
-                        listenOnly: Boolean(isListenOnlyMode),
-                        speaking: Boolean(!isMuted && !isListenOnlyMode && isSelfSpeaking),
-                        rtcOk: getVerifiedPlayingWebRtcPeerIds()
-                    });
+                    publishDirectPeerSignal(data.from, 'presence', buildSelfPresenceFields({ inCall: true }));
                 }
             } else if ((t === 'presence' || t === 'ping') && inCall && data.inCall) {
                 reconcileActiveCallMesh();
@@ -1084,15 +1638,17 @@
         }
 
         if (t === 'ring') {
-            upsertRemoteMember({
-                id: data.from,
-                name: data.name,
-                roleLabel: data.roleLabel,
-                branch: data.branch,
-                inCall: true,
-                muted: Boolean(data.muted),
-                listenOnly: Boolean(data.listenOnly)
-            });
+            if (checkAndAdvancePresenceSeq(data.from, data._seq)) {
+                upsertRemoteMember({
+                    id: data.from,
+                    name: data.name,
+                    roleLabel: data.roleLabel,
+                    branch: data.branch,
+                    inCall: true,
+                    muted: Boolean(data.muted),
+                    listenOnly: Boolean(data.listenOnly)
+                });
+            }
             renderGroupCallUI();
             if (!inCall && !isJoiningCall && isOnline) {
                 startIncomingRing(data.name || 'เพื่อนร่วมงาน', data.roleLabel || '');
@@ -1545,14 +2101,22 @@
         if (!suppressToast) notifyToast('🟢 ออนไลน์พร้อมรับสายโทรกลุ่มแล้ว');
     }
 
-    function goOnlinePeaGroupCall(silentToast = false) {
-        if (isOnline || isConnectingOnline) return;
+    async function goOnlinePeaGroupCall(silentToast = false) {
+        if (isOnline) return true;
+        if (isConnectingOnline) return false;
         if (!isAppLoggedIn()) {
             if (!silentToast) notifyToast('🔒 กรุณาเข้าสู่ระบบก่อนใช้งานโทรกลุ่มออนไลน์');
-            return;
+            return false;
         }
 
         if (!silentToast) ensureAudioContextUnlocked();
+        if (!getWebCrypto()) {
+            lastCryptoStatusError = 'unsupported_crypto';
+            renderGroupCallUI();
+            if (!silentToast) notifyToast('🔒 เบราว์เซอร์นี้ไม่รองรับการเข้ารหัสความปลอดภัย WebCrypto');
+            return false;
+        }
+
         const nameInp = document.getElementById('peaGcNameInput');
         const roomInp = document.getElementById('peaGcRoomInput');
         const chosenName = sanitizeText(nameInp ? nameInp.value : '', 36) || getDefaultDisplayName();
@@ -1561,40 +2125,84 @@
         if (nameInp) nameInp.value = chosenName;
         if (roomInp) roomInp.value = chosenRoom;
         try { sessionStorage.setItem(NICK_SESSION_KEY, chosenName); } catch (e) {}
-        try { sessionStorage.setItem(AUTO_ONLINE_SESSION_KEY, '1'); } catch (e) {}
         try { localStorage.setItem(ROOM_STORAGE_KEY, chosenRoom); } catch (e) {}
 
-        const branch = getActiveBranchName();
-        activeConnectedBranch = branch;
-        activeRoomKey = buildRoomKey(branch, chosenRoom);
-        const topics = buildMqttTopics(activeRoomKey);
-        activeMqttSignalTopic = topics.signalTopic;
-        activeMqttDirectTopic = topics.directTopic;
-        activeMqttAudioTopic = topics.audioTopic;
-
-        remoteUsers.clear();
-        seenMessageIds.clear();
-        seenAudioPacketIds.clear();
+        const myOnlineEpoch = ++onlineSessionEpoch;
+        lastCryptoStatusError = '';
         pendingSilentOnlineToast = Boolean(silentToast);
         isConnectingOnline = true;
         renderGroupCallUI();
 
-        // เปิดท่อ Same-Origin WebSocket ควบคู่ทันที (เชื่อมต่อสำเร็จภายใน < 10ms บนเซิร์ฟเวอร์เดียวกัน)
+        const secretKey = await ensureMqttSecretKey();
+        if (myOnlineEpoch !== onlineSessionEpoch) return false;
+
+        if (!isValidMqttSecretKey(secretKey)) {
+            isConnectingOnline = false;
+            pendingSilentOnlineToast = false;
+            lastCryptoStatusError = 'missing_key';
+            renderGroupCallUI();
+            if (!silentToast) {
+                notifyToast('🔒 ไม่พบกุญแจเข้ารหัสจากเซิร์ฟเวอร์ กรุณาเข้าสู่ระบบใหม่อีกครั้ง');
+            }
+            return false;
+        }
+
+        let bundle;
+        let topics;
+        const branch = getActiveBranchName();
+        const logicalRoomKey = buildRoomKey(branch, chosenRoom);
+        try {
+            bundle = await getOrDeriveCryptoBundle(secretKey);
+            topics = await deriveSecretRoomTopics(bundle, logicalRoomKey, myId);
+        } catch (e) {
+            if (myOnlineEpoch !== onlineSessionEpoch) return false;
+            isConnectingOnline = false;
+            pendingSilentOnlineToast = false;
+            lastCryptoStatusError = 'missing_key';
+            renderGroupCallUI();
+            if (!silentToast) notifyToast('🔒 ไม่สามารถเตรียมกุญแจเข้ารหัสสายสนทนาได้');
+            return false;
+        }
+
+        if (myOnlineEpoch !== onlineSessionEpoch) return false;
+
+        try { sessionStorage.setItem(AUTO_ONLINE_SESSION_KEY, '1'); } catch (e) {}
+        activeConnectedBranch = branch;
+        activeLogicalRoomKey = logicalRoomKey;
+        activeCryptoBundle = bundle;
+        activeRoomKey = topics.roomToken;
+        activeMqttBaseTopic = topics.baseTopic;
+        activeMqttSignalTopic = topics.signalTopic;
+        activeMqttDirectTopic = topics.directTopic;
+        activeMqttAudioTopic = topics.audioTopic;
+        txSigSeq = 0;
+        txAudSeq = 0;
+        inFlightAudioEncrypts = 0;
+
+        remoteUsers.clear();
+        peerMaxPresenceSeq.clear();
+        seenMessageIds.clear();
+        seenAudioPacketIds.clear();
+        renderGroupCallUI();
+
+        // เปิดท่อ Same-Origin Zero-Knowledge WebSocket ควบคู่ทันที
         connectSameOriginWsHub();
 
-        // เปิดท่อ MQTT over WSS สำหรับออนไลน์ข้ามมือถือ 4G/5G/Wi-Fi และบน GitHub Pages
+        // เปิดท่อ MQTT over WSS บนหัวข้อลับ HMAC-SHA-256 สำหรับ 4G/5G/Wi-Fi และ GitHub Pages
         connectMqttSignalBus();
 
-        // กรณีใช้งานในเครือข่ายออฟไลน์ภายในหรือเปิดหลายแท็บโดยไม่มีอินเทอร์เน็ตออกนอก ให้พร้อมใช้งานภายใน 1.8 วินาที
+        // กรณีใช้งานในเครือข่ายภายในหรือเปิดหลายแท็บโดยไม่มีอินเทอร์เน็ตออกนอก ให้พร้อมใช้งานภายใน 1.8 วินาที
         setTimeout(() => {
-            if (isConnectingOnline && activeRoomKey) {
+            if (myOnlineEpoch === onlineSessionEpoch && isConnectingOnline && activeRoomKey && activeCryptoBundle) {
                 finalizeOnlineConnectedState();
             }
         }, 1800);
+
+        return true;
     }
 
     function connectMqttSignalBus() {
-        if ((!isOnline && !isConnectingOnline) || !activeRoomKey) return;
+        if ((!isOnline && !isConnectingOnline) || !activeRoomKey || !activeCryptoBundle) return;
         if (typeof window.mqtt === 'undefined' || typeof window.mqtt.connect !== 'function') return;
 
         if (mqttFailoverTimer) {
@@ -1608,34 +2216,21 @@
 
         const brokerUrl = MQTT_BROKERS[mqttBrokerIdx % MQTT_BROKERS.length];
         try {
-            const willPayload = JSON.stringify({
-                v: 1,
-                mid: makeMessageId(),
-                type: 'offline',
-                from: myId,
-                roomKey: activeRoomKey,
-                ts: Date.now()
-            });
             const client = window.mqtt.connect(brokerUrl, {
-                clientId: `peacall_${myId}_${Math.random().toString(36).slice(2, 6)}`,
+                clientId: generateSecureRandomId('pgc2_', 8),
                 clean: true,
                 connectTimeout: 7000,
-                reconnectPeriod: 4000,
-                will: {
-                    topic: activeMqttSignalTopic,
-                    payload: willPayload,
-                    qos: 0,
-                    retain: false
-                }
+                reconnectPeriod: 4000
             });
             mqttClient = client;
 
             client.on('connect', () => {
-                if (mqttClient !== client) return;
+                if (mqttClient !== client || (!isOnline && !isConnectingOnline) || !activeCryptoBundle) return;
                 mqttConsecutiveErrors = 0;
                 const subList = [activeMqttSignalTopic, activeMqttDirectTopic];
                 if (inCall && activeMqttAudioTopic) subList.push(activeMqttAudioTopic);
                 client.subscribe(subList, { qos: 0 }, () => {
+                    if (mqttClient !== client) return;
                     if (isConnectingOnline) {
                         finalizeOnlineConnectedState();
                     } else {
@@ -1648,7 +2243,7 @@
                 if (mqttClient !== client) return;
                 try {
                     const data = JSON.parse(payloadBuf.toString());
-                    handleIncomingEnvelope(data);
+                    handleRawIncomingPacket(data);
                 } catch (e) {}
             });
 
@@ -1668,6 +2263,7 @@
     }
 
     function goOfflinePeaGroupCall(silent = false, keepAutoOnlineSession = false) {
+        onlineSessionEpoch++;
         callJoinEpoch++;
         isJoiningCall = false;
         pendingSilentOnlineToast = false;
@@ -1684,31 +2280,41 @@
             clearInterval(heartbeatTimer);
             heartbeatTimer = null;
         }
-        disconnectTransports(isOnline);
+        const wasOnline = isOnline;
+        isOnline = false;
+        isConnectingOnline = false;
+        disconnectTransports(wasOnline);
         remoteUsers.clear();
         peerRetryCounts.clear();
+        peerMaxPresenceSeq.clear();
         seenMessageIds.clear();
         seenAudioPacketIds.clear();
         remoteRelayPlayHeads.clear();
         activeConnectedBranch = '';
+        activeLogicalRoomKey = '';
         activeRoomKey = '';
+        activeMqttBaseTopic = '';
         activeMqttSignalTopic = '';
         activeMqttDirectTopic = '';
         activeMqttAudioTopic = '';
-        isOnline = false;
-        isConnectingOnline = false;
+        activeCryptoBundle = null;
+        inFlightAudioEncrypts = 0;
         renderGroupCallUI();
         if (!silent) notifyToast('⚪ ปิดสถานะออนไลน์รับสายแล้ว');
     }
 
     async function joinPeaGroupCall(shouldRingOthers = false, forceListenOnly = false) {
         if (inCall || isJoiningCall) return;
-        if (!isOnline) {
-            if (!isConnectingOnline) goOnlinePeaGroupCall(false);
-            if (!isOnline && activeRoomKey) finalizeOnlineConnectedState();
-        }
-        if (!isOnline) return;
         ensureAudioContextUnlocked();
+        if (!isOnline) {
+            if (!isConnectingOnline) {
+                await goOnlinePeaGroupCall(false);
+            }
+            if (!isOnline && activeRoomKey && activeCryptoBundle) {
+                finalizeOnlineConnectedState();
+            }
+        }
+        if (!isOnline || !activeCryptoBundle) return;
         stopIncomingRingAll();
 
         isJoiningCall = true;
@@ -1943,6 +2549,7 @@
             isRinging,
             isMuted: isMuted || isListenOnlyMode,
             isListenOnly: isListenOnlyMode,
+            encrypted: Boolean(isOnline && activeCryptoBundle),
             totalOnline,
             activeInCallCount,
             clockTxt,
@@ -1966,6 +2573,7 @@
     function renderGroupCallUI() {
         const modal = document.getElementById('peaGroupCallModal');
         const branchLabelEl = document.getElementById('peaGcBranchScopeText');
+        const cryptoBadgeEl = document.getElementById('peaGcCryptoBadge');
         const nameInp = document.getElementById('peaGcNameInput');
         const roomInp = document.getElementById('peaGcRoomInput');
         const onlineBtn = document.getElementById('peaGcOnlineToggleBtn');
@@ -1986,6 +2594,19 @@
         if (branchLabelEl) {
             branchLabelEl.textContent = `${effectiveBranch} · ${roleLbl}`;
         }
+        if (cryptoBadgeEl) {
+            const hasKey = Boolean(activeCryptoBundle || readStoredMqttSecretKey());
+            if (isOnline && activeCryptoBundle) {
+                cryptoBadgeEl.textContent = '🔒 AES-256-GCM ทำงานอยู่';
+                cryptoBadgeEl.className = 'inline-flex items-center gap-1 px-2 py-0.5 rounded-md text-[10px] font-bold bg-emerald-500/15 text-emerald-300 border border-emerald-400/35 shrink-0';
+            } else if (hasKey) {
+                cryptoBadgeEl.textContent = '🔒 พร้อมเข้ารหัส AES-256-GCM';
+                cryptoBadgeEl.className = 'inline-flex items-center gap-1 px-2 py-0.5 rounded-md text-[10px] font-semibold bg-slate-800 text-emerald-300/90 border border-slate-700 shrink-0';
+            } else {
+                cryptoBadgeEl.textContent = '⚠️ รอซิงก์กุญแจเข้ารหัส';
+                cryptoBadgeEl.className = 'inline-flex items-center gap-1 px-2 py-0.5 rounded-md text-[10px] font-semibold bg-amber-950/80 text-amber-300 border border-amber-500/40 shrink-0';
+            }
+        }
 
         if (nameInp && !isOnline && !isConnectingOnline && !nameInp.value.trim()) {
             nameInp.value = getDefaultDisplayName();
@@ -2004,7 +2625,7 @@
 
         if (onlineBtn) {
             if (isConnectingOnline) {
-                onlineBtn.textContent = '⏳ กำลังเชื่อมต่อห้องออนไลน์...';
+                onlineBtn.textContent = '⏳ กำลังเข้ารหัสและเชื่อมต่อห้องลับ...';
                 onlineBtn.className = 'w-full min-h-[46px] px-4 py-2.5 rounded-xl text-sm font-bold bg-slate-700 text-slate-200 cursor-wait transition';
             } else if (isOnline) {
                 onlineBtn.textContent = '⚪ ออฟไลน์ (กดเพื่อปิดรับสาย)';
@@ -2017,10 +2638,19 @@
 
         if (!isOnline) {
             if (statusBar) {
-                statusBar.textContent = isConnectingOnline
-                    ? '⏳ กำลังเชื่อมต่อสัญญาณออนไลน์...'
-                    : 'สถานะ: ออฟไลน์ · จะไม่เห็นสายเรียกเข้าและไม่มีเสียงกริ่งรบกวน';
-                statusBar.className = 'mt-3 px-3 py-2.5 rounded-xl bg-slate-950/80 border border-slate-800 text-xs text-slate-400 text-center';
+                if (isConnectingOnline) {
+                    statusBar.textContent = '⏳ กำลังสร้างหัวข้อลับ HMAC และเชื่อมต่อแบบเข้ารหัส AES-256-GCM...';
+                    statusBar.className = 'mt-3 px-3 py-2.5 rounded-xl bg-slate-950/80 border border-slate-800 text-xs text-slate-300 text-center';
+                } else if (lastCryptoStatusError === 'missing_key') {
+                    statusBar.textContent = '🔒 ไม่พบกุญแจเข้ารหัสจากเซิร์ฟเวอร์ · กรุณาออกจากระบบแล้วเข้าสู่ระบบใหม่เพื่อซิงก์กุญแจความปลอดภัย';
+                    statusBar.className = 'mt-3 px-3 py-2.5 rounded-xl bg-amber-950/60 border border-amber-500/45 text-xs text-amber-200 text-center';
+                } else if (lastCryptoStatusError === 'unsupported_crypto') {
+                    statusBar.textContent = '🔒 เบราว์เซอร์นี้ไม่รองรับ WebCrypto AES-256-GCM (ต้องเปิดผ่าน HTTPS หรือ Localhost)';
+                    statusBar.className = 'mt-3 px-3 py-2.5 rounded-xl bg-amber-950/60 border border-amber-500/45 text-xs text-amber-200 text-center';
+                } else {
+                    statusBar.textContent = 'สถานะ: ออฟไลน์ · เข้ารหัสสายและพรางหัวข้อด้วยกุญแจลับเมื่อออนไลน์';
+                    statusBar.className = 'mt-3 px-3 py-2.5 rounded-xl bg-slate-950/80 border border-slate-800 text-xs text-slate-400 text-center';
+                }
             }
             if (userListEl) userListEl.innerHTML = '';
             document.getElementById('peaGcMicErrorBox')?.classList.add('hidden');
@@ -2084,7 +2714,7 @@
             inCallControls?.classList.remove('hidden');
             inCallControls?.classList.add('grid');
             if (statusBar) {
-                statusBar.innerHTML = `🔊 กำลังคุยสายกลุ่มสด (${activeInCallCount} คนในสาย) · <span id="peaGcCallTimerText" class="font-mono font-bold text-emerald-300 tabular-nums">00:00</span>`;
+                statusBar.innerHTML = `🔊 กำลังคุยสายกลุ่มสด (${activeInCallCount} คนในสาย) · 🔒 เข้ารหัส · <span id="peaGcCallTimerText" class="font-mono font-bold text-emerald-300 tabular-nums">00:00</span>`;
                 statusBar.className = 'mt-3 px-3 py-2.5 rounded-xl bg-emerald-950/60 border border-emerald-500/40 text-xs text-emerald-200 text-center tabular-nums';
                 updateCallClockLabels();
             }
@@ -2122,7 +2752,7 @@
                 }
             }
             if (statusBar) {
-                statusBar.textContent = `🟢 ออนไลน์พร้อมรับสาย · สมาชิกในห้อง ${totalOnline} คน`;
+                statusBar.textContent = `🟢 ออนไลน์พร้อมรับสาย · สมาชิกในห้อง ${totalOnline} คน · 🔒 เข้ารหัสปลายทาง`;
                 statusBar.className = 'mt-3 px-3 py-2.5 rounded-xl bg-slate-950/80 border border-emerald-500/30 text-xs text-emerald-300 text-center tabular-nums';
             }
         }
@@ -2218,7 +2848,10 @@
                     <div class="px-4 py-3.5 bg-slate-900 border-b border-slate-800 flex items-center justify-between gap-2">
                         <div class="min-w-0">
                             <h3 id="peaGcDialogTitle" class="text-base font-bold text-[#06c755] flex items-center gap-2 truncate">📞 โทรกลุ่มออนไลน์ (ศูนย์สั่งการ ↔ ช่าง)</h3>
-                            <p id="peaGcBranchScopeText" class="text-[11px] text-slate-400 truncate mt-0.5">กฟส.บึง</p>
+                            <div class="flex items-center gap-2 flex-wrap mt-0.5">
+                                <p id="peaGcBranchScopeText" class="text-[11px] text-slate-400 truncate">กฟส.บึง</p>
+                                <span id="peaGcCryptoBadge" class="inline-flex items-center gap-1 px-2 py-0.5 rounded-md text-[10px] font-semibold bg-slate-800 text-emerald-300/90 border border-slate-700 shrink-0">🔒 พร้อมเข้ารหัส AES-256-GCM</span>
+                            </div>
                         </div>
                         <button type="button" aria-label="ย่อหน้าต่างโทรกลุ่ม" onclick="closePeaGroupCallModal()" class="min-w-[38px] min-h-[38px] rounded-xl bg-slate-800 hover:bg-slate-700 text-slate-300 hover:text-white text-sm font-bold flex items-center justify-center shrink-0">✕</button>
                     </div>
@@ -2357,6 +2990,28 @@
         joinPeaGroupCall(!someoneAlreadyInCall, false);
     }
 
+    function getPeaGroupCallSecurityStatus() {
+        return {
+            protocolVersion: 2,
+            cipher: 'AES-256-GCM',
+            topicDerivation: 'HMAC-SHA-256',
+            antiReplayWindow: REPLAY_WINDOW_SIZE,
+            hasSecretKey: Boolean(readStoredMqttSecretKey()),
+            isOnline,
+            inCall,
+            encryptedActive: Boolean(isOnline && activeCryptoBundle),
+            keyFingerprint: activeCryptoBundle ? activeCryptoBundle.keyFingerprint : '',
+            roomToken: activeRoomKey || '',
+            mqttTopics: {
+                signalTopic: activeMqttSignalTopic || '',
+                directTopic: activeMqttDirectTopic || '',
+                audioTopic: activeMqttAudioTopic || ''
+            },
+            rejectedPackets: rejectedCryptoPacketCount,
+            lastError: lastCryptoStatusError || ''
+        };
+    }
+
     Object.assign(window, {
         openPeaGroupCallModal,
         closePeaGroupCallModal,
@@ -2368,8 +3023,28 @@
         leavePeaGroupCall,
         togglePeaGroupCallMute,
         stopPeaGroupCallRinging: stopIncomingRingAll,
-        selectPeaGroupCallPresetRoom
+        selectPeaGroupCallPresetRoom,
+        getPeaGroupCallSecurityStatus
     });
+
+    if (authSyncBc) {
+        authSyncBc.onmessage = (ev) => {
+            const msg = ev && ev.data;
+            if (!msg || typeof msg !== 'object') return;
+            if (msg.type === 'PEA_MQTT_KEY_SYNC') {
+                const syncedKey = isValidMqttSecretKey(msg.key) ? msg.key.trim() : readStoredMqttSecretKey();
+                if (!syncedKey) return;
+                lastCryptoStatusError = '';
+                if (isOnline && !inCall && !isJoiningCall && cachedSecretKeyRaw && syncedKey !== cachedSecretKeyRaw) {
+                    clearCachedCryptoState();
+                    goOfflinePeaGroupCall(true, true);
+                    goOnlinePeaGroupCall(true);
+                } else {
+                    renderGroupCallUI();
+                }
+            }
+        };
+    }
 
     function bootstrapPeaGroupCall() {
         injectPeaGroupCallDOM();
@@ -2402,24 +3077,33 @@
             const curUser = String(rawGet('elec_app_current_user') || '').trim();
 
             if (lastKnownLoggedIn && !nowLogged) {
-                // ออกจากระบบแล้วให้ตัดสายและล้างสถานะออนไลน์ทันที ไม่ค้างชื่อผีในห้อง
+                // ออกจากระบบแล้วให้ตัดสาย ล้างสถานะออนไลน์ และทำลายกุญแจในหน่วยความจำทันที
                 if (isOnline || isConnectingOnline || inCall || isJoiningCall) {
                     goOfflinePeaGroupCall(true, false);
                 } else {
                     try { sessionStorage.removeItem(AUTO_ONLINE_SESSION_KEY); } catch (e) {}
                 }
+                clearCachedCryptoState();
+                antiReplayGuard.clear();
                 closePeaGroupCallModal();
             } else if (nowLogged && curUser !== lastAutoSyncedUser && !isOnline && !isConnectingOnline) {
                 const nameInp = document.getElementById('peaGcNameInput');
                 if (nameInp) nameInp.value = getDefaultDisplayName();
-            } else if (nowLogged && isOnline && !inCall && !isJoiningCall && activeConnectedBranch) {
-                // กรณี Admin เปลี่ยนตัวเลือกสาขาในหน้าหลักขณะสแตนด์บาย (ไม่ได้คุยสายอยู่) ให้สลับห้องตามสาขาใหม่อัตโนมัติ
-                const curRoom = getCurrentRoomInputValue();
-                const isGlobalShared = curRoom.startsWith('GLOBAL:') || curRoom.startsWith('ALL-');
-                const currentBranch = getActiveBranchName();
-                if (!isGlobalShared && currentBranch !== activeConnectedBranch) {
-                    goOfflinePeaGroupCall(true, true);
-                    goOnlinePeaGroupCall(true);
+            } else if (nowLogged && isOnline && activeCryptoBundle) {
+                const curSecret = readStoredMqttSecretKey();
+                if (!curSecret) {
+                    clearCachedCryptoState();
+                    goOfflinePeaGroupCall(true, false);
+                } else if (!inCall && !isJoiningCall) {
+                    const curRoom = getCurrentRoomInputValue();
+                    const isGlobalShared = curRoom.startsWith('GLOBAL:') || curRoom.startsWith('ALL-');
+                    const currentBranch = getActiveBranchName();
+                    const keyRotated = Boolean(cachedSecretKeyRaw && curSecret !== cachedSecretKeyRaw);
+                    if (keyRotated || (!isGlobalShared && activeConnectedBranch && currentBranch !== activeConnectedBranch)) {
+                        if (keyRotated) clearCachedCryptoState();
+                        goOfflinePeaGroupCall(true, true);
+                        goOnlinePeaGroupCall(true);
+                    }
                 }
             }
             lastKnownLoggedIn = nowLogged;
