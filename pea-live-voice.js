@@ -709,13 +709,13 @@
         if (typeof window.openPmAiKeyModal === 'function') {
             window.openPmAiKeyModal(false);
             const pmKeyModal = document.getElementById('pmAiKeyConfigModal');
-            if (pmKeyModal) pmKeyModal.style.zIndex = '1510';
+            if (pmKeyModal) pmKeyModal.style.setProperty('z-index', '1510', 'important');
             return;
         }
         if (typeof window.openApiKeyModal === 'function') {
             window.openApiKeyModal();
             const mainKeyModal = document.getElementById('apiKeyModal');
-            if (mainKeyModal) mainKeyModal.style.zIndex = '1510';
+            if (mainKeyModal) mainKeyModal.style.setProperty('z-index', '1510', 'important');
             return;
         }
         safeToast('⚠️ กรุณาตั้งค่า Gemini API Key ประจำกลุ่มในหน้าปฏิทินแผนงาน PM ก่อนใช้งานเสียงสดค่ะ');
@@ -6420,6 +6420,7 @@
         // ค้นหาคอนเทนเนอร์หลักที่เปิดอยู่บนสุด (Modal ที่เปิดอยู่ทั้งบนหน้าหลักหรือใน iframe หรือ แท็บปัจจุบัน)
         let activeRoot = inspectDoc.body;
         const priorityModalIds = [
+            'peaCriticalImpactAlertModal', 'peaKytModal', 'peaGridSafetyModal',
             'pmLiveRadarStatusModal', 'pmLineSummaryModal', 'pmPublicAnnounceModal',
             'pmAlertPopupModal', 'pmPlanFormModal', 'pmCalendarModal',
             'scadaLotoPromptModal', 'scadaSimPlanModal', 'scadaNodeConfigModal', 'equipPinModal',
@@ -9391,6 +9392,7 @@
         '#peaGroupCallModal',
         '#peaGridSafetyModal',
         '#peaCriticalImpactAlertModal',
+        '#peaKytModal',
         '#customAlertModal',
         '#customConfirmModal',
         '#customPromptModal'
