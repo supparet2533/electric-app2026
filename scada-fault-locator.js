@@ -3154,11 +3154,13 @@
             resetFaultLocatorInputs(true);
             return;
         }
-        if (pkt.type === 'SCADA_LOCATE_FAULT_DISTANCE') applyIncomingFaultPacket(pkt);
+        if (pkt.type === 'SCADA_LOCATE_FAULT_DISTANCE' || pkt.type === 'PEA_SCADA_FAULT_LOCATOR') {
+            applyIncomingFaultPacket(pkt);
+        }
     }
 
     async function applyIncomingFaultPacket(pkt) {
-        if (!pkt || pkt.type !== 'SCADA_LOCATE_FAULT_DISTANCE' || !document.getElementById('techMainApp')) return;
+        if (!pkt || (pkt.type !== 'SCADA_LOCATE_FAULT_DISTANCE' && pkt.type !== 'PEA_SCADA_FAULT_LOCATOR') || !document.getElementById('techMainApp')) return;
         if (pkt.ts && pkt.ts <= lastHandledPktTs) return;
         lastHandledPktTs = pkt.ts || Date.now();
         safeSessionSet(HANDLED_PKT_SESSION_KEY, String(lastHandledPktTs));
@@ -3186,7 +3188,7 @@
                     if (el) el.value = '';
                 });
 
-                const matchRes = populateFaultSourceDropdown(pkt.feeder || '', pkt.deviceHint || '', pkt.stationHint || '', pkt.isolateHint || '');
+                const matchRes = populateFaultSourceDropdown(pkt.feeder || pkt.circuit || '', pkt.deviceHint || '', pkt.stationHint || '', pkt.isolateHint || '');
 
                 const ampInp = document.getElementById('scadaFaultAmpInput');
                 const kmInp = document.getElementById('scadaFaultKmInput');
@@ -3360,7 +3362,10 @@
         }
     }
 
-    window.addEventListener('message', (ev) => handleIncomingLocatorMessage(ev?.data));
+    window.addEventListener('message', (ev) => {
+        if (window.location.origin && window.location.origin !== 'null' && ev?.origin && ev.origin !== window.location.origin) return;
+        handleIncomingLocatorMessage(ev?.data);
+    });
     if (faultBc) faultBc.onmessage = (ev) => handleIncomingLocatorMessage(ev?.data);
     window.PeaCore?.onRealtimeChange?.((keys) => {
         if (!Array.isArray(keys)) return;
