@@ -12,7 +12,7 @@
 //   8) Legacy Opaque Poison Filter During Version-Upgrade Install Fallback
 //   9) Full FCM snake_case (fcm_options.link) Support & Sanitized Non-Empty Push Tag
 // ============================================================================
-const CACHE_NAME = 'pea-smart-tools-v230';
+const CACHE_NAME = 'pea-smart-tools-v232';
 const TILE_CACHE_NAME = 'pea-map-tiles-v2';
 const FONT_CACHE_NAME = 'pea-fonts-v1';
 
@@ -29,6 +29,7 @@ const APP_SHELL_ASSETS = [
     './outage-map.html',
     './meter-form.html',
     './tx-load-form.html',
+    './pea-tailwind.css',
     './tx-circuit-1.jpg',
     './tx-circuit-2.jpg',
     './pea-logo.png',
@@ -42,6 +43,7 @@ const APP_SHELL_ASSETS = [
     './scada-tie-advisor.js',
     './pm-calendar.js',
     './pm-push.js',
+    './pea-live-voice-loader.js',
     './pea-live-voice.js',
     './pea-group-call.js',
     './manifest.json',
@@ -54,7 +56,6 @@ const APP_SHELL_ASSETS = [
     './icon-tech-512.png',
     './icon-tech-maskable-192.png',
     './icon-tech-maskable-512.png',
-    'https://cdn.tailwindcss.com',
     'https://cdn.jsdelivr.net/npm/leaflet@1.9.4/dist/leaflet.css',
     'https://cdn.jsdelivr.net/npm/leaflet@1.9.4/dist/leaflet.js',
     'https://cdn.jsdelivr.net/npm/mqtt@5.3.4/dist/mqtt.min.js',
@@ -62,8 +63,8 @@ const APP_SHELL_ASSETS = [
     'https://unpkg.com/leaflet@1.9.4/dist/leaflet.js',
     'https://unpkg.com/mqtt@5.3.4/dist/mqtt.min.js',
     'https://cdn.jsdelivr.net/npm/xlsx@0.18.5/dist/xlsx.full.min.js',
-    'https://cdn.jsdelivr.net/npm/sortablejs@latest/Sortable.min.js',
-    'https://cdn.jsdelivr.net/npm/chart.js',
+    'https://cdn.jsdelivr.net/npm/sortablejs@1.15.6/Sortable.min.js',
+    'https://cdn.jsdelivr.net/npm/chart.js@4.4.8/dist/chart.umd.min.js',
     'https://cdnjs.cloudflare.com/ajax/libs/html2pdf.js/0.10.1/html2pdf.bundle.min.js'
 ];
 
@@ -72,6 +73,7 @@ const REQUIRED_LOCAL_SHELL = new Set([
     './index.html',
     './page2.html',
     './outage-map.html',
+    './pea-tailwind.css',
     './pea-idb-store.js',
     './shared-core.js',
     './main-app.js',
@@ -82,12 +84,12 @@ const REQUIRED_LOCAL_SHELL = new Set([
     './scada-tie-advisor.js',
     './pm-calendar.js',
     './pm-push.js',
+    './pea-live-voice-loader.js',
     './pea-live-voice.js',
     './pea-group-call.js'
 ]);
 
 const STATIC_CDN_HOSTS = [
-    'cdn.tailwindcss.com',
     'unpkg.com',
     'cdn.jsdelivr.net',
     'cdnjs.cloudflare.com',
@@ -105,9 +107,7 @@ const CORS_CAPABLE_EXTERNAL_HOSTS = [
 ];
 
 // อนุญาตโหมดสำรอง no-cors เฉพาะโฮสต์ที่อาจ Redirect ข้ามเวอร์ชันโดยไม่แนบ CORS เท่านั้น
-const NO_CORS_ALLOWED_CDN_HOSTS = new Set([
-    'cdn.tailwindcss.com'
-]);
+const NO_CORS_ALLOWED_CDN_HOSTS = new Set([]);
 
 const MAP_TILE_HOST_RE = /^(?:(?:mt|khms)\d?\.google\.com|(?:[a-z0-9-]+\.)?tile\.openstreetmap\.org|(?:[a-z0-9-]+\.)?basemaps\.cartocdn\.com|server\.arcgisonline\.com)$/i;
 
@@ -295,7 +295,7 @@ function isValidShellPayload(pathname, res, buf, destination = '') {
     if (isMainHtml || isOutageHtml || isMeterHtml || isTxLoadHtml) {
         try {
             const text = new TextDecoder('utf-8').decode(buf);
-            if (isMainHtml && !/(?:pea-idb-store|shared-core|main-app|tech-jobs|scada-engine|scada-fault-locator|scada-tie-advisor|pm-calendar|pea-live-voice|pea-group-call)\.js/i.test(text)) {
+            if (isMainHtml && !/(?:pea-idb-store|shared-core|main-app|tech-jobs|scada-engine|scada-fault-locator|scada-tie-advisor|pm-calendar|pea-live-voice-loader|pea-live-voice|pea-group-call)\.js/i.test(text)) {
                 return false;
             }
             if (isOutageHtml && !text.includes('outageRadarMap')) return false;
