@@ -1163,6 +1163,161 @@
             body.scada-map-safety-picking #labeledInteractiveMap {
                 cursor: crosshair !important;
             }
+            .pea-safety-tablist {
+                display: grid;
+                grid-template-columns: repeat(2, minmax(0, 1fr));
+                width: 100%;
+                max-width: 100%;
+                box-sizing: border-box;
+            }
+            .pea-safety-tab-btn {
+                min-width: 0;
+                width: 100%;
+                white-space: normal;
+                overflow-wrap: break-word;
+                text-align: center;
+                line-height: 1.3;
+                padding: 0.45rem 0.5rem;
+                font-size: 11.5px;
+                display: flex;
+                align-items: center;
+                justify-content: center;
+            }
+            @media (min-width: 640px) {
+                .pea-safety-tablist {
+                    display: inline-flex;
+                    width: auto;
+                }
+                .pea-safety-tab-btn {
+                    width: auto;
+                    white-space: nowrap;
+                    padding: 0.375rem 0.875rem;
+                    font-size: 0.75rem;
+                }
+            }
+            .pea-safety-header-vip {
+                background: linear-gradient(135deg, #be123c 0%, #9f1239 48%, #312e81 100%);
+                color: #ffffff;
+            }
+            .pea-safety-header-solar {
+                background: linear-gradient(135deg, #c2410c 0%, #b45309 48%, #1e3a8a 100%);
+                color: #ffffff;
+            }
+            .pea-safety-nav-strip {
+                background: linear-gradient(90deg, #fff1f2 0%, #fffbeb 100%);
+                border-bottom: 1px solid #fecdd3;
+            }
+            .pea-safety-tablist-vibrant {
+                background: linear-gradient(90deg, #ffe4e6 0%, #fef3c7 100%);
+                border: 1px solid #fda4af;
+            }
+            .pea-safety-tab-vip-active {
+                background: linear-gradient(135deg, #e11d48 0%, #be123c 100%);
+                color: #ffffff;
+                box-shadow: 0 4px 12px rgba(225, 29, 72, 0.28);
+            }
+            .pea-safety-tab-vip-idle {
+                background: rgba(255, 255, 255, 0.72);
+                color: #9f1239;
+            }
+            .pea-safety-tab-vip-idle:hover {
+                background: #ffffff;
+                color: #be123c;
+            }
+            .pea-safety-tab-solar-active {
+                background: linear-gradient(135deg, #ea580c 0%, #c2410c 100%);
+                color: #ffffff;
+                box-shadow: 0 4px 12px rgba(234, 88, 12, 0.28);
+            }
+            .pea-safety-tab-solar-idle {
+                background: rgba(255, 255, 255, 0.72);
+                color: #9a3412;
+            }
+            .pea-safety-tab-solar-idle:hover {
+                background: #ffffff;
+                color: #c2410c;
+            }
+            .pea-safety-form-vip {
+                background: linear-gradient(180deg, #fff1f2 0%, #f8fafc 100%);
+                border: 1px solid #fecdd3;
+            }
+            .pea-safety-form-solar {
+                background: linear-gradient(180deg, #fffbeb 0%, #f8fafc 100%);
+                border: 1px solid #fde68a;
+            }
+            .pea-safety-btn-vip {
+                background: linear-gradient(135deg, #e11d48 0%, #be123c 100%);
+                color: #ffffff;
+                box-shadow: 0 4px 12px rgba(225, 29, 72, 0.25);
+            }
+            .pea-safety-btn-vip:hover {
+                filter: brightness(1.06);
+            }
+            .pea-safety-btn-solar {
+                background: linear-gradient(135deg, #ea580c 0%, #c2410c 100%);
+                color: #ffffff;
+                box-shadow: 0 4px 12px rgba(234, 88, 12, 0.25);
+            }
+            .pea-safety-btn-solar:hover {
+                filter: brightness(1.06);
+            }
+            .pea-safety-btn-emerald {
+                background: linear-gradient(135deg, #059669 0%, #047857 100%);
+                color: #ffffff;
+                box-shadow: 0 3px 10px rgba(5, 150, 105, 0.24);
+            }
+            .pea-safety-btn-emerald:hover {
+                filter: brightness(1.06);
+            }
+            .pea-safety-btn-sky {
+                background: linear-gradient(135deg, #e0f2fe 0%, #dbeafe 100%);
+                color: #0369a1;
+                border: 1px solid #7dd3fc;
+            }
+            .pea-safety-btn-sky:hover {
+                background: #bae6fd;
+                color: #075985;
+            }
+            .pea-safety-btn-indigo-soft {
+                background: #eef2ff;
+                color: #4338ca;
+                border: 1px solid #c7d2fe;
+            }
+            .pea-safety-btn-indigo-soft:hover {
+                background: #e0e7ff;
+            }
+            .pea-safety-btn-rose-soft {
+                background: #ffe4e6;
+                color: #be123c;
+                border: 1px solid #fda4af;
+            }
+            .pea-safety-btn-rose-soft:hover {
+                background: #fecdd3;
+            }
+            .pea-safety-filter-vip-idle {
+                background: #fff1f2;
+                color: #9f1239;
+                border: 1px solid #fecdd3;
+            }
+            .pea-safety-filter-vip-idle:hover {
+                background: #ffe4e6;
+            }
+            .pea-safety-filter-solar-idle {
+                background: #fffbeb;
+                color: #9a3412;
+                border: 1px solid #fde68a;
+            }
+            .pea-safety-filter-solar-idle:hover {
+                background: #fef3c7;
+            }
+            .pea-safety-empty-vip {
+                background: linear-gradient(180deg, #fff1f2 0%, #eff6ff 100%);
+                border: 1px dashed #fda4af;
+            }
+            .pea-safety-empty-solar {
+                background: linear-gradient(180deg, #fffbeb 0%, #f0fdf4 100%);
+                border: 1px dashed #fcd34d;
+            }
         `;
         document.head.appendChild(st);
     }
@@ -1179,40 +1334,40 @@
         modal.className = 'fixed inset-0 bg-slate-950/75 hidden z-[1475] flex items-center justify-center p-2 sm:p-4';
 
         modal.innerHTML = `
-            <div class="bg-white rounded-2xl shadow-2xl w-full max-w-5xl max-h-[92dvh] overflow-hidden border border-slate-200 flex flex-col text-slate-900">
-                <div class="px-4 sm:px-6 py-3.5 bg-slate-900 text-white flex items-center justify-between gap-4 border-b border-slate-800 shrink-0">
+            <div class="bg-white rounded-2xl shadow-2xl w-full max-w-5xl max-h-[92dvh] overflow-hidden border border-rose-200 flex flex-col text-slate-900">
+                <div id="peaGridSafetyHeaderBar" class="pea-safety-header-vip px-4 sm:px-6 py-3.5 flex items-center justify-between gap-4 border-b border-rose-900/40 shrink-0">
                     <div class="min-w-0">
-                        <h2 id="peaGridSafetyModalTitle" class="text-sm sm:text-base font-bold tracking-wide truncate">ระบบเฝ้าระวังผู้ใช้ไฟวิกฤต และจุดขนานไฟ Solar / DG</h2>
-                        <p class="text-[11px] text-slate-300 truncate">ผูกพิกัดผู้ป่วยเครื่องช่วยหายใจ โรงพยาบาล และโซลาร์เซลล์เข้ากับผังฟีดเดอร์และหม้อแปลง SCADA</p>
+                        <h2 id="peaGridSafetyModalTitle" class="text-sm sm:text-base font-bold tracking-wide truncate text-white">ระบบเฝ้าระวังผู้ใช้ไฟวิกฤต และจุดขนานไฟ Solar / DG</h2>
+                        <p class="text-[11px] text-amber-100 truncate">ผูกพิกัดผู้ป่วยเครื่องช่วยหายใจ โรงพยาบาล และโซลาร์เซลล์เข้ากับผังฟีดเดอร์และหม้อแปลง SCADA</p>
                     </div>
-                    <button type="button" id="peaGridSafetyCloseBtn" aria-label="ปิดหน้าต่างจัดการผู้ใช้ไฟวิกฤตและโซลาร์" class="px-3 py-1.5 rounded-lg bg-slate-800 hover:bg-slate-700 text-slate-200 text-xs font-semibold transition whitespace-nowrap shrink-0">ปิดหน้าต่าง</button>
+                    <button type="button" id="peaGridSafetyCloseBtn" aria-label="ปิดหน้าต่างจัดการผู้ใช้ไฟวิกฤตและโซลาร์" class="px-3 py-1.5 rounded-lg bg-white/15 hover:bg-white/25 text-white border border-white/30 text-xs font-bold transition whitespace-nowrap shrink-0">ปิดหน้าต่าง</button>
                 </div>
 
-                <div class="px-4 sm:px-6 py-3 bg-slate-50 border-b border-slate-200 flex flex-wrap items-center justify-between gap-2.5 shrink-0">
-                    <div class="inline-flex items-center gap-1 p-1 bg-slate-200 rounded-xl" role="tablist" aria-label="เลือกหมวดฐานข้อมูลความปลอดภัย">
-                        <button type="button" id="peaSafetyTabVipBtn" role="tab" aria-selected="true" class="px-3.5 py-1.5 rounded-lg text-xs font-bold transition whitespace-nowrap shrink-0 bg-white text-slate-900 shadow-sm">
-                            ผู้ใช้ไฟวิกฤต / เครื่องช่วยหายใจ (<span id="peaSafetyVipCountNum" class="pea-safety-tabular">0</span>)
+                <div class="pea-safety-nav-strip px-3 sm:px-6 py-3 flex flex-wrap items-center justify-between gap-2.5 shrink-0">
+                    <div class="pea-safety-tablist pea-safety-tablist-vibrant items-center gap-1 p-1 rounded-xl" role="tablist" aria-label="เลือกหมวดฐานข้อมูลความปลอดภัย">
+                        <button type="button" id="peaSafetyTabVipBtn" role="tab" aria-selected="true" class="pea-safety-tab-btn pea-safety-tab-vip-active rounded-lg font-bold transition">
+                            <span>ผู้ใช้ไฟวิกฤต / <span class="whitespace-nowrap">เครื่องช่วยหายใจ (<span id="peaSafetyVipCountNum" class="pea-safety-tabular">0</span>)</span></span>
                         </button>
-                        <button type="button" id="peaSafetyTabSolarBtn" role="tab" aria-selected="false" class="px-3.5 py-1.5 rounded-lg text-xs font-bold transition whitespace-nowrap shrink-0 text-slate-600 hover:text-slate-900">
-                            จุดขนานไฟ Solar / DG ระวังไฟย้อน (<span id="peaSafetySolarCountNum" class="pea-safety-tabular">0</span>)
+                        <button type="button" id="peaSafetyTabSolarBtn" role="tab" aria-selected="false" class="pea-safety-tab-btn pea-safety-tab-solar-idle rounded-lg font-bold transition">
+                            <span>จุดขนานไฟ Solar/DG <span class="whitespace-nowrap">ระวังไฟย้อน (<span id="peaSafetySolarCountNum" class="pea-safety-tabular">0</span>)</span></span>
                         </button>
                     </div>
 
                     <div class="flex items-center gap-2 flex-wrap">
-                        <label class="inline-flex items-center gap-1.5 text-xs font-semibold text-slate-700 cursor-pointer select-none">
-                            <input type="checkbox" id="peaSafetyLayerToggleChk" class="rounded border-slate-300 text-teal-600 focus:ring-teal-500" checked>
+                        <label class="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg bg-white/90 border border-teal-200 text-xs font-bold text-teal-800 cursor-pointer select-none">
+                            <input type="checkbox" id="peaSafetyLayerToggleChk" class="rounded border-teal-400 text-teal-600 focus:ring-teal-500" checked>
                             <span>แสดงหมุดบนแผนที่ SCADA</span>
                         </label>
-                        <button type="button" id="peaSafetyOpenNewFormBtn" class="px-3.5 py-1.5 rounded-lg bg-teal-700 hover:bg-teal-800 text-white text-xs font-bold transition shadow-sm whitespace-nowrap shrink-0">+ เพิ่มรายการใหม่</button>
+                        <button type="button" id="peaSafetyOpenNewFormBtn" class="pea-safety-btn-emerald px-3.5 py-1.5 rounded-lg text-xs font-bold transition whitespace-nowrap shrink-0">+ เพิ่มรายการใหม่</button>
                     </div>
                 </div>
 
                 <div class="flex-1 overflow-y-auto p-4 sm:p-6 grid grid-cols-1 lg:grid-cols-12 gap-5 items-start">
                     <!-- Left / Form Column -->
-                    <form id="peaGridSafetyForm" novalidate class="lg:col-span-5 p-4 rounded-xl bg-slate-50 border border-slate-200 space-y-3">
-                        <div class="flex items-center justify-between gap-2 pb-2 border-b border-slate-200">
-                            <h3 id="peaSafetyFormHeading" class="text-xs sm:text-sm font-bold text-slate-900">เพิ่มข้อมูลผู้ใช้ไฟวิกฤต / เครื่องช่วยหายใจ</h3>
-                            <button type="button" id="peaSafetyResetFormBtn" class="text-[11px] font-semibold text-slate-600 hover:text-slate-900 underline whitespace-nowrap">ล้างฟอร์ม</button>
+                    <form id="peaGridSafetyForm" novalidate class="lg:col-span-5 p-4 rounded-xl pea-safety-form-vip space-y-3">
+                        <div class="flex items-center justify-between gap-2 pb-2 border-b border-rose-200/70">
+                            <h3 id="peaSafetyFormHeading" class="text-xs sm:text-sm font-bold text-rose-800">เพิ่มข้อมูลผู้ใช้ไฟวิกฤต / เครื่องช่วยหายใจ</h3>
+                            <button type="button" id="peaSafetyResetFormBtn" class="pea-safety-btn-indigo-soft px-2.5 py-1 rounded-lg text-[11px] font-bold whitespace-nowrap">ล้างฟอร์ม</button>
                         </div>
 
                         <div id="peaSafetyFormErrorBox" role="alert" class="hidden p-2.5 rounded-lg bg-rose-50 border border-rose-300 text-rose-800 text-xs font-semibold"></div>
@@ -1221,25 +1376,25 @@
                         <input type="hidden" id="peaSafetyRecordKindInput" value="critical_vip">
 
                         <div>
-                            <label for="peaSafetyCategorySelect" class="block text-xs font-bold text-slate-700 mb-1">ประเภทกลุ่มเป้าหมาย</label>
-                            <select id="peaSafetyCategorySelect" class="w-full px-3 py-2 rounded-lg border border-slate-300 bg-white text-xs font-semibold text-slate-800"></select>
+                            <label for="peaSafetyCategorySelect" class="block text-xs font-bold text-indigo-900 mb-1">ประเภทกลุ่มเป้าหมาย</label>
+                            <select id="peaSafetyCategorySelect" class="w-full px-3 py-2 rounded-lg border border-indigo-200 bg-white text-xs font-bold text-slate-900"></select>
                         </div>
 
                         <div>
-                            <label for="peaSafetyNameInput" id="peaSafetyNameLabel" class="block text-xs font-bold text-slate-700 mb-1">ชื่อผู้ป่วย / โรงพยาบาล / สถานที่สำคัญ *</label>
-                            <input type="text" id="peaSafetyNameInput" required placeholder="เช่น บ้านนายสมศักดิ์ (ผู้ป่วยเครื่องช่วยหายใจ)" class="w-full px-3 py-2 rounded-lg border border-slate-300 bg-white text-xs font-medium text-slate-900">
+                            <label for="peaSafetyNameInput" id="peaSafetyNameLabel" class="block text-xs font-bold text-rose-900 mb-1">ชื่อผู้ป่วย / โรงพยาบาล / สถานที่สำคัญ *</label>
+                            <input type="text" id="peaSafetyNameInput" required placeholder="เช่น บ้านนายสมศักดิ์ (ผู้ป่วยเครื่องช่วยหายใจ)" class="w-full px-3 py-2 rounded-lg border border-rose-200 bg-white text-xs font-medium text-slate-900">
                         </div>
 
                         <div class="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
                             <div>
-                                <label for="peaSafetyLinkedPinSelect" class="block text-xs font-bold text-slate-700 mb-1">ผูกหม้อแปลง / หมุด SCADA</label>
-                                <select id="peaSafetyLinkedPinSelect" class="w-full px-2.5 py-2 rounded-lg border border-slate-300 bg-white text-xs font-medium text-slate-800">
+                                <label for="peaSafetyLinkedPinSelect" class="block text-xs font-bold text-teal-800 mb-1">ผูกหม้อแปลง / หมุด SCADA</label>
+                                <select id="peaSafetyLinkedPinSelect" class="w-full px-2.5 py-2 rounded-lg border border-teal-200 bg-white text-xs font-semibold text-slate-800">
                                     <option value="">-- ไม่ผูกหมุดเฉพาะเจาะจง --</option>
                                 </select>
                             </div>
                             <div>
-                                <label for="peaSafetyFeederInput" class="block text-xs font-bold text-slate-700 mb-1">รหัสวงจร / ฟีดเดอร์ (Feeder)</label>
-                                <input type="text" id="peaSafetyFeederInput" placeholder="เช่น F1 หรือ BNG6" class="w-full px-3 py-2 rounded-lg border border-slate-300 bg-white text-xs font-semibold text-slate-900 uppercase pea-safety-tabular">
+                                <label for="peaSafetyFeederInput" class="block text-xs font-bold text-blue-800 mb-1">รหัสวงจร / ฟีดเดอร์ (Feeder)</label>
+                                <input type="text" id="peaSafetyFeederInput" placeholder="เช่น F1 หรือ BNG6" class="w-full px-3 py-2 rounded-lg border border-blue-200 bg-white text-xs font-bold text-blue-900 uppercase pea-safety-tabular">
                             </div>
                         </div>
 
@@ -1247,21 +1402,21 @@
                         <div id="peaSafetyVipFieldsWrap" class="space-y-2.5">
                             <div class="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
                                 <div>
-                                    <label for="peaSafetyPhoneInput" class="block text-xs font-bold text-rose-800 mb-1">เบอร์โทรฉุกเฉินหลัก *</label>
-                                    <input type="tel" id="peaSafetyPhoneInput" placeholder="เช่น 081-234-5678" class="w-full px-3 py-2 rounded-lg border border-slate-300 bg-white text-xs font-semibold text-slate-900 pea-safety-tabular">
+                                    <label for="peaSafetyPhoneInput" class="block text-xs font-bold text-rose-700 mb-1">เบอร์โทรฉุกเฉินหลัก *</label>
+                                    <input type="tel" id="peaSafetyPhoneInput" placeholder="เช่น 081-234-5678" class="w-full px-3 py-2 rounded-lg border border-rose-300 bg-white text-xs font-bold text-slate-900 pea-safety-tabular">
                                 </div>
                                 <div>
-                                    <label for="peaSafetyBackupHoursInput" class="block text-xs font-bold text-slate-700 mb-1">แบตเตอรี่/ไฟสำรอง (ชั่วโมง)</label>
-                                    <input type="number" id="peaSafetyBackupHoursInput" min="0" step="0.5" placeholder="เช่น 2" class="w-full px-3 py-2 rounded-lg border border-slate-300 bg-white text-xs font-semibold text-slate-900 pea-safety-tabular">
+                                    <label for="peaSafetyBackupHoursInput" class="block text-xs font-bold text-teal-800 mb-1">แบตเตอรี่/ไฟสำรอง (ชั่วโมง)</label>
+                                    <input type="number" id="peaSafetyBackupHoursInput" min="0" step="0.5" placeholder="เช่น 2" class="w-full px-3 py-2 rounded-lg border border-teal-200 bg-white text-xs font-semibold text-slate-900 pea-safety-tabular">
                                 </div>
                             </div>
                             <div class="grid grid-cols-1 sm:grid-cols-2 gap-2.5 items-end">
                                 <div>
-                                    <label for="peaSafetySecondaryPhoneInput" class="block text-xs font-bold text-slate-700 mb-1">เบอร์โทรสำรอง / ญาติผู้ดูแล</label>
-                                    <input type="tel" id="peaSafetySecondaryPhoneInput" placeholder="ไม่บังคับ" class="w-full px-3 py-2 rounded-lg border border-slate-300 bg-white text-xs font-medium text-slate-900 pea-safety-tabular">
+                                    <label for="peaSafetySecondaryPhoneInput" class="block text-xs font-bold text-indigo-800 mb-1">เบอร์โทรสำรอง / ญาติผู้ดูแล</label>
+                                    <input type="tel" id="peaSafetySecondaryPhoneInput" placeholder="ไม่บังคับ" class="w-full px-3 py-2 rounded-lg border border-indigo-200 bg-white text-xs font-medium text-slate-900 pea-safety-tabular">
                                 </div>
-                                <label class="flex items-center gap-2 px-3 py-2 rounded-lg bg-white border border-slate-300 text-xs font-semibold text-slate-800 cursor-pointer">
-                                    <input type="checkbox" id="peaSafetyNeedsGenChk" class="rounded border-slate-300 text-rose-600 focus:ring-rose-500">
+                                <label class="flex items-center gap-2 px-3 py-2 rounded-lg bg-rose-50/80 border border-rose-200 text-xs font-bold text-rose-900 cursor-pointer">
+                                    <input type="checkbox" id="peaSafetyNeedsGenChk" class="rounded border-rose-400 text-rose-600 focus:ring-rose-500">
                                     <span>ต้องการรถไฟสำรองด่วน</span>
                                 </label>
                             </div>
@@ -1272,53 +1427,53 @@
                             <div class="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
                                 <div>
                                     <label for="peaSafetyCapacityKwInput" class="block text-xs font-bold text-amber-900 mb-1">ขนาดติดตั้ง (kW)</label>
-                                    <input type="number" id="peaSafetyCapacityKwInput" min="0" step="0.1" placeholder="เช่น 15 หรือ 500" class="w-full px-3 py-2 rounded-lg border border-slate-300 bg-white text-xs font-semibold text-slate-900 pea-safety-tabular">
+                                    <input type="number" id="peaSafetyCapacityKwInput" min="0" step="0.1" placeholder="เช่น 15 หรือ 500" class="w-full px-3 py-2 rounded-lg border border-amber-300 bg-white text-xs font-bold text-amber-950 pea-safety-tabular">
                                 </div>
                                 <div>
-                                    <label for="peaSafetySolarPhoneInput" class="block text-xs font-bold text-slate-700 mb-1">เบอร์ติดต่อช่าง/เจ้าของ</label>
-                                    <input type="tel" id="peaSafetySolarPhoneInput" placeholder="เช่น 089-123-4567" class="w-full px-3 py-2 rounded-lg border border-slate-300 bg-white text-xs font-medium text-slate-900 pea-safety-tabular">
+                                    <label for="peaSafetySolarPhoneInput" class="block text-xs font-bold text-teal-800 mb-1">เบอร์ติดต่อช่าง/เจ้าของ</label>
+                                    <input type="tel" id="peaSafetySolarPhoneInput" placeholder="เช่น 089-123-4567" class="w-full px-3 py-2 rounded-lg border border-teal-200 bg-white text-xs font-medium text-slate-900 pea-safety-tabular">
                                 </div>
                             </div>
                             <div>
-                                <label for="peaSafetyInverterInput" class="block text-xs font-bold text-slate-700 mb-1">จุดปลดขนาน / ระบบป้องกันไฟย้อน</label>
-                                <input type="text" id="peaSafetyInverterInput" placeholder="เช่น เบรกเกอร์ตู้ MDB อาคาร 1 / Hybrid Inverter มีแบตเตอรี่" class="w-full px-3 py-2 rounded-lg border border-slate-300 bg-white text-xs font-medium text-slate-900">
+                                <label for="peaSafetyInverterInput" class="block text-xs font-bold text-amber-900 mb-1">จุดปลดขนาน / ระบบป้องกันไฟย้อน</label>
+                                <input type="text" id="peaSafetyInverterInput" placeholder="เช่น เบรกเกอร์ตู้ MDB อาคาร 1 / Hybrid Inverter มีแบตเตอรี่" class="w-full px-3 py-2 rounded-lg border border-amber-300 bg-white text-xs font-medium text-slate-900">
                             </div>
                         </div>
 
                         <div class="grid grid-cols-1 sm:grid-cols-3 gap-2">
                             <div>
-                                <label for="peaSafetyCaInput" class="block text-xs font-bold text-slate-700 mb-1">หมายเลขผู้ใช้ไฟ (CA)</label>
-                                <input type="text" id="peaSafetyCaInput" placeholder="เช่น 020012345678" class="w-full px-2.5 py-2 rounded-lg border border-slate-300 bg-white text-xs font-medium text-slate-900 pea-safety-tabular">
+                                <label for="peaSafetyCaInput" class="block text-xs font-bold text-indigo-800 mb-1">หมายเลขผู้ใช้ไฟ (CA)</label>
+                                <input type="text" id="peaSafetyCaInput" placeholder="เช่น 020012345678" class="w-full px-2.5 py-2 rounded-lg border border-indigo-200 bg-white text-xs font-medium text-slate-900 pea-safety-tabular">
                             </div>
                             <div>
-                                <label for="peaSafetyLatInput" class="block text-xs font-bold text-slate-700 mb-1">ละติจูด (Lat)</label>
-                                <input type="text" id="peaSafetyLatInput" placeholder="13.123456" class="w-full px-2.5 py-2 rounded-lg border border-slate-300 bg-white text-xs font-medium text-slate-900 pea-safety-tabular">
+                                <label for="peaSafetyLatInput" class="block text-xs font-bold text-sky-800 mb-1">ละติจูด (Lat)</label>
+                                <input type="text" id="peaSafetyLatInput" placeholder="13.123456" class="w-full px-2.5 py-2 rounded-lg border border-sky-200 bg-white text-xs font-medium text-slate-900 pea-safety-tabular">
                             </div>
                             <div>
-                                <label for="peaSafetyLonInput" class="block text-xs font-bold text-slate-700 mb-1">ลองจิจูด (Lon)</label>
-                                <input type="text" id="peaSafetyLonInput" placeholder="101.012345" class="w-full px-2.5 py-2 rounded-lg border border-slate-300 bg-white text-xs font-medium text-slate-900 pea-safety-tabular">
+                                <label for="peaSafetyLonInput" class="block text-xs font-bold text-sky-800 mb-1">ลองจิจูด (Lon)</label>
+                                <input type="text" id="peaSafetyLonInput" placeholder="101.012345" class="w-full px-2.5 py-2 rounded-lg border border-sky-200 bg-white text-xs font-medium text-slate-900 pea-safety-tabular">
                             </div>
                         </div>
 
                         <div class="flex items-center justify-between gap-2 flex-wrap">
-                            <button type="button" id="peaSafetyMapPickBtn" class="hidden px-3 py-1.5 rounded-lg bg-amber-100 hover:bg-amber-200 text-amber-950 border border-amber-300 text-xs font-bold transition whitespace-nowrap">จิ้มเลือกพิกัดบนแผนที่ SCADA</button>
-                            <span id="peaSafetyLinkedPinHint" class="text-[11px] text-slate-500">เลือกหม้อแปลงเพื่อดึงวงจรและพิกัดอัตโนมัติ</span>
+                            <button type="button" id="peaSafetyMapPickBtn" class="hidden pea-safety-btn-sky px-3 py-1.5 rounded-lg text-xs font-bold transition whitespace-nowrap">จิ้มเลือกพิกัดบนแผนที่ SCADA</button>
+                            <span id="peaSafetyLinkedPinHint" class="text-[11px] font-medium text-teal-800">เลือกหม้อแปลงเพื่อดึงวงจรและพิกัดอัตโนมัติ</span>
                         </div>
 
                         <div>
-                            <label for="peaSafetyNoteInput" class="block text-xs font-bold text-slate-700 mb-1">จุดสังเกตหน้างาน / คำแนะนำเพิ่มเติม</label>
-                            <textarea id="peaSafetyNoteInput" rows="2" placeholder="ระบุซอย จุดตั้งตู้สวิตช์ หรือเงื่อนไขแจ้งเตือนล่วงหน้า..." class="w-full px-3 py-2 rounded-lg border border-slate-300 bg-white text-xs font-medium text-slate-900 resize-y"></textarea>
+                            <label for="peaSafetyNoteInput" class="block text-xs font-bold text-indigo-900 mb-1">จุดสังเกตหน้างาน / คำแนะนำเพิ่มเติม</label>
+                            <textarea id="peaSafetyNoteInput" rows="2" placeholder="ระบุซอย จุดตั้งตู้สวิตช์ หรือเงื่อนไขแจ้งเตือนล่วงหน้า..." class="w-full px-3 py-2 rounded-lg border border-indigo-200 bg-white text-xs font-medium text-slate-900 resize-y"></textarea>
                         </div>
 
                         <div class="pt-1 flex items-center gap-2">
-                            <button type="submit" id="peaSafetySubmitBtn" class="flex-1 py-2.5 px-4 rounded-xl bg-slate-900 hover:bg-slate-800 text-white text-xs font-bold shadow-sm transition">บันทึกเข้าระบบเฝ้าระวัง</button>
+                            <button type="submit" id="peaSafetySubmitBtn" class="pea-safety-btn-vip flex-1 min-h-[42px] py-2.5 px-4 rounded-xl text-xs sm:text-sm font-bold transition">บันทึกเข้าระบบเฝ้าระวัง</button>
                         </div>
                     </form>
 
                     <!-- Right / Directory & Filter Column -->
                     <div class="lg:col-span-7 space-y-2.5 min-w-0">
                         <div class="space-y-2">
-                            <input type="search" id="peaSafetySearchInput" aria-label="ค้นหาชื่อ เบอร์โทร หรือวงจร" placeholder="ค้นหาชื่อผู้ป่วย / โรงงานโซลาร์ / วงจร / หม้อแปลง..." class="w-full px-3 py-2 rounded-lg border border-slate-300 bg-white text-xs font-medium text-slate-800">
+                            <input type="search" id="peaSafetySearchInput" aria-label="ค้นหาชื่อ เบอร์โทร หรือวงจร" placeholder="ค้นหาชื่อผู้ป่วย / โรงงานโซลาร์ / วงจร / หม้อแปลง..." class="w-full px-3 py-2 rounded-lg border border-indigo-200 bg-white text-xs font-medium text-slate-900 focus:border-indigo-500">
                             <div id="peaSafetySubFilterBar" class="flex items-center gap-1.5 flex-wrap" role="group" aria-label="กรองตามประเภทย่อย"></div>
                         </div>
 
@@ -1515,17 +1670,28 @@
         if (kindEl) kindEl.value = targetKind;
 
         const isSolar = targetKind === 'solar_dg';
+        const formEl = document.getElementById('peaGridSafetyForm');
+        const headerBarEl = document.getElementById('peaGridSafetyHeaderBar');
+        if (headerBarEl) {
+            headerBarEl.className = `${isSolar ? 'pea-safety-header-solar' : 'pea-safety-header-vip'} px-4 sm:px-6 py-3.5 flex items-center justify-between gap-4 border-b border-rose-900/40 shrink-0`;
+        }
+        if (formEl) {
+            formEl.className = `lg:col-span-5 p-4 rounded-xl ${isSolar ? 'pea-safety-form-solar' : 'pea-safety-form-vip'} space-y-3`;
+        }
         if (headingEl) {
+            headingEl.className = `text-xs sm:text-sm font-bold ${isSolar ? 'text-amber-900' : 'text-rose-800'}`;
             headingEl.textContent = editingRecordId
                 ? (isSolar ? 'แก้ไขข้อมูลจุดขนานไฟ Solar / DG' : 'แก้ไขข้อมูลผู้ใช้ไฟวิกฤต')
                 : (isSolar ? 'เพิ่มจุดขนานไฟ Solar Rooftop / DG' : 'เพิ่มข้อมูลผู้ใช้ไฟวิกฤต / เครื่องช่วยหายใจ');
         }
         if (nameLbl) {
+            nameLbl.className = `block text-xs font-bold ${isSolar ? 'text-amber-950' : 'text-rose-900'} mb-1`;
             nameLbl.textContent = isSolar
                 ? 'ชื่อบ้าน / อาคาร / โรงงานที่ติดตั้ง Solar หรือ DG *'
                 : 'ชื่อผู้ป่วย / โรงพยาบาล / สถานที่สำคัญ *';
         }
         if (nameInp) {
+            nameInp.className = `w-full px-3 py-2 rounded-lg border ${isSolar ? 'border-amber-300' : 'border-rose-200'} bg-white text-xs font-medium text-slate-900`;
             nameInp.placeholder = isSolar
                 ? 'เช่น โรงงานแปรรูปเกษตร (Solar Rooftop 250 kW)'
                 : 'เช่น บ้านนายสมศักดิ์ (ผู้ป่วยเครื่องช่วยหายใจ)';
@@ -1560,6 +1726,7 @@
         if (genChk) genChk.checked = Boolean(prefill?.needsMobileGen);
 
         if (submitBtn) {
+            submitBtn.className = `${isSolar ? 'pea-safety-btn-solar' : 'pea-safety-btn-vip'} flex-1 min-h-[42px] py-2.5 px-4 rounded-xl text-xs sm:text-sm font-bold transition`;
             submitBtn.textContent = editingRecordId ? 'บันทึกการแก้ไขข้อมูล' : 'บันทึกเข้าระบบเฝ้าระวัง';
         }
 
@@ -1581,8 +1748,8 @@
             const isVip = activeManagerTab === 'critical_vip';
             vipBtn.setAttribute('aria-selected', isVip ? 'true' : 'false');
             solarBtn.setAttribute('aria-selected', !isVip ? 'true' : 'false');
-            vipBtn.className = `px-3.5 py-1.5 rounded-lg text-xs font-bold transition whitespace-nowrap shrink-0 ${isVip ? 'bg-white text-slate-900 shadow-sm' : 'text-slate-600 hover:text-slate-900'}`;
-            solarBtn.className = `px-3.5 py-1.5 rounded-lg text-xs font-bold transition whitespace-nowrap shrink-0 ${!isVip ? 'bg-white text-slate-900 shadow-sm' : 'text-slate-600 hover:text-slate-900'}`;
+            vipBtn.className = `pea-safety-tab-btn rounded-lg font-bold transition ${isVip ? 'pea-safety-tab-vip-active' : 'pea-safety-tab-vip-idle'}`;
+            solarBtn.className = `pea-safety-tab-btn rounded-lg font-bold transition ${!isVip ? 'pea-safety-tab-solar-active' : 'pea-safety-tab-solar-idle'}`;
         }
 
         resetGridSafetyForm(activeManagerTab, prefill);
@@ -1593,13 +1760,17 @@
     function renderSubFilterButtons() {
         const bar = document.getElementById('peaSafetySubFilterBar');
         if (!bar) return;
-        const metaObj = activeManagerTab === 'solar_dg' ? SOLAR_CATEGORY_META : VIP_CATEGORY_META;
+        const isSolar = activeManagerTab === 'solar_dg';
+        const metaObj = isSolar ? SOLAR_CATEGORY_META : VIP_CATEGORY_META;
         const items = [{ key: 'ALL', shortLabel: 'ทั้งหมด' }, ...Object.values(metaObj)];
 
         bar.innerHTML = items
             .map((item) => {
                 const active = activeCategoryFilter === item.key;
-                return `<button type="button" data-cat-filter="${escapeHtmlSafe(item.key)}" class="px-2.5 py-1 rounded-lg text-[11px] font-semibold transition whitespace-nowrap shrink-0 ${active ? 'bg-slate-900 text-white' : 'bg-slate-100 hover:bg-slate-200 text-slate-700'}">${escapeHtmlSafe(item.shortLabel)}</button>`;
+                const cls = active
+                    ? (isSolar ? 'pea-safety-btn-solar' : 'pea-safety-btn-vip')
+                    : (isSolar ? 'pea-safety-filter-solar-idle' : 'pea-safety-filter-vip-idle');
+                return `<button type="button" data-cat-filter="${escapeHtmlSafe(item.key)}" class="px-2.5 py-1 rounded-lg text-[11px] font-bold transition whitespace-nowrap shrink-0 ${cls}">${escapeHtmlSafe(item.shortLabel)}</button>`;
             })
             .join('');
 
@@ -1639,17 +1810,18 @@
             : sortImpactRecords(filtered).criticalVipItems;
 
         if (sorted.length === 0) {
-            const emptyTitle = activeManagerTab === 'solar_dg'
+            const isSolarEmpty = activeManagerTab === 'solar_dg';
+            const emptyTitle = isSolarEmpty
                 ? 'ยังไม่มีรายการจุดขนานไฟ Solar Rooftop / DG ในตัวกรองนี้'
                 : 'ยังไม่มีรายการผู้ใช้ไฟวิกฤต / ผู้ป่วยเครื่องช่วยหายใจในตัวกรองนี้';
-            const emptyDesc = activeManagerTab === 'solar_dg'
+            const emptyDesc = isSolarEmpty
                 ? 'บันทึกบ้าน อาคาร หรือโรงงานที่ติดตั้งโซลาร์เซลล์ขนานระบบ เพื่อแจ้งเตือนช่างให้ระวังไฟย้อนกลับก่อนขึ้นเสาและต่อกราวด์'
                 : 'ผูกพิกัดผู้ป่วยติดเตียง โรงพยาบาล สถานีสูบน้ำประปา และลูกค้ารายใหญ่เข้ากับหม้อแปลง เพื่อให้ระบบเด้งเบอร์โทรฉุกเฉินทันทีเมื่อไฟดับหรือวางแผน PM';
             wrap.innerHTML = `
-                <div class="p-8 rounded-xl border border-dashed border-slate-300 bg-slate-50/60 text-center space-y-2.5">
-                    <div class="text-sm font-bold text-slate-800">${escapeHtmlSafe(emptyTitle)}</div>
-                    <p class="text-xs text-slate-500 max-w-md mx-auto leading-relaxed">${escapeHtmlSafe(emptyDesc)}</p>
-                    <button type="button" id="peaSafetyEmptyFocusFormBtn" class="px-3.5 py-2 rounded-lg bg-slate-900 hover:bg-slate-800 text-white text-xs font-bold transition">+ เริ่มกรอกรายการแรกทางฝั่งซ้าย</button>
+                <div class="p-8 rounded-xl ${isSolarEmpty ? 'pea-safety-empty-solar' : 'pea-safety-empty-vip'} text-center space-y-2.5">
+                    <div class="text-sm font-bold ${isSolarEmpty ? 'text-amber-950' : 'text-rose-900'}">${escapeHtmlSafe(emptyTitle)}</div>
+                    <p class="text-xs ${isSolarEmpty ? 'text-amber-900/90' : 'text-rose-900/80'} max-w-md mx-auto leading-relaxed">${escapeHtmlSafe(emptyDesc)}</p>
+                    <button type="button" id="peaSafetyEmptyFocusFormBtn" class="${isSolarEmpty ? 'pea-safety-btn-solar' : 'pea-safety-btn-vip'} px-4 py-2 rounded-xl text-xs font-bold transition">+ เริ่มกรอกรายการแรก</button>
                 </div>
             `;
             document.getElementById('peaSafetyEmptyFocusFormBtn')?.addEventListener('click', () => {
@@ -1682,20 +1854,20 @@
                 const telClean = sanitizePhoneDigits(rec.phone);
 
                 return `
-                    <div class="p-3.5 rounded-xl bg-white border border-slate-200 hover:border-slate-300 transition space-y-2">
-                        <div class="flex items-start justify-between gap-3">
+                    <div class="p-3.5 rounded-xl bg-white border ${isSolar ? 'border-amber-200 hover:border-amber-400' : 'border-rose-200 hover:border-rose-400'} transition space-y-2">
+                        <div class="flex items-start justify-between gap-3 flex-wrap sm:flex-nowrap">
                             <div class="min-w-0 space-y-0.5">
-                                <div class="text-xs sm:text-sm font-bold text-slate-900 break-words">${escapeHtmlSafe(rec.name)}</div>
-                                <div class="text-[11px] text-slate-500 pea-safety-tabular">${escapeHtmlSafe(metaParts.join(' · '))}</div>
+                                <div class="text-xs sm:text-sm font-bold ${isSolar ? 'text-amber-950' : 'text-rose-950'} break-words">${escapeHtmlSafe(rec.name)}</div>
+                                <div class="text-[11px] font-semibold ${isSolar ? 'text-amber-800' : 'text-rose-800'} pea-safety-tabular">${escapeHtmlSafe(metaParts.join(' · '))}</div>
                             </div>
-                            <div class="flex items-center gap-1.5 shrink-0">
-                                ${telClean ? `<a href="tel:${escapeHtmlSafe(telClean)}" aria-label="โทรฉุกเฉิน ${escapeHtmlSafe(rec.name)}" class="px-2.5 py-1 rounded-lg bg-emerald-50 hover:bg-emerald-100 text-emerald-800 border border-emerald-200 text-[11px] font-bold pea-safety-tabular whitespace-nowrap">โทร ${escapeHtmlSafe(rec.phone)}</a>` : ''}
-                                ${coords ? `<button type="button" data-focus-rec="${escapeHtmlSafe(rec.id)}" aria-label="ดูตำแหน่งบนแผนที่ของ ${escapeHtmlSafe(rec.name)}" class="px-2 py-1 rounded-lg bg-slate-100 hover:bg-slate-200 text-slate-700 text-[11px] font-semibold whitespace-nowrap">แผนที่</button>` : ''}
-                                <button type="button" data-edit-rec="${escapeHtmlSafe(rec.id)}" aria-label="แก้ไข ${escapeHtmlSafe(rec.name)}" class="px-2 py-1 rounded-lg bg-slate-100 hover:bg-slate-200 text-slate-700 text-[11px] font-semibold whitespace-nowrap">แก้ไข</button>
-                                <button type="button" data-del-rec="${escapeHtmlSafe(rec.id)}" aria-label="ลบ ${escapeHtmlSafe(rec.name)}" class="px-2 py-1 rounded-lg bg-rose-50 hover:bg-rose-100 text-rose-700 text-[11px] font-semibold whitespace-nowrap">ลบ</button>
+                            <div class="flex items-center gap-1.5 flex-wrap shrink-0">
+                                ${telClean ? `<a href="tel:${escapeHtmlSafe(telClean)}" aria-label="โทรฉุกเฉิน ${escapeHtmlSafe(rec.name)}" class="pea-safety-btn-emerald px-2.5 py-1 rounded-lg text-[11px] font-bold no-underline pea-safety-tabular whitespace-nowrap">โทร ${escapeHtmlSafe(rec.phone)}</a>` : ''}
+                                ${coords ? `<button type="button" data-focus-rec="${escapeHtmlSafe(rec.id)}" aria-label="ดูตำแหน่งบนแผนที่ของ ${escapeHtmlSafe(rec.name)}" class="pea-safety-btn-sky px-2.5 py-1 rounded-lg text-[11px] font-bold whitespace-nowrap">แผนที่</button>` : ''}
+                                <button type="button" data-edit-rec="${escapeHtmlSafe(rec.id)}" aria-label="แก้ไข ${escapeHtmlSafe(rec.name)}" class="pea-safety-btn-indigo-soft px-2.5 py-1 rounded-lg text-[11px] font-bold whitespace-nowrap">แก้ไข</button>
+                                <button type="button" data-del-rec="${escapeHtmlSafe(rec.id)}" aria-label="ลบ ${escapeHtmlSafe(rec.name)}" class="pea-safety-btn-rose-soft px-2.5 py-1 rounded-lg text-[11px] font-bold whitespace-nowrap">ลบ</button>
                             </div>
                         </div>
-                        ${(rec.inverterProtection || rec.addressNote) ? `<div class="text-[11px] text-slate-600 leading-relaxed">${escapeHtmlSafe([rec.inverterProtection ? `จุดปลด/ป้องกัน: ${rec.inverterProtection}` : '', rec.addressNote || ''].filter(Boolean).join(' · '))}</div>` : ''}
+                        ${(rec.inverterProtection || rec.addressNote) ? `<div class="text-[11px] text-slate-700 leading-relaxed">${escapeHtmlSafe([rec.inverterProtection ? `จุดปลด/ป้องกัน: ${rec.inverterProtection}` : '', rec.addressNote || ''].filter(Boolean).join(' · '))}</div>` : ''}
                     </div>
                 `;
             })
