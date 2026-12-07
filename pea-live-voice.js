@@ -9383,6 +9383,7 @@
         '#scadaCadImportModal',
         '#userManageModal',
         '#onlineUsersModal',
+        '#peaGroupCallModal',
         '#customAlertModal',
         '#customConfirmModal',
         '#customPromptModal'
@@ -10005,7 +10006,26 @@
 
     function injectPeaLiveVoiceDockUI() {
         bindCoreRealtimeEventsIfNeeded();
-        if (document.getElementById('peaLiveVoiceDock')) return;
+        let inheritedBottom = '';
+        let inheritedRight = '';
+        const existingDock = document.getElementById('peaLiveVoiceDock');
+        if (existingDock) {
+            if (existingDock.getAttribute('data-pea-voice-stub') === '1') {
+                inheritedBottom = existingDock.style.bottom || '';
+                inheritedRight = existingDock.style.right || '';
+                const manualFlag = existingDock.getAttribute('data-pea-manual-pos');
+                if (manualFlag && (inheritedBottom || inheritedRight)) {
+                    userManualDockPos = {
+                        rightPx: parseInt(inheritedRight, 10) || 12,
+                        bottomPx: parseInt(inheritedBottom, 10) || 12,
+                        temporaryForModal: manualFlag === 'modal'
+                    };
+                }
+                existingDock.remove();
+            } else {
+                return;
+            }
+        }
 
         const acc = getVoiceAccessProfile();
         isDockMinimized = true;
@@ -10032,6 +10052,8 @@
         const dock = document.createElement('div');
         dock.id = 'peaLiveVoiceDock';
         dock.className = 'fixed bottom-3 right-3 z-[1490] max-w-[calc(100vw-1.25rem)] select-none transition-[bottom,right] duration-150 ease-out touch-none';
+        if (inheritedBottom) dock.style.bottom = inheritedBottom;
+        if (inheritedRight) dock.style.right = inheritedRight;
         dock.innerHTML = `
             <div id="peaVoiceFloatingBar" class="flex items-center gap-1.5 bg-gradient-to-r from-fuchsia-700 via-rose-600 to-indigo-800 text-white px-3 py-2 rounded-full shadow-2xl border-2 border-white/40 backdrop-blur-md">
                 <button type="button" onclick="togglePeaLiveVoiceDock()" class="flex items-center gap-2 text-left min-w-0">
