@@ -39,7 +39,7 @@
 
     if (shouldSuppressNestedVoiceDock()) return;
 
-    const FULL_VOICE_SCRIPT_URL = 'pea-live-voice.js?v=234';
+    const FULL_VOICE_SCRIPT_URL = 'pea-live-voice.js?v=236';
     let fullModuleLoadPromise = null;
     let isFullModuleLoaded = false;
     let teardownStubRuntime = null;
@@ -52,7 +52,8 @@
         '#scadaLotoPromptModal', '#scadaSimPlanModal', '#scadaColorPaletteModal', '#stationModal',
         '#issueModal', '#tambonModal', '#apiKeyModal', '#meterLinkModal', '#backupModal',
         '#caModal', '#stripWordsModal', '#scadaCadImportModal', '#userManageModal',
-        '#onlineUsersModal', '#peaGroupCallModal', '#customAlertModal', '#customConfirmModal',
+        '#onlineUsersModal', '#peaGroupCallModal', '#peaGridSafetyModal', '#peaCriticalImpactAlertModal',
+        '#customAlertModal', '#customConfirmModal',
         '#customPromptModal'
     ];
 
