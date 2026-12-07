@@ -792,6 +792,214 @@
                 max-height: 240px;
                 object-fit: cover;
             }
+            .pea-kyt-tablist {
+                display: grid;
+                grid-template-columns: repeat(2, minmax(0, 1fr));
+                width: 100%;
+                max-width: 100%;
+                box-sizing: border-box;
+            }
+            .pea-kyt-tab-btn {
+                min-width: 0;
+                width: 100%;
+                white-space: normal;
+                overflow-wrap: break-word;
+                text-align: center;
+                line-height: 1.3;
+                padding: 0.45rem 0.5rem;
+                font-size: 11.5px;
+                display: flex;
+                align-items: center;
+                justify-content: center;
+            }
+            @media (min-width: 640px) {
+                .pea-kyt-tablist {
+                    display: inline-flex;
+                    width: auto;
+                }
+                .pea-kyt-tab-btn {
+                    width: auto;
+                    white-space: nowrap;
+                    padding: 0.375rem 0.875rem;
+                    font-size: 0.75rem;
+                }
+            }
+            .pea-kyt-archive-toolbar {
+                display: flex;
+                flex-direction: column;
+                align-items: stretch;
+                gap: 0.5rem;
+            }
+            .pea-kyt-archive-controls {
+                display: flex;
+                flex-direction: column;
+                align-items: stretch;
+                gap: 0.5rem;
+                width: 100%;
+            }
+            .pea-kyt-archive-controls input,
+            .pea-kyt-archive-controls select {
+                width: 100%;
+                min-width: 0;
+                box-sizing: border-box;
+            }
+            @media (min-width: 640px) {
+                .pea-kyt-archive-toolbar {
+                    flex-direction: row;
+                    flex-wrap: wrap;
+                    align-items: center;
+                    justify-content: space-between;
+                }
+                .pea-kyt-archive-controls {
+                    flex-direction: row;
+                    flex: 1 1 320px;
+                    width: auto;
+                    align-items: center;
+                }
+                .pea-kyt-archive-controls input {
+                    flex: 1 1 180px;
+                    width: auto;
+                }
+                .pea-kyt-archive-controls select {
+                    width: auto;
+                }
+            }
+            .pea-kyt-header-grad {
+                background: linear-gradient(135deg, #047857 0%, #0f766e 48%, #1d4ed8 100%);
+                color: #ffffff;
+            }
+            .pea-kyt-nav-strip {
+                background: linear-gradient(90deg, #f0fdf4 0%, #eff6ff 100%);
+                border-bottom: 1px solid #bae6fd;
+            }
+            .pea-kyt-tablist-vibrant {
+                background: linear-gradient(90deg, #d1fae5 0%, #dbeafe 100%);
+                border: 1px solid #99f6e4;
+            }
+            .pea-kyt-tab-chk-active {
+                background: linear-gradient(135deg, #059669 0%, #047857 100%);
+                color: #ffffff;
+                box-shadow: 0 4px 12px rgba(5, 150, 105, 0.28);
+            }
+            .pea-kyt-tab-chk-idle {
+                background: rgba(255, 255, 255, 0.68);
+                color: #065f46;
+            }
+            .pea-kyt-tab-chk-idle:hover {
+                background: #ffffff;
+                color: #047857;
+            }
+            .pea-kyt-tab-arc-active {
+                background: linear-gradient(135deg, #2563eb 0%, #1d4ed8 100%);
+                color: #ffffff;
+                box-shadow: 0 4px 12px rgba(37, 99, 235, 0.28);
+            }
+            .pea-kyt-tab-arc-idle {
+                background: rgba(255, 255, 255, 0.68);
+                color: #1e40af;
+            }
+            .pea-kyt-tab-arc-idle:hover {
+                background: #ffffff;
+                color: #1d4ed8;
+            }
+            .pea-kyt-btn-emerald {
+                background: linear-gradient(135deg, #059669 0%, #047857 100%);
+                color: #ffffff;
+                box-shadow: 0 4px 12px rgba(5, 150, 105, 0.24);
+            }
+            .pea-kyt-btn-emerald:hover {
+                filter: brightness(1.06);
+            }
+            .pea-kyt-btn-royal {
+                background: linear-gradient(135deg, #2563eb 0%, #1d4ed8 100%);
+                color: #ffffff;
+                box-shadow: 0 4px 12px rgba(37, 99, 235, 0.24);
+            }
+            .pea-kyt-btn-royal:hover {
+                filter: brightness(1.06);
+            }
+            .pea-kyt-btn-ai {
+                background: linear-gradient(135deg, #7c3aed 0%, #4338ca 100%);
+                color: #ffffff;
+                box-shadow: 0 4px 12px rgba(109, 40, 217, 0.24);
+            }
+            .pea-kyt-btn-ai:hover:not(:disabled) {
+                filter: brightness(1.07);
+            }
+            .pea-kyt-btn-ai:disabled {
+                background: #e0e7ff;
+                color: #4338ca;
+                border: 1px dashed #a5b4fc;
+                box-shadow: none;
+                opacity: 0.92;
+            }
+            .pea-kyt-btn-sky {
+                background: linear-gradient(135deg, #e0f2fe 0%, #dbeafe 100%);
+                color: #1d4ed8;
+                border: 1px solid #93c5fd;
+            }
+            .pea-kyt-btn-sky:hover {
+                background: #dbeafe;
+                color: #1e3a8a;
+            }
+            .pea-kyt-btn-reset {
+                background: #fff1f2;
+                color: #be123c;
+                border: 1px solid #fecdd3;
+            }
+            .pea-kyt-btn-reset:hover {
+                background: #ffe4e6;
+            }
+            .pea-kyt-photo-panel {
+                background: linear-gradient(180deg, #f0f9ff 0%, #eef2ff 100%);
+                border: 1px solid #bae6fd;
+            }
+            .pea-kyt-step-checked {
+                background: linear-gradient(135deg, #ecfdf5 0%, #d1fae5 100%);
+                border-color: #10b981;
+            }
+            .pea-kyt-step-idle {
+                background: #ffffff;
+                border-color: #cbd5e1;
+            }
+            .pea-kyt-step-idle:hover {
+                background: #f0f9ff;
+                border-color: #7dd3fc;
+            }
+            .pea-kyt-hazard-active {
+                background: linear-gradient(135deg, #ea580c 0%, #c2410c 100%);
+                color: #ffffff;
+                border-color: #c2410c;
+                box-shadow: 0 2px 8px rgba(234, 88, 12, 0.22);
+            }
+            .pea-kyt-hazard-idle {
+                background: #fffbeb;
+                color: #9a3412;
+                border-color: #fcd34d;
+            }
+            .pea-kyt-hazard-idle:hover {
+                background: #fef3c7;
+            }
+            .pea-kyt-stat-blue {
+                background: linear-gradient(135deg, #eff6ff 0%, #dbeafe 100%);
+                border: 1px solid #93c5fd;
+            }
+            .pea-kyt-stat-teal {
+                background: linear-gradient(135deg, #ecfeff 0%, #ccfbf1 100%);
+                border: 1px solid #5eead4;
+            }
+            .pea-kyt-stat-emerald {
+                background: linear-gradient(135deg, #ecfdf5 0%, #d1fae5 100%);
+                border: 1px solid #6ee7b7;
+            }
+            .pea-kyt-stat-amber {
+                background: linear-gradient(135deg, #fffbeb 0%, #fef3c7 100%);
+                border: 1px solid #fcd34d;
+            }
+            .pea-kyt-empty-card {
+                background: linear-gradient(180deg, #f0fdf4 0%, #eff6ff 100%);
+                border: 1px dashed #6ee7b7;
+            }
         `;
         document.head.appendChild(st);
     }
@@ -812,31 +1020,31 @@
             .join('');
 
         modal.innerHTML = `
-            <div class="bg-white rounded-2xl shadow-2xl w-full max-w-5xl max-h-[92dvh] overflow-hidden border border-slate-200 flex flex-col text-slate-900">
+            <div class="bg-white rounded-2xl shadow-2xl w-full max-w-5xl max-h-[92dvh] overflow-hidden border border-teal-200 flex flex-col text-slate-900">
                 <!-- Header -->
-                <div class="px-4 sm:px-6 py-3.5 bg-slate-900 text-white flex items-center justify-between gap-4 border-b border-slate-800 shrink-0">
+                <div class="pea-kyt-header-grad px-4 sm:px-6 py-3.5 flex items-center justify-between gap-4 border-b border-teal-700 shrink-0">
                     <div class="min-w-0">
-                        <h2 id="peaKytModalTitle" class="text-sm sm:text-base font-bold tracking-wide truncate">เช็กลิสต์ความปลอดภัยก่อนปฏิบัติงาน 30 วินาที (Digital KYT / Zero Accident)</h2>
-                        <p class="text-[11px] text-slate-300 truncate">ยืนยัน 5 ขั้นตอนความปลอดภัยระบบแรงสูง/PM พร้อมให้ AI ตรวจอุปกรณ์ PPE จากภาพถ่ายหน้างาน</p>
+                        <h2 id="peaKytModalTitle" class="text-sm sm:text-base font-bold tracking-wide truncate text-white">เช็กลิสต์ความปลอดภัยก่อนปฏิบัติงาน 30 วินาที (Digital KYT / Zero Accident)</h2>
+                        <p class="text-[11px] text-teal-100 truncate">ยืนยัน 5 ขั้นตอนความปลอดภัยระบบแรงสูง/PM พร้อมให้ AI ตรวจอุปกรณ์ PPE จากภาพถ่ายหน้างาน</p>
                     </div>
-                    <button type="button" id="peaKytCloseModalBtn" aria-label="ปิดหน้าต่างเช็กลิสต์ความปลอดภัย KYT" class="px-3 py-1.5 rounded-lg bg-slate-800 hover:bg-slate-700 text-slate-200 text-xs font-semibold transition whitespace-nowrap shrink-0">ปิดหน้าต่าง</button>
+                    <button type="button" id="peaKytCloseModalBtn" aria-label="ปิดหน้าต่างเช็กลิสต์ความปลอดภัย KYT" class="px-3 py-1.5 rounded-lg bg-white/15 hover:bg-white/25 text-white border border-white/30 text-xs font-bold transition whitespace-nowrap shrink-0">ปิดหน้าต่าง</button>
                 </div>
 
                 <!-- Segmented Navigation Bar -->
-                <div class="px-4 sm:px-6 py-3 bg-slate-50 border-b border-slate-200 flex flex-wrap items-center justify-between gap-2.5 shrink-0">
-                    <div class="inline-flex items-center gap-1 p-1 bg-slate-200 rounded-xl" role="tablist" aria-label="สลับหน้าเช็กลิสต์และทะเบียนหลักฐาน">
-                        <button type="button" id="peaKytTabChecklistBtn" role="tab" aria-selected="true" class="px-3.5 py-1.5 rounded-lg text-xs font-bold transition whitespace-nowrap shrink-0 bg-white text-slate-900 shadow-sm">
-                            เช็กลิสต์ก่อนเริ่มงาน 30 วินาที
+                <div class="pea-kyt-nav-strip px-3 sm:px-6 py-3 flex flex-wrap items-center justify-between gap-2.5 shrink-0">
+                    <div class="pea-kyt-tablist pea-kyt-tablist-vibrant items-center gap-1 p-1 rounded-xl" role="tablist" aria-label="สลับหน้าเช็กลิสต์และทะเบียนหลักฐาน">
+                        <button type="button" id="peaKytTabChecklistBtn" role="tab" aria-selected="true" class="pea-kyt-tab-btn pea-kyt-tab-chk-active rounded-lg font-bold transition">
+                            <span>เช็กลิสต์ก่อนเริ่มงาน <span class="whitespace-nowrap">30 วินาที</span></span>
                         </button>
-                        <button type="button" id="peaKytTabArchiveBtn" role="tab" aria-selected="false" class="px-3.5 py-1.5 rounded-lg text-xs font-bold transition whitespace-nowrap shrink-0 text-slate-600 hover:text-slate-900">
-                            ทะเบียนหลักฐาน Zero Accident (<span id="peaKytArchiveCountNum" class="pea-kyt-tabular">0</span>)
+                        <button type="button" id="peaKytTabArchiveBtn" role="tab" aria-selected="false" class="pea-kyt-tab-btn pea-kyt-tab-arc-idle rounded-lg font-bold transition">
+                            <span>ทะเบียนหลักฐาน <span class="whitespace-nowrap">Zero Accident (<span id="peaKytArchiveCountNum" class="pea-kyt-tabular">0</span>)</span></span>
                         </button>
                     </div>
 
-                    <div id="peaKytStepProgressSummary" class="text-xs font-semibold text-slate-700 pea-kyt-tabular">
+                    <div id="peaKytStepProgressSummary" class="text-xs font-bold text-teal-800 pea-kyt-tabular">
                         ยืนยันแล้ว 0 / 5 ขั้นตอน
                     </div>
-                    <button type="button" id="peaKytNewEntryQuickBtn" class="hidden px-3 py-1.5 rounded-lg bg-teal-700 hover:bg-teal-800 text-white text-xs font-bold transition whitespace-nowrap shrink-0">
+                    <button type="button" id="peaKytNewEntryQuickBtn" class="hidden pea-kyt-btn-emerald px-3.5 py-1.5 rounded-lg text-xs font-bold transition max-w-full">
                         + บันทึกเช็กลิสต์ KYT งานใหม่
                     </button>
                 </div>
@@ -850,87 +1058,87 @@
 
                             <div class="grid grid-cols-1 sm:grid-cols-2 gap-3">
                                 <div>
-                                    <label for="peaKytWorkTypeSelect" class="block text-xs font-bold text-slate-700 mb-1">ประเภทงานที่จะเริ่มปฏิบัติ</label>
-                                    <select id="peaKytWorkTypeSelect" class="w-full px-3 py-2 rounded-lg border border-slate-300 bg-white text-xs font-semibold text-slate-900">
+                                    <label for="peaKytWorkTypeSelect" class="block text-xs font-bold text-indigo-900 mb-1">ประเภทงานที่จะเริ่มปฏิบัติ</label>
+                                    <select id="peaKytWorkTypeSelect" class="w-full px-3 py-2 rounded-lg border border-indigo-200 bg-white text-xs font-semibold text-slate-900 focus:border-indigo-500">
                                         ${workTypeOptions}
                                     </select>
                                 </div>
                                 <div>
-                                    <label for="peaKytJobRefInput" class="block text-xs font-bold text-slate-700 mb-1">อ้างอิงใบงาน / แผน PM / อุปกรณ์ *</label>
-                                    <input type="text" id="peaKytJobRefInput" required placeholder="เช่น แผน PM วงจร F1 หรือ สับเปลี่ยนดรอปเอาท์หม้อแปลง..." class="w-full px-3 py-2 rounded-lg border border-slate-300 bg-white text-xs font-medium text-slate-900">
+                                    <label for="peaKytJobRefInput" class="block text-xs font-bold text-teal-800 mb-1">อ้างอิงใบงาน / แผน PM / อุปกรณ์ *</label>
+                                    <input type="text" id="peaKytJobRefInput" required placeholder="เช่น แผน PM วงจร F1 หรือ สับเปลี่ยนดรอปเอาท์หม้อแปลง..." class="w-full px-3 py-2 rounded-lg border border-teal-300 bg-white text-xs font-medium text-slate-900 focus:border-teal-500">
                                 </div>
                             </div>
 
                             <div class="grid grid-cols-1 sm:grid-cols-12 gap-3">
                                 <div class="sm:col-span-5">
-                                    <label for="peaKytLeaderInput" class="block text-xs font-bold text-slate-700 mb-1">หัวหน้าชุด / ช่างผู้ยืนยัน *</label>
-                                    <input type="text" id="peaKytLeaderInput" required placeholder="ชื่อ-สกุล ช่างผู้รับผิดชอบ" class="w-full px-3 py-2 rounded-lg border border-slate-300 bg-white text-xs font-medium text-slate-900">
+                                    <label for="peaKytLeaderInput" class="block text-xs font-bold text-indigo-900 mb-1">หัวหน้าชุด / ช่างผู้ยืนยัน *</label>
+                                    <input type="text" id="peaKytLeaderInput" required placeholder="ชื่อ-สกุล ช่างผู้รับผิดชอบ" class="w-full px-3 py-2 rounded-lg border border-indigo-200 bg-white text-xs font-medium text-slate-900 focus:border-indigo-500">
                                 </div>
                                 <div class="sm:col-span-3">
-                                    <label for="peaKytTeamCountInput" class="block text-xs font-bold text-slate-700 mb-1">จำนวนทีม (คน)</label>
-                                    <input type="number" id="peaKytTeamCountInput" min="1" max="50" value="2" class="w-full px-3 py-2 rounded-lg border border-slate-300 bg-white text-xs font-bold text-slate-900 text-center pea-kyt-tabular">
+                                    <label for="peaKytTeamCountInput" class="block text-xs font-bold text-teal-800 mb-1">จำนวนทีม (คน)</label>
+                                    <input type="number" id="peaKytTeamCountInput" min="1" max="50" value="2" class="w-full px-3 py-2 rounded-lg border border-teal-200 bg-white text-xs font-bold text-teal-900 text-center pea-kyt-tabular">
                                 </div>
                                 <div class="sm:col-span-4">
-                                    <label for="peaKytFeederInput" class="block text-xs font-bold text-slate-700 mb-1">วงจร / ฟีดเดอร์</label>
-                                    <input type="text" id="peaKytFeederInput" placeholder="เช่น F1, BNG6" class="w-full px-3 py-2 rounded-lg border border-slate-300 bg-white text-xs font-semibold text-slate-900 uppercase pea-kyt-tabular">
+                                    <label for="peaKytFeederInput" class="block text-xs font-bold text-blue-800 mb-1">วงจร / ฟีดเดอร์</label>
+                                    <input type="text" id="peaKytFeederInput" placeholder="เช่น F1, BNG6" class="w-full px-3 py-2 rounded-lg border border-blue-200 bg-white text-xs font-bold text-blue-900 uppercase pea-kyt-tabular">
                                 </div>
                             </div>
 
-                            <div class="flex flex-wrap items-center justify-between gap-2 pt-1 border-t border-slate-200">
+                            <div class="flex flex-wrap items-center justify-between gap-2 pt-2 border-t border-teal-100">
                                 <div>
-                                    <h3 class="text-xs sm:text-sm font-bold text-slate-900">ยืนยัน 5 ขั้นตอนความปลอดภัยสำคัญก่อนเริ่มงาน</h3>
-                                    <p class="text-[11px] text-slate-500">แตะยืนยันทีละข้อหลังจากตรวจสอบหน้างานจริงครบถ้วน</p>
+                                    <h3 class="text-xs sm:text-sm font-bold text-emerald-800">ยืนยัน 5 ขั้นตอนความปลอดภัยสำคัญก่อนเริ่มงาน</h3>
+                                    <p class="text-[11px] text-teal-700">แตะยืนยันทีละข้อหลังจากตรวจสอบหน้างานจริงครบถ้วน</p>
                                 </div>
-                                <button type="button" id="peaKytCheckAllBtn" class="px-2.5 py-1 rounded-lg bg-slate-100 hover:bg-slate-200 text-slate-800 border border-slate-300 text-[11px] font-semibold transition whitespace-nowrap shrink-0">เลือกยืนยันครบทุกข้อ</button>
+                                <button type="button" id="peaKytCheckAllBtn" class="pea-kyt-btn-sky px-3 py-1.5 rounded-lg text-[11px] font-bold transition whitespace-nowrap shrink-0">เลือกยืนยันครบทุกข้อ</button>
                             </div>
 
                             <div id="peaKytStepsContainer" class="space-y-2"></div>
 
-                            <div class="pt-2 border-t border-slate-200 space-y-2">
+                            <div class="pt-2 border-t border-amber-200/70 space-y-2">
                                 <div class="flex items-center justify-between gap-2">
-                                    <span class="text-xs font-bold text-slate-700">คาดการณ์ความเสี่ยงหน้างาน (KYT Hazard Focus — เลือกได้หลายข้อ)</span>
+                                    <span class="text-xs font-bold text-amber-800">คาดการณ์ความเสี่ยงหน้างาน (KYT Hazard Focus — เลือกได้หลายข้อ)</span>
                                 </div>
                                 <div id="peaKytHazardTagsContainer" class="flex flex-wrap gap-1.5"></div>
                             </div>
 
-                            <div class="flex flex-wrap items-center justify-between gap-2 pt-2 border-t border-slate-200 text-xs text-slate-600">
+                            <div class="flex flex-wrap items-center justify-between gap-2 pt-2 border-t border-sky-100 text-xs">
                                 <div class="flex items-center gap-2 min-w-0">
-                                    <span class="font-semibold text-slate-700">พิกัดหน้างาน:</span>
-                                    <span id="peaKytCoordsLabel" class="pea-kyt-tabular truncate">ยังไม่ได้ระบุพิกัด GPS</span>
+                                    <span class="font-bold text-blue-800 shrink-0">พิกัดหน้างาน:</span>
+                                    <span id="peaKytCoordsLabel" class="pea-kyt-tabular font-semibold text-teal-800 truncate">ยังไม่ได้ระบุพิกัด GPS</span>
                                     <input type="hidden" id="peaKytLatInput" value="">
                                     <input type="hidden" id="peaKytLonInput" value="">
                                 </div>
-                                <button type="button" id="peaKytCaptureGpsBtn" class="px-2.5 py-1 rounded-lg bg-slate-100 hover:bg-slate-200 text-slate-800 border border-slate-300 text-[11px] font-semibold transition whitespace-nowrap shrink-0">ดึงพิกัด GPS ปัจจุบัน</button>
+                                <button type="button" id="peaKytCaptureGpsBtn" class="pea-kyt-btn-sky px-3 py-1.5 rounded-lg text-[11px] font-bold transition whitespace-nowrap shrink-0">ดึงพิกัด GPS ปัจจุบัน</button>
                             </div>
                         </div>
 
                         <!-- Right Column: 1-Photo Upload + AI PPE Safety Verification + Submit -->
-                        <div class="lg:col-span-5 space-y-4 p-4 rounded-xl bg-slate-50 border border-slate-200">
+                        <div class="lg:col-span-5 space-y-4 p-4 rounded-xl pea-kyt-photo-panel">
                             <div class="space-y-1">
-                                <h3 class="text-xs sm:text-sm font-bold text-slate-900">แนบรูปช่างสวมอุปกรณ์ PPE หน้างาน (1 ภาพ) *</h3>
-                                <p class="text-[11px] text-slate-600">ถ่ายภาพช่างขณะสวมหมวกนิรภัย ถุงมือ ชุดปฏิบัติงาน เข็มขัดกันตก และรองเท้าเซฟตี้ ให้ AI ตรวจความพร้อมก่อนเริ่มงาน</p>
+                                <h3 class="text-xs sm:text-sm font-bold text-indigo-950">แนบรูปช่างสวมอุปกรณ์ PPE หน้างาน (1 ภาพ) *</h3>
+                                <p class="text-[11px] text-indigo-800/90">ถ่ายภาพช่างขณะสวมหมวกนิรภัย ถุงมือ ชุดปฏิบัติงาน เข็มขัดกันตก และรองเท้าเซฟตี้ ให้ AI ตรวจความพร้อมก่อนเริ่มงาน</p>
                             </div>
 
                             <div class="space-y-2.5">
                                 <input type="file" id="peaKytPhotoInput" accept="image/*" capture="environment" class="sr-only">
                                 <div class="flex flex-wrap gap-2">
-                                    <label for="peaKytPhotoInput" id="peaKytPickPhotoLabel" class="flex-1 min-h-[42px] px-3.5 py-2 rounded-xl bg-slate-900 hover:bg-slate-800 text-white text-xs font-bold cursor-pointer flex items-center justify-center text-center transition whitespace-nowrap">
+                                    <label for="peaKytPhotoInput" id="peaKytPickPhotoLabel" class="pea-kyt-btn-royal flex-1 min-h-[42px] px-3.5 py-2 rounded-xl text-xs font-bold cursor-pointer flex items-center justify-center text-center leading-snug transition">
                                         ถ่ายภาพ / เลือกรูปช่างสวม PPE
                                     </label>
-                                    <button type="button" id="peaKytClearPhotoBtn" class="hidden px-3 py-2 rounded-xl bg-slate-200 hover:bg-slate-300 text-slate-700 text-xs font-semibold transition whitespace-nowrap shrink-0">ลบรูป</button>
+                                    <button type="button" id="peaKytClearPhotoBtn" class="hidden pea-kyt-btn-reset px-3 py-2 rounded-xl text-xs font-bold transition whitespace-nowrap shrink-0">ลบรูป</button>
                                 </div>
 
-                                <div id="peaKytPhotoPreviewWrap" class="hidden rounded-xl overflow-hidden border border-slate-300 bg-slate-900/5">
+                                <div id="peaKytPhotoPreviewWrap" class="hidden rounded-xl overflow-hidden border border-indigo-200 bg-white">
                                     <img id="peaKytPhotoPreviewImg" src="" alt="ภาพถ่ายช่างสวมอุปกรณ์ PPE หน้างาน" referrerPolicy="no-referrer" class="w-full pea-kyt-photo-preview">
                                 </div>
 
-                                <button type="button" id="peaKytRunAiBtn" disabled class="w-full min-h-[42px] py-2.5 px-4 rounded-xl bg-teal-700 hover:bg-teal-800 disabled:bg-slate-300 disabled:text-slate-500 text-white text-xs font-bold transition shadow-sm whitespace-nowrap">
+                                <button type="button" id="peaKytRunAiBtn" disabled class="pea-kyt-btn-ai w-full min-h-[42px] py-2.5 px-4 rounded-xl text-xs font-bold leading-snug text-center transition">
                                     ให้ AI ตรวจสอบอุปกรณ์ PPE จากภาพ
                                 </button>
                             </div>
 
                             <!-- AI PPE Inspection Result Card -->
-                            <div id="peaKytAiResultBox" class="hidden space-y-3 pt-2 border-t border-slate-200 text-xs"></div>
+                            <div id="peaKytAiResultBox" class="hidden space-y-3 pt-2 border-t border-indigo-200/70 text-xs"></div>
 
                             <!-- Remediation Confirmation when AI detects missing/unsafe PPE -->
                             <div id="peaKytRemediationBox" class="hidden p-3 rounded-xl bg-amber-50 border border-amber-300 space-y-2 text-xs text-amber-950">
@@ -944,11 +1152,11 @@
                                 </div>
                             </div>
 
-                            <div class="pt-2 border-t border-slate-200 space-y-2">
-                                <button type="submit" id="peaKytSubmitBtn" class="w-full min-h-[44px] py-2.5 px-4 rounded-xl bg-emerald-700 hover:bg-emerald-800 text-white text-xs sm:text-sm font-bold shadow-sm transition whitespace-nowrap">
+                            <div class="pt-2 border-t border-indigo-200/70 space-y-2">
+                                <button type="submit" id="peaKytSubmitBtn" class="pea-kyt-btn-emerald w-full min-h-[44px] py-2.5 px-4 rounded-xl text-xs sm:text-sm font-bold leading-snug text-center transition">
                                     ยืนยันผ่าน KYT และบันทึกหลักฐานก่อนเริ่มงาน
                                 </button>
-                                <button type="button" id="peaKytResetFormBtn" class="w-full py-1.5 px-3 rounded-lg bg-white hover:bg-slate-100 text-slate-600 border border-slate-300 text-xs font-semibold transition">
+                                <button type="button" id="peaKytResetFormBtn" class="pea-kyt-btn-reset w-full py-1.5 px-3 rounded-lg text-xs font-bold transition">
                                     ล้างข้อมูลฟอร์มเริ่มต้นใหม่
                                 </button>
                             </div>
@@ -960,41 +1168,41 @@
                 <div id="peaKytArchivePane" class="hidden flex-1 overflow-y-auto p-4 sm:p-6 space-y-4">
                     <!-- Summary Metrics Strip -->
                     <div class="grid grid-cols-2 sm:grid-cols-4 gap-3">
-                        <div class="p-3 rounded-xl bg-slate-50 border border-slate-200">
-                            <div class="text-[11px] text-slate-500 font-medium">หลักฐานสะสมทั้งหมด</div>
-                            <div id="peaKytStatTotal" class="text-lg font-bold text-slate-900 pea-kyt-tabular mt-0.5">0</div>
+                        <div class="p-3 rounded-xl pea-kyt-stat-blue">
+                            <div class="text-[11px] text-blue-800 font-bold">หลักฐานสะสมทั้งหมด</div>
+                            <div id="peaKytStatTotal" class="text-lg font-extrabold text-blue-900 pea-kyt-tabular mt-0.5">0</div>
                         </div>
-                        <div class="p-3 rounded-xl bg-slate-50 border border-slate-200">
-                            <div class="text-[11px] text-slate-500 font-medium">บันทึกวันนี้</div>
-                            <div id="peaKytStatToday" class="text-lg font-bold text-teal-800 pea-kyt-tabular mt-0.5">0</div>
+                        <div class="p-3 rounded-xl pea-kyt-stat-teal">
+                            <div class="text-[11px] text-teal-800 font-bold">บันทึกวันนี้</div>
+                            <div id="peaKytStatToday" class="text-lg font-extrabold text-teal-900 pea-kyt-tabular mt-0.5">0</div>
                         </div>
-                        <div class="p-3 rounded-xl bg-slate-50 border border-slate-200">
-                            <div class="text-[11px] text-slate-500 font-medium">AI ตรวจ PPE ผ่านทันที</div>
-                            <div id="peaKytStatPass" class="text-lg font-bold text-emerald-700 pea-kyt-tabular mt-0.5">0</div>
+                        <div class="p-3 rounded-xl pea-kyt-stat-emerald">
+                            <div class="text-[11px] text-emerald-800 font-bold">AI ตรวจ PPE ผ่านทันที</div>
+                            <div id="peaKytStatPass" class="text-lg font-extrabold text-emerald-800 pea-kyt-tabular mt-0.5">0</div>
                         </div>
-                        <div class="p-3 rounded-xl bg-slate-50 border border-slate-200">
-                            <div class="text-[11px] text-slate-500 font-medium">ตรวจพบจุดเสี่ยงและแก้ไขแล้ว</div>
-                            <div id="peaKytStatFixed" class="text-lg font-bold text-amber-700 pea-kyt-tabular mt-0.5">0</div>
+                        <div class="p-3 rounded-xl pea-kyt-stat-amber">
+                            <div class="text-[11px] text-amber-900 font-bold">ตรวจพบจุดเสี่ยงและแก้ไขแล้ว</div>
+                            <div id="peaKytStatFixed" class="text-lg font-extrabold text-amber-800 pea-kyt-tabular mt-0.5">0</div>
                         </div>
                     </div>
 
                     <!-- Search, Filter & Export Controls -->
-                    <div class="flex flex-wrap items-center justify-between gap-2.5 pb-3 border-b border-slate-200">
-                        <div class="flex flex-wrap items-center gap-2 flex-1 min-w-[220px]">
-                            <input type="search" id="peaKytArchiveSearchInput" placeholder="ค้นหาชื่องาน, วงจร, ชื่อช่าง, สังกัด กฟส...." aria-label="ค้นหาทะเบียนหลักฐานความปลอดภัย" class="flex-1 min-w-[180px] px-3 py-1.5 rounded-lg border border-slate-300 bg-white text-xs text-slate-900">
-                            <select id="peaKytArchiveFilterSelect" aria-label="กรองตามผลการตรวจ PPE" class="px-2.5 py-1.5 rounded-lg border border-slate-300 bg-white text-xs font-semibold text-slate-800">
+                    <div class="pea-kyt-archive-toolbar pb-3 border-b border-blue-100">
+                        <div class="pea-kyt-archive-controls">
+                            <input type="search" id="peaKytArchiveSearchInput" placeholder="ค้นหาชื่องาน, วงจร, ชื่อช่าง, สังกัด กฟส...." aria-label="ค้นหาทะเบียนหลักฐานความปลอดภัย" class="px-3 py-2 sm:py-1.5 rounded-lg border border-blue-200 bg-white text-xs text-slate-900 focus:border-blue-500">
+                            <select id="peaKytArchiveFilterSelect" aria-label="กรองตามผลการตรวจ PPE" class="px-2.5 py-2 sm:py-1.5 rounded-lg border border-blue-200 bg-blue-50/50 text-xs font-bold text-blue-900">
                                 <option value="ALL">แสดงทุกสถานะหลักฐาน</option>
                                 <option value="CLEARED_PASS">AI ตรวจ PPE ผ่านเกณฑ์ทันที</option>
                                 <option value="CLEARED_AFTER_FIX">พบจุดเสี่ยงและแก้ไขก่อนเริ่มงานแล้ว</option>
                             </select>
                         </div>
-                        <button type="button" id="peaKytExportCsvBtn" class="px-3 py-1.5 rounded-lg bg-slate-900 hover:bg-slate-800 text-white text-xs font-bold transition whitespace-nowrap shrink-0">
+                        <button type="button" id="peaKytExportCsvBtn" class="pea-kyt-btn-royal px-3.5 py-2 sm:py-1.5 rounded-lg text-xs font-bold text-center transition shrink-0">
                             ส่งออกรายงานหลักฐาน CSV
                         </button>
                     </div>
 
                     <!-- Selected Record Evidence Detail View -->
-                    <div id="peaKytDetailCardWrap" class="hidden p-4 rounded-xl bg-slate-50 border border-slate-300 space-y-3 text-xs"></div>
+                    <div id="peaKytDetailCardWrap" class="hidden p-4 rounded-xl bg-blue-50/50 border border-blue-200 space-y-3 text-xs"></div>
 
                     <!-- Archive List -->
                     <div id="peaKytArchiveListWrap" class="pea-kyt-archive-scroll overflow-y-auto space-y-2 pr-0.5"></div>
@@ -1053,8 +1261,8 @@
         if (activeKytTab === 'checklist') {
             btnChk?.setAttribute('aria-selected', 'true');
             btnArc?.setAttribute('aria-selected', 'false');
-            if (btnChk) btnChk.className = 'px-3.5 py-1.5 rounded-lg text-xs font-bold transition whitespace-nowrap shrink-0 bg-white text-slate-900 shadow-sm';
-            if (btnArc) btnArc.className = 'px-3.5 py-1.5 rounded-lg text-xs font-bold transition whitespace-nowrap shrink-0 text-slate-600 hover:text-slate-900';
+            if (btnChk) btnChk.className = 'pea-kyt-tab-btn pea-kyt-tab-chk-active rounded-lg font-bold transition';
+            if (btnArc) btnArc.className = 'pea-kyt-tab-btn pea-kyt-tab-arc-idle rounded-lg font-bold transition';
             progEl?.classList.remove('hidden');
             newQuickBtn?.classList.add('hidden');
             paneChk?.classList.remove('hidden');
@@ -1062,8 +1270,8 @@
         } else {
             btnChk?.setAttribute('aria-selected', 'false');
             btnArc?.setAttribute('aria-selected', 'true');
-            if (btnArc) btnArc.className = 'px-3.5 py-1.5 rounded-lg text-xs font-bold transition whitespace-nowrap shrink-0 bg-white text-slate-900 shadow-sm';
-            if (btnChk) btnChk.className = 'px-3.5 py-1.5 rounded-lg text-xs font-bold transition whitespace-nowrap shrink-0 text-slate-600 hover:text-slate-900';
+            if (btnArc) btnArc.className = 'pea-kyt-tab-btn pea-kyt-tab-arc-active rounded-lg font-bold transition';
+            if (btnChk) btnChk.className = 'pea-kyt-tab-btn pea-kyt-tab-chk-idle rounded-lg font-bold transition';
             progEl?.classList.add('hidden');
             newQuickBtn?.classList.remove('hidden');
             paneChk?.classList.add('hidden');
@@ -1083,20 +1291,16 @@
                     data-kyt-step-id="${escapeHtmlSafe(step.id)}"
                     aria-pressed="${checked ? 'true' : 'false'}"
                     class="pea-kyt-step-btn w-full text-left p-3 rounded-xl border flex items-start justify-between gap-3 ${
-                        checked
-                            ? 'bg-emerald-50/90 border-emerald-500 text-slate-900'
-                            : 'bg-white hover:bg-slate-50 border-slate-200 text-slate-800'
+                        checked ? 'pea-kyt-step-checked' : 'pea-kyt-step-idle'
                     }">
                     <div class="min-w-0 space-y-0.5">
-                        <div class="text-xs font-bold text-slate-900">
-                            <span class="pea-kyt-tabular text-slate-500 mr-1">${escapeHtmlSafe(step.stepNo)}.</span>${escapeHtmlSafe(step.title)}
+                        <div class="text-xs font-bold ${checked ? 'text-emerald-950' : 'text-slate-900'}">
+                            <span class="pea-kyt-tabular ${checked ? 'text-emerald-700' : 'text-blue-600'} font-extrabold mr-1">${escapeHtmlSafe(step.stepNo)}.</span>${escapeHtmlSafe(step.title)}
                         </div>
-                        <div class="text-[11px] text-slate-600 leading-snug">${escapeHtmlSafe(step.detail)}</div>
+                        <div class="text-[11px] ${checked ? 'text-emerald-800' : 'text-slate-600'} leading-snug">${escapeHtmlSafe(step.detail)}</div>
                     </div>
                     <span class="shrink-0 px-2.5 py-1 rounded-lg text-[11px] font-bold whitespace-nowrap ${
-                        checked
-                            ? 'bg-emerald-700 text-white'
-                            : 'bg-slate-100 text-slate-600 border border-slate-300'
+                        checked ? 'pea-kyt-btn-emerald' : 'pea-kyt-btn-sky'
                     }">
                         ${checked ? 'ยืนยันแล้ว' : 'แตะยืนยัน'}
                     </span>
@@ -1122,7 +1326,7 @@
                 ? `ยืนยันครบ ${doneCount} / ${KYT_CHECKLIST_STEPS.length} ขั้นตอน`
                 : `ยืนยันแล้ว ${doneCount} / ${KYT_CHECKLIST_STEPS.length} ขั้นตอน`;
             progEl.className = `${activeKytTab === 'checklist' ? '' : 'hidden '}text-xs font-bold pea-kyt-tabular ${
-                doneCount === KYT_CHECKLIST_STEPS.length ? 'text-emerald-700' : 'text-slate-700'
+                doneCount === KYT_CHECKLIST_STEPS.length ? 'text-emerald-700' : 'text-blue-800'
             }`;
         }
 
@@ -1144,10 +1348,8 @@
                 <button type="button"
                     data-kyt-hazard-idx="${idx}"
                     aria-pressed="${active ? 'true' : 'false'}"
-                    class="px-2.5 py-1 rounded-lg border text-[11px] font-semibold transition ${
-                        active
-                            ? 'bg-amber-100 border-amber-500 text-amber-950'
-                            : 'bg-white hover:bg-slate-50 border-slate-200 text-slate-700'
+                    class="px-2.5 py-1 rounded-lg border text-[11px] font-bold transition ${
+                        active ? 'pea-kyt-hazard-active' : 'pea-kyt-hazard-idle'
                     }">
                     ${escapeHtmlSafe(tag)}
                 </button>
@@ -1833,10 +2035,10 @@
 
         if (filtered.length === 0) {
             listWrap.innerHTML = `
-                <div class="p-8 rounded-xl bg-slate-50 border border-slate-200 text-center space-y-2.5">
-                    <div class="text-sm font-bold text-slate-800">ยังไม่มีหลักฐานเช็กลิสต์ความปลอดภัย KYT ในหมวดที่เลือก</div>
-                    <p class="text-xs text-slate-500">ก่อนเริ่มปฏิบัติงานระบบแรงสูงหรือแผน PM ให้ทีมช่างกดยืนยัน 5 ขั้นตอนและถ่ายภาพตรวจ PPE ด้วย AI เพื่อบันทึกเป็นหลักฐาน</p>
-                    <button type="button" id="peaKytEmptyStartBtn" class="px-4 py-2 rounded-xl bg-teal-700 hover:bg-teal-800 text-white text-xs font-bold transition">เริ่มทำเช็กลิสต์ KYT รายการแรก</button>
+                <div class="pea-kyt-empty-card p-8 rounded-xl text-center space-y-2.5">
+                    <div class="text-sm font-bold text-teal-900">ยังไม่มีหลักฐานเช็กลิสต์ความปลอดภัย KYT ในหมวดที่เลือก</div>
+                    <p class="text-xs text-teal-800/90">ก่อนเริ่มปฏิบัติงานระบบแรงสูงหรือแผน PM ให้ทีมช่างกดยืนยัน 5 ขั้นตอนและถ่ายภาพตรวจ PPE ด้วย AI เพื่อบันทึกเป็นหลักฐาน</p>
+                    <button type="button" id="peaKytEmptyStartBtn" class="pea-kyt-btn-emerald px-4 py-2 rounded-xl text-xs font-bold transition">เริ่มทำเช็กลิสต์ KYT รายการแรก</button>
                 </div>
             `;
             document.getElementById('peaKytEmptyStartBtn')?.addEventListener('click', () => switchPeaKytTab('checklist'));
@@ -1854,26 +2056,26 @@
                     r.clearanceStatus === 'CLEARED_PASS' ? 'text-emerald-700' : 'text-amber-800';
 
                 return `
-                    <div class="p-3 rounded-xl bg-white border border-slate-200 hover:border-slate-300 flex flex-col sm:flex-row sm:items-center justify-between gap-3 transition">
+                    <div class="p-3 rounded-xl bg-white border border-blue-200 hover:border-blue-400 flex flex-col sm:flex-row sm:items-center justify-between gap-3 transition">
                         <div class="flex items-start gap-3 min-w-0">
                             ${
                                 r.photoThumbDataUrl
-                                    ? `<img src="${escapeHtmlSafe(r.photoThumbDataUrl)}" alt="รูป PPE ช่าง ${escapeHtmlSafe(r.leaderName)}" referrerPolicy="no-referrer" class="w-14 h-14 rounded-lg object-cover border border-slate-200 shrink-0">`
-                                    : `<div class="w-14 h-14 rounded-lg bg-slate-100 border border-slate-200 flex items-center justify-center text-[10px] font-bold text-slate-500 shrink-0">KYT</div>`
+                                    ? `<img src="${escapeHtmlSafe(r.photoThumbDataUrl)}" alt="รูป PPE ช่าง ${escapeHtmlSafe(r.leaderName)}" referrerPolicy="no-referrer" class="w-14 h-14 rounded-lg object-cover border border-blue-200 shrink-0">`
+                                    : `<div class="w-14 h-14 rounded-lg bg-blue-50 border border-blue-200 flex items-center justify-center text-[10px] font-extrabold text-blue-700 shrink-0">KYT</div>`
                             }
                             <div class="min-w-0 space-y-0.5">
-                                <div class="font-bold text-xs sm:text-sm text-slate-900 truncate">${escapeHtmlSafe(r.jobRef)}</div>
-                                <div class="text-[11px] text-slate-600 pea-kyt-tabular">
+                                <div class="font-bold text-xs sm:text-sm text-indigo-950 truncate">${escapeHtmlSafe(r.jobRef)}</div>
+                                <div class="text-[11px] text-blue-800/90 pea-kyt-tabular">
                                     ${escapeHtmlSafe(formatThaiDateTimeShort(r.createdAt))} · ${escapeHtmlSafe(r.ownerGroup || '-')} · ${escapeHtmlSafe(wtShort)}${r.feeder ? ` · วงจร ${escapeHtmlSafe(r.feeder)}` : ''}
                                 </div>
                                 <div class="text-[11px] text-slate-700">
-                                    ผู้ยืนยัน: <span class="font-semibold">${escapeHtmlSafe(r.leaderName)}</span> (ทีม ${r.teamCount || 1} คน) · ยืนยันครบ 5/5 ข้อ · <span class="font-bold ${statusColor}">${escapeHtmlSafe(statusShort)}</span>
+                                    ผู้ยืนยัน: <span class="font-bold text-teal-900">${escapeHtmlSafe(r.leaderName)}</span> (ทีม ${r.teamCount || 1} คน) · ยืนยันครบ 5/5 ข้อ · <span class="font-bold ${statusColor}">${escapeHtmlSafe(statusShort)}</span>
                                 </div>
                             </div>
                         </div>
                         <div class="flex items-center gap-1.5 shrink-0">
-                            <button type="button" data-kyt-view-id="${escapeHtmlSafe(r.id)}" class="px-3 py-1.5 rounded-lg bg-slate-100 hover:bg-slate-200 text-slate-900 border border-slate-300 text-xs font-bold transition whitespace-nowrap">ดูหลักฐาน</button>
-                            <button type="button" data-kyt-copy-id="${escapeHtmlSafe(r.id)}" class="px-2.5 py-1.5 rounded-lg bg-emerald-50 hover:bg-emerald-100 text-emerald-800 border border-emerald-200 text-xs font-bold transition whitespace-nowrap">คัดลอก LINE</button>
+                            <button type="button" data-kyt-view-id="${escapeHtmlSafe(r.id)}" class="pea-kyt-btn-sky px-3 py-1.5 rounded-lg text-xs font-bold transition whitespace-nowrap">ดูหลักฐาน</button>
+                            <button type="button" data-kyt-copy-id="${escapeHtmlSafe(r.id)}" class="pea-kyt-btn-emerald px-2.5 py-1.5 rounded-lg text-xs font-bold transition whitespace-nowrap">คัดลอก LINE</button>
                         </div>
                     </div>
                 `;
