@@ -35,6 +35,324 @@
     const JOB_RESET_META_PREFIX = '__JOB_RESET_META__';
     const MQTT_SECRET_STORAGE_KEY = 'elec_mqtt_secret_key';
 
+    function mqttTopicFilterMatches(filter, topic) {
+        const f = String(filter || '');
+        const t = String(topic || '');
+        if (!f || !t) return false;
+        if (f === t || f === '#') return true;
+        const fParts = f.split('/');
+        const tParts = t.split('/');
+        for (let i = 0; i < fParts.length; i++) {
+            const fp = fParts[i];
+            if (fp === '#') return true;
+            if (i >= tParts.length) return false;
+            if (fp !== '+' && fp !== tParts[i]) return false;
+        }
+        return tParts.length === fParts.length;
+    }
+
+    function encodeBytesBase64Url(u8) {
+        let bin = '';
+        const chunk = 0x8000;
+        for (let i = 0; i < u8.length; i += chunk) {
+            bin += String.fromCharCode.apply(null, u8.subarray(i, i + chunk));
+        }
+        return globalThis.btoa(bin).replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/g, '');
+    }
+
+    async function deriveCoreSyncTopicsHmac(secretKeyStr, masterScopeUrl, rawGroupName) {
+        const c = typeof globalThis !== 'undefined' ? globalThis.crypto : null;
+        if (!c || !c.subtle) {
+            throw new Error('WebCrypto HMAC unavailable');
+        }
+        const cleanSecret = String(secretKeyStr || '').trim();
+        if (cleanSecret.length < 32) {
+            throw new Error('Invalid MQTT secret key');
+        }
+        const cleanScope = String(masterScopeUrl || '')
+            .trim()
+            .split('?')[0]
+            .replace(/\/+$/, '')
+            .toLowerCase() || 'pea-smartgrid-default-org';
+        const cleanGrp = String(rawGroupName || 'กฟส.บึง').trim() || 'กฟส.บึง';
+        const enc = new TextEncoder();
+
+        const seedHash = await c.subtle.digest(
+            'SHA-256',
+            enc.encode(`PEA-SG-CORE-SYNC-HMAC-V2|${cleanScope}|${cleanSecret}`)
+        );
+        const hmacKey = await c.subtle.importKey(
+            'raw',
+            seedHash,
+            { name: 'HMAC', hash: 'SHA-256' },
+            false,
+            ['sign']
+        );
+        const [orgSig, grpSig] = await Promise.all([
+            c.subtle.sign('HMAC', hmacKey, enc.encode(`ORG|${cleanScope}`)),
+            c.subtle.sign('HMAC', hmacKey, enc.encode(`GRP|${cleanGrp}`))
+        ]);
+        const orgTag = 'og_' + encodeBytesBase64Url(new Uint8Array(orgSig).subarray(0, 14));
+        const grpTag = 'g_' + encodeBytesBase64Url(new Uint8Array(grpSig).subarray(0, 16));
+        return {
+            orgTag,
+            globalTopic: `psg2/${orgTag}/ALL`,
+            groupTopic: `psg2/${orgTag}/${grpTag}`,
+            wildcardTopic: `psg2/${orgTag}/+`
+        };
+    }
+
+    function createMqttTopicMultiplexer({ brokers, createClient }) {
+        const brokerList = Array.isArray(brokers) && brokers.length ? brokers.slice() : [];
+        const consumers = new Map();
+        const activeBrokerTopics = new Set();
+        let client = null;
+        let brokerIdx = 0;
+        let consecutiveErrors = 0;
+        let failoverTimer = null;
+        let connectEpoch = 0;
+
+        let subAckReadyEpoch = 0;
+
+        function computeUnionTopics() {
+            const out = new Set();
+            for (const c of consumers.values()) {
+                for (const tp of c.topics) {
+                    if (tp) out.add(tp);
+                }
+            }
+            return out;
+        }
+
+        function teardownClient() {
+            if (failoverTimer) {
+                clearTimeout(failoverTimer);
+                failoverTimer = null;
+            }
+            const prev = client;
+            client = null;
+            activeBrokerTopics.clear();
+            if (prev) {
+                try { prev.end(true); } catch (e) {}
+            }
+        }
+
+        function scheduleBrokerFailover() {
+            if (failoverTimer || brokerList.length <= 1 || computeUnionTopics().size === 0) return;
+            failoverTimer = setTimeout(() => {
+                failoverTimer = null;
+                consecutiveErrors = 0;
+                if (computeUnionTopics().size === 0) {
+                    teardownClient();
+                    return;
+                }
+                brokerIdx = (brokerIdx + 1) % brokerList.length;
+                teardownClient();
+                reconcile();
+            }, 2500);
+        }
+
+        function notifyEligibleConsumers(targetConsumerIds = null) {
+            if (!client || !client.connected || subAckReadyEpoch !== connectEpoch) return;
+            for (const [cid, c] of consumers.entries()) {
+                if (c.topics.size === 0) continue;
+                if (targetConsumerIds && !targetConsumerIds.has(cid)) continue;
+                let allSubbed = true;
+                for (const tp of c.topics) {
+                    if (!activeBrokerTopics.has(tp)) {
+                        allSubbed = false;
+                        break;
+                    }
+                }
+                if (allSubbed && c.notifiedEpoch !== connectEpoch) {
+                    c.notifiedEpoch = connectEpoch;
+                    if (typeof c.onConnect === 'function') {
+                        try { c.onConnect(); } catch (e) {}
+                    }
+                }
+            }
+        }
+
+        function reconcile(changedConsumerId = '') {
+            const desired = computeUnionTopics();
+            if (desired.size === 0) {
+                teardownClient();
+                return;
+            }
+
+            if (!client) {
+                if (!brokerList.length || typeof createClient !== 'function') return;
+                const url = brokerList[brokerIdx % brokerList.length];
+                let sock = null;
+                try {
+                    sock = createClient(url, brokerIdx);
+                } catch (e) {
+                    sock = null;
+                }
+                if (!sock) return;
+                client = sock;
+                let countedDisconnectThisCycle = false;
+
+                sock.on('connect', () => {
+                    if (client !== sock) return;
+                    consecutiveErrors = 0;
+                    countedDisconnectThisCycle = false;
+                    const myConnectEpoch = ++connectEpoch;
+                    activeBrokerTopics.clear();
+                    const initialTopics = Array.from(computeUnionTopics());
+                    if (!initialTopics.length) {
+                        teardownClient();
+                        return;
+                    }
+                    initialTopics.forEach((tp) => activeBrokerTopics.add(tp));
+                    sock.subscribe(initialTopics, { qos: 0 }, () => {
+                        if (client !== sock || connectEpoch !== myConnectEpoch) return;
+                        subAckReadyEpoch = myConnectEpoch;
+                        notifyEligibleConsumers();
+                    });
+                });
+
+                sock.on('message', (topic, payloadBuf) => {
+                    if (client !== sock) return;
+                    const tStr = String(topic || '');
+                    const snapshot = Array.from(consumers.values());
+                    for (let i = 0; i < snapshot.length; i++) {
+                        const c = snapshot[i];
+                        if (typeof c.onMessage !== 'function' || c.topics.size === 0) continue;
+                        let matched = false;
+                        for (const f of c.topics) {
+                            if (mqttTopicFilterMatches(f, tStr)) {
+                                matched = true;
+                                break;
+                            }
+                        }
+                        if (matched) {
+                            try { c.onMessage(tStr, payloadBuf); } catch (e) {}
+                        }
+                    }
+                });
+
+                const handleFailedAttempt = () => {
+                    if (client !== sock || sock.connected || countedDisconnectThisCycle) return;
+                    countedDisconnectThisCycle = true;
+                    consecutiveErrors++;
+                    if (consecutiveErrors >= 2) {
+                        scheduleBrokerFailover();
+                    } else {
+                        setTimeout(() => { countedDisconnectThisCycle = false; }, 1200);
+                    }
+                };
+
+                sock.on('error', handleFailedAttempt);
+                sock.on('close', handleFailedAttempt);
+
+                return;
+            }
+
+            if (client.connected) {
+                const toSub = [];
+                const toUnsub = [];
+                for (const tp of desired) {
+                    if (!activeBrokerTopics.has(tp)) toSub.push(tp);
+                }
+                for (const tp of activeBrokerTopics) {
+                    if (!desired.has(tp)) toUnsub.push(tp);
+                }
+                if (toUnsub.length > 0) {
+                    toUnsub.forEach((tp) => activeBrokerTopics.delete(tp));
+                    try {
+                        if (typeof client.unsubscribe === 'function') client.unsubscribe(toUnsub);
+                    } catch (e) {}
+                }
+                if (toSub.length > 0) {
+                    toSub.forEach((tp) => activeBrokerTopics.add(tp));
+                    const notifySet = changedConsumerId ? new Set([changedConsumerId]) : null;
+                    try {
+                        client.subscribe(toSub, { qos: 0 }, () => {
+                            if (!client || !client.connected) return;
+                            notifyEligibleConsumers(notifySet);
+                        });
+                    } catch (e) {}
+                } else {
+                    notifyEligibleConsumers(changedConsumerId ? new Set([changedConsumerId]) : null);
+                }
+            }
+        }
+
+        return {
+            upsertConsumer(consumerId, { topics = [], onConnect = null, onMessage = null } = {}) {
+                const id = String(consumerId || '').trim();
+                if (!id) return;
+                const cleanTopics = new Set(
+                    (Array.isArray(topics) ? topics : [])
+                        .map((t) => String(t || '').trim())
+                        .filter(Boolean)
+                );
+                const prev = consumers.get(id);
+                let sameTopics = Boolean(prev && prev.topics.size === cleanTopics.size);
+                if (sameTopics && prev) {
+                    for (const tp of cleanTopics) {
+                        if (!prev.topics.has(tp)) {
+                            sameTopics = false;
+                            break;
+                        }
+                    }
+                }
+                consumers.set(id, {
+                    topics: cleanTopics,
+                    onConnect: typeof onConnect === 'function' ? onConnect : (prev ? prev.onConnect : null),
+                    onMessage: typeof onMessage === 'function' ? onMessage : (prev ? prev.onMessage : null),
+                    notifiedEpoch: sameTopics && prev ? prev.notifiedEpoch : 0
+                });
+                reconcile(id);
+            },
+            removeConsumer(consumerId) {
+                const id = String(consumerId || '').trim();
+                if (!id || !consumers.has(id)) return;
+                consumers.delete(id);
+                reconcile();
+            },
+            publish(topic, payloadStr, opts = { qos: 0 }) {
+                if (!topic || !client || !client.connected) return false;
+                try {
+                    client.publish(topic, payloadStr, opts);
+                    return true;
+                } catch (e) {
+                    return false;
+                }
+            },
+            isConnected() {
+                return Boolean(client && client.connected);
+            },
+            getActiveBrokerUrl() {
+                return brokerList.length ? brokerList[brokerIdx % brokerList.length] : '';
+            },
+            getStats() {
+                let activeConsumers = 0;
+                for (const c of consumers.values()) {
+                    if (c.topics.size > 0) activeConsumers++;
+                }
+                return {
+                    connected: Boolean(client && client.connected),
+                    hasSocketInstance: Boolean(client),
+                    activeBrokerUrl: brokerList.length ? brokerList[brokerIdx % brokerList.length] : '',
+                    consumerCount: activeConsumers,
+                    subscribedTopicCount: activeBrokerTopics.size,
+                    subscribedTopics: Array.from(activeBrokerTopics)
+                };
+            }
+        };
+    }
+
+    if (typeof window === 'undefined') {
+        globalThis.__PeaSharedCoreTestApi = {
+            mqttTopicFilterMatches,
+            deriveCoreSyncTopicsHmac,
+            createMqttTopicMultiplexer
+        };
+        return;
+    }
+
     function detectInternalSubframe() {
         if (window.self === window.top) return false;
         try {
@@ -1677,7 +1995,7 @@
     }
 
     // ========================================================================
-    // 6. ท่อซิงค์เรียลไทม์เข้ารหัส AES-GCM (256-bit) รองรับเพดาน 500 ใบแบบแยกสาขาแม่นยำ
+    // 6. ท่อซิงค์เรียลไทม์รวมศูนย์ (Shared Single-Socket MQTT Bus + HMAC-SHA-256 Topics + AES-256-GCM)
     // ========================================================================
     const WS_BROKERS = [
         'wss://broker.emqx.io:8084/mqtt',
@@ -1686,13 +2004,23 @@
     ];
     const MQTT_MAX_SKEW_MS = 5 * 60 * 1000;
     const seenMqttNoncesMap = new Map();
+    const hmacSyncTopicCache = new Map();
 
-    let mqttClient = null;
+    const sharedMqttMux = createMqttTopicMultiplexer({
+        brokers: WS_BROKERS,
+        createClient: (brokerUrl) => {
+            if (typeof mqtt === 'undefined' || typeof mqtt.connect !== 'function') return null;
+            return mqtt.connect(brokerUrl, {
+                clientId: `${MY_PEER_ID}_${Math.random().toString(36).slice(2, 6)}`,
+                clean: true,
+                connectTimeout: 6000,
+                reconnectPeriod: 4000
+            });
+        }
+    });
+
     let lastMqttAuthSig = '';
-    const activeSubscribedTopics = new Set();
-    let brokerFallbackIdx = 0;
-    let consecutiveMqttErrors = 0;
-    let mqttFailoverTimer = null;
+    let mqttConnectEpoch = 0;
     const debounceMqttTimers = {};
     const realtimeSubscribers = new Set();
     let uiRefreshRaf = null;
@@ -1830,14 +2158,12 @@
     }
 
     function clearMqttKeyAndDisconnect() {
+        mqttConnectEpoch++;
         cachedAesKeySource = '';
         cachedAesCryptoKeyPromise = null;
         lastMqttAuthSig = '';
-        if (mqttClient) {
-            try { activeSubscribedTopics.forEach(t => mqttClient.unsubscribe(t)); mqttClient.end(true); } catch (e) {}
-            mqttClient = null;
-            activeSubscribedTopics.clear();
-        }
+        hmacSyncTopicCache.clear();
+        sharedMqttMux.removeConsumer('core-sync');
     }
 
     function applyServerMqttKey(rawKeyB64, broadcastToPeers = true) {
@@ -1848,13 +2174,14 @@
             rawStorageSet(MQTT_SECRET_STORAGE_KEY, cleanKey);
             cachedAesKeySource = '';
             cachedAesCryptoKeyPromise = null;
+            hmacSyncTopicCache.clear();
             if (broadcastToPeers) {
                 const syncMsg = { type: 'PEA_MQTT_KEY_SYNC', sender: MY_PEER_ID, ts: Date.now() };
                 try { localBroadcastCh?.postMessage(syncMsg); } catch (e) {}
                 sendSafeFramePostMessage(syncMsg);
             }
         }
-        if (rawStorageGet('elec_app_logged_in') === 'true' && (!mqttClient || prevKey !== cleanKey)) {
+        if (rawStorageGet('elec_app_logged_in') === 'true' && (!sharedMqttMux.isConnected() || prevKey !== cleanKey || !lastMqttAuthSig)) {
             connectMqttLiveBus(true);
         }
         return true;
@@ -1955,12 +2282,15 @@
     }
 
     function getMqttSecurityStatus() {
+        const busStats = sharedMqttMux.getStats();
         return {
             cipher: 'AES-256-GCM (WebCrypto 128-bit Auth Tag)',
+            topicDerivation: 'HMAC-SHA-256',
             hasServerKey: hasValidMqttSecret(),
-            mqttConnected: Boolean(mqttClient && mqttClient.connected),
+            mqttConnected: busStats.connected,
             activeNodeUrl: getActiveCloudApiUrl(false),
-            broker: WS_BROKERS[brokerFallbackIdx % WS_BROKERS.length]
+            broker: busStats.activeBrokerUrl,
+            sharedBus: busStats
         };
     }
 
@@ -2454,74 +2784,64 @@
         handleSameDeviceMsg(e.data);
     });
 
-    function getMqttTopicPair(explicitGroupOpt = undefined) {
+    async function getMqttTopicPairAsync(explicitGroupOpt = undefined) {
         const secret = getStoredMqttSecretB64();
-        const orgSeed = `${getMasterCloudApiUrl()}::AES256GCM::${secret}`;
-        const orgHashA = hashString(orgSeed).toString(36);
-        const orgHashB = hashString(secret + '::TOPIC_SALT_V68').toString(36);
+        const masterUrl = getMasterCloudApiUrl().split('?')[0];
         const rawGrp = explicitGroupOpt !== undefined ? explicitGroupOpt : getCurrentUserGroup();
         const grp = normalizePeaGroupName(rawGrp || 'กฟส.บึง') || 'กฟส.บึง';
-        const grpHash = hashString(`${grp}::${secret.slice(0, 12)}`).toString(36);
-        return {
-            globalTopic: `pea_sg_v68/${orgHashA}_${orgHashB}/ALL`,
-            groupTopic: `pea_sg_v68/${orgHashA}_${orgHashB}/G_${grpHash}`,
-            wildcardTopic: `pea_sg_v68/${orgHashA}_${orgHashB}/+`
-        };
+        const cacheKey = `${masterUrl}::${secret}::${grp}`;
+        const hit = hmacSyncTopicCache.get(cacheKey);
+        if (hit) return hit;
+
+        const derived = await deriveCoreSyncTopicsHmac(secret, masterUrl, grp);
+        if (hmacSyncTopicCache.size >= 120) {
+            const oldest = hmacSyncTopicCache.keys().next().value;
+            if (oldest !== undefined) hmacSyncTopicCache.delete(oldest);
+        }
+        hmacSyncTopicCache.set(cacheKey, derived);
+        return derived;
+    }
+
+    function handleCoreSyncMqttMessage(_topic, payloadBuf) {
+        let pkt = null;
+        try { pkt = JSON.parse(payloadBuf.toString()); } catch (e) { return; }
+        if (!pkt || pkt.p === MY_PEER_ID || !pkt.d || !pkt.t || !pkt.k) return;
+
+        mqttIncomingChain = mqttIncomingChain.then(async () => {
+            const plain = await decryptMqttPayloadAesGcm(pkt);
+            if (plain === null) return;
+            if (pkt.k === '__PIN_DELTA__') applyIncomingPinDeltaPacket(plain);
+            else if (pkt.k === '__JOB_RESET_META__') applyIncomingJobResetPacket(plain);
+            else if (SYNC_KEYS.has(pkt.k)) applyIncomingLivePacket(pkt.k, plain);
+        }).catch(() => {});
     }
 
     function connectMqttLiveBus(forceResubscribe = false) {
         if (typeof mqtt === 'undefined' || typeof mqtt.connect !== 'function') return;
-        if (rawStorageGet('elec_app_logged_in') !== 'true' || !hasValidMqttSecret()) return;
-
-        const isAdminAllMode = isCurrentUserAdmin() && !normalizePeaGroupName(getCurrentUserGroup());
-        const topics = getMqttTopicPair();
-        const subList = isAdminAllMode ? [topics.wildcardTopic] : [topics.globalTopic, topics.groupTopic];
-        const authSig = `${brokerFallbackIdx}::${subList.join('|')}`;
-        if (mqttClient && lastMqttAuthSig === authSig && !forceResubscribe) return;
-        lastMqttAuthSig = authSig;
-
-        if (mqttClient) {
-            try { activeSubscribedTopics.forEach(t => mqttClient.unsubscribe(t)); mqttClient.end(true); } catch (e) {}
-            mqttClient = null;
-            activeSubscribedTopics.clear();
+        if (rawStorageGet('elec_app_logged_in') !== 'true' || !hasValidMqttSecret()) {
+            lastMqttAuthSig = '';
+            sharedMqttMux.removeConsumer('core-sync');
+            return;
         }
 
-        const brokerUrl = WS_BROKERS[brokerFallbackIdx % WS_BROKERS.length];
-        try {
-            mqttClient = mqtt.connect(brokerUrl, {
-                clientId: `${MY_PEER_ID}_${Math.random().toString(36).slice(2, 6)}`,
-                clean: true, connectTimeout: 6000, reconnectPeriod: 4000
+        const myEpoch = ++mqttConnectEpoch;
+        const isAdminAllMode = isCurrentUserAdmin() && !normalizePeaGroupName(getCurrentUserGroup());
+        getMqttTopicPairAsync().then((topics) => {
+            if (myEpoch !== mqttConnectEpoch) return;
+            if (rawStorageGet('elec_app_logged_in') !== 'true' || !hasValidMqttSecret()) {
+                lastMqttAuthSig = '';
+                sharedMqttMux.removeConsumer('core-sync');
+                return;
+            }
+            const subList = isAdminAllMode ? [topics.wildcardTopic] : [topics.globalTopic, topics.groupTopic];
+            const authSig = subList.join('|');
+            if (lastMqttAuthSig === authSig && !forceResubscribe && sharedMqttMux.isConnected()) return;
+            lastMqttAuthSig = authSig;
+            sharedMqttMux.upsertConsumer('core-sync', {
+                topics: subList,
+                onMessage: handleCoreSyncMqttMessage
             });
-            mqttClient.on('connect', () => {
-                consecutiveMqttErrors = 0;
-                subList.forEach(tp => {
-                    mqttClient.subscribe(tp, { qos: 0 }, (err) => { if (!err) activeSubscribedTopics.add(tp); });
-                });
-            });
-            mqttClient.on('message', (_topic, payloadBuf) => {
-                let pkt = null;
-                try { pkt = JSON.parse(payloadBuf.toString()); } catch (e) { return; }
-                if (!pkt || pkt.p === MY_PEER_ID || !pkt.d || !pkt.t || !pkt.k) return;
-
-                mqttIncomingChain = mqttIncomingChain.then(async () => {
-                    const plain = await decryptMqttPayloadAesGcm(pkt);
-                    if (plain === null) return;
-                    if (pkt.k === '__PIN_DELTA__') applyIncomingPinDeltaPacket(plain);
-                    else if (pkt.k === '__JOB_RESET_META__') applyIncomingJobResetPacket(plain);
-                    else if (SYNC_KEYS.has(pkt.k)) applyIncomingLivePacket(pkt.k, plain);
-                }).catch(() => {});
-            });
-            mqttClient.on('error', () => {
-                consecutiveMqttErrors++;
-                if (consecutiveMqttErrors >= 3 && !mqttFailoverTimer) {
-                    mqttFailoverTimer = setTimeout(() => {
-                        mqttFailoverTimer = null;
-                        brokerFallbackIdx = (brokerFallbackIdx + 1) % WS_BROKERS.length;
-                        connectMqttLiveBus(true);
-                    }, 2500);
-                }
-            });
-        } catch (e) {}
+        }).catch(() => {});
     }
 
     async function broadcastJobResetOverMqtt(resetMetaObj) {
@@ -2530,15 +2850,17 @@
         try { localBroadcastCh?.postMessage(msg); } catch (e) {}
         sendSafeFramePostMessage(msg);
 
-        if (!mqttClient || !mqttClient.connected || !hasValidMqttSecret()) return;
-        const ts = Date.now();
-        const targetGrp = normalizePeaGroupName(resetMetaObj.group || getCurrentUserGroup() || 'กฟส.บึง') || 'กฟส.บึง';
-        const topics = getMqttTopicPair(targetGrp);
-        const plainStr = JSON.stringify(resetMetaObj);
-        const enc = await encryptMqttPayloadAesGcm(plainStr, ts, '__JOB_RESET_META__');
-        if (enc && mqttClient?.connected) {
-            mqttClient.publish(topics.groupTopic, JSON.stringify({ v: 2, p: MY_PEER_ID, t: ts, k: '__JOB_RESET_META__', d: enc }));
-        }
+        if (!sharedMqttMux.isConnected() || !hasValidMqttSecret()) return;
+        try {
+            const ts = Date.now();
+            const targetGrp = normalizePeaGroupName(resetMetaObj.group || getCurrentUserGroup() || 'กฟส.บึง') || 'กฟส.บึง';
+            const topics = await getMqttTopicPairAsync(targetGrp);
+            const plainStr = JSON.stringify(resetMetaObj);
+            const enc = await encryptMqttPayloadAesGcm(plainStr, ts, '__JOB_RESET_META__');
+            if (enc && sharedMqttMux.isConnected()) {
+                sharedMqttMux.publish(topics.groupTopic, JSON.stringify({ v: 2, p: MY_PEER_ID, t: ts, k: '__JOB_RESET_META__', d: enc }));
+            }
+        } catch (e) {}
     }
 
     function broadcastDeltaOverMqtt(key, value) {
@@ -2552,11 +2874,16 @@
         clearTimeout(debounceMqttTimers[key]);
         debounceMqttTimers[key] = setTimeout(async () => {
             delete debounceMqttTimers[key];
-            if (!mqttClient || !mqttClient.connected || simSandbox.active || !hasValidMqttSecret()) return;
+            if (!sharedMqttMux.isConnected() || simSandbox.active || !hasValidMqttSecret()) return;
             const ts = Date.now();
             const activeGrp = normalizePeaGroupName(getCurrentUserGroup());
             const isAdminAllMode = isCurrentUserAdmin() && !activeGrp;
-            const baseTopics = getMqttTopicPair();
+            let baseTopics;
+            try {
+                baseTopics = await getMqttTopicPairAsync();
+            } catch (e) {
+                return;
+            }
 
             if (key === 'elec_labeled_places_list' || key === 'elec_deleted_labeled_places_map') {
                 refreshRamPinsIndex(); refreshRamDelPinsIndex();
@@ -2597,14 +2924,21 @@
                     if (deltaStr.length > 130000) continue;
 
                     const enc = await encryptMqttPayloadAesGcm(deltaStr, ts, '__PIN_DELTA__');
-                    if (!enc || !mqttClient?.connected) continue;
+                    if (!enc || !sharedMqttMux.isConnected()) continue;
+                    let destTopic = baseTopics.globalTopic;
+                    if (bKey !== '__GLOBAL__') {
+                        try {
+                            destTopic = (await getMqttTopicPairAsync(bKey)).groupTopic;
+                        } catch (e) {
+                            continue;
+                        }
+                    }
                     bucket.stagedMeta.forEach(([id, meta]) => mqttSentPinMetaMap.set(id, meta));
                     bucket.stagedDeletes.forEach(([pid, isoStr]) => {
                         mqttSentPinMetaMap.delete(pid);
                         mqttSentDelPinMap.set(pid, isoStr);
                     });
-                    const destTopic = bKey === '__GLOBAL__' ? baseTopics.globalTopic : getMqttTopicPair(bKey).groupTopic;
-                    mqttClient.publish(destTopic, JSON.stringify({ v: 2, p: MY_PEER_ID, t: ts, k: '__PIN_DELTA__', d: enc }));
+                    sharedMqttMux.publish(destTopic, JSON.stringify({ v: 2, p: MY_PEER_ID, t: ts, k: '__PIN_DELTA__', d: enc }));
                 }
                 return;
             }
@@ -2647,9 +2981,15 @@
                     if (deltaJobsStr.length > 130000) continue;
 
                     const encJobs = await encryptMqttPayloadAesGcm(deltaJobsStr, ts, key);
-                    if (!encJobs || !mqttClient?.connected) continue;
+                    if (!encJobs || !sharedMqttMux.isConnected()) continue;
+                    let branchTopic = '';
+                    try {
+                        branchTopic = (await getMqttTopicPairAsync(jGrp)).groupTopic;
+                    } catch (e) {
+                        continue;
+                    }
                     batch.forEach(x => mqttSentJobSigMap.set(x.sigKey, x.sig));
-                    mqttClient.publish(getMqttTopicPair(jGrp).groupTopic, JSON.stringify({ v: 2, p: MY_PEER_ID, t: ts, k: key, d: encJobs }));
+                    sharedMqttMux.publish(branchTopic, JSON.stringify({ v: 2, p: MY_PEER_ID, t: ts, k: key, d: encJobs }));
                 }
                 return;
             }
@@ -2694,16 +3034,19 @@
                 }
                 if (!scopedVal || scopedVal.length > 130000) return;
                 const encOwn = await encryptMqttPayloadAesGcm(scopedVal, ts, key);
-                if (encOwn && mqttClient?.connected) {
-                    mqttClient.publish(getMqttTopicPair(adminOwnGrp).groupTopic, JSON.stringify({ v: 2, p: MY_PEER_ID, t: ts, k: key, d: encOwn }));
+                if (encOwn && sharedMqttMux.isConnected()) {
+                    try {
+                        const ownTopic = (await getMqttTopicPairAsync(adminOwnGrp)).groupTopic;
+                        sharedMqttMux.publish(ownTopic, JSON.stringify({ v: 2, p: MY_PEER_ID, t: ts, k: key, d: encOwn }));
+                    } catch (e) {}
                 }
                 return;
             }
 
             const enc = await encryptMqttPayloadAesGcm(curVal, ts, key);
-            if (!enc || !mqttClient?.connected) return;
+            if (!enc || !sharedMqttMux.isConnected()) return;
             const generalDestTopic = isAdminAllMode ? baseTopics.globalTopic : baseTopics.groupTopic;
-            mqttClient.publish(generalDestTopic, JSON.stringify({ v: 2, p: MY_PEER_ID, t: ts, k: key, d: enc }));
+            sharedMqttMux.publish(generalDestTopic, JSON.stringify({ v: 2, p: MY_PEER_ID, t: ts, k: key, d: enc }));
         }, 180);
     }
     // ===== จบพาทที่ 2 / 3 ของไฟล์ shared-core.js (v6.9.8) =====
@@ -3834,7 +4177,7 @@
         cleanReopenedAndCancelledJobsInStorage, runWithGroupViewFilter, getStorageUsageStats, cleanTemporaryCacheSafe,
         ensureXlsxLoaded: ensureXlsxLibraryLoaded, downloadCsvFallback,
         calcHaversineKm, deepParseCoords, resolveGoogleShortLinkUniversal,
-        getMqttSecurityStatus,
+        getMqttSecurityStatus, mqttBus: sharedMqttMux,
         isJobCompletedShared, capJobsListPreservePending, getBranchJobResetMeta,
         getEffectiveResetCutoffForType, mergeJobResetMetaRecord,
         applyJobResetMetaToLocalStorage, resetCompletedJobsOnServer,
@@ -3872,7 +4215,7 @@
 // ============================================================================
 (function () {
     'use strict';
-    if (window.__peaConcurrencyShieldInstalled) return;
+    if (typeof window === 'undefined' || window.__peaConcurrencyShieldInstalled) return;
     window.__peaConcurrencyShieldInstalled = true;
 
     const MAX_RETRIES = 3;
