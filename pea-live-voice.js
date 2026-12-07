@@ -3406,13 +3406,17 @@
             scadaWin.executeScadaFaultSearch();
         } else {
             try {
+                const safeTargetOrigin = (window.location.origin && window.location.origin !== 'null') ? window.location.origin : '*';
                 scadaWin.postMessage({
-                    type: 'PEA_SCADA_FAULT_LOCATOR',
+                    type: 'SCADA_LOCATE_FAULT_DISTANCE',
+                    feeder: chosenCircuit,
                     circuit: chosenCircuit,
                     distanceKm: km,
+                    hasExplicitRelayKm: Number(km) > 0,
                     faultAmp: amp,
-                    weather
-                }, '*');
+                    weather,
+                    ts: Date.now()
+                }, safeTargetOrigin);
             } catch (e) {}
             if (acc.isMainPage) window.openScadaFaultLocatorFromTab1?.();
         }
@@ -4729,10 +4733,11 @@
             }
         }
         if (args.reportDate && setDomFieldAndHighlight(window, 'reportDate', args.reportDate)) {
+            if (!args.jobNo) (window.autoFillJobNo || window.autoUpdateNextJobNo)?.(true);
             filledFields.push(`วันที่=${args.reportDate}`);
         }
         if (args.shift && setDomFieldAndHighlight(window, 'shift', args.shift)) {
-            window.autoUpdateNextJobNo?.();
+            if (!args.jobNo) (window.autoFillJobNo || window.autoUpdateNextJobNo)?.(true);
             filledFields.push(`กะ=${args.shift}`);
         }
         if (args.jobNo && setDomFieldAndHighlight(window, 'jobNo', args.jobNo)) {
