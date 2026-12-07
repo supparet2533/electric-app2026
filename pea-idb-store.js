@@ -35,6 +35,8 @@
         elec_tx_load_records_v1: 180000,
         elec_labeled_places_list: 250000,
         elec_scada_22kv_feeder_calib_v1: 120000,
+        elec_kyt_zero_accident_logs_v1: 120000,
+        elec_grid_safety_registry_v1: 120000,
         overdue_ca_list: 180000,
         default: 180000
     };
@@ -51,6 +53,8 @@
         elec_ca_overdue_list: 2,
         elec_tx_load_records_v1: 2,
         elec_scada_22kv_feeder_calib_v1: 2,
+        elec_kyt_zero_accident_logs_v1: 2,
+        elec_grid_safety_registry_v1: 3,
         elec_pm_calendar_plans_v1: 3,
         elecReportsComplete_all: 3,
         fault_reports_all: 3,
@@ -86,7 +90,9 @@
         'elec_ca_overdue_list',
         'elec_pm_calendar_plans_v1',
         'elec_tx_load_records_v1',
-        'elec_scada_22kv_feeder_calib_v1'
+        'elec_scada_22kv_feeder_calib_v1',
+        'elec_kyt_zero_accident_logs_v1',
+        'elec_grid_safety_registry_v1'
     ]);
 
     const EMPTY_FALLBACK = {
@@ -104,7 +110,9 @@
         elec_ca_overdue_list: '[]',
         elec_pm_calendar_plans_v1: '[]',
         elec_tx_load_records_v1: '[]',
-        elec_scada_22kv_feeder_calib_v1: '{}'
+        elec_scada_22kv_feeder_calib_v1: '{}',
+        elec_kyt_zero_accident_logs_v1: '[]',
+        elec_grid_safety_registry_v1: '[]'
     };
 
     const rawGet = Storage.prototype.getItem;
