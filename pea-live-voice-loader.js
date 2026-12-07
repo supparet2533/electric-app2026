@@ -39,7 +39,7 @@
 
     if (shouldSuppressNestedVoiceDock()) return;
 
-    const FULL_VOICE_SCRIPT_URL = 'pea-live-voice.js?v=236';
+    const FULL_VOICE_SCRIPT_URL = 'pea-live-voice.js?v=239';
     let fullModuleLoadPromise = null;
     let isFullModuleLoaded = false;
     let teardownStubRuntime = null;
@@ -53,7 +53,7 @@
         '#issueModal', '#tambonModal', '#apiKeyModal', '#meterLinkModal', '#backupModal',
         '#caModal', '#stripWordsModal', '#scadaCadImportModal', '#userManageModal',
         '#onlineUsersModal', '#peaGroupCallModal', '#peaGridSafetyModal', '#peaCriticalImpactAlertModal',
-        '#customAlertModal', '#customConfirmModal',
+        '#peaKytModal', '#customAlertModal', '#customConfirmModal',
         '#customPromptModal'
     ];
 
