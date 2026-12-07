@@ -39,7 +39,7 @@
 
     if (shouldSuppressNestedVoiceDock()) return;
 
-    const FULL_VOICE_SCRIPT_URL = 'pea-live-voice.js?v=239';
+    const FULL_VOICE_SCRIPT_URL = 'pea-live-voice.js?v=241';
     let fullModuleLoadPromise = null;
     let isFullModuleLoaded = false;
     let teardownStubRuntime = null;
