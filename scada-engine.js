@@ -4818,6 +4818,7 @@
     function refreshUnifiedScadaAll() {
         if (activeDragCleanupFn) { pendingRefreshAfterDrag = true; return; }
         injectScadaToolbarUI(); renderUnifiedScadaMap(); renderScadaDrawPreview();
+        window.refreshPeaGridSafetyMapLayer?.();
     }
 
     function renderQuickToolbarColorButtons(activeHex) {
@@ -4870,6 +4871,7 @@
         leafletMap?.closePopup();
         renderLabeledPlacesList(true);
         scheduleUnifiedScadaRefresh();
+        window.refreshPeaGridSafetyMapLayer?.();
         restoreMapFloatingUiIfNoPopup();
     }
 
@@ -5686,6 +5688,7 @@
                 : (nd.id || '');
             const pnl = document.createElement('div'); pnl.className = 'scada-popup-panel mt-2 pt-2 border-t border-slate-200 space-y-1.5 text-[11px]';
             pnl.innerHTML = `${lotoBox}${simHtml}<button type="button" onclick="startSinglePinMoveFromPopup('${sPinId}')" class="scada-edit-only w-full bg-gradient-to-r from-teal-600 to-cyan-600 text-white py-1.5 px-2.5 rounded-lg font-extrabold text-[10px]">📍 ขยับ / ย้ายตำแหน่งหมุดนี้บนแผนที่</button><div class="flex items-center justify-between gap-1.5 bg-slate-900 text-white px-2 py-1.5 rounded-lg"><span class="font-bold text-[10.5px] leading-tight break-all">⚡ ${escapeHtmlStr(eqT)} ${dispBarId ? `• ID ${escapeHtmlStr(dispBarId)}` : ''} ${dispBarFd ? `(${escapeHtmlStr(dispBarFd)})` : ''}</span><span class="shrink-0 whitespace-nowrap">${stBdg}</span></div><div class="p-2 rounded-lg border bg-slate-50 border-slate-300 text-slate-800 text-[10px]">${flowTxt}</div>${relayDistBox}${genAlertBox}${nd.lk ? `<div class="p-1.5 bg-amber-50 border border-amber-300 text-amber-900 rounded-lg font-bold text-[10px]">⚠️ ${escapeHtmlStr(nd.lk)}</div>` : ''}${swAuditBox}${swRealBtns}<div class="scada-edit-only grid grid-cols-2 gap-1"><button type="button" onclick="openScadaNodeModal('${sPinId}')" class="bg-slate-100 text-slate-800 border border-slate-300 py-1 px-1.5 rounded font-bold text-[10px]">⚙️ ตั้งค่า SCADA</button><button type="button" onclick="startDrawFromPopupPin('${sPinId}')" class="bg-amber-100 text-amber-900 border border-amber-300 py-1 px-1.5 rounded font-bold text-[10px]">✏️ ลากสายต่อ</button></div>${canCurrentUserEditScada() ? `<div class="grid grid-cols-3 gap-1"><button type="button" onclick="sendEquipToMainFaultForm('${sPinId}','device')" class="bg-indigo-50 text-indigo-700 border border-indigo-200 py-1 rounded font-bold text-[9px]">📟 เห็นฟอลต์</button><button type="button" onclick="sendEquipToMainFaultForm('${sPinId}','disconnect')" class="bg-indigo-50 text-indigo-700 border border-indigo-200 py-1 rounded font-bold text-[9px]">🔌 ปลดจุดนี้</button><button type="button" onclick="sendEquipToMainFaultForm('${sPinId}','powerup')" class="bg-indigo-50 text-indigo-700 border border-indigo-200 py-1 rounded font-bold text-[9px]">⚡ ชนจุดนี้</button></div>` : ''}${isPinTTap(pin, labeledPlaces) ? `<button type="button" onclick="quickDeleteTTapFromPopup('${sPinId}')" class="scada-edit-only w-full bg-rose-50 text-rose-700 border border-rose-300 py-1.5 px-2 rounded-lg font-extrabold text-[10px]">🗑️ ลบจุด T-Tap (สมานสายหลักคืนอัตโนมัติ)</button>` : ''}`;
+            window.__peaGridSafetyEnhancePinPopup?.(pinId, pnl);
             (el.querySelector('.leaflet-popup-content > div') || el.querySelector('.leaflet-popup-content'))?.appendChild(pnl);
             return;
         }
@@ -5701,7 +5704,7 @@
         }
     }
 
-    function buildSwitchWarningPrompt(pinName, eqType, warn, nextState, nState) {
+    function buildSwitchWarningPrompt(pinName, eqType, warn, nextState, nState, pinId = '') {
         const parts = [];
         if (warn) parts.push(`⚠️ คำเตือน Interlock (${pinName}):\n"${warn}"`);
         if (nextState === 'C' && nState?.isTieTwoSources) {
@@ -5710,6 +5713,12 @@
         }
         if (nextState === 'O' && nState?.genSources?.length > 0) {
             parts.push(`⚠️ ในแนวสายมีผู้ผลิตไฟฟ้ารายเล็ก (${nState.genSources.map(g => g.name).join(', ')}) ต่ออยู่ กรุณาระวังไฟย้อนหลังปลดสวิตช์`);
+        }
+        if (pinId && typeof window.__peaGridSafetyBuildSwitchPrompt === 'function') {
+            const extraLines = window.__peaGridSafetyBuildSwitchPrompt(pinId, nextState);
+            if (Array.isArray(extraLines) && extraLines.length > 0) {
+                parts.push(...extraLines);
+            }
         }
         return parts.length ? `${parts.join('\n\n')}\n\nยืนยันดำเนินการต่อหรือไม่?` : '';
     }
@@ -5792,10 +5801,13 @@
             const curUser = formatTechDisplayName((localStorage.getItem('elec_app_current_user') || 'ผู้ใช้งาน').trim());
             const nowStr = formatScadaNowStampTh();
             let autoOpened = false;
+            let wasSwitchable = false;
+            let didApplyLoto = false;
             commitPinsUpdate(pins => {
                 const tg = pins.find(x => x?.id === pinId); if (!tg) return false;
+                wasSwitchable = Boolean(tg.scadaNode && isSwitchableScadaType(tg.scadaNode.t));
                 if (!tg.scadaNode) tg.scadaNode = { t: 'VS', st: 'O', col: getPinSavedColorHex(tg) };
-                if (isSwitchableScadaType(tg.scadaNode.t) && tg.scadaNode.st === 'C') {
+                if (wasSwitchable && tg.scadaNode.st === 'C') {
                     tg.scadaNode.st = 'O';
                     tg.scadaNode.swBy = curUser;
                     tg.scadaNode.swAt = nowStr;
@@ -5805,8 +5817,12 @@
                 tg.scadaNode.lotoBy = curUser;
                 tg.scadaNode.lotoAt = nowStr;
                 tg.updatedAt = nextPinUpdatedIso(tg, 100);
+                didApplyLoto = true;
                 return true;
             }, autoOpened ? `🔒 ปลดสวิตช์และแขวนป้ายห้ามสับที่ "${pin.name}" แล้ว` : `🔒 แขวนป้ายห้ามสับที่ "${pin.name}" แล้ว`);
+            if (didApplyLoto && wasSwitchable) {
+                window.__peaGridSafetyOnSwitchChanged?.(pinId, 'O', autoOpened ? 'loto' : 'loto_existing_open');
+            }
         });
     }
 
@@ -5832,16 +5848,21 @@
             const curUser = formatTechDisplayName((localStorage.getItem('elec_app_current_user') || 'ผู้ใช้งาน').trim());
             const nowStr = formatScadaNowStampTh();
             leafletMap?.closePopup(); restoreMapFloatingUiIfNoPopup();
+            let didSwitch = false;
             commitPinsUpdate(pins => {
                 const t = pins.find(i => i?.id === pinId); if (!t || !t.scadaNode) return false;
                 t.scadaNode.st = nextState;
                 t.scadaNode.swBy = curUser;
                 t.scadaNode.swAt = nowStr;
                 t.updatedAt = nextPinUpdatedIso(t, 100);
+                didSwitch = true;
                 return true;
             }, `⚡ ${pin.name}: อัปเดตเป็น ${stateNameTh} แล้ว`);
+            if (didSwitch && (nextState === 'O' || nextState === 'F')) {
+                window.__peaGridSafetyOnSwitchChanged?.(pinId, nextState, 'live');
+            }
         };
-        const warnPrompt = buildSwitchWarningPrompt(pin.name, pin.scadaNode.t, warn, nextState, nState);
+        const warnPrompt = buildSwitchWarningPrompt(pin.name, pin.scadaNode.t, warn, nextState, nState, pinId);
         const confirmMsg = warnPrompt || `ยืนยันเปลี่ยนสถานะผังจริงของ "${pin.name}"\nเป็น [ ${stateNameTh} ] หรือไม่?`;
         showCustomConfirm(confirmMsg, run, warnPrompt ? '⚡ ตรวจสอบความปลอดภัยก่อนสับ-ปลด' : '⚡ ยืนยันการสับ-ปลดผังวงจรจริง');
     }
@@ -6351,8 +6372,11 @@
             tg.scadaNode.st = nextSt; syncSimWorkingPinsToSandbox();
             simState.steps.push({ pinId: tg.id, codeName: tg.name, scadaId: tg.scadaNode.id || '', feeder: tg.scadaNode.fd || '', eqType: eqT, nextSt, actionLabel: actLbl, interlockNote: warn, tieNote: (nextSt === 'C' && preN?.isTieTwoSources) ? `สับขนาน ${preN.terminalSources.map(s => s.name).join(' ↔ ')}` : '', lat: tg.lat, lon: tg.lon, snapshotBefore: snap });
             computeSimDiff(); renderSimToolbarPanel(); renderLabeledPlacesList(true); scheduleUnifiedScadaRefresh();
+            if (nextSt === 'O' || nextSt === 'F') {
+                window.__peaGridSafetyOnSwitchChanged?.(pinId, nextSt, 'sim');
+            }
         };
-        const promptMsg = buildSwitchWarningPrompt(tg.name, eqT, warn, nextSt, preN);
+        const promptMsg = buildSwitchWarningPrompt(tg.name, eqT, warn, nextSt, preN, pinId);
         if (promptMsg) showCustomConfirm(promptMsg, applyStep, '🧪 ตรวจสอบเงื่อนไขก่อนซ้อมสับ-ปลด'); else applyStep();
     }
 
@@ -6671,7 +6695,7 @@
 
     function isAnyScadaOrSystemModalOpen() {
         if (isHighPrioritySystemDialogOpen()) return true;
-        return ['scadaLotoPromptModal', 'scadaColorPaletteModal', 'scadaSimPlanModal', 'scadaNodeConfigModal', 'equipPinModal', 'deletedEquipAuditModal', 'clearEquipPasswordModal'].some(id => {
+        return ['scadaLotoPromptModal', 'scadaColorPaletteModal', 'scadaSimPlanModal', 'scadaNodeConfigModal', 'equipPinModal', 'deletedEquipAuditModal', 'clearEquipPasswordModal', 'peaGridSafetyModal', 'peaCriticalImpactAlertModal'].some(id => {
             const el = document.getElementById(id);
             return Boolean(el && !el.classList.contains('hidden'));
         });
@@ -6682,6 +6706,7 @@
     document.addEventListener('keydown', e => {
         if (e.key === 'Escape') {
             if (isHighPrioritySystemDialogOpen()) return;
+            if (document.querySelector('#peaCriticalImpactAlertModal:not(.hidden), #peaGridSafetyModal:not(.hidden), #peaSafetyMapPickBanner')) return;
             for (const [mId, fn] of [['scadaLotoPromptModal', closeLotoPromptModal], ['scadaColorPaletteModal', closeScadaColorPaletteModal], ['scadaSimPlanModal', closeScadaSimPlanModal], ['scadaNodeConfigModal', closeScadaNodeModal], ['equipPinModal', closeEquipPinModal], ['deletedEquipAuditModal', closeDeletedEquipAuditModal], ['clearEquipPasswordModal', closeClearEquipModal]]) {
                 const mEl = document.getElementById(mId);
                 if (mEl && !mEl.classList.contains('hidden')) return fn();
@@ -6781,6 +6806,7 @@
         safeLocalStorageSet,
         getRenderedEdgesSnapshot: window.__peaScadaGetRenderedEdgesSnapshot,
         getInternalState: () => ({
+            leafletMap,
             labeledPlaces,
             deletedLabeledMap,
             deletedLabeledGroupMap,
@@ -6797,6 +6823,7 @@
             if (delGrpMap && typeof delGrpMap === 'object') deletedLabeledGroupMap = delGrpMap;
         }
     };
+    window.__peaScadaHooks = window.__peascadaTestHooks;
 
     function bootstrapScadaEngineModule() {
         if (hasBootstrappedScadaEngine) return;
