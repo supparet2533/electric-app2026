@@ -1310,9 +1310,21 @@
         };
     }
 
+    const GROUP_CALL_MQTT_CONSUMER_ID = 'group-call';
+
+    function getSharedMqttBus() {
+        const bus = window.PeaCore && window.PeaCore.mqttBus;
+        if (bus && typeof bus.upsertConsumer === 'function' && typeof bus.removeConsumer === 'function' && typeof bus.publish === 'function') {
+            return bus;
+        }
+        return null;
+    }
+
     function captureActiveTransportSnapshot() {
         return {
+            sessionEpoch: onlineSessionEpoch,
             ws: wsClient,
+            mqttBus: getSharedMqttBus(),
             mqtt: mqttClient,
             bc: localBc,
             cryptoBundle: activeCryptoBundle,
@@ -1327,6 +1339,10 @@
         if (!snap) return;
         if (snap.ws) {
             try { snap.ws.close(); } catch (e) {}
+        }
+        // ลบผู้บริโภคบนท่อรวมเฉพาะเมื่อยังไม่มีการกดออนไลน์รอบใหม่ซ้อนขึ้นมาเท่านั้น (ป้องกันตัดหัวข้อของเซสชันใหม่ขณะสลับสาขา/กุญแจ)
+        if (snap.mqttBus && snap.sessionEpoch === onlineSessionEpoch && !isOnline && !isConnectingOnline) {
+            try { snap.mqttBus.removeConsumer(GROUP_CALL_MQTT_CONSUMER_ID); } catch (e) {}
         }
         if (snap.mqtt) {
             try { snap.mqtt.end(true); } catch (e) {}
@@ -1344,19 +1360,24 @@
             } catch (e) {}
         }
 
-        // 2) MQTT over WSS บนหัวข้อลับ HMAC-SHA-256 (pgc2/<orgTag>/<roomToken>/...)
-        if (snap.mqtt && snap.mqtt.connected) {
-            try {
-                if (wirePkt.k === 'aud') {
-                    if (snap.mqttAudioTopic) {
-                        snap.mqtt.publish(snap.mqttAudioTopic, rawJson, { qos: 0 });
-                    }
-                } else if (targetPeerId && directMqttTopic) {
-                    snap.mqtt.publish(directMqttTopic, rawJson, { qos: 0 });
-                } else if (snap.mqttSignalTopic) {
-                    snap.mqtt.publish(snap.mqttSignalTopic, rawJson, { qos: 0 });
+        // 2) MQTT over WSS บนหัวข้อลับ HMAC-SHA-256 (ใช้ท่อรวม PeaCore.mqttBus ร่วมกับระบบซิงก์หลักเป็นลำดับแรก)
+        let destTopic = '';
+        if (wirePkt.k === 'aud') {
+            destTopic = snap.mqttAudioTopic || '';
+        } else if (targetPeerId && directMqttTopic) {
+            destTopic = directMqttTopic;
+        } else {
+            destTopic = snap.mqttSignalTopic || '';
+        }
+
+        if (destTopic) {
+            if (snap.mqttBus) {
+                if (typeof snap.mqttBus.isConnected !== 'function' || snap.mqttBus.isConnected()) {
+                    try { snap.mqttBus.publish(destTopic, rawJson, { qos: 0 }); } catch (e) {}
                 }
-            } catch (e) {}
+            } else if (snap.mqtt && snap.mqtt.connected) {
+                try { snap.mqtt.publish(destTopic, rawJson, { qos: 0 }); } catch (e) {}
+            }
         }
 
         // 3) BroadcastChannel ในเครื่องเดียวกัน (ส่งซองเข้ารหัส GC2_ เช่นเดียวกัน)
@@ -2591,9 +2612,47 @@
         return true;
     }
 
+    function syncGroupCallMqttBusTopics(suppressExtraHello = false) {
+        const sharedBus = getSharedMqttBus();
+        if (!sharedBus) return false;
+        if ((!isOnline && !isConnectingOnline) || !activeRoomKey || !activeCryptoBundle) {
+            sharedBus.removeConsumer(GROUP_CALL_MQTT_CONSUMER_ID);
+            return true;
+        }
+        const subList = [activeMqttSignalTopic, activeMqttDirectTopic].filter(Boolean);
+        if (inCall && activeMqttAudioTopic) {
+            subList.push(activeMqttAudioTopic);
+        }
+        let skipNextHelloOnce = Boolean(suppressExtraHello);
+        sharedBus.upsertConsumer(GROUP_CALL_MQTT_CONSUMER_ID, {
+            topics: subList,
+            onConnect: () => {
+                if ((!isOnline && !isConnectingOnline) || !activeCryptoBundle) return;
+                if (isConnectingOnline) {
+                    skipNextHelloOnce = false;
+                    finalizeOnlineConnectedState();
+                } else if (skipNextHelloOnce) {
+                    skipNextHelloOnce = false;
+                } else {
+                    publishRoomSignal('hello');
+                }
+            },
+            onMessage: (_topic, payloadBuf) => {
+                if (!isOnline && !isConnectingOnline) return;
+                try {
+                    const rawText = typeof payloadBuf === 'string'
+                        ? payloadBuf
+                        : (payloadBuf && typeof payloadBuf.toString === 'function' ? payloadBuf.toString() : '');
+                    if (!rawText) return;
+                    handleRawIncomingPacket(JSON.parse(rawText));
+                } catch (e) {}
+            }
+        });
+        return true;
+    }
+
     function connectMqttSignalBus() {
         if ((!isOnline && !isConnectingOnline) || !activeRoomKey || !activeCryptoBundle) return;
-        if (typeof window.mqtt === 'undefined' || typeof window.mqtt.connect !== 'function') return;
 
         if (mqttFailoverTimer) {
             clearTimeout(mqttFailoverTimer);
@@ -2603,6 +2662,13 @@
             try { mqttClient.end(true); } catch (e) {}
             mqttClient = null;
         }
+
+        // ใช้ท่อ MQTT ร่วมกับ shared-core.js (1 แท็บ = 1 WebSocket ไม่เปิดซ้อน)
+        if (syncGroupCallMqttBusTopics(false)) {
+            return;
+        }
+
+        if (typeof window.mqtt === 'undefined' || typeof window.mqtt.connect !== 'function') return;
 
         const brokerUrl = MQTT_BROKERS[mqttBrokerIdx % MQTT_BROKERS.length];
         try {
@@ -2774,7 +2840,7 @@
         ensureAudioContextUnlocked();
 
         // สมัครหัวข้อรับเสียงสำรองเฉพาะขณะอยู่ในสายเท่านั้น เพื่อไม่ให้เปลืองเน็ตผู้ที่สแตนด์บายเฉยๆ
-        if (mqttClient && mqttClient.connected && activeMqttAudioTopic) {
+        if (!syncGroupCallMqttBusTopics(true) && mqttClient && mqttClient.connected && activeMqttAudioTopic) {
             try { mqttClient.subscribe([activeMqttAudioTopic], { qos: 0 }); } catch (e) {}
         }
 
@@ -2828,7 +2894,7 @@
         isListenOnlyMode = false;
         callStartedAtMs = 0;
 
-        if (mqttClient && mqttClient.connected && activeMqttAudioTopic && typeof mqttClient.unsubscribe === 'function') {
+        if (!syncGroupCallMqttBusTopics(true) && mqttClient && mqttClient.connected && activeMqttAudioTopic && typeof mqttClient.unsubscribe === 'function') {
             try { mqttClient.unsubscribe(activeMqttAudioTopic); } catch (e) {}
         }
 
@@ -3383,6 +3449,8 @@
     }
 
     function getPeaGroupCallSecurityStatus() {
+        const sharedBus = getSharedMqttBus();
+        const sharedStats = sharedBus && typeof sharedBus.getStats === 'function' ? sharedBus.getStats() : null;
         return {
             protocolVersion: 2,
             cipher: 'AES-256-GCM',
@@ -3394,6 +3462,8 @@
             encryptedActive: Boolean(isOnline && activeCryptoBundle),
             keyFingerprint: activeCryptoBundle ? activeCryptoBundle.keyFingerprint : '',
             roomToken: activeRoomKey || '',
+            sharedMqttBusActive: Boolean(sharedBus),
+            sharedMqttBusStats: sharedStats,
             mqttTopics: {
                 signalTopic: activeMqttSignalTopic || '',
                 directTopic: activeMqttDirectTopic || '',
