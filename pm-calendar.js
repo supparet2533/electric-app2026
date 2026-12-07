@@ -4405,6 +4405,7 @@
         else if (picker && !clean22.length && !clean115.length) picker.value = '';
 
         renderScadaChainHighlightOnFormMiniMap();
+        window.evaluatePmDraftSafetyImpact?.(false);
     }
 
     function syncActiveEquipGroupVisualHighlightPm() {
@@ -6248,7 +6249,13 @@
         return { hasZone: true, criticalPlaces, overlappingPlans, targetGrp, draftDate };
     }
 
+    window.__peaPmGetCurrentDraftOutageZone = getCurrentDraftOutageZoneSyncPm;
+
     function updatePmZoneConflictAlertUI() {
+        const pmFormModalEl = document.getElementById('pmPlanFormModal');
+        if (pmFormModalEl && !pmFormModalEl.classList.contains('hidden')) {
+            window.evaluatePmDraftSafetyImpact?.(false);
+        }
         const boxEl = document.getElementById('pmZoneConflictAlertBox');
         const mapBannerEl = document.getElementById('pmMapZoneConflictBanner');
         if (!boxEl && !mapBannerEl) return;
@@ -8335,6 +8342,7 @@
         updatePmZoneDrawToolbarUI();
         updatePmZoneConflictAlertUI();
         modal.classList.remove('hidden');
+        window.evaluatePmDraftSafetyImpact?.(false);
         const scrollBody = document.getElementById('pmPlanFormScrollBody');
         if (scrollBody) scrollBody.scrollTop = 0;
         autoResizePmNoteInput();
@@ -9769,7 +9777,7 @@
 
     document.addEventListener('keydown', e => {
         if (e.key !== 'Escape') return;
-        for (const hostModalId of ['customConfirmModal', 'customAlertModal', 'customPromptModal']) {
+        for (const hostModalId of ['customConfirmModal', 'customAlertModal', 'customPromptModal', 'peaCriticalImpactAlertModal', 'peaGridSafetyModal']) {
             const hEl = document.getElementById(hostModalId);
             if (hEl && !hEl.classList.contains('hidden')) return;
         }
