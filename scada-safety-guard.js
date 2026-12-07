@@ -410,14 +410,26 @@
         return affected;
     }
 
+    function parseFiniteValOrNull(val) {
+        if (val === null || val === undefined) return null;
+        const s = String(val).trim();
+        if (!s) return null;
+        const n = Number(s);
+        return Number.isFinite(n) ? n : null;
+    }
+
     function resolveRecordCoordinates(rec, pinMap) {
-        if (Number.isFinite(Number(rec?.lat)) && Number.isFinite(Number(rec?.lon)) && rec.lat !== null && rec.lon !== null) {
-            return { lat: Number(rec.lat), lon: Number(rec.lon) };
+        const rLat = parseFiniteValOrNull(rec?.lat);
+        const rLon = parseFiniteValOrNull(rec?.lon);
+        if (rLat !== null && rLon !== null) {
+            return { lat: rLat, lon: rLon };
         }
         if (rec?.linkedPinId && pinMap && pinMap.has(String(rec.linkedPinId))) {
             const p = pinMap.get(String(rec.linkedPinId));
-            if (Number.isFinite(Number(p?.lat)) && Number.isFinite(Number(p?.lon))) {
-                return { lat: Number(p.lat), lon: Number(p.lon) };
+            const pLat = parseFiniteValOrNull(p?.lat);
+            const pLon = parseFiniteValOrNull(p?.lon);
+            if (pLat !== null && pLon !== null) {
+                return { lat: pLat, lon: pLon };
             }
         }
         return null;
@@ -435,8 +447,10 @@
             const pa = VIP_CATEGORY_META[a.category]?.priority ?? 99;
             const pb = VIP_CATEGORY_META[b.category]?.priority ?? 99;
             if (pa !== pb) return pa - pb;
-            const ba = Number.isFinite(Number(a.backupHours)) && a.backupHours !== null ? Number(a.backupHours) : 999;
-            const bb = Number.isFinite(Number(b.backupHours)) && b.backupHours !== null ? Number(b.backupHours) : 999;
+            const parsedBa = parseFiniteValOrNull(a.backupHours);
+            const parsedBb = parseFiniteValOrNull(b.backupHours);
+            const ba = parsedBa !== null ? parsedBa : 999;
+            const bb = parsedBb !== null ? parsedBb : 999;
             if (ba !== bb) return ba - bb;
             return String(a.name || '').localeCompare(String(b.name || ''), 'th');
         });
@@ -739,8 +753,10 @@
                 const bkp = v.backupHours !== null && v.backupHours !== undefined ? ` | ไฟสำรอง ${v.backupHours} ชม.` : '';
                 const gen = v.needsMobileGen ? ' | ต้องการรถไฟสำรอง' : '';
                 const pinTxt = v.linkedPinName ? ` | หม้อแปลง ${v.linkedPinName}` : (v.feeder ? ` | วงจร ${v.feeder}` : '');
-                const gpsTxt = Number.isFinite(Number(v.lat)) && Number.isFinite(Number(v.lon)) && v.lat !== null && v.lon !== null
-                    ? `\n   พิกัด: https://www.google.com/maps?q=${Number(v.lat).toFixed(6)},${Number(v.lon).toFixed(6)}`
+                const vLat = parseFiniteValOrNull(v.lat);
+                const vLon = parseFiniteValOrNull(v.lon);
+                const gpsTxt = vLat !== null && vLon !== null
+                    ? `\n   พิกัด: https://www.google.com/maps?q=${vLat.toFixed(6)},${vLon.toFixed(6)}`
                     : '';
                 lines.push(`${idx + 1}. [${cat}] ${v.name} — โทร ${v.phone || '-'}${v.secondaryPhone ? `, ${v.secondaryPhone}` : ''}${bkp}${gen}${pinTxt}${gpsTxt}`);
             });
@@ -834,6 +850,49 @@
             'เจ้าหน้าที่ กฟภ.'
         ).trim();
         return raw || 'เจ้าหน้าที่ กฟภ.';
+    }
+
+    function isViewerReadonlySafe() {
+        try {
+            if (typeof window.PeaCore?.isViewerRole === 'function' && window.PeaCore.isViewerRole()) return true;
+            if (typeof window.isViewerRole === 'function' && window.isViewerRole()) return true;
+            if (document.body?.classList?.contains('role-viewer-readonly')) return true;
+        } catch (e) {}
+        return (localStorage.getItem('elec_app_current_role') || '').trim().toLowerCase() === 'viewer';
+    }
+
+    function resolveSafetyCloudApiUrl(branchGroup) {
+        const cleanGrp = String(branchGroup || '').trim();
+        const core = window.PeaCore;
+        const candidates = [
+            cleanGrp && typeof window.getApiUrlForGroup === 'function' ? window.getApiUrlForGroup(cleanGrp) : '',
+            cleanGrp && typeof core?.getApiUrlForGroup === 'function' ? core.getApiUrlForGroup(cleanGrp) : '',
+            cleanGrp && typeof core?.getWorkerUrlForGroupFromCache === 'function' ? core.getWorkerUrlForGroupFromCache(cleanGrp) : '',
+            typeof window.getActiveCloudApiUrl === 'function' ? window.getActiveCloudApiUrl(false) : '',
+            typeof core?.getActiveCloudApiUrl === 'function' ? core.getActiveCloudApiUrl(false) : '',
+            typeof core?.getMasterCloudApiUrl === 'function' ? core.getMasterCloudApiUrl() : '',
+            localStorage.getItem('elec_cloud_user_api_url') || ''
+        ];
+        for (const raw of candidates) {
+            const base = String(raw || '').split('?')[0].trim();
+            if (base && base.includes('script.google.com')) return base;
+        }
+        return '';
+    }
+
+    function getSafetyCloudAuthFields() {
+        const authUser = (
+            localStorage.getItem('elec_app_current_user') ||
+            localStorage.getItem('elec_app_last_user_session') ||
+            ''
+        ).trim();
+        const tokenVal = (
+            localStorage.getItem('elec_app_session_token') ||
+            localStorage.getItem('elec_app_auth_token') ||
+            localStorage.getItem('elec_tech_session_token') ||
+            ''
+        ).trim();
+        return { authUser, authToken: tokenVal, sessionToken: tokenVal };
     }
 
     function getBranchCloudShardKey(branchName) {
@@ -955,12 +1014,23 @@
     }
 
     async function pushBranchShardToCloud(branchGroup, branchRecords) {
-        const shardKey = getBranchCloudShardKey(branchGroup);
+        if (isViewerReadonlySafe() || Boolean(window.PeaCore?.simSandbox?.active)) return;
+        const normGrp = String(branchGroup || getCurrentBranchGroupSafe() || 'กฟส.บึง').trim();
+        const safeGrp = !normGrp || normGrp === '__ADMIN_ALL__' ? 'กฟส.บึง' : normGrp;
+        const shardKey = getBranchCloudShardKey(safeGrp);
+        const nowIso = new Date().toISOString();
         const shardPayload = {
             name: shardKey,
-            group: branchGroup,
+            username: '',
+            group: safeGrp,
+            isSystemRegistry: true,
             isSystemShard: true,
-            updatedAt: new Date().toISOString(),
+            isOnline: false,
+            gpsDisabled: true,
+            lat: null,
+            lon: null,
+            lastSeenAt: nowIso,
+            updatedAt: nowIso,
             recordsJson: JSON.stringify(branchRecords)
         };
 
@@ -973,17 +1043,24 @@
             }
         } catch (e) {}
 
-        const sheetUrl = (typeof window.PeaCore?.getMasterSheetUrl === 'function'
-            ? window.PeaCore.getMasterSheetUrl()
-            : localStorage.getItem('elec_master_sheet_url') || '').trim();
+        const sheetUrl = resolveSafetyCloudApiUrl(safeGrp);
         if (!sheetUrl || !navigator.onLine) return;
 
         try {
+            if (typeof window.PeaCore?.unlockCloudWrite === 'function') {
+                window.PeaCore.unlockCloudWrite(15000);
+            }
+            const authFields = getSafetyCloudAuthFields();
             await fetch(sheetUrl, {
                 method: 'POST',
                 headers: { 'Content-Type': 'text/plain;charset=utf-8' },
                 body: JSON.stringify({
+                    ...authFields,
                     action: 'patchDelta',
+                    group: safeGrp,
+                    forceSheetWrite: true,
+                    upsertedJobs: [],
+                    removedJobKeys: [],
                     techLocDelta: {
                         id: 'TECH_LOC_REGISTRY',
                         jobType: 'tech_loc',
@@ -992,7 +1069,8 @@
                         _keepBackups: true,
                         _keepPins: true,
                         _keepDelPins: true,
-                        _keepAuditLogs: true
+                        _keepAuditLogs: true,
+                        updatedAt: nowIso
                     }
                 })
             });
@@ -1000,7 +1078,13 @@
     }
 
     function persistSafetyRecords(fullRecordsList, changedBranchGroup) {
-        safetyRecordsCache = Array.isArray(fullRecordsList) ? fullRecordsList : [];
+        const tombstoneCutoffMs = Date.now() - 30 * 24 * 60 * 60 * 1000;
+        safetyRecordsCache = (Array.isArray(fullRecordsList) ? fullRecordsList : []).filter((r) => {
+            if (!r || !r.id) return false;
+            if (!r._deleted) return true;
+            const ts = Date.parse(r.updatedAt || '') || 0;
+            return ts >= tombstoneCutoffMs;
+        });
         const serialized = JSON.stringify(safetyRecordsCache);
         try {
             localStorage.setItem(STORAGE_KEY_SAFETY_RECORDS, serialized);
@@ -1387,11 +1471,13 @@
         if (resolvedFd && fdInput && !fdInput.value.trim()) {
             fdInput.value = String(resolvedFd).trim().toUpperCase();
         }
-        if (latInput && !latInput.value.trim() && Number.isFinite(Number(target.lat))) {
-            latInput.value = Number(target.lat).toFixed(6);
+        const tLat = parseFiniteValOrNull(target.lat);
+        const tLon = parseFiniteValOrNull(target.lon);
+        if (latInput && !latInput.value.trim() && tLat !== null) {
+            latInput.value = tLat.toFixed(6);
         }
-        if (lonInput && !lonInput.value.trim() && Number.isFinite(Number(target.lon))) {
-            lonInput.value = Number(target.lon).toFixed(6);
+        if (lonInput && !lonInput.value.trim() && tLon !== null) {
+            lonInput.value = tLon.toFixed(6);
         }
         if (hintEl) {
             hintEl.textContent = `ผูกกับ "${target.name}"${resolvedFd ? ` (วงจร ${resolvedFd})` : ''} เรียบร้อย`;
@@ -1643,6 +1729,10 @@
 
     function handleGridSafetyFormSubmit(ev) {
         ev.preventDefault();
+        if (isViewerReadonlySafe()) {
+            setSafetyFormError('บัญชีผู้สำรวจข้อมูล (Viewer) ไม่สามารถเพิ่มหรือแก้ไขข้อมูลเฝ้าระวังได้');
+            return;
+        }
         const kind = document.getElementById('peaSafetyRecordKindInput')?.value === 'solar_dg' ? 'solar_dg' : 'critical_vip';
         const linkedPinId = document.getElementById('peaSafetyLinkedPinSelect')?.value || '';
         const pins = getLiveScadaPinsSafe();
@@ -1655,9 +1745,11 @@
 
         let latRaw = document.getElementById('peaSafetyLatInput')?.value ?? '';
         let lonRaw = document.getElementById('peaSafetyLonInput')?.value ?? '';
-        if (!String(latRaw).trim() && !String(lonRaw).trim() && linkedPin && Number.isFinite(Number(linkedPin.lat)) && Number.isFinite(Number(linkedPin.lon))) {
-            latRaw = String(Number(linkedPin.lat).toFixed(6));
-            lonRaw = String(Number(linkedPin.lon).toFixed(6));
+        const lpLat = parseFiniteValOrNull(linkedPin?.lat);
+        const lpLon = parseFiniteValOrNull(linkedPin?.lon);
+        if (!String(latRaw).trim() && !String(lonRaw).trim() && lpLat !== null && lpLon !== null) {
+            latRaw = String(lpLat.toFixed(6));
+            lonRaw = String(lpLon.toFixed(6));
         }
 
         const currentBranch = getCurrentBranchGroupSafe();
@@ -1715,6 +1807,10 @@
 
     function deleteSafetyRecordById(recordId) {
         if (!recordId) return;
+        if (isViewerReadonlySafe()) {
+            showSafetyToast('บัญชีผู้สำรวจข้อมูล (Viewer) ไม่สามารถลบข้อมูลเฝ้าระวังได้');
+            return;
+        }
         readSafetyRecordsFromStorage();
         const target = safetyRecordsCache.find((r) => r && String(r.id) === String(recordId));
         if (!target) return;
@@ -1782,6 +1878,10 @@
     }
 
     function startSafetyMapCoordinatePick() {
+        if (isViewerReadonlySafe()) {
+            showSafetyToast('บัญชีผู้สำรวจข้อมูล (Viewer) ไม่สามารถปักพิกัดแก้ไขข้อมูลได้');
+            return;
+        }
         const map = getScadaLeafletMapSafe();
         if (!map || !document.getElementById('labeledInteractiveMap')) {
             showSafetyToast('เปิดหน้าแผนที่ SCADA เพื่อจิ้มเลือกพิกัดบนแผนที่');
@@ -2168,18 +2268,24 @@
 
         box.innerHTML = `
             ${alertsHtml}
-            <div class="grid grid-cols-2 gap-1">
+            ${
+                isViewerReadonlySafe()
+                    ? ''
+                    : `<div class="scada-edit-only grid grid-cols-2 gap-1">
                 <button type="button" data-quick-add-vip="1" class="py-1 px-1.5 rounded bg-rose-50 hover:bg-rose-100 text-rose-800 border border-rose-200 font-bold text-[9.5px] whitespace-nowrap">+ ผูกผู้ใช้ไฟวิกฤต</button>
                 <button type="button" data-quick-add-solar="1" class="py-1 px-1.5 rounded bg-amber-50 hover:bg-amber-100 text-amber-900 border border-amber-300 font-bold text-[9.5px] whitespace-nowrap">+ ผูกจุดโซลาร์/DG</button>
-            </div>
+            </div>`
+            }
         `;
 
+        const pLat = parseFiniteValOrNull(pin.lat);
+        const pLon = parseFiniteValOrNull(pin.lon);
         const buildPrefill = () => ({
             linkedPinId: String(pin.id),
             linkedPinName: pin.name || '',
             feeder: pinFeeder,
-            lat: Number.isFinite(Number(pin.lat)) ? Number(Number(pin.lat).toFixed(6)) : null,
-            lon: Number.isFinite(Number(pin.lon)) ? Number(Number(pin.lon).toFixed(6)) : null
+            lat: pLat !== null ? Number(pLat.toFixed(6)) : null,
+            lon: pLon !== null ? Number(pLon.toFixed(6)) : null
         });
 
         box.querySelector('[data-quick-add-vip]')?.addEventListener('click', () => {
@@ -2536,6 +2642,13 @@
                 alertModal.classList.add('hidden');
                 return;
             }
+            if (
+                document.querySelector(
+                    '#customConfirmModal:not(.hidden), #customAlertModal:not(.hidden), #customPromptModal:not(.hidden), #peaKytModal:not(.hidden)'
+                )
+            ) {
+                return;
+            }
             if (isMapPickActive) {
                 ev.preventDefault();
                 ev.stopImmediatePropagation();
@@ -2551,7 +2664,7 @@
             }
         }, true);
 
-        // Sync across tabs & cloud refreshes
+        // Sync across tabs & same-tab cloud refreshes
         const onExternalSync = () => {
             readSafetyRecordsFromStorage();
             refreshAllSafetyEntryBadgesAndLayers();
@@ -2570,6 +2683,7 @@
         });
         window.addEventListener('storage', (ev) => {
             if (
+                !ev.key ||
                 ev.key === STORAGE_KEY_SAFETY_RECORDS ||
                 ev.key === TECH_LOC_MAP_KEY ||
                 ev.key === 'elec_app_current_group' ||
@@ -2578,6 +2692,22 @@
                 onExternalSync();
             }
         });
+        if (typeof window.PeaCore?.onRealtimeChange === 'function') {
+            window.PeaCore.onRealtimeChange((changedKeys) => {
+                if (
+                    !Array.isArray(changedKeys) ||
+                    changedKeys.some(
+                        (k) =>
+                            k === STORAGE_KEY_SAFETY_RECORDS ||
+                            k === TECH_LOC_MAP_KEY ||
+                            k === 'elec_app_current_group' ||
+                            k === 'elec_labeled_places_list'
+                    )
+                ) {
+                    onExternalSync();
+                }
+            });
+        }
 
         // Re-render map markers whenever Leaflet map initializes or refreshes
         let mapPollTries = 0;
