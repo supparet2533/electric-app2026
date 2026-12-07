@@ -15,10 +15,10 @@
     <meta name="application-name" content="ระบบงานไฟฟ้า">
     <meta name="theme-color" content="#1e3a8a">
 
-    <link id="favIconPng" rel="icon" type="image/png" sizes="192x192" href="./icon-main-192.png?v=236">
-    <link id="appleTouchIconPng" rel="apple-touch-icon" sizes="192x192" href="./icon-main-maskable-192.png?v=236">
-    <link id="webManifestLink" rel="manifest" href="./manifest-main.json?v=236">
-    <link rel="stylesheet" href="./pea-tailwind.css?v=236">
+    <link id="favIconPng" rel="icon" type="image/png" sizes="192x192" href="./icon-main-192.png?v=239">
+    <link id="appleTouchIconPng" rel="apple-touch-icon" sizes="192x192" href="./icon-main-maskable-192.png?v=239">
+    <link id="webManifestLink" rel="manifest" href="./manifest-main.json?v=239">
+    <link rel="stylesheet" href="./pea-tailwind.css?v=239">
     <link href="https://fonts.googleapis.com/css2?family=Prompt:wght@300;400;500;600;700&display=swap" rel="stylesheet">
     <script src="https://cdn.jsdelivr.net/npm/sortablejs@1.15.6/Sortable.min.js"></script>
     <script src="https://cdn.jsdelivr.net/npm/chart.js@4.4.8/dist/chart.umd.min.js"></script>
@@ -906,16 +906,17 @@
 
     <!-- 📦 โหลด MQTT, IndexedDB Engine และโมดูลระบบตามลำดับ (สำหรับหน้าหลัก index.html) -->
     <script src="https://cdn.jsdelivr.net/npm/mqtt@5.3.4/dist/mqtt.min.js"></script>
-    <script src="pea-idb-store.js?v=236"></script>
-    <script src="shared-core.js?v=236"></script>
-    <script src="main-app.js?v=236"></script>
-    <script src="pm-calendar.js?v=236"></script>
-    <script src="scada-fault-locator.js?v=236"></script>
-    <script src="scada-tie-advisor.js?v=236"></script>
-    <script src="scada-safety-guard.js?v=236"></script>
-    <script src="pm-push.js?v=236"></script>
-    <script src="pea-live-voice-loader.js?v=236"></script>
-    <script src="pea-group-call.js?v=236"></script>
+    <script src="pea-idb-store.js?v=239"></script>
+    <script src="shared-core.js?v=239"></script>
+    <script src="main-app.js?v=239"></script>
+    <script src="pm-calendar.js?v=239"></script>
+    <script src="scada-fault-locator.js?v=239"></script>
+    <script src="scada-tie-advisor.js?v=239"></script>
+    <script src="scada-safety-guard.js?v=239"></script>
+    <script src="scada-kyt-guard.js?v=239"></script>
+    <script src="pm-push.js?v=239"></script>
+    <script src="pea-live-voice-loader.js?v=239"></script>
+    <script src="pea-group-call.js?v=239"></script>
 
     <!-- 🛡️ ระบบเฟดปิดหน้าเปิดตัวสายฟ้าสีทองอัตโนมัติ + ป้องกันลูกกลิ้งเมาส์เพี้ยน + ลงทะเบียน SW -->
     <script>
@@ -1008,7 +1009,7 @@
                     if (!hadSwController || isSwReloading) return;
                     const tag = (document.activeElement && document.activeElement.tagName) || '';
                     const hasOpenModalOrDock = Boolean(document.querySelector(
-                        '#leftBrowserDock:not(.hidden), #stationModal:not(.hidden), #issueModal:not(.hidden), #tambonModal:not(.hidden), #apiKeyModal:not(.hidden), #meterLinkModal:not(.hidden), #backupModal:not(.hidden), #caModal:not(.hidden), #stripWordsModal:not(.hidden), #scadaCadImportModal:not(.hidden), #userManageModal:not(.hidden), #onlineUsersModal:not(.hidden), #pmCalendarModal:not(.hidden), #pmPlanFormModal:not(.hidden), #pmSimReturnFloatingBar:not(.hidden), #pmFallbackPromptModal:not(.hidden), #pmAlertPopupModal:not(.hidden), #pmPublicAnnounceModal:not(.hidden), #pmLiveRadarStatusModal:not(.hidden), #pmLineSummaryModal:not(.hidden), #pmLineShareReadyModal:not(.hidden), #pmAiKeyConfigModal:not(.hidden), #pmPhotoLightboxModal:not(.hidden), #peaLivePublicRadarModal:not(.hidden), #peaVoiceSubToolModal:not(.hidden), #peaVoiceExpandedCard:not(.hidden), #peaVoiceMiniStopBtn:not(.hidden), #peaVoiceScreenSharePreviewWrap:not(.hidden), #peaGroupCallModal:not(.hidden), #peaGroupCallFloatingBar:not(.hidden), #peaGroupCallRingBanner:not(.hidden), #peaGridSafetyModal:not(.hidden), #peaCriticalImpactAlertModal:not(.hidden), #peaSafetyMapPickBanner'
+                        '#leftBrowserDock:not(.hidden), #stationModal:not(.hidden), #issueModal:not(.hidden), #tambonModal:not(.hidden), #apiKeyModal:not(.hidden), #meterLinkModal:not(.hidden), #backupModal:not(.hidden), #caModal:not(.hidden), #stripWordsModal:not(.hidden), #scadaCadImportModal:not(.hidden), #userManageModal:not(.hidden), #onlineUsersModal:not(.hidden), #pmCalendarModal:not(.hidden), #pmPlanFormModal:not(.hidden), #pmSimReturnFloatingBar:not(.hidden), #pmFallbackPromptModal:not(.hidden), #pmAlertPopupModal:not(.hidden), #pmPublicAnnounceModal:not(.hidden), #pmLiveRadarStatusModal:not(.hidden), #pmLineSummaryModal:not(.hidden), #pmLineShareReadyModal:not(.hidden), #pmAiKeyConfigModal:not(.hidden), #pmPhotoLightboxModal:not(.hidden), #peaLivePublicRadarModal:not(.hidden), #peaVoiceSubToolModal:not(.hidden), #peaVoiceExpandedCard:not(.hidden), #peaVoiceMiniStopBtn:not(.hidden), #peaVoiceScreenSharePreviewWrap:not(.hidden), #peaGroupCallModal:not(.hidden), #peaGroupCallFloatingBar:not(.hidden), #peaGroupCallRingBanner:not(.hidden), #peaGridSafetyModal:not(.hidden), #peaCriticalImpactAlertModal:not(.hidden), #peaSafetyMapPickBanner, #peaKytModal:not(.hidden)'
                     )) || Boolean(window.__peaGroupCallState && (window.__peaGroupCallState.isOnline || window.__peaGroupCallState.inCall || window.__peaGroupCallState.isJoiningCall || window.__peaGroupCallState.isRinging));
                     const hasUnsavedFormDraft = [
                         'currA', 'currB', 'currC', 'currG', 'tab1QuickFaultAmpInput', 'tab1QuickFaultKmInput',
