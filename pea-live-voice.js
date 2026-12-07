@@ -9389,6 +9389,8 @@
         '#userManageModal',
         '#onlineUsersModal',
         '#peaGroupCallModal',
+        '#peaGridSafetyModal',
+        '#peaCriticalImpactAlertModal',
         '#customAlertModal',
         '#customConfirmModal',
         '#customPromptModal'
