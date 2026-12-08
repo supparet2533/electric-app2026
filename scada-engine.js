@@ -888,6 +888,34 @@
             body.role-viewer-readonly #adminBulkPinColorBar, body.role-scada-readonly #adminBulkPinColorBar, body.scada-sim-active #adminBulkPinColorBar,
             body.role-viewer-readonly .equip-real-edit-btn, body.role-scada-readonly .equip-real-edit-btn, body.scada-sim-active .equip-real-edit-btn,
             body.role-viewer-readonly .equip-color-quick-row, body.role-scada-readonly .equip-color-quick-row, body.scada-sim-active .equip-color-quick-row { display: none !important; }
+            #scadaBreakerLiveStatsBadge { font-variant-numeric: tabular-nums; }
+            .scada-tb-top { display: flex; flex-direction: column; gap: 0.38rem; }
+            .scada-tb-top-row1 { display: flex; width: 100%; align-items: flex-start; justify-content: space-between; gap: 0.4rem; min-width: 0; }
+            .scada-tb-top-brand-wrap { display: flex; align-items: center; gap: 0.4rem; min-width: 0; flex-wrap: wrap; }
+            .scada-tb-brand { font-size: 11.5px; font-weight: 800; color: #5eead4; letter-spacing: 0.01em; white-space: nowrap; flex-shrink: 0; }
+            .scada-tb-collapse-btn { margin-left: auto; background: rgba(30,41,59,0.92); color: #e2e8f0; border: 1px solid rgba(100,116,139,0.7); border-radius: 0.65rem; padding: 4px 9px; font-size: 11px; font-weight: 700; white-space: nowrap; flex-shrink: 0; transition: background 0.15s ease, color 0.15s ease, border-color 0.15s ease; }
+            .scada-tb-collapse-btn:hover { background: #334155; color: #ffffff; border-color: #94a3b8; }
+            @media (min-width: 768px) {
+                .scada-tb-top-row1 { align-items: center; }
+            }
+            .scada-tb-body { display: flex; flex-direction: column; gap: 0.45rem; padding-top: 0.45rem; border-top: 1px solid rgba(51,65,85,0.7); }
+            .scada-tb-body.is-collapsed { display: none !important; }
+            .scada-tb-cat-tabs { display: flex; flex-wrap: wrap; align-items: center; gap: 0.25rem; background: rgba(2,6,23,0.6); border: 1px solid rgba(51,65,85,0.8); border-radius: 0.75rem; padding: 3px; }
+            .scada-tb-cat-tab { background: transparent; color: #cbd5e1; border: 1px solid transparent; border-radius: 0.55rem; padding: 4.5px 9px; font-size: 11px; font-weight: 700; white-space: nowrap; flex-shrink: 0; transition: background 0.14s ease, color 0.14s ease, border-color 0.14s ease; font-variant-numeric: tabular-nums; }
+            .scada-tb-cat-tab:hover { color: #ffffff; background: rgba(30,41,59,0.75); }
+            .scada-tb-cat-tab[aria-selected="true"] { background: #0f766e; color: #f0fdfa; border-color: rgba(94,234,212,0.5); box-shadow: 0 1px 3px rgba(0,0,0,0.35); }
+            .scada-tb-cat-grid { display: grid; grid-template-columns: minmax(0, 1fr); gap: 0.45rem; }
+            @media (min-width: 768px) {
+                .scada-tb-cat-grid[data-active-cat="all"] { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+            }
+            .scada-tb-cat-card { background: rgba(30,41,59,0.55); border: 1px solid rgba(71,85,105,0.6); border-radius: 0.8rem; padding: 0.5rem 0.6rem; display: flex; flex-direction: column; gap: 0.38rem; min-width: 0; }
+            .scada-tb-cat-card.is-hidden-by-cat { display: none !important; }
+            .scada-tb-cat-head { display: flex; align-items: center; justify-content: space-between; gap: 0.35rem; font-size: 10.5px; font-weight: 700; letter-spacing: 0.01em; color: #94a3b8; }
+            .scada-tb-cat-card[data-scada-cat-card="ops"] .scada-tb-cat-title { color: #ddd6fe; }
+            .scada-tb-cat-card[data-scada-cat-card="safety"] .scada-tb-cat-title { color: #fecdd3; }
+            .scada-tb-cat-card[data-scada-cat-card="edit"] .scada-tb-cat-title { color: #fde68a; }
+            .scada-tb-cat-card[data-scada-cat-card="display"] .scada-tb-cat-title { color: #bae6fd; }
+            .scada-tb-slot button, .scada-tb-slot select, .scada-tb-slot span { white-space: nowrap; flex-shrink: 0; font-variant-numeric: tabular-nums; }
         `;
         document.head.appendChild(st);
     }
@@ -4839,13 +4867,173 @@
         document.getElementById('scadaRoleReadOnlyBadge')?.classList.toggle('hidden', canCurrentUserEditScada());
     }
 
+    const SCADA_TOOLBAR_VALID_CATS = ['all', 'ops', 'safety', 'edit', 'display'];
+    const SCADA_TOOLBAR_CAT_STORAGE_KEY = 'elec_scada_toolbar_cat_v1';
+    const SCADA_TOOLBAR_COLLAPSED_KEY = 'elec_scada_toolbar_collapsed_v1';
+    const SCADA_TOOLBAR_SLOT_ROUTES = [
+        { slotId: 'scadaCatOpsSlot', ids: ['btnToggleFaultLocator', 'btnToggleTieAdvisor', 'btnToggleScadaSimMode', 'btnTogglePmMapPins', 'btnDropNewPmPinOnScada'] },
+        { slotId: 'scadaCatSafetySlot', ids: ['btnOpenPeaKytScadaToolbar', 'btnOpenPeaGridSafetyScada', 'btnScadaToolbarGroupCall'] },
+        { slotId: 'scadaCatEditSlot', ids: ['btnToggleScadaDrawMode', 'btnToggleWireMoveMode', 'btnTogglePinMoveMode', 'scadaRoleReadOnlyBadge'] },
+        { slotId: 'scadaCatDisplaySlot', ids: ['scadaLineWeightSelect', 'btnToggleScadaLines', 'btnToggleAutoJumper', 'btnToggleAntiOverlap', 'btnToggleScadaSmartLod'] }
+    ];
+    let isOrganizingScadaToolbar = false;
+    let scadaToolbarMutationObserver = null;
+
+    function readSavedScadaToolbarCat() {
+        try {
+            const v = String(localStorage.getItem(SCADA_TOOLBAR_CAT_STORAGE_KEY) || 'all').trim();
+            return SCADA_TOOLBAR_VALID_CATS.includes(v) ? v : 'all';
+        } catch (e) {
+            return 'all';
+        }
+    }
+
+    function readSavedScadaToolbarCollapsed() {
+        try {
+            return sessionStorage.getItem(SCADA_TOOLBAR_COLLAPSED_KEY) === 'true';
+        } catch (e) {
+            return false;
+        }
+    }
+
+    function applyScadaToolbarCollapseUI(collapsed) {
+        const body = document.getElementById('scadaToolbarCollapsibleBody');
+        const btn = document.getElementById('btnToggleScadaToolbarCollapse');
+        if (body) body.classList.toggle('is-collapsed', Boolean(collapsed));
+        if (btn) {
+            btn.setAttribute('aria-expanded', collapsed ? 'false' : 'true');
+            btn.textContent = collapsed ? 'แสดงเครื่องมือ ▼' : 'ย่อเครื่องมือ ▲';
+        }
+    }
+
+    function toggleScadaToolbarCollapsed(forceCollapsed) {
+        const body = document.getElementById('scadaToolbarCollapsibleBody');
+        if (!body) return false;
+        const next = typeof forceCollapsed === 'boolean' ? forceCollapsed : !body.classList.contains('is-collapsed');
+        try { sessionStorage.setItem(SCADA_TOOLBAR_COLLAPSED_KEY, next ? 'true' : 'false'); } catch (e) {}
+        applyScadaToolbarCollapseUI(next);
+        setTimeout(() => leafletMap?.invalidateSize(), 60);
+        return next;
+    }
+
+    function setScadaToolbarCategory(catKey, autoExpand = true) {
+        const cleanCat = SCADA_TOOLBAR_VALID_CATS.includes(catKey) ? catKey : 'all';
+        try { localStorage.setItem(SCADA_TOOLBAR_CAT_STORAGE_KEY, cleanCat); } catch (e) {}
+        if (autoExpand) {
+            const body = document.getElementById('scadaToolbarCollapsibleBody');
+            if (body?.classList.contains('is-collapsed')) {
+                try { sessionStorage.setItem(SCADA_TOOLBAR_COLLAPSED_KEY, 'false'); } catch (e) {}
+                applyScadaToolbarCollapseUI(false);
+            }
+        }
+        const grid = document.getElementById('scadaToolbarCategoriesGrid');
+        if (grid) grid.setAttribute('data-active-cat', cleanCat);
+        document.querySelectorAll('#scadaToolbarCategoryTabs [data-scada-cat-tab]').forEach(tabBtn => {
+            const isSel = tabBtn.getAttribute('data-scada-cat-tab') === cleanCat;
+            tabBtn.setAttribute('aria-selected', isSel ? 'true' : 'false');
+        });
+        document.querySelectorAll('#scadaToolbarCategoriesGrid [data-scada-cat-card]').forEach(card => {
+            const cardCat = card.getAttribute('data-scada-cat-card');
+            card.classList.toggle('is-hidden-by-cat', cleanCat !== 'all' && cardCat !== cleanCat);
+        });
+        setTimeout(() => leafletMap?.invalidateSize(), 60);
+        return cleanCat;
+    }
+
+    function organizeScadaToolbarCategories() {
+        if (isOrganizingScadaToolbar) return;
+        const tb = document.getElementById('scadaControlToolbar');
+        if (!tb) return;
+        isOrganizingScadaToolbar = true;
+        try {
+            for (const route of SCADA_TOOLBAR_SLOT_ROUTES) {
+                const slot = document.getElementById(route.slotId);
+                if (!slot) continue;
+                const presentEls = route.ids.map(id => document.getElementById(id)).filter(Boolean);
+                if (!presentEls.length) continue;
+                const needsMove = presentEls.some((el, idx) => {
+                    if (el.parentElement !== slot) return true;
+                    if (idx === 0) return false;
+                    const prev = presentEls[idx - 1];
+                    return !(prev.compareDocumentPosition(el) & Node.DOCUMENT_POSITION_FOLLOWING);
+                });
+                if (needsMove) {
+                    presentEls.forEach(el => slot.appendChild(el));
+                }
+            }
+        } finally {
+            isOrganizingScadaToolbar = false;
+        }
+    }
+
     function injectScadaToolbarUI() {
         const mapBox = document.getElementById('mapFullscreenContainer');
         if (mapBox && !document.getElementById('scadaControlToolbar')) {
+            const initCat = readSavedScadaToolbarCat();
+            const initCollapsed = readSavedScadaToolbarCollapsed();
             const bar = document.createElement('div'); bar.id = 'scadaControlToolbar'; bar.className = 'mb-2 p-2.5 bg-slate-900 text-white rounded-2xl shadow-md border border-slate-700 space-y-2 text-xs';
-            bar.innerHTML = `<div class="flex flex-wrap items-center justify-between gap-1.5"><div class="flex items-center gap-1.5 flex-wrap"><span class="bg-teal-500/20 border border-teal-400/40 text-teal-300 px-2 py-0.5 rounded-lg font-extrabold text-[11px]">⚡ ผังวงจร SCADA</span><select id="scadaFeederFilterSelect" onchange="onScadaFeederFilterChange(this.value)" class="px-2 py-1 rounded-lg bg-slate-800 text-white border border-slate-600 text-[11px] font-bold"><option value="ALL">🔌 แสดงทุกวงจร</option></select><select id="scadaLineWeightSelect" onchange="onScadaLineWeightChange(this.value)" class="px-2 py-1 rounded-lg bg-slate-800 text-slate-200 border border-slate-600 text-[11px] font-semibold"><option value="1.2" ${scadaSettings.lineWeight === 1.2 ? 'selected' : ''}>เส้นบาง (1.2px)</option><option value="1.8" ${scadaSettings.lineWeight === 1.8 ? 'selected' : ''}>มาตรฐาน CAD (1.8px)</option><option value="2.6" ${scadaSettings.lineWeight === 2.6 ? 'selected' : ''}>เส้นคมชัด (2.6px)</option></select><span id="scadaBreakerLiveStatsBadge" class="bg-slate-800 border border-slate-600 text-[10px] font-bold px-2 py-0.5 rounded-lg text-slate-200"></span></div><div class="flex items-center gap-1.5 flex-wrap"><button type="button" id="btnToggleScadaSimMode" onclick="toggleScadaSimMode()">🧪 ซ้อมสับ-ปลด</button><button type="button" id="btnToggleAutoJumper" onclick="toggleScadaAutoJumperMode()"></button><button type="button" id="btnToggleAntiOverlap" onclick="toggleScadaAntiOverlapMode()"></button><button type="button" id="btnToggleScadaSmartLod" onclick="toggleScadaSmartLodMode()"></button><button type="button" id="btnToggleScadaLines" onclick="toggleScadaLinesVisibility()"></button><button type="button" id="btnTogglePinMoveMode" onclick="toggleScadaPinMoveMode()" class="scada-edit-only bg-teal-700 hover:bg-teal-600 text-white border border-teal-400/50 px-2.5 py-1 rounded-xl text-[11px] font-extrabold shadow">📍 ขยับหมุด</button><button type="button" id="btnToggleWireMoveMode" onclick="toggleScadaWireMoveMode()" class="scada-edit-only bg-sky-600 hover:bg-sky-500 text-white px-2.5 py-1 rounded-xl text-[11px] font-extrabold shadow">✋ ขยับสาย</button><button type="button" id="btnToggleScadaDrawMode" onclick="toggleScadaDrawMode()" class="scada-edit-only bg-amber-500 hover:bg-amber-400 text-slate-950 px-3 py-1 rounded-xl text-[11px] font-extrabold shadow">✏️ วาดเส้นสายไฟ</button><span id="scadaRoleReadOnlyBadge" class="hidden bg-slate-800 text-amber-300 border border-amber-400/40 px-2.5 py-1 rounded-xl text-[10px] font-bold">🔒 ดูผังอย่างเดียว</span></div></div><div id="scadaDrawActivePanel" class="hidden pt-2 border-t border-slate-700 space-y-2"><div class="grid grid-cols-2 sm:grid-cols-5 gap-1.5"><input type="text" id="scadaActiveFeederInput" value="${escapeHtmlStr(scadaSettings.activeFeeder)}" oninput="onScadaActiveFeederInput(this.value)" placeholder="วงจร เช่น BNG6" class="px-2.5 py-1.5 rounded-lg bg-slate-800 text-amber-300 border border-slate-600 text-xs font-bold uppercase"><input type="text" id="scadaActiveSpecInput" value="${escapeHtmlStr(scadaSettings.activeSpec)}" oninput="onScadaActiveSpecInput(this.value)" placeholder="สาย เช่น 185 SAC" class="px-2.5 py-1.5 rounded-lg bg-slate-800 text-white border border-slate-600 text-xs"><select id="scadaActiveStyleSelect" onchange="onScadaActiveStyleChange(this.value)" class="px-2 py-1.5 rounded-lg bg-slate-800 text-white border border-slate-600 text-[11px] font-bold"><option value="oh" ${scadaSettings.lineStyle !== 'ug' ? 'selected' : ''}>⎯ สายอากาศ (OH)</option><option value="ug" ${scadaSettings.lineStyle === 'ug' ? 'selected' : ''}>╍ เคเบิลใต้ดิน (UG.)</option></select><select id="scadaActiveRouteModeSelect" onchange="onScadaRouteModeChange(this.value)" class="px-2 py-1.5 rounded-lg bg-slate-800 text-sky-300 border border-slate-600 text-[11px] font-bold"><option value="road" ${scadaSettings.routeMode === 'road' ? 'selected' : ''}>🛣️ เกาะถนน (สวนเลนได้)</option><option value="cad" ${scadaSettings.routeMode === 'cad' ? 'selected' : ''}>📐 เส้นตรง / ดัดมุม CAD</option></select><select id="scadaActiveSideSelect" onchange="onScadaSideOffsetChange(this.value)" class="col-span-2 sm:col-span-1 px-2 py-1.5 rounded-lg bg-slate-800 text-emerald-300 border border-slate-600 text-[11px] font-bold"><option value="0" ${scadaSettings.sideOffset === 0 ? 'selected' : ''}>↕️ แนวกลางถนน</option><option value="-1" ${scadaSettings.sideOffset === -1 ? 'selected' : ''}>⬅️ ฝั่งซ้ายถนน</option><option value="1" ${scadaSettings.sideOffset === 1 ? 'selected' : ''}>➡️ ฝั่งขวาถนน</option></select></div><div class="bg-slate-800/90 px-2.5 py-2 rounded-xl border border-slate-700 space-y-2"><div id="scadaQuickColorRowWrap" class="flex items-center gap-1.5 flex-wrap w-full pb-1.5 border-b border-slate-700/80"></div><div class="flex flex-wrap items-center justify-between gap-2"><div id="scadaDrawStatusHint" class="text-[11px] font-bold text-amber-300 truncate">👆 จิ้มหมุดต้นทาง เพื่อเริ่มลากสายไฟ</div><div class="flex items-center gap-1"><button type="button" id="btnToolbarUndoOnePoint" onclick="undoScadaDrawOnePoint()">↩️ ย้อนกลับ (0)</button><button type="button" id="btnToolbarRedoOnePoint" onclick="redoScadaDrawOnePoint()" class="hidden bg-slate-700 text-white px-2 py-1 rounded-lg text-[10px] font-bold">↪️</button><button type="button" onclick="resetScadaDrawSource()" class="bg-sky-600 text-white px-2 py-1 rounded-lg text-[10px] font-bold">✂️ จุดแยกใหม่</button></div></div></div></div><div id="scadaMoveWirePanel" class="hidden pt-2 border-t border-slate-700 space-y-2"><div class="flex flex-wrap items-center justify-between gap-1.5"><div class="flex flex-wrap items-center gap-1"><button type="button" id="btnWireSubMode-grip" onclick="setScadaWireMoveSubMode('grip')">👆 ดึงดัดสาย</button><button type="button" id="btnWireSubMode-shift" onclick="setScadaWireMoveSubMode('shift')">↔️ เลื่อนทั้งเส้น</button><button type="button" id="btnWireSubMode-delete_vertex" onclick="setScadaWireMoveSubMode('delete_vertex')">🗑️ แตะลบมุม</button></div><div class="flex flex-wrap items-center gap-1"><button type="button" id="btnWireOrthoToggle" onclick="toggleScadaWireOrthoSnap()">📐 มุมฉาก: ปิด</button><button type="button" onclick="straightenSelectedWire()" class="px-2 py-1 rounded-lg text-[10px] font-bold bg-amber-500/20 text-amber-300 border border-amber-400/40">📏 ดึงตึง</button><button type="button" id="btnWireUndoMove" onclick="undoScadaWireMove()" class="px-2 py-1 rounded-lg text-[10px] font-bold bg-slate-700 text-white">↩️ ย้อนกลับ (0)</button></div></div><div id="scadaMoveWireHintText" class="text-[11px] font-bold text-cyan-300 bg-slate-800/90 px-2.5 py-1.5 rounded-xl border border-slate-700"></div></div><div id="scadaMovePinPanel" class="hidden pt-2 border-t border-slate-700 space-y-2"><div class="flex flex-wrap items-center justify-between gap-1.5"><div class="flex flex-wrap items-center gap-1"><button type="button" id="btnPinMoveSnapToggle" onclick="togglePinMoveWireSnap()">🧲 ดูดเข้าสายไฟ: เปิด</button><button type="button" id="btnPinMoveTapPlaceToggle" onclick="togglePinMoveTapToPlace()">🎯 แตะแมพเพื่อวาง: ปิด</button></div><div class="flex flex-wrap items-center gap-1"><button type="button" onclick="openSelectedPinModalFromMoveBar()" class="px-2 py-1 rounded-lg text-[10px] font-bold bg-amber-500/20 text-amber-300 border border-amber-400/40">⌨️ แก้พิกัดตัวเลข</button><button type="button" id="btnPinMoveUndo" onclick="undoScadaPinMove()" class="px-2 py-1 rounded-lg text-[10px] font-bold bg-slate-700 text-white">↩️ ย้อนกลับ (0)</button></div></div><div id="scadaMovePinHintText" class="text-[11px] font-bold text-teal-300 bg-slate-800/90 px-2.5 py-1.5 rounded-xl border border-slate-700"></div></div>`;
+            bar.innerHTML =
+                `<div class="scada-tb-top">` +
+                    `<div class="scada-tb-top-row1">` +
+                        `<div class="scada-tb-top-brand-wrap">` +
+                            `<span class="scada-tb-brand">⚡ ผังวงจร SCADA</span>` +
+                            `<select id="scadaFeederFilterSelect" aria-label="กรองวงจร SCADA" onchange="onScadaFeederFilterChange(this.value)" class="px-2 py-1 rounded-lg bg-slate-800 text-white border border-slate-600 text-[11px] font-bold"><option value="ALL">🔌 แสดงทุกวงจร</option></select>` +
+                            `<span id="scadaBreakerLiveStatsBadge" class="bg-slate-800/90 border border-slate-700 text-[10.5px] font-bold px-2 py-0.5 rounded-lg text-slate-200"></span>` +
+                        `</div>` +
+                        `<button type="button" id="btnToggleScadaToolbarCollapse" class="scada-tb-collapse-btn self-start" aria-controls="scadaToolbarCollapsibleBody" aria-expanded="${initCollapsed ? 'false' : 'true'}" onclick="toggleScadaToolbarCollapsed()">${initCollapsed ? 'แสดงเครื่องมือ ▼' : 'ย่อเครื่องมือ ▲'}</button>` +
+                    `</div>` +
+                `</div>` +
+                `<div id="scadaToolbarCollapsibleBody" class="scada-tb-body${initCollapsed ? ' is-collapsed' : ''}">` +
+                    `<div id="scadaToolbarCategoryTabs" class="scada-tb-cat-tabs" role="tablist" aria-label="หมวดหมู่เครื่องมือผังวงจร SCADA">` +
+                        `<button type="button" role="tab" data-scada-cat-tab="all" aria-selected="${initCat === 'all' ? 'true' : 'false'}" class="scada-tb-cat-tab" onclick="setScadaToolbarCategory('all')">ทุกหมวด</button>` +
+                        `<button type="button" role="tab" data-scada-cat-tab="ops" aria-selected="${initCat === 'ops' ? 'true' : 'false'}" class="scada-tb-cat-tab" onclick="setScadaToolbarCategory('ops')">วิเคราะห์ &amp; แผนงาน</button>` +
+                        `<button type="button" role="tab" data-scada-cat-tab="safety" aria-selected="${initCat === 'safety' ? 'true' : 'false'}" class="scada-tb-cat-tab" onclick="setScadaToolbarCategory('safety')">ความปลอดภัย &amp; โทร</button>` +
+                        `<button type="button" role="tab" data-scada-cat-tab="edit" aria-selected="${initCat === 'edit' ? 'true' : 'false'}" class="scada-tb-cat-tab" onclick="setScadaToolbarCategory('edit')">วาด &amp; แก้ไขผัง</button>` +
+                        `<button type="button" role="tab" data-scada-cat-tab="display" aria-selected="${initCat === 'display' ? 'true' : 'false'}" class="scada-tb-cat-tab" onclick="setScadaToolbarCategory('display')">มุมมองเส้นสาย</button>` +
+                    `</div>` +
+                    `<div id="scadaToolbarCategoriesGrid" class="scada-tb-cat-grid" data-active-cat="${initCat}">` +
+                        `<div class="scada-tb-cat-card${initCat !== 'all' && initCat !== 'ops' ? ' is-hidden-by-cat' : ''}" data-scada-cat-card="ops">` +
+                            `<div class="scada-tb-cat-head"><span class="scada-tb-cat-title">วิเคราะห์ผัง · ซ้อมสับ-ปลด · แผนงาน</span></div>` +
+                            `<div id="scadaCatOpsSlot" class="scada-tb-slot flex items-center gap-1.5 flex-wrap">` +
+                                `<button type="button" id="btnToggleScadaSimMode" onclick="toggleScadaSimMode()">🧪 ซ้อมสับ-ปลด</button>` +
+                            `</div>` +
+                        `</div>` +
+                        `<div class="scada-tb-cat-card${initCat !== 'all' && initCat !== 'safety' ? ' is-hidden-by-cat' : ''}" data-scada-cat-card="safety">` +
+                            `<div class="scada-tb-cat-head"><span class="scada-tb-cat-title">ความปลอดภัย · ผู้ใช้ไฟวิกฤต · โทรกลุ่ม</span></div>` +
+                            `<div id="scadaCatSafetySlot" class="scada-tb-slot flex items-center gap-1.5 flex-wrap"></div>` +
+                        `</div>` +
+                        `<div class="scada-tb-cat-card${initCat !== 'all' && initCat !== 'edit' ? ' is-hidden-by-cat' : ''}" data-scada-cat-card="edit">` +
+                            `<div class="scada-tb-cat-head"><span class="scada-tb-cat-title">วาดสาย &amp; แก้ไขหมุดอุปกรณ์</span></div>` +
+                            `<div id="scadaCatEditSlot" class="scada-tb-slot flex items-center gap-1.5 flex-wrap">` +
+                                `<button type="button" id="btnToggleScadaDrawMode" onclick="toggleScadaDrawMode()" class="scada-edit-only bg-amber-500 hover:bg-amber-400 text-slate-950 px-3 py-1 rounded-xl text-[11px] font-extrabold shadow">✏️ วาดเส้นสายไฟ</button>` +
+                                `<button type="button" id="btnToggleWireMoveMode" onclick="toggleScadaWireMoveMode()" class="scada-edit-only bg-sky-600 hover:bg-sky-500 text-white px-2.5 py-1 rounded-xl text-[11px] font-extrabold shadow">✋ ขยับสาย</button>` +
+                                `<button type="button" id="btnTogglePinMoveMode" onclick="toggleScadaPinMoveMode()" class="scada-edit-only bg-teal-700 hover:bg-teal-600 text-white border border-teal-400/50 px-2.5 py-1 rounded-xl text-[11px] font-extrabold shadow">📍 ขยับหมุด</button>` +
+                                `<span id="scadaRoleReadOnlyBadge" class="hidden bg-slate-800 text-amber-300 border border-amber-400/40 px-2.5 py-1 rounded-xl text-[10px] font-bold">🔒 ดูผังอย่างเดียว</span>` +
+                            `</div>` +
+                        `</div>` +
+                        `<div class="scada-tb-cat-card${initCat !== 'all' && initCat !== 'display' ? ' is-hidden-by-cat' : ''}" data-scada-cat-card="display">` +
+                            `<div class="scada-tb-cat-head"><span class="scada-tb-cat-title">มุมมองเส้นสาย &amp; ความลื่นไหล</span></div>` +
+                            `<div id="scadaCatDisplaySlot" class="scada-tb-slot flex items-center gap-1.5 flex-wrap">` +
+                                `<select id="scadaLineWeightSelect" aria-label="ขนาดความหนาเส้นสายไฟ" onchange="onScadaLineWeightChange(this.value)" class="px-2 py-1 rounded-xl bg-slate-800 text-slate-200 border border-slate-600 text-[11px] font-semibold"><option value="1.2" ${scadaSettings.lineWeight === 1.2 ? 'selected' : ''}>เส้นบาง (1.2px)</option><option value="1.8" ${scadaSettings.lineWeight === 1.8 ? 'selected' : ''}>มาตรฐาน CAD (1.8px)</option><option value="2.6" ${scadaSettings.lineWeight === 2.6 ? 'selected' : ''}>เส้นคมชัด (2.6px)</option></select>` +
+                                `<button type="button" id="btnToggleScadaLines" onclick="toggleScadaLinesVisibility()"></button>` +
+                                `<button type="button" id="btnToggleAutoJumper" onclick="toggleScadaAutoJumperMode()"></button>` +
+                                `<button type="button" id="btnToggleAntiOverlap" onclick="toggleScadaAntiOverlapMode()"></button>` +
+                                `<button type="button" id="btnToggleScadaSmartLod" onclick="toggleScadaSmartLodMode()"></button>` +
+                            `</div>` +
+                        `</div>` +
+                    `</div>` +
+                `</div>` +
+                `<div id="scadaDrawActivePanel" class="hidden pt-2 border-t border-slate-700 space-y-2"><div class="grid grid-cols-2 sm:grid-cols-5 gap-1.5"><input type="text" id="scadaActiveFeederInput" value="${escapeHtmlStr(scadaSettings.activeFeeder)}" oninput="onScadaActiveFeederInput(this.value)" placeholder="วงจร เช่น BNG6" class="px-2.5 py-1.5 rounded-lg bg-slate-800 text-amber-300 border border-slate-600 text-xs font-bold uppercase"><input type="text" id="scadaActiveSpecInput" value="${escapeHtmlStr(scadaSettings.activeSpec)}" oninput="onScadaActiveSpecInput(this.value)" placeholder="สาย เช่น 185 SAC" class="px-2.5 py-1.5 rounded-lg bg-slate-800 text-white border border-slate-600 text-xs"><select id="scadaActiveStyleSelect" onchange="onScadaActiveStyleChange(this.value)" class="px-2 py-1.5 rounded-lg bg-slate-800 text-white border border-slate-600 text-[11px] font-bold"><option value="oh" ${scadaSettings.lineStyle !== 'ug' ? 'selected' : ''}>⎯ สายอากาศ (OH)</option><option value="ug" ${scadaSettings.lineStyle === 'ug' ? 'selected' : ''}>╍ เคเบิลใต้ดิน (UG.)</option></select><select id="scadaActiveRouteModeSelect" onchange="onScadaRouteModeChange(this.value)" class="px-2 py-1.5 rounded-lg bg-slate-800 text-sky-300 border border-slate-600 text-[11px] font-bold"><option value="road" ${scadaSettings.routeMode === 'road' ? 'selected' : ''}>🛣️ เกาะถนน (สวนเลนได้)</option><option value="cad" ${scadaSettings.routeMode === 'cad' ? 'selected' : ''}>📐 เส้นตรง / ดัดมุม CAD</option></select><select id="scadaActiveSideSelect" onchange="onScadaSideOffsetChange(this.value)" class="col-span-2 sm:col-span-1 px-2 py-1.5 rounded-lg bg-slate-800 text-emerald-300 border border-slate-600 text-[11px] font-bold"><option value="0" ${scadaSettings.sideOffset === 0 ? 'selected' : ''}>↕️ แนวกลางถนน</option><option value="-1" ${scadaSettings.sideOffset === -1 ? 'selected' : ''}>⬅️ ฝั่งซ้ายถนน</option><option value="1" ${scadaSettings.sideOffset === 1 ? 'selected' : ''}>➡️ ฝั่งขวาถนน</option></select></div><div class="bg-slate-800/90 px-2.5 py-2 rounded-xl border border-slate-700 space-y-2"><div id="scadaQuickColorRowWrap" class="flex items-center gap-1.5 flex-wrap w-full pb-1.5 border-b border-slate-700/80"></div><div class="flex flex-wrap items-center justify-between gap-2"><div id="scadaDrawStatusHint" class="text-[11px] font-bold text-amber-300 truncate">👆 จิ้มหมุดต้นทาง เพื่อเริ่มลากสายไฟ</div><div class="flex items-center gap-1"><button type="button" id="btnToolbarUndoOnePoint" onclick="undoScadaDrawOnePoint()">↩️ ย้อนกลับ (0)</button><button type="button" id="btnToolbarRedoOnePoint" onclick="redoScadaDrawOnePoint()" class="hidden bg-slate-700 text-white px-2 py-1 rounded-lg text-[10px] font-bold">↪️</button><button type="button" onclick="resetScadaDrawSource()" class="bg-sky-600 text-white px-2 py-1 rounded-lg text-[10px] font-bold">✂️ จุดแยกใหม่</button></div></div></div></div><div id="scadaMoveWirePanel" class="hidden pt-2 border-t border-slate-700 space-y-2"><div class="flex flex-wrap items-center justify-between gap-1.5"><div class="flex flex-wrap items-center gap-1"><button type="button" id="btnWireSubMode-grip" onclick="setScadaWireMoveSubMode('grip')">👆 ดึงดัดสาย</button><button type="button" id="btnWireSubMode-shift" onclick="setScadaWireMoveSubMode('shift')">↔️ เลื่อนทั้งเส้น</button><button type="button" id="btnWireSubMode-delete_vertex" onclick="setScadaWireMoveSubMode('delete_vertex')">🗑️ แตะลบมุม</button></div><div class="flex flex-wrap items-center gap-1"><button type="button" id="btnWireOrthoToggle" onclick="toggleScadaWireOrthoSnap()">📐 มุมฉาก: ปิด</button><button type="button" onclick="straightenSelectedWire()" class="px-2 py-1 rounded-lg text-[10px] font-bold bg-amber-500/20 text-amber-300 border border-amber-400/40">📏 ดึงตึง</button><button type="button" id="btnWireUndoMove" onclick="undoScadaWireMove()" class="px-2 py-1 rounded-lg text-[10px] font-bold bg-slate-700 text-white">↩️ ย้อนกลับ (0)</button></div></div><div id="scadaMoveWireHintText" class="text-[11px] font-bold text-cyan-300 bg-slate-800/90 px-2.5 py-1.5 rounded-xl border border-slate-700"></div></div><div id="scadaMovePinPanel" class="hidden pt-2 border-t border-slate-700 space-y-2"><div class="flex flex-wrap items-center justify-between gap-1.5"><div class="flex flex-wrap items-center gap-1"><button type="button" id="btnPinMoveSnapToggle" onclick="togglePinMoveWireSnap()">🧲 ดูดเข้าสายไฟ: เปิด</button><button type="button" id="btnPinMoveTapPlaceToggle" onclick="togglePinMoveTapToPlace()">🎯 แตะแมพเพื่อวาง: ปิด</button></div><div class="flex flex-wrap items-center gap-1"><button type="button" onclick="openSelectedPinModalFromMoveBar()" class="px-2 py-1 rounded-lg text-[10px] font-bold bg-amber-500/20 text-amber-300 border border-amber-400/40">⌨️ แก้พิกัดตัวเลข</button><button type="button" id="btnPinMoveUndo" onclick="undoScadaPinMove()" class="px-2 py-1 rounded-lg text-[10px] font-bold bg-slate-700 text-white">↩️ ย้อนกลับ (0)</button></div></div><div id="scadaMovePinHintText" class="text-[11px] font-bold text-teal-300 bg-slate-800/90 px-2.5 py-1.5 rounded-xl border border-slate-700"></div></div>`;
             mapBox.insertBefore(bar, mapBox.firstChild);
             renderQuickToolbarColorButtons(scadaSettings.activeColor); updateToolbarToggleButtonsUI(); updateMovePanelButtonsUI(); updatePinMoveToolbarUI(); updateDrawUndoButtonsUI();
+            organizeScadaToolbarCategories();
+            if (typeof MutationObserver !== 'undefined') {
+                if (scadaToolbarMutationObserver) scadaToolbarMutationObserver.disconnect();
+                scadaToolbarMutationObserver = new MutationObserver(() => organizeScadaToolbarCategories());
+                scadaToolbarMutationObserver.observe(bar, { childList: true, subtree: true });
+            }
+        } else if (document.getElementById('scadaControlToolbar')) {
+            organizeScadaToolbarCategories();
         }
         const mapEl = document.getElementById('labeledInteractiveMap');
         if (mapEl?.parentElement && !document.getElementById('scadaFloatingDrawUndoBar')) {
@@ -6756,7 +6944,8 @@
         togglePinLotoLock, quickSwitchScadaState, sendEquipToMainFaultForm, selectScadaModalSwatch, autoDetectScadaFieldsFromTitle, openScadaNodeModal, closeScadaNodeModal, saveScadaNodeModal, resetScadaNodeToDefaultPin,
         setScadaEdgeRecolorScopeV3, openScadaColorPaletteModal, closeScadaColorPaletteModal, onScadaWheelColorInput, onScadaHexTextInput, pickScadaPresetHex, clearScadaRecentColors, confirmScadaPaletteSelection,
         toggleScadaSimMode, simulateSwitchStateChange, simulateEdgePowerToggle, undoScadaSimStep, resetScadaSimAll, toggleSimImpactDetailTab, seedScadaDemoTopologyInSim, applySimulatedStateToRealGrid,
-        openScadaSimPlanModal, closeScadaSimPlanModal, rebuildScadaSimPlanText, copyScadaSimPlanToClipboard, shareScadaSimPlanToLine
+        openScadaSimPlanModal, closeScadaSimPlanModal, rebuildScadaSimPlanText, copyScadaSimPlanToClipboard, shareScadaSimPlanToLine,
+        setScadaToolbarCategory, toggleScadaToolbarCollapsed, organizeScadaToolbarCategories
     });
 
     window.__peaScadaGetRenderedEdgesSnapshot = () => {
@@ -6817,6 +7006,9 @@
         commitWireWaypoints,
         syncLiveCloudLotoIntoActiveSim,
         safeLocalStorageSet,
+        setScadaToolbarCategory,
+        toggleScadaToolbarCollapsed,
+        organizeScadaToolbarCategories,
         getRenderedEdgesSnapshot: window.__peaScadaGetRenderedEdgesSnapshot,
         getInternalState: () => ({
             leafletMap,
