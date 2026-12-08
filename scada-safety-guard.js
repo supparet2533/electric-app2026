@@ -181,6 +181,291 @@
         return digits;
     }
 
+    function toAsciiDigitsAndSymbols(rawStr) {
+        return String(rawStr ?? '')
+            .replace(/[๐-๙]/g, (ch) => String(ch.charCodeAt(0) - 0x0e50))
+            .replace(/[\u200B-\u200D\uFEFF]/g, '')
+            .replace(/，/g, ',')
+            .replace(/：/g, ':')
+            .replace(/；/g, ';');
+    }
+
+    function safeMultiDecodeUrlText(rawStr) {
+        let s = toAsciiDigitsAndSymbols(rawStr).trim();
+        for (let pass = 0; pass < 2; pass++) {
+            if (!/%[0-9A-Fa-f]{2}/.test(s)) break;
+            try {
+                const dec = decodeURIComponent(s);
+                if (dec === s) break;
+                s = dec;
+            } catch (e) {
+                s = s
+                    .replace(/%25/gi, '%')
+                    .replace(/%2C/gi, ',')
+                    .replace(/%20/g, ' ')
+                    .replace(/%2B/gi, '+')
+                    .replace(/%3A/gi, ':')
+                    .replace(/%2F/gi, '/')
+                    .replace(/%3F/gi, '?')
+                    .replace(/%3D/gi, '=')
+                    .replace(/%26/gi, '&');
+            }
+        }
+        return toAsciiDigitsAndSymbols(s).trim();
+    }
+
+    function normalizeSafetyLatLonPair(rawLat, rawLon, allowAutoSwap = true) {
+        let la = Number(rawLat);
+        let lo = Number(rawLon);
+        if (!Number.isFinite(la) || !Number.isFinite(lo)) return null;
+        if (la === 0 && lo === 0) return null;
+
+        if (allowAutoSwap) {
+            if (Math.abs(la) > 90 && Math.abs(la) <= 180 && Math.abs(lo) <= 90) {
+                const tmp = la;
+                la = lo;
+                lo = tmp;
+            } else if (la >= 95 && la <= 108 && lo >= 4 && lo <= 23) {
+                const tmp = la;
+                la = lo;
+                lo = tmp;
+            }
+        }
+
+        if (Math.abs(la) > 90 || Math.abs(lo) > 180) return null;
+        return {
+            lat: Number(la.toFixed(6)),
+            lon: Number(lo.toFixed(6))
+        };
+    }
+
+    function extractShortOrMapUrlCandidate(rawStr) {
+        const s = toAsciiDigitsAndSymbols(rawStr).trim();
+        if (!s) return '';
+        const fullUrlMatch = s.match(/https?:\/\/[^\s<>"')]+/i);
+        if (fullUrlMatch) {
+            return fullUrlMatch[0].replace(/[.,;]+$/, '');
+        }
+        const bareMapMatch = s.match(
+            /(?:maps\.app\.goo\.gl|goo\.gl\/maps|g\.co\/kgs|(?:www\.|maps\.)?google\.(?:com|co\.th)\/maps|maps\.apple\.com|bit\.ly|tinyurl\.com|shorturl\.at|cutt\.ly|is\.gd)\/[^\s<>"')]*/i
+        );
+        if (bareMapMatch) {
+            return 'https://' + bareMapMatch[0].replace(/[.,;]+$/, '');
+        }
+        return '';
+    }
+
+    function isLikelyUnresolvedMapLink(rawStr) {
+        const s = toAsciiDigitsAndSymbols(rawStr).trim();
+        if (!s) return false;
+        return /(?:https?:\/\/|maps\.app\.goo\.gl|goo\.gl\/maps|g\.co\/kgs|google\.(?:com|co\.th)\/maps|maps\.apple\.com|openstreetmap\.org|waze\.com|bit\.ly\/|tinyurl\.com\/|shorturl\.at\/|cutt\.ly\/|is\.gd\/)/i.test(s);
+    }
+
+    function parseSingleCoordinateValue(rawVal, axis) {
+        const s = toAsciiDigitsAndSymbols(rawVal).trim();
+        if (!s) return null;
+
+        const dmsOne = s.match(
+            /^([NSnsEWew])?\s*([+-]?\d{1,3})\s*(?:[°º˚]|องศา)\s*(\d{1,2})\s*(?:['′’]|ลิปดา)\s*(\d{1,2}(?:\.\d+)?)\s*(?:["″”]|''|ฟิลิปดา)?\s*([NSnsEWew]|เหนือ|ใต้|ตะวันออก|ตะวันตก)?$/
+        );
+        if (dmsOne) {
+            const deg = Math.abs(Number(dmsOne[2]));
+            const min = Number(dmsOne[3]);
+            const sec = Number(dmsOne[4]);
+            const hemi = String(dmsOne[1] || dmsOne[5] || '').toUpperCase();
+            let sign = String(dmsOne[2]).startsWith('-') ? -1 : 1;
+            if (hemi === 'S' || hemi === 'W' || hemi === 'ใต้' || hemi === 'ตะวันตก') sign = -1;
+            const val = sign * (deg + min / 60 + sec / 3600);
+            const maxAbs = axis === 'lat' ? 90 : 180;
+            return Number.isFinite(val) && Math.abs(val) <= maxAbs ? val : null;
+        }
+
+        const ddmOne = s.match(
+            /^([NSnsEWew])?\s*([+-]?\d{1,3})\s*(?:[°º˚]|องศา)\s*(\d{1,2}\.\d+)\s*(?:['′’]|ลิปดา)?\s*([NSnsEWew]|เหนือ|ใต้|ตะวันออก|ตะวันตก)?$/
+        );
+        if (ddmOne) {
+            const deg = Math.abs(Number(ddmOne[2]));
+            const min = Number(ddmOne[3]);
+            const hemi = String(ddmOne[1] || ddmOne[4] || '').toUpperCase();
+            let sign = String(ddmOne[2]).startsWith('-') ? -1 : 1;
+            if (hemi === 'S' || hemi === 'W' || hemi === 'ใต้' || hemi === 'ตะวันตก') sign = -1;
+            const val = sign * (deg + min / 60);
+            const maxAbs = axis === 'lat' ? 90 : 180;
+            return Number.isFinite(val) && Math.abs(val) <= maxAbs ? val : null;
+        }
+
+        const cleaned = s
+            .replace(/^(?:lat(?:itude)?|long(?:itude)?|lon|lng|ละติจูด|ลติจูด|ลติจุด|ลองจิจูด|ลองติจูด|ลองติจุด)\s*[:=：]?\s*/i, '')
+            .trim();
+        const decOne = cleaned.match(/^([NSnsEWew])?\s*([+-]?\d{1,3}(?:\.\d+)?)\s*[°º˚]?\s*([NSnsEWew]|เหนือ|ใต้|ตะวันออก|ตะวันตก)?$/);
+        if (!decOne) return null;
+        let num = Number(decOne[2]);
+        if (!Number.isFinite(num)) return null;
+        const hemi = String(decOne[1] || decOne[3] || '').toUpperCase();
+        if ((hemi === 'S' || hemi === 'W' || hemi === 'ใต้' || hemi === 'ตะวันตก') && num > 0) {
+            num = -num;
+        }
+        return num;
+    }
+
+    function parseUniversalSafetyCoords(rawInput) {
+        if (rawInput === null || rawInput === undefined) return null;
+        const decoded = safeMultiDecodeUrlText(rawInput);
+        if (!decoded || decoded === '-') return null;
+
+        // 1. Exact Google Maps Place pin (!8m2!3dLAT!4dLON or last !3dLAT!4dLON)
+        const exactPinMatches = Array.from(decoded.matchAll(/!3d([+-]?\d{1,3}\.\d+)!4d([+-]?\d{1,3}\.\d+)/gi));
+        if (exactPinMatches.length > 0) {
+            const lastPin = exactPinMatches[exactPinMatches.length - 1];
+            const pair = normalizeSafetyLatLonPair(lastPin[1], lastPin[2], true);
+            if (pair) return pair;
+        }
+
+        // 2. Google Maps Embed iframe pb= (!2dLON!3dLAT)
+        const embedPbMatch = decoded.match(/!2d([+-]?\d{1,3}\.\d+)!3d([+-]?\d{1,3}\.\d+)/i);
+        if (embedPbMatch) {
+            const pair = normalizeSafetyLatLonPair(embedPbMatch[2], embedPbMatch[1], true);
+            if (pair) return pair;
+        }
+
+        // 3. URL Query / Path parameters (Google Maps, Apple Maps, Waze, Bing, OSM, geo:)
+        const urlParamMatch =
+            decoded.match(/[?&](?:q|query|ll|sll|center|destination|daddr|viewpoint|loc|cp)=(?:loc:)?\s*\+?([+-]?\d{1,3}\.\d+)\s*(?:,|\+|~|\s+)\s*\+?([+-]?\d{1,3}\.\d+)/i) ||
+            decoded.match(/[?&]mlat=([+-]?\d{1,3}\.\d+)[^#\s]*?[&?]mlon=([+-]?\d{1,3}\.\d+)/i) ||
+            decoded.match(/#map=\d+(?:\.\d+)?\/([+-]?\d{1,3}\.\d+)\/([+-]?\d{1,3}\.\d+)/i) ||
+            decoded.match(/\/maps\/(?:search|place|dir)\/(?:[^/?#]*\/)*\+?([+-]?\d{1,3}\.\d+)\s*(?:,|\+|\s+)\s*\+?([+-]?\d{1,3}\.\d+)/i) ||
+            decoded.match(/\bgeo:\s*([+-]?\d{1,3}\.\d+)\s*,\s*([+-]?\d{1,3}\.\d+)/i);
+        if (urlParamMatch) {
+            const pair = normalizeSafetyLatLonPair(urlParamMatch[1], urlParamMatch[2], true);
+            if (pair) return pair;
+        }
+
+        // 4. DMS & DDM — evaluated BEFORE @camera_lat,lon
+        const normDmsSrc = decoded.replace(/\+/g, ' ');
+        const dmsTrail = normDmsSrc.match(
+            /(\d{1,3})\s*(?:[°º˚]|องศา)\s*(\d{1,2})\s*(?:['′’]|ลิปดา)\s*(\d{1,2}(?:\.\d+)?)\s*(?:["″”]|''|ฟิลิปดา)?\s*([NSns]|เหนือ|ใต้)?[\s,;\/|]+(\d{1,3})\s*(?:[°º˚]|องศา)\s*(\d{1,2})\s*(?:['′’]|ลิปดา)\s*(\d{1,2}(?:\.\d+)?)\s*(?:["″”]|''|ฟิลิปดา)?\s*([EWew]|ตะวันออก|ตะวันตก)?/
+        );
+        if (dmsTrail) {
+            let la = Number(dmsTrail[1]) + Number(dmsTrail[2]) / 60 + Number(dmsTrail[3]) / 3600;
+            let lo = Number(dmsTrail[5]) + Number(dmsTrail[6]) / 60 + Number(dmsTrail[7]) / 3600;
+            const h1 = String(dmsTrail[4] || '').toUpperCase();
+            const h2 = String(dmsTrail[8] || '').toUpperCase();
+            if (h1 === 'S' || h1 === 'ใต้') la = -la;
+            if (h2 === 'W' || h2 === 'ตะวันตก') lo = -lo;
+            const pair = normalizeSafetyLatLonPair(la, lo, true);
+            if (pair) return pair;
+        }
+
+        const dmsLead = normDmsSrc.match(
+            /([NSns])\s*(\d{1,3})\s*(?:[°º˚\s]|องศา)\s*(\d{1,2})\s*(?:['′’\s]|ลิปดา)\s*(\d{1,2}(?:\.\d+)?)\s*(?:["″”]|''|ฟิลิปดา)?[\s,;\/|]+([EWew])\s*(\d{1,3})\s*(?:[°º˚\s]|องศา)\s*(\d{1,2})\s*(?:['′’\s]|ลิปดา)\s*(\d{1,2}(?:\.\d+)?)\s*(?:["″”]|''|ฟิลิปดา)?/
+        );
+        if (dmsLead) {
+            let la = Number(dmsLead[2]) + Number(dmsLead[3]) / 60 + Number(dmsLead[4]) / 3600;
+            let lo = Number(dmsLead[6]) + Number(dmsLead[7]) / 60 + Number(dmsLead[8]) / 3600;
+            if (dmsLead[1].toUpperCase() === 'S') la = -la;
+            if (dmsLead[5].toUpperCase() === 'W') lo = -lo;
+            const pair = normalizeSafetyLatLonPair(la, lo, true);
+            if (pair) return pair;
+        }
+
+        const ddmMatch = normDmsSrc.match(
+            /([NSns])?\s*(\d{1,3})\s*(?:[°º˚]|องศา)\s*(\d{1,2}\.\d+)\s*(?:['′’]|ลิปดา)?\s*([NSns]|เหนือ|ใต้)?[\s,;\/|]+([EWew])?\s*(\d{1,3})\s*(?:[°º˚]|องศา)\s*(\d{1,2}\.\d+)\s*(?:['′’]|ลิปดา)?\s*([EWew]|ตะวันออก|ตะวันตก)?/
+        );
+        if (ddmMatch) {
+            let la = Number(ddmMatch[2]) + Number(ddmMatch[3]) / 60;
+            let lo = Number(ddmMatch[6]) + Number(ddmMatch[7]) / 60;
+            const hLat = String(ddmMatch[1] || ddmMatch[4] || '').toUpperCase();
+            const hLon = String(ddmMatch[5] || ddmMatch[8] || '').toUpperCase();
+            if (hLat === 'S' || hLat === 'ใต้') la = -la;
+            if (hLon === 'W' || hLon === 'ตะวันตก') lo = -lo;
+            const pair = normalizeSafetyLatLonPair(la, lo, true);
+            if (pair) return pair;
+        }
+
+        // 5. Google Maps @lat,lon camera center
+        const atMatch = decoded.match(/@([+-]?\d{1,3}\.\d+)\s*,\s*([+-]?\d{1,3}\.\d+)/);
+        if (atMatch) {
+            const pair = normalizeSafetyLatLonPair(atMatch[1], atMatch[2], true);
+            if (pair) return pair;
+        }
+
+        // 6. Labeled Thai / English coordinates (Lat-first or Lon-first, including ลติจุด / ลองติจุด)
+        const latFirstLbl = decoded.match(
+            /(?:lat(?:itude)?|ละติจูด|ลติจูด|ลติจุด)\s*[:=：]?\s*\+?([+-]?\d{1,3}(?:\.\d+)?)\s*[°º˚]?\s*([NSns])?[\s,;\/|]+(?:long(?:itude)?|lon|lng|ลองจิจูด|ลองติจูด|ลองติจุด)\s*[:=：]?\s*\+?([+-]?\d{1,3}(?:\.\d+)?)\s*[°º˚]?\s*([EWew])?/i
+        );
+        if (latFirstLbl) {
+            let la = Number(latFirstLbl[1]);
+            let lo = Number(latFirstLbl[3]);
+            if (String(latFirstLbl[2] || '').toUpperCase() === 'S' && la > 0) la = -la;
+            if (String(latFirstLbl[4] || '').toUpperCase() === 'W' && lo > 0) lo = -lo;
+            const pair = normalizeSafetyLatLonPair(la, lo, true);
+            if (pair) return pair;
+        }
+
+        const lonFirstLbl = decoded.match(
+            /(?:long(?:itude)?|lon|lng|ลองจิจูด|ลองติจูด|ลองติจุด)\s*[:=：]?\s*\+?([+-]?\d{1,3}(?:\.\d+)?)\s*[°º˚]?\s*([EWew])?[\s,;\/|]+(?:lat(?:itude)?|ละติจูด|ลติจูด|ลติจุด)\s*[:=：]?\s*\+?([+-]?\d{1,3}(?:\.\d+)?)\s*[°º˚]?\s*([NSns])?/i
+        );
+        if (lonFirstLbl) {
+            let lo = Number(lonFirstLbl[1]);
+            let la = Number(lonFirstLbl[3]);
+            if (String(lonFirstLbl[2] || '').toUpperCase() === 'W' && lo > 0) lo = -lo;
+            if (String(lonFirstLbl[4] || '').toUpperCase() === 'S' && la > 0) la = -la;
+            const pair = normalizeSafetyLatLonPair(la, lo, true);
+            if (pair) return pair;
+        }
+
+        // 7. Cardinal decimal pairs (e.g. N 13.123456, E 101.012345 or 13.123456 N 101.012345 E)
+        const cardLead = decoded.match(/([NSns])\s*([+-]?\d{1,3}\.\d+)\s*[°º˚]?[\s,;\/|]+([EWew])\s*([+-]?\d{1,3}\.\d+)\s*[°º˚]?/);
+        if (cardLead) {
+            let la = Math.abs(Number(cardLead[2])) * (cardLead[1].toUpperCase() === 'S' ? -1 : 1);
+            let lo = Math.abs(Number(cardLead[4])) * (cardLead[3].toUpperCase() === 'W' ? -1 : 1);
+            const pair = normalizeSafetyLatLonPair(la, lo, false);
+            if (pair) return pair;
+        }
+        const cardTrail = decoded.match(/([+-]?\d{1,3}\.\d+)\s*[°º˚]?\s*([NSns])[\s,;\/|]+([+-]?\d{1,3}\.\d+)\s*[°º˚]?\s*([EWew])/);
+        if (cardTrail) {
+            let la = Math.abs(Number(cardTrail[1])) * (cardTrail[2].toUpperCase() === 'S' ? -1 : 1);
+            let lo = Math.abs(Number(cardTrail[3])) * (cardTrail[4].toUpperCase() === 'W' ? -1 : 1);
+            const pair = normalizeSafetyLatLonPair(la, lo, false);
+            if (pair) return pair;
+        }
+
+        // 8. Plain decimal pair (comma, space, slash, semicolon, pipe, JSON [lon, lat] or (lat, lon))
+        const textWithoutUrls = decoded.replace(/https?:\/\/[^\s<>"')]+/gi, ' ');
+        const plainTarget = textWithoutUrls.trim() ? textWithoutUrls : '';
+        if (plainTarget) {
+            const plainPair = plainTarget.match(/(?:^|[^\d.])([+-]?\d{1,3}\.\d{2,})\s*(?:,|;|\/|\||\s+)\s*\+?([+-]?\d{1,3}\.\d{2,})(?![\d.])/);
+            if (plainPair) {
+                const pair = normalizeSafetyLatLonPair(plainPair[1], plainPair[2], true);
+                if (pair) return pair;
+            }
+        }
+
+        return null;
+    }
+
+    function extractPlaceNameFromMapsUrlPure(rawStr) {
+        const s = safeMultiDecodeUrlText(rawStr);
+        if (!s) return '';
+        const placePath = s.match(/\/maps\/(?:place|search)\/([^/?#@]+)/i);
+        if (placePath && placePath[1]) {
+            const cleaned = placePath[1].replace(/\+/g, ' ').trim();
+            if (cleaned && !/^[+-]?\d+(?:\.\d+)?\s*,\s*[+-]?\d+(?:\.\d+)?$/.test(cleaned)) {
+                return cleaned;
+            }
+        }
+        try {
+            const u = new URL(/^https?:\/\//i.test(s) ? s : 'https://' + s);
+            if (/google\.(?:com|co\.th)$/i.test(u.hostname) || /\.google\.(?:com|co\.th)$/i.test(u.hostname)) {
+                const q = (u.searchParams.get('q') || u.searchParams.get('query') || '').replace(/\+/g, ' ').trim();
+                if (q && !/^[+-]?\d+(?:\.\d+)?\s*,\s*[+-]?\d+(?:\.\d+)?$/.test(q)) {
+                    return q;
+                }
+            }
+        } catch (e) {}
+        return '';
+    }
+
     function validateSafetyRecordInput(draft) {
         const d = draft && typeof draft === 'object' ? draft : {};
         const recordKind = d.recordKind === 'solar_dg' ? 'solar_dg' : (d.recordKind === 'critical_vip' ? 'critical_vip' : '');
@@ -226,23 +511,51 @@
 
         const linkedPinId = String(d.linkedPinId || '').trim();
         const feeder = String(d.feeder || '').trim().toUpperCase();
-        const hasLatStr = String(d.lat ?? '').trim() !== '';
-        const hasLonStr = String(d.lon ?? '').trim() !== '';
+        const gpsRawStr = String(d.gpsInput ?? '').trim();
+        const latRawStr = String(d.lat ?? '').trim();
+        const lonRawStr = String(d.lon ?? '').trim();
+        const hasAnyCoordInput = Boolean(gpsRawStr || latRawStr || lonRawStr);
         let lat = null;
         let lon = null;
 
-        if (hasLatStr || hasLonStr) {
-            const parsedLat = Number(d.lat);
-            const parsedLon = Number(d.lon);
-            if (!Number.isFinite(parsedLat) || !Number.isFinite(parsedLon) || Math.abs(parsedLat) > 90 || Math.abs(parsedLon) > 180) {
+        if (hasAnyCoordInput) {
+            const universalPair =
+                parseUniversalSafetyCoords(latRawStr) ||
+                parseUniversalSafetyCoords(lonRawStr) ||
+                parseUniversalSafetyCoords(gpsRawStr) ||
+                (latRawStr && lonRawStr ? parseUniversalSafetyCoords(`${latRawStr}, ${lonRawStr}`) : null);
+
+            if (universalPair) {
+                lat = universalPair.lat;
+                lon = universalPair.lon;
+            } else if (latRawStr && lonRawStr) {
+                const singleLat = parseSingleCoordinateValue(latRawStr, 'lon');
+                const singleLon = parseSingleCoordinateValue(lonRawStr, 'lon');
+                const normalizedPair =
+                    singleLat !== null && singleLon !== null
+                        ? normalizeSafetyLatLonPair(singleLat, singleLon, true)
+                        : null;
+                if (!normalizedPair) {
+                    return {
+                        ok: false,
+                        field: 'coords',
+                        message: isLikelyUnresolvedMapLink(latRawStr) || isLikelyUnresolvedMapLink(lonRawStr)
+                            ? 'ไม่สามารถดึงพิกัดจากลิงก์แผนที่ได้ กรุณาตรวจสอบลิงก์หรืออินเทอร์เน็ตแล้วลองอีกครั้ง'
+                            : 'พิกัด GPS ไม่ถูกต้อง (ละติจูดต้องอยู่ระหว่าง -90 ถึง 90 และลองจิจูด -180 ถึง 180)'
+                    };
+                }
+                lat = normalizedPair.lat;
+                lon = normalizedPair.lon;
+            } else {
+                const combinedProbe = gpsRawStr || latRawStr || lonRawStr;
                 return {
                     ok: false,
                     field: 'coords',
-                    message: 'พิกัด GPS ไม่ถูกต้อง (ละติจูดต้องอยู่ระหว่าง -90 ถึง 90 และลองจิจูด -180 ถึง 180)'
+                    message: isLikelyUnresolvedMapLink(combinedProbe)
+                        ? 'ไม่สามารถคลายลิงก์สั้นแผนที่ได้ กรุณาตรวจสอบอินเทอร์เน็ต หรือเปิดลิงก์ในแอป Maps แล้วคัดลอกพิกัดมาวาง'
+                        : 'พิกัด GPS ไม่ครบถ้วน กรุณาวางลิงก์แผนที่ Google Maps หรือระบุทั้งละติจูดและลองจิจูด'
                 };
             }
-            lat = Number(parsedLat.toFixed(6));
-            lon = Number(parsedLon.toFixed(6));
         }
 
         if (!linkedPinId && !feeder && (lat === null || lon === null)) {
@@ -786,6 +1099,11 @@
         haversineMetersPure,
         isPointInPolygonPure,
         isPointInsideOutageZone,
+        normalizeSafetyLatLonPair,
+        extractShortOrMapUrlCandidate,
+        isLikelyUnresolvedMapLink,
+        parseUniversalSafetyCoords,
+        extractPlaceNameFromMapsUrlPure,
         validateSafetyRecordInput,
         computeStructuralDownstreamPinIds,
         analyzeSwitchDeenergizedImpact,
@@ -1440,18 +1758,35 @@
                             </div>
                         </div>
 
-                        <div class="grid grid-cols-1 sm:grid-cols-3 gap-2">
-                            <div>
-                                <label for="peaSafetyCaInput" class="block text-xs font-bold text-indigo-800 mb-1">หมายเลขผู้ใช้ไฟ (CA)</label>
-                                <input type="text" id="peaSafetyCaInput" placeholder="เช่น 020012345678" class="w-full px-2.5 py-2 rounded-lg border border-indigo-200 bg-white text-xs font-medium text-slate-900 pea-safety-tabular">
+                        <div class="space-y-2 rounded-xl bg-white/80 border border-sky-200 p-2.5">
+                            <div class="flex items-center justify-between gap-2 flex-wrap">
+                                <label for="peaSafetyGpsSmartInput" class="block text-xs font-bold text-sky-900">พิกัด GPS / วางลิงก์ Google Maps (แปลงอัตโนมัติ)</label>
+                                <button type="button" id="peaSafetyCurrentGpsBtn" class="pea-safety-btn-sky px-2.5 py-1 rounded-lg text-[11px] font-bold transition whitespace-nowrap">ดึงพิกัดมือถือ</button>
                             </div>
-                            <div>
-                                <label for="peaSafetyLatInput" class="block text-xs font-bold text-sky-800 mb-1">ละติจูด (Lat)</label>
-                                <input type="text" id="peaSafetyLatInput" placeholder="13.123456" class="w-full px-2.5 py-2 rounded-lg border border-sky-200 bg-white text-xs font-medium text-slate-900 pea-safety-tabular">
+                            <input type="text" id="peaSafetyGpsSmartInput" placeholder="วางพิกัด Lat, Long หรือลิงก์ Google Maps / maps.app.goo.gl / DMS..." class="w-full px-3 py-2 rounded-lg border border-sky-300 bg-white text-xs font-medium text-slate-900 focus:border-sky-500">
+                            <p id="peaSafetyGpsResolveStatus" class="text-[11px] font-medium text-sky-800">วางลิงก์แผนที่หรือพิกัดได้ทั้งช่องนี้ และช่องละติจูด/ลองจิจูดด้านล่าง</p>
+
+                            <div class="grid grid-cols-1 sm:grid-cols-3 gap-2 pt-0.5">
+                                <div>
+                                    <label for="peaSafetyCaInput" class="block text-xs font-bold text-indigo-800 mb-1">หมายเลขผู้ใช้ไฟ (CA)</label>
+                                    <input type="text" id="peaSafetyCaInput" placeholder="เช่น 020012345678" class="w-full px-2.5 py-2 rounded-lg border border-indigo-200 bg-white text-xs font-medium text-slate-900 pea-safety-tabular">
+                                </div>
+                                <div>
+                                    <label for="peaSafetyLatInput" class="block text-xs font-bold text-sky-800 mb-1">ละติจูด (Lat)</label>
+                                    <input type="text" id="peaSafetyLatInput" placeholder="13.123456 หรือวางลิงก์" class="w-full px-2.5 py-2 rounded-lg border border-sky-200 bg-white text-xs font-medium text-slate-900 pea-safety-tabular">
+                                </div>
+                                <div>
+                                    <label for="peaSafetyLonInput" class="block text-xs font-bold text-sky-800 mb-1">ลองจิจูด (Lon)</label>
+                                    <input type="text" id="peaSafetyLonInput" placeholder="101.012345 หรือวางลิงก์" class="w-full px-2.5 py-2 rounded-lg border border-sky-200 bg-white text-xs font-medium text-slate-900 pea-safety-tabular">
+                                </div>
                             </div>
-                            <div>
-                                <label for="peaSafetyLonInput" class="block text-xs font-bold text-sky-800 mb-1">ลองจิจูด (Lon)</label>
-                                <input type="text" id="peaSafetyLonInput" placeholder="101.012345" class="w-full px-2.5 py-2 rounded-lg border border-sky-200 bg-white text-xs font-medium text-slate-900 pea-safety-tabular">
+
+                            <div id="peaSafetyMapPreviewBox" class="hidden rounded-xl overflow-hidden border border-slate-300 shadow-sm bg-slate-100">
+                                <div class="bg-slate-800 text-white text-[11px] px-3 py-1.5 flex items-center justify-between gap-2">
+                                    <span id="peaSafetyMapPreviewLabel" class="font-semibold truncate pea-safety-tabular">พิกัดแผนที่</span>
+                                    <a id="peaSafetyMapExternalLink" href="#" target="_blank" rel="noopener noreferrer" class="text-sky-300 hover:text-white underline font-bold whitespace-nowrap shrink-0">เปิดแอป Maps ↗</a>
+                                </div>
+                                <iframe id="peaSafetyMapPreviewIframe" title="พรีวิวแผนที่พิกัดเฝ้าระวัง" class="w-full h-36 border-0 bg-slate-100" allowfullscreen referrerpolicy="no-referrer-when-downgrade"></iframe>
                             </div>
                         </div>
 
@@ -1509,6 +1844,8 @@
             onSafetyLinkedPinChange(ev.target.value);
         });
         document.getElementById('peaSafetyMapPickBtn')?.addEventListener('click', startSafetyMapCoordinatePick);
+        document.getElementById('peaSafetyCurrentGpsBtn')?.addEventListener('click', fillSafetyCurrentDeviceGps);
+        bindSafetyUniversalCoordinateInputs();
         document.getElementById('peaGridSafetyForm')?.addEventListener('submit', handleGridSafetyFormSubmit);
     }
 
@@ -1634,9 +1971,381 @@
         if (lonInput && !lonInput.value.trim() && tLon !== null) {
             lonInput.value = tLon.toFixed(6);
         }
+        syncSafetyMapPreviewFromCurrentInputs();
         if (hintEl) {
             hintEl.textContent = `ผูกกับ "${target.name}"${resolvedFd ? ` (วงจร ${resolvedFd})` : ''} เรียบร้อย`;
         }
+    }
+
+    let safetyCoordResolveSeq = 0;
+    let safetyCoordDebounceTimer = null;
+    const SAFETY_SHORT_URL_CACHE_KEY = 'elec_short_map_url_cache_v1';
+
+    function setSafetyGpsResolveStatus(text, tone = 'info') {
+        const el = document.getElementById('peaSafetyGpsResolveStatus');
+        if (!el) return;
+        el.textContent =
+            text || 'วางลิงก์แผนที่หรือพิกัดได้ทั้งช่องนี้ และช่องละติจูด/ลองจิจูดด้านล่าง';
+        if (tone === 'ok') {
+            el.className = 'text-[11px] font-bold text-emerald-700';
+        } else if (tone === 'warn') {
+            el.className = 'text-[11px] font-bold text-rose-700';
+        } else if (tone === 'loading') {
+            el.className = 'text-[11px] font-bold text-amber-700';
+        } else {
+            el.className = 'text-[11px] font-medium text-sky-800';
+        }
+    }
+
+    function renderSafetyInlineMapPreview(coords) {
+        const box = document.getElementById('peaSafetyMapPreviewBox');
+        const lbl = document.getElementById('peaSafetyMapPreviewLabel');
+        const ext = document.getElementById('peaSafetyMapExternalLink');
+        const iframe = document.getElementById('peaSafetyMapPreviewIframe');
+        if (!box || !iframe) return;
+
+        if (!coords || !Number.isFinite(coords.lat) || !Number.isFinite(coords.lon)) {
+            box.classList.add('hidden');
+            iframe.removeAttribute('data-cur-embed');
+            if (iframe.getAttribute('src')) iframe.setAttribute('src', '');
+            return;
+        }
+
+        const latStr = Number(coords.lat).toFixed(6);
+        const lonStr = Number(coords.lon).toFixed(6);
+        const embedUrl = `https://www.google.com/maps?q=${latStr},${lonStr}&hl=th&z=16&output=embed`;
+        const directUrl = `https://www.google.com/maps?q=${latStr},${lonStr}`;
+        if (lbl) lbl.textContent = `พิกัด: ${latStr}, ${lonStr}`;
+        if (ext) ext.href = directUrl;
+        if (iframe.getAttribute('data-cur-embed') !== embedUrl) {
+            iframe.setAttribute('data-cur-embed', embedUrl);
+            iframe.src = embedUrl;
+        }
+        box.classList.remove('hidden');
+    }
+
+    function applyResolvedCoordsToSafetyForm(coords, sourceFieldId = '', normalizeAllFields = true) {
+        if (!coords || !Number.isFinite(coords.lat) || !Number.isFinite(coords.lon)) return;
+        const latStr = Number(coords.lat).toFixed(6);
+        const lonStr = Number(coords.lon).toFixed(6);
+        const latEl = document.getElementById('peaSafetyLatInput');
+        const lonEl = document.getElementById('peaSafetyLonInput');
+        const smartEl = document.getElementById('peaSafetyGpsSmartInput');
+
+        if (latEl && (normalizeAllFields || sourceFieldId !== 'peaSafetyLatInput')) latEl.value = latStr;
+        if (lonEl && (normalizeAllFields || sourceFieldId !== 'peaSafetyLonInput')) lonEl.value = lonStr;
+        if (smartEl && (normalizeAllFields || sourceFieldId !== 'peaSafetyGpsSmartInput')) {
+            smartEl.value = `${latStr}, ${lonStr}`;
+        }
+        setSafetyFormError('');
+        setSafetyGpsResolveStatus(`แปลงพิกัดสำเร็จ: ${latStr}, ${lonStr}`, 'ok');
+        renderSafetyInlineMapPreview({ lat: Number(latStr), lon: Number(lonStr) });
+    }
+
+    function syncSafetyMapPreviewFromCurrentInputs() {
+        const latVal = String(document.getElementById('peaSafetyLatInput')?.value || '').trim();
+        const lonVal = String(document.getElementById('peaSafetyLonInput')?.value || '').trim();
+        const smartVal = String(document.getElementById('peaSafetyGpsSmartInput')?.value || '').trim();
+        if (!latVal && !lonVal && !smartVal) {
+            renderSafetyInlineMapPreview(null);
+            setSafetyGpsResolveStatus('');
+            return null;
+        }
+        const pair =
+            (latVal && lonVal ? parseUniversalSafetyCoords(`${latVal}, ${lonVal}`) : null) ||
+            parseUniversalSafetyCoords(smartVal) ||
+            parseUniversalSafetyCoords(latVal) ||
+            parseUniversalSafetyCoords(lonVal);
+        if (pair) {
+            renderSafetyInlineMapPreview(pair);
+            return pair;
+        }
+        if (latVal && lonVal) {
+            const sLa = parseSingleCoordinateValue(latVal, 'lon');
+            const sLo = parseSingleCoordinateValue(lonVal, 'lon');
+            const norm = sLa !== null && sLo !== null ? normalizeSafetyLatLonPair(sLa, sLo, true) : null;
+            if (norm) {
+                renderSafetyInlineMapPreview(norm);
+                return norm;
+            }
+        }
+        renderSafetyInlineMapPreview(null);
+        return null;
+    }
+
+    async function resolveSafetyCoordsUniversalAsync(rawText) {
+        const direct = parseUniversalSafetyCoords(rawText);
+        if (direct) return direct;
+
+        const shortUrl = extractShortOrMapUrlCandidate(rawText);
+        if (!shortUrl) return null;
+
+        const cacheKey = shortUrl.split('?')[0];
+        let localCache = {};
+        try {
+            localCache = JSON.parse(localStorage.getItem(SAFETY_SHORT_URL_CACHE_KEY) || '{}') || {};
+            if (localCache[cacheKey]?.lat && localCache[cacheKey]?.lon) {
+                const cachedPair = normalizeSafetyLatLonPair(localCache[cacheKey].lat, localCache[cacheKey].lon, true);
+                if (cachedPair) return cachedPair;
+            }
+        } catch (e) {}
+
+        const saveCacheAndReturn = (pair) => {
+            if (!pair) return null;
+            try {
+                localCache[cacheKey] = pair;
+                const trimmed = Object.fromEntries(Object.entries(localCache).slice(-250));
+                localStorage.setItem(SAFETY_SHORT_URL_CACHE_KEY, JSON.stringify(trimmed));
+            } catch (e) {}
+            return pair;
+        };
+
+        let expandedPlaceQuery = extractPlaceNameFromMapsUrlPure(shortUrl);
+
+        // 1. Shared Core resolver (same engine as หน้ารับแจ้งไฟฟ้าขัดข้อง)
+        const coreResolver =
+            typeof window.resolveGoogleShortLinkUniversal === 'function'
+                ? window.resolveGoogleShortLinkUniversal
+                : typeof window.PeaCore?.resolveGoogleShortLinkUniversal === 'function'
+                ? window.PeaCore.resolveGoogleShortLinkUniversal
+                : null;
+        if (coreResolver) {
+            try {
+                const coreRes = await coreResolver(shortUrl);
+                if (coreRes && Number.isFinite(Number(coreRes.lat)) && Number.isFinite(Number(coreRes.lon))) {
+                    const pair = normalizeSafetyLatLonPair(coreRes.lat, coreRes.lon, true);
+                    if (pair) return saveCacheAndReturn(pair);
+                }
+            } catch (e) {}
+        }
+
+        // 2. Same-origin /api/public-radar short-link proxy (when server backend is running)
+        const activeGroup = getCurrentBranchGroupSafe();
+        const reqGroup = activeGroup === '__ADMIN_ALL__' ? 'กฟส.บึง' : activeGroup;
+        try {
+            const pRes = await fetch('./api/public-radar', {
+                method: 'POST',
+                headers: { 'Content-Type': 'text/plain;charset=utf-8' },
+                body: JSON.stringify({ action: 'resolveShortUrl', group: reqGroup, url: shortUrl })
+            });
+            if (pRes.ok) {
+                const pJson = await pRes.json().catch(() => null);
+                if (pJson) {
+                    const pair =
+                        (pJson.lat !== undefined && pJson.lon !== undefined
+                            ? normalizeSafetyLatLonPair(pJson.lat, pJson.lon, true)
+                            : null) ||
+                        parseUniversalSafetyCoords(pJson.resolvedUrl || pJson.url || pJson.html || '');
+                    if (pair) return saveCacheAndReturn(pair);
+                    if (!expandedPlaceQuery && (pJson.resolvedUrl || pJson.url)) {
+                        expandedPlaceQuery = extractPlaceNameFromMapsUrlPure(pJson.resolvedUrl || pJson.url);
+                    }
+                }
+            }
+        } catch (e) {}
+
+        // 3. Direct Google Apps Script branch endpoint (works on static GitHub Pages)
+        try {
+            const gasUrl = typeof resolveSafetyCloudApiUrl === 'function' ? resolveSafetyCloudApiUrl(reqGroup) : '';
+            if (gasUrl) {
+                const gRes = await fetch(gasUrl, {
+                    method: 'POST',
+                    redirect: 'follow',
+                    headers: { 'Content-Type': 'text/plain;charset=utf-8' },
+                    body: JSON.stringify({ action: 'resolveShortUrl', group: reqGroup, url: shortUrl })
+                });
+                if (gRes.ok) {
+                    const gJson = await gRes.json().catch(() => null);
+                    if (gJson) {
+                        const pair =
+                            (gJson.lat !== undefined && gJson.lon !== undefined
+                                ? normalizeSafetyLatLonPair(gJson.lat, gJson.lon, true)
+                                : null) ||
+                            parseUniversalSafetyCoords(gJson.resolvedUrl || gJson.url || gJson.html || '');
+                        if (pair) return saveCacheAndReturn(pair);
+                        if (!expandedPlaceQuery && (gJson.resolvedUrl || gJson.url)) {
+                            expandedPlaceQuery = extractPlaceNameFromMapsUrlPure(gJson.resolvedUrl || gJson.url);
+                        }
+                    }
+                }
+            }
+        } catch (e) {}
+
+        // 4. unshorten.me fallback
+        try {
+            const uRes = await fetch(`https://unshorten.me/json/${encodeURIComponent(shortUrl)}`);
+            if (uRes.ok) {
+                const uJson = await uRes.json().catch(() => null);
+                const resolvedUrl = uJson?.resolved_url || '';
+                if (resolvedUrl) {
+                    const pair = parseUniversalSafetyCoords(resolvedUrl);
+                    if (pair) return saveCacheAndReturn(pair);
+                    if (!expandedPlaceQuery) {
+                        expandedPlaceQuery = extractPlaceNameFromMapsUrlPure(resolvedUrl);
+                    }
+                }
+            }
+        } catch (e) {}
+
+        // 5. Named place URL fallback via OpenStreetMap Nominatim
+        if (expandedPlaceQuery) {
+            try {
+                const nRes = await fetch(
+                    `https://nominatim.openstreetmap.org/search?format=json&limit=1&countrycodes=th&accept-language=th&q=${encodeURIComponent(expandedPlaceQuery)}`
+                );
+                if (nRes.ok) {
+                    const nArr = await nRes.json().catch(() => []);
+                    if (Array.isArray(nArr) && nArr[0]?.lat && nArr[0]?.lon) {
+                        const pair = normalizeSafetyLatLonPair(nArr[0].lat, nArr[0].lon, true);
+                        if (pair) return saveCacheAndReturn(pair);
+                    }
+                }
+            } catch (e) {}
+        }
+
+        return null;
+    }
+
+    function handleSafetyCoordinateFieldChange(fieldId, immediate = false) {
+        clearTimeout(safetyCoordDebounceTimer);
+        const el = document.getElementById(fieldId);
+        const raw = String(el?.value || '').trim();
+
+        if (!raw) {
+            syncSafetyMapPreviewFromCurrentInputs();
+            return;
+        }
+
+        const directPair = parseUniversalSafetyCoords(raw);
+        if (directPair) {
+            safetyCoordResolveSeq++;
+            const hasSpecialOrLinkSyntax =
+                immediate ||
+                isLikelyUnresolvedMapLink(raw) ||
+                /(?:[°º˚]|องศา|ละติจูด|ลติจูด|ลติจุด|ลองจิจูด|ลองติจูด|ลองติจุด|lat|lon|lng|geo:)/i.test(raw);
+            if (hasSpecialOrLinkSyntax) {
+                applyResolvedCoordsToSafetyForm(directPair, fieldId, true);
+            } else if (fieldId === 'peaSafetyGpsSmartInput') {
+                applyResolvedCoordsToSafetyForm(directPair, fieldId, false);
+            } else {
+                renderSafetyInlineMapPreview(directPair);
+                setSafetyGpsResolveStatus(`แปลงพิกัดสำเร็จ: ${directPair.lat.toFixed(6)}, ${directPair.lon.toFixed(6)}`, 'ok');
+                safetyCoordDebounceTimer = setTimeout(() => {
+                    applyResolvedCoordsToSafetyForm(directPair, fieldId, true);
+                }, 420);
+            }
+            return;
+        }
+
+        if (isLikelyUnresolvedMapLink(raw)) {
+            const mySeq = ++safetyCoordResolveSeq;
+            setSafetyGpsResolveStatus('กำลังแปลงลิงก์แผนที่อัตโนมัติ...', 'loading');
+            const runResolve = async () => {
+                const resolved = await resolveSafetyCoordsUniversalAsync(raw);
+                if (mySeq !== safetyCoordResolveSeq) return;
+                if (resolved) {
+                    applyResolvedCoordsToSafetyForm(resolved, fieldId, true);
+                    showSafetyToast(`แปลงลิงก์แผนที่เป็นพิกัด ${resolved.lat}, ${resolved.lon} แล้ว`);
+                } else {
+                    setSafetyGpsResolveStatus('ไม่สามารถคลายลิงก์นี้ได้ กรุณาเปิดลิงก์ใน Maps แล้วคัดลอกพิกัดมาวาง', 'warn');
+                }
+            };
+            if (immediate) {
+                runResolve();
+            } else {
+                safetyCoordDebounceTimer = setTimeout(runResolve, 320);
+            }
+            return;
+        }
+
+        const combined = syncSafetyMapPreviewFromCurrentInputs();
+        if (combined) {
+            setSafetyGpsResolveStatus(`พิกัดพร้อมใช้งาน: ${combined.lat.toFixed(6)}, ${combined.lon.toFixed(6)}`, 'ok');
+        } else {
+            setSafetyGpsResolveStatus('');
+        }
+    }
+
+    function bindSafetyUniversalCoordinateInputs() {
+        const fieldIds = ['peaSafetyGpsSmartInput', 'peaSafetyLatInput', 'peaSafetyLonInput'];
+        fieldIds.forEach((fid) => {
+            const inp = document.getElementById(fid);
+            if (!inp || inp.dataset.peaUniversalGpsBound === '1') return;
+            inp.dataset.peaUniversalGpsBound = '1';
+
+            inp.addEventListener('paste', () => {
+                setTimeout(() => handleSafetyCoordinateFieldChange(fid, true), 20);
+            });
+            inp.addEventListener('input', (ev) => {
+                const isPasteLike =
+                    ev &&
+                    (ev.inputType === 'insertFromPaste' ||
+                        ev.inputType === 'insertFromDrop' ||
+                        ev.inputType === 'insertReplacementText');
+                handleSafetyCoordinateFieldChange(fid, Boolean(isPasteLike));
+            });
+            inp.addEventListener('blur', () => {
+                clearTimeout(safetyCoordDebounceTimer);
+                const curVal = String(inp?.value || '').trim();
+                const directOnBlur = curVal ? parseUniversalSafetyCoords(curVal) : null;
+                if (directOnBlur) {
+                    applyResolvedCoordsToSafetyForm(directOnBlur, fid, true);
+                    return;
+                }
+                if (fid === 'peaSafetyLatInput' || fid === 'peaSafetyLonInput') {
+                    const latEl = document.getElementById('peaSafetyLatInput');
+                    const lonEl = document.getElementById('peaSafetyLonInput');
+                    const latVal = String(latEl?.value || '').trim();
+                    const lonVal = String(lonEl?.value || '').trim();
+                    if (latVal && lonVal && !isLikelyUnresolvedMapLink(latVal) && !isLikelyUnresolvedMapLink(lonVal)) {
+                        const sLa = parseSingleCoordinateValue(latVal, 'lon');
+                        const sLo = parseSingleCoordinateValue(lonVal, 'lon');
+                        const norm = sLa !== null && sLo !== null ? normalizeSafetyLatLonPair(sLa, sLo, true) : null;
+                        if (norm) {
+                            applyResolvedCoordsToSafetyForm(norm, fid, true);
+                        }
+                    }
+                }
+            });
+        });
+    }
+
+    function fillSafetyCurrentDeviceGps() {
+        if (isViewerReadonlySafe()) {
+            showSafetyToast('บัญชีผู้สำรวจข้อมูล (Viewer) ไม่สามารถดึงพิกัดแก้ไขข้อมูลได้');
+            return;
+        }
+        if (!navigator.geolocation) {
+            showSafetyToast('เบราว์เซอร์นี้ไม่รองรับการดึงพิกัด GPS');
+            return;
+        }
+        setSafetyGpsResolveStatus('กำลังดึงพิกัด GPS ปัจจุบันจากอุปกรณ์...', 'loading');
+        navigator.geolocation.getCurrentPosition(
+            (pos) => {
+                const pair = normalizeSafetyLatLonPair(pos.coords.latitude, pos.coords.longitude, false);
+                if (pair) {
+                    applyResolvedCoordsToSafetyForm(pair, '');
+                    showSafetyToast(`ดึงพิกัดปัจจุบัน ${pair.lat}, ${pair.lon} สำเร็จ`);
+                }
+            },
+            () => {
+                if (window.lastKnownTechCoords?.lat && window.lastKnownTechCoords?.lon) {
+                    const fallback = normalizeSafetyLatLonPair(
+                        window.lastKnownTechCoords.lat,
+                        window.lastKnownTechCoords.lon,
+                        false
+                    );
+                    if (fallback) {
+                        applyResolvedCoordsToSafetyForm(fallback, '');
+                        showSafetyToast('ใช้พิกัด GPS ล่าสุดของเครื่องเรียบร้อยแล้ว');
+                        return;
+                    }
+                }
+                setSafetyGpsResolveStatus('ไม่สามารถดึงพิกัดมือถือได้ กรุณาเปิด Location หรือวางลิงก์ Google Maps', 'warn');
+                showSafetyToast('ไม่สามารถดึงพิกัดได้ กรุณาเปิดสิทธิ์ Location ในอุปกรณ์');
+            },
+            { enableHighAccuracy: true, timeout: 8000 }
+        );
     }
 
     function setSafetyFormError(msg) {
@@ -1652,6 +2361,8 @@
     }
 
     function resetGridSafetyForm(kind, prefill = null) {
+        safetyCoordResolveSeq++;
+        clearTimeout(safetyCoordDebounceTimer);
         const targetKind = kind === 'solar_dg' ? 'solar_dg' : 'critical_vip';
         editingRecordId = prefill?.id ? String(prefill.id) : '';
         setSafetyFormError('');
@@ -1710,6 +2421,14 @@
             if (el) el.value = v ?? '';
         };
 
+        const hasPrefillCoords =
+            prefill?.lat !== null &&
+            prefill?.lat !== undefined &&
+            prefill?.lon !== null &&
+            prefill?.lon !== undefined &&
+            String(prefill.lat).trim() !== '' &&
+            String(prefill.lon).trim() !== '';
+
         setVal('peaSafetyFeederInput', prefill?.feeder || '');
         setVal('peaSafetyPhoneInput', !isSolar ? (prefill?.phone || '') : '');
         setVal('peaSafetySecondaryPhoneInput', prefill?.secondaryPhone || '');
@@ -1718,14 +2437,16 @@
         setVal('peaSafetySolarPhoneInput', isSolar ? (prefill?.phone || '') : '');
         setVal('peaSafetyInverterInput', prefill?.inverterProtection || '');
         setVal('peaSafetyCaInput', prefill?.caNumber || '');
-        setVal('peaSafetyLatInput', prefill?.lat !== null && prefill?.lat !== undefined ? prefill.lat : '');
-        setVal('peaSafetyLonInput', prefill?.lon !== null && prefill?.lon !== undefined ? prefill.lon : '');
+        setVal('peaSafetyLatInput', hasPrefillCoords ? prefill.lat : '');
+        setVal('peaSafetyLonInput', hasPrefillCoords ? prefill.lon : '');
+        setVal('peaSafetyGpsSmartInput', hasPrefillCoords ? `${prefill.lat}, ${prefill.lon}` : '');
         setVal('peaSafetyNoteInput', prefill?.addressNote || '');
 
         const genChk = document.getElementById('peaSafetyNeedsGenChk');
         if (genChk) genChk.checked = Boolean(prefill?.needsMobileGen);
 
         if (submitBtn) {
+            submitBtn.disabled = false;
             submitBtn.className = `${isSolar ? 'pea-safety-btn-solar' : 'pea-safety-btn-vip'} flex-1 min-h-[42px] py-2.5 px-4 rounded-xl text-xs sm:text-sm font-bold transition`;
             submitBtn.textContent = editingRecordId ? 'บันทึกการแก้ไขข้อมูล' : 'บันทึกเข้าระบบเฝ้าระวัง';
         }
@@ -1733,8 +2454,12 @@
         const hasInteractiveMap = Boolean(document.getElementById('labeledInteractiveMap') && getScadaLeafletMapSafe());
         mapPickBtn?.classList.toggle('hidden', !hasInteractiveMap);
 
+        const hintEl = document.getElementById('peaSafetyLinkedPinHint');
         if (prefill?.linkedPinId) {
             onSafetyLinkedPinChange(prefill.linkedPinId);
+        } else {
+            if (hintEl) hintEl.textContent = 'เลือกหม้อแปลงเพื่อดึงวงจรและพิกัดอัตโนมัติ';
+            syncSafetyMapPreviewFromCurrentInputs();
         }
     }
 
@@ -1899,7 +2624,7 @@
         });
     }
 
-    function handleGridSafetyFormSubmit(ev) {
+    async function handleGridSafetyFormSubmit(ev) {
         ev.preventDefault();
         if (isViewerReadonlySafe()) {
             setSafetyFormError('บัญชีผู้สำรวจข้อมูล (Viewer) ไม่สามารถเพิ่มหรือแก้ไขข้อมูลเฝ้าระวังได้');
@@ -1915,11 +2640,43 @@
             feederVal = String(linkedPin.scadaNode.fd).trim().toUpperCase();
         }
 
-        let latRaw = document.getElementById('peaSafetyLatInput')?.value ?? '';
-        let lonRaw = document.getElementById('peaSafetyLonInput')?.value ?? '';
+        let gpsSmartRaw = String(document.getElementById('peaSafetyGpsSmartInput')?.value ?? '').trim();
+        let latRaw = String(document.getElementById('peaSafetyLatInput')?.value ?? '').trim();
+        let lonRaw = String(document.getElementById('peaSafetyLonInput')?.value ?? '').trim();
+
+        const linkCandidateField =
+            (isLikelyUnresolvedMapLink(latRaw) && !parseUniversalSafetyCoords(latRaw) ? latRaw : '') ||
+            (isLikelyUnresolvedMapLink(lonRaw) && !parseUniversalSafetyCoords(lonRaw) ? lonRaw : '') ||
+            (isLikelyUnresolvedMapLink(gpsSmartRaw) && !parseUniversalSafetyCoords(gpsSmartRaw) && !(latRaw && lonRaw && !isLikelyUnresolvedMapLink(latRaw) && !isLikelyUnresolvedMapLink(lonRaw))
+                ? gpsSmartRaw
+                : '');
+
+        if (linkCandidateField) {
+            const submitBtn = document.getElementById('peaSafetySubmitBtn');
+            const prevTxt = submitBtn ? submitBtn.textContent : '';
+            if (submitBtn) {
+                submitBtn.disabled = true;
+                submitBtn.textContent = 'กำลังคลายลิงก์แผนที่...';
+            }
+            try {
+                const resolvedPair = await resolveSafetyCoordsUniversalAsync(linkCandidateField);
+                if (resolvedPair) {
+                    applyResolvedCoordsToSafetyForm(resolvedPair, '');
+                    latRaw = String(resolvedPair.lat);
+                    lonRaw = String(resolvedPair.lon);
+                    gpsSmartRaw = `${latRaw}, ${lonRaw}`;
+                }
+            } finally {
+                if (submitBtn) {
+                    submitBtn.disabled = false;
+                    submitBtn.textContent = prevTxt || (editingRecordId ? 'บันทึกการแก้ไขข้อมูล' : 'บันทึกเข้าระบบเฝ้าระวัง');
+                }
+            }
+        }
+
         const lpLat = parseFiniteValOrNull(linkedPin?.lat);
         const lpLon = parseFiniteValOrNull(linkedPin?.lon);
-        if (!String(latRaw).trim() && !String(lonRaw).trim() && lpLat !== null && lpLon !== null) {
+        if (!latRaw && !lonRaw && !gpsSmartRaw && lpLat !== null && lpLon !== null) {
             latRaw = String(lpLat.toFixed(6));
             lonRaw = String(lpLon.toFixed(6));
         }
@@ -1947,6 +2704,7 @@
             capacityKw: document.getElementById('peaSafetyCapacityKwInput')?.value ?? '',
             inverterProtection: document.getElementById('peaSafetyInverterInput')?.value || '',
             addressNote: document.getElementById('peaSafetyNoteInput')?.value || '',
+            gpsInput: gpsSmartRaw,
             lat: latRaw,
             lon: lonRaw,
             ownerGroup: normalizedOwner,
@@ -2087,10 +2845,7 @@
 
             const lat = Number(ev.latlng.lat.toFixed(6));
             const lon = Number(ev.latlng.lng.toFixed(6));
-            const latEl = document.getElementById('peaSafetyLatInput');
-            const lonEl = document.getElementById('peaSafetyLonInput');
-            if (latEl) latEl.value = String(lat);
-            if (lonEl) lonEl.value = String(lon);
+            applyResolvedCoordsToSafetyForm({ lat, lon }, '');
 
             const nearest = findNearestScadaTransformerOrPin(lat, lon);
             if (nearest?.pin) {
