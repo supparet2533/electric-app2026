@@ -2173,15 +2173,15 @@
         // 2) page2.html SCADA Control Toolbar Button
         const scadaToolbar = document.getElementById('scadaControlToolbar');
         if (scadaToolbar && !document.getElementById('btnOpenPeaKytScadaToolbar')) {
-            const firstRightRow = scadaToolbar.querySelector('.flex.items-center.gap-1\\.5.flex-wrap:last-child');
-            if (firstRightRow) {
+            const safetySlot = document.getElementById('scadaCatSafetySlot') || scadaToolbar.querySelector('.flex.items-center.gap-1\\.5.flex-wrap:last-child');
+            if (safetySlot) {
                 const btn = document.createElement('button');
                 btn.type = 'button';
                 btn.id = 'btnOpenPeaKytScadaToolbar';
                 btn.className = 'bg-teal-700 hover:bg-teal-600 text-white border border-teal-300/50 px-2.5 py-1 rounded-xl text-[11px] font-bold shadow transition whitespace-nowrap shrink-0 pea-kyt-tabular';
                 btn.textContent = 'เช็กลิสต์ KYT (0)';
                 btn.addEventListener('click', () => openPeaKytModal({ tab: 'checklist' }));
-                firstRightRow.insertBefore(btn, firstRightRow.firstChild);
+                safetySlot.insertBefore(btn, safetySlot.firstChild);
             }
         }
 
