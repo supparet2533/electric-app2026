@@ -3439,15 +3439,15 @@
         // 1) page2.html SCADA Toolbar button
         const scadaToolbar = document.getElementById('scadaControlToolbar');
         if (scadaToolbar && !document.getElementById('btnOpenPeaGridSafetyScada')) {
-            const firstRightRow = scadaToolbar.querySelector('.flex.items-center.gap-1\\.5.flex-wrap:last-child');
-            if (firstRightRow) {
+            const safetySlot = document.getElementById('scadaCatSafetySlot') || scadaToolbar.querySelector('.flex.items-center.gap-1\\.5.flex-wrap:last-child');
+            if (safetySlot) {
                 const btn = document.createElement('button');
                 btn.type = 'button';
                 btn.id = 'btnOpenPeaGridSafetyScada';
                 btn.className = 'bg-rose-700 hover:bg-rose-600 text-white border border-rose-400/50 px-2.5 py-1 rounded-xl text-[11px] font-bold shadow transition whitespace-nowrap shrink-0 pea-safety-tabular';
                 btn.textContent = 'โซลาร์ / ผู้ใช้ไฟวิกฤต (0)';
                 btn.addEventListener('click', () => openPeaGridSafetyModal());
-                firstRightRow.insertBefore(btn, firstRightRow.firstChild);
+                safetySlot.appendChild(btn);
             }
         }
 
