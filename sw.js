@@ -12,7 +12,7 @@
 //   8) Legacy Opaque Poison Filter During Version-Upgrade Install Fallback
 //   9) Full FCM snake_case (fcm_options.link) Support & Sanitized Non-Empty Push Tag
 // ============================================================================
-const CACHE_NAME = 'pea-smart-tools-v243';
+const CACHE_NAME = 'pea-smart-tools-v246';
 const TILE_CACHE_NAME = 'pea-map-tiles-v2';
 const FONT_CACHE_NAME = 'pea-fonts-v1';
 
@@ -36,6 +36,7 @@ const APP_SHELL_ASSETS = [
     './pea-idb-store.js',
     './shared-core.js',
     './main-app.js',
+    './duty-roster.js',
     './tech-materials.js',
     './tech-jobs.js',
     './scada-engine.js',
@@ -81,6 +82,7 @@ const REQUIRED_LOCAL_SHELL = new Set([
     './pea-idb-store.js',
     './shared-core.js',
     './main-app.js',
+    './duty-roster.js',
     './tech-materials.js',
     './tech-jobs.js',
     './scada-engine.js',
@@ -301,7 +303,7 @@ function isValidShellPayload(pathname, res, buf, destination = '') {
     if (isMainHtml || isOutageHtml || isMeterHtml || isTxLoadHtml) {
         try {
             const text = new TextDecoder('utf-8').decode(buf);
-            if (isMainHtml && !/(?:pea-idb-store|shared-core|main-app|tech-jobs|scada-engine|scada-fault-locator|scada-tie-advisor|scada-safety-guard|scada-kyt-guard|pm-calendar|pea-live-voice-loader|pea-live-voice|pea-group-call)\.js/i.test(text)) {
+            if (isMainHtml && !/(?:pea-idb-store|shared-core|main-app|duty-roster|tech-jobs|scada-engine|scada-fault-locator|scada-tie-advisor|scada-safety-guard|scada-kyt-guard|pm-calendar|pea-live-voice-loader|pea-live-voice|pea-group-call)\.js/i.test(text)) {
                 return false;
             }
             if (isOutageHtml && !text.includes('outageRadarMap')) return false;
