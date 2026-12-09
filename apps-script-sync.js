@@ -494,11 +494,7 @@
     }
 
     function canAccessAppsScriptStudio() {
-        const Core = window.PeaCore;
-        const logged = (Core ? Core.rawStorageGet('elec_app_logged_in') : localStorage.getItem('elec_app_logged_in')) === 'true';
-        if (!logged) return true;
-        const role = (Core ? Core.rawStorageGet('elec_app_current_role') : localStorage.getItem('elec_app_current_role')) || '';
-        return role === 'admin';
+        return isCurrentAdminUser();
     }
 
     function loadSavedNodesList() {
