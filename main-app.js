@@ -3910,8 +3910,30 @@
                 const c22 = currentFilteredFaults.filter(i => i.system === '22kV').length, c115 = currentFilteredFaults.filter(i => i.system === '115kV').length;
                 const dCtx = document.getElementById('systemDoughnutChart')?.getContext('2d');
                 if (dCtx) { if (systemDoughnutChartInstance) systemDoughnutChartInstance.destroy(); systemDoughnutChartInstance = new Chart(dCtx, { type: 'doughnut', data: { labels: (c22 || c115) ? ['ระบบ 22kV', 'ระบบ 115kV'] : ['ไม่มีข้อมูล'], datasets: [{ data: (c22 || c115) ? [c22, c115] : [1], backgroundColor: (c22 || c115) ? ['rgba(79,70,229,0.85)', 'rgba(147,51,234,0.85)'] : ['#e2e8f0'] }] }, options: { responsive: true, maintainAspectRatio: false, plugins: { legend: { position: 'bottom' } } } }); }
+            } else {
+                ensureChartJsLoaded().then(ok => {
+                    if (ok && document.getElementById('tab4')?.classList.contains('active')) loadAnalyticsData();
+                });
             }
         }, null, []);
+    }
+
+    let chartJsLoadPromise = null;
+    function ensureChartJsLoaded() {
+        if (typeof Chart !== 'undefined') return Promise.resolve(true);
+        if (chartJsLoadPromise) return chartJsLoadPromise;
+        const tryLoadChartUrl = (url) => new Promise((resolve) => {
+            const sc = document.createElement('script');
+            sc.src = url;
+            sc.async = true;
+            sc.onload = () => resolve(typeof Chart !== 'undefined');
+            sc.onerror = () => resolve(false);
+            (document.head || document.documentElement).appendChild(sc);
+        });
+        chartJsLoadPromise = tryLoadChartUrl('https://cdn.jsdelivr.net/npm/chart.js@4.4.8/dist/chart.umd.min.js')
+            .then(ok => ok ? true : tryLoadChartUrl('https://unpkg.com/chart.js@4.4.8/dist/chart.umd.min.js'))
+            .then(ok => { if (!ok) chartJsLoadPromise = null; return ok; });
+        return chartJsLoadPromise;
     }
 
     function autoFitWorksheetCols(ws, headers, rows) {
@@ -6187,12 +6209,18 @@
             });
         });
 
-        if (typeof Sortable !== 'undefined') {
+        function initMainFormSortableIfReady() {
+            if (typeof Sortable === 'undefined') return;
             ['tab1', 'tab2'].forEach(t => {
                 const el = document.getElementById('sortable-' + t);
-                if (el) new Sortable(el, { handle: '.drag-handle', animation: 150, ghostClass: 'sortable-ghost', dataIdAttr: 'data-id', store: { get: () => (Core.rawStorageGet(t + '-order') || '').split('|').filter(Boolean), set: s => localStorage.setItem(t + '-order', s.toArray().join('|')) } });
+                if (el && !el.__peaSortableBound) {
+                    el.__peaSortableBound = true;
+                    new Sortable(el, { handle: '.drag-handle', animation: 150, ghostClass: 'sortable-ghost', dataIdAttr: 'data-id', store: { get: () => (Core.rawStorageGet(t + '-order') || '').split('|').filter(Boolean), set: s => localStorage.setItem(t + '-order', s.toArray().join('|')) } });
+                }
             });
         }
+        window.__peaInitSortable = initMainFormSortableIfReady;
+        initMainFormSortableIfReady();
 
         checkShiftTransition(true); restoreFaultDraft(); restoreOutageDraft();
         switchTab(Core.rawStorageGet('last_active_tab') || 'tab1');

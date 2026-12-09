@@ -2183,8 +2183,8 @@
     // 3. ฐานความรู้ระบบครบ 8 หมวด & System Instruction (งดพูดชื่อไฟล์โค้ดเด็ดขาด)
     // ========================================================================
     const CODE_FILENAME_TO_THAI_SPEECH_MAP = [
-        [/\b(?:index\.html|main-app\.js|duty-roster\.js|page2\.html|tech-jobs\.js|tech-materials\.js|scada-engine\.js|scada-fault-locator\.js|scada-tie-advisor\.js|scada-safety-guard\.js|scada-kyt-guard\.js|pea-group-call\.js|apps-script-sync\.js|pm-calendar\.js|pm-push\.js|outage-map\.html|meter-form\.html|tx-load-form\.html|pea-live-voice(?:-loader)?\.js|shared-core\.js|pea-idb-store\.js|sw\.js|manifest(?:-main)?\.json|server\.ts)\s*\(([^()]+)\)/gi, '$1'],
-        [/\(\s*(?:index\.html|main-app\.js|duty-roster\.js|page2\.html|tech-jobs\.js|tech-materials\.js|scada-engine\.js|scada-fault-locator\.js|scada-tie-advisor\.js|scada-safety-guard\.js|scada-kyt-guard\.js|pea-group-call\.js|apps-script-sync\.js|pm-calendar\.js|pm-push\.js|outage-map\.html|meter-form\.html|tx-load-form\.html|pea-live-voice(?:-loader)?\.js|shared-core\.js|pea-idb-store\.js|sw\.js|manifest(?:-main)?\.json|server\.ts)(?:\s*[,/เชื่อมกับ\s]*[a-z0-9._-]+\.(?:html|js|ts|json))*\s*\)/gi, ''],
+        [/\b(?:index\.html|main-app\.js|duty-roster\.js|page2\.html|tech-jobs\.js|tech-materials\.js|scada-engine\.js|scada-fault-locator\.js|scada-tie-advisor\.js|scada-safety-guard\.js|scada-kyt-guard\.js|pea-group-call\.js|pea-lazy-modules\.js|apps-script-sync\.js|pm-calendar\.js|pm-push\.js|outage-map\.html|meter-form\.html|tx-load-form\.html|pea-live-voice(?:-loader)?\.js|shared-core\.js|pea-idb-store\.js|sw\.js|manifest(?:-main)?\.json|server\.ts)\s*\(([^()]+)\)/gi, '$1'],
+        [/\(\s*(?:index\.html|main-app\.js|duty-roster\.js|page2\.html|tech-jobs\.js|tech-materials\.js|scada-engine\.js|scada-fault-locator\.js|scada-tie-advisor\.js|scada-safety-guard\.js|scada-kyt-guard\.js|pea-group-call\.js|pea-lazy-modules\.js|apps-script-sync\.js|pm-calendar\.js|pm-push\.js|outage-map\.html|meter-form\.html|tx-load-form\.html|pea-live-voice(?:-loader)?\.js|shared-core\.js|pea-idb-store\.js|sw\.js|manifest(?:-main)?\.json|server\.ts)(?:\s*[,/เชื่อมกับ\s]*[a-z0-9._-]+\.(?:html|js|ts|json))*\s*\)/gi, ''],
         [/\bindex\.html\b/gi, 'หน้าศูนย์สั่งการหลัก'],
         [/\bmain-app\.js\b/gi, 'ระบบศูนย์สั่งการหลัก'],
         [/\bduty-roster\.js\b/gi, 'ระบบตารางเวรแก้กระแสไฟฟ้าขัดข้องอัจฉริยะ'],
@@ -2197,6 +2197,7 @@
         [/\bscada-safety-guard\.js\b/gi, 'ระบบเตือนไฟย้อนกลับและผู้ใช้ไฟวิกฤต'],
         [/\bscada-kyt-guard\.js\b/gi, 'ระบบเช็กลิสต์ความปลอดภัย 30 วินาที และ AI ตรวจชุด PPE'],
         [/\bpea-group-call\.js\b/gi, 'ระบบโทรกลุ่มออนไลน์ประจำสาขา'],
+        [/\bpea-lazy-modules\.js\b/gi, 'ระบบโหลดโมดูลอัจฉริยะ'],
         [/\bapps-script-sync\.js\b/gi, 'ศูนย์ตรวจสอบและซิงค์โค้ดหลังบ้านอัตโนมัติ'],
         [/\bpm-calendar\.js\b/gi, 'ระบบปฏิทินแผนงานบำรุงรักษา PM'],
         [/\bpm-push\.js\b/gi, 'ระบบแจ้งเตือนล่วงหน้า'],
@@ -9589,10 +9590,31 @@
         }
     }
 
+    function isBlockingSystemModalOpen() {
+        return isDomElementVisibleNow(document.getElementById('peaGasStudioModal')) ||
+            isDomElementVisibleNow(document.getElementById('peaGasConfirmModal'));
+    }
+
+    function shouldHideFullVoiceDock(acc, loggedNow) {
+        const activeSession = Boolean(isUserSessionActive || isLiveConnecting);
+        if (!loggedNow || !acc.canAccessCurrentPage || isBootSplashBlocking()) return true;
+        if (!activeSession && isBlockingSystemModalOpen()) return true;
+        return false;
+    }
+
     function syncVoiceDockModalClearance() {
         cleanupStaleVoiceModalOverridesIfHidden();
         const dock = document.getElementById('peaLiveVoiceDock');
-        if (!dock || dock.classList.contains('hidden')) return;
+        if (!dock) return;
+        const acc = getVoiceAccessProfile();
+        const loggedNow = isLoggedIn();
+        const activeSession = Boolean(isUserSessionActive || isLiveConnecting);
+        dock.setAttribute('data-pea-voice-session-active', activeSession ? '1' : '0');
+        const hideNow = shouldHideFullVoiceDock(acc, loggedNow);
+        if (dock.classList.contains('hidden') !== hideNow) {
+            dock.classList.toggle('hidden', hideNow);
+        }
+        if (hideNow) return;
 
         const vw = window.innerWidth || document.documentElement.clientWidth || 0;
         const vh = window.innerHeight || document.documentElement.clientHeight || 0;
@@ -9895,9 +9917,10 @@
     function updateVoiceDockStatusUI() {
         const acc = getVoiceAccessProfile();
         const loggedNow = isLoggedIn();
-        const shouldHideDock = !loggedNow || !acc.canAccessCurrentPage || isBootSplashBlocking();
+        const shouldHideDock = shouldHideFullVoiceDock(acc, loggedNow);
         const dockRoot = document.getElementById('peaLiveVoiceDock');
         if (dockRoot) {
+            dockRoot.setAttribute('data-pea-voice-session-active', (isUserSessionActive || isLiveConnecting) ? '1' : '0');
             dockRoot.classList.toggle('hidden', shouldHideDock);
         }
 
@@ -10011,7 +10034,7 @@
     function syncRuntimeAuthAndGroupChanges() {
         const acc = getVoiceAccessProfile();
         const loggedNow = isLoggedIn();
-        const shouldHideDock = !loggedNow || !acc.canAccessCurrentPage || isBootSplashBlocking();
+        const shouldHideDock = shouldHideFullVoiceDock(acc, loggedNow);
         const dockRoot = document.getElementById('peaLiveVoiceDock');
 
         // ปิดไมโครโฟน แชร์จอ และตัด WebSocket ทันทีเมื่อผู้ใช้ออกจากระบบ หรือบัญชีไม่มีสิทธิ์ในหน้าจอปัจจุบัน
@@ -10137,18 +10160,21 @@
         lastKnownPageKind = acc.pageKind;
         lastRenderedQuickTopicsKey = `${acc.pageKind}|${acc.role}`;
 
-        if (!document.getElementById('peaLiveVoiceGuardStyle')) {
-            const st = document.createElement('style');
-            st.id = 'peaLiveVoiceGuardStyle';
-            st.textContent = `
-                body:has(#loginScreen:not(.hidden)) #peaLiveVoiceDock,
-                body:has(#techLoginScreen:not(.hidden)) #peaLiveVoiceDock,
-                body:has(#peaBootSplash:not(.splash-hide)) #peaLiveVoiceDock {
-                    display: none !important;
-                }
-            `;
-            document.head.appendChild(st);
+        let guardStyleEl = document.getElementById('peaLiveVoiceGuardStyle');
+        if (!guardStyleEl) {
+            guardStyleEl = document.createElement('style');
+            guardStyleEl.id = 'peaLiveVoiceGuardStyle';
+            document.head.appendChild(guardStyleEl);
         }
+        guardStyleEl.textContent = `
+            body:has(#loginScreen:not(.hidden)) #peaLiveVoiceDock,
+            body:has(#techLoginScreen:not(.hidden)) #peaLiveVoiceDock,
+            body:has(#peaBootSplash:not(.splash-hide)) #peaLiveVoiceDock,
+            body:has(#peaGasStudioModal:not(.hidden)) #peaLiveVoiceDock:not([data-pea-voice-session-active="1"]),
+            body:has(#peaGasConfirmModal:not(.hidden)) #peaLiveVoiceDock:not([data-pea-voice-session-active="1"]) {
+                display: none !important;
+            }
+        `;
 
         const dock = document.createElement('div');
         dock.id = 'peaLiveVoiceDock';

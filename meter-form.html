@@ -4,10 +4,8 @@
 <meta charset="UTF-8">
 <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=5.0, user-scalable=yes">
 <title>รายงานเหตุการณ์มิเตอร์ชำรุด - กฟส.บึง</title>
-<link rel="icon" type="image/png" sizes="192x192" href="./icon-main-192.png?v=259">
+<link rel="icon" type="image/png" sizes="192x192" href="./icon-main-192.png?v=261">
 <link href="https://fonts.googleapis.com/css2?family=Sarabun:wght@400;700&display=swap" rel="stylesheet">
-<script src="https://cdnjs.cloudflare.com/ajax/libs/html2pdf.js/0.10.1/html2pdf.bundle.min.js"
-        onerror="var s=document.createElement('script');s.src='https://cdn.jsdelivr.net/npm/html2pdf.js@0.10.1/dist/html2pdf.bundle.min.js';document.head.appendChild(s);"></script>
 <style>
   @page {
     size: A4 portrait;
@@ -1120,7 +1118,7 @@
 </div>
 
 <!-- โหลด IndexedDB Engine รองรับข้อมูลใบงานออฟไลน์ (เข้ากันได้กับ sw.js v180+) -->
-<script src="pea-idb-store.js?v=259"></script>
+<script src="pea-idb-store.js?v=261"></script>
 <!-- sw-integrity-marker: shared-core.js -->
 <script>
   const THAI_MONTHS_SHORT = ['ม.ค.', 'ก.พ.', 'มี.ค.', 'เม.ย.', 'พ.ค.', 'มิ.ย.', 'ก.ค.', 'ส.ค.', 'ก.ย.', 'ต.ค.', 'พ.ย.', 'ธ.ค.'];
@@ -1204,14 +1202,17 @@
   function ensureHtml2PdfReady() {
     if (typeof window.html2pdf !== 'undefined') return Promise.resolve(true);
     if (html2PdfLoadPromise) return html2PdfLoadPromise;
-    html2PdfLoadPromise = new Promise((resolve) => {
+    const tryLoadPdfScript = (url) => new Promise((resolve) => {
       const sc = document.createElement('script');
-      sc.src = 'https://cdn.jsdelivr.net/npm/html2pdf.js@0.10.1/dist/html2pdf.bundle.min.js';
+      sc.src = url;
       sc.async = true;
       sc.onload = () => resolve(typeof window.html2pdf !== 'undefined');
-      sc.onerror = () => { html2PdfLoadPromise = null; resolve(false); };
+      sc.onerror = () => resolve(false);
       document.head.appendChild(sc);
     });
+    html2PdfLoadPromise = tryLoadPdfScript('https://cdnjs.cloudflare.com/ajax/libs/html2pdf.js/0.10.1/html2pdf.bundle.min.js')
+      .then((ok) => ok ? true : tryLoadPdfScript('https://cdn.jsdelivr.net/npm/html2pdf.js@0.10.1/dist/html2pdf.bundle.min.js'))
+      .then((ok) => { if (!ok) html2PdfLoadPromise = null; return ok; });
     return html2PdfLoadPromise;
   }
 

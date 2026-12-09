@@ -15,9 +15,9 @@
     <meta name="application-name" content="ช่างไฟฟ้า">
     <meta name="theme-color" content="#0f766e">
 
-    <link id="favIconPng" rel="icon" type="image/png" sizes="192x192" href="./icon-tech-192.png?v=259">
-    <link id="appleTouchIconPng" rel="apple-touch-icon" sizes="192x192" href="./icon-tech-maskable-192.png?v=259">
-    <link id="webManifestLink" rel="manifest" href="./manifest.json?v=259">
+    <link id="favIconPng" rel="icon" type="image/png" sizes="192x192" href="./icon-tech-192.png?v=261">
+    <link id="appleTouchIconPng" rel="apple-touch-icon" sizes="192x192" href="./icon-tech-maskable-192.png?v=261">
+    <link id="webManifestLink" rel="manifest" href="./manifest.json?v=261">
 
     <script>
         (function () {
@@ -43,9 +43,9 @@
             } catch (e) {}
         })();
     </script>
-    <link rel="stylesheet" href="./pea-tailwind.css?v=259">
+    <link rel="stylesheet" href="./pea-tailwind.css?v=261">
     <link href="https://fonts.googleapis.com/css2?family=Prompt:wght@300;400;500;600;700&display=swap" rel="stylesheet">
-    <link rel="stylesheet" href="https://cdn.jsdelivr.net/npm/leaflet@1.9.4/dist/leaflet.css" />
+    <link rel="stylesheet" href="https://cdn.jsdelivr.net/npm/leaflet@1.9.4/dist/leaflet.css" onerror="this.onerror=null;this.href='https://unpkg.com/leaflet@1.9.4/dist/leaflet.css';" />
 
     <style>
         html { overflow-x: clip; }
@@ -427,21 +427,20 @@
     <div id="toast" class="fixed bottom-5 left-1/2 -translate-x-1/2 bg-slate-900 text-white px-5 py-2.5 rounded-xl shadow-2xl opacity-0 pointer-events-none transition-opacity text-xs z-[1500]"></div>
 
     <!-- 📦 โหลดไลบรารีแผนที่, MQTT, IndexedDB Engine และโมดูลระบบครบทุกไฟล์ตามลำดับ -->
-    <script src="https://cdn.jsdelivr.net/npm/leaflet@1.9.4/dist/leaflet.js"></script>
-    <script src="https://cdn.jsdelivr.net/npm/mqtt@5.3.4/dist/mqtt.min.js"></script>
-    <script src="pea-idb-store.js?v=259"></script>
-    <script src="shared-core.js?v=259"></script>
-    <script src="tech-materials.js?v=259"></script>
-    <script src="tech-jobs.js?v=259"></script>
-    <script src="scada-engine.js?v=259"></script>
-    <script src="pm-calendar.js?v=259"></script>
-    <script src="scada-fault-locator.js?v=259"></script>
-    <script src="scada-tie-advisor.js?v=259"></script>
-    <script src="scada-safety-guard.js?v=259"></script>
-    <script src="scada-kyt-guard.js?v=259"></script>
-    <script src="pm-push.js?v=259"></script>
-    <script src="pea-live-voice-loader.js?v=259"></script>
-    <script src="pea-group-call.js?v=259"></script>
+    <script src="https://cdn.jsdelivr.net/npm/leaflet@1.9.4/dist/leaflet.js" onerror="var s=document.createElement('script');s.src='https://unpkg.com/leaflet@1.9.4/dist/leaflet.js';s.onload=function(){if(typeof window.renderJobCards==='function')window.renderJobCards(true);if(typeof window.switchTechMainTab==='function'&&!document.getElementById('labeledMapSection')?.classList.contains('hidden'))window.switchTechMainTab('map');};document.head.appendChild(s);"></script>
+    <script src="https://cdn.jsdelivr.net/npm/mqtt@5.3.4/dist/mqtt.min.js" onerror="var s=document.createElement('script');s.src='https://unpkg.com/mqtt@5.3.4/dist/mqtt.min.js';s.onload=function(){window.dispatchEvent(new Event('online'));};document.head.appendChild(s);"></script>
+    <script src="pea-idb-store.js?v=261"></script>
+    <script src="shared-core.js?v=261"></script>
+    <script src="tech-materials.js?v=261"></script>
+    <script src="tech-jobs.js?v=261"></script>
+    <script src="scada-engine.js?v=261"></script>
+    <script src="pea-lazy-modules.js?v=261"></script>
+    <script src="scada-fault-locator.js?v=261"></script>
+    <script src="scada-tie-advisor.js?v=261"></script>
+    <script src="scada-safety-guard.js?v=261"></script>
+    <script src="scada-kyt-guard.js?v=261"></script>
+    <script src="pm-push.js?v=261"></script>
+    <script src="pea-live-voice-loader.js?v=261"></script>
 
     <!-- 🛡️ ป้องกันลูกกลิ้งเมาส์เลื่อนค่าตัวเลขเพี้ยนขณะซูมแผนที่ + ลงทะเบียน Service Worker -->
     <script>
@@ -453,44 +452,62 @@
                 }
             }, { passive: true });
 
-            if ('serviceWorker' in navigator && !(window.PeaCore && window.PeaCore.isEmbeddedIframe) && /^https?:$/i.test(location.protocol)) {
-                const hadSwController = Boolean(navigator.serviceWorker.controller);
-                let isSwReloading = false;
+            try {
+                if (window.self === window.top && 'serviceWorker' in navigator && navigator.serviceWorker && !(window.PeaCore && window.PeaCore.isEmbeddedIframe) && /^https?:$/i.test(location.protocol)) {
+                    const hadSwController = Boolean(navigator.serviceWorker.controller);
+                    let isSwReloading = false;
 
-                navigator.serviceWorker.addEventListener('controllerchange', function() {
-                    if (!hadSwController || isSwReloading) return;
-                    const tag = (document.activeElement && document.activeElement.tagName) || '';
-                    const isSimActive = document.body.classList.contains('scada-sim-active') ||
-                        Boolean(window.PeaCore && window.PeaCore.simSandbox && window.PeaCore.simSandbox.active);
-                    const hasPendingPush = localStorage.getItem('elec_tech_has_pending_push') === 'true';
-                    const isTypingOrModal = ['INPUT', 'TEXTAREA', 'SELECT'].includes(tag) ||
-                        isSimActive || hasPendingPush ||
-                        Boolean(document.querySelector(
-                            '#inspectModal:not(.hidden), #techMaterialCatalogModal:not(.hidden), #techMaterialSummaryModal:not(.hidden), #equipPinModal:not(.hidden), #scadaNodeConfigModal:not(.hidden), #scadaLotoPromptModal:not(.hidden), #scadaSimPlanModal:not(.hidden), #scadaColorPaletteModal:not(.hidden), #pmCalendarModal:not(.hidden), #pmPlanFormModal:not(.hidden), #pmSimReturnFloatingBar:not(.hidden), #pmFallbackPromptModal:not(.hidden), #pmAlertPopupModal:not(.hidden), #pmPublicAnnounceModal:not(.hidden), #pmLiveRadarStatusModal:not(.hidden), #pmLineSummaryModal:not(.hidden), #pmAiKeyConfigModal:not(.hidden), #pmPhotoLightboxModal:not(.hidden), #pmLineShareReadyModal:not(.hidden), .pm-pin-drop-banner, #clearEquipPasswordModal:not(.hidden), #deletedEquipAuditModal:not(.hidden), #techOnlineModal:not(.hidden), #scadaDrawActivePanel:not(.hidden), #scadaMoveWirePanel:not(.hidden), #scadaMovePinPanel:not(.hidden), #scadaFaultLocatorPanel:not(.hidden), #scadaTieAdvisorPanel:not(.hidden), #scadaTieSimFloatingBadge:not(.hidden), #scadaTiePickBanner:not(.hidden), #peaLivePublicRadarModal:not(.hidden), #peaVoiceSubToolModal:not(.hidden), #peaVoiceExpandedCard:not(.hidden), #peaVoiceMiniStopBtn:not(.hidden), #peaVoiceScreenSharePreviewWrap:not(.hidden), #peaGroupCallModal:not(.hidden), #peaGroupCallFloatingBar:not(.hidden), #peaGroupCallRingBanner:not(.hidden), #peaGridSafetyModal:not(.hidden), #peaCriticalImpactAlertModal:not(.hidden), #peaSafetyMapPickBanner, #peaKytModal:not(.hidden)'
-                        )) || Boolean(window.__peaGroupCallState && (window.__peaGroupCallState.isOnline || window.__peaGroupCallState.inCall || window.__peaGroupCallState.isJoiningCall || window.__peaGroupCallState.isRinging));
+                    navigator.serviceWorker.addEventListener('controllerchange', function() {
+                        if (!hadSwController || isSwReloading) return;
+                        const tag = (document.activeElement && document.activeElement.tagName) || '';
+                        const isSimActive = document.body.classList.contains('scada-sim-active') ||
+                            Boolean(window.PeaCore && window.PeaCore.simSandbox && window.PeaCore.simSandbox.active);
+                        let hasPendingPush = false;
+                        try {
+                            hasPendingPush = (window.PeaCore && typeof window.PeaCore.rawStorageGet === 'function'
+                                ? window.PeaCore.rawStorageGet('elec_tech_has_pending_push')
+                                : localStorage.getItem('elec_tech_has_pending_push')) === 'true';
+                        } catch (e) {}
+                        const isTypingOrModal = ['INPUT', 'TEXTAREA', 'SELECT'].includes(tag) ||
+                            isSimActive || hasPendingPush ||
+                            Boolean(document.querySelector(
+                                '#inspectModal:not(.hidden), #techMaterialCatalogModal:not(.hidden), #techMaterialSummaryModal:not(.hidden), #equipPinModal:not(.hidden), #scadaNodeConfigModal:not(.hidden), #scadaLotoPromptModal:not(.hidden), #scadaSimPlanModal:not(.hidden), #scadaColorPaletteModal:not(.hidden), #pmCalendarModal:not(.hidden), #pmPlanFormModal:not(.hidden), #pmSimReturnFloatingBar:not(.hidden), #pmFallbackPromptModal:not(.hidden), #pmAlertPopupModal:not(.hidden), #pmPublicAnnounceModal:not(.hidden), #pmLiveRadarStatusModal:not(.hidden), #pmLineSummaryModal:not(.hidden), #pmAiKeyConfigModal:not(.hidden), #pmPhotoLightboxModal:not(.hidden), #pmLineShareReadyModal:not(.hidden), .pm-pin-drop-banner, #clearEquipPasswordModal:not(.hidden), #deletedEquipAuditModal:not(.hidden), #techOnlineModal:not(.hidden), #scadaDrawActivePanel:not(.hidden), #scadaMoveWirePanel:not(.hidden), #scadaMovePinPanel:not(.hidden), #scadaFaultLocatorPanel:not(.hidden), #scadaTieAdvisorPanel:not(.hidden), #scadaTieSimFloatingBadge:not(.hidden), #scadaTiePickBanner:not(.hidden), #peaLivePublicRadarModal:not(.hidden), #peaVoiceSubToolModal:not(.hidden), #peaVoiceExpandedCard:not(.hidden), #peaVoiceMiniStopBtn:not(.hidden), #peaVoiceScreenSharePreviewWrap:not(.hidden), #peaGroupCallModal:not(.hidden), #peaGroupCallFloatingBar:not(.hidden), #peaGroupCallRingBanner:not(.hidden), #peaGridSafetyModal:not(.hidden), #peaCriticalImpactAlertModal:not(.hidden), #peaSafetyMapPickBanner, #peaKytModal:not(.hidden)'
+                            )) || Boolean(window.__peaGroupCallState && (window.__peaGroupCallState.isOnline || window.__peaGroupCallState.inCall || window.__peaGroupCallState.isJoiningCall || window.__peaGroupCallState.isRinging));
 
-                    if (!isTypingOrModal) {
-                        isSwReloading = true;
-                        window.location.reload();
-                    } else if (!document.getElementById('swUpdateReadyBar')) {
-                        const bar = document.createElement('button');
-                        bar.type = 'button';
-                        bar.id = 'swUpdateReadyBar';
-                        bar.onclick = function() { isSwReloading = true; window.location.reload(); };
-                        bar.className = 'fixed top-3 left-1/2 -translate-x-1/2 z-[1600] bg-amber-500 hover:bg-amber-600 text-slate-950 font-extrabold text-xs px-4 py-2 rounded-full shadow-2xl border-2 border-white';
-                        bar.textContent = '⚡ มีอัปเดตเวอร์ชันใหม่ แตะเพื่อรีเฟรชหลังบันทึกงาน';
-                        document.body.appendChild(bar);
+                        if (!isTypingOrModal) {
+                            isSwReloading = true;
+                            window.location.reload();
+                        } else if (!document.getElementById('swUpdateReadyBar')) {
+                            const bar = document.createElement('button');
+                            bar.type = 'button';
+                            bar.id = 'swUpdateReadyBar';
+                            bar.onclick = function() { isSwReloading = true; window.location.reload(); };
+                            bar.className = 'fixed top-3 left-1/2 -translate-x-1/2 z-[1600] bg-amber-500 hover:bg-amber-600 text-slate-950 font-extrabold text-xs px-4 py-2 rounded-full shadow-2xl border-2 border-white';
+                            bar.textContent = '⚡ มีอัปเดตเวอร์ชันใหม่ แตะเพื่อรีเฟรชหลังบันทึกงาน';
+                            document.body.appendChild(bar);
+                        }
+                    });
+
+                    let swRegStarted = false;
+                    function registerTechSwOnce() {
+                        if (swRegStarted) return;
+                        swRegStarted = true;
+                        try {
+                            navigator.serviceWorker.register('./sw.js', { updateViaCache: 'none' }).then(function(reg) {
+                                document.addEventListener('visibilitychange', function() {
+                                    if (document.visibilityState === 'visible') reg.update().catch(function() {});
+                                });
+                            }).catch(function() {});
+                        } catch (e) {}
                     }
-                });
-
-                window.addEventListener('load', function() {
-                    navigator.serviceWorker.register('./sw.js', { updateViaCache: 'none' }).then(function(reg) {
-                        document.addEventListener('visibilitychange', function() {
-                            if (document.visibilityState === 'visible') reg.update().catch(function() {});
-                        });
-                    }).catch(function() {});
-                });
-            }
+                    window.addEventListener('load', registerTechSwOnce);
+                    if (document.readyState === 'loading') {
+                        document.addEventListener('DOMContentLoaded', function() { setTimeout(registerTechSwOnce, 1500); });
+                    } else {
+                        setTimeout(registerTechSwOnce, 1500);
+                    }
+                }
+            } catch (e) {}
         })();
     </script>
 </body>

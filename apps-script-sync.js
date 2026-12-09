@@ -496,7 +496,8 @@
     function isCurrentAdminUser() {
         const Core = window.PeaCore;
         const logged = (Core ? Core.rawStorageGet('elec_app_logged_in') : localStorage.getItem('elec_app_logged_in')) === 'true';
-        const role = (Core ? Core.rawStorageGet('elec_app_current_role') : localStorage.getItem('elec_app_current_role')) || '';
+        const rawRole = String((Core ? Core.rawStorageGet('elec_app_current_role') : localStorage.getItem('elec_app_current_role')) || '');
+        const role = rawRole.split('::')[0].trim().toLowerCase();
         return logged && role === 'admin';
     }
 

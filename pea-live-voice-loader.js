@@ -39,7 +39,7 @@
 
     if (shouldSuppressNestedVoiceDock()) return;
 
-    const FULL_VOICE_SCRIPT_URL = 'pea-live-voice.js?v=259';
+    const FULL_VOICE_SCRIPT_URL = 'pea-live-voice.js?v=261';
     let fullModuleLoadPromise = null;
     let isFullModuleLoaded = false;
     let teardownStubRuntime = null;
@@ -101,8 +101,13 @@
         return !(!isTechPage() && role === 'tech');
     }
 
+    function isBlockingSystemModalOpen() {
+        return isElementVisible(document.getElementById('peaGasStudioModal')) ||
+            isElementVisible(document.getElementById('peaGasConfirmModal'));
+    }
+
     function shouldHideStubDock() {
-        return !isLoggedIn() || !canAccessCurrentPage() || isBootSplashBlocking();
+        return !isLoggedIn() || !canAccessCurrentPage() || isBootSplashBlocking() || isBlockingSystemModalOpen();
     }
 
     function notifyToast(msg) {
@@ -440,7 +445,9 @@
             st.textContent = `
                 body:has(#loginScreen:not(.hidden)) #peaLiveVoiceDock,
                 body:has(#techLoginScreen:not(.hidden)) #peaLiveVoiceDock,
-                body:has(#peaBootSplash:not(.splash-hide)) #peaLiveVoiceDock {
+                body:has(#peaBootSplash:not(.splash-hide)) #peaLiveVoiceDock,
+                body:has(#peaGasStudioModal:not(.hidden)) #peaLiveVoiceDock:not([data-pea-voice-session-active="1"]),
+                body:has(#peaGasConfirmModal:not(.hidden)) #peaLiveVoiceDock:not([data-pea-voice-session-active="1"]) {
                     display: none !important;
                 }
             `;
