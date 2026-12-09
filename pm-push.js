@@ -800,7 +800,7 @@
         if (typeof window.firebase.messaging.isSupported === 'function' && !window.firebase.messaging.isSupported()) {
             throw new Error('เบราว์เซอร์นี้ไม่รองรับ Web Push (กรุณาเปิดผ่าน Chrome / Safari หรือเพิ่มลงหน้าจอโฮม)');
         }
-        if (!window.firebase?.apps?.length) {
+        if (!(window.firebase?.apps || []).some((a) => a && a.name === '[DEFAULT]')) {
             window.firebase.initializeApp(FIREBASE_WEB_CONFIG);
         }
         fcmMessagingInstance = window.firebase.messaging();

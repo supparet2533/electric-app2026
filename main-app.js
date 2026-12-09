@@ -864,7 +864,12 @@
         const adminBtn = document.getElementById('adminUserManageBtn');
         if (adminBtn) {
             adminBtn.classList.toggle('hidden', realRole !== 'admin');
-            adminBtn.classList.toggle('flex', realRole !== 'admin');
+            adminBtn.classList.toggle('flex', realRole === 'admin');
+        }
+        const gasAdminBtn = document.getElementById('adminGasSyncBtn');
+        if (gasAdminBtn) {
+            gasAdminBtn.classList.toggle('hidden', realRole !== 'admin');
+            gasAdminBtn.classList.toggle('flex', realRole === 'admin');
         }
         applyViewerReadOnlyBannerUI();
         if (typeof injectOnlineHeaderButton === 'function') injectOnlineHeaderButton();
@@ -902,6 +907,11 @@
             if (adminBtn) {
                 adminBtn.classList.toggle('hidden', currentRole !== 'admin');
                 adminBtn.classList.toggle('flex', currentRole === 'admin');
+            }
+            const gasAdminBtn = document.getElementById('adminGasSyncBtn');
+            if (gasAdminBtn) {
+                gasAdminBtn.classList.toggle('hidden', currentRole !== 'admin');
+                gasAdminBtn.classList.toggle('flex', currentRole === 'admin');
             }
             if (loginScreen) {
                 loginScreen.classList.add('hidden');
@@ -1159,7 +1169,10 @@
                 </div>
                 <div class="px-4 py-2 bg-amber-50 border-b border-amber-100 flex items-center justify-between gap-2 text-[11px]">
                     <span id="cloudSyncStatusText" class="text-amber-800 font-semibold truncate">☁️ ซิงค์ชีตหลัก Master Node (SHA-256)</span>
-                    <button type="button" onclick="fetchUserAccountsFromCloud(false, true)" class="text-blue-600 hover:underline font-bold shrink-0">🔄 ซิงค์ล่าสุด</button>
+                    <div class="flex items-center gap-2 shrink-0">
+                        <button type="button" onclick="if(typeof openAppsScriptStudioModal==='function') openAppsScriptStudioModal()" class="bg-violet-600 hover:bg-violet-700 text-white px-2.5 py-1 rounded-lg font-bold shadow-sm transition">🔧 Apps Script</button>
+                        <button type="button" onclick="fetchUserAccountsFromCloud(false, true)" class="text-blue-600 hover:underline font-bold">🔄 ซิงค์ล่าสุด</button>
+                    </div>
                 </div>
                 <div class="p-4 bg-white border-b space-y-2.5">
                     <div class="flex items-center justify-between">
@@ -5587,6 +5600,9 @@
                 elec_pm_calendar_plans_v1: Core.rawStorageGet('elec_pm_calendar_plans_v1') || '[]',
                 elec_duty_roster_schedules_v1: Core.rawStorageGet('elec_duty_roster_schedules_v1') || '{}',
                 elec_grid_safety_registry_v1: Core.rawStorageGet('elec_grid_safety_registry_v1') || '[]',
+                elec_kyt_zero_accident_logs_v1: Core.rawStorageGet('elec_kyt_zero_accident_logs_v1') || '[]',
+                elec_tx_load_records_v1: Core.rawStorageGet('elec_tx_load_records_v1') || '[]',
+                elec_scada_22kv_feeder_calib_v1: Core.rawStorageGet('elec_scada_22kv_feeder_calib_v1') || '{}',
                 elec_pea_material_catalog_v1: Core.rawStorageGet('elec_pea_material_catalog_v1') || '',
                 stationList_custom: JSON.stringify(stationsList),
                 tambonCoordinates_custom: JSON.stringify(targetTambonCoordinates),
@@ -5642,6 +5658,8 @@
             elec_duty_roster_schedules_v1: JSON.parse(Core.rawStorageGet('elec_duty_roster_schedules_v1') || '{}'),
             elec_grid_safety_registry_v1: JSON.parse(Core.rawStorageGet('elec_grid_safety_registry_v1') || '[]'),
             elec_kyt_zero_accident_logs_v1: JSON.parse(Core.rawStorageGet('elec_kyt_zero_accident_logs_v1') || '[]'),
+            elec_tx_load_records_v1: JSON.parse(Core.rawStorageGet('elec_tx_load_records_v1') || '[]'),
+            elec_scada_22kv_feeder_calib_v1: JSON.parse(Core.rawStorageGet('elec_scada_22kv_feeder_calib_v1') || '{}'),
             elec_pea_material_catalog_v1: parsedMatCat,
             elec_paste_strip_words: stripWordsList,
             elec_paste_strip_rules: stripRules,
@@ -5649,7 +5667,7 @@
             fuse_multiplier: Core.rawStorageGet('fuse_multiplier') || '1.5',
             meter_form_link: getConfiguredMeterFormBaseUrl()
         };
-        const blobUrl = URL.createObjectURL(new Blob([JSON.stringify({ version: '6.9.2', exportDate: new Date().toISOString(), data }, null, 2)], { type: 'application/json;charset=utf-8' }));
+        const blobUrl = URL.createObjectURL(new Blob([JSON.stringify({ version: '6.9.3', exportDate: new Date().toISOString(), data }, null, 2)], { type: 'application/json;charset=utf-8' }));
         const a = document.createElement('a'); a.href = blobUrl; a.download = `Electrical_Tools_Backup_${formatEpochToBkkIsoDate(Date.now())}.json`;
         document.body.appendChild(a); a.click(); a.remove();
         setTimeout(() => { try { URL.revokeObjectURL(blobUrl); } catch (e) {} }, 3000);
@@ -5685,10 +5703,12 @@
             rawMap.elec_labeled_places_list = isStringValues ? JSON.stringify(pins) : pins;
         }
 
+        const defaultGrp = normGrp(getCurrentUserGroup() || 'กฟส.บึง') || 'กฟส.บึง';
+        const locMap = getTechLocationsMap();
+        let locChanged = false;
+
         const pmPlans = parseVal(rawMap.elec_pm_calendar_plans_v1);
         if (Array.isArray(pmPlans) && pmPlans.length > 0) {
-            const defaultGrp = normGrp(getCurrentUserGroup() || 'กฟส.บึง') || 'กฟส.บึง';
-            const locMap = getTechLocationsMap();
             pmPlans.forEach(p => {
                 const pid = p?.id || p?.planId;
                 if (!pid) return;
@@ -5700,15 +5720,13 @@
                 p.updatedAt = nowIso;
                 pmPlansMap[pid] = p;
                 locMap[pmKey] = { ...(locMap[pmKey] || {}), isSystemRegistry: true, group: pGrp, pmPlansMap, updatedAt: nowIso, lastSeenAt: nowIso };
+                locChanged = true;
             });
-            localStorage.setItem('elec_tech_locations_map', JSON.stringify(locMap));
             rawMap.elec_pm_calendar_plans_v1 = isStringValues ? JSON.stringify(pmPlans) : pmPlans;
         }
 
         const dutyRosters = parseVal(rawMap.elec_duty_roster_schedules_v1);
         if (dutyRosters && typeof dutyRosters === 'object' && !Array.isArray(dutyRosters)) {
-            const locMap = getTechLocationsMap();
-            let locChanged = false;
             Object.entries(dutyRosters).forEach(([branchName, branchRoster]) => {
                 if (!branchName || !branchRoster || typeof branchRoster !== 'object') return;
                 const safeGrp = normGrp(branchName) || branchName;
@@ -5739,9 +5757,101 @@
                 };
                 locChanged = true;
             });
-            if (locChanged) localStorage.setItem('elec_tech_locations_map', JSON.stringify(locMap));
             rawMap.elec_duty_roster_schedules_v1 = isStringValues ? JSON.stringify(dutyRosters) : dutyRosters;
         }
+
+        const safetyRecs = parseVal(rawMap.elec_grid_safety_registry_v1);
+        if (Array.isArray(safetyRecs) && safetyRecs.length > 0) {
+            const byBranch = {};
+            safetyRecs.forEach(r => {
+                if (!r || typeof r !== 'object' || !r.id) return;
+                const rGrp = normGrp(r.ownerGroup || defaultGrp) || defaultGrp;
+                r.ownerGroup = rGrp;
+                r.updatedAt = nowIso;
+                (byBranch[rGrp] = byBranch[rGrp] || []).push(r);
+            });
+            Object.entries(byBranch).forEach(([safeGrp, recs]) => {
+                const shardKey = GRID_SAFETY_LOC_PREFIX + safeGrp;
+                locMap[shardKey] = {
+                    ...(locMap[shardKey] || {}),
+                    name: shardKey,
+                    username: '',
+                    group: safeGrp,
+                    isSystemRegistry: true,
+                    isSystemShard: true,
+                    isOnline: false,
+                    gpsDisabled: true,
+                    lat: null,
+                    lon: null,
+                    lastSeenAt: nowIso,
+                    updatedAt: nowIso,
+                    recordsJson: JSON.stringify(recs)
+                };
+                locChanged = true;
+            });
+            rawMap.elec_grid_safety_registry_v1 = isStringValues ? JSON.stringify(safetyRecs) : safetyRecs;
+        }
+
+        const kytLogs = parseVal(rawMap.elec_kyt_zero_accident_logs_v1);
+        if (Array.isArray(kytLogs) && kytLogs.length > 0) {
+            const byBranch = {};
+            kytLogs.forEach(r => {
+                if (!r || typeof r !== 'object' || !r.id) return;
+                const rGrp = normGrp(r.ownerGroup || defaultGrp) || defaultGrp;
+                r.ownerGroup = rGrp;
+                r.updatedAt = nowIso;
+                const compact = { ...r };
+                delete compact.photoDataUrl;
+                delete compact.photoBase64;
+                (byBranch[rGrp] = byBranch[rGrp] || []).push(compact);
+            });
+            Object.entries(byBranch).forEach(([safeGrp, recs]) => {
+                const shardKey = KYT_LOC_PREFIX + safeGrp;
+                locMap[shardKey] = {
+                    ...(locMap[shardKey] || {}),
+                    name: shardKey,
+                    username: '',
+                    group: safeGrp,
+                    isSystemRegistry: true,
+                    isSystemShard: true,
+                    isOnline: false,
+                    gpsDisabled: true,
+                    lat: null,
+                    lon: null,
+                    lastSeenAt: nowIso,
+                    updatedAt: nowIso,
+                    recordsJson: JSON.stringify(recs.slice(0, 60))
+                };
+                locChanged = true;
+            });
+            rawMap.elec_kyt_zero_accident_logs_v1 = isStringValues ? JSON.stringify(kytLogs) : kytLogs;
+        }
+
+        const calibObj = parseVal(rawMap.elec_scada_22kv_feeder_calib_v1);
+        if (calibObj && typeof calibObj === 'object' && !Array.isArray(calibObj)) {
+            const calibByGrp = {};
+            Object.entries(calibObj).forEach(([cid, cRec]) => {
+                if (!cid || !cRec || typeof cRec !== 'object') return;
+                const cGrp = normGrp(cRec.ownerGroup || cRec.group || defaultGrp) || defaultGrp;
+                cRec.updatedAt = nowIso;
+                (calibByGrp[cGrp] = calibByGrp[cGrp] || {})[cid] = cRec;
+            });
+            Object.entries(calibByGrp).forEach(([safeGrp, cMap]) => {
+                const calibKey = CALIB_LOC_PREFIX + safeGrp;
+                locMap[calibKey] = {
+                    ...(locMap[calibKey] || {}),
+                    isSystemRegistry: true,
+                    group: safeGrp,
+                    calibMap: { ...(locMap[calibKey]?.calibMap || {}), ...cMap },
+                    updatedAt: nowIso,
+                    lastSeenAt: nowIso
+                };
+                locChanged = true;
+            });
+            rawMap.elec_scada_22kv_feeder_calib_v1 = isStringValues ? JSON.stringify(calibObj) : calibObj;
+        }
+
+        if (locChanged) localStorage.setItem('elec_tech_locations_map', JSON.stringify(locMap));
     }
 
     function importBackupJson(event) {
@@ -5754,7 +5864,7 @@
                 showCustomConfirm('⚠️ ยืนยันการกู้คืนข้อมูลทับข้อมูลปัจจุบันหรือไม่?', async () => {
                     if (d.overdue_ca_list === undefined && d.elec_ca_overdue_list !== undefined) d.overdue_ca_list = d.elec_ca_overdue_list;
                     reviveRestoredBackupRecords(d, false);
-                    const jsonKeys = ['elec_deleted_labeled_places_map', 'elec_labeled_places_list', 'elec_deleted_equip_audit_logs', 'elec_pm_calendar_plans_v1', 'elec_duty_roster_schedules_v1', 'elec_grid_safety_registry_v1', 'elec_kyt_zero_accident_logs_v1', 'elec_pea_material_catalog_v1', 'elec_closed_jobs_registry', 'fault_reports_all', 'elecReportsComplete_all', 'overdue_ca_list', 'stationList_custom', 'tambonCoordinates_custom', 'issueList_custom', 'elec_paste_strip_words', 'elec_paste_strip_rules'];
+                    const jsonKeys = ['elec_deleted_labeled_places_map', 'elec_labeled_places_list', 'elec_deleted_equip_audit_logs', 'elec_pm_calendar_plans_v1', 'elec_duty_roster_schedules_v1', 'elec_grid_safety_registry_v1', 'elec_kyt_zero_accident_logs_v1', 'elec_tx_load_records_v1', 'elec_scada_22kv_feeder_calib_v1', 'elec_pea_material_catalog_v1', 'elec_closed_jobs_registry', 'fault_reports_all', 'elecReportsComplete_all', 'overdue_ca_list', 'stationList_custom', 'tambonCoordinates_custom', 'issueList_custom', 'elec_paste_strip_words', 'elec_paste_strip_rules'];
                     jsonKeys.forEach(k => {
                         if (d[k] === undefined) return;
                         if (k === 'elec_pea_material_catalog_v1' && (d[k] === null || d[k] === '')) {

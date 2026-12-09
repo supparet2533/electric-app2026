@@ -12,7 +12,7 @@
 //   8) Legacy Opaque Poison Filter During Version-Upgrade Install Fallback
 //   9) Full FCM snake_case (fcm_options.link) Support & Sanitized Non-Empty Push Tag
 // ============================================================================
-const CACHE_NAME = 'pea-smart-tools-v248';
+const CACHE_NAME = 'pea-smart-tools-v255';
 const TILE_CACHE_NAME = 'pea-map-tiles-v2';
 const FONT_CACHE_NAME = 'pea-fonts-v1';
 
@@ -49,6 +49,11 @@ const APP_SHELL_ASSETS = [
     './pea-live-voice-loader.js',
     './pea-live-voice.js',
     './pea-group-call.js',
+    './apps-script-sync.js',
+    './firebase-applet-config.json',
+    './apps-script/Code.gs',
+    './apps-script/PushAlerts.gs',
+    './apps-script/appsscript.json',
     './manifest.json',
     './manifest-main.json',
     './icon-main-192.png',
@@ -94,7 +99,8 @@ const REQUIRED_LOCAL_SHELL = new Set([
     './pm-push.js',
     './pea-live-voice-loader.js',
     './pea-live-voice.js',
-    './pea-group-call.js'
+    './pea-group-call.js',
+    './apps-script-sync.js'
 ]);
 
 const STATIC_CDN_HOSTS = [
@@ -123,6 +129,11 @@ const BYPASS_HOSTS = [
     'workers.dev',
     'script.google.com',
     'script.googleusercontent.com',
+    'script.googleapis.com',
+    'identitytoolkit.googleapis.com',
+    'securetoken.googleapis.com',
+    'apis.google.com',
+    'accounts.google.com',
     'drive.google.com',
     'drive.usercontent.google.com',
     'lh3.googleusercontent.com',
@@ -220,7 +231,7 @@ function isValidAssetResponse(pathname, res, destination = '') {
 
     const ct = (res.headers.get('content-type') || '').toLowerCase();
     const isNonHtmlDest = ['script', 'style', 'image', 'font', 'manifest', 'audio', 'video'].includes(destination);
-    const isNonHtmlExt = /\.(?:js|mjs|json|webmanifest|css|png|jpe?g|gif|svg|webp|ico|woff2?|ttf|otf)$/i.test(pathname);
+    const isNonHtmlExt = /\.(?:js|mjs|gs|json|webmanifest|css|png|jpe?g|gif|svg|webp|ico|woff2?|ttf|otf)$/i.test(pathname);
     if ((isNonHtmlDest || isNonHtmlExt) && ct.includes('text/html')) {
         return false;
     }
@@ -288,7 +299,7 @@ function isValidShellPayload(pathname, res, buf, destination = '') {
     if (!isValidAssetResponse(pathname, res, destination)) return false;
     if (!buf || buf.byteLength === 0) return false;
 
-    if (/\.(?:js|mjs|css|json|webmanifest)$/i.test(pathname) || ['script', 'style', 'manifest'].includes(destination)) {
+    if (/\.(?:js|mjs|gs|css|json|webmanifest)$/i.test(pathname) || ['script', 'style', 'manifest'].includes(destination)) {
         const sample = new Uint8Array(buf, 0, Math.min(512, buf.byteLength));
         return isValidNonHtmlSampleBytes(pathname, sample, buf.byteLength, destination);
     }

@@ -1962,6 +1962,58 @@
                 }
                 return;
             }
+            if (uKey.startsWith(GRID_SAFETY_LOC_PREFIX) || uKey.startsWith(KYT_LOC_PREFIX)) {
+                const lItem = localMap[uKey];
+                const parseRecArr = (entry) => {
+                    const rawJson = entry?.recordsJson || entry?.payloadJson || '';
+                    if (typeof rawJson === 'string' && rawJson.trim()) {
+                        try {
+                            const arr = JSON.parse(rawJson);
+                            if (Array.isArray(arr)) return arr;
+                        } catch (e) {}
+                    }
+                    return Array.isArray(entry?.records) ? entry.records : null;
+                };
+                const lArr = parseRecArr(lItem);
+                const cArr = parseRecArr(cItem);
+                if (Array.isArray(lArr) && Array.isArray(cArr)) {
+                    const byId = new Map();
+                    const ingest = (arr) => {
+                        arr.forEach((rec) => {
+                            if (!rec || typeof rec !== 'object' || !rec.id) return;
+                            const prev = byId.get(rec.id);
+                            if (!prev) {
+                                byId.set(rec.id, rec);
+                                return;
+                            }
+                            const prevMs = parseThaiOrIsoDateMs(prev.updatedAt || prev.createdAt);
+                            const nextMs = parseThaiOrIsoDateMs(rec.updatedAt || rec.createdAt);
+                            if (nextMs > prevMs || (nextMs === prevMs && (rec._deleted || !prev._deleted))) {
+                                byId.set(rec.id, rec);
+                            }
+                        });
+                    };
+                    ingest(lArr);
+                    ingest(cArr);
+                    const cap = uKey.startsWith(KYT_LOC_PREFIX) ? 250 : 400;
+                    const mergedArr = Array.from(byId.values())
+                        .sort((a, b) => parseThaiOrIsoDateMs(b?.updatedAt || b?.createdAt) - parseThaiOrIsoDateMs(a?.updatedAt || a?.createdAt))
+                        .slice(0, cap);
+                    const cT = Math.max(parseThaiOrIsoDateMs(cItem.updatedAt), parseThaiOrIsoDateMs(cItem.lastSeenAt));
+                    const lT = Math.max(parseThaiOrIsoDateMs(lItem?.updatedAt), parseThaiOrIsoDateMs(lItem?.lastSeenAt));
+                    const bestIso = (cT >= lT ? (cItem.updatedAt || cItem.lastSeenAt) : (lItem?.updatedAt || lItem?.lastSeenAt)) || new Date().toISOString();
+                    localMap[uKey] = {
+                        ...(lItem || {}),
+                        ...cItem,
+                        isSystemRegistry: true,
+                        isSystemShard: true,
+                        recordsJson: JSON.stringify(mergedArr),
+                        updatedAt: bestIso,
+                        lastSeenAt: bestIso
+                    };
+                    return;
+                }
+            }
             if (gpsDisabledLocal && curUser && !isSystemLocRegistryKey(uKey, cItem) && (isSameTechPerson(uKey, curUser) || isSameTechPerson(cItem.username, curUser))) return;
             const lItem = localMap[uKey];
             const cTime = Math.max(parseThaiOrIsoDateMs(cItem.lastSeenAt), parseThaiOrIsoDateMs(cItem.updatedAt));
@@ -3332,8 +3384,62 @@
         if (keepBk) { techLocDelta._keepBackups = true; delete techLocDelta.cloudGroupBackups; }
         else { techLocDelta.cloudGroupBackups = parsedBk; techLocDelta._keepBackups = false; }
 
+        const SEED_ROSTER_CUTOFF_MS = Date.parse('2025-01-02T00:00:00.000Z');
+        const SYSTEM_SHARD_PREFIXES = [
+            PM_LOC_PREFIX,
+            CALIB_LOC_PREFIX,
+            JOB_RESET_META_PREFIX,
+            DUTY_ROSTER_LOC_PREFIX,
+            GRID_SAFETY_LOC_PREFIX,
+            KYT_LOC_PREFIX
+        ];
+        const cloudLocMap = st.lastCloudTechLocSnapshot?.techLocations || {};
+        const sentSystemShardsMap = {};
+        let hasChangedSystemShard = false;
+        if (!isSandbox && snap.techLocationsSnap && typeof snap.techLocationsSnap === 'object') {
+            Object.entries(snap.techLocationsSnap).forEach(([sk, inItem]) => {
+                if (!sk || !inItem || typeof inItem !== 'object') return;
+                if (!SYSTEM_SHARD_PREFIXES.some(pfx => sk.startsWith(pfx))) return;
+                if (grp) {
+                    const shardGrp = extractLocItemBranchGroup(sk, inItem);
+                    if (shardGrp && shardGrp !== grp) return;
+                }
+                const exItem = cloudLocMap[sk];
+                if (sk.startsWith(JOB_RESET_META_PREFIX)) {
+                    const inRst = Number(inItem.lastResetAtMs || 0);
+                    const exRst = Number(exItem?.lastResetAtMs || 0);
+                    if (
+                        (st.hasFirstBaseline || snap.writeUnlocked) &&
+                        (inRst > exRst ||
+                            getEffectiveResetCutoffForType(inItem, false) > getEffectiveResetCutoffForType(exItem, false) ||
+                            getEffectiveResetCutoffForType(inItem, true) > getEffectiveResetCutoffForType(exItem, true))
+                    ) {
+                        sentSystemShardsMap[sk] = inItem;
+                        hasChangedSystemShard = true;
+                    }
+                    return;
+                }
+                const inMs = Math.max(parseThaiOrIsoDateMs(inItem.updatedAt), parseThaiOrIsoDateMs(inItem.lastSeenAt));
+                const exMs = exItem ? Math.max(parseThaiOrIsoDateMs(exItem.updatedAt), parseThaiOrIsoDateMs(exItem.lastSeenAt)) : -1;
+                if (exItem) {
+                    if (inMs > exMs) {
+                        sentSystemShardsMap[sk] = inItem;
+                        hasChangedSystemShard = true;
+                    }
+                } else if ((st.hasFirstBaseline || snap.writeUnlocked) && (snap.writeUnlocked || inMs > SEED_ROSTER_CUTOFF_MS)) {
+                    sentSystemShardsMap[sk] = inItem;
+                    hasChangedSystemShard = true;
+                }
+            });
+        }
+
+        const payload = { action: 'patchDelta', group: grp, upsertedJobs, removedJobKeys, techLocDelta };
+        if (hasChangedSystemShard) {
+            payload.forceSheetWrite = true;
+        }
+
         return {
-            payload: { action: 'patchDelta', group: grp, upsertedJobs, removedJobKeys, techLocDelta },
+            payload,
             meta: {
                 scopeSig: snap.scopeSig,
                 mutSeqAtBuild,
@@ -3341,7 +3447,8 @@
                 sentPinsStr: keepPins ? null : pinsStr,
                 sentDelPinsStr: keepDelPins ? null : delPinsStr,
                 sentAuditStr: keepAudit ? null : auditStr,
-                sentBkStr: keepBk ? null : bkStr
+                sentBkStr: keepBk ? null : bkStr,
+                sentSystemShardsMap: hasChangedSystemShard ? sentSystemShardsMap : null
             }
         };
     }
@@ -3451,6 +3558,15 @@
                         if (built.meta.sentDelPinsStr !== null) { st.lastDelPinsHash = built.meta.dpHash; st.lastSyncedLocalDelPinsStr = built.meta.sentDelPinsStr; }
                         if (built.meta.sentAuditStr !== null) { st.lastAuditLogsHash = built.meta.auHash; st.lastSyncedLocalAuditStr = built.meta.sentAuditStr; }
                         if (built.meta.sentBkStr !== null) { st.lastBackupsHash = built.meta.bkHash; st.lastSyncedLocalBackupsStr = built.meta.sentBkStr; }
+                        if (built.meta.sentSystemShardsMap) {
+                            st.lastCloudTechLocSnapshot = {
+                                ...(st.lastCloudTechLocSnapshot || {}),
+                                techLocations: {
+                                    ...(st.lastCloudTechLocSnapshot?.techLocations || {}),
+                                    ...built.meta.sentSystemShardsMap
+                                }
+                            };
+                        }
                         if (st.equipMutationSeq === built.meta.mutSeqAtBuild) st.hasLocalEquipMutation = false;
                         st.hasFirstBaseline = true;
                     }

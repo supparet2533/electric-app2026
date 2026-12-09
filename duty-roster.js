@@ -1249,6 +1249,7 @@
                     sessionToken: tokenVal,
                     action: 'patchDelta',
                     group: safeGrp,
+                    _pmDirectShardSync: true,
                     forceSheetWrite: true,
                     upsertedJobs: [],
                     removedJobKeys: [],

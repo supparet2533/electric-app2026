@@ -21,6 +21,9 @@
     const PM_LOC_PREFIX = '__PM_SCHEDULE__';
     const CALIB_LOC_PREFIX = '__FAULT_CALIB__';
     const JOB_RESET_META_PREFIX = Core?.JOB_RESET_META_PREFIX || '__JOB_RESET_META__';
+    const DUTY_ROSTER_LOC_PREFIX = '__SYSTEM_DUTY_ROSTER__';
+    const GRID_SAFETY_LOC_PREFIX = '__GRID_SAFETY_V1__';
+    const KYT_LOC_PREFIX = '__KYT_ZERO_ACCIDENT__';
     const MAX_CANCEL_NAV_AGE_MS = 7 * 24 * 60 * 60 * 1000;
     const MAX_EQUIP_NAV_AGE_MS = 6 * 60 * 60 * 1000;
 
@@ -245,11 +248,15 @@
     }
 
     function isSysRegistryLoc(k, loc) {
-        return !k ||
-               k === Core.REGISTRY_LOC_KEY ||
-               String(k).startsWith(PM_LOC_PREFIX) ||
-               String(k).startsWith(CALIB_LOC_PREFIX) ||
-               String(k).startsWith(JOB_RESET_META_PREFIX) ||
+        const s = String(k || '');
+        return !s ||
+               s === Core.REGISTRY_LOC_KEY ||
+               s.startsWith(PM_LOC_PREFIX) ||
+               s.startsWith(CALIB_LOC_PREFIX) ||
+               s.startsWith(JOB_RESET_META_PREFIX) ||
+               s.startsWith(DUTY_ROSTER_LOC_PREFIX) ||
+               s.startsWith(GRID_SAFETY_LOC_PREFIX) ||
+               s.startsWith(KYT_LOC_PREFIX) ||
                Boolean(loc && loc.isSystemRegistry);
     }
 
