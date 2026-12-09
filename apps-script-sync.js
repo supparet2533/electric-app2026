@@ -403,6 +403,13 @@
                 needsGcpLinkHelp: true
             };
         }
+        if (httpStatus === 400) {
+            return {
+                code: 'INVALID_SCRIPT_ID_OR_PAYLOAD',
+                title: 'รหัสสคริปต์ (Script ID) หรือข้อมูลคำขอไม่ถูกต้อง (400)',
+                detail: 'กรุณาตรวจสอบว่าคัดลอก "รหัสสคริปต์ (Script ID)" จากหน้าตั้งค่าโปรเจกต์ Apps Script (⚙️) มาครบทุกตัวอักษร (ระวังตัว l เล็ก กับ I ใหญ่ และระวังอย่าเผลอวาง Spreadsheet ID ของ Google Sheets)'
+            };
+        }
         if (httpStatus === 404) {
             return {
                 code: 'SCRIPT_NOT_FOUND',
@@ -691,12 +698,41 @@
             Authorization: `Bearer ${cachedAccessToken}`,
             Accept: 'application/json'
         };
-        const fetchOpts = { method: method || 'GET', headers };
+        const fetchOpts = {
+            method: method || 'GET',
+            headers,
+            mode: 'cors',
+            credentials: 'omit',
+            cache: 'no-store'
+        };
         if (jsonBody !== undefined) {
             headers['Content-Type'] = 'application/json; charset=utf-8';
             fetchOpts.body = JSON.stringify(jsonBody);
         }
-        const resp = await fetch(url, fetchOpts);
+
+        let resp = null;
+        let lastNetErr = null;
+        const retryDelaysMs = [0, 550, 1300];
+        for (let attempt = 0; attempt < retryDelaysMs.length; attempt++) {
+            if (retryDelaysMs[attempt] > 0) {
+                await new Promise((r) => setTimeout(r, retryDelaysMs[attempt]));
+            }
+            try {
+                resp = await fetch(url, fetchOpts);
+                lastNetErr = null;
+                break;
+            } catch (netErr) {
+                lastNetErr = netErr;
+            }
+        }
+        if (!resp) {
+            const friendlyErr = new Error(
+                'การเชื่อมต่อเครือข่ายสะดุดชั่วคราว (เช่น สลับแอปบนมือถือหรือสัญญาณเน็ตตัดจังหวะดึงไฟล์โค้ดขนาดใหญ่) — กรุณากดปุ่มลองใหม่อีกครั้ง หรือกด "🔄 สลับบัญชี Gmail" เพื่อรีเฟรชสิทธิ์ Google (' +
+                String((lastNetErr && lastNetErr.message) || 'Failed to fetch') + ')'
+            );
+            throw friendlyErr;
+        }
+
         const rawText = await resp.text();
         if (!resp.ok) {
             const classified = classifyAppsScriptApiError(resp.status, rawText);
@@ -1101,9 +1137,9 @@
         isApiBusy = true;
         setApiStatusFeedback('info', '⏳ กำลังดึงไฟล์โค้ดสดจาก Google Apps Script มาตรวจ Syntax และความเชื่อมโยง...');
         try {
-            const [projMeta, contentRes, depRes] = await Promise.all([
+            const contentRes = await callAppsScriptRestApi(`projects/${encodeURIComponent(parsed.scriptId)}/content`, 'GET');
+            const [projMeta, depRes] = await Promise.all([
                 callAppsScriptRestApi(`projects/${encodeURIComponent(parsed.scriptId)}`, 'GET').catch(() => ({})),
-                callAppsScriptRestApi(`projects/${encodeURIComponent(parsed.scriptId)}/content`, 'GET'),
                 callAppsScriptRestApi(`projects/${encodeURIComponent(parsed.scriptId)}/deployments`, 'GET').catch(() => ({ deployments: [] }))
             ]);
 
