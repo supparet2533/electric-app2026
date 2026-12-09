@@ -1885,15 +1885,17 @@
         }
     } catch (e) {}
 
-    if ('serviceWorker' in navigator && !isEmbeddedFrame) {
-        navigator.serviceWorker.addEventListener('message', (ev) => {
-            if (ev.data?.type === 'OPEN_PM_FROM_PUSH') {
-                triggerOpenPmFromNotification();
-            } else if (ev.data?.type === 'PM_PUSH_FOREGROUND_TOAST') {
-                showDedupedForegroundToast(ev.data.title, ev.data.body, ev.data.tag);
-            }
-        });
-    }
+    try {
+        if (window.self === window.top && 'serviceWorker' in navigator && navigator.serviceWorker && !isEmbeddedFrame) {
+            navigator.serviceWorker.addEventListener('message', (ev) => {
+                if (ev.data?.type === 'OPEN_PM_FROM_PUSH') {
+                    triggerOpenPmFromNotification();
+                } else if (ev.data?.type === 'PM_PUSH_FOREGROUND_TOAST') {
+                    showDedupedForegroundToast(ev.data.title, ev.data.body, ev.data.tag);
+                }
+            });
+        }
+    } catch (e) {}
 
     function bootPmPushClient() {
         window.requestPmBrowserNotificationPermission = enableBackgroundPushAlerts;

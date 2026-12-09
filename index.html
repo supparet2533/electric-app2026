@@ -15,10 +15,10 @@
     <meta name="application-name" content="ระบบงานไฟฟ้า">
     <meta name="theme-color" content="#1e3a8a">
 
-    <link id="favIconPng" rel="icon" type="image/png" sizes="192x192" href="./icon-main-192.png?v=255">
-    <link id="appleTouchIconPng" rel="apple-touch-icon" sizes="192x192" href="./icon-main-maskable-192.png?v=255">
-    <link id="webManifestLink" rel="manifest" href="./manifest-main.json?v=255">
-    <link rel="stylesheet" href="./pea-tailwind.css?v=255">
+    <link id="favIconPng" rel="icon" type="image/png" sizes="192x192" href="./icon-main-192.png?v=257">
+    <link id="appleTouchIconPng" rel="apple-touch-icon" sizes="192x192" href="./icon-main-maskable-192.png?v=257">
+    <link id="webManifestLink" rel="manifest" href="./manifest-main.json?v=257">
+    <link rel="stylesheet" href="./pea-tailwind.css?v=257">
     <link href="https://fonts.googleapis.com/css2?family=Prompt:wght@300;400;500;600;700&display=swap" rel="stylesheet">
     <script src="https://cdn.jsdelivr.net/npm/sortablejs@1.15.6/Sortable.min.js"></script>
     <script src="https://cdn.jsdelivr.net/npm/chart.js@4.4.8/dist/chart.umd.min.js"></script>
@@ -305,10 +305,13 @@
                     <input type="password" id="loginPassword" placeholder="รหัสผ่านเข้าใช้งาน" class="w-full px-3.5 py-2.5 text-sm bg-slate-50 border border-slate-300 rounded-xl focus:outline-none" onkeydown="if(event.key==='Enter' && !event.isComposing){ event.preventDefault(); handleLogin(); }">
                     <button type="button" onclick="handleLogin()" class="w-full bg-[#9b4dca] hover:bg-[#833ab4] text-white font-semibold py-2.5 rounded-xl shadow-md transition duration-200 text-sm">เข้าสู่ระบบ</button>
                 </div>
-                <div class="pt-3 border-t border-slate-200 text-[11px] text-slate-500 space-y-1">
+                <div class="pt-3 border-t border-slate-200 text-[11px] text-slate-500 space-y-1.5">
                     <div class="font-semibold text-slate-600">เข้าสู่ระบบ Admin / ผู้ใช้งานทั่วไป</div>
                     <div>พบปัญหาติดต่อผู้ดูแลระบบ</div>
                     <div>Developed by SamSrikacha</div>
+                    <div class="pt-1.5">
+                        <button type="button" id="loginGasRescueBtn" onclick="if(typeof openAppsScriptStudioModal==='function') openAppsScriptStudioModal()" class="w-full bg-violet-50 hover:bg-violet-100 text-violet-800 border border-violet-300 font-bold py-2 px-3 rounded-xl text-xs transition flex items-center justify-center gap-1.5 shadow-sm">🔧 <span>ซ่อม / ซิงค์โค้ด Apps Script (เจ้าของระบบ)</span></button>
+                    </div>
                 </div>
             </div>
         </div>
@@ -896,19 +899,19 @@
 
     <!-- 📦 โหลด MQTT, IndexedDB Engine และโมดูลระบบตามลำดับ (สำหรับหน้าหลัก index.html) -->
     <script src="https://cdn.jsdelivr.net/npm/mqtt@5.3.4/dist/mqtt.min.js"></script>
-    <script src="pea-idb-store.js?v=255"></script>
-    <script src="shared-core.js?v=255"></script>
-    <script src="main-app.js?v=255"></script>
-    <script src="duty-roster.js?v=255"></script>
-    <script src="pm-calendar.js?v=255"></script>
-    <script src="scada-fault-locator.js?v=255"></script>
-    <script src="scada-tie-advisor.js?v=255"></script>
-    <script src="scada-safety-guard.js?v=255"></script>
-    <script src="scada-kyt-guard.js?v=255"></script>
-    <script src="pm-push.js?v=255"></script>
-    <script src="pea-live-voice-loader.js?v=255"></script>
-    <script src="pea-group-call.js?v=255"></script>
-    <script src="apps-script-sync.js?v=255"></script>
+    <script src="pea-idb-store.js?v=257"></script>
+    <script src="shared-core.js?v=257"></script>
+    <script src="main-app.js?v=257"></script>
+    <script src="duty-roster.js?v=257"></script>
+    <script src="pm-calendar.js?v=257"></script>
+    <script src="scada-fault-locator.js?v=257"></script>
+    <script src="scada-tie-advisor.js?v=257"></script>
+    <script src="scada-safety-guard.js?v=257"></script>
+    <script src="scada-kyt-guard.js?v=257"></script>
+    <script src="pm-push.js?v=257"></script>
+    <script src="pea-live-voice-loader.js?v=257"></script>
+    <script src="pea-group-call.js?v=257"></script>
+    <script src="apps-script-sync.js?v=257"></script>
 
     <!-- 🛡️ ระบบเฟดปิดหน้าเปิดตัวสายฟ้าสีทองอัตโนมัติ + ป้องกันลูกกลิ้งเมาส์เพี้ยน + ลงทะเบียน SW -->
     <script>
@@ -993,48 +996,52 @@
             window.addEventListener('DOMContentLoaded', attachSuggestFocusGuard);
             window.addEventListener('load', attachSuggestFocusGuard);
 
-            if ('serviceWorker' in navigator && !(window.PeaCore && window.PeaCore.isEmbeddedIframe) && /^https?:$/i.test(location.protocol)) {
-                const hadSwController = Boolean(navigator.serviceWorker.controller);
-                let isSwReloading = false;
+            try {
+                if (window.self === window.top && 'serviceWorker' in navigator && navigator.serviceWorker && !(window.PeaCore && window.PeaCore.isEmbeddedIframe) && /^https?:$/i.test(location.protocol)) {
+                    const hadSwController = Boolean(navigator.serviceWorker.controller);
+                    let isSwReloading = false;
 
-                navigator.serviceWorker.addEventListener('controllerchange', function() {
-                    if (!hadSwController || isSwReloading) return;
-                    const tag = (document.activeElement && document.activeElement.tagName) || '';
-                    const hasOpenModalOrDock = Boolean(document.querySelector(
-                        '#leftBrowserDock:not(.hidden), #stationModal:not(.hidden), #issueModal:not(.hidden), #tambonModal:not(.hidden), #apiKeyModal:not(.hidden), #meterLinkModal:not(.hidden), #backupModal:not(.hidden), #caModal:not(.hidden), #stripWordsModal:not(.hidden), #scadaCadImportModal:not(.hidden), #userManageModal:not(.hidden), #onlineUsersModal:not(.hidden), #pmCalendarModal:not(.hidden), #pmPlanFormModal:not(.hidden), #pmSimReturnFloatingBar:not(.hidden), #pmFallbackPromptModal:not(.hidden), #pmAlertPopupModal:not(.hidden), #pmPublicAnnounceModal:not(.hidden), #pmLiveRadarStatusModal:not(.hidden), #pmLineSummaryModal:not(.hidden), #pmLineShareReadyModal:not(.hidden), #pmAiKeyConfigModal:not(.hidden), #pmPhotoLightboxModal:not(.hidden), #peaLivePublicRadarModal:not(.hidden), #peaVoiceSubToolModal:not(.hidden), #peaVoiceExpandedCard:not(.hidden), #peaVoiceMiniStopBtn:not(.hidden), #peaVoiceScreenSharePreviewWrap:not(.hidden), #peaGroupCallModal:not(.hidden), #peaGroupCallFloatingBar:not(.hidden), #peaGroupCallRingBanner:not(.hidden), #peaGridSafetyModal:not(.hidden), #peaCriticalImpactAlertModal:not(.hidden), #peaSafetyMapPickBanner, #peaKytModal:not(.hidden), #peaDutyRosterModal:not(.hidden), #peaGasStudioModal:not(.hidden), #peaGasConfirmModal:not(.hidden)'
-                    )) || Boolean(window.__peaGroupCallState && (window.__peaGroupCallState.isOnline || window.__peaGroupCallState.inCall || window.__peaGroupCallState.isJoiningCall || window.__peaGroupCallState.isRinging));
-                    const hasUnsavedFormDraft = [
-                        'currA', 'currB', 'currC', 'currG', 'tab1QuickFaultAmpInput', 'tab1QuickFaultKmInput',
-                        'deviceInput', 'disconnectDeviceInput', 'reporterInput', 'gpsInput',
-                        'rawCustomerPasteInput', 'issueType', 'area', 'address', 'phone', 'gps'
-                    ].some(function(id) {
-                        const el = document.getElementById(id);
-                        return Boolean(el && el.value && el.value.trim() !== '');
-                    });
-                    const isTypingOrModal = ['INPUT', 'TEXTAREA', 'SELECT'].includes(tag) || hasOpenModalOrDock || hasUnsavedFormDraft;
-
-                    if (!isTypingOrModal) {
-                        isSwReloading = true;
-                        window.location.reload();
-                    } else if (!document.getElementById('swUpdateReadyBar')) {
-                        const bar = document.createElement('button');
-                        bar.type = 'button';
-                        bar.id = 'swUpdateReadyBar';
-                        bar.onclick = function() { isSwReloading = true; window.location.reload(); };
-                        bar.className = 'fixed top-3 left-1/2 -translate-x-1/2 z-[1600] bg-amber-500 hover:bg-amber-600 text-slate-950 font-extrabold text-xs px-4 py-2 rounded-full shadow-2xl border-2 border-white';
-                        bar.textContent = '⚡ มีอัปเดตเวอร์ชันใหม่ แตะเพื่อรีเฟรชหลังบันทึกงาน';
-                        document.body.appendChild(bar);
-                    }
-                });
-
-                window.addEventListener('load', function() {
-                    navigator.serviceWorker.register('./sw.js', { updateViaCache: 'none' }).then(function(reg) {
-                        document.addEventListener('visibilitychange', function() {
-                            if (document.visibilityState === 'visible') reg.update().catch(function() {});
+                    navigator.serviceWorker.addEventListener('controllerchange', function() {
+                        if (!hadSwController || isSwReloading) return;
+                        const tag = (document.activeElement && document.activeElement.tagName) || '';
+                        const hasOpenModalOrDock = Boolean(document.querySelector(
+                            '#leftBrowserDock:not(.hidden), #stationModal:not(.hidden), #issueModal:not(.hidden), #tambonModal:not(.hidden), #apiKeyModal:not(.hidden), #meterLinkModal:not(.hidden), #backupModal:not(.hidden), #caModal:not(.hidden), #stripWordsModal:not(.hidden), #scadaCadImportModal:not(.hidden), #userManageModal:not(.hidden), #onlineUsersModal:not(.hidden), #pmCalendarModal:not(.hidden), #pmPlanFormModal:not(.hidden), #pmSimReturnFloatingBar:not(.hidden), #pmFallbackPromptModal:not(.hidden), #pmAlertPopupModal:not(.hidden), #pmPublicAnnounceModal:not(.hidden), #pmLiveRadarStatusModal:not(.hidden), #pmLineSummaryModal:not(.hidden), #pmLineShareReadyModal:not(.hidden), #pmAiKeyConfigModal:not(.hidden), #pmPhotoLightboxModal:not(.hidden), #peaLivePublicRadarModal:not(.hidden), #peaVoiceSubToolModal:not(.hidden), #peaVoiceExpandedCard:not(.hidden), #peaVoiceMiniStopBtn:not(.hidden), #peaVoiceScreenSharePreviewWrap:not(.hidden), #peaGroupCallModal:not(.hidden), #peaGroupCallFloatingBar:not(.hidden), #peaGroupCallRingBanner:not(.hidden), #peaGridSafetyModal:not(.hidden), #peaCriticalImpactAlertModal:not(.hidden), #peaSafetyMapPickBanner, #peaKytModal:not(.hidden), #peaDutyRosterModal:not(.hidden), #peaGasStudioModal:not(.hidden), #peaGasConfirmModal:not(.hidden)'
+                        )) || Boolean(window.__peaGroupCallState && (window.__peaGroupCallState.isOnline || window.__peaGroupCallState.inCall || window.__peaGroupCallState.isJoiningCall || window.__peaGroupCallState.isRinging));
+                        const hasUnsavedFormDraft = [
+                            'currA', 'currB', 'currC', 'currG', 'tab1QuickFaultAmpInput', 'tab1QuickFaultKmInput',
+                            'deviceInput', 'disconnectDeviceInput', 'reporterInput', 'gpsInput',
+                            'rawCustomerPasteInput', 'issueType', 'area', 'address', 'phone', 'gps'
+                        ].some(function(id) {
+                            const el = document.getElementById(id);
+                            return Boolean(el && el.value && el.value.trim() !== '');
                         });
-                    }).catch(function() {});
-                });
-            }
+                        const isTypingOrModal = ['INPUT', 'TEXTAREA', 'SELECT'].includes(tag) || hasOpenModalOrDock || hasUnsavedFormDraft;
+
+                        if (!isTypingOrModal) {
+                            isSwReloading = true;
+                            window.location.reload();
+                        } else if (!document.getElementById('swUpdateReadyBar')) {
+                            const bar = document.createElement('button');
+                            bar.type = 'button';
+                            bar.id = 'swUpdateReadyBar';
+                            bar.onclick = function() { isSwReloading = true; window.location.reload(); };
+                            bar.className = 'fixed top-3 left-1/2 -translate-x-1/2 z-[1600] bg-amber-500 hover:bg-amber-600 text-slate-950 font-extrabold text-xs px-4 py-2 rounded-full shadow-2xl border-2 border-white';
+                            bar.textContent = '⚡ มีอัปเดตเวอร์ชันใหม่ แตะเพื่อรีเฟรชหลังบันทึกงาน';
+                            document.body.appendChild(bar);
+                        }
+                    });
+
+                    window.addEventListener('load', function() {
+                        try {
+                            navigator.serviceWorker.register('./sw.js', { updateViaCache: 'none' }).then(function(reg) {
+                                document.addEventListener('visibilitychange', function() {
+                                    if (document.visibilityState === 'visible') reg.update().catch(function() {});
+                                });
+                            }).catch(function() {});
+                        } catch (e) {}
+                    });
+                }
+            } catch (e) {}
         })();
     </script>
 </body>

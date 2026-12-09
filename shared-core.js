@@ -2149,7 +2149,7 @@
     function sendSafeFramePostMessage(msg) {
         const targetOrigin = getSafePostMessageTargetOrigin();
         try {
-            if (window.parent && window.parent !== window) window.parent.postMessage(msg, targetOrigin);
+            if (isEmbeddedIframe && window.parent && window.parent !== window) window.parent.postMessage(msg, targetOrigin);
             document.getElementById('leftBrowserIframe')?.contentWindow?.postMessage(msg, targetOrigin);
         } catch (e) {}
     }
@@ -4016,6 +4016,7 @@
 
         let data = null;
         let wasServerBusy = false;
+        let wasNodeAuthRequired = false;
 
         for (let attempt = 0; attempt < 3; attempt++) {
             try {
@@ -4025,6 +4026,13 @@
                     body: loginPayloadStr
                 });
                 const rawTxt = (await res.text()).trim();
+                const isAuthBlocked = res.status === 401 || res.status === 403 ||
+                    (rawTxt.startsWith('<') && /Access Denied|存取遭拒|ต้องมีสิทธิ์เข้าถึง|Authorization is required|权限/i.test(rawTxt));
+                if (isAuthBlocked) {
+                    wasNodeAuthRequired = true;
+                    wasServerBusy = false;
+                    break;
+                }
                 const isHttpBusy = [408, 429, 500, 502, 503, 504].includes(res.status);
                 if (!isHttpBusy && rawTxt && !rawTxt.startsWith('<')) {
                     const parsed = JSON.parse(rawTxt);
@@ -4048,16 +4056,18 @@
             }
         }
 
-        if (!data || wasServerBusy) {
+        if (!data || wasServerBusy || wasNodeAuthRequired) {
             const localFallback = await matchAccountLocally(normU, pwd, getParsedUserAccounts());
             if (!localFallback) {
                 return {
                     status: 'error',
                     busy: wasServerBusy,
                     authenticated: false,
-                    message: wasServerBusy
-                        ? '⏳ ขณะนี้มีผู้เข้าสู่ระบบพร้อมกันจำนวนมาก กรุณารอสักครู่แล้วกดเข้าสู่ระบบอีกครั้ง'
-                        : 'เซิร์ฟเวอร์หนาแน่นหรือไม่สามารถเชื่อมต่อได้ กรุณาลองใหม่อีกครั้ง'
+                    message: wasNodeAuthRequired
+                        ? '🔐 โหนด Apps Script รอการกดอนุญาตสิทธิ์ (หลังเปลี่ยนโปรเจกต์ GCP) — กดปุ่ม "🔧 ซ่อม / ซิงค์โค้ด Apps Script" บนหน้าล็อกอินเพื่ออัปเดตโค้ด แล้วเปิดหน้า Apps Script กดปุ่ม ▶️ เรียกใช้ > ตรวจสอบสิทธิ์ > ขั้นสูง > อนุญาต 1 ครั้งครับ'
+                        : (wasServerBusy
+                            ? '⏳ ขณะนี้มีผู้เข้าสู่ระบบพร้อมกันจำนวนมาก กรุณารอสักครู่แล้วกดเข้าสู่ระบบอีกครั้ง'
+                            : 'เซิร์ฟเวอร์หนาแน่นหรือไม่สามารถเชื่อมต่อได้ กรุณาลองใหม่อีกครั้ง')
                 };
             }
             data = { authenticated: true, user: localFallback };

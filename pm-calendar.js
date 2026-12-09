@@ -193,9 +193,11 @@
 
     let pmBroadcast = null;
     try { if ('BroadcastChannel' in window) pmBroadcast = new BroadcastChannel(PM_SYNC_CHANNEL); } catch (e) {}
-    if ('serviceWorker' in navigator) {
-        navigator.serviceWorker.getRegistrations().then(regs => regs.forEach(r => r.update())).catch(() => {});
-    }
+    try {
+        if (window.self === window.top && 'serviceWorker' in navigator && navigator.serviceWorker) {
+            navigator.serviceWorker.getRegistrations().then(regs => regs.forEach(r => r.update())).catch(() => {});
+        }
+    } catch (e) {}
     function safeEscHtml(str) {
         if (typeof window.escapeHtmlStr === 'function') return window.escapeHtmlStr(str);
         return String(str ?? '').replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;').replace(/'/g, '&#39;');
@@ -1364,7 +1366,7 @@
         const safeOrigin = (window.location.origin && window.location.origin !== 'null') ? window.location.origin : '*';
         try { pmBroadcast?.postMessage(pkt); } catch (e) {}
         try {
-            if (window.parent && window.parent !== window) window.parent.postMessage(pkt, safeOrigin);
+            if (Core?.isEmbeddedIframe && window.parent && window.parent !== window) window.parent.postMessage(pkt, safeOrigin);
             document.getElementById('leftBrowserIframe')?.contentWindow?.postMessage(pkt, safeOrigin);
         } catch (e) {}
     }

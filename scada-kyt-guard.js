@@ -702,7 +702,7 @@
         try {
             kytBroadcast?.postMessage({ type: 'KYT_LOGS_UPDATED', ts: Date.now() });
             const safeOrigin = window.location.origin && window.location.origin !== 'null' ? window.location.origin : '*';
-            if (window.parent && window.parent !== window) {
+            if (window.PeaCore?.isEmbeddedIframe && window.parent && window.parent !== window) {
                 window.parent.postMessage({ type: 'KYT_LOGS_UPDATED', ts: Date.now() }, safeOrigin);
             }
             const leftFrame = document.getElementById('leftBrowserIframe');

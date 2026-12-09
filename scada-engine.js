@@ -6077,7 +6077,7 @@
         const pkt = { type: 'SCADA_FILL_FAULT_FORM', fieldRole, code, feeder: liveFd, gps: `https://www.google.com/maps?q=${Number(pin.lat).toFixed(6)},${Number(pin.lon).toFixed(6)}`, ts: Date.now() };
         const safeOrigin = (window.location.origin && window.location.origin !== 'null') ? window.location.origin : '*';
         try {
-            if (window.parent && window.parent !== window) window.parent.postMessage(pkt, safeOrigin);
+            if (Core?.isEmbeddedIframe && window.parent && window.parent !== window) window.parent.postMessage(pkt, safeOrigin);
             if (window.opener && !window.opener.closed) window.opener.postMessage(pkt, safeOrigin);
             scadaBroadcast?.postMessage(pkt);
             localStorage.setItem('elec_scada_form_bridge_pkt', JSON.stringify(pkt));

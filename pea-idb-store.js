@@ -119,6 +119,85 @@
         elec_duty_roster_schedules_v1: '{}'
     };
 
+    // 🛡️ เกราะป้องกัน SecurityError กรณีรันใน Cross-Origin Iframe ที่บล็อก 3rd-Party Storage (เช่น AI Studio Preview บนมือถือ)
+    (function ensureCrossOriginStorageFallback() {
+        const nativeProtoGet = Storage.prototype.getItem;
+        const nativeProtoSet = Storage.prototype.setItem;
+        const nativeProtoRem = Storage.prototype.removeItem;
+        const nativeProtoClr = Storage.prototype.clear;
+        const nativeProtoKey = Storage.prototype.key;
+
+        let localOk = false;
+        let sessionOk = false;
+        try {
+            const ls = window.localStorage;
+            if (ls) { nativeProtoGet.call(ls, '__pea_probe__'); localOk = true; }
+        } catch (e) {}
+        try {
+            const ss = window.sessionStorage;
+            if (ss) { nativeProtoGet.call(ss, '__pea_probe__'); sessionOk = true; }
+        } catch (e) {}
+
+        try { void navigator.serviceWorker; } catch (e) {
+            try { Object.defineProperty(navigator, 'serviceWorker', { get: () => undefined, configurable: true }); } catch (e2) {}
+        }
+        try { void window.indexedDB; } catch (e) {
+            try { Object.defineProperty(window, 'indexedDB', { get: () => null, configurable: true }); } catch (e2) {}
+        }
+        try { void window.caches; } catch (e) {
+            try { Object.defineProperty(window, 'caches', { get: () => undefined, configurable: true }); } catch (e2) {}
+        }
+
+        if (localOk && sessionOk) return;
+
+        const memStores = new WeakMap();
+        function createMemStorage() {
+            const map = new Map();
+            const inst = Object.create(Storage.prototype);
+            Object.defineProperty(inst, 'length', {
+                get() { return map.size; },
+                configurable: true
+            });
+            memStores.set(inst, map);
+            return inst;
+        }
+
+        Storage.prototype.getItem = function (k) {
+            const m = memStores.get(this);
+            if (m) return m.has(String(k)) ? m.get(String(k)) : null;
+            return nativeProtoGet.call(this, k);
+        };
+        Storage.prototype.setItem = function (k, v) {
+            const m = memStores.get(this);
+            if (m) { m.set(String(k), String(v)); return; }
+            return nativeProtoSet.call(this, k, v);
+        };
+        Storage.prototype.removeItem = function (k) {
+            const m = memStores.get(this);
+            if (m) { m.delete(String(k)); return; }
+            return nativeProtoRem.call(this, k);
+        };
+        Storage.prototype.clear = function () {
+            const m = memStores.get(this);
+            if (m) { m.clear(); return; }
+            return nativeProtoClr.call(this);
+        };
+        Storage.prototype.key = function (idx) {
+            const m = memStores.get(this);
+            if (m) return Array.from(m.keys())[Number(idx) || 0] ?? null;
+            return nativeProtoKey.call(this, idx);
+        };
+
+        if (!localOk) {
+            const memLocal = createMemStorage();
+            try { Object.defineProperty(window, 'localStorage', { get: () => memLocal, configurable: true }); } catch (e) {}
+        }
+        if (!sessionOk) {
+            const memSession = createMemStorage();
+            try { Object.defineProperty(window, 'sessionStorage', { get: () => memSession, configurable: true }); } catch (e) {}
+        }
+    })();
+
     const rawGet = Storage.prototype.getItem;
     const rawSet = Storage.prototype.setItem;
     const rawRem = Storage.prototype.removeItem;
@@ -334,7 +413,9 @@
         if (dbInst) return Promise.resolve(dbInst);
         if (idbUnavailable) return Promise.resolve(null);
         if (dbOpenPromise) return dbOpenPromise;
-        if (!('indexedDB' in window)) {
+        let hasIdbApi = false;
+        try { hasIdbApi = Boolean('indexedDB' in window && window.indexedDB); } catch (e) { hasIdbApi = false; }
+        if (!hasIdbApi) {
             idbUnavailable = true;
             return Promise.resolve(null);
         }

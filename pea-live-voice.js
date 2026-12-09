@@ -207,21 +207,23 @@
     let screenShareLastDataUrl = '';
     let pendingScreenSharePromptAfterConnect = false;
 
-    if ('serviceWorker' in navigator) {
-        navigator.serviceWorker.addEventListener('controllerchange', (ev) => {
-            if (!isUserSessionActive && !isLiveConnecting) return;
-            ev.stopImmediatePropagation();
-            if (!document.getElementById('swUpdateReadyBar')) {
-                const bar = document.createElement('button');
-                bar.type = 'button';
-                bar.id = 'swUpdateReadyBar';
-                bar.onclick = function () { stopPeaLiveVoiceSession(true); window.location.reload(); };
-                bar.className = 'fixed top-3 left-1/2 -translate-x-1/2 z-[1600] bg-amber-500 hover:bg-amber-600 text-slate-950 font-extrabold text-xs px-4 py-2 rounded-full shadow-2xl border-2 border-white';
-                bar.textContent = '⚡ มีอัปเดตเวอร์ชันใหม่ แตะเพื่อรีเฟรชหลังจบการสนทนา';
-                document.body.appendChild(bar);
-            }
-        }, true);
-    }
+    try {
+        if (window.self === window.top && 'serviceWorker' in navigator && navigator.serviceWorker) {
+            navigator.serviceWorker.addEventListener('controllerchange', (ev) => {
+                if (!isUserSessionActive && !isLiveConnecting) return;
+                ev.stopImmediatePropagation();
+                if (!document.getElementById('swUpdateReadyBar')) {
+                    const bar = document.createElement('button');
+                    bar.type = 'button';
+                    bar.id = 'swUpdateReadyBar';
+                    bar.onclick = function () { stopPeaLiveVoiceSession(true); window.location.reload(); };
+                    bar.className = 'fixed top-3 left-1/2 -translate-x-1/2 z-[1600] bg-amber-500 hover:bg-amber-600 text-slate-950 font-extrabold text-xs px-4 py-2 rounded-full shadow-2xl border-2 border-white';
+                    bar.textContent = '⚡ มีอัปเดตเวอร์ชันใหม่ แตะเพื่อรีเฟรชหลังจบการสนทนา';
+                    document.body.appendChild(bar);
+                }
+            }, true);
+        }
+    } catch (e) {}
 
     // ========================================================================
     // 0. ระบบป้องกันหน้าจอมือถือดับขณะคุยสด (Screen Wake Lock + Mobile Fallback)

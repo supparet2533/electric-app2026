@@ -493,6 +493,14 @@
         return logged && role === 'admin';
     }
 
+    function canAccessAppsScriptStudio() {
+        const Core = window.PeaCore;
+        const logged = (Core ? Core.rawStorageGet('elec_app_logged_in') : localStorage.getItem('elec_app_logged_in')) === 'true';
+        if (!logged) return true;
+        const role = (Core ? Core.rawStorageGet('elec_app_current_role') : localStorage.getItem('elec_app_current_role')) || '';
+        return role === 'admin';
+    }
+
     function loadSavedNodesList() {
         try {
             const raw = localStorage.getItem(SAVED_NODES_STORAGE_KEY);
@@ -548,7 +556,17 @@
 
         const existingNamed = appMod.getApps().find((a) => a.name === FIREBASE_NAMED_APP);
         const namedApp = existingNamed || appMod.initializeApp(cfg, FIREBASE_NAMED_APP);
-        const auth = authMod.getAuth(namedApp);
+        let auth;
+        try {
+            auth = existingNamed
+                ? authMod.getAuth(namedApp)
+                : authMod.initializeAuth(namedApp, {
+                    persistence: authMod.inMemoryPersistence,
+                    popupRedirectResolver: authMod.browserPopupRedirectResolver
+                });
+        } catch (e) {
+            auth = authMod.getAuth(namedApp);
+        }
         const provider = new authMod.GoogleAuthProvider();
         SCOPES.forEach((sc) => provider.addScope(sc));
         provider.setCustomParameters({ prompt: 'select_account' });
@@ -1333,7 +1351,8 @@
             await pullAndAuditRemoteProject();
             setApiStatusFeedback(
                 'ok',
-                `🎉 อัปเดต Code.gs (v6.9.4) และ PushAlerts.gs (v2.2) ขึ้นโปรเจกต์ "${plan.projectTitle}" สำเร็จ 100% โดยไม่มีโค้ดแหว่ง!${deploySummary}`
+                `🎉 อัปเดต Code.gs (v6.9.4) และ PushAlerts.gs (v2.2) ขึ้นโปรเจกต์ "${plan.projectTitle}" สำเร็จ 100% โดยไม่มีโค้ดแหว่ง!${deploySummary}`,
+                `<div class="mt-1.5 pt-1.5 border-t border-emerald-200 text-[11px] text-emerald-950 bg-white/80 rounded-lg p-2">💡 <b>กรณีเพิ่งเปลี่ยนหมายเลขโปรเจกต์ GCP ครั้งแรกและยังล็อกอินหน้าเว็บไม่ได้:</b> ให้เปิดหน้าโปรเจกต์ใน <code>script.google.com</code> เมนูซ้าย <b>&lt; &gt; เครื่องมือแก้ไข</b> กดปุ่ม <b>▶️ เรียกใช้ (Run)</b> ด้านบน 1 ครั้ง ➔ กด <b>ตรวจสอบสิทธิ์ ➔ ขั้นสูง ➔ ไปที่ Sam Srikacha's Apps ➔ อนุญาต</b> เพียงครั้งเดียว ลิงก์ Web App (/exec) จะกลับมาล็อกอินได้ทันทีครับ</div>`
             );
         } catch (err) {
             setApiStatusFeedback(
@@ -1477,6 +1496,10 @@
 
                     <div id="peaGasStatusFeedbackBox" class="hidden"></div>
                     <div id="peaGasRemoteAuditBox" class="hidden"></div>
+
+                    <div class="rounded-xl border border-amber-200 bg-amber-50/80 p-3 text-[11px] text-amber-950 leading-relaxed">
+                        <b>🔑 สำคัญหลังผูกหมายเลขโปรเจกต์ GCP (${GCP_PROJECT_NUMBER}) ครั้งแรก:</b> หลังอัปเดตโค้ดเสร็จ ให้เปิดหน้าโปรเจกต์ใน <code>script.google.com</code> ไปที่เมนู <b>&lt; &gt; เครื่องมือแก้ไข</b> แล้วกดปุ่ม <b>▶️ เรียกใช้ (Run)</b> ด้านบน 1 ครั้ง ➔ กด <b>ตรวจสอบสิทธิ์ ➔ ขั้นสูง ➔ ไปที่ Sam Srikacha's Apps (ไม่ปลอดภัย) ➔ อนุญาต</b> เพียงครั้งเดียว เพื่อให้ Google เปิดสิทธิ์รัน Web App (/exec) ภายใต้โปรเจกต์ใหม่และกลับมาล็อกอินได้ทันที
+                    </div>
                 </div>
 
                 <div class="px-4 py-2.5 border-t bg-white flex flex-wrap items-center justify-between gap-2 text-[11px] text-slate-500">
@@ -1489,7 +1512,7 @@
     }
 
     async function openAppsScriptStudioModal() {
-        if (!isCurrentAdminUser()) {
+        if (!canAccessAppsScriptStudio()) {
             if (typeof window.showCustomAlert === 'function') {
                 window.showCustomAlert('⛔ เฉพาะผู้ดูแลระบบ (Admin) เท่านั้นที่สามารถจัดการโค้ด Google Apps Script ได้', '🔒 จำกัดสิทธิ์การเข้าถึง');
             }
@@ -1516,7 +1539,7 @@
             if (!Array.isArray(keys)) return;
             if (keys.includes('elec_app_logged_in') || keys.includes('elec_app_current_role')) {
                 syncAdminGasHeaderButtonVisibility();
-                if (!isCurrentAdminUser()) {
+                if (!canAccessAppsScriptStudio()) {
                     closeAppsScriptStudioModal();
                     if (cachedAccessToken) handleGoogleOAuthLogout();
                 }
@@ -1525,7 +1548,7 @@
         window.addEventListener('storage', (e) => {
             if (!e.key || e.key === 'elec_app_logged_in' || e.key === 'elec_app_current_role') {
                 syncAdminGasHeaderButtonVisibility();
-                if (!isCurrentAdminUser()) {
+                if (!canAccessAppsScriptStudio()) {
                     closeAppsScriptStudioModal();
                     if (cachedAccessToken) handleGoogleOAuthLogout();
                 }
