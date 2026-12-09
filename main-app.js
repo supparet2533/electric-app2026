@@ -118,6 +118,9 @@
     const PM_LOC_PREFIX = '__PM_SCHEDULE__';
     const CALIB_LOC_PREFIX = '__FAULT_CALIB__';
     const JOB_RESET_META_PREFIX = Core?.JOB_RESET_META_PREFIX || '__JOB_RESET_META__';
+    const DUTY_ROSTER_LOC_PREFIX = '__SYSTEM_DUTY_ROSTER__';
+    const GRID_SAFETY_LOC_PREFIX = '__GRID_SAFETY_V1__';
+    const KYT_LOC_PREFIX = '__KYT_ZERO_ACCIDENT__';
 
     function isMainSysRegistryLoc(k, loc) {
         return !k ||
@@ -125,6 +128,9 @@
                String(k).startsWith(PM_LOC_PREFIX) ||
                String(k).startsWith(CALIB_LOC_PREFIX) ||
                String(k).startsWith(JOB_RESET_META_PREFIX) ||
+               String(k).startsWith(DUTY_ROSTER_LOC_PREFIX) ||
+               String(k).startsWith(GRID_SAFETY_LOC_PREFIX) ||
+               String(k).startsWith(KYT_LOC_PREFIX) ||
                Boolean(loc && loc.isSystemRegistry);
     }
 
@@ -5103,6 +5109,12 @@
                 if ((normGrp(k.slice(JOB_RESET_META_PREFIX.length) || v.group) || 'กฟส.บึง') === cleanBr) out[k] = v;
                 return;
             }
+            for (const sysPfx of [DUTY_ROSTER_LOC_PREFIX, GRID_SAFETY_LOC_PREFIX, KYT_LOC_PREFIX]) {
+                if (String(k).startsWith(sysPfx)) {
+                    if ((normGrp(String(k).slice(sysPfx.length) || v.group) || 'กฟส.บึง') === cleanBr) out[k] = v;
+                    return;
+                }
+            }
             const uGrp = normGrp(v.group || getUserGroupName(k) || getUserGroupName(v.username) || '');
             if (uGrp === cleanBr) out[k] = v;
         });
@@ -5573,6 +5585,8 @@
                 elec_closed_jobs_registry: Core.rawStorageGet('elec_closed_jobs_registry') || '{}',
                 overdue_ca_list: Core.rawStorageGet('overdue_ca_list') || '[]',
                 elec_pm_calendar_plans_v1: Core.rawStorageGet('elec_pm_calendar_plans_v1') || '[]',
+                elec_duty_roster_schedules_v1: Core.rawStorageGet('elec_duty_roster_schedules_v1') || '{}',
+                elec_grid_safety_registry_v1: Core.rawStorageGet('elec_grid_safety_registry_v1') || '[]',
                 elec_pea_material_catalog_v1: Core.rawStorageGet('elec_pea_material_catalog_v1') || '',
                 stationList_custom: JSON.stringify(stationsList),
                 tambonCoordinates_custom: JSON.stringify(targetTambonCoordinates),
@@ -5625,6 +5639,9 @@
             elec_deleted_labeled_places_map: JSON.parse(Core.rawStorageGet('elec_deleted_labeled_places_map') || '{}'),
             elec_deleted_equip_audit_logs: JSON.parse(Core.rawStorageGet('elec_deleted_equip_audit_logs') || '[]'),
             elec_pm_calendar_plans_v1: JSON.parse(Core.rawStorageGet('elec_pm_calendar_plans_v1') || '[]'),
+            elec_duty_roster_schedules_v1: JSON.parse(Core.rawStorageGet('elec_duty_roster_schedules_v1') || '{}'),
+            elec_grid_safety_registry_v1: JSON.parse(Core.rawStorageGet('elec_grid_safety_registry_v1') || '[]'),
+            elec_kyt_zero_accident_logs_v1: JSON.parse(Core.rawStorageGet('elec_kyt_zero_accident_logs_v1') || '[]'),
             elec_pea_material_catalog_v1: parsedMatCat,
             elec_paste_strip_words: stripWordsList,
             elec_paste_strip_rules: stripRules,
@@ -5632,7 +5649,7 @@
             fuse_multiplier: Core.rawStorageGet('fuse_multiplier') || '1.5',
             meter_form_link: getConfiguredMeterFormBaseUrl()
         };
-        const blobUrl = URL.createObjectURL(new Blob([JSON.stringify({ version: '6.9.1', exportDate: new Date().toISOString(), data }, null, 2)], { type: 'application/json;charset=utf-8' }));
+        const blobUrl = URL.createObjectURL(new Blob([JSON.stringify({ version: '6.9.2', exportDate: new Date().toISOString(), data }, null, 2)], { type: 'application/json;charset=utf-8' }));
         const a = document.createElement('a'); a.href = blobUrl; a.download = `Electrical_Tools_Backup_${formatEpochToBkkIsoDate(Date.now())}.json`;
         document.body.appendChild(a); a.click(); a.remove();
         setTimeout(() => { try { URL.revokeObjectURL(blobUrl); } catch (e) {} }, 3000);
@@ -5687,6 +5704,44 @@
             localStorage.setItem('elec_tech_locations_map', JSON.stringify(locMap));
             rawMap.elec_pm_calendar_plans_v1 = isStringValues ? JSON.stringify(pmPlans) : pmPlans;
         }
+
+        const dutyRosters = parseVal(rawMap.elec_duty_roster_schedules_v1);
+        if (dutyRosters && typeof dutyRosters === 'object' && !Array.isArray(dutyRosters)) {
+            const locMap = getTechLocationsMap();
+            let locChanged = false;
+            Object.entries(dutyRosters).forEach(([branchName, branchRoster]) => {
+                if (!branchName || !branchRoster || typeof branchRoster !== 'object') return;
+                const safeGrp = normGrp(branchName) || branchName;
+                branchRoster.updatedAt = nowIso;
+                const shardKey = DUTY_ROSTER_LOC_PREFIX + safeGrp;
+                const sortedDates = Object.keys(branchRoster.days || {}).sort().slice(-120);
+                const compactDays = {};
+                sortedDates.forEach(dt => { compactDays[dt] = branchRoster.days[dt]; });
+                locMap[shardKey] = {
+                    ...(locMap[shardKey] || {}),
+                    name: shardKey,
+                    username: '',
+                    group: safeGrp,
+                    isSystemRegistry: true,
+                    isSystemShard: true,
+                    isOnline: false,
+                    gpsDisabled: true,
+                    lat: null,
+                    lon: null,
+                    lastSeenAt: nowIso,
+                    updatedAt: nowIso,
+                    recordsJson: JSON.stringify({
+                        phoneStatus: branchRoster.phoneStatus || 'เบอร์แจ้งไฟฟ้าขัดข้องใช้งานได้ปกติ',
+                        radioStatus: branchRoster.radioStatus || 'วิทยุสื่อสาร ใช้งานได้ปกติ',
+                        updatedAt: nowIso,
+                        days: compactDays
+                    })
+                };
+                locChanged = true;
+            });
+            if (locChanged) localStorage.setItem('elec_tech_locations_map', JSON.stringify(locMap));
+            rawMap.elec_duty_roster_schedules_v1 = isStringValues ? JSON.stringify(dutyRosters) : dutyRosters;
+        }
     }
 
     function importBackupJson(event) {
@@ -5699,7 +5754,7 @@
                 showCustomConfirm('⚠️ ยืนยันการกู้คืนข้อมูลทับข้อมูลปัจจุบันหรือไม่?', async () => {
                     if (d.overdue_ca_list === undefined && d.elec_ca_overdue_list !== undefined) d.overdue_ca_list = d.elec_ca_overdue_list;
                     reviveRestoredBackupRecords(d, false);
-                    const jsonKeys = ['elec_deleted_labeled_places_map', 'elec_labeled_places_list', 'elec_deleted_equip_audit_logs', 'elec_pm_calendar_plans_v1', 'elec_pea_material_catalog_v1', 'elec_closed_jobs_registry', 'fault_reports_all', 'elecReportsComplete_all', 'overdue_ca_list', 'stationList_custom', 'tambonCoordinates_custom', 'issueList_custom', 'elec_paste_strip_words', 'elec_paste_strip_rules'];
+                    const jsonKeys = ['elec_deleted_labeled_places_map', 'elec_labeled_places_list', 'elec_deleted_equip_audit_logs', 'elec_pm_calendar_plans_v1', 'elec_duty_roster_schedules_v1', 'elec_grid_safety_registry_v1', 'elec_kyt_zero_accident_logs_v1', 'elec_pea_material_catalog_v1', 'elec_closed_jobs_registry', 'fault_reports_all', 'elecReportsComplete_all', 'overdue_ca_list', 'stationList_custom', 'tambonCoordinates_custom', 'issueList_custom', 'elec_paste_strip_words', 'elec_paste_strip_rules'];
                     jsonKeys.forEach(k => {
                         if (d[k] === undefined) return;
                         if (k === 'elec_pea_material_catalog_v1' && (d[k] === null || d[k] === '')) {
