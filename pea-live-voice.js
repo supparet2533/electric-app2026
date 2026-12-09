@@ -1580,6 +1580,9 @@
         const pmCalendarDoc = findVisibleModalDoc('pmCalendarModal');
         const switchingPlanDoc = findVisibleModalDoc('scadaSimPlanModal');
         const equipPinDoc = findVisibleModalDoc('scadaNodeConfigModal') || findVisibleModalDoc('equipPinModal');
+        const dutyRosterDoc = findVisibleModalDoc('peaDutyRosterModal');
+        const gridSafetyDoc = findVisibleModalDoc('peaGridSafetyModal') || findVisibleModalDoc('peaCriticalImpactAlertModal');
+        const kytGuardDoc = findVisibleModalDoc('peaKytModal');
 
         let activeMainTabId = 'tab1';
         if (!acc.isTechPage) {
@@ -1701,6 +1704,24 @@
                 screenLabelTh: 'หน้าต่างตั้งค่าหมุดอุปกรณ์และสวิตช์ผังสายส่ง SCADA',
                 shortBadgeTh: '📍 ตั้งค่าหมุด SCADA'
             };
+        } else if (dutyRosterDoc) {
+            classified = {
+                screenId: 'duty_roster_modal',
+                screenLabelTh: 'หน้าต่างจัดการตารางเวรแก้กระแสไฟฟ้าขัดข้องและนำเข้าไฟล์ PDF / Excel ด้วย AI',
+                shortBadgeTh: '📃 จัดการตารางเวร'
+            };
+        } else if (gridSafetyDoc) {
+            classified = {
+                screenId: 'grid_safety_modal',
+                screenLabelTh: 'หน้าต่างระบบเฝ้าระวังผู้ใช้ไฟวิกฤต (Life-Support) และจุดขนานไฟ Solar / DG Backfeed',
+                shortBadgeTh: '🛡️ เฝ้าระวังวิกฤต & Solar'
+            };
+        } else if (kytGuardDoc) {
+            classified = {
+                screenId: 'kyt_guard_modal',
+                screenLabelTh: 'หน้าต่างระบบ KYT 30 วินาที และตรวจอุปกรณ์ความปลอดภัย PPE ด้วย AI ก่อนปฏิบัติงาน',
+                shortBadgeTh: '🦺 KYT & AI ตรวจ PPE'
+            };
         } else if (acc.isTechPage) {
             classified = classifyFieldOrScada(false);
         } else if (isLeftDockOpen) {
@@ -1726,7 +1747,7 @@
             if (activeMainTabId === 'tab2') {
                 classified = {
                     screenId: 'outage_form',
-                    screenLabelTh: 'แท็บ 2 ฟอร์มรับแจ้งกระแสไฟฟ้าขัดข้อง ผู้ช่วย AI และตรวจเลข CA 12 หลัก',
+                    screenLabelTh: 'แท็บ 2 ฟอร์มรับแจ้งกระแสไฟฟ้าขัดข้อง ตารางเวรประจำกะ และตรวจเลข CA 12 หลัก',
                     shortBadgeTh: '📞 แท็บ 2 รับแจ้งไฟดับ'
                 };
             } else if (activeMainTabId === 'tab3') {
@@ -1761,16 +1782,22 @@
                 if (wth) highlights.push(`สภาพอากาศ: ${wth}`);
             } else if (classified.screenId === 'outage_form') {
                 const jNo = readCleanTextSnippet(document, '#jobNo', 20);
+                const shVal = readCleanTextSnippet(document, '#shift', 10);
                 const issTxt = readCleanTextSnippet(document, '#issueType', 50);
                 const locTxt = readCleanTextSnippet(document, '#area, #address', 60);
                 const caWarnEl = document.getElementById('caOverdueBanner');
                 if (jNo) highlights.push(`งานที่: ${jNo}`);
+                if (shVal) highlights.push(`กะปฏิบัติงาน: กะ ${shVal}`);
                 if (issTxt) highlights.push(`อาการ: ${issTxt}`);
                 if (locTxt) highlights.push(`สถานที่แจ้งเหตุ: ${locTxt}`);
                 if (caWarnEl && isDomElementVisibleNow(caWarnEl)) {
                     const warnTxt = readCleanTextSnippet(document, '#caOverdueText', 90);
                     if (warnTxt) highlights.push(`แจ้งเตือน CA ค้างชำระ: ${warnTxt}`);
                 }
+            } else if (classified.screenId === 'duty_roster_modal') {
+                const mDoc = dutyRosterDoc || document;
+                const hdrTxt = readCleanTextSnippet(mDoc, '#peaDutyRosterModalTitle', 90);
+                if (hdrTxt) highlights.push(`หัวข้อตารางเวร: ${hdrTxt}`);
             } else if (classified.screenId === 'tech_inspect_modal') {
                 const mDoc = techInspectDoc || document;
                 const sumTxt = readCleanTextSnippet(mDoc, '#modalJobSummary', 90);
@@ -3063,7 +3090,7 @@
             window.switchTab?.('tab2');
             runGuidedAutoScrollSequence(window, [
                 { topZero: true, delayMs: 80 },
-                { selector: '#geminiChatbot', delayMs: 1200, block: 'center' },
+                { selector: '#peaDutyRosterCard', delayMs: 1200, block: 'center' },
                 { selector: '#autoFillCustomerContainer', delayMs: 3800, block: 'center' },
                 { selector: '#sortable-tab2', delayMs: 6500, block: 'center' },
                 { selector: '#historyListOutage', delayMs: 9200, block: 'center' },
@@ -3075,7 +3102,7 @@
                 tab: 'tab2',
                 userRole: acc.role,
                 summary: collectBranchLiveSummary(),
-                note: 'เปิดแท็บ 2 รับแจ้งไฟฟ้าขัดข้อง พร้อมเลื่อนพาชมผู้ช่วย AI สรุปอาการ ช่องวางข้อมูลตรวจจับเลข CA 12 หลักค้างจ่ายอัตโนมัติ และประวัติรับแจ้ง' + viewerHint
+                note: 'เปิดแท็บ 2 รับแจ้งไฟฟ้าขัดข้อง พร้อมเลื่อนพาชมตารางเวรแก้กระแสไฟฟ้าขัดข้องประจำกะ ช่องวางข้อมูลตรวจจับเลข CA 12 หลักค้างจ่ายอัตโนมัติ และประวัติรับแจ้ง' + viewerHint
             };
         }
 
@@ -6420,7 +6447,7 @@
         // ค้นหาคอนเทนเนอร์หลักที่เปิดอยู่บนสุด (Modal ที่เปิดอยู่ทั้งบนหน้าหลักหรือใน iframe หรือ แท็บปัจจุบัน)
         let activeRoot = inspectDoc.body;
         const priorityModalIds = [
-            'peaCriticalImpactAlertModal', 'peaKytModal', 'peaGridSafetyModal',
+            'peaCriticalImpactAlertModal', 'peaKytModal', 'peaGridSafetyModal', 'peaDutyRosterModal',
             'pmLiveRadarStatusModal', 'pmLineSummaryModal', 'pmPublicAnnounceModal',
             'pmAlertPopupModal', 'pmPlanFormModal', 'pmCalendarModal',
             'scadaLotoPromptModal', 'scadaSimPlanModal', 'scadaNodeConfigModal', 'equipPinModal',
@@ -9393,6 +9420,7 @@
         '#peaGridSafetyModal',
         '#peaCriticalImpactAlertModal',
         '#peaKytModal',
+        '#peaDutyRosterModal',
         '#customAlertModal',
         '#customConfirmModal',
         '#customPromptModal'
