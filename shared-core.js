@@ -33,6 +33,9 @@
     const PM_LOC_PREFIX = '__PM_SCHEDULE__';
     const CALIB_LOC_PREFIX = '__FAULT_CALIB__';
     const JOB_RESET_META_PREFIX = '__JOB_RESET_META__';
+    const DUTY_ROSTER_LOC_PREFIX = '__SYSTEM_DUTY_ROSTER__';
+    const GRID_SAFETY_LOC_PREFIX = '__GRID_SAFETY_V1__';
+    const KYT_LOC_PREFIX = '__KYT_ZERO_ACCIDENT__';
     const MQTT_SECRET_STORAGE_KEY = 'elec_mqtt_secret_key';
 
     function mqttTopicFilterMatches(filter, topic) {
@@ -509,6 +512,9 @@
                s.startsWith(PM_LOC_PREFIX) ||
                s.startsWith(CALIB_LOC_PREFIX) ||
                s.startsWith(JOB_RESET_META_PREFIX) ||
+               s.startsWith(DUTY_ROSTER_LOC_PREFIX) ||
+               s.startsWith(GRID_SAFETY_LOC_PREFIX) ||
+               s.startsWith(KYT_LOC_PREFIX) ||
                Boolean(itemObj && itemObj.isSystemRegistry);
     }
 
@@ -1438,6 +1444,9 @@
         if (s.startsWith(PM_LOC_PREFIX)) return normalizePeaGroupName(s.slice(PM_LOC_PREFIX.length) || v?.group);
         if (s.startsWith(CALIB_LOC_PREFIX)) return normalizePeaGroupName(s.slice(CALIB_LOC_PREFIX.length) || v?.group);
         if (s.startsWith(JOB_RESET_META_PREFIX)) return normalizePeaGroupName(s.slice(JOB_RESET_META_PREFIX.length) || v?.group);
+        if (s.startsWith(DUTY_ROSTER_LOC_PREFIX)) return normalizePeaGroupName(s.slice(DUTY_ROSTER_LOC_PREFIX.length) || v?.group);
+        if (s.startsWith(GRID_SAFETY_LOC_PREFIX)) return normalizePeaGroupName(s.slice(GRID_SAFETY_LOC_PREFIX.length) || v?.group);
+        if (s.startsWith(KYT_LOC_PREFIX)) return normalizePeaGroupName(s.slice(KYT_LOC_PREFIX.length) || v?.group);
         const directGrp = normalizePeaGroupName(v?.group || getUserGroupName(s) || getUserGroupName(v?.username));
         if (directGrp) return directGrp;
 
@@ -1965,8 +1974,13 @@
                 localMap[uKey] = { ...lItem, activeEquipNav: cItem.activeEquipNav, updatedAt: cItem.updatedAt || lItem.updatedAt };
             }
         });
-        localStorage.setItem('elec_tech_locations_map', JSON.stringify(localMap));
+        const prevLocStr = rawStorageGet('elec_tech_locations_map') || '';
+        const nextLocStr = JSON.stringify(localMap);
+        localStorage.setItem('elec_tech_locations_map', nextLocStr);
         resetMetasToApply.forEach(rm => applyJobResetMetaToLocalStorage(rm));
+        if (!isApplyingRemotePacket && nextLocStr !== prevLocStr) {
+            scheduleRealtimeRefresh('elec_tech_locations_map');
+        }
     }
 
     function cleanReopenedAndCancelledJobsInStorage() {
