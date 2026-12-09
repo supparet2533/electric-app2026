@@ -10,7 +10,9 @@
     const TECH_LOC_MAP_KEY = 'elec_tech_locations_map';
     const CLOUD_SHARD_PREFIX = '__SYSTEM_DUTY_ROSTER__';
     const BROADCAST_CHANNEL_NAME = 'pea_duty_roster_sync_v1';
-    const SHARED_GROUP_AI_KEY_PREFIX = 'elec_shared_group_ai_key_v1_';
+    const SHARED_GROUP_AI_KEY_PREFIX = 'elec_pm_ai_vision_key_v1__';
+    const LEGACY_SHARED_GROUP_AI_KEY_PREFIX = 'elec_shared_group_ai_key_v1_';
+    const STATIC_HOST_ROSTER_AI_MODELS = ['gemini-4-hydrogen', 'gemini-3.1-flash-lite'];
 
     const DEFAULT_PHONE_STATUS = 'เบอร์แจ้งไฟฟ้าขัดข้องใช้งานได้ปกติ';
     const DEFAULT_RADIO_STATUS = 'วิทยุสื่อสาร ใช้งานได้ปกติ';
@@ -881,8 +883,50 @@
         return localBranch;
     }
 
+    function resolveSharedBranchAiKeyFromMap(entriesMap, activeBranch) {
+        const sanitizeKey = (v) => {
+            const cleaned = String(v || '').replace(/[^\x21-\x7E]/g, '').trim();
+            return cleaned.length >= 20 && cleaned.length <= 200 ? cleaned : '';
+        };
+        const store = entriesMap && typeof entriesMap === 'object' ? entriesMap : {};
+        const branch = String(activeBranch || 'กฟส.บึง').trim();
+        const isAdminAll = !branch || branch === '__ADMIN_ALL__';
+
+        if (!isAdminAll) {
+            const directKey = sanitizeKey(store[`${SHARED_GROUP_AI_KEY_PREFIX}${branch}`]);
+            if (directKey) return directKey;
+            const legacyDirectKey = sanitizeKey(store[`${LEGACY_SHARED_GROUP_AI_KEY_PREFIX}${branch}`]);
+            if (legacyDirectKey) return legacyDirectKey;
+        }
+
+        const globalVoiceKey = sanitizeKey(store.gemini_api_key);
+        if (globalVoiceKey) return globalVoiceKey;
+
+        for (const [k, v] of Object.entries(store)) {
+            if (String(k).startsWith(SHARED_GROUP_AI_KEY_PREFIX)) {
+                const candidate = sanitizeKey(v);
+                if (candidate) return candidate;
+            }
+        }
+        for (const [k, v] of Object.entries(store)) {
+            if (String(k).startsWith(LEGACY_SHARED_GROUP_AI_KEY_PREFIX)) {
+                const candidate = sanitizeKey(v);
+                if (candidate) return candidate;
+            }
+        }
+        return '';
+    }
+
+    function shouldShortCircuitRosterAiCall(deterministicCandidate) {
+        if (!deterministicCandidate || typeof deterministicCandidate !== 'object') return false;
+        const totalDays = Number(deterministicCandidate.totalDays) || 0;
+        const totalShifts = Number(deterministicCandidate.totalAssignedShifts) || 0;
+        return totalDays >= 25 && totalShifts >= totalDays * 2;
+    }
+
     const PureDutyRosterCore = {
         SHIFT_META,
+        SHARED_GROUP_AI_KEY_PREFIX,
         DEFAULT_PHONE_STATUS,
         DEFAULT_RADIO_STATUS,
         SEED_BASELINE_UPDATED_AT,
@@ -902,7 +946,9 @@
         normalizeBranchRosterObject,
         mergeImportedDaysIntoBranchRoster,
         mergeCloudAndLocalBranchRoster,
-        buildSampleDutyRosterCsv
+        buildSampleDutyRosterCsv,
+        resolveSharedBranchAiKeyFromMap,
+        shouldShortCircuitRosterAiCall
     };
 
     globalThis.__peaDutyRosterCore = PureDutyRosterCore;
@@ -1019,15 +1065,24 @@
     function getSharedBranchAiKey() {
         try {
             const branch = getCurrentBranchSafe();
-            const direct = localStorage.getItem(SHARED_GROUP_AI_KEY_PREFIX + branch);
-            if (direct && direct.trim().length >= 20) return direct.trim();
+            const entries = {};
+            const readKey = (k) =>
+                window.PeaCore && typeof window.PeaCore.rawStorageGet === 'function'
+                    ? window.PeaCore.rawStorageGet(k)
+                    : localStorage.getItem(k);
+            entries[`${SHARED_GROUP_AI_KEY_PREFIX}${branch}`] = readKey(`${SHARED_GROUP_AI_KEY_PREFIX}${branch}`);
+            entries[`${LEGACY_SHARED_GROUP_AI_KEY_PREFIX}${branch}`] = readKey(`${LEGACY_SHARED_GROUP_AI_KEY_PREFIX}${branch}`);
+            entries.gemini_api_key = readKey('gemini_api_key');
             for (let i = 0; i < localStorage.length; i++) {
                 const k = localStorage.key(i);
-                if (k && k.startsWith(SHARED_GROUP_AI_KEY_PREFIX)) {
-                    const v = (localStorage.getItem(k) || '').trim();
-                    if (v.length >= 20) return v;
+                if (
+                    k &&
+                    (k.startsWith(SHARED_GROUP_AI_KEY_PREFIX) || k.startsWith(LEGACY_SHARED_GROUP_AI_KEY_PREFIX))
+                ) {
+                    entries[k] = readKey(k);
                 }
             }
+            return resolveSharedBranchAiKeyFromMap(entries, branch);
         } catch (e) {}
         return '';
     }
@@ -1280,6 +1335,120 @@
         st.textContent = `
             .pea-duty-tabular { font-variant-numeric: tabular-nums; }
             body.role-viewer-readonly .duty-edit-only { display: none !important; }
+
+            /* Colorful PEA Smart Grid Duty Roster Card */
+            .pea-duty-card {
+                background: linear-gradient(180deg, #f5f8ff 0%, #ffffff 52%, #f8fafc 100%);
+                border: 1.5px solid #c7d2fe;
+                border-radius: 1rem;
+                box-shadow: 0 10px 26px -10px rgba(37, 99, 235, 0.2), 0 2px 6px -1px rgba(30, 58, 138, 0.06);
+                overflow: hidden;
+            }
+            .pea-duty-header {
+                background: linear-gradient(135deg, #4c1d95 0%, #3730a3 36%, #1d4ed8 74%, #0284c7 100%);
+                border-bottom: 1px solid rgba(253, 224, 71, 0.35);
+                color: #ffffff;
+            }
+            .pea-duty-emblem {
+                display: inline-flex;
+                align-items: center;
+                justify-content: center;
+                width: 1.65rem;
+                height: 1.65rem;
+                border-radius: 9999px;
+                background: rgba(15, 23, 42, 0.45);
+                border: 1px solid rgba(253, 224, 71, 0.72);
+                box-shadow: 0 2px 6px rgba(15, 23, 42, 0.25);
+                flex-shrink: 0;
+            }
+            .pea-duty-hdr-btn-ai {
+                background: linear-gradient(135deg, #fde047 0%, #f59e0b 100%);
+                color: #1e1b4b;
+                border: 1px solid #fef08a;
+                box-shadow: 0 2px 8px rgba(245, 158, 11, 0.32);
+                transition: transform 0.15s ease, filter 0.15s ease;
+            }
+            .pea-duty-hdr-btn-ai:hover {
+                filter: brightness(1.05);
+                transform: translateY(-0.5px);
+            }
+            .pea-duty-hdr-btn-edit {
+                background: rgba(255, 255, 255, 0.18);
+                color: #ffffff;
+                border: 1px solid rgba(191, 219, 254, 0.55);
+                transition: background-color 0.15s ease;
+            }
+            .pea-duty-hdr-btn-edit:hover {
+                background: rgba(255, 255, 255, 0.28);
+            }
+            .pea-duty-hdr-btn-month {
+                background: linear-gradient(135deg, rgba(16, 185, 129, 0.34) 0%, rgba(13, 148, 136, 0.42) 100%);
+                color: #ecfdf5;
+                border: 1px solid rgba(110, 231, 183, 0.58);
+                transition: filter 0.15s ease, background-color 0.15s ease;
+            }
+            .pea-duty-hdr-btn-month:hover {
+                filter: brightness(1.08);
+            }
+
+            /* 3-Shift Time-of-Day Segmented Selector */
+            .pea-duty-shift-track {
+                background: linear-gradient(90deg, #eef2ff 0%, #fffbeb 50%, #f5f3ff 100%);
+                border: 1px solid #c7d2fe;
+                border-radius: 0.85rem;
+                padding: 0.275rem;
+            }
+            .pea-duty-shift-tab {
+                border-radius: 0.65rem;
+                border: 1px solid transparent;
+                color: #334155;
+                transition: background-color 0.16s ease, color 0.16s ease, transform 0.16s ease;
+            }
+            .pea-duty-shift-tab[data-shift="1"]:not([data-active="true"]):hover {
+                background: rgba(219, 234, 254, 0.8);
+                color: #1e3a8a;
+            }
+            .pea-duty-shift-tab[data-shift="2"]:not([data-active="true"]):hover {
+                background: rgba(254, 243, 199, 0.88);
+                color: #92400e;
+            }
+            .pea-duty-shift-tab[data-shift="3"]:not([data-active="true"]):hover {
+                background: rgba(237, 233, 254, 0.88);
+                color: #5b21b6;
+            }
+            .pea-duty-shift-tab[data-shift="1"][data-active="true"] {
+                background: linear-gradient(135deg, #2563eb 0%, #4338ca 100%);
+                color: #ffffff;
+                border-color: rgba(191, 219, 254, 0.45);
+                box-shadow: 0 3px 10px rgba(37, 99, 235, 0.3);
+            }
+            .pea-duty-shift-tab[data-shift="2"][data-active="true"] {
+                background: linear-gradient(135deg, #ea580c 0%, #c2410c 100%);
+                color: #ffffff;
+                border-color: rgba(253, 186, 116, 0.45);
+                box-shadow: 0 3px 10px rgba(234, 88, 12, 0.3);
+            }
+            .pea-duty-shift-tab[data-shift="3"][data-active="true"] {
+                background: linear-gradient(135deg, #7c3aed 0%, #6d28d9 100%);
+                color: #ffffff;
+                border-color: rgba(221, 214, 254, 0.45);
+                box-shadow: 0 3px 10px rgba(109, 40, 217, 0.3);
+            }
+            .pea-duty-shift-has-tag {
+                color: #047857;
+                font-weight: 700;
+            }
+            .pea-duty-shift-tab[data-active="true"] .pea-duty-shift-has-tag {
+                color: #fef08a;
+            }
+            .pea-duty-shift-time {
+                color: #64748b;
+            }
+            .pea-duty-shift-tab[data-active="true"] .pea-duty-shift-time {
+                color: rgba(255, 255, 255, 0.9);
+            }
+
+            /* 3 Color-Coded Role Panels (E/O = Royal Blue, Repair = Warm Amber, Supervisor = Royal Violet) */
             #peaDutyRosterCard .duty-role-grid {
                 display: grid;
                 grid-template-columns: 1fr;
@@ -1290,6 +1459,124 @@
                     grid-template-columns: repeat(3, minmax(0, 1fr));
                 }
             }
+            .pea-duty-role-panel {
+                border-radius: 0.85rem;
+                padding: 0.7rem;
+            }
+            .pea-duty-role-eo {
+                background: linear-gradient(180deg, #eff6ff 0%, #f8fbff 100%);
+                border: 1.5px solid #93c5fd;
+            }
+            .pea-duty-role-eo .pea-duty-role-title { color: #1e40af; }
+            .pea-duty-staff-btn-eo {
+                background: #ffffff;
+                border: 1px solid #93c5fd;
+                color: #1e3a8a;
+                box-shadow: 0 1px 2px rgba(37, 99, 235, 0.06);
+                transition: background-color 0.15s ease, border-color 0.15s ease, transform 0.15s ease;
+            }
+            .pea-duty-staff-btn-eo:hover {
+                background: #dbeafe;
+                border-color: #2563eb;
+                color: #1d4ed8;
+            }
+
+            .pea-duty-role-repair {
+                background: linear-gradient(180deg, #fffbeb 0%, #fffdf7 100%);
+                border: 1.5px solid #fcd34d;
+            }
+            .pea-duty-role-repair .pea-duty-role-title { color: #92400e; }
+            .pea-duty-staff-btn-repair {
+                background: #ffffff;
+                border: 1px solid #fbbf24;
+                color: #78350f;
+                box-shadow: 0 1px 2px rgba(217, 119, 6, 0.07);
+                transition: background-color 0.15s ease, border-color 0.15s ease, transform 0.15s ease;
+            }
+            .pea-duty-staff-btn-repair:hover {
+                background: #fef3c7;
+                border-color: #d97706;
+                color: #92400e;
+            }
+            .pea-duty-combine-btn {
+                background: rgba(245, 158, 11, 0.14);
+                border: 1px dashed #d97706;
+                color: #92400e;
+                border-radius: 0.5rem;
+                padding: 0.35rem 0.6rem;
+                transition: background-color 0.15s ease, border-color 0.15s ease;
+            }
+            .pea-duty-combine-btn:hover {
+                background: #fef3c7;
+                border-style: solid;
+                color: #78350f;
+            }
+
+            .pea-duty-role-sup {
+                background: linear-gradient(180deg, #f5f3ff 0%, #fcfaff 100%);
+                border: 1.5px solid #c4b5fd;
+            }
+            .pea-duty-role-sup .pea-duty-role-title { color: #5b21b6; }
+            .pea-duty-staff-btn-sup {
+                background: #ffffff;
+                border: 1px solid #c4b5fd;
+                color: #4c1d95;
+                box-shadow: 0 1px 2px rgba(124, 58, 237, 0.07);
+                transition: background-color 0.15s ease, border-color 0.15s ease, transform 0.15s ease;
+            }
+            .pea-duty-staff-btn-sup:hover {
+                background: #ede9fe;
+                border-color: #7c3aed;
+                color: #5b21b6;
+            }
+
+            /* Status Strip & Action Buttons */
+            .pea-duty-status-strip {
+                background: linear-gradient(90deg, #f0f9ff 0%, #ecfdf5 100%);
+                border: 1px solid #bae6fd;
+                border-radius: 0.7rem;
+                padding: 0.45rem 0.7rem;
+            }
+            .pea-duty-status-hint { color: #0369a1; }
+            .pea-duty-status-comms { color: #047857; }
+            .pea-duty-btn-copy {
+                background: linear-gradient(135deg, #2563eb 0%, #1d4ed8 100%);
+                color: #ffffff;
+                border: 1px solid rgba(191, 219, 254, 0.35);
+                box-shadow: 0 3px 10px rgba(37, 99, 235, 0.24);
+                transition: filter 0.15s ease, transform 0.15s ease;
+            }
+            .pea-duty-btn-copy:hover { filter: brightness(1.07); transform: translateY(-0.5px); }
+            .pea-duty-btn-line {
+                background: linear-gradient(135deg, #16a34a 0%, #009900 100%);
+                color: #ffffff;
+                border: 1px solid rgba(134, 239, 172, 0.35);
+                box-shadow: 0 3px 10px rgba(0, 153, 0, 0.25);
+                transition: filter 0.15s ease, transform 0.15s ease;
+            }
+            .pea-duty-btn-line:hover { filter: brightness(1.07); transform: translateY(-0.5px); }
+            .pea-duty-btn-preview {
+                background: #eef2ff;
+                color: #3730a3;
+                border: 1px solid #c7d2fe;
+                transition: background-color 0.15s ease, color 0.15s ease;
+            }
+            .pea-duty-btn-preview:hover {
+                background: #e0e7ff;
+                color: #312e81;
+            }
+            .pea-duty-preview-box {
+                background: linear-gradient(180deg, #fffbeb 0%, #fefce8 100%);
+                border: 1.5px solid #fde68a;
+                border-radius: 0.8rem;
+            }
+            .pea-duty-empty-box {
+                background: linear-gradient(180deg, #eff6ff 0%, #f8fafc 100%);
+                border: 1.5px dashed #93c5fd;
+                border-radius: 0.85rem;
+            }
+
+            /* Modal Matching Accents */
             #peaDutyRosterModal .duty-modal-shifts-grid {
                 display: grid;
                 grid-template-columns: 1fr;
@@ -1300,6 +1587,17 @@
                     grid-template-columns: repeat(3, minmax(0, 1fr));
                 }
             }
+            .pea-duty-modal-tab-active {
+                background: linear-gradient(135deg, #4338ca 0%, #1d4ed8 100%);
+                color: #ffffff;
+                box-shadow: 0 2px 8px rgba(37, 99, 235, 0.26);
+            }
+            .pea-duty-modal-shift-1 { border-color: #93c5fd; background: linear-gradient(180deg, #eff6ff 0%, #ffffff 36%); }
+            .pea-duty-modal-shift-2 { border-color: #fcd34d; background: linear-gradient(180deg, #fffbeb 0%, #ffffff 36%); }
+            .pea-duty-modal-shift-3 { border-color: #c4b5fd; background: linear-gradient(180deg, #f5f3ff 0%, #ffffff 36%); }
+            .pea-duty-modal-shift-title-1 { color: #1e40af; }
+            .pea-duty-modal-shift-title-2 { color: #92400e; }
+            .pea-duty-modal-shift-title-3 { color: #5b21b6; }
         `;
         document.head.appendChild(st);
     }
@@ -1330,23 +1628,23 @@
             radioStatus: branchRoster.radioStatus
         });
 
-        const renderStaffButtons = (names, emptyLabel, allowCombineBtn) => {
+        const renderStaffButtons = (names, emptyLabel, allowCombineBtn, btnThemeClass) => {
             if (!Array.isArray(names) || names.length === 0) {
-                return `<span class="text-xs text-slate-400">${escapeHtmlSafe(emptyLabel)}</span>`;
+                return `<span class="text-xs text-slate-500">${escapeHtmlSafe(emptyLabel)}</span>`;
             }
             const itemsHtml = names
                 .map((name) => {
                     const encoded = encodeURIComponent(name);
-                    return `<button type="button" onclick="window.__peaDutyFillWorkerDecode('${encoded}')" title="แตะเพื่อใส่ชื่อในช่องผู้ปฏิบัติงาน" class="w-full text-left text-xs font-semibold text-slate-800 hover:text-blue-700 bg-slate-50 hover:bg-blue-50 border border-slate-200 hover:border-blue-300 rounded-lg px-2.5 py-1.5 transition-colors break-words leading-snug">👷‍♂️ ${escapeHtmlSafe(name)}</button>`;
+                    return `<button type="button" onclick="window.__peaDutyFillWorkerDecode('${encoded}')" title="แตะเพื่อใส่ชื่อในช่องผู้ปฏิบัติงาน" class="w-full text-left text-xs font-bold ${btnThemeClass} rounded-lg px-2.5 py-1.5 break-words leading-snug">👷‍♂️ ${escapeHtmlSafe(name)}</button>`;
                 })
                 .join('');
 
             const combineHtml =
                 allowCombineBtn && names.length > 1
-                    ? `<button type="button" onclick="window.__peaDutyFillWorkerDecode('${encodeURIComponent(names.join(' / '))}')" class="text-[11px] font-bold text-blue-700 hover:text-blue-900 underline underline-offset-2 text-left pt-0.5 leading-snug">+ ใส่ชื่อคู่สายทุกคนลงฟอร์ม</button>`
+                    ? `<button type="button" onclick="window.__peaDutyFillWorkerDecode('${encodeURIComponent(names.join(' / '))}')" class="pea-duty-combine-btn w-full text-[11px] font-bold text-center mt-0.5 leading-snug">+ ใส่ชื่อคู่สายทุกคนลงฟอร์ม</button>`
                     : '';
 
-            return `<div class="flex flex-col gap-1 items-stretch">${itemsHtml}${combineHtml}</div>`;
+            return `<div class="flex flex-col gap-1.5 items-stretch">${itemsHtml}${combineHtml}</div>`;
         };
 
         const shiftTabsHtml = ['1', '2', '3']
@@ -1357,16 +1655,14 @@
                 return `
                     <button
                         type="button"
+                        data-shift="${sId}"
+                        data-active="${isActive ? 'true' : 'false'}"
                         onclick="window.selectPeaDutyRosterShift('${sId}')"
                         aria-pressed="${isActive ? 'true' : 'false'}"
-                        class="min-w-0 px-2 py-1.5 rounded-lg transition-colors pea-duty-tabular flex flex-col items-center justify-center text-center leading-tight ${
-                            isActive
-                                ? 'bg-slate-900 text-white shadow-sm'
-                                : 'text-slate-700 hover:text-slate-950 hover:bg-slate-200/70'
-                        }"
+                        class="pea-duty-shift-tab min-w-0 px-2 py-2 pea-duty-tabular flex flex-col items-center justify-center text-center leading-tight"
                     >
-                        <span class="text-xs font-bold whitespace-nowrap">${escapeHtmlSafe(m.label)}${shHasData ? ' · มีเวร' : ''}</span>
-                        <span class="text-[10px] ${isActive ? 'text-slate-300' : 'text-slate-500'} whitespace-nowrap mt-0.5">${escapeHtmlSafe(m.shortRange)} น.</span>
+                        <span class="text-xs font-bold whitespace-nowrap">${escapeHtmlSafe(m.label)}${shHasData ? ' <span class="pea-duty-shift-has-tag">· มีเวร</span>' : ''}</span>
+                        <span class="pea-duty-shift-time text-[10px] font-medium whitespace-nowrap mt-0.5">${escapeHtmlSafe(m.shortRange)} น.</span>
                     </button>
                 `;
             })
@@ -1378,45 +1674,50 @@
         const monthPopulatedDays = Object.keys(branchRoster.days).filter((k) => k.startsWith(curYmPrefix + '-')).length;
 
         container.innerHTML = `
-            <section aria-label="ตารางเวรแก้กระแสไฟฟ้าขัดข้อง" class="bg-white border border-slate-200 rounded-xl shadow-sm overflow-hidden">
-                <div class="bg-slate-900 text-white px-3.5 py-3 flex flex-wrap items-center justify-between gap-2">
+            <section aria-label="ตารางเวรแก้กระแสไฟฟ้าขัดข้อง" class="pea-duty-card">
+                <div class="pea-duty-header px-3.5 py-3 flex flex-wrap items-center justify-between gap-2.5">
                     <div class="min-w-0">
-                        <h3 class="text-sm font-bold text-white truncate">ตารางเวรแก้กระแสไฟฟ้าขัดข้อง</h3>
-                        <div class="text-[11px] text-slate-300 pea-duty-tabular flex items-center gap-1.5 flex-wrap mt-0.5">
-                            <span>${escapeHtmlSafe(branch)}</span>
+                        <h3 class="text-sm font-bold text-white flex items-center gap-2 leading-snug">
+                            <span class="pea-duty-emblem" aria-hidden="true">
+                                <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 32 32" class="w-3.5 h-3.5"><path d="M19 3L8 17h7l-2 12 11-14h-7z" fill="#fde047"/></svg>
+                            </span>
+                            <span class="truncate">ตารางเวรแก้กระแสไฟฟ้าขัดข้อง</span>
+                        </h3>
+                        <div class="text-[11px] text-blue-100 pea-duty-tabular flex items-center gap-1.5 flex-wrap mt-1">
+                            <span class="font-semibold text-white">${escapeHtmlSafe(branch)}</span>
                             <span aria-hidden="true">·</span>
                             <span>วันที่ ${escapeHtmlSafe(shortLineDate)} (${escapeHtmlSafe(readableDate)})</span>
                             <span aria-hidden="true">·</span>
-                            <span class="text-amber-300 font-semibold">${escapeHtmlSafe(shiftInfo.label)} เวลา ${escapeHtmlSafe(shiftInfo.timeRange)}</span>
+                            <span class="text-amber-300 font-bold">${escapeHtmlSafe(shiftInfo.label)} เวลา ${escapeHtmlSafe(shiftInfo.timeRange)}</span>
                         </div>
                     </div>
                     <div class="flex items-center gap-1.5 flex-wrap">
                         <button
                             type="button"
                             onclick="window.openPeaDutyRosterModal('import')"
-                            class="duty-edit-only px-2.5 py-1.5 rounded-lg bg-amber-400 hover:bg-amber-300 text-slate-950 text-xs font-bold transition-colors whitespace-nowrap shrink-0"
+                            class="duty-edit-only pea-duty-hdr-btn-ai px-2.5 py-1.5 rounded-lg text-xs font-bold whitespace-nowrap shrink-0"
                         >
-                            นำเข้า PDF / Excel (AI)
+                            📄 นำเข้า PDF / Excel (AI)
                         </button>
                         <button
                             type="button"
                             onclick="window.openPeaDutyRosterModal('daily')"
-                            class="duty-edit-only px-2.5 py-1.5 rounded-lg bg-slate-800 hover:bg-slate-700 text-white border border-slate-700 text-xs font-semibold transition-colors whitespace-nowrap shrink-0"
+                            class="duty-edit-only pea-duty-hdr-btn-edit px-2.5 py-1.5 rounded-lg text-xs font-semibold whitespace-nowrap shrink-0"
                         >
-                            แก้ไขรายชื่อเวร
+                            ✏️ แก้ไขรายชื่อเวร
                         </button>
                         <button
                             type="button"
                             onclick="window.openPeaDutyRosterModal('monthly')"
-                            class="px-2.5 py-1.5 rounded-lg bg-slate-800 hover:bg-slate-700 text-slate-200 border border-slate-700 text-xs font-semibold transition-colors whitespace-nowrap shrink-0 pea-duty-tabular"
+                            class="pea-duty-hdr-btn-month px-2.5 py-1.5 rounded-lg text-xs font-semibold whitespace-nowrap shrink-0 pea-duty-tabular"
                         >
-                            ดูทั้งเดือน${monthPopulatedDays > 0 ? ` (${monthPopulatedDays}/${monthTotalDays} วัน)` : ''}
+                            📅 ดูทั้งเดือน${monthPopulatedDays > 0 ? ` (${monthPopulatedDays}/${monthTotalDays} วัน)` : ''}
                         </button>
                     </div>
                 </div>
 
                 <div class="p-3 space-y-3">
-                    <div class="grid grid-cols-3 gap-1 p-1 bg-slate-100 rounded-xl" role="group" aria-label="เลือกกะปฏิบัติงาน">
+                    <div class="pea-duty-shift-track grid grid-cols-3 gap-1" role="group" aria-label="เลือกกะปฏิบัติงาน">
                         ${shiftTabsHtml}
                     </div>
 
@@ -1424,76 +1725,76 @@
                         hasNames
                             ? `
                         <div class="duty-role-grid">
-                            <div class="p-2.5 rounded-xl border border-slate-200 bg-white space-y-1.5">
-                                <div class="text-xs font-bold text-slate-700">⚡ พนักงาน E/O ${escapeHtmlSafe(shiftInfo.label)}</div>
-                                ${renderStaffButtons(currentShiftEntry.eoNames, 'ยังไม่ได้ระบุรายชื่อ', false)}
+                            <div class="pea-duty-role-panel pea-duty-role-eo space-y-2">
+                                <div class="pea-duty-role-title text-xs font-bold">⚡ พนักงาน E/O ${escapeHtmlSafe(shiftInfo.label)}</div>
+                                ${renderStaffButtons(currentShiftEntry.eoNames, 'ยังไม่ได้ระบุรายชื่อ', false, 'pea-duty-staff-btn-eo')}
                             </div>
-                            <div class="p-2.5 rounded-xl border border-slate-200 bg-white space-y-1.5">
-                                <div class="text-xs font-bold text-slate-700">⚡ พนักงานซ่อมไฟ ${escapeHtmlSafe(shiftInfo.label)}</div>
-                                ${renderStaffButtons(currentShiftEntry.repairNames, 'ยังไม่ได้ระบุรายชื่อ', true)}
+                            <div class="pea-duty-role-panel pea-duty-role-repair space-y-2">
+                                <div class="pea-duty-role-title text-xs font-bold">⚡ พนักงานซ่อมไฟ ${escapeHtmlSafe(shiftInfo.label)}</div>
+                                ${renderStaffButtons(currentShiftEntry.repairNames, 'ยังไม่ได้ระบุรายชื่อ', true, 'pea-duty-staff-btn-repair')}
                             </div>
-                            <div class="p-2.5 rounded-xl border border-slate-200 bg-white space-y-1.5">
-                                <div class="text-xs font-bold text-slate-700">⚡ ชชง.</div>
-                                ${renderStaffButtons(currentShiftEntry.supervisorNames, 'ยังไม่ได้ระบุรายชื่อ', false)}
+                            <div class="pea-duty-role-panel pea-duty-role-sup space-y-2">
+                                <div class="pea-duty-role-title text-xs font-bold">⚡ ชชง.</div>
+                                ${renderStaffButtons(currentShiftEntry.supervisorNames, 'ยังไม่ได้ระบุรายชื่อ', false, 'pea-duty-staff-btn-sup')}
                             </div>
                         </div>
-                        <div class="text-[11px] text-slate-500 flex items-center justify-between gap-2 flex-wrap">
-                            <span>แตะที่ชื่อพนักงานเวรเพื่อกรอกลงช่อง "ผู้ปฏิบัติงาน" อัตโนมัติ</span>
-                            <span class="pea-duty-tabular">${escapeHtmlSafe(branchRoster.phoneStatus)} · ${escapeHtmlSafe(branchRoster.radioStatus)}</span>
+                        <div class="pea-duty-status-strip text-[11px] flex items-center justify-between gap-2 flex-wrap">
+                            <span class="pea-duty-status-hint font-semibold">แตะที่ชื่อพนักงานเวรเพื่อกรอกลงช่อง "ผู้ปฏิบัติงาน" อัตโนมัติ</span>
+                            <span class="pea-duty-status-comms pea-duty-tabular font-semibold">☎️ ${escapeHtmlSafe(branchRoster.phoneStatus)} · 📻 ${escapeHtmlSafe(branchRoster.radioStatus)}</span>
                         </div>
                     `
                             : `
-                        <div class="p-4 rounded-xl border border-dashed border-slate-300 bg-slate-50 text-center space-y-2.5">
-                            <div class="text-xs font-semibold text-slate-700 pea-duty-tabular">
+                        <div class="pea-duty-empty-box p-4 text-center space-y-2.5">
+                            <div class="text-xs font-bold text-blue-900 pea-duty-tabular">
                                 ยังไม่มีรายชื่อเวรของวันที่ ${escapeHtmlSafe(shortLineDate)} (${escapeHtmlSafe(shiftInfo.label)} · เวลา ${escapeHtmlSafe(shiftInfo.timeRange)})
                             </div>
-                            <p class="text-[11px] text-slate-500">
+                            <p class="text-[11px] text-slate-600">
                                 อัปโหลดไฟล์ตารางเวร PDF หรือ Excel ให้ AI อ่านรายชื่อทั้งเดือนอัตโนมัติ หรือกดกรอกรายชื่อกะนี้ด้วยตนเอง
                             </p>
                             <div class="duty-edit-only flex flex-wrap items-center justify-center gap-2 pt-0.5">
                                 <button
                                     type="button"
                                     onclick="window.openPeaDutyRosterModal('import')"
-                                    class="px-3 py-2 rounded-lg bg-slate-900 hover:bg-slate-800 text-white text-xs font-bold transition-colors whitespace-nowrap shrink-0"
+                                    class="pea-duty-btn-copy px-3 py-2 rounded-lg text-xs font-bold whitespace-nowrap shrink-0"
                                 >
-                                    อัปโหลดไฟล์ PDF / Excel ให้ AI อ่าน
+                                    📄 อัปโหลดไฟล์ PDF / Excel ให้ AI อ่าน
                                 </button>
                                 <button
                                     type="button"
                                     onclick="window.openPeaDutyRosterModal('daily')"
-                                    class="px-3 py-2 rounded-lg bg-white hover:bg-slate-100 text-slate-800 border border-slate-300 text-xs font-semibold transition-colors whitespace-nowrap shrink-0"
+                                    class="pea-duty-btn-preview px-3 py-2 rounded-lg text-xs font-semibold whitespace-nowrap shrink-0"
                                 >
-                                    กรอก / แก้ไขรายชื่อกะนี้
+                                    ✏️ กรอก / แก้ไขรายชื่อกะนี้
                                 </button>
                             </div>
                         </div>
                     `
                     }
 
-                    <div class="pt-1 border-t border-slate-100 flex flex-wrap items-center justify-between gap-2">
+                    <div class="pt-1 border-t border-slate-200/80 flex flex-wrap items-center justify-between gap-2">
                         <div class="flex flex-wrap items-center gap-1.5">
                             <button
                                 type="button"
                                 id="btnCopyDutyRosterLine"
                                 onclick="window.copyCurrentPeaDutyRosterLine()"
-                                class="px-3 py-2 rounded-lg bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-bold transition-colors whitespace-nowrap shrink-0"
+                                class="pea-duty-btn-copy px-3 py-2 rounded-lg text-xs font-bold whitespace-nowrap shrink-0"
                             >
-                                คัดลอกรายงานเวร
+                                📋 คัดลอกรายงานเวร
                             </button>
                             <button
                                 type="button"
                                 id="btnSendDutyRosterLine"
                                 onclick="window.sendCurrentPeaDutyRosterToLine()"
-                                class="px-3 py-2 rounded-lg bg-slate-900 hover:bg-slate-800 text-white text-xs font-bold transition-colors whitespace-nowrap shrink-0"
+                                class="pea-duty-btn-line px-3 py-2 rounded-lg text-xs font-bold whitespace-nowrap shrink-0"
                             >
-                                ส่งรายงานเข้า LINE
+                                💬 ส่งรายงานเข้า LINE
                             </button>
                         </div>
                         <button
                             type="button"
                             onclick="window.togglePeaDutyRosterPreview()"
                             aria-expanded="${cardLinePreviewExpanded ? 'true' : 'false'}"
-                            class="px-2.5 py-1.5 rounded-lg text-xs font-semibold text-slate-600 hover:text-slate-900 hover:bg-slate-100 transition-colors whitespace-nowrap shrink-0"
+                            class="pea-duty-btn-preview px-2.5 py-1.5 rounded-lg text-xs font-bold whitespace-nowrap shrink-0"
                         >
                             ${cardLinePreviewExpanded ? 'ซ่อนตัวอย่างรายงาน LINE' : 'ดูตัวอย่างรายงาน LINE'}
                         </button>
@@ -1502,7 +1803,7 @@
                     ${
                         cardLinePreviewExpanded
                             ? `
-                        <div class="p-3 rounded-xl bg-slate-50 border border-slate-200">
+                        <div class="pea-duty-preview-box p-3">
                             <pre id="peaDutyRosterLinePreviewBox" class="text-xs text-slate-800 whitespace-pre-wrap font-sans leading-relaxed pea-duty-tabular">${escapeHtmlSafe(lineReportText)}</pre>
                         </div>
                     `
@@ -1920,10 +2221,16 @@
 
     function normalizeClientParsedResult(rawResult, targetYearMonth) {
         if (!rawResult || typeof rawResult !== 'object') return null;
+        const normalizeYmStr = (v) => {
+            const m = String(v || '').trim().match(/^(\d{4})-(\d{1,2})$/);
+            if (!m) return '';
+            const yr = normalizeGregorianYear(Number(m[1]), Number(String(targetYearMonth || '2026-12').slice(0, 4)) || 2026);
+            const mo = Number(m[2]);
+            return mo >= 1 && mo <= 12 ? `${yr}-${String(mo).padStart(2, '0')}` : '';
+        };
         const effectiveYm =
-            (typeof rawResult.targetYearMonth === 'string' && /^\d{4}-\d{2}$/.test(rawResult.targetYearMonth)
-                ? rawResult.targetYearMonth
-                : '') ||
+            normalizeYmStr(rawResult.targetYearMonth) ||
+            normalizeYmStr(rawResult.detectedYearMonth) ||
             (rawResult.detectedMonthLabel
                 ? detectYearMonthFromHeaderText(rawResult.detectedMonthLabel, targetYearMonth)
                 : targetYearMonth);
@@ -1992,6 +2299,133 @@
         };
     }
 
+    async function runStaticHostDutyRosterAiFallback(reqPayload, targetYearMonth, apiKey) {
+        const [yStr, mStr] = String(targetYearMonth || '2026-12').split('-');
+        const beYearHint = (Number(yStr) || 2026) + 543;
+        const sysText =
+            'คุณคือผู้เชี่ยวชาญการอ่านเอกสารตารางเวรแก้กระแสไฟฟ้าขัดข้องประจำเดือนของการไฟฟ้าส่วนภูมิภาค (กฟภ. / PEA) ' +
+            'สกัดรายชื่อผู้ปฏิบัติงานครบทั้งเดือนทุกวัน (ตั้งแต่วันที่ 1 ถึงวันสิ้นเดือน ห้ามข้ามวัน) และครบทั้ง 3 กะ: ' +
+            'กะ "1" (00.30-08.30 น.), กะ "2" (08.30-16.30 น.), กะ "3" (16.30-00.30 น.). ' +
+            'หากในช่องกะเขียนรายชื่อรวมคั่นด้วยลูกน้ำ (,) เช่น 4 หรือ 5 คน ให้แยก คนแรกสุด = eoNames, คนกลางทั้งหมด = repairNames, และคนสุดท้าย = supervisorNames ' +
+            '(รักษาตัวย่อนามสกุลที่มีจุด เช่น "ภาณุวัฒน์ ค." / "ภาณุวัฒน์ ห." ตามต้นฉบับ) และข้ามแถวรวมชั่วโมงได้ค่าตอบแทนท้ายตาราง.';
+        const contextPrompt =
+            `โปรดอ่านตารางเวรแก้กระแสไฟฟ้าขัดข้องนี้และสกัดข้อมูลครบทั้งเดือนทุกวัน (วันที่ 1 ถึงวันสิ้นเดือน ครบทั้ง 3 กะ) ออกมาเป็น JSON:\n` +
+            `- หน่วยงาน: ${reqPayload.branchGroup || 'กฟส.บึง'}\n` +
+            `- ชื่อไฟล์: ${reqPayload.fileName || 'duty-roster'}\n` +
+            `- เดือน/ปีอ้างอิงเริ่มต้น (หากในหัวเอกสารระบุเดือน/ปี พ.ศ. ไว้ชัดเจน ให้ยึดตามหัวเอกสารเป็นหลักและแปลง พ.ศ. เป็น ค.ศ.): ${targetYearMonth} (เดือน ${Number(mStr) || 12} พ.ศ. ${beYearHint})`;
+
+        let userParts = [];
+        if (typeof reqPayload.spreadsheetText === 'string' && reqPayload.spreadsheetText.trim()) {
+            userParts = [{ text: `${contextPrompt}\n\n=== ข้อมูลจากตารางเวร ===\n${reqPayload.spreadsheetText.trim()}` }];
+        } else {
+            const rawB64 = String(reqPayload.fileBase64 || '')
+                .replace(/^data:[a-z0-9.+/-]+;base64,/i, '')
+                .replace(/\s+/g, '');
+            userParts = [
+                { inlineData: { mimeType: reqPayload.mimeType || 'application/pdf', data: rawB64 } },
+                { text: contextPrompt }
+            ];
+        }
+
+        const responseSchema = {
+            type: 'OBJECT',
+            properties: {
+                detectedMonthLabel: { type: 'STRING' },
+                detectedYearMonth: { type: 'STRING' },
+                notes: { type: 'STRING' },
+                days: {
+                    type: 'ARRAY',
+                    items: {
+                        type: 'OBJECT',
+                        properties: {
+                            dateIso: { type: 'STRING' },
+                            daySupervisorNames: { type: 'ARRAY', items: { type: 'STRING' } },
+                            shifts: {
+                                type: 'ARRAY',
+                                items: {
+                                    type: 'OBJECT',
+                                    properties: {
+                                        shift: { type: 'STRING' },
+                                        eoNames: { type: 'ARRAY', items: { type: 'STRING' } },
+                                        repairNames: { type: 'ARRAY', items: { type: 'STRING' } },
+                                        supervisorNames: { type: 'ARRAY', items: { type: 'STRING' } }
+                                    },
+                                    required: ['shift', 'eoNames', 'repairNames', 'supervisorNames']
+                                }
+                            }
+                        },
+                        required: ['dateIso', 'shifts']
+                    }
+                }
+            },
+            required: ['detectedMonthLabel', 'detectedYearMonth', 'notes', 'days']
+        };
+
+        let lastErr = null;
+        for (const modelId of STATIC_HOST_ROSTER_AI_MODELS) {
+            const baseGenCfg = {
+                responseMimeType: 'application/json',
+                responseSchema
+            };
+            const lowThinkingCfg = {
+                ...baseGenCfg,
+                thinkingConfig: { thinkingLevel: 'LOW' }
+            };
+
+            for (const genCfg of [lowThinkingCfg, baseGenCfg]) {
+                const ctrl = typeof AbortController !== 'undefined' ? new AbortController() : null;
+                const timer = ctrl ? setTimeout(() => ctrl.abort(), 36000) : null;
+                try {
+                    const resp = await fetch(
+                        `https://generativelanguage.googleapis.com/v1beta/models/${modelId}:generateContent`,
+                        {
+                            method: 'POST',
+                            headers: {
+                                'Content-Type': 'application/json',
+                                'x-goog-api-key': apiKey
+                            },
+                            body: JSON.stringify({
+                                systemInstruction: { parts: [{ text: sysText }] },
+                                contents: [{ parts: userParts }],
+                                generationConfig: genCfg
+                            }),
+                            signal: ctrl ? ctrl.signal : undefined
+                        }
+                    );
+                    const data = await resp.json().catch(() => null);
+                    if (resp.ok && data) {
+                        const parts = data?.candidates?.[0]?.content?.parts || [];
+                        const rawJson = parts
+                            .filter((pt) => !pt?.thought && typeof pt?.text === 'string')
+                            .map((pt) => pt.text)
+                            .join('\n')
+                            .trim();
+                        if (rawJson) {
+                            return JSON.parse(rawJson);
+                        }
+                    }
+                    const errMsg = String(data?.error?.message || `HTTP ${resp.status}`);
+                    if (
+                        resp.status === 401 ||
+                        /API_KEY_INVALID|API key not valid|key expired|UNAUTHENTICATED|API_KEY_HTTP_REFERRER_BLOCKED|Requests from referer/i.test(errMsg)
+                    ) {
+                        throw new Error('คีย์ AI ประจำกลุ่มไม่ถูกต้อง ถูกจำกัดสิทธิ์โดเมน หรือหมดอายุ กรุณาตรวจสอบคีย์ในระบบผู้ช่วยเสียงสด/แผนงาน PM');
+                    }
+                    if (resp.status === 400 && genCfg === lowThinkingCfg) continue;
+                    lastErr = new Error(errMsg);
+                    break;
+                } catch (e) {
+                    if (/คีย์ AI ประจำกลุ่มไม่ถูกต้อง/.test(String(e?.message || ''))) throw e;
+                    lastErr = e;
+                    break;
+                } finally {
+                    if (timer) clearTimeout(timer);
+                }
+            }
+        }
+        throw lastErr || new Error('ไม่สามารถเชื่อมต่อบริการ AI อ่านตารางเวรได้ในขณะนี้');
+    }
+
     async function handleDutyRosterFileSelected(fileInput) {
         if (isAiParsingFile || isViewerReadonlySafe()) return;
         const file = fileInput?.files?.[0];
@@ -2056,30 +2490,53 @@
                 }
             }
 
-            const headers = { 'Content-Type': 'application/json' };
-            if (sharedKey) headers['x-pea-group-ai-key'] = sharedKey;
-
             let parsedResult = null;
             let serverErrText = '';
 
-            try {
-                const res = await fetch('./api/duty-roster-parse', {
-                    method: 'POST',
-                    headers,
-                    body: JSON.stringify(reqPayload)
-                });
-                const body = await res.json().catch(() => ({}));
-                if (res.ok && body?.status === 'ok' && body?.result) {
-                    parsedResult = normalizeClientParsedResult(body.result, targetYearMonth);
-                } else {
-                    serverErrText = body?.message || `อ่านไฟล์ตารางเวรไม่สำเร็จ (HTTP ${res.status})`;
-                }
-            } catch (netErr) {
-                serverErrText = netErr?.message || 'ไม่สามารถเชื่อมต่อระบบ AI อ่านตารางเวรได้';
-            }
-
-            if (deterministicCandidate && (!parsedResult || deterministicCandidate.totalDays > parsedResult.totalDays)) {
+            // Fast-path: if client-side Excel/CSV/Digital-PDF extraction already decoded the complete monthly roster, use it immediately
+            if (shouldShortCircuitRosterAiCall(deterministicCandidate)) {
                 parsedResult = deterministicCandidate;
+            } else {
+                const headers = { 'Content-Type': 'application/json' };
+                if (sharedKey) headers['x-pea-group-ai-key'] = sharedKey;
+
+                let shouldFallbackToClientKey = false;
+                let staticHostMissingRoute = false;
+
+                try {
+                    const res = await fetch('./api/duty-roster-parse', {
+                        method: 'POST',
+                        headers,
+                        body: JSON.stringify(reqPayload)
+                    });
+                    const body = await res.json().catch(() => ({}));
+                    if (res.ok && body?.status === 'ok' && body?.result) {
+                        parsedResult = normalizeClientParsedResult(body.result, targetYearMonth);
+                    } else if ((res.status === 404 || res.status === 405 || res.status === 502 || res.status === 503) && sharedKey) {
+                        shouldFallbackToClientKey = true;
+                    } else {
+                        if (res.status === 404 || res.status === 405) staticHostMissingRoute = true;
+                        serverErrText = body?.message || `อ่านไฟล์ตารางเวรไม่สำเร็จ (HTTP ${res.status})`;
+                    }
+                } catch (netErr) {
+                    if (sharedKey) {
+                        shouldFallbackToClientKey = true;
+                    } else {
+                        serverErrText = netErr?.message || 'ไม่สามารถเชื่อมต่อระบบ AI อ่านตารางเวรได้';
+                    }
+                }
+
+                if (!parsedResult && shouldFallbackToClientKey && sharedKey && !deterministicCandidate) {
+                    const rawFallback = await runStaticHostDutyRosterAiFallback(reqPayload, targetYearMonth, sharedKey);
+                    parsedResult = normalizeClientParsedResult(rawFallback, targetYearMonth);
+                } else if (!parsedResult && staticHostMissingRoute && !deterministicCandidate) {
+                    serverErrText =
+                        'การอ่านรูปถ่ายหรือ PDF สแกนบนเว็บ Static (เช่น GitHub Pages) ต้องตั้งค่าคีย์ AI ประจำกลุ่มก่อน (ใช้คีย์เดียวกับผู้ช่วยเสียงสด / ปฏิทินแผนงาน PM ได้ทันที) หรืออัปโหลดเป็นไฟล์ Excel (.xlsx / .csv) และ PDF ตารางดิจิทัล';
+                }
+
+                if (deterministicCandidate && (!parsedResult || deterministicCandidate.totalDays > parsedResult.totalDays)) {
+                    parsedResult = deterministicCandidate;
+                }
             }
 
             if (!parsedResult || !parsedResult.days || parsedResult.days.length === 0) {
@@ -2178,11 +2635,12 @@
                 .map((sh) => {
                     const meta = SHIFT_META[sh];
                     const shData = dayEntry[sh] || createEmptyShiftEntry(sh);
+                    const shTitleClass = sh === '1' ? 'pea-duty-modal-shift-title-1' : (sh === '2' ? 'pea-duty-modal-shift-title-2' : 'pea-duty-modal-shift-title-3');
                     return `
-                        <div class="p-3.5 rounded-xl border border-slate-200 bg-white space-y-2.5">
-                            <div class="flex items-center justify-between gap-2 border-b border-slate-100 pb-2">
-                                <span class="text-sm font-bold text-slate-900">${escapeHtmlSafe(meta.label)}</span>
-                                <span class="text-xs font-semibold text-slate-500 pea-duty-tabular">เวลา ${escapeHtmlSafe(meta.timeRange)}</span>
+                        <div class="p-3.5 rounded-xl border pea-duty-modal-shift-${sh} space-y-2.5">
+                            <div class="flex items-center justify-between gap-2 border-b border-slate-200 pb-2">
+                                <span class="text-sm font-bold ${shTitleClass}">${escapeHtmlSafe(meta.label)}</span>
+                                <span class="text-xs font-semibold text-slate-600 pea-duty-tabular">เวลา ${escapeHtmlSafe(meta.timeRange)}</span>
                             </div>
                             <div>
                                 <label for="dutyEditEo_${sh}" class="block text-xs font-bold text-slate-700 mb-1">⚡ พนักงาน E/O ${escapeHtmlSafe(meta.label)}</label>
@@ -2532,16 +2990,16 @@
 
         modal.innerHTML = `
             <div class="bg-white rounded-2xl shadow-2xl border border-slate-200 w-full max-w-5xl max-h-[92dvh] flex flex-col overflow-hidden">
-                <div class="bg-slate-900 text-white px-4 py-3.5 flex items-center justify-between gap-3 shrink-0">
+                <div class="pea-duty-header px-4 py-3.5 flex items-center justify-between gap-3 shrink-0">
                     <div class="min-w-0">
                         <h3 id="peaDutyRosterModalTitle" class="text-base font-bold text-white truncate">จัดการตารางเวรแก้กระแสไฟฟ้าขัดข้อง · ${escapeHtmlSafe(branch)}</h3>
-                        <p class="text-xs text-slate-300 truncate">ซิงค์รายชื่ออัตโนมัติตามวันและกะในหน้ารับแจ้งไฟฟ้าขัดข้อง</p>
+                        <p class="text-xs text-blue-100 truncate">ซิงค์รายชื่ออัตโนมัติตามวันและกะในหน้ารับแจ้งไฟฟ้าขัดข้อง</p>
                     </div>
                     <button
                         type="button"
                         onclick="window.closePeaDutyRosterModal()"
                         aria-label="ปิดหน้าต่างตารางเวร"
-                        class="w-8 h-8 rounded-lg bg-slate-800 hover:bg-slate-700 text-slate-200 font-bold text-base flex items-center justify-center shrink-0"
+                        class="w-8 h-8 rounded-lg pea-duty-hdr-btn-edit text-white font-bold text-base flex items-center justify-center shrink-0"
                     >&times;</button>
                 </div>
 
@@ -2551,11 +3009,11 @@
                         onclick="window.switchPeaDutyRosterModalTab('daily')"
                         class="px-3 py-1.5 rounded-lg text-xs font-bold transition-colors whitespace-nowrap shrink-0 ${
                             activeModalTab === 'daily'
-                                ? 'bg-slate-900 text-white shadow-sm'
+                                ? 'pea-duty-modal-tab-active'
                                 : 'bg-white text-slate-700 border border-slate-200 hover:bg-slate-100'
                         }"
                     >
-                        แก้ไขรายชื่อรายวัน / รายกะ
+                        ✏️ แก้ไขรายชื่อรายวัน / รายกะ
                     </button>
                     ${
                         !readonly
@@ -2565,11 +3023,11 @@
                             onclick="window.switchPeaDutyRosterModalTab('import')"
                             class="px-3 py-1.5 rounded-lg text-xs font-bold transition-colors whitespace-nowrap shrink-0 ${
                                 activeModalTab === 'import'
-                                    ? 'bg-slate-900 text-white shadow-sm'
+                                    ? 'pea-duty-modal-tab-active'
                                     : 'bg-white text-slate-700 border border-slate-200 hover:bg-slate-100'
                             }"
                         >
-                            นำเข้า PDF / Excel ด้วย AI
+                            📄 นำเข้า PDF / Excel ด้วย AI
                         </button>
                     `
                             : ''
@@ -2579,11 +3037,11 @@
                         onclick="window.switchPeaDutyRosterModalTab('monthly')"
                         class="px-3 py-1.5 rounded-lg text-xs font-bold transition-colors whitespace-nowrap shrink-0 ${
                             activeModalTab === 'monthly'
-                                ? 'bg-slate-900 text-white shadow-sm'
+                                ? 'pea-duty-modal-tab-active'
                                 : 'bg-white text-slate-700 border border-slate-200 hover:bg-slate-100'
                         }"
                     >
-                        ตารางเวรทั้งเดือน
+                        📅 ตารางเวรทั้งเดือน
                     </button>
                 </div>
 
@@ -2629,13 +3087,21 @@
     // 8. LIFECYCLE & EVENT BINDINGS
     // ========================================================================
     function bindFormAndStorageWatchers() {
+        const refreshMonthlyModalIfSafe = () => {
+            if (!isAiParsingFile && activeModalTab === 'monthly') {
+                renderDutyRosterModalContent();
+            }
+        };
+
         const checkAndSync = () => {
             const { dateIso, shift } = getFormSyncedDateAndShift();
             const branch = getCurrentBranchSafe();
-            const sig = `${branch}|${dateIso}|${shift}`;
+            const rosterUpdatedAt = String(getActiveBranchRoster()?.updatedAt || '');
+            const sig = `${branch}|${dateIso}|${shift}|${rosterUpdatedAt}`;
             if (sig !== lastSyncedFormSignature) {
                 lastSyncedFormSignature = sig;
                 renderDutyRosterCard();
+                refreshMonthlyModalIfSafe();
             }
         };
 
@@ -2667,6 +3133,7 @@
             if (!ev.key || ev.key === STORAGE_KEY_DUTY_ROSTER || ev.key === TECH_LOC_MAP_KEY || ev.key === 'elec_app_current_group') {
                 lastSyncedFormSignature = '';
                 renderDutyRosterCard();
+                refreshMonthlyModalIfSafe();
             }
         });
 
@@ -2674,6 +3141,7 @@
             rosterBroadcast.onmessage = () => {
                 lastSyncedFormSignature = '';
                 renderDutyRosterCard();
+                refreshMonthlyModalIfSafe();
             };
         }
 
@@ -2683,6 +3151,7 @@
                 if (keys.some((k) => k === STORAGE_KEY_DUTY_ROSTER || k === TECH_LOC_MAP_KEY || k === 'elec_app_current_group' || k === 'elec_app_current_role')) {
                     lastSyncedFormSignature = '';
                     renderDutyRosterCard();
+                    refreshMonthlyModalIfSafe();
                 }
             });
         }
