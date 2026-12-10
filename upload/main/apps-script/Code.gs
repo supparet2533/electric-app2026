@@ -1,4 +1,4 @@
-﻿// ============================================================================
+// ============================================================================
 // ⚡ PEA SMART GRID - HYPER-SCALE BACKEND ENGINE v6.9.4 (Multi-Node 40 Offices + 500 Cap)
 // รองรับแยกชีตตาม กฟส. + ขยายหลายบัญชี Google (Multi-Node) + เพดาน 500 ใบงาน (ล็อกงานค้างไม่ตกขอบ)
 // + ล้างเฉพาะงานเสร็จสิ้นพร้อมสำรอง CSV ลง Google Drive อัตโนมัติ + เข้ารหัสข้อมูลลูกค้า PDPA ChaCha20
@@ -59,6 +59,9 @@ const REGISTRY_LOC_KEY = '__NAV_CANCEL_REGISTRY__';
 const PM_LOC_PREFIX = '__PM_SCHEDULE__';
 const CALIB_LOC_PREFIX = '__FAULT_CALIB__';
 const JOB_RESET_META_PREFIX = '__JOB_RESET_META__';
+const DUTY_ROSTER_LOC_PREFIX = '__SYSTEM_DUTY_ROSTER__';
+const GRID_SAFETY_LOC_PREFIX = '__GRID_SAFETY_V1__';
+const KYT_LOC_PREFIX = '__KYT_ZERO_ACCIDENT__';
 const PASSWORD_SALT = 'PEA_SMART_GRID_SALT_2026';
 const PHOTO_ROOT_FOLDER_NAME = '⚡ PEA_SmartGrid_Photos';
 
@@ -3210,6 +3213,19 @@ function filterTechLocationsForGroup_(techLocationsObj, groupName) {
       }
       return;
     }
+    const extraSysPrefixes = [DUTY_ROSTER_LOC_PREFIX, GRID_SAFETY_LOC_PREFIX, KYT_LOC_PREFIX];
+    for (let pIdx = 0; pIdx < extraSysPrefixes.length; pIdx++) {
+      const pfx = extraSysPrefixes[pIdx];
+      if (String(k).indexOf(pfx) === 0) {
+        const sysGrp = normalizePeaGroupNameServer_(k.substring(pfx.length)) ||
+                       normalizePeaGroupNameServer_(loc.group) ||
+                       'กฟส.บึง';
+        if (sysGrp === targetGrp) {
+          filtered[pfx + targetGrp] = Object.assign({}, loc, { group: targetGrp, isSystemRegistry: true, isSystemShard: true });
+        }
+        return;
+      }
+    }
 
 
     const locGrp = normalizePeaGroupNameServer_(loc.group) ||
@@ -3273,9 +3289,14 @@ function getAllActiveSystemGroups_(optionalJobsArray) {
         if (pg && !getRemoteWorkerUrlForGroup_(pg)) groups[pg] = true;
       });
       Object.keys(j.techLocations || {}).forEach(function(tk) {
-        if (String(tk).indexOf(PM_LOC_PREFIX) === 0) {
-          const sg = normalizePeaGroupNameServer_(tk.substring(PM_LOC_PREFIX.length));
-          if (sg && !getRemoteWorkerUrlForGroup_(sg)) groups[sg] = true;
+        const sysPrefixes = [PM_LOC_PREFIX, CALIB_LOC_PREFIX, JOB_RESET_META_PREFIX, DUTY_ROSTER_LOC_PREFIX, GRID_SAFETY_LOC_PREFIX, KYT_LOC_PREFIX];
+        for (let sp = 0; sp < sysPrefixes.length; sp++) {
+          const pfx = sysPrefixes[sp];
+          if (String(tk).indexOf(pfx) === 0) {
+            const sg = normalizePeaGroupNameServer_(tk.substring(pfx.length));
+            if (sg && !getRemoteWorkerUrlForGroup_(sg)) groups[sg] = true;
+            break;
+          }
         }
       });
     } else {
@@ -3371,6 +3392,15 @@ function detectAllTargetGroupsForAdminDelta_(deltaPayload) {
       const rg = normalizePeaGroupNameServer_(k.substring(JOB_RESET_META_PREFIX.length)) || 'กฟส.บึง';
       targetMap[rg] = true;
       return;
+    }
+    const extraAdminPrefixes = [DUTY_ROSTER_LOC_PREFIX, GRID_SAFETY_LOC_PREFIX, KYT_LOC_PREFIX];
+    for (let ep = 0; ep < extraAdminPrefixes.length; ep++) {
+      const pfx = extraAdminPrefixes[ep];
+      if (String(k).indexOf(pfx) === 0) {
+        const eg = normalizePeaGroupNameServer_(k.substring(pfx.length)) || 'กฟส.บึง';
+        targetMap[eg] = true;
+        return;
+      }
     }
     const loc = tDelta.techLocations[k];
     const g = (loc && loc.group ? normalizePeaGroupNameServer_(loc.group) : '') || getUserGroupNameServer_(k, false) || 'กฟส.บึง';
@@ -3949,6 +3979,30 @@ function hasNewerPmSchedule_(oldLocs, newLocs, groupName) {
         getEffectiveResetCutoffForType_(incR, false) > getEffectiveResetCutoffForType_(curR, false) ||
         getEffectiveResetCutoffForType_(incR, true) > getEffectiveResetCutoffForType_(curR, true)) {
       return true;
+    }
+  }
+
+
+  const jsonShardPrefixes = [DUTY_ROSTER_LOC_PREFIX, GRID_SAFETY_LOC_PREFIX, KYT_LOC_PREFIX];
+  const allNewKeys = Object.keys(newLocs);
+  for (let s = 0; s < allNewKeys.length; s++) {
+    const sk = String(allNewKeys[s]);
+    for (let p = 0; p < jsonShardPrefixes.length; p++) {
+      const pfx = jsonShardPrefixes[p];
+      if (sk.indexOf(pfx) === 0) {
+        const sGrp = normalizePeaGroupNameServer_(sk.substring(pfx.length)) || 'กฟส.บึง';
+        if (sGrp !== targetGrp) break;
+        const incS = newLocs[sk];
+        const curS = (oldLocs && oldLocs[pfx + targetGrp]) || null;
+        if (!incS || typeof incS !== 'object') break;
+        if (!curS) return true;
+        const incSMs = parseTimestampMs_(incS.updatedAt || incS.lastSeenAt);
+        const curSMs = parseTimestampMs_(curS.updatedAt || curS.lastSeenAt);
+        const incJson = String(incS.recordsJson || incS.payloadJson || '');
+        const curJson = String(curS.recordsJson || curS.payloadJson || '');
+        if (incSMs > curSMs || incJson !== curJson) return true;
+        break;
+      }
     }
   }
   return false;
@@ -4969,7 +5023,11 @@ function pruneTechLocationsMap_(locsMap) {
         String(k).indexOf(PM_LOC_PREFIX) === 0 ||
         String(k).indexOf(CALIB_LOC_PREFIX) === 0 ||
         String(k).indexOf(JOB_RESET_META_PREFIX) === 0 ||
-        item.isSystemRegistry) {
+        String(k).indexOf(DUTY_ROSTER_LOC_PREFIX) === 0 ||
+        String(k).indexOf(GRID_SAFETY_LOC_PREFIX) === 0 ||
+        String(k).indexOf(KYT_LOC_PREFIX) === 0 ||
+        item.isSystemRegistry ||
+        item.isSystemShard) {
       out[k] = item;
       return;
     }
@@ -5123,6 +5181,148 @@ function mergeJobResetMetaRecord_(oldMeta, incMeta, metaGroup) {
 }
 
 
+function mergeDutyRosterRecord_(oldShard, incShard, shardGroup) {
+  if (!oldShard || typeof oldShard !== 'object') {
+    return Object.assign({}, incShard, { group: shardGroup, isSystemRegistry: true, isSystemShard: true });
+  }
+  if (!incShard || typeof incShard !== 'object') {
+    return Object.assign({}, oldShard, { group: shardGroup, isSystemRegistry: true, isSystemShard: true });
+  }
+  const parseRosterPayload = function(entry) {
+    const raw = entry && (entry.recordsJson || entry.payloadJson || '');
+    if (typeof raw === 'string' && raw.trim()) {
+      try {
+        const obj = JSON.parse(raw);
+        if (obj && typeof obj === 'object' && !Array.isArray(obj)) return obj;
+      } catch (e) {}
+    }
+    return null;
+  };
+  const oldObj = parseRosterPayload(oldShard);
+  const incObj = parseRosterPayload(incShard);
+  const oldEnvMs = parseTimestampMs_(oldShard.updatedAt || oldShard.lastSeenAt);
+  const incEnvMs = parseTimestampMs_(incShard.updatedAt || incShard.lastSeenAt);
+  if (!oldObj || !incObj) {
+    const bestRaw = (incEnvMs >= oldEnvMs) ? Object.assign({}, oldShard, incShard) : Object.assign({}, incShard, oldShard);
+    bestRaw.group = shardGroup;
+    bestRaw.isSystemRegistry = true;
+    bestRaw.isSystemShard = true;
+    return bestRaw;
+  }
+  const oldInnerMs = parseTimestampMs_(oldObj.updatedAt) || oldEnvMs;
+  const incInnerMs = parseTimestampMs_(incObj.updatedAt) || incEnvMs;
+  const incWins = incInnerMs >= oldInnerMs;
+  const winObj = incWins ? incObj : oldObj;
+  const loseObj = incWins ? oldObj : incObj;
+  const winDays = (winObj.days && typeof winObj.days === 'object') ? winObj.days : {};
+  const loseDays = (loseObj.days && typeof loseObj.days === 'object') ? loseObj.days : {};
+  const winKeys = Object.keys(winDays).sort();
+  const mergedDays = {};
+  if (winKeys.length >= 120) {
+    const oldestWinDay = winKeys[0];
+    Object.keys(loseDays).forEach(function(dk) {
+      if (dk < oldestWinDay) mergedDays[dk] = loseDays[dk];
+    });
+  }
+  Object.assign(mergedDays, winDays);
+  const compactKeys = Object.keys(mergedDays).sort().slice(-120);
+  const compactDays = {};
+  compactKeys.forEach(function(dk) { compactDays[dk] = mergedDays[dk]; });
+  const bestIso = (incWins ? (incObj.updatedAt || incShard.updatedAt || incShard.lastSeenAt) : (oldObj.updatedAt || oldShard.updatedAt || oldShard.lastSeenAt)) || new Date().toISOString();
+  const mergedPayload = Object.assign({}, loseObj, winObj, {
+    updatedAt: winObj.updatedAt || bestIso,
+    days: compactDays
+  });
+  const baseEnv = incWins ? Object.assign({}, oldShard, incShard) : Object.assign({}, incShard, oldShard);
+  baseEnv.group = shardGroup;
+  baseEnv.isSystemRegistry = true;
+  baseEnv.isSystemShard = true;
+  baseEnv.recordsJson = JSON.stringify(mergedPayload);
+  baseEnv.updatedAt = bestIso;
+  baseEnv.lastSeenAt = bestIso;
+  return baseEnv;
+}
+
+
+function mergeJsonRecordArrayShard_(oldShard, incShard, shardGroup, maxRecordsCap, stripThumbData) {
+  if (!oldShard || typeof oldShard !== 'object') {
+    return Object.assign({}, incShard, { group: shardGroup, isSystemRegistry: true, isSystemShard: true });
+  }
+  if (!incShard || typeof incShard !== 'object') {
+    return Object.assign({}, oldShard, { group: shardGroup, isSystemRegistry: true, isSystemShard: true });
+  }
+  const parseArr = function(entry) {
+    const raw = entry && (entry.recordsJson || entry.payloadJson || '');
+    if (typeof raw === 'string' && raw.trim()) {
+      try {
+        const arr = JSON.parse(raw);
+        if (Array.isArray(arr)) return arr;
+      } catch (e) {}
+    }
+    return Array.isArray(entry && entry.records) ? entry.records : null;
+  };
+  const oldArr = parseArr(oldShard);
+  const incArr = parseArr(incShard);
+  const oldEnvMs = parseTimestampMs_(oldShard.updatedAt || oldShard.lastSeenAt);
+  const incEnvMs = parseTimestampMs_(incShard.updatedAt || incShard.lastSeenAt);
+  if (!Array.isArray(oldArr) || !Array.isArray(incArr)) {
+    const fallback = (incEnvMs >= oldEnvMs) ? Object.assign({}, oldShard, incShard) : Object.assign({}, incShard, oldShard);
+    fallback.group = shardGroup;
+    fallback.isSystemRegistry = true;
+    fallback.isSystemShard = true;
+    return fallback;
+  }
+  const nowMs = Date.now();
+  const byId = {};
+  const ingest = function(list) {
+    for (let i = 0; i < list.length; i++) {
+      const rec = list[i];
+      if (!rec || typeof rec !== 'object' || !rec.id) continue;
+      const rid = String(rec.id);
+      const prev = byId[rid];
+      if (!prev) {
+        byId[rid] = rec;
+        continue;
+      }
+      const prevMs = parseTimestampMs_(prev.updatedAt || prev.createdAt);
+      const nextMs = parseTimestampMs_(rec.updatedAt || rec.createdAt);
+      if (nextMs > prevMs || (nextMs === prevMs && (Boolean(rec._deleted) || !Boolean(prev._deleted)))) {
+        byId[rid] = rec;
+      }
+    }
+  };
+  ingest(oldArr);
+  ingest(incArr);
+  const mergedList = [];
+  Object.keys(byId).forEach(function(rid) {
+    const item = byId[rid];
+    const itemMs = parseTimestampMs_(item.updatedAt || item.createdAt);
+    if (item._deleted && itemMs > 0 && (nowMs - itemMs > MAX_REGISTRY_AGE_MS)) return;
+    if (stripThumbData && item.photoThumbDataUrl) {
+      const cleanCopy = Object.assign({}, item);
+      delete cleanCopy.photoThumbDataUrl;
+      mergedList.push(cleanCopy);
+    } else {
+      mergedList.push(item);
+    }
+  });
+  mergedList.sort(function(a, b) {
+    return parseTimestampMs_(b.updatedAt || b.createdAt) - parseTimestampMs_(a.updatedAt || a.createdAt);
+  });
+  const cap = Number(maxRecordsCap) > 0 ? Number(maxRecordsCap) : 250;
+  const sliced = mergedList.slice(0, cap);
+  const bestIso = (incEnvMs >= oldEnvMs ? (incShard.updatedAt || incShard.lastSeenAt) : (oldShard.updatedAt || oldShard.lastSeenAt)) || new Date().toISOString();
+  const mergedEnv = (incEnvMs >= oldEnvMs) ? Object.assign({}, oldShard, incShard) : Object.assign({}, incShard, oldShard);
+  mergedEnv.group = shardGroup;
+  mergedEnv.isSystemRegistry = true;
+  mergedEnv.isSystemShard = true;
+  mergedEnv.recordsJson = JSON.stringify(sliced);
+  mergedEnv.updatedAt = bestIso;
+  mergedEnv.lastSeenAt = bestIso;
+  return mergedEnv;
+}
+
+
 function mergeStateObjects_(oldState, incReg, reopenedMap, targetGroup, activeServerJobKeysOpt) {
   const base = oldState || {};
   const inc = incReg || {};
@@ -5160,6 +5360,30 @@ function mergeStateObjects_(oldState, incReg, reopenedMap, targetGroup, activeSe
       const rstGrp = normalizePeaGroupNameServer_(k.substring(JOB_RESET_META_PREFIX.length)) || normTarget || 'กฟส.บึง';
       const rstKey = JOB_RESET_META_PREFIX + rstGrp;
       mergedLocs[rstKey] = mergeJobResetMetaRecord_(mergedLocs[rstKey], inItem, rstGrp);
+      return;
+    }
+
+
+    if (String(k).indexOf(DUTY_ROSTER_LOC_PREFIX) === 0) {
+      const dutyGrp = normalizePeaGroupNameServer_(k.substring(DUTY_ROSTER_LOC_PREFIX.length)) || normTarget || 'กฟส.บึง';
+      const dutyKey = DUTY_ROSTER_LOC_PREFIX + dutyGrp;
+      mergedLocs[dutyKey] = mergeDutyRosterRecord_(mergedLocs[dutyKey], inItem, dutyGrp);
+      return;
+    }
+
+
+    if (String(k).indexOf(GRID_SAFETY_LOC_PREFIX) === 0) {
+      const safeGrp = normalizePeaGroupNameServer_(k.substring(GRID_SAFETY_LOC_PREFIX.length)) || normTarget || 'กฟส.บึง';
+      const safeKey = GRID_SAFETY_LOC_PREFIX + safeGrp;
+      mergedLocs[safeKey] = mergeJsonRecordArrayShard_(mergedLocs[safeKey], inItem, safeGrp, 400, false);
+      return;
+    }
+
+
+    if (String(k).indexOf(KYT_LOC_PREFIX) === 0) {
+      const kytGrp = normalizePeaGroupNameServer_(k.substring(KYT_LOC_PREFIX.length)) || normTarget || 'กฟส.บึง';
+      const kytKey = KYT_LOC_PREFIX + kytGrp;
+      mergedLocs[kytKey] = mergeJsonRecordArrayShard_(mergedLocs[kytKey], inItem, kytGrp, 250, true);
       return;
     }
 
