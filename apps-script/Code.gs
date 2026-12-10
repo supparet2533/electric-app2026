@@ -1,14 +1,15 @@
 // ============================================================================
-// ⚡ PEA SMART GRID - HYPER-SCALE BACKEND ENGINE v6.9.4 (Multi-Node 40 Offices + 500 Cap)
+// ⚡ PEA SMART GRID - HYPER-SCALE BACKEND ENGINE v6.9.5 (Multi-Node 40 Offices + 500 Cap)
 // รองรับแยกชีตตาม กฟส. + ขยายหลายบัญชี Google (Multi-Node) + เพดาน 500 ใบงาน (ล็อกงานค้างไม่ตกขอบ)
 // + ล้างเฉพาะงานเสร็จสิ้นพร้อมสำรอง CSV ลง Google Drive อัตโนมัติ + เข้ารหัสข้อมูลลูกค้า PDPA ChaCha20
-// + อัปเกรดสถาปัตยกรรมเชิงลึก v6.9.4 (ครบทุกจุด):
+// + อัปเกรดสถาปัตยกรรมเชิงลึก v6.9.5 (ครบทุกจุด):
 //   1) Anti-Data-Loss Sheet Open Guard (Drive Trash Verification + Transient Retry + Zero Host Spill)
 //   2) Seamless PushAlerts.gs v2.2 Multi-Node Router & Legacy Fallback Protection
 //   3) Lock-Guarded Users Migration & st1_ Token Reset-Timestamp / Future-Skew Enforcement
 //   4) Independent Outage vs Fault Reset Cutoffs (lastOutageResetAtMs / lastFaultResetAtMs)
 //   5) Cross-Node Short Meter Link Discovery (No-grp Fallback) & Admin Cross-Node Photo Ops
 //   6) Full A/B Slot Cache Tail Pruning & 2-Year TxLoad Expiry Tombstone Sync
+//   7) Automatic Multi-Node Load Balancer & Worker Pool Manager (saveGroupNodes + Least-Loaded Auto-Route)
 // ===== พาทที่ 1 / 4 : ตั้งค่าระบบ, Multi-Node Anchor, SystemLogs, Google Drive, Auth & Security =====
 // ============================================================================
 
@@ -280,21 +281,24 @@ function isGroupHostedOnThisNode_(groupName) {
   if (!isWorkerNode_()) {
     return !getRemoteWorkerUrlForGroup_(norm);
   }
-  const localMap = getLocalNodeGroupMap_();
-  if (localMap && localMap[norm] && localMap[norm].spreadsheetId) return true;
-
 
   const masterRoutes = getMasterGroupNodesRoutingMap_();
   const route = masterRoutes && masterRoutes[norm];
   const assignedUrl = route && route.customWebAppUrl ? String(route.customWebAppUrl).trim() : '';
-  if (!assignedUrl || !/^https:\/\/script\.google\.com\//i.test(assignedUrl)) return false;
 
-
-  const selfUrl = getSelfWebAppUrl_();
-  if (selfUrl && selfUrl.indexOf('/dev') === -1) {
-    return areSameWebAppUrls_(selfUrl, assignedUrl);
+  // หากตารางชีตหลัก (Master GroupNodes) โหลดสำเร็จแล้ว ให้ยึดเส้นทางจาก Master เป็นหลักเสมอ
+  // เพื่อป้องกันปัญหา Split-Brain กรณีแอดมินสั่งเกลี่ย/ย้ายสาขาที่มีชีตเดิมออกจากโหนดย่อยนี้ไปยังโหนดอื่นหรือกลับโหนดหลัก
+  if (masterRoutes && Object.keys(masterRoutes).length > 0) {
+    if (!assignedUrl || !/^https:\/\/script\.google\.com\//i.test(assignedUrl)) return false;
+    const selfUrl = getSelfWebAppUrl_();
+    if (selfUrl && selfUrl.indexOf('/dev') === -1) {
+      return areSameWebAppUrls_(selfUrl, assignedUrl);
+    }
   }
 
+  const localMap = getLocalNodeGroupMap_();
+  if (localMap && localMap[norm] && localMap[norm].spreadsheetId) return true;
+  if (!assignedUrl || !/^https:\/\/script\.google\.com\//i.test(assignedUrl)) return false;
 
   // กรณีรันผ่าน Trigger หรือโหมด /dev ที่ selfUrl ว่างหรือไม่ใช่ /exec ให้เทียบกับ URL ของสาขาที่มีอยู่ในโหนดนี้แล้ว
   const existingLocalKeys = Object.keys(localMap || {});
@@ -782,11 +786,12 @@ function authorizeAndInitGroupSheets() {
 var LAST_WORKER_CACHE_INV_MS_ = 0;
 
 
-function refreshGroupNodesCache() {
+function refreshGroupNodesCache(skipRemoteBroadcastOpt) {
   const anchorHash = computeMd5Hex_(getMasterAuthAnchorId_()).substring(0, 12);
   const cache = CacheService.getScriptCache();
   cache.removeAll([
     'PEA_V65_NODES',
+    'PEA_V65_WKR_POOL',
     'PEA_V65_LOCAL_NODES',
     'PEA_V65_MASTER_ROUTES',
     'PEA_V65_USERS_META',
@@ -801,7 +806,7 @@ function refreshGroupNodesCache() {
   }
   PII_SUBKEYS_MEMO_ = null;
   SELF_WEBAPP_URL_MEMO_ = null;
-  if (!isWorkerNode_() && typeof broadcastWorkerCacheInvalidation_ === 'function' && (Date.now() - LAST_WORKER_CACHE_INV_MS_ > 3000)) {
+  if (!skipRemoteBroadcastOpt && !isWorkerNode_() && typeof broadcastWorkerCacheInvalidation_ === 'function' && (Date.now() - LAST_WORKER_CACHE_INV_MS_ > 3000)) {
     LAST_WORKER_CACHE_INV_MS_ = Date.now();
     try { broadcastWorkerCacheInvalidation_(); } catch (e) {}
   }
@@ -1203,6 +1208,7 @@ function handleLoginSecure_(payload) {
       targetApiUrl: (parsed.role !== 'admin' && routeEntry && routeEntry.customWebAppUrl) ? routeEntry.customWebAppUrl : '',
       sheetUrl: nodeInfo ? (nodeInfo.sheetUrl || '') : '',
       groupNodes: getMasterGroupNodesRoutingMap_(),
+      workerPool: parsed.role === 'admin' ? getKnownWorkerPoolFromMaster_() : [],
       user: { username: matchedAcc.username, role: parsed.role || 'user', group: parsed.role === 'admin' ? '' : userGroup, sessionToken: signedToken, displayName: parsed.displayName },
       users: sanitizeUsersForClient_(users),
       serverTime: new Date().toISOString()
@@ -1443,8 +1449,8 @@ function handleSaveMeterStatePublic_(payload, preferredGroup, authInfo) {
   }
   return { status: 'error', message: 'Job not found' };
 }
-// ==================== จบพาทที่ 1 / 4 ของไฟล์ Code.gs (v6.9.4) ====================
-// ===== เริ่มพาทที่ 2 / 4 ของไฟล์ Code.gs (v6.9.4 — วางต่อจากพาทที่ 1) =====
+// ==================== จบพาทที่ 1 / 4 ของไฟล์ Code.gs (v6.9.5) ====================
+// ===== เริ่มพาทที่ 2 / 4 ของไฟล์ Code.gs (v6.9.5 — วางต่อจากพาทที่ 1) =====
 // ============================================================================
 // 🌐 ระบบเราเตอร์กระจายโหลดข้ามโหนดอัตโนมัติ (Multi-Node Router & Safe JSON Proxy)
 // ============================================================================
@@ -1535,6 +1541,294 @@ function getUniqueRemoteWorkerUrls_(nodesMapOpt) {
     }
   });
   return urls;
+}
+
+
+function isValidWorkerExecUrlServer_(rawUrl) {
+  const clean = String(rawUrl || '').split(/[?#]/)[0].trim();
+  if (!clean) return '';
+  if (!/^https:\/\/script\.google\.com\/(?:a\/macros\/[^\/]+\/|macros\/)s\/([a-zA-Z0-9_-]{20,})\/exec$/i.test(clean)) {
+    return '';
+  }
+  if (!isWorkerNode_()) {
+    const selfUrl = getSelfWebAppUrl_();
+    if (selfUrl && areSameWebAppUrls_(selfUrl, clean)) return '';
+  }
+  return clean;
+}
+
+
+function readWorkerPoolDirectFromSheet_(ss) {
+  if (!ss) return [];
+  const sheet = ss.getSheetByName(SHEET_GROUP_NODES);
+  if (!sheet) return [];
+  const lastRow = sheet.getLastRow();
+  if (lastRow <= 1) return [];
+  const values = sheet.getRange(2, 1, lastRow - 1, 4).getDisplayValues();
+  const seen = {};
+  const urls = [];
+  for (let i = 0; i < values.length; i++) {
+    const customExec = isValidWorkerExecUrlServer_(values[i][3]);
+    if (!customExec) continue;
+    const depId = extractGasDeploymentId_(customExec) || customExec;
+    if (!seen[depId]) {
+      seen[depId] = true;
+      urls.push(customExec);
+    }
+  }
+  return urls;
+}
+
+
+function getKnownWorkerPoolFromMaster_() {
+  try {
+    const cache = CacheService.getScriptCache();
+    const cached = cache.get('PEA_V65_WKR_POOL');
+    if (cached) {
+      const parsed = JSON.parse(cached);
+      if (Array.isArray(parsed)) return parsed;
+    }
+    const list = readWorkerPoolDirectFromSheet_(getMasterSpreadsheet_());
+    try { cache.put('PEA_V65_WKR_POOL', JSON.stringify(list), CACHE_TTL_SEC); } catch (e) {}
+    return list;
+  } catch (e) {
+    return [];
+  }
+}
+
+
+function applyGroupNodeAssignmentsOnMaster_(assignmentsObj, workerPoolUrlsOpt, removedPoolUrlsOpt) {
+  if (isWorkerNode_()) return;
+  const hostSs = getLocalHostSpreadsheet_();
+  let nodeSheet = hostSs.getSheetByName(SHEET_GROUP_NODES);
+  if (!nodeSheet) {
+    nodeSheet = hostSs.insertSheet(SHEET_GROUP_NODES);
+    const hdrRange = nodeSheet.getRange(1, 1, 1, 4);
+    hdrRange.setNumberFormat('@');
+    hdrRange.setValues([NODE_SHEET_HEADERS_]);
+  }
+
+  const removedDepMap = {};
+  if (Array.isArray(removedPoolUrlsOpt)) {
+    removedPoolUrlsOpt.forEach(function(rawRem) {
+      const s = String(rawRem || '').trim();
+      if (!s) return;
+      const dep = extractGasDeploymentId_(s) || s;
+      removedDepMap[dep] = true;
+    });
+  }
+
+  const lastRow = nodeSheet.getLastRow();
+  const existingRows = lastRow > 1 ? nodeSheet.getRange(2, 1, lastRow - 1, 4).getDisplayValues() : [];
+  const branchOrder = [];
+  const branchMap = {};
+  const poolOrder = [];
+  const poolByDep = {};
+
+  function registerPoolUrl_(rawU) {
+    const cleanU = isValidWorkerExecUrlServer_(rawU);
+    if (!cleanU) return '';
+    const dep = extractGasDeploymentId_(cleanU) || cleanU;
+    if (removedDepMap[dep]) return cleanU;
+    if (!poolByDep[dep]) {
+      poolByDep[dep] = cleanU;
+      poolOrder.push(dep);
+    }
+    return cleanU;
+  }
+
+  for (let i = 0; i < existingRows.length; i++) {
+    const rawGrp = String(existingRows[i][0] || '').trim();
+    const cleanGrp = rawGrp ? (normalizePeaGroupNameServer_(rawGrp) || rawGrp) : '';
+    const sheetId = String(existingRows[i][1] || '').trim();
+    const sheetUrl = String(existingRows[i][2] || '').trim();
+    const cleanExec = isValidWorkerExecUrlServer_(existingRows[i][3]);
+
+    if (cleanGrp) {
+      if (!branchMap[cleanGrp]) {
+        branchOrder.push(cleanGrp);
+        branchMap[cleanGrp] = {
+          groupName: cleanGrp,
+          spreadsheetId: sheetId,
+          sheetUrl: sheetUrl,
+          customWebAppUrl: cleanExec
+        };
+      } else {
+        if (!branchMap[cleanGrp].spreadsheetId && sheetId) branchMap[cleanGrp].spreadsheetId = sheetId;
+        if (!branchMap[cleanGrp].sheetUrl && sheetUrl) branchMap[cleanGrp].sheetUrl = sheetUrl;
+        if (!branchMap[cleanGrp].customWebAppUrl && cleanExec) branchMap[cleanGrp].customWebAppUrl = cleanExec;
+      }
+      if (cleanExec) registerPoolUrl_(cleanExec);
+    } else if (cleanExec) {
+      registerPoolUrl_(cleanExec);
+    }
+  }
+
+  if (Array.isArray(workerPoolUrlsOpt)) {
+    workerPoolUrlsOpt.forEach(function(u) {
+      registerPoolUrl_(u);
+    });
+  }
+
+  if (assignmentsObj && typeof assignmentsObj === 'object') {
+    Object.keys(assignmentsObj).forEach(function(rawKey) {
+      const cleanGrp = normalizePeaGroupNameServer_(rawKey);
+      if (!cleanGrp) return;
+      const targetRaw = String(assignmentsObj[rawKey] || '').trim();
+      const targetExec = targetRaw ? isValidWorkerExecUrlServer_(targetRaw) : '';
+      if (!branchMap[cleanGrp]) {
+        branchOrder.push(cleanGrp);
+        branchMap[cleanGrp] = {
+          groupName: cleanGrp,
+          spreadsheetId: '',
+          sheetUrl: '',
+          customWebAppUrl: targetExec
+        };
+      } else {
+        branchMap[cleanGrp].customWebAppUrl = targetExec;
+      }
+      if (targetExec) {
+        const dep = extractGasDeploymentId_(targetExec) || targetExec;
+        delete removedDepMap[dep];
+        registerPoolUrl_(targetExec);
+      }
+    });
+  }
+
+  const usedDepMap = {};
+  const outRows = [];
+  branchOrder.forEach(function(g) {
+    const rec = branchMap[g];
+    if (!rec) return;
+    if (!rec.spreadsheetId && !rec.customWebAppUrl) {
+      // กลุ่มที่เลือกโหนดหลักแต่ยังไม่มีชีต จะถูกสร้างชีตจริงใน syncAllUserGroupsToSheets_ ถัดไป
+      return;
+    }
+    if (rec.customWebAppUrl) {
+      const dep = extractGasDeploymentId_(rec.customWebAppUrl) || rec.customWebAppUrl;
+      usedDepMap[dep] = true;
+    }
+    outRows.push([rec.groupName, rec.spreadsheetId || '', rec.sheetUrl || '', rec.customWebAppUrl || '']);
+  });
+
+  // เก็บโหนดย่อยสำรองที่ยังไม่มีกลุ่มผู้ใช้ประจำการไว้ในแถวว่างคอลัมน์ A เพื่อให้ระบบจำคลังโหนดย่อยได้ถาวร
+  poolOrder.forEach(function(dep) {
+    if (removedDepMap[dep] || usedDepMap[dep]) return;
+    const spareUrl = poolByDep[dep];
+    if (spareUrl) {
+      outRows.push(['', '', '', spareUrl]);
+    }
+  });
+
+  const prevDataRows = Math.max(0, lastRow - 1);
+  if (outRows.length > 0) {
+    const writeRange = nodeSheet.getRange(2, 1, outRows.length, 4);
+    writeRange.setNumberFormat('@');
+    writeRange.setValues(outRows);
+  }
+  if (prevDataRows > outRows.length) {
+    nodeSheet.getRange(2 + outRows.length, 1, prevDataRows - outRows.length, 4).clearContent();
+  }
+  HAS_DIRTY_SHEET_WRITES_ = true;
+
+  const freshMap = readGroupNodesDirectFromSheet_(hostSs);
+  const freshPool = readWorkerPoolDirectFromSheet_(hostSs);
+  try {
+    const sCache = CacheService.getScriptCache();
+    sCache.put('PEA_V65_NODES', JSON.stringify(freshMap), CACHE_TTL_SEC);
+    sCache.put('PEA_V65_WKR_POOL', JSON.stringify(freshPool), CACHE_TTL_SEC);
+  } catch (e) {}
+}
+
+
+function autoAssignUnhostedUserGroupsOnMaster_(usersArray, extraPoolUrlsOpt) {
+  if (isWorkerNode_()) return {};
+  const hostSs = getLocalHostSpreadsheet_();
+  const branchMap = readGroupNodesDirectFromSheet_(hostSs);
+  const poolSeen = {};
+  const poolUrls = [];
+
+  readWorkerPoolDirectFromSheet_(hostSs).concat(Array.isArray(extraPoolUrlsOpt) ? extraPoolUrlsOpt : []).forEach(function(rawU) {
+    const cleanU = isValidWorkerExecUrlServer_(rawU);
+    if (!cleanU) return;
+    const dep = extractGasDeploymentId_(cleanU) || cleanU;
+    if (!poolSeen[dep]) {
+      poolSeen[dep] = true;
+      poolUrls.push(cleanU);
+    }
+  });
+
+  if (poolUrls.length === 0) return {};
+
+  const userCountByGrp = {};
+  const discoveredOrder = [];
+  (usersArray || []).forEach(function(u) {
+    if (!u) return;
+    const parsed = parseRoleString_(u.role);
+    if (parsed.role === 'admin') return;
+    const g = getUserGroupNameServer_(u.username, false);
+    if (!g) return;
+    if (userCountByGrp[g] === undefined) {
+      userCountByGrp[g] = 0;
+      discoveredOrder.push(g);
+    }
+    userCountByGrp[g] += 1;
+  });
+
+  // สร้างตารางคะแนนภาระของโหนดหลัก + โหนดย่อยทั้งหมด (สูตรเดียวกับ PeaNodeBalancer ฝั่งเว็บ)
+  const nodes = [{ isMaster: true, url: '', depId: '__MASTER__', userCount: 0, groupCount: 0 }];
+  const nodeByDep = {};
+  poolUrls.forEach(function(u) {
+    const dep = extractGasDeploymentId_(u) || u;
+    const nObj = { isMaster: false, url: u, depId: dep, userCount: 0, groupCount: 0 };
+    nodes.push(nObj);
+    nodeByDep[dep] = nObj;
+  });
+
+  Object.keys(branchMap).forEach(function(g) {
+    const entry = branchMap[g];
+    const uCnt = userCountByGrp[g] || 0;
+    const cleanExec = entry && entry.customWebAppUrl ? isValidWorkerExecUrlServer_(entry.customWebAppUrl) : '';
+    if (cleanExec) {
+      const dep = extractGasDeploymentId_(cleanExec) || cleanExec;
+      const targetN = nodeByDep[dep];
+      if (targetN) {
+        targetN.groupCount += 1;
+        targetN.userCount += uCnt;
+        return;
+      }
+    }
+    nodes[0].groupCount += 1;
+    nodes[0].userCount += uCnt;
+  });
+
+  const autoAssigned = {};
+  discoveredOrder.forEach(function(g) {
+    if (g === 'กฟส.บึง') return;
+    if (branchMap[g] && (branchMap[g].spreadsheetId || branchMap[g].customWebAppUrl)) return;
+
+    let bestNode = nodes[0];
+    let bestScore = bestNode.userCount + (bestNode.groupCount * 5) + 15;
+    for (let i = 1; i < nodes.length; i++) {
+      const cand = nodes[i];
+      const score = cand.userCount + (cand.groupCount * 5);
+      if (score < bestScore) {
+        bestScore = score;
+        bestNode = cand;
+      }
+    }
+
+    bestNode.groupCount += 1;
+    bestNode.userCount += (userCountByGrp[g] || 1);
+    if (!bestNode.isMaster && bestNode.url) {
+      autoAssigned[g] = bestNode.url;
+    }
+  });
+
+  if (Object.keys(autoAssigned).length > 0) {
+    applyGroupNodeAssignmentsOnMaster_(autoAssigned, poolUrls, []);
+  }
+  return autoAssigned;
 }
 
 
@@ -1903,7 +2197,17 @@ function executeBatchRemotePostForwards_(forwardsList, e) {
 // สั่งล้างแคช Users และตารางเส้นทางบนโหนดย่อยทุกบัญชีทันทีเมื่อแอดมินแก้ไขบัญชีผู้ใช้ที่โหนดหลัก
 function broadcastWorkerCacheInvalidation_(nodesMapOpt) {
   if (isWorkerNode_()) return;
-  const workerUrls = getUniqueRemoteWorkerUrls_(nodesMapOpt);
+  const seen = {};
+  const workerUrls = [];
+  getUniqueRemoteWorkerUrls_(nodesMapOpt).concat(getKnownWorkerPoolFromMaster_()).forEach(function(u) {
+    const cleanU = isValidWorkerExecUrlServer_(u);
+    if (!cleanU) return;
+    const dep = extractGasDeploymentId_(cleanU) || cleanU;
+    if (!seen[dep]) {
+      seen[dep] = true;
+      workerUrls.push(cleanU);
+    }
+  });
   if (workerUrls.length === 0) return;
   try {
     const syncBody = JSON.stringify({
@@ -2304,6 +2608,7 @@ function doGet(e) {
         mqttKey: getServerMqttSecret_(),
         users: safeUsers,
         groupNodes: outRoutes,
+        workerPool: auth.role === 'admin' ? getKnownWorkerPoolFromMaster_() : [],
         serverTime: new Date().toISOString()
       });
     }
@@ -2590,7 +2895,7 @@ function doPost(e) {
 
 
     // 🌐 หากคำขอของกลุ่มที่แยกไปอยู่ Worker Node ยิงเข้ามาที่ Master ให้ส่งต่อไปยัง Worker Node อัตโนมัติพร้อมล็อกชื่อกลุ่มเป้าหมาย
-    if (action !== 'saveUsers' && !isHop && !isWorkerNode_() && effectiveGroup) {
+    if (action !== 'saveUsers' && action !== 'saveGroupNodes' && !isHop && !isWorkerNode_() && effectiveGroup) {
       const workerUrl = getRemoteWorkerUrlForGroup_(effectiveGroup);
       if (workerUrl) {
         const authedPayload = Object.assign({}, payload, { authUser: authUser, authToken: authToken });
@@ -2600,7 +2905,7 @@ function doPost(e) {
 
 
     // ป้องกันคำขอเขียนข้อมูลผิดโหนดลูก (ไม่สร้างชีตผี)
-    if (action !== 'saveUsers' && isWorkerNode_() && effectiveGroup && !isGroupHostedOnThisNode_(effectiveGroup)) {
+    if (action !== 'saveUsers' && action !== 'saveGroupNodes' && isWorkerNode_() && effectiveGroup && !isGroupHostedOnThisNode_(effectiveGroup)) {
       reloadWorkerMasterRoutesThrottled_();
       if (!isGroupHostedOnThisNode_(effectiveGroup)) {
         const latestRoutesP = getMasterGroupNodesRoutingMap_();
@@ -2856,10 +3161,58 @@ function doPost(e) {
         if (!hasAdmin) {
           return buildJsonResponse_({ status: 'error', message: 'At least one admin account is required' });
         }
+        if (
+          (payload.groupNodeAssignments && typeof payload.groupNodeAssignments === 'object') ||
+          Array.isArray(payload.workerPoolUrls) ||
+          Array.isArray(payload.removedWorkerPoolUrls)
+        ) {
+          applyGroupNodeAssignmentsOnMaster_(
+            payload.groupNodeAssignments || {},
+            payload.workerPoolUrls || [],
+            payload.removedWorkerPoolUrls || []
+          );
+        }
+        if (payload.autoBalanceNewGroups !== false) {
+          autoAssignUnhostedUserGroupsOnMaster_(payload.users, payload.workerPoolUrls || []);
+        }
         saveUsersData_(payload.users);
-        syncAllUserGroupsToSheets_(payload.users);
+        const explicitUserGroups = (payload.groupNodeAssignments && typeof payload.groupNodeAssignments === 'object')
+          ? Object.keys(payload.groupNodeAssignments)
+          : [];
+        syncAllUserGroupsToSheets_(payload.users, explicitUserGroups);
+        refreshGroupNodesCache(true);
         shouldBroadcastAuthInvalidate = true;
-        deferredJsonResult = { status: 'ok', count: payload.users.length, groupNodes: getGroupNodesMap_(), serverTime: new Date().toISOString() };
+        deferredJsonResult = {
+          status: 'ok',
+          count: payload.users.length,
+          groupNodes: getGroupNodesMap_(),
+          workerPool: getKnownWorkerPoolFromMaster_(),
+          serverTime: new Date().toISOString()
+        };
+      } else if (action === 'saveGroupNodes') {
+        if (reqRole !== 'admin') {
+          return buildJsonResponse_({ status: 'error', message: 'Admin permission required' });
+        }
+        if (isWorkerNode_()) {
+          return buildJsonResponse_({ status: 'error', message: 'กรุณาบันทึกผังแบ่งโหนดผ่านโหนดหลัก (Master Node)' });
+        }
+        const incomingAssigns = (payload.groupNodeAssignments && typeof payload.groupNodeAssignments === 'object')
+          ? payload.groupNodeAssignments
+          : {};
+        applyGroupNodeAssignmentsOnMaster_(
+          incomingAssigns,
+          Array.isArray(payload.workerPoolUrls) ? payload.workerPoolUrls : [],
+          Array.isArray(payload.removedWorkerPoolUrls) ? payload.removedWorkerPoolUrls : []
+        );
+        syncAllUserGroupsToSheets_(getUsersData_(), Object.keys(incomingAssigns));
+        refreshGroupNodesCache(true);
+        shouldBroadcastAuthInvalidate = true;
+        deferredJsonResult = {
+          status: 'ok',
+          groupNodes: getGroupNodesMap_(),
+          workerPool: getKnownWorkerPoolFromMaster_(),
+          serverTime: new Date().toISOString()
+        };
       } else if (action === 'resetCompletedJobs') {
         return buildJsonResponse_(handleResetCompletedJobsLocked_(payload, effectiveGroup, auth));
       } else if (action === 'patchDelta') {
@@ -3570,8 +3923,8 @@ function filterFullJobsArrayForSingleGroup_(jobsArray, groupName) {
   });
   return filtered;
 }
-// ==================== จบพาทที่ 2 / 4 ของไฟล์ Code.gs (v6.9.4) ====================
-// ===== เริ่มพาทที่ 3 / 4 ของไฟล์ Code.gs (v6.9.4 — วางต่อจากพาทที่ 2) =====
+// ==================== จบพาทที่ 2 / 4 ของไฟล์ Code.gs (v6.9.5) ====================
+// ===== เริ่มพาทที่ 3 / 4 ของไฟล์ Code.gs (v6.9.5 — วางต่อจากพาทที่ 2) =====
 // ============================================================================
 // 🗂️ ระบบจัดการ Spreadsheet แยกสาขา (ปลอดการสร้างชีตทับข้อมูลเดิมเมื่อ Google Sheets ค้างชั่วคราว)
 // ============================================================================
@@ -3823,13 +4176,17 @@ function rebuildDeletedGroupSpreadsheet_(cleanGrp, brokenSheetId) {
 }
 
 
-function syncAllUserGroupsToSheets_(usersArray) {
+function syncAllUserGroupsToSheets_(usersArray, extraGroupsOpt) {
   if (isWorkerNode_()) return;
   const masterDirect = readGroupNodesDirectFromMaster_();
   const groups = { 'กฟส.บึง': true };
   (usersArray || []).forEach(function(u) {
     const g = getUserGroupNameServer_(u && u.username, false);
     if (g) groups[g] = true;
+  });
+  (Array.isArray(extraGroupsOpt) ? extraGroupsOpt : []).forEach(function(rawG) {
+    const cg = normalizePeaGroupNameServer_(rawG);
+    if (cg) groups[cg] = true;
   });
   Object.keys(groups).forEach(function(gName) {
     if (masterDirect[gName] && masterDirect[gName].customWebAppUrl) return;
@@ -4962,8 +5319,8 @@ function applyModularFullSync_(groupName, incomingJobs) {
 
   return { writtenTabs: writtenTabs, jobCount: finalJobs.length };
 }
-// ==================== จบพาทที่ 3 / 4 ของไฟล์ Code.gs (v6.9.4) ====================
-// ===== เริ่มพาทที่ 4.1 / 4 ของไฟล์ Code.gs (v6.9.4 — วางต่อจากพาทที่ 3) =====
+// ==================== จบพาทที่ 3 / 4 ของไฟล์ Code.gs (v6.9.5) ====================
+// ===== เริ่มพาทที่ 4.1 / 4 ของไฟล์ Code.gs (v6.9.5 — วางต่อจากพาทที่ 3) =====
 
 
 function pruneAgedRegistry_(rawMap, isClosedMap) {
@@ -6377,8 +6734,8 @@ function getLargeCache_(prefix) {
 function buildJsonResponse_(obj) {
   return ContentService.createTextOutput(JSON.stringify(obj)).setMimeType(ContentService.MimeType.JSON);
 }
-// ==================== จบพาทที่ 4.1 / 4 (v6.9.4) ====================
-// ===== เริ่มพาทที่ 4.2 / 4 ของไฟล์ Code.gs (v6.9.4 — วางต่อจากพาทที่ 4.1 จนจบไฟล์) =====
+// ==================== จบพาทที่ 4.1 / 4 (v6.9.5) ====================
+// ===== เริ่มพาทที่ 4.2 / 4 ของไฟล์ Code.gs (v6.9.5 — วางต่อจากพาทที่ 4.1 จนจบไฟล์) =====
 // ============================================================================
 // 📊 Pool 5: ระบบวัดโหลดหม้อแปลงแยกตาม กฟส. (TxLoad — RAM Cache + Multi-Node Safe)
 // ============================================================================
@@ -7862,4 +8219,4 @@ function handleGetPublicOutagesFast_(e) {
   try { cache.put(cacheKey, outJson, PUBLIC_OUTAGE_CACHE_SEC_); } catch (err) {}
   return ContentService.createTextOutput(outJson).setMimeType(ContentService.MimeType.JSON);
 }
-// ==================== จบไฟล์ Code.gs (v6.9.4 Multi-Node 40 Offices + 500 Cap) ====================
+// ==================== จบไฟล์ Code.gs (v6.9.5 Multi-Node 40 Offices + 500 Cap) ====================
