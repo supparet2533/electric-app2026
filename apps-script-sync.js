@@ -1,7 +1,7 @@
 // ============================================================================
 // 🔧 PEA SMART GRID — GOOGLE APPS SCRIPT SYNC & LINKAGE AUDIT STUDIO (v1.0.0)
 // เชื่อมต่อ Google Apps Script REST API ผ่าน Google OAuth 2.0 (Client-Side Memory Token)
-// ตรวจสอบ Syntax V8 + ความเชื่อมโยง Code.gs (v6.9.4) <-> PushAlerts.gs (v2.2) <-> Web App
+// ตรวจสอบ Syntax V8 + ความเชื่อมโยง Code.gs (v6.9.5) <-> PushAlerts.gs (v2.2) <-> Web App
 // พร้อมอัปเดตโค้ดขึ้น Master / Worker Node และเผยแพร่เวอร์ชันใหม่โดยไม่ต้องคัดลอกวางผ่านแชท
 // ============================================================================
 (function (root) {
@@ -471,13 +471,15 @@
             || (prev && prev.label)
             || (isWorker ? 'Worker Node (สาขาย่อย)' : 'Master Node (ชีตหลัก)');
         const cleanEmail = String(ownerEmail || (prev && prev.ownerEmail) || '').trim().slice(0, 80);
+        const cleanWebAppUrl = String(safeForm.webAppUrl || (prev && prev.webAppUrl) || '').split('?')[0].trim();
 
         const record = {
             label,
             scriptId: parsed.scriptId,
             isWorkerNode: isWorker,
             masterSpreadsheetId: isWorker ? cleanSheetId : '',
-            ownerEmail: cleanEmail
+            ownerEmail: cleanEmail,
+            webAppUrl: cleanWebAppUrl
         };
 
         if (exIdx >= 0) {
@@ -496,6 +498,32 @@
         };
     }
 
+    function extractLatestWebAppUrlFromDeployments(deployments) {
+        const list = Array.isArray(deployments) ? deployments : [];
+        let bestUrl = '';
+        let bestVer = -1;
+        list.forEach((d) => {
+            if (!d || !d.deploymentId) return;
+            const ver = Number(d.deploymentConfig && d.deploymentConfig.versionNumber);
+            if (!ver || ver < 0) return;
+            let foundUrl = '';
+            (Array.isArray(d.entryPoints) ? d.entryPoints : []).forEach((ep) => {
+                if (ep && ep.entryPointType === 'WEB_APP' && ep.webApp && ep.webApp.url) {
+                    const u = String(ep.webApp.url).split('?')[0].trim();
+                    if (/\/exec$/i.test(u)) foundUrl = u;
+                }
+            });
+            if (!foundUrl && /^AKfyc[A-Za-z0-9_-]{18,}$/.test(String(d.deploymentId))) {
+                foundUrl = `https://script.google.com/macros/s/${d.deploymentId}/exec`;
+            }
+            if (foundUrl && ver >= bestVer) {
+                bestVer = ver;
+                bestUrl = foundUrl;
+            }
+        });
+        return bestUrl;
+    }
+
     // Export pure logic immediately so unit tests in Node can import/use it cleanly
     const exportedApi = {
         SCOPES,
@@ -511,7 +539,8 @@
         inspectRemoteFilesMap,
         buildUpdatedProjectFilesPayload,
         classifyAppsScriptApiError,
-        validateAndBuildNodeProfile
+        validateAndBuildNodeProfile,
+        extractLatestWebAppUrlFromDeployments
     };
     root.PeaAppsScriptSync = exportedApi;
 
@@ -590,7 +619,8 @@
                     scriptId: String(it.scriptId || '').trim(),
                     isWorkerNode: Boolean(it.isWorkerNode),
                     masterSpreadsheetId: String(it.masterSpreadsheetId || '').trim(),
-                    ownerEmail: String(it.ownerEmail || '').trim().slice(0, 80)
+                    ownerEmail: String(it.ownerEmail || '').trim().slice(0, 80),
+                    webAppUrl: String(it.webAppUrl || '').split('?')[0].trim()
                 }));
         } catch (e) {
             return [];
@@ -604,7 +634,8 @@
                 scriptId: String(it.scriptId || '').trim(),
                 isWorkerNode: Boolean(it.isWorkerNode),
                 masterSpreadsheetId: String(it.masterSpreadsheetId || '').trim(),
-                ownerEmail: String(it.ownerEmail || '').trim().slice(0, 80)
+                ownerEmail: String(it.ownerEmail || '').trim().slice(0, 80),
+                webAppUrl: String(it.webAppUrl || '').split('?')[0].trim()
             }));
             localStorage.setItem(SAVED_NODES_STORAGE_KEY, JSON.stringify(safeList));
         } catch (e) {}
@@ -1010,7 +1041,7 @@
             </div>
             <div class="grid grid-cols-2 sm:grid-cols-4 gap-2 pt-1 text-[11px]">
                 <div class="bg-white rounded-lg border border-slate-200 px-2.5 py-1.5">
-                    <div class="text-slate-500">Code.gs (v6.9.4)</div>
+                    <div class="text-slate-500">Code.gs (v6.9.5)</div>
                     <div class="font-extrabold text-slate-800">${a.codeLines.toLocaleString()} บรรทัด</div>
                 </div>
                 <div class="bg-white rounded-lg border border-slate-200 px-2.5 py-1.5">
@@ -1236,9 +1267,29 @@
             ? `<span class="bg-emerald-100 text-emerald-800 border border-emerald-300 px-2.5 py-0.5 rounded-full text-[11px] font-extrabold">✅ โค้ดบน Apps Script ใช้งานได้ปกติ</span>`
             : `<span class="bg-rose-100 text-rose-800 border border-rose-300 px-2.5 py-0.5 rounded-full text-[11px] font-extrabold">🚨 พบข้อผิดพลาดบน Apps Script (${a.errors.length} จุด)</span>`;
 
+        const remoteCodeText = inspected.effectiveCodeFile ? String(inspected.effectiveCodeFile.source || '') : '';
+        const isCompatibleV694Worker = Boolean(
+            a.ok &&
+            a.detectedMasterSheetId &&
+            a.pushMatchesCanonical &&
+            /HYPER-SCALE BACKEND ENGINE v6\.9\.4/.test(remoteCodeText)
+        );
         const syncCompareText = (a.codeMatchesCanonical && a.pushMatchesCanonical)
-            ? `<span class="text-emerald-700 font-extrabold">✨ เนื้อหาโค้ดตรงกับต้นฉบับ v6.9.4 + v2.2 ล่าสุด 100%</span>`
-            : `<span class="text-amber-700 font-extrabold">⚡ โค้ดบน Apps Script ยังไม่ตรงกับต้นฉบับล่าสุด (กดปุ่ม "อัปเดตโค้ดขึ้น Apps Script" เพื่อซ่อมและอัปเกรดทันที)</span>`;
+            ? `<span class="text-emerald-700 font-extrabold">✨ เนื้อหาโค้ดตรงกับต้นฉบับ v6.9.5 + v2.2 ล่าสุด 100%</span>`
+            : (isCompatibleV694Worker
+                ? `<span class="text-emerald-700 font-bold">✅ โหนดย่อยเป็น v6.9.4 + v2.2 ใช้งานร่วมกับระบบแบ่งโหนดอัตโนมัติของโหนดหลัก v6.9.5 ได้ปกติ (หรือกดอัปเดตเป็น v6.9.5 เมื่อสะดวก)</span>`
+                : `<span class="text-amber-700 font-extrabold">⚡ โค้ดบน Apps Script ยังไม่ตรงกับต้นฉบับล่าสุด v6.9.5 (กดปุ่ม "อัปเดตโค้ดขึ้น Apps Script" เพื่ออัปเกรดทันที)</span>`);
+
+        const detectedExecUrl = extractLatestWebAppUrlFromDeployments(remoteInspectionState.deployments);
+        const execUrlBannerHtml = detectedExecUrl
+            ? `<div class="bg-indigo-50/70 border border-indigo-200 rounded-lg px-2.5 py-2 text-[11px] text-indigo-950 flex flex-wrap items-center justify-between gap-2">
+                    <div class="min-w-0 flex-1 truncate">
+                        <span class="font-bold">ลิงก์ Web App (/exec):</span>
+                        <code class="font-mono text-[10px] ml-1">${escHtml(detectedExecUrl)}</code>
+                    </div>
+                    <span class="text-emerald-700 font-bold shrink-0">${a.detectedMasterSheetId ? 'ซิงค์เข้าคลังแบ่งโหนดอัตโนมัติแล้ว' : 'โหนดหลัก'}</span>
+               </div>`
+            : '';
 
         const errListHtml = a.errors.length > 0
             ? `<div class="bg-rose-50 border border-rose-200 rounded-lg p-2.5 space-y-1">
@@ -1284,6 +1335,7 @@
                     <div class="font-extrabold ${(a.codeActionsVerified === a.codeActionsTotal && a.pushActionsVerified === a.pushActionsTotal) ? 'text-emerald-700' : 'text-rose-700'}">${a.codeActionsVerified + a.pushActionsVerified}/${a.codeActionsTotal + a.pushActionsTotal} คำสั่ง</div>
                 </div>
             </div>
+            ${execUrlBannerHtml}
             <div class="text-[11px]">${syncCompareText}</div>
             ${errListHtml}
             ${warnListHtml}`;
@@ -1357,6 +1409,11 @@
                 }
             }
 
+            const detectedExecUrl = extractLatestWebAppUrlFromDeployments(depRes && depRes.deployments);
+            const effectiveNodeLabel = (savedIdx >= 0 && savedNodes[savedIdx].label)
+                || String((projMeta && projMeta.title) || '').trim()
+                || (detectedSheetId ? 'Worker Node' : 'Master Node');
+
             if (savedIdx >= 0) {
                 const updatedNode = Object.assign({}, savedNodes[savedIdx]);
                 if (detectedSheetId) {
@@ -1369,8 +1426,18 @@
                 if (currentGoogleUserEmail && !updatedNode.ownerEmail) {
                     updatedNode.ownerEmail = currentGoogleUserEmail;
                 }
+                if (detectedExecUrl) {
+                    updatedNode.webAppUrl = detectedExecUrl;
+                }
                 savedNodes[savedIdx] = updatedNode;
                 persistSavedNodesList(savedNodes);
+            }
+            if (detectedSheetId && detectedExecUrl && window.PeaNodeBalancer && typeof window.PeaNodeBalancer.upsertWorkerInPool === 'function') {
+                window.PeaNodeBalancer.upsertWorkerInPool({
+                    url: detectedExecUrl,
+                    label: effectiveNodeLabel,
+                    scriptId: parsed.scriptId
+                });
             }
             renderSavedNodesDropdown();
 
@@ -1527,7 +1594,7 @@
                     <div class="space-y-1">
                         <div class="font-extrabold text-slate-800">รายการไฟล์ที่จะถูกอัปเดต (${plan.filesPayload.length} ไฟล์):</div>
                         <ul class="list-disc pl-5 space-y-1 text-[11px]">
-                            <li>เขียนทับไฟล์ <b>Code.gs</b> (v6.9.4 — ซ่อม Regex ครบทุกจุด ตรวจ V8 Syntax ผ่านแล้ว)</li>
+                            <li>เขียนทับไฟล์ <b>Code.gs</b> (v6.9.5 — รองรับระบบแบ่งโหนดอัตโนมัติ &amp; ตรวจ V8 Syntax ผ่านแล้ว)</li>
                             <li>เขียนทับไฟล์ <b>PushAlerts.gs</b> (v2.2 — ระบบแจ้งเตือน FCM Web Push)</li>
                             <li>คงค่าหรือสร้างไฟล์ตั้งค่า <b>appsscript.json</b> (V8 Runtime / Asia/Bangkok)</li>
                             ${thaiConsolidateLine}
@@ -1566,7 +1633,7 @@
 
             let deploySummary = '';
             if (plan.targetDeploymentId) {
-                const verDesc = `PEA Smart Grid v6.9.4 + PushAlerts v2.2 (${plan.isWorkerNode ? 'Worker' : 'Master'})`;
+                const verDesc = `PEA Smart Grid v6.9.5 + PushAlerts v2.2 (${plan.isWorkerNode ? 'Worker' : 'Master'})`;
                 const verRes = await callAppsScriptRestApi(
                     `projects/${encodeURIComponent(plan.scriptId)}/versions`,
                     'POST',
@@ -1595,7 +1662,7 @@
             await pullAndAuditRemoteProject();
             setApiStatusFeedback(
                 'ok',
-                `🎉 อัปเดต Code.gs (v6.9.4) และ PushAlerts.gs (v2.2) ขึ้นโปรเจกต์ "${plan.projectTitle}" สำเร็จ 100% โดยไม่มีโค้ดแหว่ง!${deploySummary}`,
+                `🎉 อัปเดต Code.gs (v6.9.5) และ PushAlerts.gs (v2.2) ขึ้นโปรเจกต์ "${plan.projectTitle}" สำเร็จ 100% โดยไม่มีโค้ดแหว่ง!${deploySummary}`,
                 `<div class="mt-1.5 pt-1.5 border-t border-emerald-200 text-[11px] text-emerald-950 bg-white/80 rounded-lg p-2">💡 <b>กรณีเพิ่งเปลี่ยนหมายเลขโปรเจกต์ GCP ครั้งแรกและยังล็อกอินหน้าเว็บไม่ได้:</b> ให้เปิดหน้าโปรเจกต์ใน <code>script.google.com</code> เมนูซ้าย <b>&lt; &gt; เครื่องมือแก้ไข</b> กดปุ่ม <b>▶️ เรียกใช้ (Run)</b> ด้านบน 1 ครั้ง ➔ กด <b>ตรวจสอบสิทธิ์ ➔ ขั้นสูง ➔ ไปที่ Sam Srikacha's Apps ➔ อนุญาต</b> เพียงครั้งเดียว ลิงก์ Web App (/exec) จะกลับมาล็อกอินได้ทันทีครับ</div>`
             );
         } catch (err) {

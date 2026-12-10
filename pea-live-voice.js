@@ -2183,10 +2183,11 @@
     // 3. ฐานความรู้ระบบครบ 8 หมวด & System Instruction (งดพูดชื่อไฟล์โค้ดเด็ดขาด)
     // ========================================================================
     const CODE_FILENAME_TO_THAI_SPEECH_MAP = [
-        [/\b(?:index\.html|main-app\.js|duty-roster\.js|page2\.html|tech-jobs\.js|tech-materials\.js|scada-engine\.js|scada-fault-locator\.js|scada-tie-advisor\.js|scada-safety-guard\.js|scada-kyt-guard\.js|pea-group-call\.js|pea-lazy-modules\.js|apps-script-sync\.js|pm-calendar\.js|pm-push\.js|outage-map\.html|meter-form\.html|tx-load-form\.html|pea-live-voice(?:-loader)?\.js|shared-core\.js|pea-idb-store\.js|sw\.js|manifest(?:-main)?\.json|server\.ts)\s*\(([^()]+)\)/gi, '$1'],
-        [/\(\s*(?:index\.html|main-app\.js|duty-roster\.js|page2\.html|tech-jobs\.js|tech-materials\.js|scada-engine\.js|scada-fault-locator\.js|scada-tie-advisor\.js|scada-safety-guard\.js|scada-kyt-guard\.js|pea-group-call\.js|pea-lazy-modules\.js|apps-script-sync\.js|pm-calendar\.js|pm-push\.js|outage-map\.html|meter-form\.html|tx-load-form\.html|pea-live-voice(?:-loader)?\.js|shared-core\.js|pea-idb-store\.js|sw\.js|manifest(?:-main)?\.json|server\.ts)(?:\s*[,/เชื่อมกับ\s]*[a-z0-9._-]+\.(?:html|js|ts|json))*\s*\)/gi, ''],
+        [/\b(?:index\.html|main-app\.js|node-balancer\.js|duty-roster\.js|page2\.html|tech-jobs\.js|tech-materials\.js|scada-engine\.js|scada-fault-locator\.js|scada-tie-advisor\.js|scada-safety-guard\.js|scada-kyt-guard\.js|pea-group-call\.js|pea-lazy-modules\.js|apps-script-sync\.js|pm-calendar\.js|pm-push\.js|outage-map\.html|meter-form\.html|tx-load-form\.html|pea-live-voice(?:-loader)?\.js|shared-core\.js|pea-idb-store\.js|sw\.js|manifest(?:-main)?\.json|server\.ts)\s*\(([^()]+)\)/gi, '$1'],
+        [/\(\s*(?:index\.html|main-app\.js|node-balancer\.js|duty-roster\.js|page2\.html|tech-jobs\.js|tech-materials\.js|scada-engine\.js|scada-fault-locator\.js|scada-tie-advisor\.js|scada-safety-guard\.js|scada-kyt-guard\.js|pea-group-call\.js|pea-lazy-modules\.js|apps-script-sync\.js|pm-calendar\.js|pm-push\.js|outage-map\.html|meter-form\.html|tx-load-form\.html|pea-live-voice(?:-loader)?\.js|shared-core\.js|pea-idb-store\.js|sw\.js|manifest(?:-main)?\.json|server\.ts)(?:\s*[,/เชื่อมกับ\s]*[a-z0-9._-]+\.(?:html|js|ts|json))*\s*\)/gi, ''],
         [/\bindex\.html\b/gi, 'หน้าศูนย์สั่งการหลัก'],
         [/\bmain-app\.js\b/gi, 'ระบบศูนย์สั่งการหลัก'],
+        [/\bnode-balancer\.js\b/gi, 'ระบบจัดสมดุลและแบ่งโหนดอัตโนมัติ'],
         [/\bduty-roster\.js\b/gi, 'ระบบตารางเวรแก้กระแสไฟฟ้าขัดข้องอัจฉริยะ'],
         [/\bpage2\.html\b/gi, 'หน้าปฏิบัติงานช่างภาคสนาม'],
         [/\btech-jobs\.js\b/gi, 'ระบบใบงานช่างภาคสนาม'],

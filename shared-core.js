@@ -566,6 +566,13 @@
                 writeCachedGroupNodesMap(dataObj.groupNodes);
             } catch (e) {}
         }
+        if (Array.isArray(dataObj.workerPool)) {
+            dataObj.workerPool.forEach(u => {
+                const cleanW = String(typeof u === 'string' ? u : (u?.url || '')).split('?')[0].trim();
+                if (cleanW) knownSessionGasUrls.add(cleanW);
+            });
+            try { window.PeaNodeBalancer?.ingestServerNodeMetadata?.(dataObj); } catch (e) {}
+        }
 
         const tUrl = String(dataObj.targetApiUrl || '').trim();
         if (isValidGasExecUrl(tUrl)) knownSessionGasUrls.add(tUrl.split('?')[0]);
@@ -3772,7 +3779,7 @@
         if (method === 'POST' && typeof reqInit?.body === 'string') {
             try {
                 const preBody = JSON.parse(reqInit.body);
-                if (['saveUsers', 'verifyLogin', 'verifyPassword', 'verifyUserPassword', 'login'].includes(preBody?.action)) {
+                if (['saveUsers', 'saveGroupNodes', 'verifyLogin', 'verifyPassword', 'verifyUserPassword', 'login'].includes(preBody?.action)) {
                     isMasterOnlyPost = true;
                     const qPart = rawUrl.includes('?') ? rawUrl.slice(rawUrl.indexOf('?')) : '';
                     targetRawUrl = masterBase + qPart;
@@ -3936,8 +3943,8 @@
         if (method === 'POST' && typeof reqInit?.body === 'string') {
             try {
                 const bodyObj = JSON.parse(reqInit.body);
-                if (['verifyLogin', 'verifyPassword', 'verifyUserPassword', 'login', 'saveUsers', 'resolveShortUrl'].includes(bodyObj?.action)) {
-                    if (bodyObj.action === 'saveUsers') invalidateSheetCaches();
+                if (['verifyLogin', 'verifyPassword', 'verifyUserPassword', 'login', 'saveUsers', 'saveGroupNodes', 'resolveShortUrl'].includes(bodyObj?.action)) {
+                    if (bodyObj.action === 'saveUsers' || bodyObj.action === 'saveGroupNodes') invalidateSheetCaches();
                     let authRes = await nativeFetch.call(window, scopedUrl, reqInit);
                     try {
                         const aJson = await authRes.clone().json();
@@ -4372,7 +4379,7 @@
         isJobCompletedShared, capJobsListPreservePending, getBranchJobResetMeta,
         getEffectiveResetCutoffForType, mergeJobResetMetaRecord,
         applyJobResetMetaToLocalStorage, resetCompletedJobsOnServer,
-        getMasterCloudApiUrl, getActiveCloudApiUrl, getWorkerUrlForGroupFromCache, getApiUrlForGroup, updateGroupNodesCache,
+        getMasterCloudApiUrl, getActiveCloudApiUrl, getWorkerUrlForGroupFromCache, getApiUrlForGroup, updateGroupNodesCache, readCachedGroupNodesMap,
         normalizePeaGroupName, stripPeaGroupSuffix, formatTechDisplayName,
         getCurrentUserGroup, isCurrentUserAdmin, isViewerRole, canCurrentUserEditScada
     };
@@ -4416,10 +4423,10 @@
     const BUTTON_COOLDOWN_MS = 3500;
 
     const QUEUED_DIRECT_WRITE_ACTIONS = new Set([
-        'patchDelta', 'resetCompletedJobs', 'saveTxLoad', 'deleteTxLoad', 'deleteTxPdf', 'saveMeterState', 'saveUsers', 'uploadJobPhoto', 'uploadTxPdf'
+        'patchDelta', 'resetCompletedJobs', 'saveTxLoad', 'deleteTxLoad', 'deleteTxPdf', 'saveMeterState', 'saveUsers', 'saveGroupNodes', 'uploadJobPhoto', 'uploadTxPdf'
     ]);
     const DIRECT_RETRY_POST_ACTIONS = new Set([
-        'patchDelta', 'resetCompletedJobs', 'saveTxLoad', 'deleteTxLoad', 'deleteTxPdf', 'saveMeterState', 'saveUsers', 'uploadJobPhoto', 'uploadTxPdf'
+        'patchDelta', 'resetCompletedJobs', 'saveTxLoad', 'deleteTxLoad', 'deleteTxPdf', 'saveMeterState', 'saveUsers', 'saveGroupNodes', 'uploadJobPhoto', 'uploadTxPdf'
     ]);
 
     const SUBMIT_BTN_SELECTOR = [

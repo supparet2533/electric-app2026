@@ -769,7 +769,9 @@
             const res = await fetch(masterUrl + (masterUrl.includes('?') ? '&' : '?') + 'action=getUsers&group=&t=' + Date.now(), { method: 'GET', cache: 'no-store' });
             const data = await res.json();
             if (data?.groupNodes) Core.updateGroupNodesCache?.(data.groupNodes);
-            if (data?.status === 'ok' && applyUsersFromServerResponse(data.users)) {
+            const appliedUsers = Boolean(data?.status === 'ok' && applyUsersFromServerResponse(data.users));
+            window.PeaNodeBalancer?.ingestServerNodeMetadata?.(data);
+            if (appliedUsers) {
                 if (statusEl) statusEl.textContent = `🟢 ซิงค์บัญชีจากชีตหลักล่าสุดแล้ว (${userAccountsList.length} บัญชี)`;
                 return true;
             }
@@ -798,17 +800,19 @@
                 password: String(u.password || '').trim() || 'UNCHANGED',
                 role: `${u.role || 'user'}::${u.sessionToken || ''}::${(u.displayName || '').replace(/::/g, ' ').trim()}`
             }));
+            const routingMeta = window.PeaNodeBalancer?.buildSaveUsersRoutingPayload?.() || {};
             const masterUrl = typeof window.getMasterCloudApiUrl === 'function' ? window.getMasterCloudApiUrl() : getActiveCloudApiUrl(true);
             const res = await fetch(masterUrl, {
                 method: 'POST',
                 headers: { 'Content-Type': 'text/plain;charset=utf-8' },
-                body: JSON.stringify({ action: 'saveUsers', users: payloadUsers })
+                body: JSON.stringify({ action: 'saveUsers', users: payloadUsers, ...routingMeta })
             });
             const data = await res.json();
             isSavingUsersToCloud = false;
             lastCloudSaveTimestamp = Date.now();
             if (data?.status === 'ok') {
                 if (data.groupNodes) Core.updateGroupNodesCache?.(data.groupNodes);
+                window.PeaNodeBalancer?.ingestServerNodeMetadata?.(data);
                 refreshUserGroupSelectOptions();
                 if (statusEl) statusEl.textContent = '🟢 บันทึกบัญชีสำเร็จ (เข้ารหัส SHA-256 & เชื่อมโหนด กฟส. อัตโนมัติแล้ว)';
                 return true;
@@ -1097,6 +1101,19 @@
             const ng = normGrp(g);
             if (ng) groups.add(ng);
         });
+        (window.PeaNodeBalancer?.getDraftExtraGroups?.() || []).forEach(g => {
+            const ng = normGrp(g);
+            if (ng) groups.add(ng);
+        });
+        try {
+            const cachedNodes = (typeof Core.readCachedGroupNodesMap === 'function')
+                ? Core.readCachedGroupNodesMap()
+                : JSON.parse(Core.rawStorageGet('elec_group_nodes_route_map') || Core.rawStorageGet('elec_group_nodes_map') || '{}');
+            Object.keys(cachedNodes || {}).forEach(g => {
+                const ng = normGrp(g);
+                if (ng) groups.add(ng);
+            });
+        } catch (e) {}
         return Array.from(groups).sort((a, b) => a.localeCompare(b, 'th'));
     }
 
@@ -1162,68 +1179,81 @@
         modal.id = 'userManageModal';
         modal.className = 'fixed inset-0 bg-slate-900/50 hidden z-[1250] flex items-center justify-center p-4 backdrop-blur-sm transition-opacity';
         modal.innerHTML = `
-            <div class="bg-white rounded-2xl shadow-2xl w-full max-w-md overflow-hidden flex flex-col max-h-[90vh]">
-                <div class="px-4 py-3 border-b flex justify-between items-center bg-gradient-to-r from-amber-500 to-orange-600 text-white">
-                    <h3 class="font-bold text-sm flex items-center gap-2">👤 จัดการบัญชีผู้ใช้และชื่อช่าง (Admin)</h3>
-                    <button type="button" onclick="closeUserManageModal()" class="text-amber-100 hover:text-white text-xl font-bold leading-none">&times;</button>
+            <div class="bg-white rounded-2xl shadow-2xl w-full max-w-lg overflow-hidden flex flex-col max-h-[90vh]">
+                <div class="px-4 py-3 border-b flex justify-between items-center bg-gradient-to-r from-amber-500 to-orange-600 text-white shrink-0">
+                    <h3 class="font-bold text-sm flex items-center gap-2">👤 จัดการบัญชีผู้ใช้และแบ่งโหนด (Admin)</h3>
+                    <button type="button" aria-label="ปิดหน้าต่างจัดการบัญชีผู้ใช้" onclick="closeUserManageModal()" class="text-amber-100 hover:text-white text-xl font-bold leading-none">&times;</button>
                 </div>
-                <div class="px-4 py-2 bg-amber-50 border-b border-amber-100 flex items-center justify-between gap-2 text-[11px]">
+                <div class="px-4 py-2 bg-amber-50 border-b border-amber-100 flex flex-wrap items-center justify-between gap-2 text-[11px] shrink-0">
                     <span id="cloudSyncStatusText" class="text-amber-800 font-semibold truncate">☁️ ซิงค์ชีตหลัก Master Node (SHA-256)</span>
-                    <div class="flex items-center gap-2 shrink-0">
-                        <button type="button" onclick="if(typeof openAppsScriptStudioModal==='function') openAppsScriptStudioModal()" class="bg-violet-600 hover:bg-violet-700 text-white px-2.5 py-1 rounded-lg font-bold shadow-sm transition">🔧 Apps Script</button>
-                        <button type="button" onclick="fetchUserAccountsFromCloud(false, true)" class="text-blue-600 hover:underline font-bold">🔄 ซิงค์ล่าสุด</button>
+                    <div class="flex items-center gap-1.5 shrink-0">
+                        <button type="button" id="openNodeBalancerHeaderBtn" onclick="window.PeaNodeBalancer?.togglePanel?.()" class="bg-indigo-600 hover:bg-indigo-700 text-white px-2.5 py-1 rounded-lg font-bold shadow-sm transition whitespace-nowrap">แบ่งโหนดอัตโนมัติ (<span id="peaNodeBalancerHeaderCount" class="tabular-nums">1 โหนด</span>)</button>
+                        <button type="button" onclick="if(typeof openAppsScriptStudioModal==='function') openAppsScriptStudioModal()" class="bg-violet-600 hover:bg-violet-700 text-white px-2.5 py-1 rounded-lg font-bold shadow-sm transition whitespace-nowrap">🔧 Apps Script</button>
+                        <button type="button" onclick="fetchUserAccountsFromCloud(false, true)" class="text-blue-600 hover:underline font-bold whitespace-nowrap">🔄 ซิงค์ล่าสุด</button>
                     </div>
                 </div>
-                <div class="p-4 bg-white border-b space-y-2.5">
-                    <div class="flex items-center justify-between">
-                        <span class="text-xs font-bold text-slate-700">➕ เพิ่มบัญชีผู้ใช้งานใหม่</span>
-                        <span class="text-[10px] text-amber-700 bg-amber-50 border border-amber-200 px-2 py-0.5 rounded-md font-semibold">รองรับ 40+ กฟส.</span>
-                    </div>
-                    <div class="grid grid-cols-2 gap-2">
-                        <input type="text" id="newAccountUsername" placeholder="รหัสพนักงาน เช่น 502775" class="px-3 py-2 border border-slate-300 rounded-lg text-xs focus:outline-none">
-                        <input type="text" id="newAccountPassword" placeholder="ตั้งรหัสผ่าน" class="px-3 py-2 border border-slate-300 rounded-lg text-xs font-mono focus:outline-none">
-                        <div class="col-span-2 flex gap-1.5 items-center">
-                            <select id="newAccountGroupSelect" onchange="onNewAccountGroupSelectChange(this.value)" class="w-1/2 px-2.5 py-2 border border-slate-300 rounded-lg text-xs font-semibold text-indigo-800 bg-indigo-50/60 focus:outline-none">
-                                <option value="">🏢 เลือกกลุ่มที่มีอยู่...</option>
+                <div class="flex-1 overflow-y-auto flex flex-col">
+                    <div id="peaNodeBalancerHost"></div>
+                    <div class="p-4 bg-white border-b space-y-2.5">
+                        <div class="flex items-center justify-between">
+                            <span class="text-xs font-bold text-slate-700">➕ เพิ่มบัญชีผู้ใช้งานใหม่</span>
+                            <span class="text-[11px] text-slate-500 font-medium">รองรับแยกโหนด 40+ กฟส.</span>
+                        </div>
+                        <div class="grid grid-cols-2 gap-2">
+                            <input type="text" id="newAccountUsername" oninput="window.PeaNodeBalancer?.refreshPreview?.()" placeholder="รหัสพนักงาน เช่น 502775" class="px-3 py-2 border border-slate-300 rounded-lg text-xs focus:outline-none">
+                            <input type="text" id="newAccountPassword" placeholder="ตั้งรหัสผ่าน" class="px-3 py-2 border border-slate-300 rounded-lg text-xs font-mono focus:outline-none">
+                            <div class="col-span-2 flex gap-1.5 items-center">
+                                <select id="newAccountGroupSelect" onchange="onNewAccountGroupSelectChange(this.value)" class="w-1/2 px-2.5 py-2 border border-slate-300 rounded-lg text-xs font-semibold text-indigo-800 bg-indigo-50/60 focus:outline-none">
+                                    <option value="">🏢 เลือกกลุ่มที่มีอยู่...</option>
+                                </select>
+                                <input type="text" id="newAccountCustomGroupInput" oninput="window.PeaNodeBalancer?.refreshPreview?.()" placeholder="หรือพิมพ์กลุ่มใหม่ (เช่น กฟส.บ้านค่าย)" class="w-1/2 px-3 py-2 border border-slate-300 rounded-lg text-xs focus:outline-none">
+                            </div>
+                            <div class="col-span-2 bg-slate-50 border border-slate-200 rounded-lg px-2.5 py-2 space-y-1">
+                                <div class="flex items-center justify-between gap-2">
+                                    <label for="newAccountNodeTargetSelect" class="text-[11px] font-semibold text-slate-700 shrink-0">โหนดฐานข้อมูลของกลุ่มนี้</label>
+                                    <select id="newAccountNodeTargetSelect" onchange="window.PeaNodeBalancer?.refreshPreview?.()" class="flex-1 min-w-0 px-2 py-1 border border-slate-300 rounded-md text-xs font-semibold text-slate-800 bg-white focus:outline-none">
+                                        <option value="auto">จัดสรรโหนดอัตโนมัติ (แนะนำ)</option>
+                                    </select>
+                                </div>
+                                <div id="newAccountAutoNodePreview" class="text-[11px] text-slate-500 font-medium tabular-nums"></div>
+                            </div>
+                        </div>
+                        <input type="text" id="newAccountDisplayName" placeholder="🏷️ ชื่อช่างที่ต้องการแสดงผล (เช่น ช่างบอย / นายสมชาย)" class="w-full px-3 py-2 border border-slate-300 rounded-lg text-xs focus:outline-none">
+                        <div class="flex gap-2">
+                            <select id="newAccountRole" class="flex-1 px-3 py-2 border border-slate-300 rounded-lg text-xs font-semibold text-slate-700 bg-slate-50 focus:outline-none">
+                                <option value="user">👷 สิทธิ์: ผู้ใช้งานทั่วไป (เข้าได้ 2 หน้า)</option>
+                                <option value="tech">🛠️ สิทธิ์: ผู้ใช้งานช่าง (เฉพาะหน้าช่าง)</option>
+                                <option value="viewer">👁️ สิทธิ์: ผู้สำรวจ (ดูอย่างเดียว ห้ามแก้ไข)</option>
+                                <option value="admin">👑 สิทธิ์: แอดมิน (ผู้ดูแลระบบ)</option>
                             </select>
-                            <input type="text" id="newAccountCustomGroupInput" placeholder="หรือพิมพ์กลุ่มใหม่ (เช่น กฟส.บึง)" class="w-1/2 px-3 py-2 border border-slate-300 rounded-lg text-xs focus:outline-none">
+                            <button type="button" onclick="addUserAccount()" class="bg-amber-500 hover:bg-amber-600 text-white px-4 py-2 rounded-lg text-xs font-bold shadow-sm transition whitespace-nowrap">➕ เพิ่มผู้ใช้</button>
                         </div>
                     </div>
-                    <input type="text" id="newAccountDisplayName" placeholder="🏷️ ชื่อช่างที่ต้องการแสดงผล (เช่น ช่างบอย / นายสมชาย)" class="w-full px-3 py-2 border border-slate-300 rounded-lg text-xs focus:outline-none">
-                    <div class="flex gap-2">
-                        <select id="newAccountRole" class="flex-1 px-3 py-2 border border-slate-300 rounded-lg text-xs font-semibold text-slate-700 bg-slate-50 focus:outline-none">
-                            <option value="user">👷 สิทธิ์: ผู้ใช้งานทั่วไป (เข้าได้ 2 หน้า)</option>
-                            <option value="tech">🛠️ สิทธิ์: ผู้ใช้งานช่าง (เฉพาะหน้าช่าง)</option>
-                            <option value="viewer">👁️ สิทธิ์: ผู้สำรวจ (ดูอย่างเดียว ห้ามแก้ไข)</option>
-                            <option value="admin">👑 สิทธิ์: แอดมิน (ผู้ดูแลระบบ)</option>
-                        </select>
-                        <button type="button" onclick="addUserAccount()" class="bg-amber-500 hover:bg-amber-600 text-white px-4 py-2 rounded-lg text-xs font-bold shadow-sm transition whitespace-nowrap">➕ เพิ่มผู้ใช้</button>
+                    <div class="px-4 py-2 bg-slate-100 border-b border-slate-200 space-y-1.5">
+                        <div class="grid grid-cols-2 gap-1.5">
+                            <select id="filterUserGroupSelect" onchange="renderUserAccountList()" class="w-full px-2.5 py-1.5 border border-slate-300 rounded-lg text-xs font-semibold text-slate-700 bg-white focus:outline-none">
+                                <option value="all">🏢 ทุกกลุ่มสังกัด</option>
+                            </select>
+                            <select id="filterUserRoleSelect" onchange="renderUserAccountList()" class="w-full px-2.5 py-1.5 border border-slate-300 rounded-lg text-xs font-semibold text-slate-700 bg-white focus:outline-none">
+                                <option value="all">👥 ทุกสิทธิ์การใช้งาน</option>
+                                <option value="admin">👑 เฉพาะแอดมิน</option>
+                                <option value="user">👷 เฉพาะผู้ใช้ทั่วไป</option>
+                                <option value="tech">🛠️ เฉพาะช่างหน้างาน</option>
+                                <option value="viewer">👁️ เฉพาะผู้สำรวจ</option>
+                            </select>
+                        </div>
+                        <div class="flex gap-1.5 items-center">
+                            <input type="text" id="searchUserAccountInput" oninput="renderUserAccountList()" placeholder="🔍 ค้นหารหัสพนักงาน, ชื่อช่าง, หรือกลุ่ม..." class="flex-1 px-3 py-1.5 border border-slate-300 rounded-lg text-xs bg-white focus:outline-none">
+                            <button type="button" onclick="toggleCollapseAllUserGroups()" class="shrink-0 bg-white hover:bg-slate-50 text-slate-600 border border-slate-300 px-2.5 py-1.5 rounded-lg text-[11px] font-bold transition">📂 ย่อ/ขยาย</button>
+                        </div>
                     </div>
-                </div>
-                <div class="px-4 py-2 bg-slate-100 border-b border-slate-200 space-y-1.5">
-                    <div class="grid grid-cols-2 gap-1.5">
-                        <select id="filterUserGroupSelect" onchange="renderUserAccountList()" class="w-full px-2.5 py-1.5 border border-slate-300 rounded-lg text-xs font-semibold text-slate-700 bg-white focus:outline-none">
-                            <option value="all">🏢 ทุกกลุ่มสังกัด</option>
-                        </select>
-                        <select id="filterUserRoleSelect" onchange="renderUserAccountList()" class="w-full px-2.5 py-1.5 border border-slate-300 rounded-lg text-xs font-semibold text-slate-700 bg-white focus:outline-none">
-                            <option value="all">👥 ทุกสิทธิ์การใช้งาน</option>
-                            <option value="admin">👑 เฉพาะแอดมิน</option>
-                            <option value="user">👷 เฉพาะผู้ใช้ทั่วไป</option>
-                            <option value="tech">🛠️ เฉพาะช่างหน้างาน</option>
-                            <option value="viewer">👁️ เฉพาะผู้สำรวจ</option>
-                        </select>
+                    <div class="px-4 pt-2 pb-1 bg-slate-50 text-[11px] font-bold text-slate-500 flex justify-between items-center">
+                        <span>รายชื่อบัญชีในระบบ</span>
+                        <span id="userAccountCountBadge" class="bg-amber-100 text-amber-800 px-2 py-0.5 rounded-full tabular-nums">1 บัญชี</span>
                     </div>
-                    <div class="flex gap-1.5 items-center">
-                        <input type="text" id="searchUserAccountInput" oninput="renderUserAccountList()" placeholder="🔍 ค้นหารหัสพนักงาน, ชื่อช่าง, หรือกลุ่ม..." class="flex-1 px-3 py-1.5 border border-slate-300 rounded-lg text-xs bg-white focus:outline-none">
-                        <button type="button" onclick="toggleCollapseAllUserGroups()" class="shrink-0 bg-white hover:bg-slate-50 text-slate-600 border border-slate-300 px-2.5 py-1.5 rounded-lg text-[11px] font-bold transition">📂 ย่อ/ขยาย</button>
-                    </div>
+                    <div class="p-4 pt-2 space-y-2 bg-slate-50 flex-1" id="userAccountListContainer"></div>
                 </div>
-                <div class="px-4 pt-2 pb-1 bg-slate-50 text-[11px] font-bold text-slate-500 flex justify-between items-center">
-                    <span>รายชื่อบัญชีในระบบ</span>
-                    <span id="userAccountCountBadge" class="bg-amber-100 text-amber-800 px-2 py-0.5 rounded-full">1 บัญชี</span>
-                </div>
-                <div class="p-4 pt-2 flex-1 overflow-y-auto space-y-2 bg-slate-50" id="userAccountListContainer"></div>
-                <div class="p-3 border-t bg-white flex justify-end">
+                <div class="p-3 border-t bg-white flex justify-end shrink-0">
                     <button type="button" onclick="closeUserManageModal()" class="px-4 py-1.5 text-xs font-semibold bg-slate-100 text-slate-700 hover:bg-slate-200 rounded-lg transition">ปิดหน้าต่าง</button>
                 </div>
             </div>`;
@@ -1234,6 +1264,7 @@
     function onNewAccountGroupSelectChange(val) {
         const customInp = document.getElementById('newAccountCustomGroupInput');
         if (customInp && val) customInp.value = val;
+        window.PeaNodeBalancer?.refreshPreview?.();
     }
 
     function refreshUserGroupSelectOptions() {
@@ -1265,6 +1296,7 @@
         const modal = ensureUserManageModalExists();
         refreshUserGroupSelectOptions();
         renderUserAccountList();
+        window.PeaNodeBalancer?.refreshUI?.();
         modal.classList.remove('hidden');
         fetchUserAccountsFromCloud(false, true);
     }
@@ -1292,6 +1324,7 @@
         const userInp = document.getElementById('newAccountUsername');
         if (grpSelect) grpSelect.value = groupName;
         if (grpCustom) grpCustom.value = groupName;
+        window.PeaNodeBalancer?.refreshPreview?.();
         if (userInp) {
             userInp.focus();
             showToast(`🏢 เลือกกลุ่ม "${groupName}" แล้ว กรอกรหัสพนักงานได้เลย`);
@@ -1334,9 +1367,11 @@
                 }
             });
             if (updatedCount > 0) {
+                window.PeaNodeBalancer?.transferGroupRoute?.(oldGroupName, newGrp);
                 saveUserAccounts();
                 refreshUserGroupSelectOptions();
                 renderUserAccountList();
+                window.PeaNodeBalancer?.refreshUI?.();
                 showToast(`✅ เปลี่ยนชื่อกลุ่มเป็น "${newGrp}" (${updatedCount} บัญชี) สำเร็จ!`);
             }
         }, '✏️ เปลี่ยนชื่อกลุ่มสังกัด');
@@ -1372,16 +1407,34 @@
         }
 
         container.innerHTML = '';
-        if (filtered.length === 0) {
-            container.innerHTML = '<div class="text-center text-slate-400 text-xs py-8 bg-white rounded-xl border border-dashed border-slate-300">ไม่พบบัญชีผู้ใช้ที่ตรงกับเงื่อนไขการค้นหา</div>';
-            return;
-        }
-
         const groupedMap = new Map();
         filtered.forEach(it => {
             if (!groupedMap.has(it._groupKey)) groupedMap.set(it._groupKey, []);
             groupedMap.get(it._groupKey).push(it);
         });
+
+        // Include pre-created groups (both draft & persisted on Master GroupNodes with 0 users) so admin sees their node & "➕ เพิ่มคน" button across reloads
+        if (roleFilter === 'all') {
+            const extraZeroUserGroups = new Set(window.PeaNodeBalancer?.getDraftExtraGroups?.() || []);
+            try {
+                const cachedNodes = (typeof Core.readCachedGroupNodesMap === 'function')
+                    ? Core.readCachedGroupNodesMap()
+                    : JSON.parse(Core.rawStorageGet('elec_group_nodes_route_map') || '{}');
+                Object.keys(cachedNodes || {}).forEach(g => extraZeroUserGroups.add(g));
+            } catch (e) {}
+            extraZeroUserGroups.forEach(dg => {
+                const cleanDg = normGrp(dg);
+                if (!cleanDg || groupedMap.has(cleanDg)) return;
+                if (groupFilter !== 'all' && groupFilter !== cleanDg) return;
+                if (searchQ && !cleanDg.toLowerCase().includes(searchQ)) return;
+                groupedMap.set(cleanDg, []);
+            });
+        }
+
+        if (groupedMap.size === 0) {
+            container.innerHTML = '<div class="text-center text-slate-400 text-xs py-8 bg-white rounded-xl border border-dashed border-slate-300">ไม่พบบัญชีผู้ใช้ที่ตรงกับเงื่อนไขการค้นหา</div>';
+            return;
+        }
 
         Array.from(groupedMap.keys()).sort((a, b) => {
             if (a === '__ADMIN_CENTRAL__') return -1;
@@ -1396,6 +1449,7 @@
             const groupTitle = gKey === '__ADMIN_CENTRAL__' ? '👑 ผู้ดูแลระบบส่วนกลาง (Admin)' : (gKey === '__UNGROUPED__' ? '📂 ไม่ระบุกลุ่มสังกัด' : `🏢 กลุ่มสังกัด: ${escapeHtmlStr(gKey)}`);
             const hdrBg = gKey === '__ADMIN_CENTRAL__' ? 'from-purple-600 to-indigo-700' : (gKey === '__UNGROUPED__' ? 'from-slate-600 to-slate-700' : 'from-indigo-600 to-blue-700');
             const safeGKey = escJsAttr(gKey);
+            const hostNodeLabel = isNamed ? (window.PeaNodeBalancer?.getNodeLabelForGroup?.(gKey) || '') : '';
 
             const section = document.createElement('div');
             section.className = 'rounded-xl border border-slate-200 overflow-hidden bg-slate-100/80 shadow-sm mb-3';
@@ -1406,16 +1460,22 @@
             headerEl.innerHTML = `
                 <div onclick="toggleUserGroupSection('${safeGKey}')" class="flex items-center gap-2 cursor-pointer flex-1 min-w-0">
                     <span class="text-xs font-bold">${isCollapsed ? '▶' : '▼'}</span>
-                    <span class="font-bold text-xs truncate">${groupTitle}</span>
-                    <span class="bg-black/25 text-white text-[10px] font-bold px-2 py-0.5 rounded-full shrink-0">${members.length} คน</span>
+                    <div class="min-w-0 truncate">
+                        <span class="font-bold text-xs">${groupTitle}</span>
+                        ${hostNodeLabel ? `<span class="text-[11px] text-indigo-100 font-normal"> · ${escapeHtmlStr(hostNodeLabel)}</span>` : ''}
+                    </div>
+                    <span class="bg-black/25 text-white text-[10px] font-bold px-2 py-0.5 rounded-full shrink-0 tabular-nums">${members.length} คน</span>
                 </div>
                 <div class="flex items-center gap-1 shrink-0">
-                    ${isNamed ? `<button type="button" onclick="prefillGroupForNewAccount('${safeGKey}')" class="bg-white/20 hover:bg-white/30 text-white text-[10px] font-bold px-2 py-1 rounded-md">➕ เพิ่มคน</button><button type="button" onclick="renameEntireUserGroup('${safeGKey}')" class="bg-white/20 hover:bg-white/30 text-white text-[10px] font-bold px-1.5 py-1 rounded-md">✏️</button>` : ''}
+                    ${isNamed ? `<button type="button" onclick="prefillGroupForNewAccount('${safeGKey}')" class="bg-white/20 hover:bg-white/30 text-white text-[10px] font-bold px-2 py-1 rounded-md whitespace-nowrap">➕ เพิ่มคน</button>${members.length > 0 ? `<button type="button" onclick="renameEntireUserGroup('${safeGKey}')" class="bg-white/20 hover:bg-white/30 text-white text-[10px] font-bold px-1.5 py-1 rounded-md">✏️</button>` : ''}` : ''}
                 </div>`;
             section.appendChild(headerEl);
 
             const bodyEl = document.createElement('div');
             bodyEl.className = isCollapsed ? 'hidden' : 'p-2 space-y-1.5';
+            if (members.length === 0) {
+                bodyEl.innerHTML = `<div class="bg-white border border-dashed border-slate-300 rounded-xl px-3 py-2.5 text-[11px] text-slate-600 flex items-center justify-between gap-2"><span>กลุ่มใหม่ผูกไว้กับ <b>${escapeHtmlStr(hostNodeLabel || 'โหนดหลัก')}</b> แล้ว — พร้อมเพิ่มรหัสพนักงานคนแรก</span><button type="button" onclick="prefillGroupForNewAccount('${safeGKey}')" class="bg-indigo-600 hover:bg-indigo-700 text-white px-2.5 py-1 rounded-lg text-[11px] font-bold whitespace-nowrap shrink-0">กรอกรหัสพนักงาน</button></div>`;
+            }
             members.forEach(acc => {
                 const idx = acc._origIdx;
                 const isMe = isUsernameMatchingAccount(currentLoggedUser, acc.username);
@@ -1462,6 +1522,7 @@
         const passEl = document.getElementById('newAccountPassword');
         const dispEl = document.getElementById('newAccountDisplayName');
         const roleEl = document.getElementById('newAccountRole');
+        const nodeSelEl = document.getElementById('newAccountNodeTargetSelect');
         const role = roleEl?.value || 'user';
         const chosenGrp = normGrp(document.getElementById('newAccountCustomGroupInput')?.value || document.getElementById('newAccountGroupSelect')?.value || '');
 
@@ -1484,16 +1545,31 @@
             return;
         }
 
+        const resolvedAccGroup = normGrp(getUserGroupName(username));
+        let assignedNodeSuffix = '';
+        if (resolvedAccGroup && role !== 'admin' && window.PeaNodeBalancer?.resolveAssignmentForAccountSave) {
+            const routeInfo = window.PeaNodeBalancer.resolveAssignmentForAccountSave(
+                resolvedAccGroup,
+                nodeSelEl?.value || 'auto'
+            );
+            if (routeInfo?.assignedLabel) {
+                assignedNodeSuffix = ` (${routeInfo.assignedLabel})`;
+            }
+        }
+
         userAccountsList.push({ username, password, role, sessionToken: '', displayName });
         saveUserAccounts();
         refreshUserGroupSelectOptions();
         renderUserAccountList();
+        window.PeaNodeBalancer?.refreshUI?.();
 
         if (userEl) userEl.value = '';
         if (passEl) passEl.value = '';
         if (dispEl) dispEl.value = '';
         if (roleEl) roleEl.value = 'user';
-        showToast(`✅ เพิ่มบัญชี "${displayName || username}" สำเร็จ`);
+        if (nodeSelEl) nodeSelEl.value = 'auto';
+        window.PeaNodeBalancer?.refreshPreview?.();
+        showToast(`✅ เพิ่มบัญชี "${displayName || username}" สำเร็จ${assignedNodeSuffix}`);
     }
 
     function editUserAccount(index) {
@@ -1570,6 +1646,11 @@
             const curLogged = Core.rawStorageGet('elec_app_current_user') || '';
             const wasMe = isUsernameMatchingAccount(curLogged, targetAcc.username);
             const didSensitiveChange = Boolean(typedNewPwd) || newR !== (targetAcc.role || 'user') || newU.toLowerCase() !== targetAcc.username.toLowerCase();
+            const editedNewGrp = normGrp(getUserGroupName(newU));
+            const prevAccGrp = normGrp(getUserGroupName(targetAcc.username));
+            if (editedNewGrp && newR !== 'admin' && editedNewGrp !== prevAccGrp) {
+                window.PeaNodeBalancer?.resolveAssignmentForAccountSave?.(editedNewGrp, 'auto');
+            }
             userAccountsList[index] = {
                 username: newU,
                 password: newP,
@@ -1590,6 +1671,7 @@
                 checkLoginStatus();
             }
             renderUserAccountList();
+            window.PeaNodeBalancer?.refreshUI?.();
             if (typeof loadOutageHistory === 'function') loadOutageHistory();
             if (typeof loadFaultHistory === 'function') loadFaultHistory();
             modal.classList.add('hidden');
