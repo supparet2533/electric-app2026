@@ -16,6 +16,7 @@
     const GCP_PROJECT_ID = 'gen-lang-client-0544772012';
     const FIREBASE_NAMED_APP = 'pea-gas-oauth';
     const SAVED_NODES_STORAGE_KEY = 'elec_admin_gas_nodes_v1';
+    const LAST_MASTER_SHEET_STORAGE_KEY = 'elec_admin_last_master_sheet_v1';
 
     const FALLBACK_FIREBASE_APPLET_CONFIG = {
         projectId: 'gen-lang-client-0544772012',
@@ -424,6 +425,77 @@
         };
     }
 
+    function validateAndBuildNodeProfile(form, existingNodes, lastKnownMasterSheetId, ownerEmail) {
+        const safeForm = form || {};
+        const parsed = extractAppsScriptId(safeForm.rawScriptInput);
+        if (!parsed.ok) {
+            return {
+                ok: false,
+                error: parsed.error,
+                focusId: 'peaGasScriptIdInput'
+            };
+        }
+
+        const nodes = Array.isArray(existingNodes) ? existingNodes.slice() : [];
+        const exIdx = nodes.findIndex((n) => n && n.scriptId === parsed.scriptId);
+        const prev = exIdx >= 0 ? nodes[exIdx] : null;
+        const isWorker = Boolean(safeForm.isWorkerNode);
+
+        let cleanSheetId = '';
+        let autoFilledSheetId = '';
+        if (isWorker) {
+            const rawSheet = String(safeForm.rawMasterSheet || '').trim();
+            if (rawSheet) {
+                cleanSheetId = extractSpreadsheetId(rawSheet);
+                if (!cleanSheetId) {
+                    return {
+                        ok: false,
+                        error: 'รูปแบบ Spreadsheet ID หรือลิงก์ Google Sheets ของชีตหลักไม่ถูกต้อง',
+                        focusId: 'peaGasMasterSheetInput'
+                    };
+                }
+            } else {
+                const fromPrev = prev && prev.masterSpreadsheetId ? extractSpreadsheetId(prev.masterSpreadsheetId) : '';
+                const fromLast = extractSpreadsheetId(lastKnownMasterSheetId || '');
+                const anyWorker = nodes.find((n) => n && n.isWorkerNode && extractSpreadsheetId(n.masterSpreadsheetId));
+                const fromAnyWorker = anyWorker ? extractSpreadsheetId(anyWorker.masterSpreadsheetId) : '';
+                cleanSheetId = fromPrev || fromLast || fromAnyWorker || '';
+                if (cleanSheetId) {
+                    autoFilledSheetId = cleanSheetId;
+                }
+            }
+        }
+
+        const rawLabel = String(safeForm.nodeLabel || '').trim().slice(0, 60);
+        const label = rawLabel
+            || (prev && prev.label)
+            || (isWorker ? 'Worker Node (สาขาย่อย)' : 'Master Node (ชีตหลัก)');
+        const cleanEmail = String(ownerEmail || (prev && prev.ownerEmail) || '').trim().slice(0, 80);
+
+        const record = {
+            label,
+            scriptId: parsed.scriptId,
+            isWorkerNode: isWorker,
+            masterSpreadsheetId: isWorker ? cleanSheetId : '',
+            ownerEmail: cleanEmail
+        };
+
+        if (exIdx >= 0) {
+            nodes[exIdx] = record;
+        } else {
+            nodes.unshift(record);
+        }
+
+        return {
+            ok: true,
+            record,
+            updatedExisting: exIdx >= 0,
+            nodes,
+            autoFilledSheetId,
+            missingWorkerSheetHint: isWorker && !cleanSheetId
+        };
+    }
+
     // Export pure logic immediately so unit tests in Node can import/use it cleanly
     const exportedApi = {
         SCOPES,
@@ -438,7 +510,8 @@
         auditAppsScriptProject,
         inspectRemoteFilesMap,
         buildUpdatedProjectFilesPayload,
-        classifyAppsScriptApiError
+        classifyAppsScriptApiError,
+        validateAndBuildNodeProfile
     };
     root.PeaAppsScriptSync = exportedApi;
 
@@ -516,7 +589,8 @@
                     label: String(it.label || 'โหนด Apps Script').trim().slice(0, 60),
                     scriptId: String(it.scriptId || '').trim(),
                     isWorkerNode: Boolean(it.isWorkerNode),
-                    masterSpreadsheetId: String(it.masterSpreadsheetId || '').trim()
+                    masterSpreadsheetId: String(it.masterSpreadsheetId || '').trim(),
+                    ownerEmail: String(it.ownerEmail || '').trim().slice(0, 80)
                 }));
         } catch (e) {
             return [];
@@ -529,9 +603,26 @@
                 label: String(it.label || '').trim().slice(0, 60),
                 scriptId: String(it.scriptId || '').trim(),
                 isWorkerNode: Boolean(it.isWorkerNode),
-                masterSpreadsheetId: String(it.masterSpreadsheetId || '').trim()
+                masterSpreadsheetId: String(it.masterSpreadsheetId || '').trim(),
+                ownerEmail: String(it.ownerEmail || '').trim().slice(0, 80)
             }));
             localStorage.setItem(SAVED_NODES_STORAGE_KEY, JSON.stringify(safeList));
+        } catch (e) {}
+    }
+
+    function getRememberedMasterSheetId() {
+        try {
+            return extractSpreadsheetId(localStorage.getItem(LAST_MASTER_SHEET_STORAGE_KEY) || '');
+        } catch (e) {
+            return '';
+        }
+    }
+
+    function rememberMasterSheetId(sheetId) {
+        const clean = extractSpreadsheetId(sheetId || '');
+        if (!clean) return;
+        try {
+            localStorage.setItem(LAST_MASTER_SHEET_STORAGE_KEY, clean);
         } catch (e) {}
     }
 
@@ -943,6 +1034,25 @@
             </div>`;
     }
 
+    function setNodeProfileInlineFeedback(level, message) {
+        const box = document.getElementById('peaGasNodeProfileFeedback');
+        if (!box) return;
+        if (!message) {
+            box.classList.add('hidden');
+            box.textContent = '';
+            return;
+        }
+        const palette = {
+            ok: 'bg-emerald-50 border-emerald-300 text-emerald-900',
+            warn: 'bg-amber-50 border-amber-300 text-amber-900',
+            error: 'bg-rose-50 border-rose-300 text-rose-900',
+            info: 'bg-indigo-50 border-indigo-200 text-indigo-900'
+        }[level] || 'bg-slate-50 border-slate-200 text-slate-800';
+        box.className = `rounded-lg border px-3 py-2 text-[11px] font-bold leading-relaxed ${palette}`;
+        box.textContent = message;
+        box.classList.remove('hidden');
+    }
+
     function renderSavedNodesDropdown() {
         const sel = document.getElementById('peaGasSavedNodesSelect');
         if (!sel) return;
@@ -951,8 +1061,9 @@
         sel.innerHTML = `<option value="">📌 เลือกโหนดที่บันทึกไว้ (${nodes.length} โหนด)...</option>` +
             nodes.map((n, idx) => {
                 const roleTag = n.isWorkerNode ? '🛰️ Worker' : '👑 Master';
+                const emailTag = n.ownerEmail ? ` [${n.ownerEmail}]` : '';
                 const selected = (curId && n.scriptId === curId) ? 'selected' : '';
-                return `<option value="${idx}" ${selected}>${escHtml(roleTag + ' — ' + n.label)} (${escHtml(n.scriptId.slice(0, 10))}...)</option>`;
+                return `<option value="${idx}" ${selected}>${escHtml(roleTag + ' — ' + n.label + emailTag)} (${escHtml(n.scriptId.slice(0, 10))}...)</option>`;
             }).join('');
     }
 
@@ -962,6 +1073,40 @@
         if (wrap) {
             wrap.classList.toggle('hidden', roleVal !== 'worker');
         }
+        if (roleVal === 'worker') {
+            const sheetInp = document.getElementById('peaGasMasterSheetInput');
+            if (sheetInp && !sheetInp.value.trim()) {
+                const remembered = getRememberedMasterSheetId() ||
+                    (loadSavedNodesList().find((n) => n.isWorkerNode && n.masterSpreadsheetId)?.masterSpreadsheetId || '');
+                if (remembered) {
+                    sheetInp.value = remembered;
+                }
+            }
+        }
+    }
+
+    function prepareNewNodeForm() {
+        const sel = document.getElementById('peaGasSavedNodesSelect');
+        const idInp = document.getElementById('peaGasScriptIdInput');
+        const lblInp = document.getElementById('peaGasNodeLabelInput');
+        const roleSel = document.getElementById('peaGasNodeRoleSelect');
+        const sheetInp = document.getElementById('peaGasMasterSheetInput');
+        const depSel = document.getElementById('peaGasDeploymentSelect');
+        if (sel) sel.value = '';
+        if (idInp) idInp.value = '';
+        if (lblInp) lblInp.value = '';
+        if (roleSel) roleSel.value = 'worker';
+        if (sheetInp) {
+            const remembered = getRememberedMasterSheetId() ||
+                (loadSavedNodesList().find((n) => n.isWorkerNode && n.masterSpreadsheetId)?.masterSpreadsheetId || '');
+            sheetInp.value = remembered || '';
+        }
+        if (depSel) {
+            depSel.innerHTML = `<option value="">📝 อัปเดตเฉพาะโค้ดร่าง (HEAD) — กดดึงข้อมูลก่อนเพื่อเลือก Deployment</option>`;
+        }
+        onNodeRoleSelectChanged();
+        setNodeProfileInlineFeedback('info', '➕ ล้างช่องรหัสสคริปต์เดิมแล้ว — วาง Script ID ของโหนดสาขาใหม่แล้วกด "🔍 ดึงโค้ดสด..." หรือกด "💾 บันทึกโหนดนี้ไว้ใช้ซ้ำ" ได้เลย');
+        if (idInp && typeof idInp.focus === 'function') idInp.focus();
     }
 
     function onSelectSavedNodeProfile(idxStr) {
@@ -978,57 +1123,79 @@
         if (roleSel) roleSel.value = item.isWorkerNode ? 'worker' : 'master';
         if (sheetInp) sheetInp.value = item.masterSpreadsheetId || '';
         onNodeRoleSelectChanged();
+        const emailHint = item.ownerEmail ? ` (บัญชีที่บันทึกไว้: ${item.ownerEmail})` : '';
+        setNodeProfileInlineFeedback('info', `📌 โหลดข้อมูลโหนด "${item.label}" (${item.scriptId.slice(0, 12)}...) แล้ว${emailHint}`);
         notifyToast(`📌 โหลดข้อมูลโหนด "${item.label}" แล้ว`);
     }
 
     function saveCurrentNodeProfile() {
         const form = getSelectedNodeFormValues();
-        const parsed = extractAppsScriptId(form.rawScriptInput);
-        if (!parsed.ok) {
-            setApiStatusFeedback('error', '❌ ' + parsed.error);
+        const existingNodes = loadSavedNodesList();
+        const result = validateAndBuildNodeProfile(
+            form,
+            existingNodes,
+            getRememberedMasterSheetId(),
+            currentGoogleUserEmail
+        );
+        if (!result.ok) {
+            const errMsg = '❌ ' + result.error;
+            setNodeProfileInlineFeedback('error', errMsg);
+            setApiStatusFeedback('error', errMsg);
+            notifyToast(errMsg);
+            if (result.focusId) {
+                const el = document.getElementById(result.focusId);
+                if (el && typeof el.focus === 'function') el.focus();
+            }
             return;
         }
-        let cleanSheetId = '';
-        if (form.isWorkerNode) {
-            cleanSheetId = extractSpreadsheetId(form.rawMasterSheet);
-            if (!cleanSheetId) {
-                setApiStatusFeedback('error', '❌ โหมดโหนดย่อย (Worker Node) ต้องกรอก Spreadsheet ID หรือลิงก์ Google Sheets ของชีตหลักก่อนบันทึก');
-                return;
-            }
+
+        if (result.record.masterSpreadsheetId) {
+            rememberMasterSheetId(result.record.masterSpreadsheetId);
         }
-        const label = form.nodeLabel || (form.isWorkerNode ? 'Worker Node' : 'Master Node (ชีตหลัก)');
-        const nodes = loadSavedNodesList();
-        const exIdx = nodes.findIndex((n) => n.scriptId === parsed.scriptId);
-        const record = {
-            label,
-            scriptId: parsed.scriptId,
-            isWorkerNode: form.isWorkerNode,
-            masterSpreadsheetId: cleanSheetId
-        };
-        if (exIdx >= 0) nodes[exIdx] = record;
-        else nodes.unshift(record);
-        persistSavedNodesList(nodes);
+        persistSavedNodesList(result.nodes);
+
         const idInp = document.getElementById('peaGasScriptIdInput');
-        if (idInp) idInp.value = parsed.scriptId;
+        const lblInp = document.getElementById('peaGasNodeLabelInput');
+        const sheetInp = document.getElementById('peaGasMasterSheetInput');
+        if (idInp) idInp.value = result.record.scriptId;
+        if (lblInp) lblInp.value = result.record.label;
+        if (sheetInp && result.autoFilledSheetId) {
+            sheetInp.value = result.autoFilledSheetId;
+        }
         renderSavedNodesDropdown();
-        notifyToast(`💾 บันทึกรายชื่อโหนด "${label}" ไว้ในเครื่องแล้ว`);
+
+        const actionWord = result.updatedExisting ? 'อัปเดตรายการโหนด' : 'บันทึกโหนดใหม่';
+        const extraHint = result.missingWorkerSheetHint
+            ? ' (เมื่อกด "🔍 ดึงโค้ดสด..." ระบบจะดึง Spreadsheet ID ชีตหลักเดิมมาบันทึกเพิ่มให้อัตโนมัติ)'
+            : (result.autoFilledSheetId ? ' (เติม Spreadsheet ID ชีตหลักที่จำไว้ให้อัตโนมัติแล้ว)' : '');
+        const okMsg = `💾 ${actionWord} "${result.record.label}" (${result.record.scriptId.slice(0, 12)}...) เรียบร้อยแล้ว!${extraHint}`;
+        setNodeProfileInlineFeedback('ok', okMsg);
+        setApiStatusFeedback('ok', okMsg);
+        notifyToast(`💾 ${actionWord} "${result.record.label}" เรียบร้อยแล้ว`);
     }
 
     function deleteCurrentSavedNodeProfile() {
         const parsed = extractAppsScriptId(document.getElementById('peaGasScriptIdInput')?.value || '');
         if (!parsed.ok) {
-            notifyToast('⚠️ กรุณาเลือกโหนดที่ต้องการลบจากรายการก่อน');
+            const warnMsg = '⚠️ กรุณาเลือกโหนดที่ต้องการลบจากรายการที่บันทึกไว้ก่อน';
+            setNodeProfileInlineFeedback('warn', warnMsg);
+            notifyToast(warnMsg);
             return;
         }
         const nodes = loadSavedNodesList();
+        const target = nodes.find((n) => n.scriptId === parsed.scriptId);
         const next = nodes.filter((n) => n.scriptId !== parsed.scriptId);
         if (next.length === nodes.length) {
-            notifyToast('ℹ️ ไม่พบ Script ID นี้ในรายการที่บันทึกไว้');
+            const infoMsg = 'ℹ️ ไม่พบ Script ID นี้ในรายการโหนดที่บันทึกไว้';
+            setNodeProfileInlineFeedback('info', infoMsg);
+            notifyToast(infoMsg);
             return;
         }
         persistSavedNodesList(next);
         renderSavedNodesDropdown();
-        notifyToast('🗑️ ลบโหนดออกจากรายการที่บันทึกไว้แล้ว');
+        const delMsg = `🗑️ ลบโหนด "${(target && target.label) || parsed.scriptId.slice(0, 12)}" ออกจากรายการที่บันทึกไว้แล้ว`;
+        setNodeProfileInlineFeedback('info', delMsg);
+        notifyToast(delMsg);
     }
 
     function renderRemoteAuditResultPanel() {
@@ -1049,14 +1216,19 @@
         );
 
         if (depSel) {
+            const prevDepVal = depSel.value;
             const versionedDeps = (remoteInspectionState.deployments || []).filter(
                 (d) => d && d.deploymentId && d.deploymentConfig && d.deploymentConfig.versionNumber
             );
+            const preferredDepId = versionedDeps.some((d) => d.deploymentId === prevDepVal)
+                ? prevDepVal
+                : (versionedDeps.length > 0 ? versionedDeps[versionedDeps.length - 1].deploymentId : '');
             depSel.innerHTML = `<option value="">📝 อัปเดตเฉพาะโค้ดร่าง (HEAD) — กด Deploy เองภายหลัง</option>` +
                 versionedDeps.map((d) => {
                     const ver = d.deploymentConfig.versionNumber;
                     const desc = d.deploymentConfig.description ? ` (${d.deploymentConfig.description})` : '';
-                    return `<option value="${escHtml(d.deploymentId)}">🚀 สร้าง Version ใหม่ + อัปเดตทับ Deployment v${escHtml(ver)}${escHtml(desc)} (ลิงก์ /exec เดิมไม่เปลี่ยน)</option>`;
+                    const selected = d.deploymentId === preferredDepId ? 'selected' : '';
+                    return `<option value="${escHtml(d.deploymentId)}" ${selected}>🚀 สร้าง Version ใหม่ + อัปเดตทับ Deployment v${escHtml(ver)}${escHtml(desc)} (ลิงก์ /exec เดิมไม่เปลี่ยน)</option>`;
                 }).join('');
         }
 
@@ -1089,6 +1261,7 @@
             <div class="flex flex-wrap items-center justify-between gap-2 border-b border-slate-100 pb-2">
                 <div>
                     <div class="font-extrabold text-slate-800">🔍 ผลตรวจโปรเจกต์สด: <span class="text-violet-700">${escHtml(remoteInspectionState.projectTitle || remoteInspectionState.scriptId)}</span></div>
+                    <div class="text-[11px] text-slate-500 font-mono">Script ID: ${escHtml(remoteInspectionState.scriptId)}</div>
                     <div class="text-[11px] text-slate-500">ไฟล์ปัจจุบันบนโหนด: ${escHtml(allNames.join(', ') || '-')}</div>
                 </div>
                 ${statusBadge}
@@ -1124,6 +1297,7 @@
         const form = getSelectedNodeFormValues();
         const parsed = extractAppsScriptId(form.rawScriptInput);
         if (!parsed.ok) {
+            setNodeProfileInlineFeedback('error', '❌ ' + parsed.error);
             setApiStatusFeedback('error', '❌ ' + parsed.error);
             return;
         }
@@ -1150,19 +1324,55 @@
             const remotePushSrc = inspected.pushFile ? String(inspected.pushFile.source || '') : '';
             const remoteManifestSrc = inspected.manifestFile ? String(inspected.manifestFile.source || '') : '';
 
-            // Auto-preserve remote Worker Node MASTER_SPREADSHEET_ID in form so Admin doesn't accidentally wipe it!
+            // Auto-sync form Role, Master Spreadsheet ID, and Label to match the pulled Script ID accurately
             const detectedSheetId = extractMasterSpreadsheetIdFromCodeGs(remoteCodeSrc);
+            const hasMasterConst = /const\s+MASTER_SPREADSHEET_ID\s*=/.test(remoteCodeSrc);
+            const roleSel = document.getElementById('peaGasNodeRoleSelect');
+            const sheetInp = document.getElementById('peaGasMasterSheetInput');
+            const lblInp = document.getElementById('peaGasNodeLabelInput');
+            const savedNodes = loadSavedNodesList();
+            const savedIdx = savedNodes.findIndex((n) => n.scriptId === parsed.scriptId);
+
             if (detectedSheetId) {
-                const roleSel = document.getElementById('peaGasNodeRoleSelect');
-                const sheetInp = document.getElementById('peaGasMasterSheetInput');
+                rememberMasterSheetId(detectedSheetId);
                 if (roleSel) roleSel.value = 'worker';
-                if (sheetInp && !sheetInp.value.trim()) sheetInp.value = detectedSheetId;
+                if (sheetInp) sheetInp.value = detectedSheetId;
                 onNodeRoleSelectChanged();
+            } else if (hasMasterConst) {
+                if (roleSel) roleSel.value = 'master';
+                onNodeRoleSelectChanged();
+                if (form.isWorkerNode) {
+                    setNodeProfileInlineFeedback(
+                        'warn',
+                        `⚠️ รหัสสคริปต์ในช่องตอนนี้ (${parsed.scriptId.slice(0, 12)}...) คือโปรเจกต์ "${String((projMeta && projMeta.title) || parsed.scriptId)}" ซึ่งเป็น 👑 Master Node — หากต้องการดึงโหนดสาขา ให้กดปุ่ม "➕ เพิ่มโหนดใหม่" แล้ววาง Script ID ของโหนดสาขาครับ`
+                    );
+                }
             }
-            if (projMeta && projMeta.title) {
-                const lblInp = document.getElementById('peaGasNodeLabelInput');
-                if (lblInp && !lblInp.value.trim()) lblInp.value = projMeta.title;
+
+            if (lblInp) {
+                if (savedIdx >= 0 && savedNodes[savedIdx].label) {
+                    lblInp.value = savedNodes[savedIdx].label;
+                } else if (projMeta && projMeta.title) {
+                    lblInp.value = String(projMeta.title).trim();
+                }
             }
+
+            if (savedIdx >= 0) {
+                const updatedNode = Object.assign({}, savedNodes[savedIdx]);
+                if (detectedSheetId) {
+                    updatedNode.isWorkerNode = true;
+                    updatedNode.masterSpreadsheetId = detectedSheetId;
+                } else if (hasMasterConst) {
+                    updatedNode.isWorkerNode = false;
+                    updatedNode.masterSpreadsheetId = '';
+                }
+                if (currentGoogleUserEmail && !updatedNode.ownerEmail) {
+                    updatedNode.ownerEmail = currentGoogleUserEmail;
+                }
+                savedNodes[savedIdx] = updatedNode;
+                persistSavedNodesList(savedNodes);
+            }
+            renderSavedNodesDropdown();
 
             const audit = auditAppsScriptProject({
                 codeGs: remoteCodeSrc,
@@ -1472,11 +1682,14 @@
                     <div class="rounded-xl border border-slate-200 bg-white p-3.5 space-y-3 shadow-sm">
                         <div class="flex flex-wrap items-center justify-between gap-2">
                             <span class="text-xs font-extrabold text-slate-800">🎯 เลือกโหนดปลายทาง (Master Node / Worker Node 40 กฟส.)</span>
-                            <div class="flex items-center gap-1.5">
-                                <button type="button" onclick="window.PeaAppsScriptSync.saveNodeProfile()" class="bg-amber-50 hover:bg-amber-100 text-amber-800 border border-amber-300 px-2.5 py-1 rounded-lg text-[11px] font-bold transition">💾 บันทึกโหนดนี้ไว้ใช้ซ้ำ</button>
-                                <button type="button" onclick="window.PeaAppsScriptSync.deleteNodeProfile()" class="bg-white hover:bg-rose-50 text-rose-600 border border-slate-200 px-2 py-1 rounded-lg text-[11px] font-bold transition">🗑️ ลบ</button>
+                            <div class="flex flex-wrap items-center gap-1.5">
+                                <button type="button" id="peaGasNewNodeBtn" onclick="window.PeaAppsScriptSync.prepareNewNode()" class="bg-indigo-50 hover:bg-indigo-100 text-indigo-800 border border-indigo-200 px-2.5 py-1 rounded-lg text-[11px] font-bold transition">➕ เพิ่มโหนดใหม่</button>
+                                <button type="button" id="peaGasSaveNodeBtn" onclick="window.PeaAppsScriptSync.saveNodeProfile()" class="bg-amber-50 hover:bg-amber-100 text-amber-800 border border-amber-300 px-2.5 py-1 rounded-lg text-[11px] font-bold transition">💾 บันทึกโหนดนี้ไว้ใช้ซ้ำ</button>
+                                <button type="button" id="peaGasDeleteNodeBtn" onclick="window.PeaAppsScriptSync.deleteNodeProfile()" class="bg-white hover:bg-rose-50 text-rose-600 border border-slate-200 px-2 py-1 rounded-lg text-[11px] font-bold transition">🗑️ ลบ</button>
                             </div>
                         </div>
+
+                        <div id="peaGasNodeProfileFeedback" role="status" aria-live="polite" class="hidden"></div>
 
                         <div class="grid grid-cols-1 sm:grid-cols-2 gap-2">
                             <div>
@@ -1600,6 +1813,7 @@
         requestPush: requestPushToAppsScriptWithConfirm,
         executeConfirmedPush,
         cancelConfirmedPush,
+        prepareNewNode: prepareNewNodeForm,
         saveNodeProfile: saveCurrentNodeProfile,
         deleteNodeProfile: deleteCurrentSavedNodeProfile,
         selectSavedNode: onSelectSavedNodeProfile,
