@@ -12,7 +12,7 @@
 //   8) Legacy Opaque Poison Filter During Version-Upgrade Install Fallback
 //   9) Full FCM snake_case (fcm_options.link) Support & Sanitized Non-Empty Push Tag
 // ============================================================================
-const CACHE_NAME = 'pea-smart-tools-v261';
+const CACHE_NAME = 'pea-smart-tools-v262';
 const TILE_CACHE_NAME = 'pea-map-tiles-v2';
 const FONT_CACHE_NAME = 'pea-fonts-v1';
 
@@ -687,8 +687,9 @@ self.addEventListener('fetch', (event) => {
     }
 
     const isManifestFile = /\/manifest(?:-[a-z0-9_-]+)?\.json$/i.test(url.pathname) || /\.webmanifest$/i.test(url.pathname);
+    const isAppsScriptBundleFile = /\.(?:gs)$/i.test(url.pathname) || /\/apps-script\/appsscript\.json$/i.test(url.pathname);
     const isAppShellFile = url.origin === self.location.origin &&
-        (req.mode === 'navigate' || /\.(?:html|js|mjs|css)$/i.test(url.pathname) || isManifestFile || url.pathname.endsWith('/'));
+        (req.mode === 'navigate' || /\.(?:html|js|mjs|css)$/i.test(url.pathname) || isManifestFile || isAppsScriptBundleFile || url.pathname.endsWith('/'));
 
     if (isAppShellFile) {
         const cleanCacheKey = url.origin + url.pathname;

@@ -841,7 +841,7 @@
 
     function formatTechDisplayName(rawNameOrList) {
         if (!rawNameOrList || rawNameOrList === '-') return '-';
-        const str = String(rawNameOrList).trim();
+        const str = String(rawNameOrList).replace(/::+/g, ' ').replace(/\s+/g, ' ').trim();
         if (str.includes(',')) return str.split(',').map(s => formatTechDisplayName(s.trim())).join(', ');
         const matched = getParsedUserAccounts().find(a => isUsernameMatchingAccount(str, a.username));
         if (matched && matched.displayName) {
@@ -1961,6 +1961,57 @@
                     resetMetasToApply.push(winner);
                 }
                 return;
+            }
+            if (uKey.startsWith(DUTY_ROSTER_LOC_PREFIX)) {
+                const lItem = localMap[uKey];
+                const parseRosterObj = (entry) => {
+                    const rawJson = entry?.recordsJson || entry?.payloadJson || '';
+                    if (typeof rawJson === 'string' && rawJson.trim()) {
+                        try {
+                            const obj = JSON.parse(rawJson);
+                            if (obj && typeof obj === 'object' && !Array.isArray(obj)) return obj;
+                        } catch (e) {}
+                    }
+                    return null;
+                };
+                const lObj = parseRosterObj(lItem);
+                const cObj = parseRosterObj(cItem);
+                if (lObj && cObj) {
+                    const lInnerMs = parseThaiOrIsoDateMs(lObj.updatedAt) || Math.max(parseThaiOrIsoDateMs(lItem?.updatedAt), parseThaiOrIsoDateMs(lItem?.lastSeenAt));
+                    const cInnerMs = parseThaiOrIsoDateMs(cObj.updatedAt) || Math.max(parseThaiOrIsoDateMs(cItem.updatedAt), parseThaiOrIsoDateMs(cItem.lastSeenAt));
+                    const cloudNewer = cInnerMs > lInnerMs;
+                    const winnerObj = cloudNewer ? cObj : lObj;
+                    const olderObj = cloudNewer ? lObj : cObj;
+                    const winnerDays = (winnerObj.days && typeof winnerObj.days === 'object') ? winnerObj.days : {};
+                    const olderDays = (olderObj.days && typeof olderObj.days === 'object') ? olderObj.days : {};
+                    const winnerDayKeys = Object.keys(winnerDays).sort();
+                    const mergedDays = {};
+                    if (winnerDayKeys.length >= 120) {
+                        const oldestWinDay = winnerDayKeys[0];
+                        Object.keys(olderDays).forEach((dk) => {
+                            if (dk < oldestWinDay) mergedDays[dk] = olderDays[dk];
+                        });
+                    }
+                    Object.assign(mergedDays, winnerDays);
+                    const compactDayKeys = Object.keys(mergedDays).sort().slice(-120);
+                    const compactDays = {};
+                    compactDayKeys.forEach((dk) => { compactDays[dk] = mergedDays[dk]; });
+                    const bestIso = (cloudNewer ? (cObj.updatedAt || cItem.updatedAt || cItem.lastSeenAt) : (lObj.updatedAt || lItem?.updatedAt || lItem?.lastSeenAt)) || new Date().toISOString();
+                    localMap[uKey] = {
+                        ...(lItem || {}),
+                        ...(cloudNewer ? cItem : {}),
+                        isSystemRegistry: true,
+                        isSystemShard: true,
+                        recordsJson: JSON.stringify({
+                            ...winnerObj,
+                            updatedAt: winnerObj.updatedAt || bestIso,
+                            days: compactDays
+                        }),
+                        updatedAt: bestIso,
+                        lastSeenAt: bestIso
+                    };
+                    return;
+                }
             }
             if (uKey.startsWith(GRID_SAFETY_LOC_PREFIX) || uKey.startsWith(KYT_LOC_PREFIX)) {
                 const lItem = localMap[uKey];
@@ -4321,7 +4372,9 @@
         isJobCompletedShared, capJobsListPreservePending, getBranchJobResetMeta,
         getEffectiveResetCutoffForType, mergeJobResetMetaRecord,
         applyJobResetMetaToLocalStorage, resetCompletedJobsOnServer,
-        getMasterCloudApiUrl, getWorkerUrlForGroupFromCache, getApiUrlForGroup, updateGroupNodesCache
+        getMasterCloudApiUrl, getActiveCloudApiUrl, getWorkerUrlForGroupFromCache, getApiUrlForGroup, updateGroupNodesCache,
+        normalizePeaGroupName, stripPeaGroupSuffix, formatTechDisplayName,
+        getCurrentUserGroup, isCurrentUserAdmin, isViewerRole, canCurrentUserEditScada
     };
 
     Object.assign(window, {

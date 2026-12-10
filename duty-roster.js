@@ -989,6 +989,7 @@
         } catch (e) {}
         const raw = (
             localStorage.getItem('elec_app_current_group') ||
+            localStorage.getItem('elec_last_logged_group_name') ||
             localStorage.getItem('elec_app_last_group_session') ||
             'กฟส.บึง'
         ).trim();

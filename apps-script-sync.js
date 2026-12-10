@@ -1201,7 +1201,7 @@
     // MANDATORY USER CONFIRMATION DIALOG FOR MUTATING WORKSPACE/APPS SCRIPT API OPERATIONS
     async function requestPushToAppsScriptWithConfirm() {
         if (isApiBusy) return;
-        await ensureCanonicalBundleLoaded(false);
+        await ensureCanonicalBundleLoaded(true);
 
         const form = getSelectedNodeFormValues();
         const parsed = extractAppsScriptId(form.rawScriptInput);
@@ -1381,6 +1381,7 @@
             }
 
             notifyToast('✅ อัปเดตโค้ดขึ้น Google Apps Script สำเร็จ!');
+            isApiBusy = false;
             await pullAndAuditRemoteProject();
             setApiStatusFeedback(
                 'ok',
@@ -1557,7 +1558,7 @@
         renderSavedNodesDropdown();
         onNodeRoleSelectChanged();
         renderCanonicalBundleCard();
-        ensureCanonicalBundleLoaded(false);
+        ensureCanonicalBundleLoaded(true);
         ensureGoogleOAuthSdk().catch(() => {});
     }
 

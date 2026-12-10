@@ -433,6 +433,7 @@
         } catch (e) {}
         return (
             localStorage.getItem('elec_app_current_group') ||
+            localStorage.getItem('elec_last_logged_group_name') ||
             localStorage.getItem('elec_app_last_group_session') ||
             'กฟส.บึง'
         ).trim();
@@ -464,11 +465,16 @@
     }
 
     function getCurrentUserDisplaySafe() {
-        const raw = (localStorage.getItem('elec_app_current_user') || '').trim();
-        if (typeof window.PeaCore?.formatTechDisplayName === 'function') {
-            return window.PeaCore.formatTechDisplayName(raw || 'ผู้ปฏิบัติงาน');
+        const raw = (
+            localStorage.getItem('elec_app_current_user') ||
+            localStorage.getItem('elec_app_last_user_session') ||
+            ''
+        ).trim();
+        const fmt = window.PeaCore?.formatTechDisplayName || window.formatTechDisplayName;
+        if (typeof fmt === 'function') {
+            return fmt(raw || 'ผู้ปฏิบัติงาน');
         }
-        return raw || 'ผู้ปฏิบัติงาน';
+        return (raw.split('::')[0] || '').trim() || 'ผู้ปฏิบัติงาน';
     }
 
     function isViewerReadonlySafe() {
@@ -476,7 +482,8 @@
             if (typeof window.isViewerRole === 'function' && window.isViewerRole()) return true;
             if (typeof window.PeaCore?.isViewerRole === 'function' && window.PeaCore.isViewerRole()) return true;
         } catch (e) {}
-        return localStorage.getItem('elec_app_current_role') === 'viewer';
+        const role = String(localStorage.getItem('elec_app_current_role') || '').split('::')[0].trim().toLowerCase();
+        return role === 'viewer';
     }
 
     function showKytToast(msg) {
