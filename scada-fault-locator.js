@@ -1131,7 +1131,7 @@
     function buildScadaGraphs(pins, pinMap, stopAtOpenSwitch, cableKey, autoLateralEnabled = true, bypassOpenSet = null) {
         const adj = new Map(), fullPhysAdj = new Map(), rawActiveEdges = [], rawPhysEdges = [];
         const seenPhysGeom = new Set(), seenActiveGeom = new Set();
-        const activeGeomEdgeMap = new Map();
+        const physGeomEdgeMap = new Map(), activeGeomEdgeMap = new Map();
         const PhaseMod = window.PeaScadaPhase || null;
         pins.forEach((p) => { adj.set(p.id, []); fullPhysAdj.set(p.id, []); });
 
@@ -1151,7 +1151,16 @@
                 const geomSig = buildCanonicalGeomSig(fwdPts, p.id, dst.id, e.fd);
                 if (!seenPhysGeom.has(geomSig)) {
                     seenPhysGeom.add(geomSig);
-                    rawPhysEdges.push({ uId: p.id, vId: dst.id, groundLenKm, explicitCab, edge: e, phaseMask: ePhaseMask, phaseCode: ePhaseCode });
+                    const physRec = { uId: p.id, vId: dst.id, groundLenKm, explicitCab, edge: e, phaseMask: ePhaseMask, phaseCode: ePhaseCode };
+                    physGeomEdgeMap.set(geomSig, physRec);
+                    rawPhysEdges.push(physRec);
+                } else if (ePhaseMask !== 7) {
+                    const prevPhys = physGeomEdgeMap.get(geomSig);
+                    if (prevPhys) {
+                        const mergedPhysMask = (prevPhys.phaseMask & ePhaseMask) || ePhaseMask;
+                        prevPhys.phaseMask = mergedPhysMask;
+                        prevPhys.phaseCode = PhaseMod ? PhaseMod.maskToPhaseCode(mergedPhysMask) : prevPhys.phaseCode;
+                    }
                 }
 
                 const isBypassedWire = Boolean(bypassOpenSet && (bypassOpenSet.has(p.id) || bypassOpenSet.has(dst.id)));
@@ -2026,6 +2035,9 @@
                         r0: mpVec.r0 + nb.cabProf.r0 * stepElec,
                         x0: mpVec.x0 + nb.cabProf.x0 * stepElec
                     };
+                    const clampEdgeMask = (phasePruning?.edgeAvailMask?.get(nb.edgeId)) || nb.phaseMask || 7;
+                    const clampPhaseCode = PhaseMod ? PhaseMod.maskToPhaseCode(clampEdgeMask) : (nb.phaseCode || 'ABC');
+                    const clampPhaseTag = (clampPhaseCode !== 'ABC' && PhaseMod) ? ` • ${PhaseMod.getPhaseMeta(clampPhaseCode).shortTh}` : '';
                     rawCandidates.push({
                         lat: candLat, lon: candLon,
                         fromId: mustPassId, toId: nb.toId,
@@ -2035,7 +2047,8 @@
                         refPinName: mpPin.name,
                         refOffsetMeters: Math.round(stepG * 1000),
                         towardName: resolveRealDestinationName(nb.toId, mustPassId, pinMap, adj, pins),
-                        spec: nb.cabProf.short,
+                        spec: nb.cabProf.short + clampPhaseTag,
+                        phaseCode: clampPhaseCode,
                         isAutoLateral: false,
                         isBehindDf: Boolean(behindDfMap.get(mustPassId)),
                         trippedPinName: mpTrippedPin ? (mpTrippedPin.name || '') : '',
@@ -2251,9 +2264,6 @@
             if (synced?.faultType && typeSel.value !== synced.faultType) typeSel.value = synced.faultType;
         }
         onFaultAmpParamsChanged(Boolean(lastFaultResult));
-        if (lastFaultResult && !(parseFloat(document.getElementById('scadaFaultAmpInput')?.value || '') > 0)) {
-            executeFaultDistanceSearch(0, 'auto');
-        }
     }
 
     function onFaultPhaseTypeChanged() {
@@ -2623,17 +2633,20 @@
         const hasKmTyped = !isNaN(kmTyped) && kmTyped > 0;
         const stationUgChk = document.getElementById('scadaFaultStationUgChk')?.checked !== false;
         const uiTargetPhase = window.PeaScadaPhase ? window.PeaScadaPhase.normalizeFaultTargetPhases(document.getElementById('scadaFaultTargetPhaseSelect')?.value || 'ALL') : 'ALL';
-        const phaseFilterNote = uiTargetPhase !== 'ALL' ? ` • ✂️ คัดเฉพาะกิ่งที่มีเฟส ${uiTargetPhase}` : '';
+        const isExplicitPhaseFilter = uiTargetPhase !== 'ALL' && uiTargetPhase !== 'NONE';
+        const phaseFilterNote = isExplicitPhaseFilter
+            ? ` • ✂️ คัดเฉพาะกิ่งที่มีเฟส ${uiTargetPhase}`
+            : (uiTargetPhase === 'NONE' ? ' • 🔓 ค้นหาทุกซอย' : '');
         saveCalcPrefs({ stationUg: stationUgChk });
         const cfg = readPage2AmpCalcConfig(lastEditedMetric !== 'km' || !hasKmTyped);
         const hintEl = document.getElementById('scadaFaultAmpCalcBadge');
 
         if (hintEl) {
             if (!cfg && !hasKmTyped) {
-                hintEl.textContent = uiTargetPhase !== 'ALL'
+                hintEl.textContent = isExplicitPhaseFilter
                     ? `✂️ ตั้งตัวกรองเฟส ${uiTargetPhase} ไว้แล้ว — กรอกกระแสฟอลต์ (แอมป์) หรือระยะรีเลย์ (กม.) เพื่อชี้จุดและตัดกิ่งเฟสอื่นอัตโนมัติ`
                     : DEFAULT_AMP_HINT_TEXT;
-                hintEl.className = uiTargetPhase !== 'ALL' ? 'text-[10.5px] text-emerald-300 font-bold' : 'text-[10.5px] text-slate-400';
+                hintEl.className = isExplicitPhaseFilter ? 'text-[10.5px] text-emerald-300 font-bold' : 'text-[10.5px] text-slate-400';
             } else if (!cfg && hasKmTyped) {
                 const ugKmNote = stationUgChk ? ` • หักสาย UG ในสถานี ${DEFAULT_STATION_UG_METERS} ม. แล้ว` : '';
                 hintEl.textContent = `📏 คำนวณตามระยะรีเลย์ ${kmTyped.toFixed(2)} กม.${ugKmNote}${phaseFilterNote}`;
@@ -2962,7 +2975,7 @@
                         `<span class="bg-emerald-500/25 border border-emerald-400/50 text-emerald-200 px-2 py-0.5 rounded-md font-extrabold whitespace-nowrap">🚗 ลดระยะขับรถไล่สาย ${pp.prunedGroundKm.toFixed(2)} กม. (-${pp.savedPct}%)</span>` +
                         `</div>`
                     );
-                } else {
+                } else if (pp.requirement.faultPhases !== 'ALL' && pp.requirement.faultPhases !== 'NONE') {
                     diagNotices.push(
                         `<div data-testid="fault-phase-pruning-banner" class="px-2 py-1 bg-slate-800/90 border border-slate-600 rounded-lg text-[10px] text-slate-300">` +
                         `🌿 <b>ตัวกรองเฟส [${escHtml(phDisp)}]:</b> ยังไม่มีกิ่งสายแยกในวงจรนี้ที่ระบุเป็นเฟสอื่น (คลิกเส้นสายแยกบนผังเพื่อติดป้ายเฟส A / B / C ไว้ตัดกิ่งอัตโนมัติได้)` +
@@ -3180,14 +3193,15 @@
 
             `<div class="grid grid-cols-1 sm:grid-cols-12 gap-1.5 items-center px-2 py-1.5 rounded-lg bg-emerald-950/40 border border-emerald-500/40">` +
             `<select id="scadaFaultTargetPhaseSelect" aria-label="เฟสที่เกิดเหตุ (ตัดกิ่งสายแยกคนละเฟส)" onchange="onFaultTargetPhaseChanged()" title="ระบุเฟสที่สถานีแจ้งเหตุเพื่อตัดซอยสายแยกย่อยคนละเฟสออกจากการค้นหาอัตโนมัติ" class="sm:col-span-6 px-2.5 py-1.5 rounded-lg bg-slate-900 text-emerald-300 border border-emerald-400/60 text-[11px] font-extrabold">` +
-            `<option value="ALL">🌿 เฟสที่เกิดเหตุ: ทุกเฟส (ไม่ตัดกิ่งสายแยก)</option>` +
+            `<option value="ALL">🌿 เฟสที่เกิดเหตุ: อัตโนมัติตามชนิดฟอลต์ (ไม่เจาะจง A/B/C)</option>` +
             `<option value="A">🔴 เฟส A ลงดิน (A-G • ตัดซอยกิ่งเฟส B, C ออก)</option>` +
             `<option value="B">🟡 เฟส B ลงดิน (B-G • ตัดซอยกิ่งเฟส A, C ออก)</option>` +
             `<option value="C">🔵 เฟส C ลงดิน (C-G • ตัดซอยกิ่งเฟส A, B ออก)</option>` +
             `<option value="AB">🟠 คู่เฟส A-B (ตัดซอยกิ่ง 1 เฟส / BC / AC ออก)</option>` +
             `<option value="BC">🟢 คู่เฟส B-C (ตัดซอยกิ่ง 1 เฟส / AB / AC ออก)</option>` +
             `<option value="AC">🟣 คู่เฟส A-C (ตัดซอยกิ่ง 1 เฟส / AB / BC ออก)</option>` +
-            `<option value="ABC">💥 ครบ 3 เฟส A-B-C (ค้นหาเฉพาะสายหลัก 3 เฟส)</option></select>` +
+            `<option value="ABC">💥 ครบ 3 เฟส A-B-C (ค้นหาเฉพาะสายหลัก 3 เฟส)</option>` +
+            `<option value="NONE">🔓 ปิดการตัดกิ่งตามเฟส (ค้นหาทุกซอย)</option></select>` +
             `<div class="sm:col-span-6 text-[10.5px] text-emerald-200 leading-snug">✂️ <b>ตัดซอยสายแยกคนละเฟสอัตโนมัติ:</b> แตะเส้นสายแยก (T-Tap) บนผังเพื่อบันทึกเฟส A / B / C ประจำซอย ลดระยะขับรถไล่สายเกินครึ่ง</div></div>` +
 
             `<div class="grid grid-cols-1 sm:grid-cols-12 gap-1.5 pt-0.5">` +
@@ -3238,42 +3252,36 @@
 
         let faultType = 'LL';
         let faultPhases = 'ALL';
+        let autoAmp = 0;
         if (window.PeaScadaPhase?.inferFaultPhaseAndTypeFromCurrents) {
             const inferred = window.PeaScadaPhase.inferFaultPhaseAndTypeFromCurrents({
                 phaseVal, currA: cA, currB: cB, currC: cC, currG: cG
             });
             faultType = inferred.faultType || 'LL';
             faultPhases = inferred.faultPhases || 'ALL';
-        } else if (phaseVal) {
-            faultType = normalizeFaultTypeCode(phaseVal);
+            autoAmp = Math.round(Number(inferred.autoAmp) || 0);
         } else {
-            const highPhases = [cA, cB, cC].filter((v) => v >= 320).length;
-            if (highPhases >= 3) faultType = '3P';
-            else if (highPhases === 2) faultType = cG >= 180 ? 'LLG' : 'LL';
-            else if (highPhases === 1 || cG >= 150) faultType = 'LG';
-        }
-
-        let autoAmp = 0;
-        if (faultType === '3P') {
-            const vals = [cA, cB, cC].filter((v) => v > 0);
-            const maxP = Math.max(0, ...vals);
-            const active = vals.filter((v) => v >= maxP * 0.72);
-            autoAmp = active.length >= 2 ? Math.round(active.reduce((s, v) => s + v, 0) / active.length) : maxP;
-        } else if (faultType === 'LL') {
-            if (faultPhases === 'AB' && cA > 0 && cB > 0) autoAmp = Math.round((cA + cB) / 2);
-            else if (faultPhases === 'BC' && cB > 0 && cC > 0) autoAmp = Math.round((cB + cC) / 2);
-            else if (faultPhases === 'AC' && cA > 0 && cC > 0) autoAmp = Math.round((cA + cC) / 2);
-            else {
+            if (phaseVal) {
+                faultType = normalizeFaultTypeCode(phaseVal);
+            } else {
+                const highPhases = [cA, cB, cC].filter((v) => v >= 320).length;
+                if (highPhases >= 3) faultType = '3P';
+                else if (highPhases === 2) faultType = cG >= 180 ? 'LLG' : 'LL';
+                else if (highPhases === 1 || cG >= 150) faultType = 'LG';
+            }
+            if (faultType === '3P') {
+                const vals = [cA, cB, cC].filter((v) => v > 0);
+                const maxP = Math.max(0, ...vals);
+                const active = vals.filter((v) => v >= maxP * 0.72);
+                autoAmp = active.length >= 2 ? Math.round(active.reduce((s, v) => s + v, 0) / active.length) : maxP;
+            } else if (faultType === 'LL') {
                 const vals = [cA, cB, cC].filter((v) => v > 0).sort((a, b) => b - a);
                 autoAmp = (vals.length >= 2 && vals[1] >= vals[0] * 0.65) ? Math.round((vals[0] + vals[1]) / 2) : (vals[0] || 0);
+            } else if (faultType === 'LLG') {
+                autoAmp = Math.round(Math.max(cA, cB, cC, cG));
+            } else {
+                autoAmp = Math.round(Math.max(cA, cB, cC, cG));
             }
-        } else if (faultType === 'LLG') {
-            autoAmp = Math.round(Math.max(cA, cB, cC));
-        } else {
-            if (faultPhases === 'A' && cA > 0) autoAmp = Math.max(cA, cG);
-            else if (faultPhases === 'B' && cB > 0) autoAmp = Math.max(cB, cG);
-            else if (faultPhases === 'C' && cC > 0) autoAmp = Math.max(cC, cG);
-            else autoAmp = Math.max(cA, cB, cC, cG);
         }
 
         const causeVal = (document.getElementById('causeSelect')?.value || '').toUpperCase();

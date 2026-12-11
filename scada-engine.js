@@ -186,7 +186,7 @@
         activeFeeder: localStorage.getItem('elec_scada_last_feeder') || 'F1',
         activeColor: localStorage.getItem('elec_scada_last_color') || '#10b981',
         activeSpec: localStorage.getItem('elec_scada_last_spec') || '185 SAC',
-        activePhases: (window.PeaScadaPhase?.normalizeConductorPhase?.(localStorage.getItem('elec_scada_last_phases')) || 'ABC'),
+        activePhases: 'ABC',
         fromPinId: null,
         tempWaypoints: []
     };
@@ -5116,7 +5116,12 @@
 
     function onScadaActiveFeederInput(v) { scadaSettings.activeFeeder = String(v || '').trim().toUpperCase(); localStorage.setItem('elec_scada_last_feeder', scadaSettings.activeFeeder); }
     function onScadaActiveSpecInput(v) { scadaSettings.activeSpec = String(v || '').trim(); localStorage.setItem('elec_scada_last_spec', scadaSettings.activeSpec); }
-    function onScadaActivePhaseChange(v) { scadaSettings.activePhases = normPhaseCodeScada(v); localStorage.setItem('elec_scada_last_phases', scadaSettings.activePhases); updateDrawHintText(); }
+    function onScadaActivePhaseChange(v) {
+        scadaSettings.activePhases = normPhaseCodeScada(v);
+        const phSel = document.getElementById('scadaActivePhaseSelect');
+        if (phSel && phSel.value !== scadaSettings.activePhases) phSel.value = scadaSettings.activePhases;
+        updateDrawHintText();
+    }
     function onScadaActiveStyleChange(v) { scadaSettings.lineStyle = v === 'ug' ? 'ug' : 'oh'; }
     function onScadaRouteModeChange(v) { scadaSettings.routeMode = v === 'cad' ? 'cad' : 'road'; localStorage.setItem('elec_scada_draw_mode', scadaSettings.routeMode); updateDrawHintText(); }
     function onScadaSideOffsetChange(v) { scadaSettings.sideOffset = parseInt(v, 10) || 0; localStorage.setItem('elec_scada_side_offset', String(scadaSettings.sideOffset)); }
@@ -5264,6 +5269,7 @@
         cancelActiveScadaDrag(); isConnectingDrawPin = false;
         if (next) { if (moveState.active) toggleScadaWireMoveMode(false); if (pinMoveState.active) toggleScadaPinMoveMode(false); resetMapFiltersForScadaAction(); }
         scadaSettings.drawActive = next; scadaSettings.fromPinId = null; scadaSettings.tempWaypoints = [];
+        if (!next) onScadaActivePhaseChange('ABC');
         drawTracker.undoStack = []; drawTracker.redoStack = []; currentlyOpenEdgePopup = null;
         document.getElementById('scadaDrawActivePanel')?.classList.toggle('hidden', !next);
         document.getElementById('labeledInteractiveMap')?.classList.toggle('scada-draw-cursor', next);
@@ -5289,28 +5295,32 @@
         drawTracker.undoStack = [{ type: 'select_start', pinId }];
         if (target) {
             let fd = target.scadaNode?.fd || '', wireCol = '';
+            const incidentPhases = new Set();
             for (const l of (target.scadaLines || [])) {
                 if (!l) continue;
                 if (!fd && l.fd) fd = l.fd;
                 if (!wireCol && normHex(l.col)) wireCol = normHex(l.col);
-                if (fd && wireCol) break;
+                incidentPhases.add(normPhaseCodeScada(l.ph));
             }
-            if (!fd || !wireCol) {
-                for (const p of labeledPlaces) {
-                    for (const l of (p?.scadaLines || [])) {
-                        if (l?.to === pinId) { if (!fd && l.fd) fd = l.fd; if (!wireCol && normHex(l.col)) wireCol = normHex(l.col); if (fd && wireCol) break; }
+            for (const p of labeledPlaces) {
+                for (const l of (p?.scadaLines || [])) {
+                    if (l?.to === pinId) {
+                        if (!fd && l.fd) fd = l.fd;
+                        if (!wireCol && normHex(l.col)) wireCol = normHex(l.col);
+                        incidentPhases.add(normPhaseCodeScada(l.ph));
                     }
-                    if (fd && wireCol) break;
                 }
             }
             if (fd) { const inp = document.getElementById('scadaActiveFeederInput'); if (inp) inp.value = fd.toUpperCase(); onScadaActiveFeederInput(fd); }
             if (wireCol) setScadaDrawColor(wireCol);
-            const nodePh = normPhaseCodeScada(target.scadaNode?.ph);
-            if (nodePh !== 'ABC') {
-                const phSel = document.getElementById('scadaActivePhaseSelect');
-                if (phSel) phSel.value = nodePh;
-                onScadaActivePhaseChange(nodePh);
+            let inheritedPh = normPhaseCodeScada(target.scadaNode?.ph);
+            if (inheritedPh === 'ABC' && incidentPhases.size === 1) {
+                const onlyWirePh = Array.from(incidentPhases)[0];
+                if (onlyWirePh && onlyWirePh !== 'ABC') inheritedPh = onlyWirePh;
             }
+            onScadaActivePhaseChange(inheritedPh);
+        } else {
+            onScadaActivePhaseChange('ABC');
         }
         updateDrawHintText(); updateDrawUndoButtonsUI(); renderScadaDrawPreview(); syncLodAndViewportMarkersNow();
     }
@@ -5512,7 +5522,7 @@
                 id: newId, name: `T-Tap (${tapFd || e.fd || 'Line'})`, note: 'จุดแทปกลางสาย', isTTap: true, lat: bLat, lon: bLon,
                 pinColor: safeHexToPinKey(initCol), ownerGroup: ownerGrp,
                 ownerUser: localStorage.getItem('elec_app_current_user') || 'admin',
-                scadaNode: { t: 'TAP', id: tapNodeId, st: 'C', col: initCol, fd: tapFd }, scadaLines: [cont], updatedAt: updIso
+                scadaNode: { t: 'TAP', id: tapNodeId, st: 'C', col: initCol, fd: tapFd, ...(origPh !== 'ABC' ? { ph: origPh } : {}) }, scadaLines: [cont], updatedAt: updIso
             });
             e.to = newId; e._ttapId = chId;
             if (keepSide) e.side = keepSide;

@@ -186,7 +186,8 @@
     function normalizeFaultTargetPhases(rawTarget) {
         if (rawTarget == null) return 'ALL';
         const s = String(rawTarget).trim().toUpperCase();
-        if (!s || s === 'ALL' || s === 'AUTO' || s === 'ANY' || s === 'NONE' || s === '-') return 'ALL';
+        if (s === 'NONE' || s === 'OFF' || s === 'DISABLE') return 'NONE';
+        if (!s || s === 'ALL' || s === 'AUTO' || s === 'ANY' || s === '-') return 'ALL';
         if (s === 'LG' || s === 'LL' || s === 'LLG') return 'ALL';
         if (s === '3P' || s === 'A-B-C' || s === 'A-B-C-G' || s === 'ABC' || s === 'ABCG') return 'ABC';
         const mask = extractExplicitAbcMask(s);
@@ -195,14 +196,25 @@
 
     function buildFaultPhaseRequirement(faultType, faultPhases) {
         const normType = String(faultType || 'LL').trim().toUpperCase();
+        const validType = ['LG', 'LL', 'LLG', '3P'].includes(normType) ? normType : 'LL';
         const target = normalizeFaultTargetPhases(faultPhases);
+        if (target === 'NONE') {
+            return {
+                faultType: validType,
+                faultPhases: 'NONE',
+                requiredMask: 0,
+                minPhaseCount: 1,
+                isFiltering: false
+            };
+        }
+
         let requiredMask = target === 'ALL' ? 0 : phaseCodeToMask(target);
         let minPhaseCount = 1;
 
-        if (normType === '3P') {
+        if (validType === '3P') {
             requiredMask = PHASE_MASK_ALL;
             minPhaseCount = 3;
-        } else if (normType === 'LL' || normType === 'LLG') {
+        } else if (validType === 'LL' || validType === 'LLG') {
             minPhaseCount = 2;
             if (requiredMask && countPhaseBits(requiredMask) < 2) {
                 // หากชนิดฟอลต์เป็น 2 เฟส แต่ตัวกรองเฟสค้างเป็น 1 เฟส ให้ยึดตัวกรองเฟสเฉพาะเจาะจงเป็นหลัก
@@ -217,7 +229,7 @@
             : (requiredMask > 0 ? maskToPhaseCode(requiredMask) : 'ALL');
 
         return {
-            faultType: ['LG', 'LL', 'LLG', '3P'].includes(normType) ? normType : 'LL',
+            faultType: validType,
             faultPhases: effectiveTarget,
             requiredMask,
             minPhaseCount,
@@ -245,6 +257,7 @@
             ? String(currentFaultType).toUpperCase()
             : 'LL';
         const target = normalizeFaultTargetPhases(nextTargetPhases);
+        if (target === 'NONE') return { faultType: curType, faultPhases: 'NONE' };
         if (target === 'ALL') return { faultType: curType, faultPhases: 'ALL' };
         const bits = countPhaseBits(phaseCodeToMask(target));
         if (bits === 1) {
@@ -261,6 +274,9 @@
             ? String(nextFaultType).toUpperCase()
             : 'LL';
         const curTarget = normalizeFaultTargetPhases(currentTargetPhases);
+        if (curTarget === 'NONE') {
+            return { faultType: nextType, faultPhases: 'NONE' };
+        }
         if (nextType === '3P') {
             return { faultType: '3P', faultPhases: 'ABC' };
         }
@@ -277,6 +293,9 @@
 
     function formatFaultPhaseDisplayTh(faultType, faultPhases) {
         const req = buildFaultPhaseRequirement(faultType, faultPhases);
+        if (req.faultPhases === 'NONE') {
+            return 'ปิดการตัดกิ่งตามเฟส (ค้นหาทุกซอย)';
+        }
         if (req.faultType === '3P' || req.faultPhases === 'ABC') {
             return 'ช็อต 3 เฟส (A-B-C)';
         }
@@ -606,6 +625,7 @@
                 }
             });
         }
+        // Pass 1: ระยะจาก CB/RC ตามเส้นทางที่มีไฟปกติ (หยุดที่สวิตช์ปลด N.O. เพื่อแบ่งเขตฟีดเดอร์ชนกัน)
         while (qBrk.length > 0) {
             const cur = qBrk.shift();
             const d = distFromBreaker.get(cur) || 0;
@@ -614,6 +634,42 @@
                 if (!distFromBreaker.has(neighborId)) {
                     distFromBreaker.set(neighborId, d + 1);
                     qBrk.push(neighborId);
+                }
+            });
+        }
+        // Pass 2: กรณีกิ่งสายแยกอยู่หลังฟิวส์ DF / ใบมีด S ที่ปลดอยู่ชั่วคราว (O/F) ให้คำนวณระยะกายภาพต่อจากฝั่งต้นน้ำเพื่อรู้ทิศปากซอย->ท้ายซอยเสมอ
+        if (!distFromBreaker.has(startFromId) || !distFromBreaker.has(startEdge.to)) {
+            const qPhys = Array.from(distFromBreaker.keys());
+            while (qPhys.length > 0) {
+                const cur = qPhys.shift();
+                const d = distFromBreaker.get(cur) || 0;
+                (undirected.get(cur) || []).forEach(({ neighborId }) => {
+                    if (!distFromBreaker.has(neighborId)) {
+                        distFromBreaker.set(neighborId, d + 1);
+                        qPhys.push(neighborId);
+                    }
+                });
+            }
+        }
+
+        // ค้นหาหมุดที่อยู่บนแนวสายเมนหลักซึ่งวิ่งไปหาสวิตช์หลักปลายน้ำ (CB/RC/VB/VS/VSC/GEN) เพื่อป้องกันการตั้งเฟสซอยลามเข้าสายเมน
+        const leadsToBackboneNode = new Set();
+        const revQueue = [];
+        pins.forEach((p) => {
+            if (p?.id && isMainBackboneEquip(p)) {
+                leadsToBackboneNode.add(p.id);
+                revQueue.push(p.id);
+            }
+        });
+        while (revQueue.length > 0) {
+            const cur = revQueue.shift();
+            const dCur = distFromBreaker.get(cur);
+            if (dCur === undefined) continue;
+            (undirected.get(cur) || []).forEach(({ neighborId }) => {
+                const dPrev = distFromBreaker.get(neighborId);
+                if (dPrev !== undefined && dPrev < dCur && !leadsToBackboneNode.has(neighborId)) {
+                    leadsToBackboneNode.add(neighborId);
+                    revQueue.push(neighborId);
                 }
             });
         }
@@ -641,8 +697,8 @@
         const seenEdges = new Set([`${startFromId}__${startEdgeIdx}`]);
         const visitedNodes = new Set([upstreamAnchorId, downstreamHeadId]);
 
-        // หากท่อนที่คลิกเป็นเส้นสายเมนหลัก (_ttapTrunk) ให้เปลี่ยนเฉพาะท่อนเดียว ไม่ลามเข้าสายเมนต่อ
-        if (startEdge._ttapTrunk) {
+        // หากท่อนที่คลิกเป็นเส้นสายเมนหลัก (_ttapTrunk หรือวิ่งไปหาสวิตช์เมน CB/RC/VB/VS/VSC) ให้เปลี่ยนเฉพาะท่อนเดียว ไม่ลามเข้าสายเมนต่อ
+        if (startEdge._ttapTrunk || leadsToBackboneNode.has(downstreamHeadId)) {
             return targets;
         }
 
@@ -657,14 +713,14 @@
                 const { neighborId, ref } = neighbors[i];
                 const sig = `${ref.fromId}__${ref.edgeIdx}`;
                 if (seenEdges.has(sig) || neighborId === upstreamAnchorId) continue;
-                if (ref.edge._ttapTrunk) continue;
+                if (ref.edge._ttapTrunk || leadsToBackboneNode.has(neighborId)) continue;
 
                 const dCur = distFromBreaker.get(curId);
                 const dNext = distFromBreaker.get(neighborId);
                 if (dCur !== undefined && dNext !== undefined && dNext < dCur) continue;
 
                 const nextPin = pinMap.get(neighborId);
-                if (isBreakerNode(nextPin)) continue;
+                if (isBreakerNode(nextPin) || isMainBackboneEquip(nextPin)) continue;
 
                 seenEdges.add(sig);
                 targets.push({ fromId: ref.fromId, edgeIdx: ref.edgeIdx });

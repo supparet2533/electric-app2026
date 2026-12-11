@@ -12,7 +12,7 @@
 //   8) Legacy Opaque Poison Filter During Version-Upgrade Install Fallback
 //   9) Full FCM snake_case (fcm_options.link) Support & Sanitized Non-Empty Push Tag
 // ============================================================================
-const CACHE_NAME = 'pea-smart-tools-v265';
+const CACHE_NAME = 'pea-smart-tools-v266';
 const TILE_CACHE_NAME = 'pea-map-tiles-v2';
 const FONT_CACHE_NAME = 'pea-fonts-v1';
 
@@ -93,6 +93,7 @@ const REQUIRED_LOCAL_SHELL = new Set([
     './duty-roster.js',
     './tech-materials.js',
     './tech-jobs.js',
+    './scada-phase-filter.js',
     './scada-engine.js',
     './scada-fault-locator.js',
     './scada-tie-advisor.js',
@@ -319,7 +320,7 @@ function isValidShellPayload(pathname, res, buf, destination = '') {
     if (isMainHtml || isOutageHtml || isMeterHtml || isTxLoadHtml) {
         try {
             const text = new TextDecoder('utf-8').decode(buf);
-            if (isMainHtml && !/(?:pea-idb-store|shared-core|node-balancer|main-app|duty-roster|tech-jobs|scada-engine|scada-fault-locator|scada-tie-advisor|scada-safety-guard|scada-kyt-guard|pm-calendar|pea-lazy-modules|pea-live-voice-loader|pea-live-voice|pea-group-call)\.js/i.test(text)) {
+            if (isMainHtml && !/(?:pea-idb-store|shared-core|node-balancer|main-app|duty-roster|tech-jobs|scada-phase-filter|scada-engine|scada-fault-locator|scada-tie-advisor|scada-safety-guard|scada-kyt-guard|pm-calendar|pea-lazy-modules|pea-live-voice-loader|pea-live-voice|pea-group-call)\.js/i.test(text)) {
                 return false;
             }
             if (isOutageHtml && !text.includes('outageRadarMap')) return false;
@@ -585,7 +586,7 @@ self.addEventListener('fetch', (event) => {
 
     const url = new URL(req.url);
     if (!url.protocol.startsWith('http')) return;
-    if (/\/sw\.js$/i.test(url.pathname)) return;
+    if (/\/sw\.js$|\.zip$/i.test(url.pathname)) return;
     if (BYPASS_HOSTS.some((host) => url.hostname === host || url.hostname.endsWith('.' + host))) return;
     // ข้ามคำขอ API / WebSocket ไดนามิกบนโดเมนเดียวกัน และลิงก์เช็กเน็ตของ gstatic
     if (url.searchParams.has('action') || /\/(?:api|ws)(?:\/|$)/i.test(url.pathname)) return;
