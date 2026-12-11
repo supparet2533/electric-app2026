@@ -36,8 +36,12 @@
         AAC95:  { key: 'AAC95',  label: 'สายกิ่งหลักเปลือย 95 ตร.มม.', short: 'AAC 95', r1: 0.312, x1: 0.398, r0: 0.460, x0: 1.648, isUg: false },
         SAC50:  { key: 'SAC50',  label: 'สายกิ่งย่อยหุ้มฉนวน 50 ตร.มม.', short: 'SAC 50', r1: 0.603, x1: 0.398, r0: 0.751, x0: 1.665, isUg: false },
         AAC50:  { key: 'AAC50',  label: 'สายกิ่งย่อยเปลือย 50 ตร.มม.', short: 'AAC 50', r1: 0.592, x1: 0.422, r0: 0.740, x0: 1.695, isUg: false },
-        SAC35:  { key: 'SAC35',  label: 'สายซอยย่อย 35 ตร.มม.', short: 'SAC 35', r1: 0.868, x1: 0.415, r0: 1.016, x0: 1.710, isUg: false },
-        UG240:  { key: 'UG240',  label: 'สายเคเบิลใต้ดิน 240 ตร.มม.', short: 'UG 240', r1: 0.125, x1: 0.118, r0: 0.395, x0: 0.360, isUg: true }
+        SAC35:     { key: 'SAC35',     label: 'สายซอยย่อย 35 ตร.มม.', short: 'SAC 35', r1: 0.868, x1: 0.415, r0: 1.016, x0: 1.710, isUg: false },
+        UG240:     { key: 'UG240',     label: 'สายเคเบิลใต้ดิน 22kV 240 ตร.มม.', short: 'UG 240', r1: 0.125, x1: 0.118, r0: 0.395, x0: 0.360, isUg: true },
+        AAC400:    { key: 'AAC400',    label: 'สายส่ง 115kV เปลือย 400 ตร.มม. (795 MCM AAC)', short: 'AAC 400 (115kV)', r1: 0.077, x1: 0.372, r0: 0.225, x0: 1.520, isUg: false },
+        ACSR380:   { key: 'ACSR380',   label: 'สายส่ง 115kV แกนเหล็ก 380 ตร.มม. (795 MCM ACSR)', short: 'ACSR 380 (115kV)', r1: 0.076, x1: 0.378, r0: 0.228, x0: 1.535, isUg: false },
+        ACSR240:   { key: 'ACSR240',   label: 'สายส่ง 115kV แกนเหล็ก 240 ตร.มม. (477 MCM ACSR)', short: 'ACSR 240 (115kV)', r1: 0.120, x1: 0.392, r0: 0.272, x0: 1.565, isUg: false },
+        UG400_115: { key: 'UG400_115', label: 'สายเคเบิลใต้ดิน 115kV 400 ตร.มม. (XLPE)', short: 'UG 400 (115kV)', r1: 0.063, x1: 0.135, r0: 0.245, x0: 0.395, isUg: true }
     };
 
     const PEA_SOURCE_BUS_PRESETS = {
@@ -988,12 +992,21 @@
         if (edgeObj.st === 'ug') return PEA_22KV_CABLES.UG240;
         const rawLb = String(edgeObj.lb || '').trim();
         if (!rawLb) return null;
-        const hasCableHint = /^(?:35|50|95|120|185|240)$/i.test(rawLb)
-            || /(?:SAC|AAC|AAAC|ACSR|XLPE|PIC|UG|ตร\.?\s*มม|SQ\.?\s*MM|MM2|สายไฟ|สายเมน|สายกิ่ง|สายซอย|สายเปลือย|สายหุ้ม|เคเบิล|ใต้ดิน|มุดดิน|RISER)/i.test(rawLb);
+        const hasCableHint = /^(?:35|50|95|120|185|240|380|400)$/i.test(rawLb)
+            || /(?:SAC|AAC|AAAC|ACSR|MCM|XLPE|PIC|UG|ตร\.?\s*มม|SQ\.?\s*MM|MM2|แกนเหล็ก|สายส่ง|สายไฟ|สายเมน|สายกิ่ง|สายซอย|สายเปลือย|สายหุ้ม|เคเบิล|ใต้ดิน|มุดดิน|RISER)/i.test(rawLb);
         if (!hasCableHint) return null;
         const lb = rawLb.toUpperCase();
-        const isBare = /AAC|เปลือย/.test(lb);
-        if (/UG|XLPE|240|เคเบิล|ใต้ดิน|มุดดิน|RISER/.test(lb)) return PEA_22KV_CABLES.UG240;
+        const isAcsr = /ACSR|แกนเหล็ก/.test(lb);
+        const isBare = /AAC|AAAC|เปลือย/.test(lb);
+        const isUgWord = /UG|XLPE|เคเบิล|ใต้ดิน|มุดดิน|RISER/.test(lb);
+        if (/(?:^|[^0-9])380(?![0-9])/.test(lb)) return PEA_22KV_CABLES.ACSR380;
+        if (/(?:^|[^0-9])400(?![0-9])/.test(lb) || (/(?:^|[^0-9])795(?![0-9])/.test(lb) && /MCM/.test(lb))) {
+            return isUgWord ? PEA_22KV_CABLES.UG400_115 : (isAcsr ? PEA_22KV_CABLES.ACSR380 : PEA_22KV_CABLES.AAC400);
+        }
+        if ((/(?:^|[^0-9])240(?![0-9])/.test(lb) && isAcsr) || (/(?:^|[^0-9])477(?![0-9])/.test(lb) && /MCM/.test(lb))) {
+            return PEA_22KV_CABLES.ACSR240;
+        }
+        if (isUgWord || /(?:^|[^0-9])240(?![0-9])/.test(lb)) return PEA_22KV_CABLES.UG240;
         if (/(?:^|[^0-9])35(?![0-9])/.test(lb)) return PEA_22KV_CABLES.SAC35;
         if (/(?:^|[^0-9])50(?![0-9])/.test(lb)) return isBare ? PEA_22KV_CABLES.AAC50 : PEA_22KV_CABLES.SAC50;
         if (/(?:^|[^0-9])95(?![0-9])/.test(lb)) return isBare ? PEA_22KV_CABLES.AAC95 : PEA_22KV_CABLES.SAC95;

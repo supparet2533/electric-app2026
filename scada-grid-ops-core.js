@@ -17,11 +17,12 @@
     'use strict';
 
     // ------------------------------------------------------------------------
-    // 1. ฐานข้อมูลขนาดสายไฟ 22kV กฟภ. (Ω/กม.) สำหรับติดป้ายรายช่วง & คำนวณฟอลต์
+    // 1. ฐานข้อมูลขนาดสายไฟ 22kV & สายส่ง 115kV กฟภ. (Ω/กม.) สำหรับติดป้ายรายช่วง & คำนวณฟอลต์
     // ------------------------------------------------------------------------
     const PEA_CONDUCTOR_CATALOG = {
         SAC185: {
             code: 'SAC185',
+            voltageKv: 22,
             specLabel: '185 SAC',
             shortBadge: '185',
             titleTh: 'สายหุ้มฉนวน 185 ตร.มม. (SAC)',
@@ -36,6 +37,7 @@
         },
         AAC185: {
             code: 'AAC185',
+            voltageKv: 22,
             specLabel: '185 AAC',
             shortBadge: '185A',
             titleTh: 'สายเปลือย 185 ตร.มม. (AAC)',
@@ -50,6 +52,7 @@
         },
         SAC120: {
             code: 'SAC120',
+            voltageKv: 22,
             specLabel: '120 SAC',
             shortBadge: '120',
             titleTh: 'สายหุ้มฉนวน 120 ตร.มม. (SAC)',
@@ -64,6 +67,7 @@
         },
         SAC95: {
             code: 'SAC95',
+            voltageKv: 22,
             specLabel: '95 SAC',
             shortBadge: '95',
             titleTh: 'สายกิ่งหลักหุ้มฉนวน 95 ตร.มม. (SAC)',
@@ -78,6 +82,7 @@
         },
         AAC95: {
             code: 'AAC95',
+            voltageKv: 22,
             specLabel: '95 AAC',
             shortBadge: '95A',
             titleTh: 'สายกิ่งหลักเปลือย 95 ตร.มม. (AAC)',
@@ -92,6 +97,7 @@
         },
         SAC50: {
             code: 'SAC50',
+            voltageKv: 22,
             specLabel: '50 SAC',
             shortBadge: '50',
             titleTh: 'สายซอยหุ้มฉนวน 50 ตร.มม. (SAC)',
@@ -106,6 +112,7 @@
         },
         AAC50: {
             code: 'AAC50',
+            voltageKv: 22,
             specLabel: '50 AAC',
             shortBadge: '50A',
             titleTh: 'สายซอยเปลือย 50 ตร.มม. (AAC)',
@@ -120,6 +127,7 @@
         },
         SAC35: {
             code: 'SAC35',
+            voltageKv: 22,
             specLabel: '35 SAC',
             shortBadge: '35',
             titleTh: 'สายซอยย่อย 35 ตร.มม. (SAC/AAAC)',
@@ -134,9 +142,10 @@
         },
         UG240: {
             code: 'UG240',
+            voltageKv: 22,
             specLabel: '240 UG',
             shortBadge: 'UG240',
-            titleTh: 'เคเบิลใต้ดิน 240 ตร.มม. (XLPE)',
+            titleTh: 'เคเบิลใต้ดิน 22kV ขนาด 240 ตร.มม. (XLPE)',
             mm2: 240,
             kind: 'UG',
             isUg: true,
@@ -145,11 +154,76 @@
             x1: 0.118,
             r0: 0.395,
             x0: 0.360
+        },
+        AAC400: {
+            code: 'AAC400',
+            voltageKv: 115,
+            specLabel: '400 AAC (115kV)',
+            shortBadge: '400A',
+            titleTh: 'สายส่ง 115kV เปลือย 400 ตร.มม. (795 MCM AAC)',
+            mm2: 400,
+            mcm: 795,
+            kind: 'AAC',
+            isUg: false,
+            ampacityA: 815,
+            r1: 0.077,
+            x1: 0.372,
+            r0: 0.225,
+            x0: 1.520
+        },
+        ACSR380: {
+            code: 'ACSR380',
+            voltageKv: 115,
+            specLabel: '380 ACSR (115kV)',
+            shortBadge: '380SR',
+            titleTh: 'สายส่ง 115kV แกนเหล็ก 380 ตร.มม. (795 MCM ACSR)',
+            mm2: 380,
+            mcm: 795,
+            kind: 'ACSR',
+            isUg: false,
+            ampacityA: 840,
+            r1: 0.076,
+            x1: 0.378,
+            r0: 0.228,
+            x0: 1.535
+        },
+        ACSR240: {
+            code: 'ACSR240',
+            voltageKv: 115,
+            specLabel: '240 ACSR (115kV)',
+            shortBadge: '240SR',
+            titleTh: 'สายส่ง 115kV แกนเหล็ก 240 ตร.มม. (477 MCM ACSR)',
+            mm2: 240,
+            mcm: 477,
+            kind: 'ACSR',
+            isUg: false,
+            ampacityA: 635,
+            r1: 0.120,
+            x1: 0.392,
+            r0: 0.272,
+            x0: 1.565
+        },
+        UG400_115: {
+            code: 'UG400_115',
+            voltageKv: 115,
+            specLabel: '400 UG (115kV)',
+            shortBadge: 'UG400',
+            titleTh: 'เคเบิลใต้ดิน 115kV ขนาด 400 ตร.มม. (XLPE)',
+            mm2: 400,
+            mcm: 795,
+            kind: 'UG',
+            isUg: true,
+            ampacityA: 650,
+            r1: 0.063,
+            x1: 0.135,
+            r0: 0.245,
+            x0: 0.395
         }
     };
 
     const ORDERED_CONDUCTOR_CODES = [
-        'SAC185', 'AAC185', 'SAC120', 'SAC95', 'AAC95', 'SAC50', 'AAC50', 'SAC35', 'UG240'
+        'SAC185', 'AAC185', 'SAC120', 'SAC95', 'AAC95', 'SAC50', 'AAC50', 'SAC35', 'UG240',
+        'AAC400', 'ACSR380', 'ACSR240', 'UG400_115'
     ];
 
     function normalizeConductorCode(rawCodeOrLabel, isUgHint = false) {
@@ -161,8 +235,30 @@
         const compact = raw.replace(/\s+/g, '');
         if (PEA_CONDUCTOR_CATALOG[compact]) return compact;
 
-        const isBare = /AAC|เปลือย/.test(raw);
-        if (isUgHint || /UG|XLPE|240|เคเบิล|ใต้ดิน|มุดดิน|RISER/.test(raw)) return 'UG240';
+        const isAcsr = /ACSR|แกนเหล็ก/.test(raw);
+        const isBare = /AAC|AAAC|เปลือย/.test(raw);
+        const isUgWord = /UG|XLPE|เคเบิล|ใต้ดิน|มุดดิน|RISER/.test(raw);
+        const is115 = /115\s*KV/.test(raw);
+
+        if (/(?:^|[^0-9])380(?![0-9])/.test(raw)) return 'ACSR380';
+        if (/(?:^|[^0-9])795(?![0-9])/.test(raw) && /MCM/.test(raw)) {
+            if (isUgHint || isUgWord) return 'UG400_115';
+            return isAcsr ? 'ACSR380' : 'AAC400';
+        }
+        if (/(?:^|[^0-9])400(?![0-9])/.test(raw)) {
+            if (isUgHint || isUgWord) return 'UG400_115';
+            return isAcsr ? 'ACSR380' : 'AAC400';
+        }
+        if ((/(?:^|[^0-9])240(?![0-9])/.test(raw) && (isAcsr || (is115 && !isUgHint && !isUgWord))) || (/(?:^|[^0-9])477(?![0-9])/.test(raw) && /MCM/.test(raw))) {
+            return 'ACSR240';
+        }
+        if (/(?:^|[^0-9])336(?:\.4)?(?![0-9])/.test(raw) && /MCM/.test(raw)) {
+            return 'AAC185';
+        }
+        if (isUgHint || isUgWord) {
+            return is115 ? 'UG400_115' : 'UG240';
+        }
+        if (/(?:^|[^0-9])240(?![0-9])/.test(raw)) return 'UG240';
         if (/(?:^|[^0-9])35(?![0-9])/.test(raw)) return 'SAC35';
         if (/(?:^|[^0-9])50(?![0-9])/.test(raw)) return isBare ? 'AAC50' : 'SAC50';
         if (/(?:^|[^0-9])95(?![0-9])/.test(raw)) return isBare ? 'AAC95' : 'SAC95';
@@ -174,8 +270,8 @@
     function hasExplicitCableKeywordInText(rawText) {
         const s = String(rawText || '').trim();
         if (!s) return false;
-        if (/^(?:35|50|95|120|185|240)$/i.test(s)) return true;
-        return /(?:SAC|AAC|AAAC|ACSR|XLPE|PIC|UG|ตร\.?\s*มม|SQ\.?\s*MM|MM2|สายไฟ|สายเมน|สายกิ่ง|สายซอย|สายเปลือย|สายหุ้ม|เคเบิล|ใต้ดิน|มุดดิน|RISER)/i.test(s);
+        if (/^(?:35|50|95|120|185|240|380|400)$/i.test(s)) return true;
+        return /(?:SAC|AAC|AAAC|ACSR|MCM|XLPE|PIC|UG|ตร\.?\s*มม|SQ\.?\s*MM|MM2|แกนเหล็ก|สายส่ง|สายไฟ|สายเมน|สายกิ่ง|สายซอย|สายเปลือย|สายหุ้ม|เคเบิล|ใต้ดิน|มุดดิน|RISER)/i.test(s);
     }
 
     function resolveEdgeConductorCode(edge) {
@@ -188,10 +284,13 @@
             const normSp = normalizeConductorCode(edge.sp, edge.st === 'ug');
             if (normSp && PEA_CONDUCTOR_CATALOG[normSp]) return normSp;
         }
-        if (edge.st === 'ug') return 'UG240';
         const rawLb = String(edge.lb || '').trim();
-        if (!rawLb || !hasExplicitCableKeywordInText(rawLb)) return '';
-        return normalizeConductorCode(rawLb, false);
+        if (rawLb && hasExplicitCableKeywordInText(rawLb)) {
+            const normLb = normalizeConductorCode(rawLb, edge.st === 'ug');
+            if (normLb) return normLb;
+        }
+        if (edge.st === 'ug') return 'UG240';
+        return '';
     }
 
     function getConductorProfile(rawCodeOrEdge) {

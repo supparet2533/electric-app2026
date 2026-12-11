@@ -435,6 +435,132 @@
             #labeledInteractiveMap.pea-patrol-pick-cursor {
                 cursor: crosshair !important;
             }
+            .pea-ops-modal-backdrop {
+                z-index: 1470 !important;
+                padding: 10px 10px 76px 10px !important;
+            }
+            .pea-ops-modal-card {
+                max-height: calc(100dvh - 90px) !important;
+            }
+            @media (min-width: 640px) {
+                .pea-ops-modal-backdrop {
+                    padding: 16px !important;
+                }
+                .pea-ops-modal-card {
+                    max-height: 90dvh !important;
+                }
+            }
+            .pea-ops-close-btn {
+                min-width: 44px;
+                min-height: 44px;
+                border-radius: 12px;
+                background: rgba(255, 255, 255, 0.18);
+                border: 1px solid rgba(255, 255, 255, 0.28);
+                color: #ffffff;
+                display: inline-flex;
+                align-items: center;
+                justify-content: center;
+                transition: background-color 150ms ease;
+            }
+            .pea-ops-close-btn:hover {
+                background: rgba(255, 255, 255, 0.3);
+            }
+            /* Line Patrol Modal Colorful Theme */
+            .pea-patrol-header {
+                background: linear-gradient(135deg, #b45309 0%, #c2410c 52%, #be123c 100%);
+                color: #ffffff;
+                border-bottom: 1px solid rgba(124, 45, 18, 0.35);
+            }
+            .pea-patrol-form-pane {
+                background: linear-gradient(180deg, #fffbeb 0%, #fff7ed 58%, #ffffff 100%);
+            }
+            .pea-patrol-list-pane {
+                background: linear-gradient(180deg, #f8fafc 0%, #ffffff 48%, #eef2ff 100%);
+            }
+            .pea-patrol-upload-box {
+                background: linear-gradient(135deg, #fffbeb 0%, #ffedd5 55%, #ffe4e6 100%);
+                border: 1px solid #fcd34d;
+            }
+            .pea-patrol-photo-btn {
+                min-height: 40px;
+                background: linear-gradient(135deg, #ea580c 0%, #e11d48 100%);
+                color: #ffffff;
+                box-shadow: 0 2px 6px rgba(225, 29, 72, 0.25);
+            }
+            .pea-patrol-photo-btn:hover {
+                filter: brightness(0.94);
+            }
+            .pea-patrol-save-btn {
+                min-height: 44px;
+                background: linear-gradient(135deg, #d97706 0%, #ea580c 52%, #e11d48 100%);
+                color: #ffffff;
+                box-shadow: 0 4px 12px rgba(234, 88, 12, 0.28);
+            }
+            .pea-patrol-save-btn:hover {
+                filter: brightness(0.94);
+            }
+            .pea-patrol-pm-box {
+                background: linear-gradient(135deg, #eef2ff 0%, #f5f3ff 55%, #e0f2fe 100%);
+                border: 1px solid #c7d2fe;
+            }
+            .pea-patrol-pm-btn {
+                min-height: 44px;
+                background: linear-gradient(135deg, #4f46e5 0%, #7c3aed 100%);
+                color: #ffffff;
+                box-shadow: 0 4px 12px rgba(79, 70, 229, 0.28);
+            }
+            .pea-patrol-pm-btn:hover {
+                filter: brightness(0.94);
+            }
+            /* Shift Handover Modal Colorful Theme */
+            .pea-handover-header {
+                background: linear-gradient(135deg, #115e59 0%, #047857 52%, #155e75 100%);
+                color: #ffffff;
+                border-bottom: 1px solid rgba(19, 78, 74, 0.35);
+            }
+            .pea-handover-body-bg {
+                background: linear-gradient(180deg, #f0fdfa 0%, #ffffff 42%, #f8fafc 100%);
+            }
+            .pea-handover-normal-box {
+                background: linear-gradient(135deg, #ecfdf5 0%, #f0fdfa 52%, #ecfeff 100%);
+                border: 1px solid #6ee7b7;
+                color: #064e3b;
+            }
+            .pea-handover-form-box {
+                background: linear-gradient(135deg, #f0fdfa 0%, #ecfeff 55%, #f0f9ff 100%);
+                border: 1px solid #99f6e4;
+            }
+            .pea-handover-line-btn {
+                min-height: 44px;
+                background: linear-gradient(135deg, #06c755 0%, #059669 100%);
+                color: #ffffff;
+                box-shadow: 0 3px 8px rgba(6, 199, 85, 0.28);
+            }
+            .pea-handover-line-btn:hover {
+                filter: brightness(0.94);
+            }
+            .pea-handover-save-btn {
+                min-height: 44px;
+                background: linear-gradient(135deg, #0d9488 0%, #059669 100%);
+                color: #ffffff;
+                box-shadow: 0 4px 10px rgba(13, 148, 136, 0.28);
+            }
+            .pea-handover-save-btn:hover {
+                filter: brightness(0.94);
+            }
+            .pea-handover-ack-btn {
+                min-height: 40px;
+                background: linear-gradient(135deg, #f59e0b 0%, #ea580c 100%);
+                color: #ffffff;
+                box-shadow: 0 2px 6px rgba(234, 88, 12, 0.25);
+            }
+            .pea-handover-ack-btn:hover {
+                filter: brightness(0.94);
+            }
+            .pea-handover-footer {
+                background: linear-gradient(90deg, #f0fdfa 0%, #f8fafc 50%, #eef2ff 100%);
+                border-top: 1px solid #99f6e4;
+            }
         `;
         document.head.appendChild(st);
     }
@@ -620,12 +746,12 @@
         if (document.getElementById('peaScadaEngAuditModal')) return;
         const modal = document.createElement('div');
         modal.id = 'peaScadaEngAuditModal';
-        modal.className = 'fixed inset-0 bg-slate-950/75 hidden z-[1480] flex items-center justify-center p-3 backdrop-blur-sm';
+        modal.className = 'pea-ops-modal-backdrop fixed inset-0 bg-slate-950/75 hidden flex items-center justify-center backdrop-blur-sm';
         modal.setAttribute('role', 'dialog');
         modal.setAttribute('aria-modal', 'true');
         modal.setAttribute('aria-labelledby', 'peaScadaEngAuditTitle');
         modal.innerHTML = `
-            <div class="bg-white rounded-2xl shadow-2xl w-full max-w-3xl max-h-[90dvh] overflow-hidden border border-slate-200 flex flex-col">
+            <div class="pea-ops-modal-card bg-white rounded-2xl shadow-2xl w-full max-w-3xl overflow-hidden border border-slate-200 flex flex-col">
                 <div class="px-4 py-3 bg-slate-900 text-white flex items-center justify-between gap-2 border-b border-slate-800">
                     <div>
                         <h3 id="peaScadaEngAuditTitle" class="font-bold text-sm">ตรวจสอบความถูกต้องทางวิศวกรรมผัง SCADA (เฟสสายแยก &amp; พิกัดฟิวส์)</h3>
@@ -1071,29 +1197,29 @@
         if (document.getElementById('peaLinePatrolModal')) return;
         const modal = document.createElement('div');
         modal.id = 'peaLinePatrolModal';
-        modal.className = 'fixed inset-0 bg-slate-950/75 hidden z-[1485] flex items-center justify-center p-3 backdrop-blur-sm';
+        modal.className = 'pea-ops-modal-backdrop fixed inset-0 bg-slate-950/75 hidden flex items-center justify-center backdrop-blur-sm';
         modal.setAttribute('role', 'dialog');
         modal.setAttribute('aria-modal', 'true');
         modal.setAttribute('aria-labelledby', 'peaLinePatrolModalTitle');
         modal.innerHTML = `
-            <div class="bg-white rounded-2xl shadow-2xl w-full max-w-4xl max-h-[92dvh] overflow-hidden border border-slate-200 flex flex-col">
-                <div class="px-4 py-3 bg-slate-900 text-white flex items-center justify-between gap-2 border-b border-slate-800">
-                    <div>
-                        <h3 id="peaLinePatrolModalTitle" class="font-bold text-sm">โหมดปักหมุดจุดเสี่ยงลาดตระเวนสาย &amp; กล้องความร้อน (Line Patrol ➔ แผนดับไฟ PM)</h3>
-                        <p class="text-[11px] text-slate-300 mt-0.5">บันทึกจุดเสี่ยงล่วงหน้า จัดลำดับความเร่งด่วน แล้วรวบหลายหมุดสร้างเป็นแผนดับไฟในปฏิทิน PM ได้ทันที</p>
+            <div class="pea-ops-modal-card bg-white rounded-2xl shadow-2xl w-full max-w-4xl overflow-hidden border border-amber-200 flex flex-col">
+                <div class="pea-patrol-header px-4 py-3 flex items-center justify-between gap-2">
+                    <div class="min-w-0">
+                        <h3 id="peaLinePatrolModalTitle" class="font-extrabold text-sm text-white">โหมดปักหมุดจุดเสี่ยงลาดตระเวนสาย &amp; กล้องความร้อน (Line Patrol ➔ แผนดับไฟ PM)</h3>
+                        <p class="text-[11px] text-amber-100 mt-0.5">บันทึกจุดเสี่ยงล่วงหน้า จัดลำดับความเร่งด่วน แล้วรวบหลายหมุดสร้างเป็นแผนดับไฟในปฏิทิน PM ได้ทันที</p>
                     </div>
-                    <button type="button" aria-label="ปิดหน้าต่างลาดตระเวนสาย" onclick="closeLinePatrolModal()" class="text-slate-300 hover:text-white text-xl font-bold leading-none px-1">&times;</button>
+                    <button type="button" aria-label="ปิดหน้าต่างลาดตระเวนสาย" onclick="closeLinePatrolModal()" class="pea-ops-close-btn text-xl font-bold leading-none shrink-0">&times;</button>
                 </div>
-                <div class="grid grid-cols-1 lg:grid-cols-12 flex-1 overflow-y-auto divide-y lg:divide-y-0 lg:divide-x divide-slate-200 text-xs">
-                    <div class="lg:col-span-5 p-4 bg-slate-50 space-y-3">
-                        <div class="flex items-center justify-between">
-                            <span id="peaPatrolFormHeading" class="font-extrabold text-slate-900 text-xs">บันทึกหมุดจุดเสี่ยงใหม่</span>
-                            <button type="button" onclick="resetLinePatrolForm()" class="text-[11px] text-teal-700 hover:underline font-bold">ล้างฟอร์ม</button>
+                <div class="grid grid-cols-1 lg:grid-cols-12 flex-1 overflow-y-auto divide-y lg:divide-y-0 lg:divide-x divide-amber-200 text-xs">
+                    <div class="pea-patrol-form-pane lg:col-span-5 p-4 space-y-3">
+                        <div class="flex items-center justify-between gap-2">
+                            <span id="peaPatrolFormHeading" class="font-extrabold text-amber-950 text-xs">บันทึกหมุดจุดเสี่ยงใหม่</span>
+                            <button type="button" onclick="resetLinePatrolForm()" class="px-2.5 py-1 rounded-lg bg-rose-100 hover:bg-rose-200 text-rose-800 border border-rose-200 text-[11px] font-bold whitespace-nowrap shrink-0 transition">ล้างฟอร์ม</button>
                         </div>
-                        <div class="grid grid-cols-2 gap-2">
+                        <div class="grid grid-cols-1 sm:grid-cols-2 gap-2">
                             <div>
-                                <label for="peaPatrolTypeSelect" class="block font-bold text-slate-700 mb-1">ประเภทจุดเสี่ยง</label>
-                                <select id="peaPatrolTypeSelect" onchange="onPatrolTypeSelectChange(this.value)" class="w-full px-2.5 py-2 rounded-xl border border-slate-300 bg-white font-semibold text-slate-800">
+                                <label for="peaPatrolTypeSelect" class="block font-bold text-amber-950 mb-1">ประเภทจุดเสี่ยง</label>
+                                <select id="peaPatrolTypeSelect" onchange="onPatrolTypeSelectChange(this.value)" class="w-full px-2.5 py-2 rounded-xl border border-amber-300 bg-white font-semibold text-slate-800">
                                     <option value="tree">กิ่งไม้/ต้นไม้ใกล้สาย 22kV</option>
                                     <option value="thermo">จุดร้อนผิดปกติ (กล้องความร้อน)</option>
                                     <option value="insulator">ลูกถ้วยบิ่น/แตก/รอยแฟลช</option>
@@ -1103,8 +1229,8 @@
                                 </select>
                             </div>
                             <div>
-                                <label for="peaPatrolUrgencySelect" class="block font-bold text-slate-700 mb-1">ระดับความเร่งด่วน</label>
-                                <select id="peaPatrolUrgencySelect" class="w-full px-2.5 py-2 rounded-xl border border-slate-300 bg-white font-semibold text-slate-800">
+                                <label for="peaPatrolUrgencySelect" class="block font-bold text-amber-950 mb-1">ระดับความเร่งด่วน</label>
+                                <select id="peaPatrolUrgencySelect" class="w-full px-2.5 py-2 rounded-xl border border-amber-300 bg-white font-semibold text-slate-800">
                                     <option value="critical">ด่วนมาก (เสี่ยงฟอลต์ทันที)</option>
                                     <option value="medium" selected>ปานกลาง (เก็บในรอบ PM)</option>
                                     <option value="watch">เฝ้าระวังตามรอบตรวจ</option>
@@ -1113,86 +1239,86 @@
                         </div>
                         <div class="grid grid-cols-3 gap-2">
                             <div class="col-span-1">
-                                <label for="peaPatrolFeederInput" class="block font-bold text-slate-700 mb-1">วงจร/ฟีดเดอร์</label>
-                                <input type="text" id="peaPatrolFeederInput" placeholder="เช่น BNF05" class="w-full px-2.5 py-1.5 rounded-xl border border-slate-300 bg-white font-bold uppercase text-slate-800">
+                                <label for="peaPatrolFeederInput" class="block font-bold text-indigo-950 mb-1">วงจร/ฟีดเดอร์</label>
+                                <input type="text" id="peaPatrolFeederInput" placeholder="เช่น BNF05" class="w-full px-2.5 py-1.5 rounded-xl border border-indigo-200 bg-white font-bold uppercase text-indigo-950">
                             </div>
                             <div class="col-span-1">
-                                <label for="peaPatrolPoleInput" class="block font-bold text-slate-700 mb-1">รหัสเสา / อุปกรณ์</label>
-                                <input type="text" id="peaPatrolPoleInput" placeholder="เช่น เสา 14 / DF-09" class="w-full px-2.5 py-1.5 rounded-xl border border-slate-300 bg-white font-semibold text-slate-800">
+                                <label for="peaPatrolPoleInput" class="block font-bold text-amber-950 mb-1">รหัสเสา / อุปกรณ์</label>
+                                <input type="text" id="peaPatrolPoleInput" placeholder="เช่น เสา 14 / DF-09" class="w-full px-2.5 py-1.5 rounded-xl border border-amber-300 bg-white font-semibold text-slate-800">
                             </div>
                             <div class="col-span-1">
-                                <label for="peaPatrolTempInput" class="block font-bold text-slate-700 mb-1">อุณหภูมิ (°C)</label>
-                                <input type="number" id="peaPatrolTempInput" step="0.1" min="0" max="500" placeholder="เช่น 92.5" class="w-full px-2.5 py-1.5 rounded-xl border border-slate-300 bg-white font-semibold text-slate-800 pea-ops-num">
+                                <label for="peaPatrolTempInput" class="block font-bold text-rose-900 mb-1">อุณหภูมิ (°C)</label>
+                                <input type="number" id="peaPatrolTempInput" step="0.1" min="0" max="500" placeholder="เช่น 92.5" class="w-full px-2.5 py-1.5 rounded-xl border border-rose-200 bg-white font-semibold text-rose-900 pea-ops-num">
                             </div>
                         </div>
                         <div>
                             <div class="flex flex-wrap items-center justify-between gap-1 mb-1">
-                                <label for="peaPatrolCoordInput" class="font-bold text-slate-700">พิกัดจุดเสี่ยง (Lat, Lon) *</label>
-                                <div class="flex items-center gap-1">
-                                    <button type="button" onclick="fillPatrolCurrentGps()" class="px-2 py-1 rounded-lg bg-blue-50 hover:bg-blue-100 text-blue-700 border border-blue-200 text-[10.5px] font-bold whitespace-nowrap shrink-0">ดึง GPS มือถือ</button>
-                                    <button type="button" id="btnStartPatrolMapPick" onclick="startPatrolMapPickMode()" class="px-2 py-1 rounded-lg bg-amber-100 hover:bg-amber-200 text-amber-900 border border-amber-300 text-[10.5px] font-bold whitespace-nowrap shrink-0">แตะเลือกบนผัง</button>
+                                <label for="peaPatrolCoordInput" class="font-bold text-amber-950">พิกัดจุดเสี่ยง (Lat, Lon) *</label>
+                                <div class="flex items-center gap-1.5">
+                                    <button type="button" onclick="fillPatrolCurrentGps()" class="px-2.5 py-1 rounded-lg bg-sky-600 hover:bg-sky-700 text-white shadow-sm text-[10.5px] font-bold whitespace-nowrap shrink-0 transition">ดึง GPS มือถือ</button>
+                                    <button type="button" id="btnStartPatrolMapPick" onclick="startPatrolMapPickMode()" class="px-2.5 py-1 rounded-lg bg-amber-500 hover:bg-amber-600 text-slate-950 shadow-sm text-[10.5px] font-extrabold whitespace-nowrap shrink-0 transition">แตะเลือกบนผัง</button>
                                 </div>
                             </div>
-                            <input type="text" id="peaPatrolCoordInput" placeholder="เช่น 13.136500, 101.032400" class="w-full px-3 py-1.5 rounded-xl border border-slate-300 bg-white font-mono text-slate-800 pea-ops-num">
+                            <input type="text" id="peaPatrolCoordInput" placeholder="เช่น 13.136500, 101.032400" class="w-full px-3 py-2 rounded-xl border border-amber-300 bg-white font-mono text-slate-800 pea-ops-num">
                             <input type="hidden" id="peaPatrolLinkedPinIdInput" value="">
                         </div>
                         <div>
-                            <label for="peaPatrolNoteInput" class="block font-bold text-slate-700 mb-1">อาการที่พบ / รายละเอียดหน้างาน</label>
-                            <textarea id="peaPatrolNoteInput" rows="2" placeholder="เช่น กิ่งยูคาลิปตัสพาดใกล้เฟส C ระยะ 30 ซม. ต้องใช้รถกระเช้า..." class="w-full px-3 py-1.5 rounded-xl border border-slate-300 bg-white text-slate-800"></textarea>
+                            <label for="peaPatrolNoteInput" class="block font-bold text-amber-950 mb-1">อาการที่พบ / รายละเอียดหน้างาน</label>
+                            <textarea id="peaPatrolNoteInput" rows="2" placeholder="เช่น กิ่งยูคาลิปตัสพาดใกล้เฟส C ระยะ 30 ซม. ต้องใช้รถกระเช้า..." class="w-full px-3 py-2 rounded-xl border border-amber-300 bg-white text-slate-800"></textarea>
                         </div>
-                        <div class="flex items-center justify-between gap-2 p-2.5 rounded-xl bg-white border border-slate-200">
-                            <div class="flex items-center gap-2 min-w-0">
-                                <div id="peaPatrolPhotoPreviewBox" class="w-11 h-11 rounded-lg bg-slate-100 border border-slate-200 flex items-center justify-center overflow-hidden shrink-0 text-[10px] text-slate-400">ไม่มีรูป</div>
-                                <div class="truncate">
-                                    <div class="font-bold text-slate-800">ถ่ายรูปหน้างาน / ภาพกล้องความร้อน</div>
-                                    <div id="peaPatrolPhotoStatusText" class="text-[10.5px] text-slate-500 truncate">แนบรูปประกอบเพื่อให้ทีมงาน PM ดูจุดก่อนเข้าทำ</div>
+                        <div class="pea-patrol-upload-box flex items-center justify-between gap-2 p-2.5 rounded-xl">
+                            <div class="flex items-center gap-2.5 min-w-0">
+                                <div id="peaPatrolPhotoPreviewBox" class="w-11 h-11 rounded-lg bg-white border border-amber-300 flex items-center justify-center overflow-hidden shrink-0 text-[10px] font-semibold text-amber-700">ไม่มีรูป</div>
+                                <div class="min-w-0">
+                                    <div class="font-extrabold text-amber-950 truncate">ถ่ายรูปหน้างาน / ภาพความร้อน</div>
+                                    <div id="peaPatrolPhotoStatusText" class="text-[10.5px] text-amber-800 truncate">แนบรูปประกอบให้ทีม PM ดูจุดก่อนเข้าทำ</div>
                                 </div>
                             </div>
-                            <label class="px-2.5 py-1.5 bg-slate-800 hover:bg-slate-700 text-white rounded-xl text-[11px] font-bold cursor-pointer whitespace-nowrap shrink-0">
+                            <label class="pea-patrol-photo-btn px-3 py-1.5 rounded-xl text-[11px] font-extrabold cursor-pointer whitespace-nowrap shrink-0 flex items-center transition">
                                 เลือกรูปถ่าย
                                 <input type="file" id="peaPatrolPhotoFileInput" accept="image/*" capture="environment" class="hidden" onchange="onPatrolPhotoFileSelected(event)">
                             </label>
                         </div>
-                        <button type="button" id="btnSavePatrolDefect" onclick="saveLinePatrolDefect()" class="w-full py-2.5 bg-amber-600 hover:bg-amber-700 text-white font-extrabold rounded-xl shadow text-xs whitespace-nowrap">บันทึกปักหมุดจุดเสี่ยง</button>
+                        <button type="button" id="btnSavePatrolDefect" onclick="saveLinePatrolDefect()" class="pea-patrol-save-btn w-full py-2.5 font-extrabold rounded-xl text-xs whitespace-nowrap transition">บันทึกปักหมุดจุดเสี่ยง</button>
                     </div>
 
-                    <div class="lg:col-span-7 p-4 bg-white flex flex-col justify-between space-y-3">
+                    <div class="pea-patrol-list-pane lg:col-span-7 p-4 flex flex-col justify-between space-y-3">
                         <div class="space-y-2.5">
                             <div class="flex flex-wrap items-center justify-between gap-2">
-                                <div class="inline-flex p-1 bg-slate-100 rounded-xl gap-1">
-                                    <button type="button" id="peaPatrolTabOpen" onclick="setPatrolStatusFilter('open')" class="px-2.5 py-1 rounded-lg text-[11px] font-bold whitespace-nowrap shrink-0">รอเข้าแผน PM</button>
-                                    <button type="button" id="peaPatrolTabScheduled" onclick="setPatrolStatusFilter('scheduled')" class="px-2.5 py-1 rounded-lg text-[11px] font-bold whitespace-nowrap shrink-0">จัดเข้าแผนแล้ว</button>
-                                    <button type="button" id="peaPatrolTabAll" onclick="setPatrolStatusFilter('all')" class="px-2.5 py-1 rounded-lg text-[11px] font-bold whitespace-nowrap shrink-0">ทั้งหมด</button>
+                                <div class="inline-flex p-1 bg-indigo-50 border border-indigo-200 rounded-xl gap-1">
+                                    <button type="button" id="peaPatrolTabOpen" onclick="setPatrolStatusFilter('open')" class="px-2.5 py-1.5 rounded-lg text-[11px] font-bold whitespace-nowrap shrink-0 transition">รอเข้าแผน PM</button>
+                                    <button type="button" id="peaPatrolTabScheduled" onclick="setPatrolStatusFilter('scheduled')" class="px-2.5 py-1.5 rounded-lg text-[11px] font-bold whitespace-nowrap shrink-0 transition">จัดเข้าแผนแล้ว</button>
+                                    <button type="button" id="peaPatrolTabAll" onclick="setPatrolStatusFilter('all')" class="px-2.5 py-1.5 rounded-lg text-[11px] font-bold whitespace-nowrap shrink-0 transition">ทั้งหมด</button>
                                 </div>
                                 <div class="flex items-center gap-1.5">
-                                    <select id="peaPatrolUrgencyFilter" aria-label="กรองความเร่งด่วนจุดเสี่ยง" onchange="setPatrolUrgencyFilter(this.value)" class="px-2.5 py-1 rounded-xl border border-slate-300 bg-white text-[11px] font-semibold text-slate-700">
+                                    <select id="peaPatrolUrgencyFilter" aria-label="กรองความเร่งด่วนจุดเสี่ยง" onchange="setPatrolUrgencyFilter(this.value)" class="px-2.5 py-1.5 rounded-xl border border-indigo-200 bg-white text-[11px] font-bold text-indigo-950">
                                         <option value="all">ทุกระดับความเร่งด่วน</option>
                                         <option value="critical">เฉพาะด่วนมาก</option>
                                         <option value="medium">ปานกลาง</option>
                                         <option value="watch">เฝ้าระวัง</option>
                                     </select>
-                                    <button type="button" id="btnTogglePatrolMapPins" onclick="togglePatrolMapMarkers()" class="px-2.5 py-1 rounded-xl border border-slate-300 bg-slate-50 text-slate-700 text-[11px] font-bold whitespace-nowrap shrink-0">หมุดบนผัง: เปิด</button>
+                                    <button type="button" id="btnTogglePatrolMapPins" onclick="togglePatrolMapMarkers()" class="px-2.5 py-1.5 rounded-xl border border-emerald-300 bg-emerald-50 text-emerald-800 text-[11px] font-bold whitespace-nowrap shrink-0 transition">หมุดบนผัง: เปิด</button>
                                 </div>
                             </div>
-                            <div class="flex items-center justify-between text-[11px] text-slate-500 px-0.5">
-                                <span id="peaPatrolListCountLabel" class="pea-ops-num">รายการจุดเสี่ยง 0 จุด</span>
-                                <button type="button" onclick="selectAllVisiblePatrolDefects()" class="text-indigo-700 hover:underline font-bold">เลือกทั้งหมดในหน้านี้</button>
+                            <div class="flex items-center justify-between text-[11px] text-slate-600 px-0.5">
+                                <span id="peaPatrolListCountLabel" class="pea-ops-num font-semibold text-slate-700">รายการจุดเสี่ยง 0 จุด</span>
+                                <button type="button" onclick="selectAllVisiblePatrolDefects()" class="text-indigo-700 hover:underline font-extrabold whitespace-nowrap">เลือกทั้งหมดในหน้านี้</button>
                             </div>
-                            <div id="peaPatrolDefectsListBox" class="space-y-2 max-h-[42vh] overflow-y-auto pr-0.5"></div>
+                            <div id="peaPatrolDefectsListBox" class="space-y-2 max-h-[38vh] overflow-y-auto pr-0.5"></div>
                         </div>
 
-                        <div class="p-3 rounded-xl bg-indigo-50 border border-indigo-200 space-y-2.5">
+                        <div class="pea-patrol-pm-box p-3.5 rounded-xl space-y-2.5">
                             <div class="flex flex-wrap items-center justify-between gap-1">
                                 <span class="font-extrabold text-indigo-950 text-xs">รวบหมุดที่เลือก ➔ สร้างแผนดับไฟในปฏิทิน PM ทันที</span>
                                 <span id="peaPatrolSelectedCountBadge" class="pea-ops-num text-[11px] font-extrabold text-indigo-800">เลือกไว้ 0 หมุด</span>
                             </div>
                             <div class="grid grid-cols-1 sm:grid-cols-3 gap-2">
                                 <div>
-                                    <label for="peaPatrolPmDateInput" class="block text-[10.5px] font-bold text-slate-700 mb-0.5">วันที่แผนปฏิบัติงาน PM</label>
+                                    <label for="peaPatrolPmDateInput" class="block text-[10.5px] font-bold text-indigo-950 mb-0.5">วันที่แผนปฏิบัติงาน PM</label>
                                     <input type="date" id="peaPatrolPmDateInput" value="${getTomorrowLocalIso()}" class="w-full px-2.5 py-1.5 rounded-lg border border-indigo-200 bg-white font-semibold text-slate-800 pea-ops-num">
                                 </div>
                                 <div>
-                                    <label for="peaPatrolPmTimeSelect" class="block text-[10.5px] font-bold text-slate-700 mb-0.5">ช่วงเวลาดับไฟ / ปฏิบัติงาน</label>
+                                    <label for="peaPatrolPmTimeSelect" class="block text-[10.5px] font-bold text-indigo-950 mb-0.5">ช่วงเวลาดับไฟ / ปฏิบัติงาน</label>
                                     <select id="peaPatrolPmTimeSelect" class="w-full px-2.5 py-1.5 rounded-lg border border-indigo-200 bg-white font-semibold text-slate-800">
                                         <option value="09:00 - 12:00 น.">09:00 - 12:00 น.</option>
                                         <option value="13:00 - 16:00 น.">13:00 - 16:00 น.</option>
@@ -1201,14 +1327,14 @@
                                     </select>
                                 </div>
                                 <div>
-                                    <label for="peaPatrolPmSwitchingSelect" class="block text-[10.5px] font-bold text-slate-700 mb-0.5">ลักษณะการดับไฟ</label>
+                                    <label for="peaPatrolPmSwitchingSelect" class="block text-[10.5px] font-bold text-indigo-950 mb-0.5">ลักษณะการดับไฟ</label>
                                     <select id="peaPatrolPmSwitchingSelect" class="w-full px-2.5 py-1.5 rounded-lg border border-indigo-200 bg-white font-semibold text-slate-800">
                                         <option value="need_off">ต้องขอดับไฟปฏิบัติงาน</option>
                                         <option value="hotline">ทีม Hotline (ไม่ดับไฟ)</option>
                                     </select>
                                 </div>
                             </div>
-                            <button type="button" onclick="batchConvertSelectedPatrolToPmPlan()" class="w-full py-2.5 bg-indigo-600 hover:bg-indigo-700 text-white font-extrabold rounded-xl shadow text-xs whitespace-nowrap">สร้างแผนดับไฟในปฏิทิน PM จากหมุดที่เลือก</button>
+                            <button type="button" onclick="batchConvertSelectedPatrolToPmPlan()" class="pea-patrol-pm-btn w-full py-2.5 font-extrabold rounded-xl text-xs whitespace-nowrap transition">สร้างแผนดับไฟในปฏิทิน PM จากหมุดที่เลือก</button>
                         </div>
                     </div>
                 </div>
@@ -1514,12 +1640,13 @@
             const btn = document.getElementById(btnId);
             if (!btn) return;
             const act = state.patrolFilterStatus === k;
-            btn.className = `px-2.5 py-1 rounded-lg text-[11px] font-bold whitespace-nowrap shrink-0 ${act ? 'bg-white text-slate-900 shadow-sm' : 'text-slate-600 hover:text-slate-900'}`;
+            btn.className = `px-2.5 py-1.5 rounded-lg text-[11px] font-bold whitespace-nowrap shrink-0 transition ${act ? 'bg-indigo-600 text-white shadow-sm' : 'text-indigo-900/75 hover:text-indigo-950 hover:bg-white/70'}`;
         });
 
         const toggleBtn = document.getElementById('btnTogglePatrolMapPins');
         if (toggleBtn) {
             toggleBtn.textContent = state.patrolLayerVisible ? 'หมุดบนผัง: เปิด' : 'หมุดบนผัง: ซ่อน';
+            toggleBtn.className = `px-2.5 py-1.5 rounded-xl border text-[11px] font-bold whitespace-nowrap shrink-0 transition ${state.patrolLayerVisible ? 'border-emerald-300 bg-emerald-50 text-emerald-800' : 'border-slate-300 bg-slate-100 text-slate-600'}`;
         }
 
         const list = getFilteredPatrolList();
@@ -1536,9 +1663,9 @@
 
         if (list.length === 0) {
             box.innerHTML = `
-                <div class="p-6 text-center rounded-xl border border-slate-200 bg-slate-50 text-slate-500 space-y-1">
-                    <div class="font-bold text-slate-700">ยังไม่มีหมุดจุดเสี่ยงในตัวกรองนี้</div>
-                    <div class="text-[11px]">กรอกข้อมูลทางซ้าย หรือกด "แตะเลือกบนผัง" เพื่อปักหมุดกิ่งไม้ใกล้สาย ลูกถ้วยบิ่น รังนก หรือจุดร้อนผิดปกติ</div>
+                <div class="p-6 text-center rounded-xl border border-amber-200/80 bg-gradient-to-b from-amber-50/50 to-orange-50/30 text-amber-900/80 space-y-1">
+                    <div class="font-extrabold text-amber-950">ยังไม่มีหมุดจุดเสี่ยงในตัวกรองนี้</div>
+                    <div class="text-[11px]">กรอกข้อมูลด้านบน/ซ้าย หรือกด "แตะเลือกบนผัง" เพื่อปักหมุดกิ่งไม้ใกล้สาย ลูกถ้วยบิ่น รังนก หรือจุดร้อนผิดปกติ</div>
                 </div>
             `;
             return;
@@ -1548,29 +1675,34 @@
             const tMeta = Core?.PATROL_DEFECT_TYPES?.[d.defectType] || { labelTh: 'จุดเสี่ยงในแนวสาย' };
             const checked = state.patrolSelectedIds.has(d.id);
             const urgText = d.urgency === 'critical' ? 'ด่วนมาก' : (d.urgency === 'medium' ? 'ปานกลาง' : 'เฝ้าระวัง');
-            const urgColor = d.urgency === 'critical' ? 'text-rose-700' : (d.urgency === 'medium' ? 'text-amber-700' : 'text-slate-600');
+            const urgColor = d.urgency === 'critical' ? 'text-rose-700' : (d.urgency === 'medium' ? 'text-amber-800' : 'text-sky-800');
+            const cardTone = checked
+                ? 'border-indigo-400 bg-indigo-50/75'
+                : (d.urgency === 'critical'
+                    ? 'border-rose-200 bg-rose-50/55'
+                    : (d.urgency === 'medium' ? 'border-amber-200 bg-amber-50/50' : 'border-sky-200 bg-sky-50/50'));
             const sId = escJsAttr(d.id);
             const thumb = d.photoDataUrl
-                ? `<img src="${d.photoDataUrl}" alt="${escHtml(tMeta.labelTh)}" referrerPolicy="no-referrer" class="w-12 h-12 rounded-lg object-cover border border-slate-200 shrink-0">`
+                ? `<img src="${d.photoDataUrl}" alt="${escHtml(tMeta.labelTh)}" referrerPolicy="no-referrer" class="w-12 h-12 rounded-lg object-cover border border-amber-200 shrink-0">`
                 : '';
             return `
-                <div class="p-2.5 rounded-xl border ${checked ? 'border-indigo-400 bg-indigo-50/40' : 'border-slate-200 bg-white'} flex items-start gap-2.5">
+                <div class="p-2.5 rounded-xl border ${cardTone} flex items-start gap-2.5 transition">
                     <input type="checkbox" aria-label="เลือกหมุด ${escHtml(tMeta.labelTh)}" ${checked ? 'checked' : ''} onchange="togglePatrolSelectCheckbox('${sId}', this.checked)" class="mt-1 w-4 h-4 accent-indigo-600 rounded shrink-0">
                     ${thumb}
                     <div class="flex-1 min-w-0 space-y-0.5">
                         <div class="flex flex-wrap items-center justify-between gap-1">
                             <span class="font-extrabold text-slate-900 truncate">${escHtml(tMeta.labelTh)}${d.poleOrEquip ? ` · ${escHtml(d.poleOrEquip)}` : ''}</span>
-                            <span class="text-[11px] font-bold ${urgColor} pea-ops-num">${urgText}${d.tempC ? ` · ${Number(d.tempC)}°C` : ''}</span>
+                            <span class="text-[11px] font-extrabold ${urgColor} pea-ops-num">${urgText}${d.tempC ? ` · ${Number(d.tempC)}°C` : ''}</span>
                         </div>
-                        <div class="text-[11px] text-slate-500 pea-ops-num">
+                        <div class="text-[11px] text-slate-600 pea-ops-num">
                             ${d.feeder ? `วงจร ${escHtml(d.feeder)} · ` : ''}พิกัด ${Number(d.lat).toFixed(5)}, ${Number(d.lon).toFixed(5)} · โดย ${escHtml(d.reportedBy || '-')}
                             ${d.status === 'scheduled' ? ` · จัดเข้าแผน PM (${escHtml(d.pmDate || 'เรียบร้อย')})` : ''}
                         </div>
-                        ${d.note ? `<div class="text-[11px] text-slate-700 break-words">${escHtml(d.note)}</div>` : ''}
+                        ${d.note ? `<div class="text-[11px] text-slate-800 break-words">${escHtml(d.note)}</div>` : ''}
                     </div>
                     <div class="flex flex-col gap-1 shrink-0">
-                        <button type="button" onclick="flyToScadaAuditTarget(${Number(d.lat)}, ${Number(d.lon)}, '${escJsAttr(d.linkedPinId || '')}')" class="px-2 py-1 bg-slate-100 hover:bg-slate-200 text-slate-800 rounded-lg font-bold text-[10.5px] whitespace-nowrap">ดูจุด</button>
-                        ${!isViewerReadOnly() ? `<button type="button" onclick="deletePatrolDefect('${sId}')" class="px-2 py-1 bg-rose-50 hover:bg-rose-100 text-rose-700 rounded-lg font-bold text-[10.5px] whitespace-nowrap">ลบ</button>` : ''}
+                        <button type="button" onclick="flyToScadaAuditTarget(${Number(d.lat)}, ${Number(d.lon)}, '${escJsAttr(d.linkedPinId || '')}')" class="px-2.5 py-1 bg-sky-100 hover:bg-sky-200 text-sky-900 border border-sky-200 rounded-lg font-bold text-[10.5px] whitespace-nowrap transition">ดูจุด</button>
+                        ${!isViewerReadOnly() ? `<button type="button" onclick="deletePatrolDefect('${sId}')" class="px-2.5 py-1 bg-rose-100 hover:bg-rose-200 text-rose-800 border border-rose-200 rounded-lg font-bold text-[10.5px] whitespace-nowrap transition">ลบ</button>` : ''}
                     </div>
                 </div>
             `;
@@ -1987,23 +2119,23 @@
         if (document.getElementById('peaShiftHandoverModal')) return;
         const modal = document.createElement('div');
         modal.id = 'peaShiftHandoverModal';
-        modal.className = 'fixed inset-0 bg-slate-950/75 hidden z-[1490] flex items-center justify-center p-3 backdrop-blur-sm';
+        modal.className = 'pea-ops-modal-backdrop fixed inset-0 bg-slate-950/75 hidden flex items-center justify-center backdrop-blur-sm';
         modal.setAttribute('role', 'dialog');
         modal.setAttribute('aria-modal', 'true');
         modal.setAttribute('aria-labelledby', 'peaShiftHandoverTitle');
         modal.innerHTML = `
-            <div class="bg-white rounded-2xl shadow-2xl w-full max-w-4xl max-h-[92dvh] overflow-hidden border border-slate-200 flex flex-col">
-                <div class="px-4 py-3 bg-slate-900 text-white flex items-center justify-between gap-2 border-b border-slate-800">
-                    <div>
-                        <h3 id="peaShiftHandoverTitle" class="font-bold text-sm">สมุดส่งมอบกะดิจิทัล &amp; แจ้งเตือนผังจ่ายไฟไม่ปกติ (Shift Handover &amp; Abnormal N.O. Alert)</h3>
-                        <p id="peaShiftHandoverSubTitle" class="text-[11px] text-slate-300 mt-0.5">สรุปป้าย LOTO ค้าง สวิตช์พ่วง N.O. ที่ยังสับจ่ายชั่วคราว และงานค้าง เพื่อให้กะถัดไปกดรับทราบ</p>
+            <div class="pea-ops-modal-card bg-white rounded-2xl shadow-2xl w-full max-w-4xl overflow-hidden border border-teal-200 flex flex-col">
+                <div class="pea-handover-header px-4 py-3 flex items-center justify-between gap-2">
+                    <div class="min-w-0">
+                        <h3 id="peaShiftHandoverTitle" class="font-extrabold text-sm text-white">สมุดส่งมอบกะดิจิทัล &amp; แจ้งเตือนผังจ่ายไฟไม่ปกติ (Shift Handover &amp; Abnormal N.O. Alert)</h3>
+                        <p id="peaShiftHandoverSubTitle" class="text-[11px] text-teal-100 mt-0.5">สรุปป้าย LOTO ค้าง สวิตช์พ่วง N.O. ที่ยังสับจ่ายชั่วคราว และงานค้าง เพื่อให้กะถัดไปกดรับทราบ</p>
                     </div>
-                    <button type="button" aria-label="ปิดหน้าต่างส่งมอบกะ" onclick="closeShiftHandoverModal()" class="text-slate-300 hover:text-white text-xl font-bold leading-none px-1">&times;</button>
+                    <button type="button" aria-label="ปิดหน้าต่างส่งมอบกะ" onclick="closeShiftHandoverModal()" class="pea-ops-close-btn text-xl font-bold leading-none shrink-0">&times;</button>
                 </div>
-                <div id="peaShiftHandoverBody" class="p-4 overflow-y-auto flex-1 space-y-4 bg-white text-xs"></div>
-                <div class="px-4 py-3 bg-slate-50 border-t border-slate-200 flex flex-wrap items-center justify-between gap-2">
-                    <button type="button" id="btnBaselineNormalScadaGrid" onclick="captureCurrentGridAsNormalBaseline()" class="px-3 py-1.5 bg-white hover:bg-slate-100 text-slate-700 border border-slate-300 rounded-xl text-xs font-bold whitespace-nowrap shrink-0">บันทึกสถานะสวิตช์ปัจจุบันเป็นผังปกติ (Baseline)</button>
-                    <button type="button" onclick="closeShiftHandoverModal()" class="px-4 py-2 bg-slate-200 hover:bg-slate-300 text-slate-800 font-bold rounded-xl text-xs whitespace-nowrap shrink-0">ปิดหน้าต่าง</button>
+                <div id="peaShiftHandoverBody" class="pea-handover-body-bg p-4 overflow-y-auto flex-1 space-y-3.5 text-xs"></div>
+                <div class="pea-handover-footer px-4 py-2.5 flex items-center justify-between gap-2">
+                    <button type="button" id="btnBaselineNormalScadaGrid" onclick="captureCurrentGridAsNormalBaseline()" class="px-3 py-2 bg-indigo-50 hover:bg-indigo-100 text-indigo-900 border border-indigo-200 rounded-xl text-xs font-bold whitespace-nowrap shrink-0 transition">ตั้งผังปัจจุบันเป็นค่าปกติ (Baseline)</button>
+                    <button type="button" onclick="closeShiftHandoverModal()" class="px-4 py-2 bg-slate-800 hover:bg-slate-900 text-white font-bold rounded-xl text-xs whitespace-nowrap shrink-0 ml-auto transition">ปิดหน้าต่าง</button>
                 </div>
             </div>
         `;
@@ -2193,22 +2325,22 @@
         }
 
         const kpiStrip = `
-            <div class="grid grid-cols-2 sm:grid-cols-4 gap-2.5 p-3 rounded-xl bg-slate-50 border border-slate-200 pea-ops-num">
-                <div>
-                    <div class="text-[11px] text-slate-500">ป้ายล็อก LOTO ค้าง</div>
-                    <div class="text-base font-extrabold ${ab.activeLotos.length > 0 ? 'text-rose-600' : 'text-emerald-600'}">${ab.activeLotos.length} จุด</div>
+            <div class="grid grid-cols-2 sm:grid-cols-4 gap-2.5 pea-ops-num">
+                <div class="p-3 rounded-xl border ${ab.activeLotos.length > 0 ? 'bg-rose-50 border-rose-300' : 'bg-emerald-50 border-emerald-200'}">
+                    <div class="text-[11px] font-bold ${ab.activeLotos.length > 0 ? 'text-rose-900' : 'text-emerald-900'}">ป้ายล็อก LOTO ค้าง</div>
+                    <div class="text-lg font-extrabold mt-0.5 ${ab.activeLotos.length > 0 ? 'text-rose-700' : 'text-emerald-700'}">${ab.activeLotos.length} จุด</div>
                 </div>
-                <div>
-                    <div class="text-[11px] text-slate-500">สวิตช์พ่วง N.O./N.C. ผิดปกติ</div>
-                    <div class="text-base font-extrabold ${ab.abnormalSwitches.length > 0 ? 'text-amber-600' : 'text-emerald-600'}">${ab.abnormalSwitches.length} จุด</div>
+                <div class="p-3 rounded-xl border ${ab.abnormalSwitches.length > 0 ? 'bg-amber-50 border-amber-300' : 'bg-teal-50 border-teal-200'}">
+                    <div class="text-[11px] font-bold ${ab.abnormalSwitches.length > 0 ? 'text-amber-950' : 'text-teal-900'}">สวิตช์พ่วง N.O./N.C. ผิดปกติ</div>
+                    <div class="text-lg font-extrabold mt-0.5 ${ab.abnormalSwitches.length > 0 ? 'text-amber-700' : 'text-teal-700'}">${ab.abnormalSwitches.length} จุด</div>
                 </div>
-                <div>
-                    <div class="text-[11px] text-slate-500">อุปกรณ์ทริป/ฟิวส์ขาดค้าง</div>
-                    <div class="text-base font-extrabold ${ab.trippedDevices.length > 0 ? 'text-rose-600' : 'text-slate-800'}">${ab.trippedDevices.length} จุด</div>
+                <div class="p-3 rounded-xl border ${ab.trippedDevices.length > 0 ? 'bg-orange-50 border-orange-300' : 'bg-sky-50 border-sky-200'}">
+                    <div class="text-[11px] font-bold ${ab.trippedDevices.length > 0 ? 'text-orange-950' : 'text-sky-900'}">อุปกรณ์ทริป/ฟิวส์ขาดค้าง</div>
+                    <div class="text-lg font-extrabold mt-0.5 ${ab.trippedDevices.length > 0 ? 'text-orange-700' : 'text-sky-800'}">${ab.trippedDevices.length} จุด</div>
                 </div>
-                <div>
-                    <div class="text-[11px] text-slate-500">ใบงานซ่อมไฟค้าง</div>
-                    <div class="text-base font-extrabold ${ab.pendingJobs.length > 0 ? 'text-indigo-700' : 'text-slate-800'}">${ab.pendingJobs.length} งาน</div>
+                <div class="p-3 rounded-xl border ${ab.pendingJobs.length > 0 ? 'bg-indigo-50 border-indigo-200' : 'bg-purple-50 border-purple-200'}">
+                    <div class="text-[11px] font-bold ${ab.pendingJobs.length > 0 ? 'text-indigo-950' : 'text-purple-900'}">ใบงานซ่อมไฟค้าง</div>
+                    <div class="text-lg font-extrabold mt-0.5 ${ab.pendingJobs.length > 0 ? 'text-indigo-700' : 'text-purple-800'}">${ab.pendingJobs.length} งาน</div>
                 </div>
             </div>
         `;
@@ -2216,26 +2348,26 @@
         const abnormalCards = [];
         ab.activeLotos.forEach((lt) => {
             abnormalCards.push(`
-                <div class="p-2.5 rounded-xl border border-rose-200 bg-rose-50/50 flex items-center justify-between gap-2">
+                <div class="p-2.5 rounded-xl border border-rose-300 bg-rose-50 flex items-center justify-between gap-2">
                     <div class="min-w-0">
-                        <div class="font-extrabold text-rose-900">ป้าย LOTO ยังไม่ปลด · ${escHtml(lt.name)} (${escHtml(lt.feeder)})</div>
+                        <div class="font-extrabold text-rose-950">ป้าย LOTO ยังไม่ปลด · ${escHtml(lt.name)} (${escHtml(lt.feeder)})</div>
                         <div class="text-[11px] text-rose-800 truncate">"${escHtml(lt.reason)}" · ผู้แขวน: ${escHtml(lt.lotoBy)} · ${escHtml(lt.lotoAt)}</div>
                     </div>
-                    ${hasMap ? `<button type="button" onclick="flyToScadaAuditTarget(${Number(lt.lat)}, ${Number(lt.lon)}, '${escJsAttr(lt.pinId)}')" class="px-2.5 py-1 bg-white hover:bg-rose-100 text-rose-900 border border-rose-300 rounded-lg font-bold text-[11px] whitespace-nowrap shrink-0">ดูจุด</button>` : ''}
+                    ${hasMap ? `<button type="button" onclick="flyToScadaAuditTarget(${Number(lt.lat)}, ${Number(lt.lon)}, '${escJsAttr(lt.pinId)}')" class="px-2.5 py-1 bg-white hover:bg-rose-100 text-rose-900 border border-rose-300 rounded-lg font-bold text-[11px] whitespace-nowrap shrink-0 transition">ดูจุด</button>` : ''}
                 </div>
             `);
         });
 
         ab.abnormalSwitches.forEach((sw) => {
             abnormalCards.push(`
-                <div class="p-2.5 rounded-xl border border-amber-200 bg-amber-50/50 flex flex-wrap items-center justify-between gap-2">
+                <div class="p-2.5 rounded-xl border border-amber-300 bg-amber-50 flex flex-wrap items-center justify-between gap-2">
                     <div class="min-w-0">
                         <div class="font-extrabold text-amber-950">${escHtml(sw.badgeTh)} · ${escHtml(sw.name)} (${escHtml(sw.feeder)})</div>
                         <div class="text-[11px] text-amber-900">${escHtml(sw.detailTh)}${sw.swBy !== '-' ? ` · สั่งล่าสุดโดย ${escHtml(sw.swBy)} (${escHtml(sw.swAt)})` : ''}</div>
                     </div>
                     <div class="flex items-center gap-1.5 shrink-0">
-                        ${(hasMap && canEditScadaSafe() && sw.kind === 'TIE_PARALLEL_CLOSED') ? `<button type="button" onclick="setSingleSwitchNormalBaseline('${escJsAttr(sw.pinId)}', 'O')" class="px-2 py-1 bg-amber-600 hover:bg-amber-700 text-white rounded-lg font-bold text-[10.5px] whitespace-nowrap">บันทึกเป็นจุด N.O.</button>` : ''}
-                        ${hasMap ? `<button type="button" onclick="flyToScadaAuditTarget(${Number(sw.lat)}, ${Number(sw.lon)}, '${escJsAttr(sw.pinId)}')" class="px-2.5 py-1 bg-white hover:bg-amber-100 text-amber-950 border border-amber-300 rounded-lg font-bold text-[11px] whitespace-nowrap">ดูบนผัง</button>` : ''}
+                        ${(hasMap && canEditScadaSafe() && sw.kind === 'TIE_PARALLEL_CLOSED') ? `<button type="button" onclick="setSingleSwitchNormalBaseline('${escJsAttr(sw.pinId)}', 'O')" class="px-2.5 py-1 bg-amber-600 hover:bg-amber-700 text-white rounded-lg font-bold text-[10.5px] whitespace-nowrap transition">บันทึกเป็นจุด N.O.</button>` : ''}
+                        ${hasMap ? `<button type="button" onclick="flyToScadaAuditTarget(${Number(sw.lat)}, ${Number(sw.lon)}, '${escJsAttr(sw.pinId)}')" class="px-2.5 py-1 bg-white hover:bg-amber-100 text-amber-950 border border-amber-300 rounded-lg font-bold text-[11px] whitespace-nowrap transition">ดูบนผัง</button>` : ''}
                     </div>
                 </div>
             `);
@@ -2243,41 +2375,41 @@
 
         ab.trippedDevices.forEach((tr) => {
             abnormalCards.push(`
-                <div class="p-2.5 rounded-xl border border-rose-200 bg-rose-50/40 flex items-center justify-between gap-2">
+                <div class="p-2.5 rounded-xl border border-orange-300 bg-orange-50 flex items-center justify-between gap-2">
                     <div>
-                        <div class="font-extrabold text-rose-900">ทริป/ฟิวส์ขาดค้าง · ${escHtml(tr.name)} (${escHtml(tr.feeder)})</div>
-                        <div class="text-[11px] text-slate-600">อัปเดตล่าสุดโดย ${escHtml(tr.swBy)} · ${escHtml(tr.swAt)}</div>
+                        <div class="font-extrabold text-orange-950">ทริป/ฟิวส์ขาดค้าง · ${escHtml(tr.name)} (${escHtml(tr.feeder)})</div>
+                        <div class="text-[11px] text-orange-900">อัปเดตล่าสุดโดย ${escHtml(tr.swBy)} · ${escHtml(tr.swAt)}</div>
                     </div>
-                    ${hasMap ? `<button type="button" onclick="flyToScadaAuditTarget(${Number(tr.lat)}, ${Number(tr.lon)}, '${escJsAttr(tr.pinId)}')" class="px-2.5 py-1 bg-white text-slate-800 border border-slate-300 rounded-lg font-bold text-[11px] whitespace-nowrap shrink-0">ดูจุด</button>` : ''}
+                    ${hasMap ? `<button type="button" onclick="flyToScadaAuditTarget(${Number(tr.lat)}, ${Number(tr.lon)}, '${escJsAttr(tr.pinId)}')" class="px-2.5 py-1 bg-white hover:bg-orange-100 text-orange-950 border border-orange-300 rounded-lg font-bold text-[11px] whitespace-nowrap shrink-0 transition">ดูจุด</button>` : ''}
                 </div>
             `);
         });
 
         const gridStatusSection = abnormalCards.length > 0
-            ? `<div class="space-y-2"><div class="font-extrabold text-slate-900">รายการผังจ่ายไฟไม่ปกติ &amp; ป้ายความปลอดภัยที่ต้องส่งต่อกะถัดไป</div>${abnormalCards.join('')}</div>`
-            : `<div class="p-3.5 rounded-xl border border-emerald-200 bg-emerald-50/60 text-emerald-900 font-semibold">ผังวงจรจ่ายไฟอยู่ในสถานะปกติ — ไม่มีป้าย LOTO ค้าง และไม่มีสวิตช์พ่วง (Tie Switch / N.O.) สับจ่ายชั่วคราวค้างอยู่</div>`;
+            ? `<div class="space-y-2"><div class="font-extrabold text-rose-950">รายการผังจ่ายไฟไม่ปกติ &amp; ป้ายความปลอดภัยที่ต้องส่งต่อกะถัดไป</div>${abnormalCards.join('')}</div>`
+            : `<div class="pea-handover-normal-box p-3.5 rounded-xl font-bold">ผังวงจรจ่ายไฟอยู่ในสถานะปกติ — ไม่มีป้าย LOTO ค้าง และไม่มีสวิตช์พ่วง (Tie Switch / N.O.) สับจ่ายชั่วคราวค้างอยู่</div>`;
 
         const defaultShift = detectCurrentShiftName();
         const autoSummary = buildAutoHandoverSummaryText(ab);
 
         const logsHtml = logs.length === 0
-            ? `<div class="p-4 text-center rounded-xl border border-slate-200 bg-slate-50 text-slate-500">ยังไม่มีบันทึกสมุดส่งมอบกะในสังกัดนี้</div>`
+            ? `<div class="p-4 text-center rounded-xl border border-teal-200 bg-teal-50 text-teal-900 font-semibold">ยังไม่มีบันทึกสมุดส่งมอบกะในสังกัดนี้</div>`
             : logs.slice(0, 12).map((lg) => {
                 const isAcked = Boolean(lg.ackAt);
                 const sHid = escJsAttr(lg.id);
                 return `
-                    <div class="p-3 rounded-xl border ${isAcked ? 'border-slate-200 bg-white' : 'border-amber-300 bg-amber-50/40'} space-y-1.5">
+                    <div class="p-3 rounded-xl border ${isAcked ? 'border-emerald-200 bg-emerald-50' : 'border-amber-300 bg-amber-50'} space-y-1.5">
                         <div class="flex flex-wrap items-center justify-between gap-2">
                             <div>
-                                <span class="font-extrabold text-slate-900">${escHtml(lg.shiftLabel)}</span>
-                                <span class="text-slate-500"> · ผู้ส่งเวร ${escHtml(lg.outgoingUser)} · </span>
+                                <span class="font-extrabold ${isAcked ? 'text-teal-950' : 'text-amber-950'}">${escHtml(lg.shiftLabel)}</span>
+                                <span class="text-slate-600"> · ผู้ส่งเวร ${escHtml(lg.outgoingUser)} · </span>
                                 <span class="pea-ops-num text-slate-500">${escHtml(formatBkkStamp(lg.createdAt))}</span>
                             </div>
                             ${isAcked
-                                ? `<span class="text-[11px] font-bold text-emerald-700 pea-ops-num">รับทราบแล้วโดย ${escHtml(lg.ackBy)} (${escHtml(formatBkkStamp(lg.ackAt))})</span>`
-                                : `<button type="button" onclick="acknowledgeShiftHandover('${sHid}')" class="px-3 py-1 bg-teal-600 hover:bg-teal-700 text-white rounded-lg font-extrabold text-[11px] whitespace-nowrap shrink-0">รับทราบการรับมอบกะ</button>`}
+                                ? `<span class="text-[11px] font-extrabold text-emerald-800 pea-ops-num">รับทราบแล้วโดย ${escHtml(lg.ackBy)} (${escHtml(formatBkkStamp(lg.ackAt))})</span>`
+                                : `<button type="button" onclick="acknowledgeShiftHandover('${sHid}')" class="pea-handover-ack-btn px-3 py-1.5 rounded-lg font-extrabold text-[11px] whitespace-nowrap shrink-0 transition">รับทราบการรับมอบกะ</button>`}
                         </div>
-                        <div class="text-slate-700 whitespace-pre-line leading-relaxed">${escHtml(lg.note)}</div>
+                        <div class="text-slate-800 whitespace-pre-line leading-relaxed">${escHtml(lg.note)}</div>
                     </div>
                 `;
             }).join('');
@@ -2285,21 +2417,21 @@
         body.innerHTML = `
             ${kpiStrip}
             ${gridStatusSection}
-            <div class="p-3.5 rounded-xl bg-slate-50 border border-slate-200 space-y-2.5">
+            <div class="pea-handover-form-box p-3.5 rounded-xl space-y-2.5">
                 <div class="flex flex-wrap items-center justify-between gap-2">
-                    <span class="font-extrabold text-slate-900">ลงบันทึกส่งมอบกะใหม่</span>
-                    <select id="peaHandoverShiftSelect" aria-label="เลือกรอบกะส่งมอบงาน" class="px-2.5 py-1 rounded-lg border border-slate-300 bg-white font-bold text-slate-800 text-xs">
+                    <span class="font-extrabold text-teal-950">ลงบันทึกส่งมอบกะใหม่</span>
+                    <select id="peaHandoverShiftSelect" aria-label="เลือกรอบกะส่งมอบงาน" class="px-2.5 py-1.5 rounded-lg border border-teal-300 bg-white font-bold text-teal-950 text-xs">
                         ${['กะเช้า (08:00 - 16:00 น.)', 'กะบ่าย (16:00 - 24:00 น.)', 'กะดึก (00:00 - 08:00 น.)'].map((sh) => `<option value="${sh}" ${sh === defaultShift ? 'selected' : ''}>${sh}</option>`).join('')}
                     </select>
                 </div>
-                <textarea id="peaHandoverNoteTextarea" rows="3" class="w-full p-2.5 rounded-xl border border-slate-300 bg-white text-slate-800 leading-relaxed">${escHtml(autoSummary)}</textarea>
+                <textarea id="peaHandoverNoteTextarea" rows="3" class="w-full p-2.5 rounded-xl border border-teal-300 bg-white text-slate-800 leading-relaxed">${escHtml(autoSummary)}</textarea>
                 <div class="flex flex-wrap items-center justify-end gap-2">
-                    <button type="button" onclick="copyShiftHandoverToLine()" class="px-3 py-2 bg-[#00B900] hover:bg-[#009900] text-white font-extrabold rounded-xl text-xs whitespace-nowrap shrink-0">คัดลอกส่ง LINE</button>
-                    ${!isViewerReadOnly() ? `<button type="button" onclick="submitShiftHandoverLog()" class="px-4 py-2 bg-teal-600 hover:bg-teal-700 text-white font-extrabold rounded-xl shadow text-xs whitespace-nowrap shrink-0">บันทึกส่งมอบกะ</button>` : ''}
+                    <button type="button" onclick="copyShiftHandoverToLine()" class="pea-handover-line-btn px-3.5 py-2 font-extrabold rounded-xl text-xs whitespace-nowrap shrink-0 transition">คัดลอกส่ง LINE</button>
+                    ${!isViewerReadOnly() ? `<button type="button" onclick="submitShiftHandoverLog()" class="pea-handover-save-btn px-4 py-2 font-extrabold rounded-xl text-xs whitespace-nowrap shrink-0 transition">บันทึกส่งมอบกะ</button>` : ''}
                 </div>
             </div>
             <div class="space-y-2">
-                <div class="font-extrabold text-slate-900">ประวัติสมุดส่งมอบกะล่าสุด</div>
+                <div class="font-extrabold text-teal-950">ประวัติสมุดส่งมอบกะล่าสุด</div>
                 ${logsHtml}
             </div>
         `;
