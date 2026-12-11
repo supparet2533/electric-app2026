@@ -4380,7 +4380,7 @@
         getEffectiveResetCutoffForType, mergeJobResetMetaRecord,
         applyJobResetMetaToLocalStorage, resetCompletedJobsOnServer,
         getMasterCloudApiUrl, getActiveCloudApiUrl, getWorkerUrlForGroupFromCache, getApiUrlForGroup, updateGroupNodesCache, readCachedGroupNodesMap,
-        normalizePeaGroupName, stripPeaGroupSuffix, formatTechDisplayName,
+        normalizePeaGroupName, stripPeaGroupSuffix, formatTechDisplayName, getUserGroupName,
         getCurrentUserGroup, isCurrentUserAdmin, isViewerRole, canCurrentUserEditScada
     };
 

@@ -52,7 +52,7 @@
 
     const REQUIRED_CODE_ACTIONS = [
         'getUsers', 'getJob', 'getPublicOutages',
-        'verifyLogin', 'verifyUserPassword', 'saveUsers',
+        'verifyLogin', 'verifyUserPassword', 'saveUsers', 'saveGroupNodes',
         'patchDelta', 'saveJobs', 'resetCompletedJobs',
         'resolveShortUrl', 'saveMeterState',
         'listTxLoads', 'saveTxLoad', 'deleteTxLoad', 'uploadTxPdf', 'deleteTxPdf',
