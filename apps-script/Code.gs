@@ -63,6 +63,8 @@ const JOB_RESET_META_PREFIX = '__JOB_RESET_META__';
 const DUTY_ROSTER_LOC_PREFIX = '__SYSTEM_DUTY_ROSTER__';
 const GRID_SAFETY_LOC_PREFIX = '__GRID_SAFETY_V1__';
 const KYT_LOC_PREFIX = '__KYT_ZERO_ACCIDENT__';
+const LINE_PATROL_LOC_PREFIX = '__LINE_PATROL_V1__';
+const SHIFT_HANDOVER_LOC_PREFIX = '__SHIFT_HANDOVER_V1__';
 const PASSWORD_SALT = 'PEA_SMART_GRID_SALT_2026';
 const PHOTO_ROOT_FOLDER_NAME = '⚡ PEA_SmartGrid_Photos';
 
@@ -3566,7 +3568,7 @@ function filterTechLocationsForGroup_(techLocationsObj, groupName) {
       }
       return;
     }
-    const extraSysPrefixes = [DUTY_ROSTER_LOC_PREFIX, GRID_SAFETY_LOC_PREFIX, KYT_LOC_PREFIX];
+    const extraSysPrefixes = [DUTY_ROSTER_LOC_PREFIX, GRID_SAFETY_LOC_PREFIX, KYT_LOC_PREFIX, LINE_PATROL_LOC_PREFIX, SHIFT_HANDOVER_LOC_PREFIX];
     for (let pIdx = 0; pIdx < extraSysPrefixes.length; pIdx++) {
       const pfx = extraSysPrefixes[pIdx];
       if (String(k).indexOf(pfx) === 0) {
@@ -4340,7 +4342,7 @@ function hasNewerPmSchedule_(oldLocs, newLocs, groupName) {
   }
 
 
-  const jsonShardPrefixes = [DUTY_ROSTER_LOC_PREFIX, GRID_SAFETY_LOC_PREFIX, KYT_LOC_PREFIX];
+  const jsonShardPrefixes = [DUTY_ROSTER_LOC_PREFIX, GRID_SAFETY_LOC_PREFIX, KYT_LOC_PREFIX, LINE_PATROL_LOC_PREFIX, SHIFT_HANDOVER_LOC_PREFIX];
   const allNewKeys = Object.keys(newLocs);
   for (let s = 0; s < allNewKeys.length; s++) {
     const sk = String(allNewKeys[s]);
@@ -5383,6 +5385,8 @@ function pruneTechLocationsMap_(locsMap) {
         String(k).indexOf(DUTY_ROSTER_LOC_PREFIX) === 0 ||
         String(k).indexOf(GRID_SAFETY_LOC_PREFIX) === 0 ||
         String(k).indexOf(KYT_LOC_PREFIX) === 0 ||
+        String(k).indexOf(LINE_PATROL_LOC_PREFIX) === 0 ||
+        String(k).indexOf(SHIFT_HANDOVER_LOC_PREFIX) === 0 ||
         item.isSystemRegistry ||
         item.isSystemShard) {
       out[k] = item;
@@ -5643,7 +5647,9 @@ function mergeJsonRecordArrayShard_(oldShard, incShard, shardGroup, maxRecordsCa
       }
       const prevMs = parseTimestampMs_(prev.updatedAt || prev.createdAt);
       const nextMs = parseTimestampMs_(rec.updatedAt || rec.createdAt);
-      if (nextMs > prevMs || (nextMs === prevMs && (Boolean(rec._deleted) || !Boolean(prev._deleted)))) {
+      const nextDel = Boolean(rec._deleted || rec.deleted);
+      const prevDel = Boolean(prev._deleted || prev.deleted);
+      if (nextMs > prevMs || (nextMs === prevMs && (nextDel || !prevDel))) {
         byId[rid] = rec;
       }
     }
@@ -5654,10 +5660,11 @@ function mergeJsonRecordArrayShard_(oldShard, incShard, shardGroup, maxRecordsCa
   Object.keys(byId).forEach(function(rid) {
     const item = byId[rid];
     const itemMs = parseTimestampMs_(item.updatedAt || item.createdAt);
-    if (item._deleted && itemMs > 0 && (nowMs - itemMs > MAX_REGISTRY_AGE_MS)) return;
-    if (stripThumbData && item.photoThumbDataUrl) {
+    if ((item._deleted || item.deleted) && itemMs > 0 && (nowMs - itemMs > MAX_REGISTRY_AGE_MS)) return;
+    if (stripThumbData && (item.photoThumbDataUrl || item.photoDataUrl)) {
       const cleanCopy = Object.assign({}, item);
       delete cleanCopy.photoThumbDataUrl;
+      delete cleanCopy.photoDataUrl;
       mergedList.push(cleanCopy);
     } else {
       mergedList.push(item);
@@ -5741,6 +5748,22 @@ function mergeStateObjects_(oldState, incReg, reopenedMap, targetGroup, activeSe
       const kytGrp = normalizePeaGroupNameServer_(k.substring(KYT_LOC_PREFIX.length)) || normTarget || 'กฟส.บึง';
       const kytKey = KYT_LOC_PREFIX + kytGrp;
       mergedLocs[kytKey] = mergeJsonRecordArrayShard_(mergedLocs[kytKey], inItem, kytGrp, 250, true);
+      return;
+    }
+
+
+    if (String(k).indexOf(LINE_PATROL_LOC_PREFIX) === 0) {
+      const ptlGrp = normalizePeaGroupNameServer_(k.substring(LINE_PATROL_LOC_PREFIX.length)) || normTarget || 'กฟส.บึง';
+      const ptlKey = LINE_PATROL_LOC_PREFIX + ptlGrp;
+      mergedLocs[ptlKey] = mergeJsonRecordArrayShard_(mergedLocs[ptlKey], inItem, ptlGrp, 200, true);
+      return;
+    }
+
+
+    if (String(k).indexOf(SHIFT_HANDOVER_LOC_PREFIX) === 0) {
+      const shfGrp = normalizePeaGroupNameServer_(k.substring(SHIFT_HANDOVER_LOC_PREFIX.length)) || normTarget || 'กฟส.บึง';
+      const shfKey = SHIFT_HANDOVER_LOC_PREFIX + shfGrp;
+      mergedLocs[shfKey] = mergeJsonRecordArrayShard_(mergedLocs[shfKey], inItem, shfGrp, 150, false);
       return;
     }
 
