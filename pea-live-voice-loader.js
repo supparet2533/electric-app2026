@@ -39,7 +39,7 @@
 
     if (shouldSuppressNestedVoiceDock()) return;
 
-    const FULL_VOICE_SCRIPT_URL = 'pea-live-voice.js?v=266';
+    const FULL_VOICE_SCRIPT_URL = 'pea-live-voice.js?v=267';
     let fullModuleLoadPromise = null;
     let isFullModuleLoaded = false;
     let teardownStubRuntime = null;
@@ -54,6 +54,7 @@
         '#caModal', '#stripWordsModal', '#scadaCadImportModal', '#userManageModal',
         '#onlineUsersModal', '#peaGroupCallModal', '#peaGridSafetyModal', '#peaCriticalImpactAlertModal',
         '#peaKytModal', '#peaDutyRosterModal', '#peaGasStudioModal', '#peaGasConfirmModal',
+        '#peaScadaEngAuditModal', '#peaLinePatrolModal', '#peaShiftHandoverModal',
         '#customAlertModal', '#customConfirmModal', '#customPromptModal'
     ];
 
@@ -264,7 +265,9 @@
                 '#scadaMoveWirePanel:not(.hidden)',
                 '#scadaMovePinPanel:not(.hidden)',
                 '#scadaFaultLocatorPanel:not(.hidden)',
-                '#scadaTieAdvisorPanel:not(.hidden)'
+                '#scadaTieAdvisorPanel:not(.hidden)',
+                '#peaWeatherRadarHudBar:not(.hidden)',
+                '#peaPatrolMapPickBanner'
             ];
             for (let j = 0; j < extraSelectors.length; j++) {
                 const el = document.querySelector(extraSelectors[j]);

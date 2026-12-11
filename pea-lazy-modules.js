@@ -12,9 +12,9 @@
     const pathLower = String(window.location?.pathname || '').toLowerCase();
     if (/(?:outage-map|meter-form|tx-load-form)\.html$/i.test(pathLower)) return;
 
-    const PM_CALENDAR_SCRIPT_URL = 'pm-calendar.js?v=266';
-    const GROUP_CALL_SCRIPT_URL = 'pea-group-call.js?v=266';
-    const APPS_SCRIPT_STUDIO_URL = 'apps-script-sync.js?v=266';
+    const PM_CALENDAR_SCRIPT_URL = 'pm-calendar.js?v=267';
+    const GROUP_CALL_SCRIPT_URL = 'pea-group-call.js?v=267';
+    const APPS_SCRIPT_STUDIO_URL = 'apps-script-sync.js?v=267';
     const PENDING_OPEN_PM_SESSION_KEY = 'elec_pm_pending_open_after_login_v1';
     const AUTO_ONLINE_GC_SESSION_KEY = 'elec_pea_gc_auto_online_v1';
 
@@ -344,7 +344,8 @@
         'selectQuickLiveRadarState', 'saveQuickPmLiveRadarStatus',
         'onFormLiveRadarStateChange', 'applyQuickLiveEtaPreset',
         'appendCriticalPlacesNoteToPmForm', 'focusConflictPmPlanFromAlert',
-        'analyzeCurrentDraftZoneConflictsPm', 'updatePmZoneConflictAlertUI'
+        'analyzeCurrentDraftZoneConflictsPm', 'updatePmZoneConflictAlertUI',
+        'createPmPlanFromLinePatrol'
     ];
 
     const PM_HINT_METHODS = new Set([

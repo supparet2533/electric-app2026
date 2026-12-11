@@ -36,6 +36,8 @@
     const DUTY_ROSTER_LOC_PREFIX = '__SYSTEM_DUTY_ROSTER__';
     const GRID_SAFETY_LOC_PREFIX = '__GRID_SAFETY_V1__';
     const KYT_LOC_PREFIX = '__KYT_ZERO_ACCIDENT__';
+    const LINE_PATROL_LOC_PREFIX = '__LINE_PATROL_V1__';
+    const SHIFT_HANDOVER_LOC_PREFIX = '__SHIFT_HANDOVER_V1__';
     const MQTT_SECRET_STORAGE_KEY = 'elec_mqtt_secret_key';
 
     function mqttTopicFilterMatches(filter, topic) {
@@ -515,6 +517,8 @@
                s.startsWith(DUTY_ROSTER_LOC_PREFIX) ||
                s.startsWith(GRID_SAFETY_LOC_PREFIX) ||
                s.startsWith(KYT_LOC_PREFIX) ||
+               s.startsWith(LINE_PATROL_LOC_PREFIX) ||
+               s.startsWith(SHIFT_HANDOVER_LOC_PREFIX) ||
                Boolean(itemObj && itemObj.isSystemRegistry);
     }
 
@@ -1454,6 +1458,8 @@
         if (s.startsWith(DUTY_ROSTER_LOC_PREFIX)) return normalizePeaGroupName(s.slice(DUTY_ROSTER_LOC_PREFIX.length) || v?.group);
         if (s.startsWith(GRID_SAFETY_LOC_PREFIX)) return normalizePeaGroupName(s.slice(GRID_SAFETY_LOC_PREFIX.length) || v?.group);
         if (s.startsWith(KYT_LOC_PREFIX)) return normalizePeaGroupName(s.slice(KYT_LOC_PREFIX.length) || v?.group);
+        if (s.startsWith(LINE_PATROL_LOC_PREFIX)) return normalizePeaGroupName(s.slice(LINE_PATROL_LOC_PREFIX.length) || v?.group);
+        if (s.startsWith(SHIFT_HANDOVER_LOC_PREFIX)) return normalizePeaGroupName(s.slice(SHIFT_HANDOVER_LOC_PREFIX.length) || v?.group);
         const directGrp = normalizePeaGroupName(v?.group || getUserGroupName(s) || getUserGroupName(v?.username));
         if (directGrp) return directGrp;
 
@@ -2020,7 +2026,12 @@
                     return;
                 }
             }
-            if (uKey.startsWith(GRID_SAFETY_LOC_PREFIX) || uKey.startsWith(KYT_LOC_PREFIX)) {
+            if (
+                uKey.startsWith(GRID_SAFETY_LOC_PREFIX) ||
+                uKey.startsWith(KYT_LOC_PREFIX) ||
+                uKey.startsWith(LINE_PATROL_LOC_PREFIX) ||
+                uKey.startsWith(SHIFT_HANDOVER_LOC_PREFIX)
+            ) {
                 const lItem = localMap[uKey];
                 const parseRecArr = (entry) => {
                     const rawJson = entry?.recordsJson || entry?.payloadJson || '';
@@ -2046,14 +2057,18 @@
                             }
                             const prevMs = parseThaiOrIsoDateMs(prev.updatedAt || prev.createdAt);
                             const nextMs = parseThaiOrIsoDateMs(rec.updatedAt || rec.createdAt);
-                            if (nextMs > prevMs || (nextMs === prevMs && (rec._deleted || !prev._deleted))) {
+                            const nextDel = Boolean(rec._deleted || rec.deleted);
+                            const prevDel = Boolean(prev._deleted || prev.deleted);
+                            if (nextMs > prevMs || (nextMs === prevMs && (nextDel || !prevDel))) {
                                 byId.set(rec.id, rec);
                             }
                         });
                     };
                     ingest(lArr);
                     ingest(cArr);
-                    const cap = uKey.startsWith(KYT_LOC_PREFIX) ? 250 : 400;
+                    const cap = uKey.startsWith(GRID_SAFETY_LOC_PREFIX)
+                        ? 400
+                        : (uKey.startsWith(KYT_LOC_PREFIX) ? 250 : (uKey.startsWith(LINE_PATROL_LOC_PREFIX) ? 200 : 150));
                     const mergedArr = Array.from(byId.values())
                         .sort((a, b) => parseThaiOrIsoDateMs(b?.updatedAt || b?.createdAt) - parseThaiOrIsoDateMs(a?.updatedAt || a?.createdAt))
                         .slice(0, cap);
@@ -3449,7 +3464,9 @@
             JOB_RESET_META_PREFIX,
             DUTY_ROSTER_LOC_PREFIX,
             GRID_SAFETY_LOC_PREFIX,
-            KYT_LOC_PREFIX
+            KYT_LOC_PREFIX,
+            LINE_PATROL_LOC_PREFIX,
+            SHIFT_HANDOVER_LOC_PREFIX
         ];
         const cloudLocMap = st.lastCloudTechLocSnapshot?.techLocations || {};
         const sentSystemShardsMap = {};

@@ -6480,6 +6480,7 @@
         const priorityModalIds = [
             'peaGasConfirmModal', 'peaGasStudioModal',
             'peaCriticalImpactAlertModal', 'peaKytModal', 'peaGridSafetyModal', 'peaDutyRosterModal',
+            'peaScadaEngAuditModal', 'peaLinePatrolModal', 'peaShiftHandoverModal',
             'pmLiveRadarStatusModal', 'pmLineSummaryModal', 'pmPublicAnnounceModal',
             'pmAlertPopupModal', 'pmPlanFormModal', 'pmCalendarModal',
             'scadaLotoPromptModal', 'scadaSimPlanModal', 'scadaNodeConfigModal', 'equipPinModal',
@@ -9470,6 +9471,9 @@
         '#peaDutyRosterModal',
         '#peaGasStudioModal',
         '#peaGasConfirmModal',
+        '#peaScadaEngAuditModal',
+        '#peaLinePatrolModal',
+        '#peaShiftHandoverModal',
         '#customAlertModal',
         '#customConfirmModal',
         '#customPromptModal'

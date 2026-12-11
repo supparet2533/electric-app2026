@@ -32,8 +32,11 @@
         SAC185: { key: 'SAC185', label: 'สายเมนหุ้มฉนวน 185 ตร.มม.', short: 'SAC 185', r1: 0.164, x1: 0.345, r0: 0.312, x0: 1.560, isUg: false },
         AAC185: { key: 'AAC185', label: 'สายเมนเปลือย 185 ตร.มม.', short: 'AAC 185', r1: 0.159, x1: 0.378, r0: 0.307, x0: 1.620, isUg: false },
         SAC120: { key: 'SAC120', label: 'สายขนาด 120 ตร.มม.', short: 'SAC 120', r1: 0.253, x1: 0.362, r0: 0.401, x0: 1.595, isUg: false },
-        SAC95:  { key: 'SAC95',  label: 'สายกิ่งหลัก 95 ตร.มม.', short: 'SAC 95', r1: 0.320, x1: 0.372, r0: 0.468, x0: 1.615, isUg: false },
-        SAC50:  { key: 'SAC50',  label: 'สายกิ่งย่อย 50 ตร.มม.', short: 'SAC 50', r1: 0.603, x1: 0.398, r0: 0.751, x0: 1.665, isUg: false },
+        SAC95:  { key: 'SAC95',  label: 'สายกิ่งหลักหุ้มฉนวน 95 ตร.มม.', short: 'SAC 95', r1: 0.320, x1: 0.372, r0: 0.468, x0: 1.615, isUg: false },
+        AAC95:  { key: 'AAC95',  label: 'สายกิ่งหลักเปลือย 95 ตร.มม.', short: 'AAC 95', r1: 0.312, x1: 0.398, r0: 0.460, x0: 1.648, isUg: false },
+        SAC50:  { key: 'SAC50',  label: 'สายกิ่งย่อยหุ้มฉนวน 50 ตร.มม.', short: 'SAC 50', r1: 0.603, x1: 0.398, r0: 0.751, x0: 1.665, isUg: false },
+        AAC50:  { key: 'AAC50',  label: 'สายกิ่งย่อยเปลือย 50 ตร.มม.', short: 'AAC 50', r1: 0.592, x1: 0.422, r0: 0.740, x0: 1.695, isUg: false },
+        SAC35:  { key: 'SAC35',  label: 'สายซอยย่อย 35 ตร.มม.', short: 'SAC 35', r1: 0.868, x1: 0.415, r0: 1.016, x0: 1.710, isUg: false },
         UG240:  { key: 'UG240',  label: 'สายเคเบิลใต้ดิน 240 ตร.มม.', short: 'UG 240', r1: 0.125, x1: 0.118, r0: 0.395, x0: 0.360, isUg: true }
     };
 
@@ -974,12 +977,28 @@
     // ========================================================================
     function parseExplicitEdgeCable(edgeObj) {
         if (!edgeObj) return null;
-        const lb = String(edgeObj.lb || '').toUpperCase();
-        if (edgeObj.st === 'ug' || /UG|XLPE|240|เคเบิล|ใต้ดิน|มุดดิน|RISER/.test(lb)) return PEA_22KV_CABLES.UG240;
-        if (/50(?![0-9])|35(?![0-9])/.test(lb)) return PEA_22KV_CABLES.SAC50;
-        if (/95(?![0-9])/.test(lb)) return PEA_22KV_CABLES.SAC95;
-        if (/120(?![0-9])/.test(lb)) return PEA_22KV_CABLES.SAC120;
-        if (/185(?![0-9])/.test(lb)) return /AAC|เปลือย/.test(lb) ? PEA_22KV_CABLES.AAC185 : PEA_22KV_CABLES.SAC185;
+        if (edgeObj.cb) {
+            const cbKey = String(edgeObj.cb).trim().toUpperCase();
+            if (PEA_22KV_CABLES[cbKey]) return PEA_22KV_CABLES[cbKey];
+        }
+        if (window.PeaGridOpsCore?.resolveEdgeConductorCode) {
+            const coreCode = window.PeaGridOpsCore.resolveEdgeConductorCode(edgeObj);
+            return (coreCode && PEA_22KV_CABLES[coreCode]) ? PEA_22KV_CABLES[coreCode] : null;
+        }
+        if (edgeObj.st === 'ug') return PEA_22KV_CABLES.UG240;
+        const rawLb = String(edgeObj.lb || '').trim();
+        if (!rawLb) return null;
+        const hasCableHint = /^(?:35|50|95|120|185|240)$/i.test(rawLb)
+            || /(?:SAC|AAC|AAAC|ACSR|XLPE|PIC|UG|ตร\.?\s*มม|SQ\.?\s*MM|MM2|สายไฟ|สายเมน|สายกิ่ง|สายซอย|สายเปลือย|สายหุ้ม|เคเบิล|ใต้ดิน|มุดดิน|RISER)/i.test(rawLb);
+        if (!hasCableHint) return null;
+        const lb = rawLb.toUpperCase();
+        const isBare = /AAC|เปลือย/.test(lb);
+        if (/UG|XLPE|240|เคเบิล|ใต้ดิน|มุดดิน|RISER/.test(lb)) return PEA_22KV_CABLES.UG240;
+        if (/(?:^|[^0-9])35(?![0-9])/.test(lb)) return PEA_22KV_CABLES.SAC35;
+        if (/(?:^|[^0-9])50(?![0-9])/.test(lb)) return isBare ? PEA_22KV_CABLES.AAC50 : PEA_22KV_CABLES.SAC50;
+        if (/(?:^|[^0-9])95(?![0-9])/.test(lb)) return isBare ? PEA_22KV_CABLES.AAC95 : PEA_22KV_CABLES.SAC95;
+        if (/(?:^|[^0-9])120(?![0-9])/.test(lb)) return PEA_22KV_CABLES.SAC120;
+        if (/(?:^|[^0-9])185(?![0-9])/.test(lb)) return isBare ? PEA_22KV_CABLES.AAC185 : PEA_22KV_CABLES.SAC185;
         return null;
     }
 
@@ -1101,7 +1120,19 @@
 
                 const isShortSideSpur = uIsJunction && (idx !== longestChildIdx || isExplicitTap) && !re.edge?._ttapTrunk && spurTotalKm <= 2.3;
 
-                if (isDfBranch || isShortSideSpur) {
+                if (re.explicitCab && !re.edge?._ttapTrunk && (isDfBranch || uIsJunction || isExplicitTap)) {
+                    // หากปากซอยระบุขนาดสายไฟจริงไว้ (เช่น 50 SAC หรือ 35 SAC) ให้สืบทอดลงช่วงปลายซอยที่ยังไม่ได้ระบุขนาดสายโดยอัตโนมัติ
+                    const subQ = [{ node: child, inheritedProf: re.explicitCab }];
+                    while (subQ.length > 0) {
+                        const { node: cur, inheritedProf } = subQ.shift();
+                        (treeChildren.get(cur) || []).forEach((sc) => {
+                            const childEdgeRec = rawEdges[sc.idx];
+                            const nextProf = childEdgeRec?.explicitCab || inheritedProf;
+                            if (!childEdgeRec?.explicitCab) lateralEdgeAuto.set(sc.idx, inheritedProf);
+                            subQ.push({ node: sc.child, inheritedProf: nextProf });
+                        });
+                    }
+                } else if (isDfBranch || isShortSideSpur) {
                     const autoProf = spurTotalKm <= 1.35 ? PEA_22KV_CABLES.SAC50 : PEA_22KV_CABLES.SAC95;
                     lateralEdgeAuto.set(idx, autoProf);
                     const subQ = [child];

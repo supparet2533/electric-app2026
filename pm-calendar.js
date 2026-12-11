@@ -8570,6 +8570,75 @@
         return savedRecord;
     }
 
+    async function createPmPlanFromLinePatrol(draft = {}) {
+        const curRole = (rawGet('elec_app_current_role') || '').trim();
+        const canCreateFromPatrol = isUserCurrentlyLoggedIn() && !safeIsViewer() && !(Core?.simSandbox?.active) && (canManagePmSchedule() || curRole === 'tech');
+        if (!canCreateFromPatrol) return null;
+        loadPmPlansFromStorage();
+        const savedOwnerGroup = normPmGrp(draft.ownerGroup || getActivePmGroup());
+        const nowIso = nextPmUpdatedIso(safeGetLocMap()[PM_LOC_PREFIX + savedOwnerGroup]?.updatedAt);
+        const rawCurUser = (rawGet('elec_app_current_user') || 'เจ้าหน้าที่').trim();
+        const curUser = typeof window.formatTechDisplayName === 'function' ? window.formatTechDisplayName(rawCurUser) : rawCurUser;
+        const dateVal = /^\d{4}-\d{2}-\d{2}$/.test(String(draft.date || '').trim())
+            ? String(draft.date).trim()
+            : getTodayIso();
+        const la = Number(draft.lat), lo = Number(draft.lon);
+        const hasCoord = isFinite(la) && isFinite(lo) && (Math.abs(la) > 0.01 || Math.abs(lo) > 0.01);
+        const mappedColor = ({ red: 'rose', yellow: 'amber', green: 'emerald', blue: 'sky' })[String(draft.pinColor || '').trim()] || draft.pinColor;
+
+        const savedRecord = {
+            id: 'pm_' + Date.now() + '_' + Math.random().toString(36).slice(2, 6),
+            title: String(draft.title || 'แผน PM แก้ไขจุดเสี่ยงลาดตระเวนสาย').trim(),
+            category: PM_CATEGORIES[draft.category] ? draft.category : 'patrol',
+            pinColor: PM_PIN_COLORS[mappedColor] ? mappedColor : 'orange',
+            switchingStatus: draft.switchingStatus === 'hotline' ? 'hotline' : 'need_off',
+            siteNotifyStatus: 'none',
+            equipGroups22kV: [],
+            equipGroups115kV: [],
+            equipChain22kV: '',
+            equipChain115kV: '',
+            photoIds: Array.isArray(draft.photoIds) ? draft.photoIds.slice(0, 4) : [],
+            oz: null,
+            pub: false,
+            pubNote: '',
+            pubPlaces: '',
+            pubLiveState: '',
+            pubLiveEta: '',
+            pubLiveAt: '',
+            pubLiveNote: '',
+            date: dateVal,
+            timeSlot: String(draft.timeSlot || '09:00 - 12:00 น.').trim(),
+            notifyDaysBefore: Math.max(0, Math.min(30, parseInt(draft.notifyDaysBefore ?? 3, 10) || 3)),
+            repeatMonths: 0,
+            alertMode: 'standard',
+            customAlertTimes: [],
+            alertBaselineAt: getMinuteFloorIso(),
+            createdAt: nowIso,
+            linkedPinId: String(draft.linkedPinId || '').trim(),
+            equipCode: String(draft.equipCode || '').trim(),
+            feeder: String(draft.feeder || '').trim().toUpperCase(),
+            note: String(draft.note || '').trim(),
+            lat: hasCoord ? Number(la.toFixed(6)) : null,
+            lon: hasCoord ? Number(lo.toFixed(6)) : null,
+            gpsLink: hasCoord ? `https://maps.google.com/?q=${la.toFixed(6)},${lo.toFixed(6)}` : '',
+            status: 'pending',
+            ownerGroup: savedOwnerGroup,
+            createdBy: curUser,
+            updatedBy: curUser,
+            updatedAt: nowIso
+        };
+
+        pmPlans.push(savedRecord);
+        preAckPastSlotsForPlanToday(savedRecord);
+        selectedDateIso = dateVal;
+        const [y, m] = dateVal.split('-').map(Number);
+        if (y && m) { viewYear = y; viewMonth = m - 1; }
+        currentFilterStatus = 'day';
+        await savePmPlansAndSync(true, [savedOwnerGroup]);
+        renderZonesOnCalendarEmbeddedMap();
+        return savedRecord;
+    }
+
     function deletePmPlanById(planId, closeFormAfter = false) {
         if (!planId || !canManagePmSchedule()) return;
         loadPmPlansFromStorage();
@@ -9788,7 +9857,7 @@
             e.stopPropagation();
             return closePmAiKeyModal();
         }
-        for (const hostModalId of ['peaGridSafetyModal', 'peaKytModal']) {
+        for (const hostModalId of ['peaGridSafetyModal', 'peaKytModal', 'peaScadaEngAuditModal', 'peaLinePatrolModal', 'peaShiftHandoverModal']) {
             const hEl = document.getElementById(hostModalId);
             if (hEl && !hEl.classList.contains('hidden')) return;
         }
@@ -9883,7 +9952,8 @@
         selectQuickLiveRadarState, saveQuickPmLiveRadarStatus,
         onFormLiveRadarStateChange, applyQuickLiveEtaPreset,
         appendCriticalPlacesNoteToPmForm, focusConflictPmPlanFromAlert,
-        analyzeCurrentDraftZoneConflictsPm, updatePmZoneConflictAlertUI
+        analyzeCurrentDraftZoneConflictsPm, updatePmZoneConflictAlertUI,
+        createPmPlanFromLinePatrol
     });
 
     function ensureSwitchTechTabWrapped() {

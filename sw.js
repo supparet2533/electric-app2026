@@ -12,7 +12,7 @@
 //   8) Legacy Opaque Poison Filter During Version-Upgrade Install Fallback
 //   9) Full FCM snake_case (fcm_options.link) Support & Sanitized Non-Empty Push Tag
 // ============================================================================
-const CACHE_NAME = 'pea-smart-tools-v266';
+const CACHE_NAME = 'pea-smart-tools-v267';
 const TILE_CACHE_NAME = 'pea-map-tiles-v2';
 const FONT_CACHE_NAME = 'pea-fonts-v1';
 
@@ -40,11 +40,13 @@ const APP_SHELL_ASSETS = [
     './tech-materials.js',
     './tech-jobs.js',
     './scada-phase-filter.js',
+    './scada-grid-ops-core.js',
     './scada-engine.js',
     './scada-fault-locator.js',
     './scada-tie-advisor.js',
     './scada-safety-guard.js',
     './scada-kyt-guard.js',
+    './scada-ops-suite.js',
     './pm-calendar.js',
     './pm-push.js',
     './pea-lazy-modules.js',
@@ -94,11 +96,13 @@ const REQUIRED_LOCAL_SHELL = new Set([
     './tech-materials.js',
     './tech-jobs.js',
     './scada-phase-filter.js',
+    './scada-grid-ops-core.js',
     './scada-engine.js',
     './scada-fault-locator.js',
     './scada-tie-advisor.js',
     './scada-safety-guard.js',
     './scada-kyt-guard.js',
+    './scada-ops-suite.js',
     './pm-calendar.js',
     './pm-push.js',
     './pea-lazy-modules.js',
@@ -161,6 +165,7 @@ const BYPASS_HOSTS = [
     'api.codetabs.com',
     'corsproxy.io',
     'open-meteo.com',
+    'rainviewer.com',
     'nominatim.openstreetmap.org',
     'overpass-api.de',
     'overpass.kumi.systems',
@@ -320,7 +325,7 @@ function isValidShellPayload(pathname, res, buf, destination = '') {
     if (isMainHtml || isOutageHtml || isMeterHtml || isTxLoadHtml) {
         try {
             const text = new TextDecoder('utf-8').decode(buf);
-            if (isMainHtml && !/(?:pea-idb-store|shared-core|node-balancer|main-app|duty-roster|tech-jobs|scada-phase-filter|scada-engine|scada-fault-locator|scada-tie-advisor|scada-safety-guard|scada-kyt-guard|pm-calendar|pea-lazy-modules|pea-live-voice-loader|pea-live-voice|pea-group-call)\.js/i.test(text)) {
+            if (isMainHtml && !/(?:pea-idb-store|shared-core|node-balancer|main-app|duty-roster|tech-jobs|scada-phase-filter|scada-grid-ops-core|scada-engine|scada-fault-locator|scada-tie-advisor|scada-safety-guard|scada-kyt-guard|scada-ops-suite|pm-calendar|pea-lazy-modules|pea-live-voice-loader|pea-live-voice|pea-group-call)\.js/i.test(text)) {
                 return false;
             }
             if (isOutageHtml && !text.includes('outageRadarMap')) return false;
