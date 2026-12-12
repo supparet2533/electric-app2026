@@ -561,6 +561,15 @@
                 background: linear-gradient(90deg, #f0fdfa 0%, #f8fafc 50%, #eef2ff 100%);
                 border-top: 1px solid #99f6e4;
             }
+            .pea-eng-search-input { width: 11rem; }
+            @media (min-width: 640px) { .pea-eng-search-input { width: 14rem; } }
+            .pea-patrol-split-grid > :not(:first-child) { border-top: 1px solid #fde68a; }
+            @media (min-width: 1024px) {
+                .pea-patrol-split-grid > :not(:first-child) { border-top: 0; border-left: 1px solid #fde68a; }
+            }
+            .pea-patrol-list-scroll { max-height: 38vh; }
+            .pea-patrol-thumb { width: 48px; height: 48px; }
+            .pea-patrol-popup-photo { height: 112px; }
         `;
         document.head.appendChild(st);
     }
@@ -766,7 +775,7 @@
                             <button type="button" id="peaEngAuditTabBtn-fuse" role="tab" onclick="switchScadaEngAuditTab('fuse')" class="px-3 py-1.5 rounded-lg text-xs font-bold transition whitespace-nowrap shrink-0">2. พิกัดฟิวส์ DF &amp; หม้อแปลง</button>
                         </div>
                         <div class="flex items-center gap-1.5">
-                            <input type="text" id="peaEngAuditSearchInput" oninput="onScadaEngAuditSearchInput(this.value)" placeholder="ค้นหาชื่อรหัส, วงจร, เบอร์ฟิวส์..." class="px-3 py-1.5 text-xs bg-white border border-slate-300 rounded-xl text-slate-800 w-44 sm:w-56">
+                            <input type="text" id="peaEngAuditSearchInput" oninput="onScadaEngAuditSearchInput(this.value)" placeholder="ค้นหาชื่อรหัส, วงจร, เบอร์ฟิวส์..." class="px-3 py-1.5 text-xs bg-white border border-slate-300 rounded-xl text-slate-800 pea-eng-search-input">
                             <button type="button" onclick="renderScadaEngAuditModalBody()" class="px-3 py-1.5 bg-slate-800 hover:bg-slate-700 text-white rounded-xl text-xs font-bold whitespace-nowrap shrink-0">สแกนใหม่</button>
                         </div>
                     </div>
@@ -1210,7 +1219,7 @@
                     </div>
                     <button type="button" aria-label="ปิดหน้าต่างลาดตระเวนสาย" onclick="closeLinePatrolModal()" class="pea-ops-close-btn text-xl font-bold leading-none shrink-0">&times;</button>
                 </div>
-                <div class="grid grid-cols-1 lg:grid-cols-12 flex-1 overflow-y-auto divide-y lg:divide-y-0 lg:divide-x divide-amber-200 text-xs">
+                <div class="pea-patrol-split-grid grid grid-cols-1 lg:grid-cols-12 flex-1 overflow-y-auto text-xs">
                     <div class="pea-patrol-form-pane lg:col-span-5 p-4 space-y-3">
                         <div class="flex items-center justify-between gap-2">
                             <span id="peaPatrolFormHeading" class="font-extrabold text-amber-950 text-xs">บันทึกหมุดจุดเสี่ยงใหม่</span>
@@ -1304,7 +1313,7 @@
                                 <span id="peaPatrolListCountLabel" class="pea-ops-num font-semibold text-slate-700">รายการจุดเสี่ยง 0 จุด</span>
                                 <button type="button" onclick="selectAllVisiblePatrolDefects()" class="text-indigo-700 hover:underline font-extrabold whitespace-nowrap">เลือกทั้งหมดในหน้านี้</button>
                             </div>
-                            <div id="peaPatrolDefectsListBox" class="space-y-2 max-h-[38vh] overflow-y-auto pr-0.5"></div>
+                            <div id="peaPatrolDefectsListBox" class="pea-patrol-list-scroll space-y-2 overflow-y-auto pr-0.5"></div>
                         </div>
 
                         <div class="pea-patrol-pm-box p-3.5 rounded-xl space-y-2.5">
@@ -1663,7 +1672,7 @@
 
         if (list.length === 0) {
             box.innerHTML = `
-                <div class="p-6 text-center rounded-xl border border-amber-200/80 bg-gradient-to-b from-amber-50/50 to-orange-50/30 text-amber-900/80 space-y-1">
+                <div class="p-6 text-center rounded-xl border border-amber-200 bg-amber-50 text-amber-900 space-y-1">
                     <div class="font-extrabold text-amber-950">ยังไม่มีหมุดจุดเสี่ยงในตัวกรองนี้</div>
                     <div class="text-[11px]">กรอกข้อมูลด้านบน/ซ้าย หรือกด "แตะเลือกบนผัง" เพื่อปักหมุดกิ่งไม้ใกล้สาย ลูกถ้วยบิ่น รังนก หรือจุดร้อนผิดปกติ</div>
                 </div>
@@ -1677,13 +1686,13 @@
             const urgText = d.urgency === 'critical' ? 'ด่วนมาก' : (d.urgency === 'medium' ? 'ปานกลาง' : 'เฝ้าระวัง');
             const urgColor = d.urgency === 'critical' ? 'text-rose-700' : (d.urgency === 'medium' ? 'text-amber-800' : 'text-sky-800');
             const cardTone = checked
-                ? 'border-indigo-400 bg-indigo-50/75'
+                ? 'border-indigo-400 bg-indigo-50'
                 : (d.urgency === 'critical'
-                    ? 'border-rose-200 bg-rose-50/55'
-                    : (d.urgency === 'medium' ? 'border-amber-200 bg-amber-50/50' : 'border-sky-200 bg-sky-50/50'));
+                    ? 'border-rose-200 bg-rose-50'
+                    : (d.urgency === 'medium' ? 'border-amber-200 bg-amber-50' : 'border-sky-200 bg-sky-50'));
             const sId = escJsAttr(d.id);
             const thumb = d.photoDataUrl
-                ? `<img src="${d.photoDataUrl}" alt="${escHtml(tMeta.labelTh)}" referrerPolicy="no-referrer" class="w-12 h-12 rounded-lg object-cover border border-amber-200 shrink-0">`
+                ? `<img src="${d.photoDataUrl}" alt="${escHtml(tMeta.labelTh)}" referrerPolicy="no-referrer" class="pea-patrol-thumb rounded-lg object-cover border border-amber-200 shrink-0">`
                 : '';
             return `
                 <div class="p-2.5 rounded-xl border ${cardTone} flex items-start gap-2.5 transition">
@@ -1701,7 +1710,7 @@
                         ${d.note ? `<div class="text-[11px] text-slate-800 break-words">${escHtml(d.note)}</div>` : ''}
                     </div>
                     <div class="flex flex-col gap-1 shrink-0">
-                        <button type="button" onclick="flyToScadaAuditTarget(${Number(d.lat)}, ${Number(d.lon)}, '${escJsAttr(d.linkedPinId || '')}')" class="px-2.5 py-1 bg-sky-100 hover:bg-sky-200 text-sky-900 border border-sky-200 rounded-lg font-bold text-[10.5px] whitespace-nowrap transition">ดูจุด</button>
+                        <button type="button" onclick="flyToScadaAuditTarget(${Number(d.lat)}, ${Number(d.lon)}, '${escJsAttr(d.linkedPinId || '')}')" class="px-2.5 py-1 bg-sky-50 hover:bg-sky-100 text-sky-900 border border-sky-200 rounded-lg font-bold text-[10.5px] whitespace-nowrap transition">ดูจุด</button>
                         ${!isViewerReadOnly() ? `<button type="button" onclick="deletePatrolDefect('${sId}')" class="px-2.5 py-1 bg-rose-100 hover:bg-rose-200 text-rose-800 border border-rose-200 rounded-lg font-bold text-[10.5px] whitespace-nowrap transition">ลบ</button>` : ''}
                     </div>
                 </div>
@@ -1877,7 +1886,7 @@
                     <div class="font-extrabold text-slate-900">${escHtml(tMeta.labelTh)}</div>
                     <div class="text-[11px] text-slate-600 pea-ops-num">${d.feeder ? `วงจร ${escHtml(d.feeder)} · ` : ''}${d.poleOrEquip ? `${escHtml(d.poleOrEquip)} · ` : ''}${d.tempC ? `${Number(d.tempC)}°C` : ''}</div>
                     ${d.note ? `<div class="text-[11px] text-slate-700">${escHtml(d.note)}</div>` : ''}
-                    ${d.photoDataUrl ? `<img src="${d.photoDataUrl}" alt="${escHtml(tMeta.labelTh)}" referrerPolicy="no-referrer" class="w-full h-28 object-cover rounded-lg border border-slate-200">` : ''}
+                    ${d.photoDataUrl ? `<img src="${d.photoDataUrl}" alt="${escHtml(tMeta.labelTh)}" referrerPolicy="no-referrer" class="pea-patrol-popup-photo w-full object-cover rounded-lg border border-slate-200">` : ''}
                     <div class="pt-1 flex gap-1.5">
                         <button type="button" onclick="openLinePatrolAndSelect('${sId}')" class="flex-1 py-1.5 px-2 bg-indigo-600 text-white rounded-lg font-extrabold text-[10.5px]">จัดเข้าแผนดับไฟ PM</button>
                     </div>
@@ -2153,11 +2162,18 @@
         document.getElementById('peaShiftHandoverModal')?.classList.add('hidden');
     }
 
-    function detectCurrentShiftName() {
-        const bkkHour = new Date(Date.now() + 7 * 3600 * 1000).getUTCHours();
-        if (bkkHour >= 8 && bkkHour < 16) return 'กะเช้า (08:00 - 16:00 น.)';
-        if (bkkHour >= 16 && bkkHour < 24) return 'กะบ่าย (16:00 - 24:00 น.)';
-        return 'กะดึก (00:00 - 08:00 น.)';
+    const SHIFT_HANDOVER_SLOTS = [
+        'กะดึก (00:30 - 08:30 น.)',
+        'กะเช้า (08:30 - 16:30 น.)',
+        'กะบ่าย (16:30 - 00:30 น.)'
+    ];
+
+    function detectCurrentShiftName(nowMs = Date.now()) {
+        const bkk = new Date(nowMs + 7 * 3600 * 1000);
+        const totalMin = (bkk.getUTCHours() * 60) + bkk.getUTCMinutes();
+        if (totalMin >= 30 && totalMin < 510) return SHIFT_HANDOVER_SLOTS[0];
+        if (totalMin >= 510 && totalMin < 990) return SHIFT_HANDOVER_SLOTS[1];
+        return SHIFT_HANDOVER_SLOTS[2];
     }
 
     function buildAutoHandoverSummaryText(gridAbnormal) {
@@ -2335,7 +2351,7 @@
                     <div class="text-lg font-extrabold mt-0.5 ${ab.abnormalSwitches.length > 0 ? 'text-amber-700' : 'text-teal-700'}">${ab.abnormalSwitches.length} จุด</div>
                 </div>
                 <div class="p-3 rounded-xl border ${ab.trippedDevices.length > 0 ? 'bg-orange-50 border-orange-300' : 'bg-sky-50 border-sky-200'}">
-                    <div class="text-[11px] font-bold ${ab.trippedDevices.length > 0 ? 'text-orange-950' : 'text-sky-900'}">อุปกรณ์ทริป/ฟิวส์ขาดค้าง</div>
+                    <div class="text-[11px] font-bold ${ab.trippedDevices.length > 0 ? 'text-orange-900' : 'text-sky-900'}">อุปกรณ์ทริป/ฟิวส์ขาดค้าง</div>
                     <div class="text-lg font-extrabold mt-0.5 ${ab.trippedDevices.length > 0 ? 'text-orange-700' : 'text-sky-800'}">${ab.trippedDevices.length} จุด</div>
                 </div>
                 <div class="p-3 rounded-xl border ${ab.pendingJobs.length > 0 ? 'bg-indigo-50 border-indigo-200' : 'bg-purple-50 border-purple-200'}">
@@ -2377,10 +2393,10 @@
             abnormalCards.push(`
                 <div class="p-2.5 rounded-xl border border-orange-300 bg-orange-50 flex items-center justify-between gap-2">
                     <div>
-                        <div class="font-extrabold text-orange-950">ทริป/ฟิวส์ขาดค้าง · ${escHtml(tr.name)} (${escHtml(tr.feeder)})</div>
+                        <div class="font-extrabold text-orange-900">ทริป/ฟิวส์ขาดค้าง · ${escHtml(tr.name)} (${escHtml(tr.feeder)})</div>
                         <div class="text-[11px] text-orange-900">อัปเดตล่าสุดโดย ${escHtml(tr.swBy)} · ${escHtml(tr.swAt)}</div>
                     </div>
-                    ${hasMap ? `<button type="button" onclick="flyToScadaAuditTarget(${Number(tr.lat)}, ${Number(tr.lon)}, '${escJsAttr(tr.pinId)}')" class="px-2.5 py-1 bg-white hover:bg-orange-100 text-orange-950 border border-orange-300 rounded-lg font-bold text-[11px] whitespace-nowrap shrink-0 transition">ดูจุด</button>` : ''}
+                    ${hasMap ? `<button type="button" onclick="flyToScadaAuditTarget(${Number(tr.lat)}, ${Number(tr.lon)}, '${escJsAttr(tr.pinId)}')" class="px-2.5 py-1 bg-white hover:bg-orange-100 text-orange-900 border border-orange-300 rounded-lg font-bold text-[11px] whitespace-nowrap shrink-0 transition">ดูจุด</button>` : ''}
                 </div>
             `);
         });
@@ -2421,7 +2437,7 @@
                 <div class="flex flex-wrap items-center justify-between gap-2">
                     <span class="font-extrabold text-teal-950">ลงบันทึกส่งมอบกะใหม่</span>
                     <select id="peaHandoverShiftSelect" aria-label="เลือกรอบกะส่งมอบงาน" class="px-2.5 py-1.5 rounded-lg border border-teal-300 bg-white font-bold text-teal-950 text-xs">
-                        ${['กะเช้า (08:00 - 16:00 น.)', 'กะบ่าย (16:00 - 24:00 น.)', 'กะดึก (00:00 - 08:00 น.)'].map((sh) => `<option value="${sh}" ${sh === defaultShift ? 'selected' : ''}>${sh}</option>`).join('')}
+                        ${SHIFT_HANDOVER_SLOTS.map((sh) => `<option value="${sh}" ${sh === defaultShift ? 'selected' : ''}>${sh}</option>`).join('')}
                     </select>
                 </div>
                 <textarea id="peaHandoverNoteTextarea" rows="3" class="w-full p-2.5 rounded-xl border border-teal-300 bg-white text-slate-800 leading-relaxed">${escHtml(autoSummary)}</textarea>

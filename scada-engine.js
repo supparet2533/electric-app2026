@@ -172,6 +172,16 @@
     let paletteCtx = { mode: 'toolbar', fromPinId: null, edgeIdx: null, scope: 'connected' };
     let tempPickedHex = localStorage.getItem('elec_scada_last_color') || '#10b981';
 
+    const VALID_SAVED_CABLE_KEYS = new Set([
+        'SAC185', 'AAC185', 'SAC120', 'SAC95', 'AAC95', 'SAC50', 'AAC50', 'SAC35', 'UG240',
+        'AAC400', 'ACSR380', 'ACSR240', 'UG400_115', '__CUSTOM__'
+    ]);
+    const savedRawCableKey = String(localStorage.getItem('elec_scada_last_cable_key') || 'SAC185').trim();
+    const initActiveCableKey = VALID_SAVED_CABLE_KEYS.has(savedRawCableKey) ? savedRawCableKey : 'SAC185';
+    const initLineStyle = initActiveCableKey === '__CUSTOM__'
+        ? (localStorage.getItem('elec_scada_last_line_style') === 'ug' ? 'ug' : 'oh')
+        : ((initActiveCableKey === 'UG240' || initActiveCableKey === 'UG400_115') ? 'ug' : 'oh');
+
     const scadaSettings = {
         showLines: true,
         lineWeight: parseFloat(localStorage.getItem('elec_scada_line_weight') || '1.8') || 1.8,
@@ -181,12 +191,12 @@
         jumperScale: parseFloat(localStorage.getItem('elec_scada_jumper_scale') || '1.0') || 1.0,
         drawActive: false,
         routeMode: localStorage.getItem('elec_scada_draw_mode') || 'road',
-        lineStyle: 'oh',
+        lineStyle: initLineStyle,
         sideOffset: parseInt(localStorage.getItem('elec_scada_side_offset') || '0', 10) || 0,
         activeFeeder: localStorage.getItem('elec_scada_last_feeder') || 'F1',
         activeColor: localStorage.getItem('elec_scada_last_color') || '#10b981',
-        activeSpec: localStorage.getItem('elec_scada_last_spec') || '185 SAC',
-        activeCableKey: localStorage.getItem('elec_scada_last_cable_key') || 'SAC185',
+        activeSpec: localStorage.getItem('elec_scada_last_spec') ?? '185 SAC',
+        activeCableKey: initActiveCableKey,
         activePhases: 'ABC',
         fromPinId: null,
         tempWaypoints: []
@@ -230,10 +240,11 @@
         return SCADA_CONDUCTOR_QUICK_OPTIONS.find(o => o.code === code)?.specLabel || '';
     }
     function isCustomSpecActiveScada() {
+        if (scadaSettings.activeCableKey === '__CUSTOM__') return true;
         const curSpec = String(scadaSettings.activeSpec || '').trim();
         if (!curSpec) return false;
         const stdLbl = getConductorSpecLabelScada(scadaSettings.activeCableKey);
-        return scadaSettings.activeCableKey === '__CUSTOM__' || (Boolean(stdLbl) && curSpec.toUpperCase() !== stdLbl.toUpperCase() && normConductorCodeScada(curSpec, scadaSettings.lineStyle === 'ug') !== scadaSettings.activeCableKey);
+        return Boolean(stdLbl) && curSpec.toUpperCase() !== stdLbl.toUpperCase() && normConductorCodeScada(curSpec, scadaSettings.lineStyle === 'ug') !== scadaSettings.activeCableKey;
     }
 
     const SCADA_PHASE_OPTIONS = ['ABC', 'A', 'B', 'C', 'AB', 'BC', 'AC'];
@@ -1024,6 +1035,9 @@
             .scada-tb-cat-card[data-scada-cat-card="edit"] .scada-tb-cat-title { color: #fde68a; }
             .scada-tb-cat-card[data-scada-cat-card="display"] .scada-tb-cat-title { color: #bae6fd; }
             .scada-tb-slot button, .scada-tb-slot select, .scada-tb-slot span { white-space: nowrap; flex-shrink: 0; font-variant-numeric: tabular-nums; }
+            .scada-draw-fields-grid { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 0.375rem; }
+            @media (min-width: 640px) { .scada-draw-fields-grid { grid-template-columns: repeat(3, minmax(0, 1fr)); } }
+            @media (min-width: 1024px) { .scada-draw-fields-grid { grid-template-columns: repeat(6, minmax(0, 1fr)); } }
         `;
         document.head.appendChild(st);
     }
@@ -4921,7 +4935,7 @@
                 }).join('');
                 const cable115BtnsHtml = SCADA_CONDUCTOR_QUICK_OPTIONS.filter(o => o.voltageKv === 115).map(opt => {
                     const isSel = opt.code === edgeCbCode;
-                    return `<button type="button" onclick="setScadaEdgeCable('${sFromId}', ${edgeIdx}, '${opt.code}')" class="py-1 px-1 rounded-md font-extrabold text-[9.5px] transition ${isSel ? 'bg-violet-700 text-white border-2 border-slate-900 shadow-sm' : 'bg-violet-50/70 text-violet-950 border border-violet-200 hover:bg-violet-100'}">${escapeHtmlStr(opt.shortBtn)}</button>`;
+                    return `<button type="button" onclick="setScadaEdgeCable('${sFromId}', ${edgeIdx}, '${opt.code}')" class="py-1 px-1 rounded-md font-extrabold text-[9.5px] transition ${isSel ? 'bg-violet-600 text-white border-2 border-slate-900 shadow-sm' : 'bg-violet-50 text-violet-950 border border-violet-200 hover:bg-violet-100'}">${escapeHtmlStr(opt.shortBtn)}</button>`;
                 }).join('');
                 const cablePropagateBtn = (!edge._ttapTrunk && edgeCbCode)
                     ? `<button type="button" onclick="applyScadaLateralBranchCable('${sFromId}', ${edgeIdx}, '${edgeCbCode}')" class="w-full mt-1 py-1 px-2 rounded-lg bg-teal-700 hover:bg-teal-800 text-white font-extrabold text-[10px] shadow-sm">📏 ตั้งขนาด "${escapeHtmlStr(getConductorSpecLabelScada(edgeCbCode))}" ทั้งซอยกิ่งแยกปลายสายนี้</button>`
@@ -5185,7 +5199,7 @@
                         `</div>` +
                     `</div>` +
                 `</div>` +
-                `<div id="scadaDrawActivePanel" class="hidden pt-2 border-t border-slate-700 space-y-2"><div class="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-6 gap-1.5"><input type="text" id="scadaActiveFeederInput" value="${escapeHtmlStr(scadaSettings.activeFeeder)}" oninput="onScadaActiveFeederInput(this.value)" placeholder="วงจร เช่น BNG6" class="px-2.5 py-1.5 rounded-lg bg-slate-800 text-amber-300 border border-slate-600 text-xs font-bold uppercase"><select id="scadaActiveCableKeySelect" aria-label="เลือกขนาดสายไฟ 22kV หรือ 115kV สำหรับวาดใหม่" onchange="onScadaActiveCableChange(this.value)" class="px-2 py-1.5 rounded-lg bg-slate-800 text-teal-300 border border-teal-500/50 text-[11px] font-extrabold"><optgroup label="⚡ ระบบจำหน่าย 22 kV (กฟภ.)">${SCADA_CONDUCTOR_QUICK_OPTIONS.filter(o => o.voltageKv !== 115).map(o => `<option value="${o.code}" ${!isCustomSpecActiveScada() && scadaSettings.activeCableKey === o.code ? 'selected' : ''}>${escapeHtmlStr(o.dropdownLabel)}</option>`).join('')}</optgroup><optgroup label="🗼 ระบบสายส่ง 115 kV (กฟภ.)">${SCADA_CONDUCTOR_QUICK_OPTIONS.filter(o => o.voltageKv === 115).map(o => `<option value="${o.code}" ${!isCustomSpecActiveScada() && scadaSettings.activeCableKey === o.code ? 'selected' : ''}>${escapeHtmlStr(o.dropdownLabel)}</option>`).join('')}</optgroup><optgroup label="✏️ กำหนดเอง"><option value="__CUSTOM__" ${isCustomSpecActiveScada() ? 'selected' : ''}>✏️ ระบุขนาด/ป้ายสายเอง...</option></optgroup></select><select id="scadaActivePhaseSelect" aria-label="ระบุเฟสสายไฟสำหรับวาดใหม่" onchange="onScadaActivePhaseChange(this.value)" class="px-2 py-1.5 rounded-lg bg-slate-800 text-indigo-200 border border-indigo-500/50 text-[11px] font-extrabold"><option value="ABC" ${scadaSettings.activePhases === 'ABC' ? 'selected' : ''}>⚡ 3 เฟส (ABC)</option><option value="A" ${scadaSettings.activePhases === 'A' ? 'selected' : ''}>🔴 1 เฟส (A)</option><option value="B" ${scadaSettings.activePhases === 'B' ? 'selected' : ''}>🟡 1 เฟส (B)</option><option value="C" ${scadaSettings.activePhases === 'C' ? 'selected' : ''}>🔵 1 เฟส (C)</option><option value="AB" ${scadaSettings.activePhases === 'AB' ? 'selected' : ''}>🟠 2 เฟส (AB)</option><option value="BC" ${scadaSettings.activePhases === 'BC' ? 'selected' : ''}>🟢 2 เฟส (BC)</option><option value="AC" ${scadaSettings.activePhases === 'AC' ? 'selected' : ''}>🟣 2 เฟส (AC)</option></select><select id="scadaActiveStyleSelect" onchange="onScadaActiveStyleChange(this.value)" class="px-2 py-1.5 rounded-lg bg-slate-800 text-white border border-slate-600 text-[11px] font-bold"><option value="oh" ${scadaSettings.lineStyle !== 'ug' ? 'selected' : ''}>⎯ สายอากาศ (OH)</option><option value="ug" ${scadaSettings.lineStyle === 'ug' ? 'selected' : ''}>╍ เคเบิลใต้ดิน (UG.)</option></select><select id="scadaActiveRouteModeSelect" onchange="onScadaRouteModeChange(this.value)" class="px-2 py-1.5 rounded-lg bg-slate-800 text-sky-300 border border-slate-600 text-[11px] font-bold"><option value="road" ${scadaSettings.routeMode === 'road' ? 'selected' : ''}>🛣️ เกาะถนน (สวนเลนได้)</option><option value="cad" ${scadaSettings.routeMode === 'cad' ? 'selected' : ''}>📐 เส้นตรง / ดัดมุม CAD</option></select><select id="scadaActiveSideSelect" onchange="onScadaSideOffsetChange(this.value)" class="px-2 py-1.5 rounded-lg bg-slate-800 text-emerald-300 border border-slate-600 text-[11px] font-bold"><option value="0" ${scadaSettings.sideOffset === 0 ? 'selected' : ''}>↕️ แนวกลางถนน</option><option value="-1" ${scadaSettings.sideOffset === -1 ? 'selected' : ''}>⬅️ ฝั่งซ้ายถนน</option><option value="1" ${scadaSettings.sideOffset === 1 ? 'selected' : ''}>➡️ ฝั่งขวาถนน</option></select></div><div id="scadaCustomSpecRow" class="${isCustomSpecActiveScada() ? '' : 'hidden '}flex items-center gap-2 bg-slate-800/80 px-2.5 py-1.5 rounded-lg border border-teal-500/40"><span class="text-[11px] font-bold text-teal-300 whitespace-nowrap shrink-0">✏️ ป้าย/ขนาดสายกำหนดเอง:</span><input type="text" id="scadaActiveSpecInput" value="${escapeHtmlStr(isCustomSpecActiveScada() ? scadaSettings.activeSpec : '')}" oninput="onScadaActiveSpecInput(this.value)" placeholder="เช่น 400 AAAC 115kV, 795 MCM หรือชื่อช่วงสาย..." class="flex-1 min-w-0 px-2.5 py-1 rounded bg-slate-900 text-white border border-slate-600 text-xs"></div><div class="bg-slate-800/90 px-2.5 py-2 rounded-xl border border-slate-700 space-y-2"><div id="scadaQuickColorRowWrap" class="flex items-center gap-1.5 flex-wrap w-full pb-1.5 border-b border-slate-700/80"></div><div class="flex flex-wrap items-center justify-between gap-2"><div id="scadaDrawStatusHint" class="text-[11px] font-bold text-amber-300 truncate">👆 จิ้มหมุดต้นทาง เพื่อเริ่มลากสายไฟ</div><div class="flex items-center gap-1"><button type="button" id="btnToolbarUndoOnePoint" onclick="undoScadaDrawOnePoint()">↩️ ย้อนกลับ (0)</button><button type="button" id="btnToolbarRedoOnePoint" onclick="redoScadaDrawOnePoint()" class="hidden bg-slate-700 text-white px-2 py-1 rounded-lg text-[10px] font-bold">↪️</button><button type="button" onclick="resetScadaDrawSource()" class="bg-sky-600 text-white px-2 py-1 rounded-lg text-[10px] font-bold">✂️ จุดแยกใหม่</button></div></div></div></div><div id="scadaMoveWirePanel" class="hidden pt-2 border-t border-slate-700 space-y-2"><div class="flex flex-wrap items-center justify-between gap-1.5"><div class="flex flex-wrap items-center gap-1"><button type="button" id="btnWireSubMode-grip" onclick="setScadaWireMoveSubMode('grip')">👆 ดึงดัดสาย</button><button type="button" id="btnWireSubMode-shift" onclick="setScadaWireMoveSubMode('shift')">↔️ เลื่อนทั้งเส้น</button><button type="button" id="btnWireSubMode-delete_vertex" onclick="setScadaWireMoveSubMode('delete_vertex')">🗑️ แตะลบมุม</button></div><div class="flex flex-wrap items-center gap-1"><button type="button" id="btnWireOrthoToggle" onclick="toggleScadaWireOrthoSnap()">📐 มุมฉาก: ปิด</button><button type="button" onclick="straightenSelectedWire()" class="px-2 py-1 rounded-lg text-[10px] font-bold bg-amber-500/20 text-amber-300 border border-amber-400/40">📏 ดึงตึง</button><button type="button" id="btnWireUndoMove" onclick="undoScadaWireMove()" class="px-2 py-1 rounded-lg text-[10px] font-bold bg-slate-700 text-white">↩️ ย้อนกลับ (0)</button></div></div><div id="scadaMoveWireHintText" class="text-[11px] font-bold text-cyan-300 bg-slate-800/90 px-2.5 py-1.5 rounded-xl border border-slate-700"></div></div><div id="scadaMovePinPanel" class="hidden pt-2 border-t border-slate-700 space-y-2"><div class="flex flex-wrap items-center justify-between gap-1.5"><div class="flex flex-wrap items-center gap-1"><button type="button" id="btnPinMoveSnapToggle" onclick="togglePinMoveWireSnap()">🧲 ดูดเข้าสายไฟ: เปิด</button><button type="button" id="btnPinMoveTapPlaceToggle" onclick="togglePinMoveTapToPlace()">🎯 แตะแมพเพื่อวาง: ปิด</button></div><div class="flex flex-wrap items-center gap-1"><button type="button" onclick="openSelectedPinModalFromMoveBar()" class="px-2 py-1 rounded-lg text-[10px] font-bold bg-amber-500/20 text-amber-300 border border-amber-400/40">⌨️ แก้พิกัดตัวเลข</button><button type="button" id="btnPinMoveUndo" onclick="undoScadaPinMove()" class="px-2 py-1 rounded-lg text-[10px] font-bold bg-slate-700 text-white">↩️ ย้อนกลับ (0)</button></div></div><div id="scadaMovePinHintText" class="text-[11px] font-bold text-teal-300 bg-slate-800/90 px-2.5 py-1.5 rounded-xl border border-slate-700"></div></div>`;
+                `<div id="scadaDrawActivePanel" class="hidden pt-2 border-t border-slate-700 space-y-2"><div class="scada-draw-fields-grid"><input type="text" id="scadaActiveFeederInput" value="${escapeHtmlStr(scadaSettings.activeFeeder)}" oninput="onScadaActiveFeederInput(this.value)" placeholder="วงจร เช่น BNG6" class="px-2.5 py-1.5 rounded-lg bg-slate-800 text-amber-300 border border-slate-600 text-xs font-bold uppercase"><select id="scadaActiveCableKeySelect" aria-label="เลือกขนาดสายไฟ 22kV หรือ 115kV สำหรับวาดใหม่" onchange="onScadaActiveCableChange(this.value)" class="px-2 py-1.5 rounded-lg bg-slate-800 text-teal-300 border border-teal-500/50 text-[11px] font-extrabold"><optgroup label="⚡ ระบบจำหน่าย 22 kV (กฟภ.)">${SCADA_CONDUCTOR_QUICK_OPTIONS.filter(o => o.voltageKv !== 115).map(o => `<option value="${o.code}" ${!isCustomSpecActiveScada() && scadaSettings.activeCableKey === o.code ? 'selected' : ''}>${escapeHtmlStr(o.dropdownLabel)}</option>`).join('')}</optgroup><optgroup label="🗼 ระบบสายส่ง 115 kV (กฟภ.)">${SCADA_CONDUCTOR_QUICK_OPTIONS.filter(o => o.voltageKv === 115).map(o => `<option value="${o.code}" ${!isCustomSpecActiveScada() && scadaSettings.activeCableKey === o.code ? 'selected' : ''}>${escapeHtmlStr(o.dropdownLabel)}</option>`).join('')}</optgroup><optgroup label="✏️ กำหนดเอง"><option value="__CUSTOM__" ${isCustomSpecActiveScada() ? 'selected' : ''}>✏️ ระบุขนาด/ป้ายสายเอง...</option></optgroup></select><select id="scadaActivePhaseSelect" aria-label="ระบุเฟสสายไฟสำหรับวาดใหม่" onchange="onScadaActivePhaseChange(this.value)" class="px-2 py-1.5 rounded-lg bg-slate-800 text-indigo-200 border border-indigo-500/50 text-[11px] font-extrabold"><option value="ABC" ${scadaSettings.activePhases === 'ABC' ? 'selected' : ''}>⚡ 3 เฟส (ABC)</option><option value="A" ${scadaSettings.activePhases === 'A' ? 'selected' : ''}>🔴 1 เฟส (A)</option><option value="B" ${scadaSettings.activePhases === 'B' ? 'selected' : ''}>🟡 1 เฟส (B)</option><option value="C" ${scadaSettings.activePhases === 'C' ? 'selected' : ''}>🔵 1 เฟส (C)</option><option value="AB" ${scadaSettings.activePhases === 'AB' ? 'selected' : ''}>🟠 2 เฟส (AB)</option><option value="BC" ${scadaSettings.activePhases === 'BC' ? 'selected' : ''}>🟢 2 เฟส (BC)</option><option value="AC" ${scadaSettings.activePhases === 'AC' ? 'selected' : ''}>🟣 2 เฟส (AC)</option></select><select id="scadaActiveStyleSelect" onchange="onScadaActiveStyleChange(this.value)" class="px-2 py-1.5 rounded-lg bg-slate-800 text-white border border-slate-600 text-[11px] font-bold"><option value="oh" ${scadaSettings.lineStyle !== 'ug' ? 'selected' : ''}>⎯ สายอากาศ (OH)</option><option value="ug" ${scadaSettings.lineStyle === 'ug' ? 'selected' : ''}>╍ เคเบิลใต้ดิน (UG.)</option></select><select id="scadaActiveRouteModeSelect" onchange="onScadaRouteModeChange(this.value)" class="px-2 py-1.5 rounded-lg bg-slate-800 text-sky-300 border border-slate-600 text-[11px] font-bold"><option value="road" ${scadaSettings.routeMode === 'road' ? 'selected' : ''}>🛣️ เกาะถนน (สวนเลนได้)</option><option value="cad" ${scadaSettings.routeMode === 'cad' ? 'selected' : ''}>📐 เส้นตรง / ดัดมุม CAD</option></select><select id="scadaActiveSideSelect" onchange="onScadaSideOffsetChange(this.value)" class="px-2 py-1.5 rounded-lg bg-slate-800 text-emerald-300 border border-slate-600 text-[11px] font-bold"><option value="0" ${scadaSettings.sideOffset === 0 ? 'selected' : ''}>↕️ แนวกลางถนน</option><option value="-1" ${scadaSettings.sideOffset === -1 ? 'selected' : ''}>⬅️ ฝั่งซ้ายถนน</option><option value="1" ${scadaSettings.sideOffset === 1 ? 'selected' : ''}>➡️ ฝั่งขวาถนน</option></select></div><div id="scadaCustomSpecRow" class="${isCustomSpecActiveScada() ? '' : 'hidden '}flex items-center gap-2 bg-slate-800/90 px-2.5 py-1.5 rounded-lg border border-teal-500/40"><span class="text-[11px] font-bold text-teal-300 whitespace-nowrap shrink-0">✏️ ป้าย/ขนาดสายกำหนดเอง:</span><input type="text" id="scadaActiveSpecInput" value="${escapeHtmlStr(isCustomSpecActiveScada() ? scadaSettings.activeSpec : '')}" oninput="onScadaActiveSpecInput(this.value)" placeholder="เช่น 400 AAAC 115kV, 795 MCM หรือชื่อช่วงสาย..." class="flex-1 min-w-0 px-2.5 py-1 rounded bg-slate-900 text-white border border-slate-600 text-xs"></div><div class="bg-slate-800/90 px-2.5 py-2 rounded-xl border border-slate-700 space-y-2"><div id="scadaQuickColorRowWrap" class="flex items-center gap-1.5 flex-wrap w-full pb-1.5 border-b border-slate-700/80"></div><div class="flex flex-wrap items-center justify-between gap-2"><div id="scadaDrawStatusHint" class="text-[11px] font-bold text-amber-300 truncate">👆 จิ้มหมุดต้นทาง เพื่อเริ่มลากสายไฟ</div><div class="flex items-center gap-1"><button type="button" id="btnToolbarUndoOnePoint" onclick="undoScadaDrawOnePoint()">↩️ ย้อนกลับ (0)</button><button type="button" id="btnToolbarRedoOnePoint" onclick="redoScadaDrawOnePoint()" class="hidden bg-slate-700 text-white px-2 py-1 rounded-lg text-[10px] font-bold">↪️</button><button type="button" onclick="resetScadaDrawSource()" class="bg-sky-600 text-white px-2 py-1 rounded-lg text-[10px] font-bold">✂️ จุดแยกใหม่</button></div></div></div></div><div id="scadaMoveWirePanel" class="hidden pt-2 border-t border-slate-700 space-y-2"><div class="flex flex-wrap items-center justify-between gap-1.5"><div class="flex flex-wrap items-center gap-1"><button type="button" id="btnWireSubMode-grip" onclick="setScadaWireMoveSubMode('grip')">👆 ดึงดัดสาย</button><button type="button" id="btnWireSubMode-shift" onclick="setScadaWireMoveSubMode('shift')">↔️ เลื่อนทั้งเส้น</button><button type="button" id="btnWireSubMode-delete_vertex" onclick="setScadaWireMoveSubMode('delete_vertex')">🗑️ แตะลบมุม</button></div><div class="flex flex-wrap items-center gap-1"><button type="button" id="btnWireOrthoToggle" onclick="toggleScadaWireOrthoSnap()">📐 มุมฉาก: ปิด</button><button type="button" onclick="straightenSelectedWire()" class="px-2 py-1 rounded-lg text-[10px] font-bold bg-amber-500/20 text-amber-300 border border-amber-400/40">📏 ดึงตึง</button><button type="button" id="btnWireUndoMove" onclick="undoScadaWireMove()" class="px-2 py-1 rounded-lg text-[10px] font-bold bg-slate-700 text-white">↩️ ย้อนกลับ (0)</button></div></div><div id="scadaMoveWireHintText" class="text-[11px] font-bold text-cyan-300 bg-slate-800/90 px-2.5 py-1.5 rounded-xl border border-slate-700"></div></div><div id="scadaMovePinPanel" class="hidden pt-2 border-t border-slate-700 space-y-2"><div class="flex flex-wrap items-center justify-between gap-1.5"><div class="flex flex-wrap items-center gap-1"><button type="button" id="btnPinMoveSnapToggle" onclick="togglePinMoveWireSnap()">🧲 ดูดเข้าสายไฟ: เปิด</button><button type="button" id="btnPinMoveTapPlaceToggle" onclick="togglePinMoveTapToPlace()">🎯 แตะแมพเพื่อวาง: ปิด</button></div><div class="flex flex-wrap items-center gap-1"><button type="button" onclick="openSelectedPinModalFromMoveBar()" class="px-2 py-1 rounded-lg text-[10px] font-bold bg-amber-500/20 text-amber-300 border border-amber-400/40">⌨️ แก้พิกัดตัวเลข</button><button type="button" id="btnPinMoveUndo" onclick="undoScadaPinMove()" class="px-2 py-1 rounded-lg text-[10px] font-bold bg-slate-700 text-white">↩️ ย้อนกลับ (0)</button></div></div><div id="scadaMovePinHintText" class="text-[11px] font-bold text-teal-300 bg-slate-800/90 px-2.5 py-1.5 rounded-xl border border-slate-700"></div></div>`;
             mapBox.insertBefore(bar, mapBox.firstChild);
             renderQuickToolbarColorButtons(scadaSettings.activeColor); updateToolbarToggleButtonsUI(); updateMovePanelButtonsUI(); updatePinMoveToolbarUI(); updateDrawUndoButtonsUI();
             organizeScadaToolbarCategories();
@@ -5213,9 +5227,14 @@
         const spInp = document.getElementById('scadaActiveSpecInput');
         if (v === '__CUSTOM__') {
             scadaSettings.activeCableKey = '__CUSTOM__';
+            localStorage.setItem('elec_scada_last_cable_key', '__CUSTOM__');
             customRow?.classList.remove('hidden');
+            if (isPureCableSpecLabelScada(scadaSettings.activeSpec)) {
+                scadaSettings.activeSpec = '';
+                localStorage.setItem('elec_scada_last_spec', '');
+            }
             if (spInp) {
-                if (isPureCableSpecLabelScada(spInp.value)) spInp.value = '';
+                spInp.value = scadaSettings.activeSpec || '';
                 spInp.focus();
             }
             updateDrawHintText();
@@ -5233,6 +5252,7 @@
         }
         const nextStyle = isUgConductorScada(code) ? 'ug' : 'oh';
         scadaSettings.lineStyle = nextStyle;
+        localStorage.setItem('elec_scada_last_line_style', nextStyle);
         const stSel = document.getElementById('scadaActiveStyleSelect');
         if (stSel && stSel.value !== nextStyle) stSel.value = nextStyle;
         const cbSel = document.getElementById('scadaActiveCableKeySelect');
@@ -5242,15 +5262,19 @@
     function onScadaActiveSpecInput(v) {
         scadaSettings.activeSpec = String(v || '').trim();
         localStorage.setItem('elec_scada_last_spec', scadaSettings.activeSpec);
+        if (scadaSettings.activeCableKey === '__CUSTOM__') {
+            localStorage.setItem('elec_scada_last_cable_key', '__CUSTOM__');
+            updateDrawHintText();
+            return;
+        }
         const inferred = normConductorCodeScada(scadaSettings.activeSpec, scadaSettings.lineStyle === 'ug');
         if (inferred) {
+            scadaSettings.activeCableKey = inferred;
             localStorage.setItem('elec_scada_last_cable_key', inferred);
-            if (scadaSettings.activeCableKey !== '__CUSTOM__') {
-                scadaSettings.activeCableKey = inferred;
-                const cbSel = document.getElementById('scadaActiveCableKeySelect');
-                if (cbSel && cbSel.value !== inferred) cbSel.value = inferred;
-            }
+            const cbSel = document.getElementById('scadaActiveCableKeySelect');
+            if (cbSel && cbSel.value !== inferred) cbSel.value = inferred;
         }
+        updateDrawHintText();
     }
     function onScadaActivePhaseChange(v) {
         scadaSettings.activePhases = normPhaseCodeScada(v);
@@ -5260,6 +5284,7 @@
     }
     function onScadaActiveStyleChange(v) {
         scadaSettings.lineStyle = v === 'ug' ? 'ug' : 'oh';
+        localStorage.setItem('elec_scada_last_line_style', scadaSettings.lineStyle);
         const curKey = scadaSettings.activeCableKey;
         if (curKey === '__CUSTOM__') return;
         if (scadaSettings.lineStyle === 'ug' && !isUgConductorScada(curKey)) {
@@ -5447,7 +5472,7 @@
                 if (!fd && l.fd) fd = l.fd;
                 if (!wireCol && normHex(l.col)) wireCol = normHex(l.col);
                 incidentPhases.add(normPhaseCodeScada(l.ph));
-                const cbCode = resolveEdgeConductorScada(l);
+                const cbCode = normConductorCodeScada(l, l.st === 'ug');
                 if (cbCode) incidentCables.add(cbCode);
             }
             for (const p of labeledPlaces) {
@@ -5456,7 +5481,7 @@
                         if (!fd && l.fd) fd = l.fd;
                         if (!wireCol && normHex(l.col)) wireCol = normHex(l.col);
                         incidentPhases.add(normPhaseCodeScada(l.ph));
-                        const cbCode = resolveEdgeConductorScada(l);
+                        const cbCode = normConductorCodeScada(l, l.st === 'ug');
                         if (cbCode) incidentCables.add(cbCode);
                     }
                 }
@@ -5528,7 +5553,10 @@
                 const lines = Array.isArray(p.scadaLines) ? p.scadaLines : [];
                 const exIdx = lines.findIndex(l => l && l.to === toPin.id && normFd(l.fd) === fd);
                 const drawPh = normPhaseCodeScada(scadaSettings.activePhases);
-                const drawCb = normConductorCodeScada(scadaSettings.activeCableKey || scadaSettings.activeSpec, scadaSettings.lineStyle === 'ug');
+                const drawCableSource = scadaSettings.activeCableKey === '__CUSTOM__'
+                    ? scadaSettings.activeSpec
+                    : (scadaSettings.activeCableKey || scadaSettings.activeSpec);
+                const drawCb = normConductorCodeScada(drawCableSource, scadaSettings.lineStyle === 'ug');
                 const obj = {
                     to: toPin.id, fd, col: scadaSettings.activeColor || '#10b981', st: scadaSettings.lineStyle || 'oh', cat: Date.now(),
                     ...(drawPh !== 'ABC' ? { ph: drawPh } : {}),

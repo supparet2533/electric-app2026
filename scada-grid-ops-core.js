@@ -239,13 +239,21 @@
         const isBare = /AAC|AAAC|เปลือย/.test(raw);
         const isUgWord = /UG|XLPE|เคเบิล|ใต้ดิน|มุดดิน|RISER/.test(raw);
         const is115 = /115\s*KV/.test(raw);
+        const hasExplicitConductorContext = (numStr) => {
+            if (raw === numStr) return true;
+            const blockedAfterRe = new RegExp(`(?:^|[^0-9])${numStr}\\s*(?:KVA|KV|MVA|KW|MW|VOLT|V(?![A-Z])|AMP|A(?![A-Z])|OHM|Ω|\\\/\\s*220|\\\/\\s*230|เมตร|กม\\.|KM|ม\\.(?!ม)|M(?![A-Z0-9]))`, 'i');
+            if (blockedAfterRe.test(raw)) return false;
+            const blockedBeforeRe = new RegExp(`(?:หม้อแปลง|TR|เสา|ซอย|หมู่|บ้าน|เลขที่|ทางหลวง|ถนน|กม\\.?|KM|เบรกเกอร์|ฟิวส์|FUSE|CT|PT)\\s*[-#:/.]?\\s*${numStr}(?![0-9])`, 'i');
+            if (blockedBeforeRe.test(raw)) return false;
+            return isUgHint || /(?:AAC|AAAC|ACSR|SAC|XLPE|UG|115\s*KV|ตร\.?\s*มม|SQ\.?\s*MM|MM2|แกนเหล็ก|สายส่ง|สายเปลือย|สายหุ้ม|เคเบิล|ใต้ดิน)/.test(raw);
+        };
 
-        if (/(?:^|[^0-9])380(?![0-9])/.test(raw)) return 'ACSR380';
+        if (/(?:^|[^0-9])380(?![0-9])/.test(raw) && hasExplicitConductorContext('380')) return 'ACSR380';
         if (/(?:^|[^0-9])795(?![0-9])/.test(raw) && /MCM/.test(raw)) {
             if (isUgHint || isUgWord) return 'UG400_115';
             return isAcsr ? 'ACSR380' : 'AAC400';
         }
-        if (/(?:^|[^0-9])400(?![0-9])/.test(raw)) {
+        if (/(?:^|[^0-9])400(?![0-9])/.test(raw) && hasExplicitConductorContext('400')) {
             if (isUgHint || isUgWord) return 'UG400_115';
             return isAcsr ? 'ACSR380' : 'AAC400';
         }
