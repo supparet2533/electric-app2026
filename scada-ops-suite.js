@@ -2165,7 +2165,7 @@
     const SHIFT_HANDOVER_SLOTS = [
         'กะดึก (00:30 - 08:30 น.)',
         'กะเช้า (08:30 - 16:30 น.)',
-        'กะบ่าย (16:30 - 00:30 น.)'
+        'กะเย็น (16:30 - 00:30 น.)'
     ];
 
     function detectCurrentShiftName(nowMs = Date.now()) {
