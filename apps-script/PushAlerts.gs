@@ -1,4 +1,4 @@
-﻿// ============================================================================
+// ============================================================================
 // 🔔 PEA SMART GRID — FCM HIGH-PRIORITY WEB PUSH ENGINE v2.2 (PushAlerts.gs)
 // รองรับ Multi-Node 40 กฟส. + Gzip/Multi-Column Registry + Parallel fetchAll
 // เชื่อมต่อสมบูรณ์กับ pm-push.js (v1.3.3), sw.js (v180) และ Code.gs (v6.9.3+)
@@ -180,8 +180,8 @@ function tryHandlePmPushPost(e) {
   try {
     if (!e || !e.postData || typeof e.postData.contents !== 'string') return null;
     const rawContents = e.postData.contents;
-    if (rawContents.indexOf('"pmPush') === -1) return null;
-    if (!/"action"\s*:\s*"pmPush(?:Register|Unregister|SyncSchedule|Test)"/.test(rawContents)) {
+    if (rawContents.indexOf('"pmPush') === -1 && rawContents.indexOf('"notifyNewJobPush"') === -1) return null;
+    if (!/"action"\s*:\s*"(?:pmPush(?:Register|Unregister|SyncSchedule|Test)|notifyNewJobPush)"/.test(rawContents)) {
       return null;
     }
     if (rawContents.length > PM_PUSH_MAX_POST_CHARS) {
@@ -203,7 +203,7 @@ function tryHandlePmPushPost(e) {
 
 
     const act = String(body.action || '').trim();
-    if (act !== 'pmPushRegister' && act !== 'pmPushUnregister' && act !== 'pmPushSyncSchedule' && act !== 'pmPushTest') {
+    if (act !== 'pmPushRegister' && act !== 'pmPushUnregister' && act !== 'pmPushSyncSchedule' && act !== 'pmPushTest' && act !== 'notifyNewJobPush') {
       return null;
     }
 
@@ -363,7 +363,7 @@ function tryHandlePmPushPost(e) {
       const sent = sendFcmSummaryPush_(
         tok,
         '🔔 เปิดแจ้งเตือนขณะปิดแอปสำเร็จ',
-        '🏢 ' + effectiveGroup + ': ระบบพร้อมปลุกเตือนยอดสรุปแผนงาน PM ตามเวลาที่ตั้งไว้',
+        '🏢 ' + effectiveGroup + ': ระบบพร้อมปลุกเตือนยอดสรุปแผนงาน PM และงานด่วนตามเวลาจริง',
         'pea-pm-test-' + Date.now(),
         sanitizePushPageUrl_(body.pageUrl),
         effectiveGroup
@@ -375,6 +375,96 @@ function tryHandlePmPushPost(e) {
         ok: Boolean(sent.ok),
         detail: sent.detail || '',
         error: sent.ok ? '' : (sent.detail || 'ส่งแจ้งเตือนทดสอบไม่สำเร็จ')
+      });
+    }
+
+
+
+
+    // แจ้งเตือนใบงานใหม่แบบทันที (notifyNewJobPush) ไปยังช่างทุกคนในสาขาแม้ปิดหน้าจอหรือปิดแอป
+    if (act === 'notifyNewJobPush') {
+      const cleanJobType = String(body.jobType || '').trim() === 'fault' ? 'fault' : 'outage';
+      const cleanJobId = String(body.jobId || '').replace(/[^A-Za-z0-9_.:|-]/g, '').substring(0, 96);
+      const scriptCache = CacheService.getScriptCache();
+
+      if (cleanJobId) {
+        const dedupKey = 'NEWJOB_PUSH_' + effectiveGroup + '_' + cleanJobId;
+        if (scriptCache.get(dedupKey)) {
+          return jsonOut_({ ok: true, deduplicated: true, group: effectiveGroup, sentCount: 0 });
+        }
+        try { scriptCache.put(dedupKey, '1', 600); } catch (eDedup) {}
+      }
+
+      const rateMinuteBucket = Math.floor(Date.now() / 60000);
+      const rateKey = 'NEWJOB_RATE_' + effectiveGroup + '_' + rateMinuteBucket;
+      const curRateCount = parseInt(String(scriptCache.get(rateKey) || '0'), 10) || 0;
+      if (curRateCount >= 15) {
+        return jsonOut_({ ok: true, rateLimited: true, group: effectiveGroup, sentCount: 0 });
+      }
+      try { scriptCache.put(rateKey, String(curRateCount + 1), 90); } catch (eRate) {}
+
+      const snapState = loadPmPushState_(false);
+      const branchSubs = Object.values(snapState.tokens || {}).filter(function (sub) {
+        return sub && sub.token && normPmPushGroup_(sub.group) === effectiveGroup;
+      });
+      if (branchSubs.length === 0) {
+        return jsonOut_({ ok: true, group: effectiveGroup, sentCount: 0, noSubscribers: true });
+      }
+
+      const rawTitle = String(body.title || '').replace(/[\r\n\t\x00-\x1F]+/g, ' ').trim().substring(0, 120);
+      const rawBodyTxt = String(body.body || '').replace(/[\r\n\t\x00-\x1F]+/g, ' ').trim().substring(0, 220);
+      const defaultTitle = cleanJobType === 'fault'
+        ? ('🚨 งานเหตุสถานี TR/TL ใหม่ (' + effectiveGroup + ')')
+        : ('⚡ งานแจ้งไฟดับรายย่อยใหม่ (' + effectiveGroup + ')');
+      const finalTitle = rawTitle || defaultTitle;
+      const finalBody = rawBodyTxt || ('🏢 ' + effectiveGroup + ': มีใบงานใหม่เข้ามาในระบบ แตะเพื่อเปิดหน้ากระดานงานช่าง');
+      const targetJobUrl = './page2.html?jobType=' + cleanJobType;
+      const jobTag = 'pea-newjob-' + cleanJobType + '-' + (cleanJobId || Date.now());
+
+      const jobMessages = branchSubs.map(function (sub) {
+        return {
+          token: sub.token,
+          group: effectiveGroup,
+          title: finalTitle,
+          body: finalBody,
+          tag: jobTag,
+          pageUrl: targetJobUrl
+        };
+      });
+
+      const sendRes = sendFcmBatchParallel_(jobMessages);
+      let okCount = 0;
+      const deadList = [];
+      sendRes.forEach(function (r, idx) {
+        if (r && r.ok) okCount++;
+        if (r && r.unregistered) deadList.push(jobMessages[idx].token);
+      });
+
+      if (deadList.length > 0) {
+        const cleanLock = LockService.getScriptLock();
+        if (cleanLock.tryLock(4000)) {
+          try {
+            const stClean = loadPmPushState_(false);
+            let prunedAny = false;
+            deadList.forEach(function (dt) {
+              if (stClean.tokens && stClean.tokens[dt]) {
+                delete stClean.tokens[dt];
+                prunedAny = true;
+              }
+            });
+            if (prunedAny) savePmPushState_(stClean);
+          } finally {
+            try { cleanLock.releaseLock(); } catch (eRel) {}
+          }
+        }
+      }
+
+      return jsonOut_({
+        ok: true,
+        group: effectiveGroup,
+        jobType: cleanJobType,
+        sentCount: okCount,
+        subscriberCount: branchSubs.length
       });
     }
 
@@ -1514,6 +1604,10 @@ function sanitizePushPageUrl_(rawUrl) {
   const s = String(rawUrl || '').trim();
   if (!s || s.indexOf('//') === 0 || /^[a-zA-Z][a-zA-Z0-9+.-]*:/.test(s)) {
     return './index.html?openPm=1';
+  }
+  if (/^\.?\/?page2(?:\.html)?\?jobType=(?:fault|outage)$/i.test(s)) {
+    const isFault = /jobType=fault$/i.test(s);
+    return './page2.html?jobType=' + (isFault ? 'fault' : 'outage');
   }
   if (/page2(?:\.html)?/i.test(s)) return './page2.html?openPm=1';
   if (s.indexOf('./') === 0 || s.indexOf('/') === 0) return s.substring(0, 120);

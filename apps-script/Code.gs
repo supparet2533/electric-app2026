@@ -838,6 +838,9 @@ function refreshGroupNodesCache(skipRemoteBroadcastOpt) {
   if (typeof bumpGlobalMetaDataEtag_ === 'function') {
     bumpGlobalMetaDataEtag_();
   }
+  if (typeof bumpGlobalMetaDataEtag_ === 'function') {
+    bumpGlobalMetaDataEtag_();
+  }
   if (!skipRemoteBroadcastOpt && !isWorkerNode_() && typeof broadcastWorkerCacheInvalidation_ === 'function' && (Date.now() - LAST_WORKER_CACHE_INV_MS_ > 3000)) {
     LAST_WORKER_CACHE_INV_MS_ = Date.now();
     try { broadcastWorkerCacheInvalidation_(); } catch (e) {}
@@ -2848,8 +2851,8 @@ function doPost(e) {
     // - หากติดตั้ง PushAlerts.gs v2.2+ แล้ว (มี PM_PUSH_CRON_GUARD_KEY) ให้เรียกใช้งานระบบตรวจสิทธิ์/Multi-Node ภายใน v2.2 ได้โดยตรง
     // - หากโหนดใดยังใช้ PushAlerts.gs รุ่นเก่า ระบบจะกรองสิทธิ์ Viewer และส่งต่อข้ามโหนดให้ก่อนเรียกใช้งานอัตโนมัติ
     if (typeof tryHandlePmPushPost === 'function' &&
-        rawBody.indexOf('"pmPush') !== -1 &&
-        /"action"\s*:\s*"pmPush(?:Register|Unregister|SyncSchedule|Test)"/.test(rawBody)) {
+        (rawBody.indexOf('"pmPush') !== -1 || rawBody.indexOf('"notifyNewJobPush"') !== -1) &&
+        /"action"\s*:\s*"(?:pmPush(?:Register|Unregister|SyncSchedule|Test)|notifyNewJobPush)"/.test(rawBody)) {
       if (typeof PM_PUSH_CRON_GUARD_KEY !== 'undefined') {
         const pmPushResV22 = tryHandlePmPushPost(e);
         if (pmPushResV22) return pmPushResV22;
@@ -8353,16 +8356,21 @@ function handleGetPublicOutagesFast_(e) {
 
   Object.keys(plansMap).forEach(function(pid) {
     const p = plansMap[pid];
-    if (!p || p.pmDeleted || p.status === 'done') return;
+    if (!p || p.pmDeleted) return;
     if (!(p.pub === 1 || p.pub === true)) return;
     const dateStr = String(p.date || '').trim();
     if (!/^\d{4}-\d{2}-\d{2}$/.test(dateStr) || dateStr < todayIso) return;
+    const isDonePlan = String(p.status || '').toLowerCase() === 'done';
+    if (isDonePlan && dateStr !== todayIso) return;
     const cleanZone = sanitizePublicZoneServer_(p.oz);
     if (!cleanZone) return;
 
 
     const publicCauseTitle = String(p.pbn || p.pubNote || p.title || 'แผนดับไฟปฏิบัติงานปรับปรุงระบบจำหน่าย').trim();
     const publicPlacesDetail = String(p.pbp || p.pubPlaces || p.detail || '').trim();
+    const rawRt = String(p.rt || p.restoredTime || '').trim();
+    const mRt = rawRt.match(/^([01]?\d|2[0-3])[:.](\d{2})$/);
+    const cleanRt = mRt ? (('0' + mRt[1]).slice(-2) + '.' + mRt[2]) : '';
 
 
     publicPlans.push({
@@ -8370,6 +8378,8 @@ function handleGetPublicOutagesFast_(e) {
       date: dateStr,
       timeSlot: String(p.timeSlot || '09.00-16.00'),
       category: String(p.category || 'patrol'),
+      status: isDonePlan ? 'done' : 'pending',
+      restoredTime: cleanRt,
       title: publicCauseTitle.substring(0, 200),
       detail: publicPlacesDetail.substring(0, 900),
       zone: cleanZone
