@@ -2488,13 +2488,57 @@
         { dx: 0, dy: 74 }
     ];
 
+    let cachedMapScopeScadaPinsPm = {
+        rawPinsStr: null,
+        rawDelStr: null,
+        liveArrayRef: null,
+        scopeKey: '',
+        result: []
+    };
+
     function getAllMapScopeScadaPinsPm() {
         try {
-            const pins = JSON.parse(rawGet('elec_labeled_places_list') || '[]');
-            const delMap = JSON.parse(rawGet('elec_deleted_labeled_places_map') || '{}');
             const isGlobal = isPmAdminGlobalScope();
             const activeGrp = getActivePmGroup();
-            return pins.filter(p => {
+            const scopeKey = isGlobal ? '__ALL__' : activeGrp;
+
+            const scadaInternal = typeof window.__peascadaTestHooks?.getInternalState === 'function'
+                ? window.__peascadaTestHooks.getInternalState()
+                : null;
+            if (scadaInternal && Array.isArray(scadaInternal.labeledPlaces) && scadaInternal.labeledPlaces.length > 0) {
+                if (cachedMapScopeScadaPinsPm.liveArrayRef === scadaInternal.labeledPlaces && cachedMapScopeScadaPinsPm.scopeKey === scopeKey) {
+                    return cachedMapScopeScadaPinsPm.result;
+                }
+                const filteredLive = scadaInternal.labeledPlaces.filter(p => {
+                    if (!p?.id) return false;
+                    const la = parseFloat(p.lat), lo = parseFloat(p.lon);
+                    if (isNaN(la) || isNaN(lo)) return false;
+                    return isGlobal || normPmGrp(p.ownerGroup || 'กฟส.บึง') === activeGrp;
+                });
+                cachedMapScopeScadaPinsPm = {
+                    rawPinsStr: null,
+                    rawDelStr: null,
+                    liveArrayRef: scadaInternal.labeledPlaces,
+                    scopeKey,
+                    result: filteredLive
+                };
+                return filteredLive;
+            }
+
+            const rawPinsStr = rawGet('elec_labeled_places_list') || '[]';
+            const rawDelStr = rawGet('elec_deleted_labeled_places_map') || '{}';
+            if (
+                cachedMapScopeScadaPinsPm.liveArrayRef === null &&
+                cachedMapScopeScadaPinsPm.rawPinsStr === rawPinsStr &&
+                cachedMapScopeScadaPinsPm.rawDelStr === rawDelStr &&
+                cachedMapScopeScadaPinsPm.scopeKey === scopeKey
+            ) {
+                return cachedMapScopeScadaPinsPm.result;
+            }
+
+            const pins = JSON.parse(rawPinsStr);
+            const delMap = JSON.parse(rawDelStr);
+            const filtered = pins.filter(p => {
                 if (!p?.id) return false;
                 const la = parseFloat(p.lat), lo = parseFloat(p.lon);
                 if (isNaN(la) || isNaN(lo)) return false;
@@ -2506,6 +2550,14 @@
                 }
                 return isGlobal || normPmGrp(p.ownerGroup || 'กฟส.บึง') === activeGrp;
             });
+            cachedMapScopeScadaPinsPm = {
+                rawPinsStr,
+                rawDelStr,
+                liveArrayRef: null,
+                scopeKey,
+                result: filtered
+            };
+            return filtered;
         } catch (e) {
             return [];
         }
@@ -2777,36 +2829,66 @@
         return `<div style="font-family:'Prompt',sans-serif;min-width:250px;" class="space-y-1.5 text-xs"><div class="flex items-center justify-between gap-1 flex-wrap"><span class="px-2 py-0.5 rounded text-white text-[10px] font-extrabold" style="background:${vis.hex}">${vis.icon} หมุดแผน PM (${safeEscHtml(ownerGrp)})</span>${statusTag}</div><div class="font-extrabold text-slate-900 text-sm break-words pt-0.5">${safeEscHtml(item.title)}</div>${prepPopupHtml}${quickOperateHtml}<div class="text-[11px] text-slate-600 space-y-1"><div>📅 <b>วันที่:</b> ${formatThaiDateFull(item.date)} (${safeEscHtml(item.timeSlot || '-')})</div><div>⏰ <b>เวลาเตือน:</b> <span class="text-indigo-700 font-bold">${safeEscHtml(alCfg.badgeLabel)}</span></div>${equipPopupHtml}${item.note ? `<div>📝 <b>รายละเอียด:</b> ${safeEscHtml(item.note)}</div>` : ''}${pubZoneTag}</div>${photoStripHtml}<div class="pt-1.5 border-t border-slate-200 grid grid-cols-2 gap-1"><button type="button" onclick="navigatePmPlanGps('${safeId}')" style="background:#2563eb;color:#fff;padding:5px 8px;border-radius:8px;font-weight:700;font-size:11px;">🗺️ นำทาง Maps</button><button type="button" onclick="shareSinglePmPlanToLine('${safeId}')" style="background:#00B900;color:#fff;padding:5px 8px;border-radius:8px;font-weight:700;font-size:11px;">${lineBtnLabel}</button>${allowDone ? `<button type="button" onclick="togglePmPlanCompleteStatus('${safeId}')" class="col-span-2" style="background:${isDone ? '#64748b' : '#059669'};color:#fff;padding:5px 8px;border-radius:8px;font-weight:800;font-size:11px;">${isDone ? '↩️ คืนสถานะรอดำเนินการ' : '✅ บันทึกดำเนินงานเสร็จสิ้น'}</button>` : ''}${allowEdit ? `<button type="button" onclick="openPmPlanFormModal('${safeId}')" style="background:#fef3c7;color:#92400e;border:1px solid #fcd34d;padding:4px 8px;border-radius:8px;font-weight:700;font-size:10.5px;">✏️ แก้ไข/รูปภาพ</button><button type="button" onclick="startMovePmPlanPinOnMap('${safeId}')" style="background:#e0f2fe;color:#0369a1;border:1px solid #7dd3fc;padding:4px 8px;border-radius:8px;font-weight:700;font-size:10.5px;">📍 ย้ายจุดหมุด</button>` : ''}</div></div>`;
     }
 
-    function renderPmPinsOnTargetMap(mapInstance, layerGroup, storeObj, forExternalMap = true) {
+    function renderPmPinsOnTargetMap(mapInstance, layerGroup, storeObj, forExternalMap = true, zoomOnly = false) {
         if (!mapInstance || !layerGroup || typeof L === 'undefined') return;
         if (forExternalMap && !showPmPinsOnMaps) { layerGroup.clearLayers(); Object.keys(storeObj).forEach(k => delete storeObj[k]); return; }
         const items = forExternalMap ? getPlottablePmMapPins(true) : getActiveCalendarMapPinItems();
         const activeIds = new Set(), todayIso = getTodayIso();
         const isScadaTargetMap = Boolean(forExternalMap && mapInstance === scadaMapRef);
-        const scadaPinsForAvoid = isScadaTargetMap ? getAllMapScopeScadaPinsPm() : [];
+        const allScadaPins = isScadaTargetMap ? getAllMapScopeScadaPinsPm() : [];
+
+        let useAvoidCull = false, vSouth = -90, vNorth = 90, vWest = -180, vEast = 180;
+        if (isScadaTargetMap && typeof mapInstance.getBounds === 'function') {
+            const rawB = mapInstance.getBounds();
+            const padB = (rawB && typeof rawB.pad === 'function') ? rawB.pad(0.35) : rawB;
+            if (padB && typeof padB.getSouth === 'function' && typeof padB.getNorth === 'function' && typeof padB.getWest === 'function' && typeof padB.getEast === 'function') {
+                const s = Number(padB.getSouth()), n = Number(padB.getNorth()), w = Number(padB.getWest()), e = Number(padB.getEast());
+                if (isFinite(s) && isFinite(n) && isFinite(w) && isFinite(e) && n > s && e >= w) {
+                    useAvoidCull = true;
+                    vSouth = s; vNorth = n; vWest = w; vEast = e;
+                }
+            }
+        }
+
+        const scadaPinsForAvoid = useAvoidCull
+            ? allScadaPins.filter(p => {
+                const la = Number(p.lat), lo = Number(p.lon);
+                return la >= vSouth && la <= vNorth && lo >= vWest && lo <= vEast;
+            })
+            : allScadaPins;
+
+        const itemsForAvoid = useAvoidCull
+            ? items.filter(it => {
+                const la = Number(it.lat), lo = Number(it.lon);
+                return la >= vSouth && la <= vNorth && lo >= vWest && lo <= vEast;
+            })
+            : items;
+
         const canProjectPixels = Boolean(typeof mapInstance.latLngToLayerPoint === 'function' && (mapInstance.getContainer?.()?.clientWidth || 0) > 0);
         const projectFn = canProjectPixels
             ? (la, lo) => mapInstance.latLngToLayerPoint([la, lo])
             : null;
-        const pixelOffsetsById = computePmMarkerPixelOffsets(items, scadaPinsForAvoid, projectFn);
+        const pixelOffsetsById = computePmMarkerPixelOffsets(itemsForAvoid, scadaPinsForAvoid, projectFn);
 
         items.forEach(item => {
             const baseLat = parseFloat(item.lat), baseLon = parseFloat(item.lon);
             if (isNaN(baseLat) || isNaN(baseLon)) return;
             activeIds.add(item.id);
+            const existing = storeObj[item.id];
             const isMoving = (pmPinMoveTargetId === item.id) && canManagePmSchedule(), vis = getPlanPinVisualTheme(item);
-            const off = isMoving ? { dx: 0, dy: 0 } : (pixelOffsetsById.get(String(item.id)) || { dx: 0, dy: 0 });
+            const fallbackOff = (useAvoidCull && existing && existing._pmLastOffset) ? existing._pmLastOffset : { dx: 0, dy: 0 };
+            const off = isMoving ? { dx: 0, dy: 0 } : (pixelOffsetsById.get(String(item.id)) || fallbackOff);
             const hasOffset = off.dx !== 0 || off.dy !== 0;
             const tipOffsetPt = [off.dx, hasOffset ? (off.dy - 24) : -32];
             const zOffset = isMoving ? 950 : (isScadaTargetMap ? -120 : 760);
             const photoSig = normalizePmPhotoIds(item).join(',');
-            const tipHtml = `${vis.icon} ${safeEscHtml(item.title)} (${formatThaiDayMonthShort(item.date)})`, popupHtml = buildPmPlanPopupHtml(item);
             const iconSig = `${item.status}|${item.date}|${vis.grad}|${vis.icon}|${calcDaysUntil(item.date, todayIso)}|${isMoving ? 1 : 0}|${photoSig}|${item.ownerGroup || ''}|${off.dx},${off.dy}`;
-            const existing = storeObj[item.id];
+
             if (existing && Boolean(existing._pmIsMoving) === isMoving) {
                 const prevLL = existing.getLatLng();
                 if (Math.abs(prevLL.lat - baseLat) > 1e-7 || Math.abs(prevLL.lng - baseLon) > 1e-7) existing.setLatLng([baseLat, baseLon]);
                 if (existing.options?.zIndexOffset !== zOffset && typeof existing.setZIndexOffset === 'function') existing.setZIndexOffset(zOffset);
+                existing._pmLastOffset = off;
                 if (existing._pmIconSig !== iconSig) {
                     existing.setIcon(buildPmPlanMarkerIcon(item, isMoving, off.dx, off.dy));
                     existing._pmIconSig = iconSig;
@@ -2814,13 +2896,18 @@
                     if (tp) { tp.options.offset = L.point(tipOffsetPt[0], tipOffsetPt[1]); if (existing.isTooltipOpen?.()) tp.update?.(); }
                     if (existing.isPopupOpen?.()) existing.getPopup?.()?.update?.();
                 }
+                if (zoomOnly) return;
+                const tipHtml = `${vis.icon} ${safeEscHtml(item.title)} (${formatThaiDayMonthShort(item.date)})`;
+                const popupHtml = buildPmPlanPopupHtml(item);
                 if (existing._pmTipHtml !== tipHtml) { existing.setTooltipContent(tipHtml); existing._pmTipHtml = tipHtml; }
                 if (existing._pmPopupHtml !== popupHtml) { existing.setPopupContent(popupHtml); existing._pmPopupHtml = popupHtml; }
                 return;
             }
             if (existing) { layerGroup.removeLayer(existing); delete storeObj[item.id]; }
+            const tipHtml = `${vis.icon} ${safeEscHtml(item.title)} (${formatThaiDayMonthShort(item.date)})`;
+            const popupHtml = buildPmPlanPopupHtml(item);
             const marker = L.marker([baseLat, baseLon], { icon: buildPmPlanMarkerIcon(item, isMoving, off.dx, off.dy), draggable: isMoving, zIndexOffset: zOffset });
-            marker._pmIsMoving = isMoving; marker._pmIconSig = iconSig; marker._pmTipHtml = tipHtml; marker._pmPopupHtml = popupHtml;
+            marker._pmIsMoving = isMoving; marker._pmIconSig = iconSig; marker._pmLastOffset = off; marker._pmTipHtml = tipHtml; marker._pmPopupHtml = popupHtml;
             marker.bindTooltip(tipHtml, { direction: 'top', offset: tipOffsetPt, className: 'pm-plan-tooltip' });
             marker.bindPopup(popupHtml);
             if (isMoving) marker.on('dragend', ev => { const ll = ev.target.getLatLng(); commitMovedPmPlanPinLocation(item.id, ll.lat, ll.lng); });
@@ -2958,13 +3045,13 @@
         if (containerId === 'labeledInteractiveMap') {
             scadaMapRef = map; scadaPmLayer = L.layerGroup().addTo(map);
             let scadaPmZoomSyncTimer = null;
-            map.on('zoomend viewreset resize', () => {
+            map.on('zoomend moveend viewreset resize', () => {
                 if (scadaPmZoomSyncTimer) clearTimeout(scadaPmZoomSyncTimer);
                 scadaPmZoomSyncTimer = setTimeout(() => {
                     if (scadaMapRef && scadaPmLayer && showPmPinsOnMaps) {
-                        renderPmPinsOnTargetMap(scadaMapRef, scadaPmLayer, scadaPmMarkersById, true);
+                        renderPmPinsOnTargetMap(scadaMapRef, scadaPmLayer, scadaPmMarkersById, true, true);
                     }
-                }, 70);
+                }, 65);
             });
             map.on('popupopen', e => {
                 if (!canManagePmSchedule()) return;
@@ -10271,7 +10358,9 @@
             buildPmVisualBoxForOffsetPm,
             calcRectOverlapAreaPm,
             resolvePmRelatedOperateScadaPins,
-            sanitizeScadaPinIdForFocusPm
+            sanitizeScadaPinIdForFocusPm,
+            getAllMapScopeScadaPinsPm,
+            renderPmPinsOnTargetMap
         }
     });
 

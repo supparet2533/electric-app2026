@@ -133,6 +133,17 @@
     let activeNavFetchAbortCtrl = null;
 
     let cachedTopology = null;
+    let topoUidSeq = 0;
+    let scadaDataRevision = 1;
+    let lastFastTopoPinsRef = null;
+    let lastFastTopoRev = -1;
+    let lastFastTopoDateIso = '';
+    let lastFastTopoResult = null;
+    let lastRenderedMarkerTopoUid = -1;
+    let lastBaseLinesRenderKey = '';
+    let lastViewportWireBounds = null;
+    let viewportLinesTimer = null;
+    let ScadaCanvasWireBadgeClass = null;
     const topoMemoMap = new Map();
     const renderedEdgePathsMap = new Map();
     let cachedUnderPolylinesPx = [];
@@ -974,6 +985,7 @@
             .scada-wire-hover-tooltip::before { border-top-color: rgba(15,23,42,0.96) !important; }
             #labeledInteractiveMap.hide-pin-tooltips .labeled-pin-tooltip { display: none !important; opacity: 0 !important; pointer-events: none !important; }
             #labeledInteractiveMap.scada-zoom-animating .labeled-pin-tooltip, #labeledInteractiveMap.scada-zoom-animating .scada-wire-hover-tooltip { opacity: 0 !important; display: none !important; transition: none !important; }
+            #labeledInteractiveMap.scada-zoom-animating .scada-sym-wrap *, #labeledInteractiveMap.scada-zoom-animating .scada-sym-knife-wrap *, #labeledInteractiveMap.scada-zoom-animating .scada-sym-tap-wrap *, #labeledInteractiveMap.scada-zoom-animating .pm-plan-pin-wrap * { box-shadow: none !important; transition: none !important; }
             #equipPinModal, #deletedEquipAuditModal, #clearEquipPasswordModal { z-index: 1150 !important; }
             #scadaNodeConfigModal { z-index: 1250 !important; }
             #scadaColorPaletteModal { z-index: 1350 !important; }
@@ -1161,6 +1173,22 @@
         return g.trim();
     }
     function normScadaGrp(raw) { return normScadaGrpRaw(raw) || 'กฟส.บึง'; }
+
+    function isCurrentUserAdmin() {
+        if (typeof window.isCurrentUserAdmin === 'function') return Boolean(window.isCurrentUserAdmin());
+        if (typeof Core?.isCurrentUserAdmin === 'function') return Boolean(Core.isCurrentUserAdmin());
+        return (localStorage.getItem('elec_app_current_role') || '').trim() === 'admin';
+    }
+    function getCurrentUserGroup() {
+        if (typeof window.getCurrentUserGroup === 'function') return window.getCurrentUserGroup();
+        if (typeof Core?.getCurrentUserGroup === 'function') return Core.getCurrentUserGroup();
+        return localStorage.getItem('elec_app_current_group') || '';
+    }
+    function getUserGroupName(username) {
+        if (typeof window.getUserGroupName === 'function') return window.getUserGroupName(username);
+        if (typeof Core?.getUserGroupName === 'function') return Core.getUserGroupName(username);
+        return '';
+    }
 
     function isAdminGlobalScope() {
         return isCurrentUserAdmin() && !normScadaGrpRaw(getCurrentUserGroup() || localStorage.getItem('elec_app_current_group'));
@@ -1551,6 +1579,7 @@
     function invalidateLoadedStorageCache() {
         lastLoadedStorageCache.valid = false;
         lastLoadedStorageCache.pinsRef = null;
+        scadaDataRevision++;
     }
 
     function syncLoadedStorageCacheNow() {
@@ -1612,6 +1641,7 @@
         deletedLabeledMap = pruneDeletedLabeledMap(safeJsonParse(delRaw, {}));
         labeledPlaces = deduplicateEquipPins(safeJsonParse(labelsRaw, []));
         deletedEquipAuditLogs = deduplicateAuditLogs(safeJsonParse(auditRaw, []), labeledPlaces);
+        scadaDataRevision++;
         syncLoadedStorageCacheNow();
     }
 
@@ -1843,6 +1873,7 @@
 
         labeledPlaces = deduplicateEquipPins(labeledPlaces);
         deletedLabeledMap = pruneDeletedLabeledMap(deletedLabeledMap);
+        scadaDataRevision++;
 
         const touchedGroups = new Set();
         const afterIds = new Set();
@@ -3762,7 +3793,9 @@
             syncLodAndViewportMarkersNow();
             updatePinTooltipsVisibilityByZoom();
         }
-        scadaCanvasRenderer?._redraw?.();
+        if (scadaCanvasRenderer?._ctx && scadaCanvasRenderer?._map) {
+            scadaCanvasRenderer._redraw();
+        }
     }
 
     function syncLodAndViewportMarkersNow() {
@@ -3772,19 +3805,87 @@
         const zoom = leafletMap.getZoom() ?? 12, paddedBounds = leafletMap.getBounds ? leafletMap.getBounds().pad(0.28) : null;
         const totalPins = lodPinPool.size, editOn = isAnyEditModeActive(), hasKw = Boolean((document.getElementById('searchLabeledPinInput')?.value || '').trim());
         const tipsActive = showAllPinLabels && zoom >= AUTO_LABEL_MIN_ZOOM;
+        const useHighAltSwitchGrid = Boolean(
+            lodMode === 'auto' &&
+            zoom <= 11 &&
+            !hasKw &&
+            scadaSettings.feederFilter === 'ALL' &&
+            !simState.active &&
+            !isExternalSandboxActive() &&
+            !editOn &&
+            totalPins >= ADAPTIVE_LOD_MIN_PINS &&
+            typeof leafletMap.latLngToContainerPoint === 'function'
+        );
+        const gridCellPx = zoom <= 10 ? 34 : 24;
+        const occupiedSwitchCells = useHighAltSwitchGrid ? new Map() : null;
+        const pendingSwitchCandidates = useHighAltSwitchGrid ? [] : null;
         let skipped = 0;
-        lodPinPool.forEach((entry) => {
-            const res = evaluatePinVisibility(entry.place, entry.marker, zoom, paddedBounds, totalPins, editOn, hasKw);
-            if (res.hiddenByLod) skipped++;
+
+        const applyMountDecision = (entry, shouldMount) => {
             const mounted = markersLayer.hasLayer(entry.marker);
-            if (res.mount && !mounted) {
+            if (shouldMount && !mounted) {
                 markersLayer.addLayer(entry.marker);
                 bindPinDragEventsOnMarker(entry.place.id, entry.marker);
                 if (tipsActive) syncSingleMarkerTooltipNow(entry.place, entry.marker);
-            } else if (!res.mount && mounted) {
+            } else if (!shouldMount && mounted) {
                 markersLayer.removeLayer(entry.marker);
             }
+        };
+
+        lodPinPool.forEach((entry) => {
+            const pin = entry.place, mk = entry.marker;
+            const res = evaluatePinVisibility(pin, mk, zoom, paddedBounds, totalPins, editOn, hasKw);
+            if (res.hiddenByLod) {
+                skipped++;
+                applyMountDecision(entry, false);
+                return;
+            }
+            if (!res.mount) {
+                applyMountDecision(entry, false);
+                return;
+            }
+            if (useHighAltSwitchGrid) {
+                const eqType = pin.scadaNode?.t || 'PIN', st = pin.scadaNode?.st || 'C';
+                const isPinnedImportant = mk.isPopupOpen?.() || pin.id === currentlyOpenPopupPinId || pin.id === scadaSettings.fromPinId || pin.id === pinMoveState.selectedPinId || isPinLotoLocked(pin) || st === 'F' || eqType === 'CB' || eqType === 'RC' || eqType === 'GEN';
+                if (isPinnedImportant) {
+                    const pt = leafletMap.latLngToContainerPoint(mk.getLatLng());
+                    if (pt && isFinite(pt.x) && isFinite(pt.y)) {
+                        occupiedSwitchCells.set(`${Math.floor(pt.x / gridCellPx)}_${Math.floor(pt.y / gridCellPx)}`, true);
+                    }
+                    applyMountDecision(entry, true);
+                    return;
+                }
+                if (['VB', 'VS', 'VSC', 'S'].includes(eqType)) {
+                    pendingSwitchCandidates.push(entry);
+                    return;
+                }
+            }
+            applyMountDecision(entry, true);
         });
+
+        if (useHighAltSwitchGrid && pendingSwitchCandidates.length > 0) {
+            // ให้สวิตช์ปลดแบ่งเขต (N.O. / st === 'O') ได้สิทธิ์แสดงในช่องกริดมุมสูงก่อนสวิตช์สับปกติ
+            pendingSwitchCandidates.sort((a, b) => {
+                const aOpen = (a.place?.scadaNode?.st === 'O') ? 1 : 0;
+                const bOpen = (b.place?.scadaNode?.st === 'O') ? 1 : 0;
+                return bOpen - aOpen;
+            });
+            for (let i = 0; i < pendingSwitchCandidates.length; i++) {
+                const entry = pendingSwitchCandidates[i];
+                const pt = leafletMap.latLngToContainerPoint(entry.marker.getLatLng());
+                if (pt && isFinite(pt.x) && isFinite(pt.y)) {
+                    const cellKey = `${Math.floor(pt.x / gridCellPx)}_${Math.floor(pt.y / gridCellPx)}`;
+                    if (occupiedSwitchCells.has(cellKey)) {
+                        skipped++;
+                        applyMountDecision(entry, false);
+                        continue;
+                    }
+                    occupiedSwitchCells.set(cellKey, true);
+                }
+                applyMountDecision(entry, true);
+            }
+        }
+
         hiddenByLodCount = skipped;
         updateLodToolbarButtonUI();
     }
@@ -3792,6 +3893,27 @@
     function scheduleLodViewportSync() {
         if (syncMarkersRafId) return;
         syncMarkersRafId = requestAnimationFrame(() => { syncMarkersRafId = null; syncLodAndViewportMarkersNow(); });
+    }
+
+    function scheduleViewportLinesRefresh(delayMs = 14) {
+        if (activeDragCleanupFn) { pendingRefreshAfterDrag = true; return; }
+        if (viewportLinesTimer) clearTimeout(viewportLinesTimer);
+        viewportLinesTimer = setTimeout(() => {
+            viewportLinesTimer = null;
+            renderUnifiedScadaMap(false, true);
+        }, delayMs);
+    }
+
+    function maybeRefreshViewportLinesOnPan() {
+        if (!leafletMap || !scadaSettings.showLines || !lastViewportWireBounds || typeof leafletMap.getBounds !== 'function') return;
+        const rawB = leafletMap.getBounds();
+        const chkB = (rawB && typeof rawB.pad === 'function') ? rawB.pad(0.08) : rawB;
+        if (!chkB || typeof chkB.getSouth !== 'function' || typeof chkB.getNorth !== 'function' || typeof chkB.getWest !== 'function' || typeof chkB.getEast !== 'function') return;
+        const s = Number(chkB.getSouth()), n = Number(chkB.getNorth()), w = Number(chkB.getWest()), e = Number(chkB.getEast());
+        if (!isFinite(s) || !isFinite(n) || !isFinite(w) || !isFinite(e)) return;
+        if (s < lastViewportWireBounds.south || n > lastViewportWireBounds.north || w < lastViewportWireBounds.west || e > lastViewportWireBounds.east) {
+            scheduleViewportLinesRefresh(12);
+        }
     }
 
     function initLabeledLeafletMap() {
@@ -3804,18 +3926,25 @@
         }
 
         const defCenter = window.lastKnownTechCoords ? [window.lastKnownTechCoords.lat, window.lastKnownTechCoords.lon] : [13.095, 101.125];
-        leafletMap = L.map('labeledInteractiveMap').setView(defCenter, 12);
+        leafletMap = L.map('labeledInteractiveMap', {
+            preferCanvas: true,
+            fadeAnimation: false,
+            markerZoomAnimation: true,
+            wheelDebounceTime: 35,
+            wheelPxPerZoomLevel: 60
+        }).setView(defCenter, 12);
         window.__labeledLeafletMap = leafletMap;
 
-        const gStreets = L.tileLayer('https://mt1.google.com/vt/lyrs=m&x={x}&y={y}&z={z}', { maxZoom: 20, attribution: '© Google Maps' }).addTo(leafletMap);
-        const gHybrid = L.tileLayer('https://mt1.google.com/vt/lyrs=y&x={x}&y={y}&z={z}', { maxZoom: 20, attribution: '© Google Maps' });
-        const osm = L.tileLayer('https://{s}.tile.openstreetmap.org/{z}/{x}/{y}.png', { maxZoom: 19, attribution: '© OpenStreetMap' });
+        const fastTileOpts = { keepBuffer: 6, updateWhenZooming: false, updateWhenIdle: true };
+        const gStreets = L.tileLayer('https://mt1.google.com/vt/lyrs=m&x={x}&y={y}&z={z}', { ...fastTileOpts, maxZoom: 20, attribution: '© Google Maps' }).addTo(leafletMap);
+        const gHybrid = L.tileLayer('https://mt1.google.com/vt/lyrs=y&x={x}&y={y}&z={z}', { ...fastTileOpts, maxZoom: 20, attribution: '© Google Maps' });
+        const osm = L.tileLayer('https://{s}.tile.openstreetmap.org/{z}/{x}/{y}.png', { ...fastTileOpts, maxZoom: 19, attribution: '© OpenStreetMap' });
         L.control.layers({ '🗺️ แผนที่ถนน (Google)': gStreets, '🛰️ ดาวเทียม+ชื่อถนน (Google)': gHybrid, '🌐 OpenStreetMap': osm }, null, { position: 'topright' }).addTo(leafletMap);
 
         [['scadaUnifiedLinesPane', 389, false], ['scadaPreviewPane', 392, true], ['scadaWireGrabPane', 415, false], ['scadaWireMovePreviewPane', 420, true], ['scadaPinMovePreviewPane', 422, true], ['scadaWireGripsPane', 625, false]]
             .forEach(([name, z, noPtr]) => { const p = leafletMap.createPane(name); p.style.zIndex = String(z); if (noPtr) p.style.pointerEvents = 'none'; });
 
-        scadaCanvasRenderer = L.canvas({ pane: 'scadaUnifiedLinesPane', padding: 0.35, tolerance: 5 });
+        scadaCanvasRenderer = L.canvas({ pane: 'scadaUnifiedLinesPane', padding: 0.5, tolerance: 5 });
         const origFillStroke = scadaCanvasRenderer._fillStroke;
         scadaCanvasRenderer._fillStroke = function (ctx, layer) {
             if (layer?.options && layer.options.opacity === 0 && !layer.options.fill) return;
@@ -3886,13 +4015,13 @@
         leafletMap.on('zoomstart', () => { if (zoomAnimClearTimer) clearTimeout(zoomAnimClearTimer); mapContainer.classList.add('scada-zoom-animating'); });
         leafletMap.on('zoomend', () => {
             jumperPreviewLayer?.clearLayers(); updatePinTooltipsVisibilityByZoom();
-            syncLodAndViewportMarkersNow(); scheduleUnifiedScadaRefresh();
+            syncLodAndViewportMarkersNow(); scheduleViewportLinesRefresh(10);
             zoomAnimClearTimer = setTimeout(() => {
                 mapContainer.classList.remove('scada-zoom-animating');
                 if (!mapContainer.classList.contains('hide-pin-tooltips')) refreshScadaTooltipPositionsNow();
-            }, 80);
+            }, 60);
         });
-        leafletMap.on('moveend', scheduleLodViewportSync);
+        leafletMap.on('moveend', () => { scheduleLodViewportSync(); maybeRefreshViewportLinesOnPan(); });
         leafletMap.on('mousemove', (e) => renderLiveDrawCrossoverPreview(e.latlng));
         leafletMap.on('click', (e) => handleMapClickForScada(e));
 
@@ -4514,9 +4643,24 @@
     }
 
     function computeUnifiedTopology(pinsInput) {
-        const pins = Array.isArray(pinsInput) ? pinsInput : labeledPlaces.filter(canCurrentUserSeeEquipPin);
+        const isDefaultScope = !Array.isArray(pinsInput);
+        const todayIso = getTodayLocalIso();
+        if (isDefaultScope && lastFastTopoResult && lastFastTopoPinsRef === labeledPlaces && lastFastTopoRev === scadaDataRevision && lastFastTopoDateIso === todayIso && lastFastTopoResult._scopeKey === getActiveEquipScopeLabel()) {
+            return lastFastTopoResult;
+        }
+        const pins = isDefaultScope ? labeledPlaces.filter(canCurrentUserSeeEquipPin) : pinsInput;
+        if (!isDefaultScope && lastFastTopoResult && lastFastTopoPinsRef === pins && lastFastTopoRev === scadaDataRevision && lastFastTopoDateIso === todayIso) {
+            return lastFastTopoResult;
+        }
         const memoSig = buildTopologyMemoSig(pins);
-        if (topoMemoMap.has(memoSig)) return topoMemoMap.get(memoSig);
+        if (topoMemoMap.has(memoSig)) {
+            const hit = topoMemoMap.get(memoSig);
+            lastFastTopoPinsRef = isDefaultScope ? labeledPlaces : pins;
+            lastFastTopoRev = scadaDataRevision;
+            lastFastTopoDateIso = todayIso;
+            lastFastTopoResult = hit;
+            return hit;
+        }
 
         const pinMap = new Map(pins.map(p => [p.id, p])), adjMap = new Map(), edgesList = [], feedersSet = new Set();
         const breakersCountByBranch = new Map(), backboneCountByBranch = new Map();
@@ -4553,7 +4697,20 @@
                 }
                 const jp = edge.jp !== undefined ? Number(edge.jp) : (edge.st === 'ug' ? -1 : 0);
                 const segKm = calcEdgePolylineDistanceKm(fromPin, edge, toPin);
-                const entry = { edgeKey: `${fromPin.id}__${edgeIdx}`, fromId: fromPin.id, toId: toPin.id, fromPin, toPin, edgeIdx, edge, off: Boolean(edge.off), segKm, orderScore: (jp * 1e15) + (edge.cat || ((pins.length - pIdx) * 100 + edgeIdx)), sourcesMap: new Map(), genSourcesMap: new Map(), physDistByBrk: new Map(), physSourcesMap: new Map() };
+                const fLat = Number(fromPin.lat), fLon = Number(fromPin.lon), tLat = Number(toPin.lat), tLon = Number(toPin.lon);
+                let minLat = Math.min(fLat, tLat), maxLat = Math.max(fLat, tLat), minLon = Math.min(fLon, tLon), maxLon = Math.max(fLon, tLon);
+                if (Array.isArray(edge.w)) {
+                    for (let wi = 0; wi < edge.w.length; wi++) {
+                        const wp = edge.w[wi];
+                        if (!wp) continue;
+                        const wLat = Number(wp[0]), wLon = Number(wp[1]);
+                        if (wLat < minLat) minLat = wLat;
+                        if (wLat > maxLat) maxLat = wLat;
+                        if (wLon < minLon) minLon = wLon;
+                        if (wLon > maxLon) maxLon = wLon;
+                    }
+                }
+                const entry = { edgeKey: `${fromPin.id}__${edgeIdx}`, fromId: fromPin.id, toId: toPin.id, fromPin, toPin, edgeIdx, edge, off: Boolean(edge.off), segKm, minLat, maxLat, minLon, maxLon, orderScore: (jp * 1e15) + (edge.cat || ((pins.length - pIdx) * 100 + edgeIdx)), sourcesMap: new Map(), genSourcesMap: new Map(), physDistByBrk: new Map(), physSourcesMap: new Map() };
                 edgesList.push(entry);
                 adjMap.get(fromPin.id).push({ neighborId: toPin.id, entry });
                 adjMap.get(toPin.id).push({ neighborId: fromPin.id, entry });
@@ -4774,12 +4931,18 @@
         });
 
         const result = {
+            _topoUid: ++topoUidSeq,
+            _scopeKey: getActiveEquipScopeLabel(),
             pinMap, nodeStates, edgeStates, edgesList, feedersSet,
             breakersCountByBranch, backboneCountByBranch,
             stats: { totalBreakers: allBreakers.length, closedBreakers: closedBreakers.length, totalEdges: edgesList.length, energizedNodes, deenergizedNodes }
         };
         if (topoMemoMap.size >= 4) topoMemoMap.delete(topoMemoMap.keys().next().value);
         topoMemoMap.set(memoSig, result);
+        lastFastTopoPinsRef = isDefaultScope ? labeledPlaces : pins;
+        lastFastTopoRev = scadaDataRevision;
+        lastFastTopoDateIso = todayIso;
+        lastFastTopoResult = result;
         return result;
     }
 
@@ -5107,79 +5270,203 @@
         return parts.join('||');
     }
 
+    function drawRoundedCapsuleCanvasPath(ctx, x, y, w, h, r) {
+        const rad = Math.min(r, w * 0.5, h * 0.5);
+        ctx.beginPath();
+        ctx.moveTo(x + rad, y);
+        ctx.lineTo(x + w - rad, y);
+        ctx.quadraticCurveTo(x + w, y, x + w, y + rad);
+        ctx.lineTo(x + w, y + h - rad);
+        ctx.quadraticCurveTo(x + w, y + h, x + w - rad, y + h);
+        ctx.lineTo(x + rad, y + h);
+        ctx.quadraticCurveTo(x, y + h, x, y + h - rad);
+        ctx.lineTo(x, y + rad);
+        ctx.quadraticCurveTo(x, y, x + rad, y);
+        ctx.closePath();
+    }
+
+    function createCanvasWireBadgeLayer(lat, lon, badgeSpec, rOpt) {
+        if (typeof L === 'undefined' || !scadaCanvasRenderer || typeof L.CircleMarker?.extend !== 'function') return null;
+        if (!ScadaCanvasWireBadgeClass) {
+            ScadaCanvasWireBadgeClass = L.CircleMarker.extend({
+                _project: function () {
+                    this._point = this._map.latLngToLayerPoint(this._latlng);
+                    const p = this._point;
+                    const hw = 44, hh = 14;
+                    this._radius = hw;
+                    this._radiusY = hh;
+                    this._pxBounds = L.bounds([p.x - hw, p.y - hh], [p.x + hw, p.y + hh]);
+                },
+                _empty: function () {
+                    return Boolean(
+                        this._renderer?._bounds &&
+                        this._pxBounds &&
+                        typeof this._renderer._bounds.intersects === 'function' &&
+                        !this._renderer._bounds.intersects(this._pxBounds)
+                    );
+                },
+                _containsPoint: function () { return false; },
+                _updatePath: function () {
+                    const renderer = this._renderer;
+                    if (!renderer || renderer._drawing === false || this._empty()) return;
+                    const ctx = renderer._ctx;
+                    const pt = this._point;
+                    const b = this.options.wireBadge;
+                    if (!ctx || !pt || !b || !b.text) return;
+                    if (renderer._drawnLayers && this._leaflet_id !== undefined) {
+                        renderer._drawnLayers[this._leaflet_id] = this;
+                    }
+                    ctx.save();
+                    ctx.font = "900 9px 'Prompt', sans-serif";
+                    const textW = Math.ceil(ctx.measureText(b.text).width);
+                    const pillW = Math.max(18, textW + 10);
+                    const pillH = 15;
+                    const x0 = Math.round(pt.x - pillW * 0.5);
+                    const y0 = Math.round(pt.y - pillH * 0.5);
+                    drawRoundedCapsuleCanvasPath(ctx, x0, y0, pillW, pillH, 7.5);
+                    ctx.fillStyle = b.bgHex || '#0f172a';
+                    ctx.fill();
+                    ctx.lineWidth = 1.5;
+                    ctx.strokeStyle = b.borderHex || '#ffffff';
+                    ctx.stroke();
+                    ctx.fillStyle = b.textHex || '#ffffff';
+                    ctx.textAlign = 'center';
+                    ctx.textBaseline = 'middle';
+                    ctx.fillText(b.text, x0 + pillW * 0.5, y0 + pillH * 0.5 + 0.5);
+                    ctx.restore();
+                }
+            });
+        }
+        return new ScadaCanvasWireBadgeClass([lat, lon], {
+            ...rOpt,
+            pane: 'scadaUnifiedLinesPane',
+            radius: 1,
+            interactive: false,
+            bubblingMouseEvents: false,
+            wireBadge: badgeSpec
+        });
+    }
+
     function scheduleUnifiedScadaRefresh() {
         if (activeDragCleanupFn) { pendingRefreshAfterDrag = true; return; }
         if (renderTimer) clearTimeout(renderTimer);
         renderTimer = setTimeout(refreshUnifiedScadaAll, 22);
     }
 
-    function renderUnifiedScadaMap(forceRedraw = false) {
+    function renderUnifiedScadaMap(forceRedraw = false, viewportOnly = false) {
         if (activeDragCleanupFn) { pendingRefreshAfterDrag = true; return; }
         if (leafletMap && isScadaMapContainerZeroSized()) {
             pendingRedrawOnMapVisible = true;
             return;
         }
-        loadStoredLabeledPlaces();
-        if (!simState.active && !isExternalSandboxActive()) markStorageRefsSynced();
-        const pins = labeledPlaces.filter(canCurrentUserSeeEquipPin);
-        cachedTopology = computeUnifiedTopology(pins);
+        const canSkipDataAndMarkers = Boolean(
+            viewportOnly &&
+            !forceRedraw &&
+            cachedTopology &&
+            !simState.active &&
+            !isExternalSandboxActive() &&
+            !hasUnsavedStorageChanges() &&
+            lastFastTopoRev === scadaDataRevision &&
+            cachedTopology._scopeKey === getActiveEquipScopeLabel()
+        );
 
-        if (scadaSettings.feederFilter !== 'ALL') {
-            const normFilter = normFd(scadaSettings.feederFilter);
-            scadaSettings.feederFilter = (normFilter && cachedTopology.feedersSet.has(normFilter)) ? normFilter : 'ALL';
-        }
-        const st = cachedTopology.stats, statsBadge = document.getElementById('scadaBreakerLiveStatsBadge');
-        if (statsBadge) {
-            const nextStatsHtml = (st.totalBreakers === 0 && st.totalEdges > 0)
-                ? '<span class="text-amber-300">⚠️ ยังไม่ได้ตั้งหมุด ■ CB ต้นทาง (สายแสดงสีขาว)</span>'
-                : `■ CB จ่ายไฟ: <b class="text-emerald-400">${st.closedBreakers}/${st.totalBreakers}</b> • ⚡ มีไฟ: <b class="text-sky-300">${st.energizedNodes}</b> • ⚪ ดับ: <b class="text-slate-400">${st.deenergizedNodes}</b>`;
-            if (statsBadge.__lastHtml !== nextStatsHtml) {
-                statsBadge.__lastHtml = nextStatsHtml;
-                statsBadge.innerHTML = nextStatsHtml;
-            }
-        }
-        const filterSel = document.getElementById('scadaFeederFilterSelect');
-        if (filterSel) {
-            const cur = scadaSettings.feederFilter;
-            const sortedFds = Array.from(cachedTopology.feedersSet).sort();
-            const optsSig = `${cur}::${sortedFds.join(',')}`;
-            if (filterSel.__optsSig !== optsSig) {
-                filterSel.__optsSig = optsSig;
-                filterSel.innerHTML = [`<option value="ALL" ${cur === 'ALL' ? 'selected' : ''}>🔌 แสดงทุกวงจร</option>`]
-                    .concat(sortedFds.map(fd => `<option value="${escapeHtmlStr(fd)}" ${cur === fd ? 'selected' : ''}>⚡ เฉพาะวงจร ${escapeHtmlStr(fd)}</option>`)).join('');
-            }
-        }
-        if (!leafletMap || !unifiedLinesLayer) return;
+        let pins = null;
+        if (!canSkipDataAndMarkers) {
+            loadStoredLabeledPlaces();
+            if (!simState.active && !isExternalSandboxActive()) markStorageRefsSynced();
+            pins = labeledPlaces.filter(canCurrentUserSeeEquipPin);
+            cachedTopology = computeUnifiedTopology(pins);
 
-        pins.forEach(pin => {
-            const mk = markerMapById[pin.id]; if (!mk) return;
-            const pinUpdSig = `${pin.updatedAt || ''}|${getEffectivePinColorKey(pin)}`;
-            if (mk.__renderedTopoRef === cachedTopology && mk.__renderedPinUpd === pinUpdSig) {
-                if (arePermanentPinTooltipsActiveNow() && !mk.getTooltip?.()) {
-                    syncSingleMarkerTooltipNow(pin, mk);
+            if (scadaSettings.feederFilter !== 'ALL') {
+                const normFilter = normFd(scadaSettings.feederFilter);
+                scadaSettings.feederFilter = (normFilter && cachedTopology.feedersSet.has(normFilter)) ? normFilter : 'ALL';
+            }
+            const st = cachedTopology.stats, statsBadge = document.getElementById('scadaBreakerLiveStatsBadge');
+            if (statsBadge) {
+                const nextStatsHtml = (st.totalBreakers === 0 && st.totalEdges > 0)
+                    ? '<span class="text-amber-300">⚠️ ยังไม่ได้ตั้งหมุด ■ CB ต้นทาง (สายแสดงสีขาว)</span>'
+                    : `■ CB จ่ายไฟ: <b class="text-emerald-400">${st.closedBreakers}/${st.totalBreakers}</b> • ⚡ มีไฟ: <b class="text-sky-300">${st.energizedNodes}</b> • ⚪ ดับ: <b class="text-slate-400">${st.deenergizedNodes}</b>`;
+                if (statsBadge.__lastHtml !== nextStatsHtml) {
+                    statsBadge.__lastHtml = nextStatsHtml;
+                    statsBadge.innerHTML = nextStatsHtml;
                 }
-                return;
             }
-            const nState = cachedTopology.nodeStates.get(pin.id), icon = buildUnifiedNodeIcon(pin, nState);
-            const sig = `${icon.options.className || ''}::${icon.options.html || ''}`;
-            if (mk.__uniIconSig !== sig) {
-                mk.__uniIconSig = sig; mk.options.icon = icon;
-                if (mk._map) { mk._initIcon(); mk.update(); bindPinDragEventsOnMarker(pin.id, mk); }
+            const filterSel = document.getElementById('scadaFeederFilterSelect');
+            if (filterSel) {
+                const cur = scadaSettings.feederFilter;
+                const sortedFds = Array.from(cachedTopology.feedersSet).sort();
+                const optsSig = `${cur}::${sortedFds.join(',')}`;
+                if (filterSel.__optsSig !== optsSig) {
+                    filterSel.__optsSig = optsSig;
+                    filterSel.innerHTML = [`<option value="ALL" ${cur === 'ALL' ? 'selected' : ''}>🔌 แสดงทุกวงจร</option>`]
+                        .concat(sortedFds.map(fd => `<option value="${escapeHtmlStr(fd)}" ${cur === fd ? 'selected' : ''}>⚡ เฉพาะวงจร ${escapeHtmlStr(fd)}</option>`)).join('');
+                }
             }
-            mk.__renderedTopoRef = cachedTopology;
-            mk.__renderedPinUpd = pinUpdSig;
-            syncSingleMarkerTooltipNow(pin, mk, nState);
-        });
-        refreshOpenPinPopupIfNeeded();
+        }
+        if (!leafletMap || !unifiedLinesLayer || !cachedTopology) return;
+
+        if (!canSkipDataAndMarkers) {
+            pins.forEach(pin => {
+                const mk = markerMapById[pin.id]; if (!mk) return;
+                const pinUpdSig = `${pin.updatedAt || ''}|${getEffectivePinColorKey(pin)}`;
+                if (mk.__renderedTopoRef === cachedTopology && mk.__renderedPinUpd === pinUpdSig) {
+                    if (arePermanentPinTooltipsActiveNow() && !mk.getTooltip?.()) {
+                        syncSingleMarkerTooltipNow(pin, mk);
+                    }
+                    return;
+                }
+                const nState = cachedTopology.nodeStates.get(pin.id), icon = buildUnifiedNodeIcon(pin, nState);
+                const sig = `${icon.options.className || ''}::${icon.options.html || ''}`;
+                if (mk.__uniIconSig !== sig) {
+                    mk.__uniIconSig = sig; mk.options.icon = icon;
+                    if (mk._map) { mk._initIcon(); mk.update(); bindPinDragEventsOnMarker(pin.id, mk); }
+                }
+                mk.__renderedTopoRef = cachedTopology;
+                mk.__renderedPinUpd = pinUpdSig;
+                syncSingleMarkerTooltipNow(pin, mk, nState);
+            });
+            lastRenderedMarkerTopoUid = cachedTopology._topoUid || 0;
+            refreshOpenPinPopupIfNeeded();
+        }
 
         const zoom = leafletMap.getZoom();
-        const curLinesSig = buildLinesRenderSig(pins, zoom);
-        const needsInitialDraw = scadaSettings.showLines && cachedTopology.edgesList.length > 0 && scadaSettings.feederFilter === 'ALL' && unifiedLinesLayer.getLayers().length === 0;
-        if (!forceRedraw && !needsInitialDraw && curLinesSig === lastRenderedLinesSig) {
-            restoreMapFloatingUiIfNoPopup();
-            return;
+        const baseRenderKey = `${cachedTopology._topoUid || 0}|${zoom}|${scadaSettings.showLines ? 1 : 0}|${scadaSettings.lineWeight}|${scadaSettings.feederFilter}|${scadaSettings.antiOverlap ? 1 : 0}|${scadaSettings.autoJumper ? 1 : 0}|${scadaSettings.jumperScale}|${scadaSettings.drawActive ? 1 : 0}|${(simState.active || isExternalSandboxActive()) ? 1 : 0}|${getTodayLocalIso()}`;
+
+        let useWireCull = false, vSouth = -90, vNorth = 90, vWest = -180, vEast = 180, activeWirePadBounds = null;
+        if (typeof leafletMap.getBounds === 'function') {
+            const rawB = leafletMap.getBounds();
+            const padB = (rawB && typeof rawB.pad === 'function') ? rawB.pad(0.45) : rawB;
+            if (padB && typeof padB.getSouth === 'function' && typeof padB.getNorth === 'function' && typeof padB.getWest === 'function' && typeof padB.getEast === 'function') {
+                const s = Number(padB.getSouth()), n = Number(padB.getNorth()), w = Number(padB.getWest()), e = Number(padB.getEast());
+                if (isFinite(s) && isFinite(n) && isFinite(w) && isFinite(e) && n > s && e >= w) {
+                    useWireCull = true;
+                    vSouth = s; vNorth = n; vWest = w; vEast = e;
+                    activeWirePadBounds = { south: s, north: n, west: w, east: e };
+                }
+            }
         }
-        lastRenderedLinesSig = curLinesSig;
+
+        const needsInitialDraw = scadaSettings.showLines && cachedTopology.edgesList.length > 0 && scadaSettings.feederFilter === 'ALL' && unifiedLinesLayer.getLayers().length === 0 && !useWireCull;
+        if (!forceRedraw && !needsInitialDraw && baseRenderKey === lastBaseLinesRenderKey) {
+            if (!useWireCull) {
+                restoreMapFloatingUiIfNoPopup();
+                return;
+            }
+            if (lastViewportWireBounds) {
+                const rawB = leafletMap.getBounds();
+                const chkB = (rawB && typeof rawB.pad === 'function') ? rawB.pad(0.08) : rawB;
+                if (chkB && typeof chkB.getSouth === 'function') {
+                    const cs = Number(chkB.getSouth()), cn = Number(chkB.getNorth()), cw = Number(chkB.getWest()), ce = Number(chkB.getEast());
+                    if (cs >= lastViewportWireBounds.south && cn <= lastViewportWireBounds.north && cw >= lastViewportWireBounds.west && ce <= lastViewportWireBounds.east) {
+                        restoreMapFloatingUiIfNoPopup();
+                        return;
+                    }
+                }
+            }
+        }
+        lastBaseLinesRenderKey = baseRenderKey;
+        lastRenderedLinesSig = baseRenderKey;
+        lastViewportWireBounds = activeWirePadBounds;
 
         const savedEdgePop = (!isAnyEditModeActive() && currentlyOpenEdgePopup) ? { ...currentlyOpenEdgePopup } : null;
         isRebuildingUnifiedLines = true; unifiedLinesLayer.clearLayers(); isRebuildingUnifiedLines = false;
@@ -5196,6 +5483,12 @@
         cachedTopology.edgesList.forEach(entry => {
             const eState = cachedTopology.edgeStates.get(entry.edgeKey); if (!eState) return;
             if (scadaSettings.feederFilter !== 'ALL' && normFd(entry.edge.fd) !== normFd(scadaSettings.feederFilter) && normFd(eState.primarySource?.feeder) !== normFd(scadaSettings.feederFilter)) return;
+            if (useWireCull) {
+                const keepForOpenPopup = Boolean(savedEdgePop && entry.fromId === savedEdgePop.fromId && entry.toId === savedEdgePop.toId);
+                if (!keepForOpenPopup && (entry.maxLat < vSouth || entry.minLat > vNorth || entry.maxLon < vWest || entry.minLon > vEast)) {
+                    return;
+                }
+            }
             const rawLL = [[Number(entry.fromPin.lat), Number(entry.fromPin.lon)], ...(entry.edge.w || []), [Number(entry.toPin.lat), Number(entry.toPin.lon)]];
             items.push({ entry, eState, rawLL, basePxPts: null, offsetPxPts: null, offsetLL: null, laneOffset: 0 });
         });
@@ -5216,7 +5509,7 @@
         });
         items.sort((a, b) => a.entry.orderScore - b.entry.orderScore);
 
-        const runJumperPass = Boolean(scadaSettings.autoJumper && (zoom >= 14 || scadaSettings.drawActive));
+        const runJumperPass = Boolean(scadaSettings.autoJumper && (zoom >= 15 || scadaSettings.drawActive));
         const bridgeRad = Math.max(6.8, baseW * 3.6) * scadaSettings.jumperScale * (zoom >= 16 ? 1.15 : (zoom <= 13 ? 0.85 : 1.0));
         const underPolys = [], rOpt = scadaCanvasRenderer ? { renderer: scadaCanvasRenderer } : {};
         const enableDesktopHover = canUseDesktopWireHover();
@@ -5254,7 +5547,7 @@
                 if (eState.isBackfeed || eState.isParallel) L.polyline(finalLL, { ...rOpt, pane: 'scadaUnifiedLinesPane', color: '#1e293b', weight: lw + 2.2, opacity: 0.88, interactive: false }).addTo(unifiedLinesLayer);
                 L.polyline(finalLL, { ...rOpt, pane: 'scadaUnifiedLinesPane', color: eState.color, weight: lw, opacity: 1, dashArray: dash, interactive: false }).addTo(unifiedLinesLayer);
             }
-            if (jumped.jointDots.length > 0 && zoom >= 14) {
+            if (jumped.jointDots.length > 0 && zoom >= 15) {
                 jumped.jointDots.forEach(pt => { const ll = leafletMap.unproject(L.point(pt.x, pt.y), zoom); L.circleMarker([ll.lat, ll.lng], { ...rOpt, pane: 'scadaUnifiedLinesPane', radius: Math.max(1.8, baseW * 0.85), color: '#0f172a', weight: 1, fillColor: eState.energized ? eState.color : '#334155', fillOpacity: 1, interactive: false }).addTo(unifiedLinesLayer); });
             }
 
@@ -5266,13 +5559,15 @@
                 const midLL = computePolylineMidpointLatLon(finalLL);
                 const cbMiniTxt = (edgeCbProf && zoom >= 14 && (edgePhCode !== 'ABC' || edgeCbCode !== 'SAC185')) ? ` ${edgeCbProf.shortBadge}` : '';
                 const badgeText = edgePhCode !== 'ABC' ? `${edgePhMeta.mapBadgeText}${cbMiniTxt}` : `${edgeCbProf?.shortBadge || edgeCbCode}`;
-                const phMapIcon = L.divIcon({
-                    className: '',
-                    html: `<div data-scada-phase-badge="${escapeHtmlStr(edgePhCode)}" data-scada-cable-badge="${escapeHtmlStr(edgeCbCode)}" style="pointer-events:none;display:inline-flex;align-items:center;justify-content:center;background:${edgePhMeta.bgHex};color:${edgePhMeta.textHex};border:1.5px solid ${edgePhMeta.borderHex};border-radius:9999px;padding:0 5px;height:15px;font-size:9px;font-weight:900;line-height:1;white-space:nowrap;box-shadow:0 1px 4px rgba(15,23,42,0.55);font-family:'Prompt',sans-serif;">${escapeHtmlStr(badgeText)}</div>`,
-                    iconSize: [44, 15],
-                    iconAnchor: [22, 7]
-                });
-                L.marker([midLL.lat, midLL.lon], { pane: 'scadaUnifiedLinesPane', icon: phMapIcon, interactive: false, keyboard: false }).addTo(unifiedLinesLayer);
+                const canvasBadgeLayer = createCanvasWireBadgeLayer(midLL.lat, midLL.lon, {
+                    text: badgeText,
+                    bgHex: edgePhMeta.bgHex,
+                    textHex: edgePhMeta.textHex,
+                    borderHex: edgePhMeta.borderHex,
+                    phCode: edgePhCode,
+                    cbCode: edgeCbCode
+                }, rOpt);
+                if (canvasBadgeLayer) canvasBadgeLayer.addTo(unifiedLinesLayer);
             }
 
             const makeEdgePopupHtml = (clickLLOpt = null) => {
@@ -7864,16 +8159,17 @@
 
     window.__peaScadaGetRenderedEdgesSnapshot = () => {
         const list = [];
-        if (scadaSettings.showLines && cachedTopology?.edgesList?.length) {
-            const hasRenderedMap = renderedEdgePathsMap.size > 0;
-            cachedTopology.edgesList.forEach(entry => {
-                const eState = cachedTopology.edgeStates?.get(entry.edgeKey);
-                if (!hasRenderedMap && scadaSettings.feederFilter !== 'ALL' && normFd(entry.edge?.fd) !== normFd(scadaSettings.feederFilter) && normFd(eState?.primarySource?.feeder) !== normFd(scadaSettings.feederFilter)) {
+        const activeTopo = scadaSettings.showLines
+            ? (cachedTopology || computeUnifiedTopology(labeledPlaces.filter(canCurrentUserSeeEquipPin)))
+            : null;
+        if (scadaSettings.showLines && activeTopo?.edgesList?.length) {
+            activeTopo.edgesList.forEach(entry => {
+                const eState = activeTopo.edgeStates?.get(entry.edgeKey);
+                if (scadaSettings.feederFilter !== 'ALL' && normFd(entry.edge?.fd) !== normFd(scadaSettings.feederFilter) && normFd(eState?.primarySource?.feeder) !== normFd(scadaSettings.feederFilter)) {
                     return;
                 }
-                const pts = hasRenderedMap
-                    ? renderedEdgePathsMap.get(entry.edgeKey)
-                    : (entry.fromPin && entry.toPin
+                const pts = renderedEdgePathsMap.get(entry.edgeKey)
+                    || (entry.fromPin && entry.toPin
                         ? [[Number(entry.fromPin.lat), Number(entry.fromPin.lon)], ...(entry.edge?.w || []), [Number(entry.toPin.lat), Number(entry.toPin.lon)]]
                         : null);
                 if (!pts || pts.length < 2) return;
@@ -7927,6 +8223,9 @@
         setScadaToolbarCategory,
         toggleScadaToolbarCollapsed,
         organizeScadaToolbarCategories,
+        renderUnifiedScadaMap,
+        scheduleViewportLinesRefresh,
+        createCanvasWireBadgeLayer,
         getRenderedEdgesSnapshot: window.__peaScadaGetRenderedEdgesSnapshot,
         getInternalState: () => ({
             leafletMap,

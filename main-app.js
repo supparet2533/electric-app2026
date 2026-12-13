@@ -42,6 +42,9 @@
     let leftPopupWindowRef = null;
     let isExplicitLeftBrowserAction = false;
     let scadaBridgeChannel = null;
+    let scadaIdlePrewarmTimer = null;
+    let scadaIdlePrewarmIdleId = null;
+    let leftScadaResizeRafId = null;
 
     function getMainCommandHeaderEl() {
         return document.getElementById('mainCommandHeader') ||
@@ -647,6 +650,68 @@
         localStorage.setItem('elec_left_browser_open', 'false');
     }
 
+    function scheduleLeftScadaMapInvalidate(iframeOverride = null) {
+        const runInvalidate = () => {
+            leftScadaResizeRafId = null;
+            const dock = document.getElementById('leftBrowserDock');
+            if (!dock || dock.classList.contains('hidden')) return;
+            const iframe = iframeOverride || document.getElementById('leftBrowserIframe');
+            if (!iframe) return;
+            try {
+                iframe.contentWindow?.__labeledLeafletMap?.invalidateSize?.({ pan: false, animate: false });
+            } catch (e) {}
+        };
+        if (typeof requestAnimationFrame === 'function') {
+            if (leftScadaResizeRafId !== null && typeof cancelAnimationFrame === 'function') {
+                cancelAnimationFrame(leftScadaResizeRafId);
+            }
+            leftScadaResizeRafId = requestAnimationFrame(runInvalidate);
+        } else {
+            setTimeout(runInvalidate, 16);
+        }
+    }
+
+    function cancelIdleScadaWorkspacePrewarm() {
+        if (scadaIdlePrewarmTimer !== null) {
+            clearTimeout(scadaIdlePrewarmTimer);
+            scadaIdlePrewarmTimer = null;
+        }
+        if (scadaIdlePrewarmIdleId !== null && typeof cancelIdleCallback === 'function') {
+            cancelIdleCallback(scadaIdlePrewarmIdleId);
+            scadaIdlePrewarmIdleId = null;
+        }
+    }
+
+    function scheduleIdleScadaWorkspacePrewarm(delayMs = 2200) {
+        cancelIdleScadaWorkspacePrewarm();
+        if (Core.rawStorageGet('elec_app_logged_in') !== 'true') return;
+        if ((Core.rawStorageGet('elec_app_current_role') || 'user') === 'tech') return;
+        if (typeof navigator !== 'undefined' && navigator.connection && navigator.connection.saveData) return;
+
+        const triggerPrewarm = () => {
+            scadaIdlePrewarmIdleId = null;
+            if (Core.rawStorageGet('elec_app_logged_in') !== 'true') return;
+            const dock = document.getElementById('leftBrowserDock');
+            const iframe = document.getElementById('leftBrowserIframe');
+            if (!iframe) return;
+            if (dock && !dock.classList.contains('hidden')) return;
+            const curAttr = (iframe.getAttribute('src') || '').trim();
+            if (curAttr && curAttr !== 'about:blank') return;
+            const lastUrl = (Core.rawStorageGet('elec_left_browser_last_url') || 'page2.html?tab=map').trim();
+            if (lastUrl && !isLocalScadaWorkspaceUrl(lastUrl)) return;
+            iframe.src = 'page2.html?tab=map&dock=1';
+        };
+
+        scadaIdlePrewarmTimer = setTimeout(() => {
+            scadaIdlePrewarmTimer = null;
+            if (typeof requestIdleCallback === 'function') {
+                scadaIdlePrewarmIdleId = requestIdleCallback(triggerPrewarm, { timeout: 2500 });
+            } else {
+                triggerPrewarm();
+            }
+        }, Math.max(300, Number(delayMs) || 2200));
+    }
+
     function setLeftBrowserWidth(widthVal) {
         const dock = document.getElementById('leftBrowserDock');
         const mainApp = document.getElementById('mainAppContent');
@@ -654,6 +719,7 @@
         if (dock) dock.style.width = isDesktop ? widthVal : '100vw';
         if (mainApp) mainApp.style.paddingLeft = isDesktop ? widthVal : '';
         localStorage.setItem('elec_left_browser_width', widthVal);
+        scheduleLeftScadaMapInvalidate();
     }
 
     function loadLeftBrowserUrl(rawUrl, isExplicit = false) {
@@ -683,8 +749,8 @@
                     if (wantTab && typeof iframe.contentWindow?.switchTechMainTab === 'function') {
                         iframe.contentWindow.switchTechMainTab(wantTab);
                     }
-                    iframe.contentWindow?.__labeledLeafletMap?.invalidateSize?.({ pan: false, animate: false });
                 } catch (e) {}
+                scheduleLeftScadaMapInvalidate(iframe);
             } else {
                 iframe.src = formatted;
             }
@@ -729,18 +795,35 @@
         showToast('🪟 เปิดหน้าต่างลอยชิดซ้ายแล้ว');
     }
 
-    function openScadaDiagramWorkspace() {
+    function openScadaDiagramWorkspace(targetPinIdOrEvent = '') {
+        const cleanTargetPinId = typeof targetPinIdOrEvent === 'string' ? targetPinIdOrEvent.trim() : '';
+        cancelIdleScadaWorkspacePrewarm();
         isExplicitLeftBrowserAction = true;
         localStorage.setItem('elec_left_browser_last_url', 'page2.html?tab=map');
         openLeftWebBrowser();
 
         const iframe = document.getElementById('leftBrowserIframe');
         if (iframe) {
+            const focusRequestedPinIfReady = () => {
+                if (!cleanTargetPinId) return;
+                const runFocus = () => {
+                    try {
+                        iframe.contentWindow?.__labeledLeafletMap?.invalidateSize?.({ pan: false, animate: false });
+                        if (typeof iframe.contentWindow?.focusSinglePinOnMap === 'function') {
+                            iframe.contentWindow.focusSinglePinOnMap(cleanTargetPinId);
+                        }
+                    } catch (e) {}
+                };
+                if (typeof requestAnimationFrame === 'function') requestAnimationFrame(runFocus);
+                else setTimeout(runFocus, 25);
+            };
+
             const tryActivateScadaMap = () => {
                 try {
                     if (iframe.contentWindow && typeof iframe.contentWindow.switchTechMainTab === 'function') {
                         iframe.contentWindow.switchTechMainTab('map');
-                        iframe.contentWindow.__labeledLeafletMap?.invalidateSize?.({ pan: false, animate: false });
+                        scheduleLeftScadaMapInvalidate(iframe);
+                        focusRequestedPinIfReady();
                         return true;
                     }
                 } catch (e) {}
@@ -749,7 +832,7 @@
 
             if (!tryActivateScadaMap()) {
                 if (!isLocalScadaWorkspaceUrl(iframe.getAttribute('src') || '')) {
-                    iframe.src = 'page2.html?tab=map';
+                    iframe.src = 'page2.html?tab=map&dock=1';
                 }
                 let attempts = 0;
                 const switchTimer = setInterval(() => {
@@ -758,10 +841,6 @@
                         clearInterval(switchTimer);
                     }
                 }, 60);
-            } else if (typeof requestAnimationFrame === 'function') {
-                requestAnimationFrame(() => {
-                    try { iframe.contentWindow?.__labeledLeafletMap?.invalidateSize?.({ pan: false, animate: false }); } catch (e) {}
-                });
             }
         }
 
@@ -773,7 +852,9 @@
             }
         }
         setTimeout(() => { isExplicitLeftBrowserAction = false; }, 350);
-        showToast('⚡ เปิดผังวงจร SCADA แล้ว (คลิกสวิตช์เพื่อส่งรหัสเข้าฟอร์มได้เลย)');
+        showToast(cleanTargetPinId
+            ? '⚡ เปิดผังวงจร SCADA และซูมไปยังอุปกรณ์ที่เลือกแล้ว'
+            : '⚡ เปิดผังวงจร SCADA แล้ว (คลิกสวิตช์เพื่อส่งรหัสเข้าฟอร์มได้เลย)');
     }
 
     // ========================================================================
@@ -980,7 +1061,9 @@
                 mainContent.style.display = '';
             }
             Core.updateUserOnlineHeartbeat('💻 หน้าหลัก', null, false);
+            scheduleIdleScadaWorkspacePrewarm();
         } else {
+            cancelIdleScadaWorkspacePrewarm();
             if (typeof clearStuckEditModes === 'function') clearStuckEditModes();
             if (adminBtn) {
                 adminBtn.classList.add('hidden');
@@ -1058,6 +1141,7 @@
 
     function executeSignOutCleanup() {
         authSessionEpochMain++;
+        cancelIdleScadaWorkspacePrewarm();
         const curUser = (Core.rawStorageGet('elec_app_current_user') || '').trim();
         const wasToken = (Core.rawStorageGet('elec_app_session_token') || '').trim();
         const wasRole = (Core.rawStorageGet('elec_app_current_role') || 'user').trim();
@@ -6129,7 +6213,7 @@
             const hasLoto = Boolean(nd.loto && String(nd.loto).trim());
             const boxCls = hasLoto ? 'bg-red-50 border-red-400 ring-1 ring-red-300' : ((nd.lk || nd.st === 'F') ? 'bg-rose-50 border-rose-300' : 'bg-teal-50/80 border-teal-200');
             const lotoHtml = hasLoto ? `<div class="text-red-700 font-extrabold">🔒 ติดป้ายห้ามสับไฟ (LOTO): "${escapeHtmlStr(nd.loto)}"${nd.lotoBy ? ` • 👷 ${escapeHtmlStr(nd.lotoBy)}` : ''}</div>` : '';
-            htmls.push(`<div class="p-2.5 rounded-xl border ${boxCls} text-xs space-y-0.5"><div class="flex justify-between gap-2"><span class="font-bold text-slate-800">⚡ ${escapeHtmlStr(role)}: <b class="text-teal-800">${escapeHtmlStr(p.name)}</b> ${nd.id ? `[ID ${escapeHtmlStr(nd.id)}]` : ''}</span><button type="button" onclick="applyScadaSwitchGpsToTab1('${escJsAttr(gpsUrl)}')" class="bg-white text-blue-700 border border-blue-200 px-2 py-0.5 rounded-lg text-[10px] font-bold">📍 ใช้พิกัดจุดนี้</button></div>${lotoHtml}${nd.lk ? `<div class="text-rose-700 font-extrabold">🚨 คำเตือน Interlock: ${escapeHtmlStr(nd.lk)}</div>` : ''}</div>`);
+            htmls.push(`<div class="p-2.5 rounded-xl border ${boxCls} text-xs space-y-0.5"><div class="flex justify-between items-center gap-2 flex-wrap"><span class="font-bold text-slate-800">⚡ ${escapeHtmlStr(role)}: <b class="text-teal-800">${escapeHtmlStr(p.name)}</b> ${nd.id ? `[ID ${escapeHtmlStr(nd.id)}]` : ''}</span><div class="flex items-center gap-1 shrink-0"><button type="button" onclick="openScadaDiagramWorkspace('${escJsAttr(p.id)}')" class="bg-teal-600 hover:bg-teal-700 text-white px-2 py-0.5 rounded-lg text-[10px] font-bold shadow-xs">🗺️ ดูบนผัง</button><button type="button" onclick="applyScadaSwitchGpsToTab1('${escJsAttr(gpsUrl)}')" class="bg-white text-blue-700 border border-blue-200 px-2 py-0.5 rounded-lg text-[10px] font-bold">📍 ใช้พิกัดจุดนี้</button></div></div>${lotoHtml}${nd.lk ? `<div class="text-rose-700 font-extrabold">🚨 คำเตือน Interlock: ${escapeHtmlStr(nd.lk)}</div>` : ''}</div>`);
         });
         box.innerHTML = htmls.join(''); box.classList.toggle('hidden', !htmls.length);
     }
