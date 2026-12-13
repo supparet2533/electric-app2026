@@ -6087,13 +6087,43 @@
     }
     function syncScadaPinsIntoAutocomplete() { const pins = getVisibleScadaPinsInMain(); if (pins.length) saveEquipmentHistory(pins.map(p => `${p.name}${p.scadaNode?.id ? ` (ID ${p.scadaNode.id})` : ''}`)); }
 
+    function resolveScadaPinForFormWarning(rawVal, pins) {
+        const raw = String(rawVal || '').trim();
+        if (!raw || raw === '-' || !Array.isArray(pins) || pins.length === 0) return null;
+        const idTagMatch = raw.match(/(?:\(\s*ID\s*([^)]+)\)|\[\s*ID\s*([^\]]+)\])/i);
+        const explicitScadaId = String(idTagMatch?.[1] || idTagMatch?.[2] || '').trim().toLowerCase();
+        const baseName = raw.replace(/(?:\(\s*ID\s*[^)]+\)|\[\s*ID\s*[^\]]+\])/gi, '').trim().toLowerCase();
+
+        if (explicitScadaId) {
+            const exactBoth = pins.find(x =>
+                String(x?.scadaNode?.id || '').trim().toLowerCase() === explicitScadaId &&
+                (!baseName || String(x?.name || '').trim().toLowerCase() === baseName)
+            );
+            if (exactBoth) return exactBoth;
+            const exactById = pins.find(x => String(x?.scadaNode?.id || '').trim().toLowerCase() === explicitScadaId);
+            if (exactById) return exactById;
+        }
+        if (baseName) {
+            const exactByName = pins.find(x => String(x?.name || '').trim().toLowerCase() === baseName);
+            if (exactByName) return exactByName;
+            const compactTarget = baseName.replace(/[\s\-_]+/g, '');
+            if (compactTarget.length >= 3) {
+                const compactMatches = pins.filter(x => String(x?.name || '').trim().toLowerCase().replace(/[\s\-_]+/g, '') === compactTarget);
+                if (compactMatches.length === 1) return compactMatches[0];
+                const idMatches = pins.filter(x => String(x?.scadaNode?.id || '').trim().toLowerCase() === baseName);
+                if (idMatches.length === 1) return idMatches[0];
+            }
+        }
+        return null;
+    }
+
     function checkAndRenderFormScadaWarnings() {
         const box = document.getElementById('scadaFormLiveAlertBox'); if (!box) return;
         const inputs = [['อุปกรณ์เห็นฟอลต์', document.getElementById('deviceInput')?.value], ['ปลดอุปกรณ์', document.getElementById('disconnectDeviceInput')?.value], ['จ่ายไฟชนอุปกรณ์', document.getElementById('powerUpToDeviceInput')?.value]].filter(([, v]) => v && v.trim() && v.trim() !== '-');
         if (!inputs.length) { box.classList.add('hidden'); box.innerHTML = ''; return; }
         const pins = getVisibleScadaPinsInMain(), htmls = [];
         inputs.forEach(([role, val]) => {
-            const q = val.replace(/(?:\(\s*ID\s*[^)]+\)|\[\s*ID\s*[^\]]+\])/i, '').trim().toLowerCase(), p = pins.find(x => String(x.name || '').trim().toLowerCase() === q);
+            const p = resolveScadaPinForFormWarning(val, pins);
             if (!p) return;
             const nd = p.scadaNode || {}, gpsUrl = `https://www.google.com/maps?q=${Number(p.lat).toFixed(6)},${Number(p.lon).toFixed(6)}`;
             const hasLoto = Boolean(nd.loto && String(nd.loto).trim());

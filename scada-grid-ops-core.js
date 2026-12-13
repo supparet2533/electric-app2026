@@ -501,10 +501,15 @@
         const uniqueEdges = [];
         const seenUndirected = new Set();
 
+        const getPinLines = (pin) => Array.isArray(pin?.scadaLines)
+            ? pin.scadaLines
+            : (Array.isArray(pin?.scadaNode?.lines) ? pin.scadaNode.lines : []);
+
         pins.forEach((p) => {
             const grp = String(p.ownerGroup || '').trim();
-            if (!Array.isArray(p.scadaLines)) return;
-            p.scadaLines.forEach((e, idx) => {
+            const pLines = getPinLines(p);
+            if (pLines.length === 0) return;
+            pLines.forEach((e, idx) => {
                 if (!e || !e.to || !pinMap.has(e.to) || e.to === p.id) return;
                 const dst = pinMap.get(e.to);
                 const dstGrp = String(dst?.ownerGroup || '').trim();
@@ -516,13 +521,14 @@
                 if (seenUndirected.has(pairKey)) return;
                 seenUndirected.add(pairKey);
 
+                const isOpenWire = Boolean(e.off || e.manualNO === true || String(e.st || '').trim().toUpperCase() === 'O');
                 const edgeRef = {
                     edgeKey: `${p.id}__${idx}`,
                     fromId: p.id,
                     edgeIdx: idx,
                     toId: e.to,
                     edge: e,
-                    off: Boolean(e.off)
+                    off: isOpenWire
                 };
                 uniqueEdges.push(edgeRef);
                 adj.get(p.id).push({ neighborId: e.to, edgeRef });
@@ -530,11 +536,15 @@
             });
         });
 
-        // หาต้นทางจ่ายไฟ (CB / RC ที่สับอยู่ก่อน แล้วค่อย fallback ไป CB / RC ที่ปลด หรือโหนดต้นน้ำ)
+        // หาต้นทางจ่ายไฟ (ให้ CB หน้าสถานีก่อน แล้วตามด้วย RC เพื่อไม่ให้ RC กลางสายแย่งเป็นต้นทางสวนทิศย้อนขึ้นหา CB)
         const roots = [];
         pins.forEach((p) => {
+            const rawT = String(p?.scadaNode?.t || '').trim().toUpperCase();
+            if (rawT === 'CB' && getNodeState(p) === 'C') roots.push(p.id);
+        });
+        pins.forEach((p) => {
             const t = getNodeType(p);
-            if (BREAKER_TYPES.has(t) && getNodeState(p) === 'C') roots.push(p.id);
+            if (BREAKER_TYPES.has(t) && getNodeState(p) === 'C' && !roots.includes(p.id)) roots.push(p.id);
         });
         if (roots.length === 0) {
             pins.forEach((p) => {
@@ -575,17 +585,18 @@
             });
         }
 
-        // Pass 2: เดินทะลุเฉพาะกิ่งหลังฟิวส์ DF ที่ปลด/ขาดชั่วคราว (ไม่ข้ามสวิตช์ปลดแบ่งเขต N.O. Tie Switch เพื่อไม่ให้ย้อนทิศข้ามฟีดเดอร์)
+        // Pass 2: เดินทะลุเฉพาะกิ่งหลังฟิวส์ DF ที่ปลด/ขาดชั่วคราว (ไม่ข้ามสายที่ปลด off และไม่ข้ามสวิตช์ปลดแบ่งเขต N.O. Tie Switch)
         const physQueue = Array.from(hopDist.keys());
         while (physQueue.length > 0) {
             const u = physQueue.shift();
             const uPin = pinMap.get(u);
             const uType = getNodeType(uPin);
             const uSt = getNodeState(uPin);
-            if (SWITCHABLE_TYPES.has(uType) && uType !== 'DF' && uSt === 'O') continue;
+            if (SWITCHABLE_TYPES.has(uType) && uType !== 'DF' && (uSt !== 'C' || uPin?.scadaNode?.normSt === 'O')) continue;
             const d = hopDist.get(u) || 0;
             const uFd = rootFeederByNode.get(u) || '';
             (adj.get(u) || []).forEach(({ neighborId, edgeRef }) => {
+                if (edgeRef.off) return;
                 if (!hopDist.has(neighborId)) {
                     hopDist.set(neighborId, d + 1);
                     const eFd = String(edgeRef.edge?.fd || '').trim().toUpperCase();
@@ -599,9 +610,10 @@
         // Pass 3: กรณีผังย่อยยังไม่มี CB/RC เลย ให้เลือกโหนดที่มี outgoing scadaLines ต้นทางเป็น seed ชั่วคราว
         pins.forEach((p) => {
             if (hopDist.has(p.id)) return;
-            if (!Array.isArray(p.scadaLines) || p.scadaLines.length === 0) return;
+            const pLines = getPinLines(p);
+            if (pLines.length === 0) return;
             hopDist.set(p.id, 0);
-            rootFeederByNode.set(p.id, String(p.scadaNode?.fd || p.scadaLines[0]?.fd || '').trim().toUpperCase());
+            rootFeederByNode.set(p.id, String(p.scadaNode?.fd || pLines[0]?.fd || '').trim().toUpperCase());
             const subQ = [p.id];
             while (subQ.length > 0) {
                 const u = subQ.shift();
@@ -667,6 +679,7 @@
 
             const children = childrenByNode.get(nodeId) || [];
             children.forEach(({ childId, edgeRef }) => {
+                if (edgeRef.off) return;
                 const vPin = pinMap.get(childId);
                 if (!uPin || !vPin) return;
 
@@ -1022,12 +1035,13 @@
             }
 
             const children = childrenByNode.get(nodeId) || [];
-            children.forEach(({ childId }) => {
+            children.forEach(({ childId, edgeRef }) => {
+                if (edgeRef?.off) return;
                 const cPin = pinMap.get(childId);
                 const cType = getNodeType(cPin);
                 const cSt = getNodeState(cPin);
-                // หยุดที่สวิตช์ Tie ปลด (N.O.) เพื่อไม่ให้ข้ามเขตฟีดเดอร์ชนกัน
-                if (SWITCHABLE_TYPES.has(cType) && cType !== 'DF' && cSt === 'O') return;
+                // หยุดที่สวิตช์ Tie ปลด (N.O.) หรือจุดแบ่งเขต N.O. ที่สับพ่วงย้อนข้ามวงจรชั่วคราว เพื่อไม่ให้เกิดบั๊กลวงฟิวส์ย้อนทิศ
+                if (SWITCHABLE_TYPES.has(cType) && cType !== 'DF' && (cSt === 'O' || cPin?.scadaNode?.normSt === 'O')) return;
                 dfsFuseWalk(childId, nextUpstreamDf);
             });
         }
@@ -1068,22 +1082,87 @@
             pinMap.set(p.id, p);
             adj.set(p.id, []);
         });
+        const inferCanonicalFeederCode = (pin) => {
+            const explicit = String(pin?.scadaNode?.fd || '').trim().toUpperCase();
+            if (explicit) return explicit;
+            const nm = String(pin?.name || '').trim().toUpperCase();
+            const stdPrefix = nm.match(/\b([A-Z]{2,4}\d{1,2})(?:CB|RC|VB|VS|VSC|ABS|LB|DF|S|F|-)/);
+            if (stdPrefix) return stdPrefix[1];
+            const stdBare = nm.match(/\b([A-Z]{2,4}\d{1,2})\b/);
+            if (stdBare) return stdBare[1];
+            return '';
+        };
+
+        const getPinLines = (pin) => Array.isArray(pin?.scadaLines)
+            ? pin.scadaLines
+            : (Array.isArray(pin?.scadaNode?.lines) ? pin.scadaNode.lines : []);
+
         pins.forEach((p) => {
-            if (!p?.id || !Array.isArray(p.scadaLines)) return;
-            p.scadaLines.forEach((l) => {
-                if (!l?.to || !pinMap.has(l.to) || l.off) return;
+            const pLines = getPinLines(p);
+            if (!p?.id || pLines.length === 0) return;
+            pLines.forEach((l) => {
+                const isOpenEdge = Boolean(l?.off || l?.manualNO === true || String(l?.st || '').trim().toUpperCase() === 'O');
+                if (!l?.to || !pinMap.has(l.to) || isOpenEdge) return;
                 adj.get(p.id).push({ to: l.to, fd: String(l.fd || '').trim().toUpperCase() });
                 adj.get(l.to).push({ to: p.id, fd: String(l.fd || '').trim().toUpperCase() });
             });
         });
 
-        // หาว่าแต่ละโหนดเชื่อมต่อถึง CB/RC ตัวใดได้บ้าง (ถ้าผ่านสวิตช์ที่สับอยู่) เพื่อตรวจจุดสับขนาน Tie Switch ชั่วคราว
-        const closedBreakerReach = new Map(); // pinId -> Set<breakerNameOrFd>
+        // คัดแยกต้นทางจ่ายไฟจริง: หากมี CB หน้าสถานีที่สับอยู่และส่งไฟถึง RC กลางสายที่ไม่ได้ระบุวงจรต่างออกไป ให้ถือเป็นวงจรเดียวกัน (กันบั๊กลวง CB+RC ในสายเดียวกัน)
+        const closedPrimaryCbs = pins.filter((p) => p?.id && String(p?.scadaNode?.t || '').trim().toUpperCase() === 'CB' && getNodeState(p) === 'C');
+        const cbReachByNode = new Map();
+        const nearestSourceFeederByNode = new Map();
+        const nearestQ = [];
+
+        const resolveSourceTag = (brk) => {
+            const ownFd = inferCanonicalFeederCode(brk);
+            if (ownFd) return ownFd;
+            const incFd = (adj.get(brk.id) || []).map((x) => x.fd).find(Boolean);
+            if (incFd) return incFd;
+            return String(brk.name || brk.id).trim().toUpperCase();
+        };
+
+        closedPrimaryCbs.forEach((cb) => {
+            const cbTag = resolveSourceTag(cb);
+            if (!nearestSourceFeederByNode.has(cb.id)) {
+                nearestSourceFeederByNode.set(cb.id, cbTag);
+                nearestQ.push(cb.id);
+            }
+            const q = [cb.id];
+            const vis = new Set([cb.id]);
+            while (q.length > 0) {
+                const u = q.shift();
+                if (!cbReachByNode.has(u)) cbReachByNode.set(u, new Set());
+                cbReachByNode.get(u).add(cbTag);
+                const uPin = pinMap.get(u);
+                if (u !== cb.id && getNodeState(uPin) !== 'C') continue;
+                (adj.get(u) || []).forEach(({ to }) => {
+                    if (vis.has(to)) return;
+                    vis.add(to);
+                    q.push(to);
+                });
+            }
+        });
+
+        // หาว่าแต่ละโหนดเชื่อมต่อถึงต้นทางวงจรใดได้บ้าง (ตัด RC กลางสายที่เป็นวงจรเดียวกับ CB ต้นทางออก)
+        const closedBreakerReach = new Map(); // pinId -> Set<feederTag>
         pins.forEach((brk) => {
             if (!brk?.id) return;
             const t = getNodeType(brk);
             if (!BREAKER_TYPES.has(t) || getNodeState(brk) !== 'C') return;
-            const brkTag = String(brk.scadaNode?.fd || brk.name || brk.id).trim().toUpperCase();
+            const rawType = String(brk?.scadaNode?.t || '').trim().toUpperCase();
+            let brkTag = resolveSourceTag(brk);
+            if (rawType !== 'CB') {
+                const upstreamCbs = cbReachByNode.get(brk.id);
+                const hasExplicitFd = Boolean(inferCanonicalFeederCode(brk));
+                if (upstreamCbs && upstreamCbs.size === 1 && !hasExplicitFd) {
+                    brkTag = Array.from(upstreamCbs)[0];
+                }
+            }
+            if (!nearestSourceFeederByNode.has(brk.id)) {
+                nearestSourceFeederByNode.set(brk.id, brkTag);
+                nearestQ.push(brk.id);
+            }
             const q = [brk.id];
             const vis = new Set([brk.id]);
             while (q.length > 0) {
@@ -1099,6 +1178,18 @@
                 });
             }
         });
+
+        while (nearestQ.length > 0) {
+            const u = nearestQ.shift();
+            const uPin = pinMap.get(u);
+            if (getNodeState(uPin) !== 'C') continue;
+            const uTag = nearestSourceFeederByNode.get(u);
+            (adj.get(u) || []).forEach(({ to, fd }) => {
+                if (nearestSourceFeederByNode.has(to)) return;
+                nearestSourceFeederByNode.set(to, fd || uTag);
+                nearestQ.push(to);
+            });
+        }
 
         const activeLotos = [];
         const abnormalSwitches = [];
@@ -1134,15 +1225,26 @@
 
             if (SWITCHABLE_TYPES.has(eqT)) {
                 const reachFeeders = closedBreakerReach.get(p.id);
+                const neighbors = adj.get(p.id) || [];
                 const incidentFeeders = new Set(
-                    (adj.get(p.id) || [])
-                        .map((x) => x.fd)
+                    neighbors
+                        .map((x) => x.fd || inferCanonicalFeederCode(pinMap.get(x.to)) || nearestSourceFeederByNode.get(x.to) || '')
                         .filter(Boolean)
                 );
                 if (nd.fd) incidentFeeders.add(String(nd.fd).trim().toUpperCase());
 
                 const looksLikeTieByName = /\bTIE\b|พ่วง|ชนวงจร|แบ่งเขต|N\.?O\.?/i.test(`${p.name || ''} ${p.note || ''} ${nd.lk || ''}`);
-                const isBridgingTwoSources = Boolean(curSt === 'C' && ((reachFeeders && reachFeeders.size >= 2) || (!BREAKER_TYPES.has(eqT) && incidentFeeders.size >= 2 && looksLikeTieByName)));
+                // เตือนสวิตช์ชน 2 วงจรเฉพาะจุดสวิตช์แบ่งเขตจริง (ไม่ฟ้อง DF และไม่เหมาสวิตช์กลางสายทุกตัวในฟีดเดอร์เป็นบั๊กลวง)
+                const isBoundaryBetweenFeeders = incidentFeeders.size >= 2;
+                const isBridgingTwoSources = Boolean(
+                    curSt === 'C' &&
+                    !BREAKER_TYPES.has(eqT) &&
+                    eqT !== 'DF' &&
+                    (
+                        (reachFeeders && reachFeeders.size >= 2 && (isBoundaryBetweenFeeders || looksLikeTieByName)) ||
+                        (incidentFeeders.size >= 2 && looksLikeTieByName)
+                    )
+                );
 
                 if (curSt === 'F') {
                     trippedDevices.push({
@@ -1175,10 +1277,10 @@
                         badgeTh: 'สวิตช์พ่วง N.O. สับค้างอยู่',
                         detailTh: `ตามผังปกติต้อง "ปลด (N.O.)" แต่ปัจจุบันสับจ่ายไฟชั่วคราวค้างไว้ กรุณาตรวจคืนสภาพวงจรปกติ`
                     });
-                } else if (!normSt && isBridgingTwoSources && !BREAKER_TYPES.has(eqT)) {
-                    const pairStr = reachFeeders && reachFeeders.size >= 2
-                        ? Array.from(reachFeeders).join(' ↔ ')
-                        : Array.from(incidentFeeders).join(' ↔ ');
+                } else if (normSt !== 'O' && isBridgingTwoSources) {
+                    const pairStr = incidentFeeders.size >= 2
+                        ? Array.from(incidentFeeders).join(' ↔ ')
+                        : Array.from(reachFeeders || []).join(' ↔ ');
                     abnormalSwitches.push({
                         pinId: p.id,
                         name: p.name || p.id,
@@ -1215,9 +1317,10 @@
                 }
             }
 
-            if (Array.isArray(p.scadaLines)) {
-                p.scadaLines.forEach((l, eIdx) => {
-                    if (l && l.off && pinMap.has(l.to)) {
+            const pLines = getPinLines(p);
+            if (pLines.length > 0) {
+                pLines.forEach((l, eIdx) => {
+                    if (l && (l.off || l.manualNO === true || String(l.st || '').trim().toUpperCase() === 'O') && pinMap.has(l.to)) {
                         const dst = pinMap.get(l.to);
                         temporaryOpenWires.push({
                             fromId: p.id,

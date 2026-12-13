@@ -91,6 +91,7 @@
     let leafletMap = null;
     let scadaCanvasRenderer = null;
     let scadaMapResizeObserver = null;
+    let pendingRedrawOnMapVisible = false;
     let markersLayer = null;
     let unifiedLinesLayer = null;
     let routeLineLayer = null;
@@ -2383,19 +2384,26 @@
             initLabeledLeafletMap();
             if (!hadMapInstance && !leafletMap) {
                 renderLabeledPlacesList(false);
-            } else if (hadMapInstance && (!wasAlreadyMapVisible || hasUnsavedStorageChanges() || lastRenderedMarkersSig === '')) {
-                renderLabeledPlacesList(true);
-                scheduleUnifiedScadaRefresh();
+            } else if (hadMapInstance && (!wasAlreadyMapVisible || pendingRedrawOnMapVisible || hasUnsavedStorageChanges() || lastRenderedMarkersSig === '')) {
+                if (isScadaMapContainerZeroSized()) {
+                    pendingRedrawOnMapVisible = true;
+                } else {
+                    pendingRedrawOnMapVisible = false;
+                    renderLabeledPlacesList(true);
+                    scheduleUnifiedScadaRefresh();
+                }
             }
-            leafletMap?.invalidateSize({ pan: false, animate: false });
-            setTimeout(() => {
+            if (!isScadaMapContainerZeroSized()) {
                 leafletMap?.invalidateSize({ pan: false, animate: false });
+            }
+            setTimeout(() => {
+                flushDeferredMapRedrawOnVisible();
                 updatePinTooltipsVisibilityByZoom();
                 syncLodAndViewportMarkersNow();
                 resumeActiveEquipMapNavIfNeeded(false);
                 restoreMapFloatingUiIfNoPopup();
             }, 120);
-            setTimeout(() => leafletMap?.invalidateSize({ pan: false, animate: false }), 320);
+            setTimeout(() => flushDeferredMapRedrawOnVisible(), 320);
         } else {
             cancelActiveScadaDrag();
             if (isMapFullscreen) toggleMapFullscreenMode();
@@ -3738,9 +3746,29 @@
         return { mount: true, hiddenByLod: false };
     }
 
+    function isScadaMapContainerZeroSized() {
+        const mc = leafletMap?.getContainer?.() || document.getElementById('labeledInteractiveMap');
+        if (!mc) return false;
+        return mc.clientWidth === 0 || mc.clientHeight === 0;
+    }
+
+    function flushDeferredMapRedrawOnVisible() {
+        if (!leafletMap || isScadaMapContainerZeroSized()) return;
+        leafletMap.invalidateSize({ pan: false, animate: false });
+        if (pendingRedrawOnMapVisible) {
+            pendingRedrawOnMapVisible = false;
+            renderLabeledPlacesList(true);
+            renderUnifiedScadaMap(true);
+            syncLodAndViewportMarkersNow();
+            updatePinTooltipsVisibilityByZoom();
+        }
+        scadaCanvasRenderer?._redraw?.();
+    }
+
     function syncLodAndViewportMarkersNow() {
         if (activeDragCleanupFn) return;
         if (!leafletMap || !markersLayer || lodPinPool.size === 0) { hiddenByLodCount = 0; updateLodToolbarButtonUI(); return; }
+        if (isScadaMapContainerZeroSized()) { pendingRedrawOnMapVisible = true; return; }
         const zoom = leafletMap.getZoom() ?? 12, paddedBounds = leafletMap.getBounds ? leafletMap.getBounds().pad(0.28) : null;
         const totalPins = lodPinPool.size, editOn = isAnyEditModeActive(), hasKw = Boolean((document.getElementById('searchLabeledPinInput')?.value || '').trim());
         const tipsActive = showAllPinLabels && zoom >= AUTO_LABEL_MIN_ZOOM;
@@ -3812,7 +3840,7 @@
         if (!scadaMapResizeObserver && typeof ResizeObserver !== 'undefined') {
             scadaMapResizeObserver = new ResizeObserver(() => {
                 if (leafletMap && mapContainer.clientWidth > 0 && mapContainer.clientHeight > 0) {
-                    leafletMap.invalidateSize({ pan: false, animate: false });
+                    flushDeferredMapRedrawOnVisible();
                 }
             });
             scadaMapResizeObserver.observe(mapContainer);
@@ -3991,6 +4019,7 @@
     function renderMarkersOnMap(filteredItems, autoFit = false, forceRedraw = false) {
         if (!leafletMap || !markersLayer) return;
         if (activeDragCleanupFn) { pendingRefreshAfterDrag = true; return; }
+        if (isScadaMapContainerZeroSized()) { pendingRedrawOnMapVisible = true; return; }
         const allBranchPins = labeledPlaces.filter(canCurrentUserSeeEquipPin);
         cachedTopology = computeUnifiedTopology(allBranchPins);
         const list = Array.isArray(filteredItems) ? filteredItems : filterBranchPinsByActiveFeeder(allBranchPins, cachedTopology);
@@ -4103,8 +4132,14 @@
         syncLodAndViewportMarkersNow();
         updatePinTooltipsVisibilityByZoom();
         if (!isAnyEditModeActive() && savedPopupId && markerMapById[savedPopupId]) {
-            if (!markersLayer.hasLayer(markerMapById[savedPopupId])) { markersLayer.addLayer(markerMapById[savedPopupId]); bindPinDragEventsOnMarker(savedPopupId, markerMapById[savedPopupId]); }
-            markerMapById[savedPopupId].openPopup();
+            const savedMk = markerMapById[savedPopupId];
+            if (!markersLayer.hasLayer(savedMk)) {
+                markersLayer.addLayer(savedMk);
+                bindPinDragEventsOnMarker(savedPopupId, savedMk);
+                const savedPlace = lodPinPool.get(savedPopupId)?.place || labeledPlaces.find(p => p?.id === savedPopupId);
+                if (savedPlace) syncSingleMarkerTooltipNow(savedPlace, savedMk);
+            }
+            savedMk.openPopup();
             if (savedPopupScrollTop > 0) {
                 setTimeout(() => {
                     const nextPopEl = markerMapById[savedPopupId]?.getPopup?.()?.getElement?.()?.querySelector('.leaflet-popup-content');
@@ -4167,7 +4202,14 @@
         leafletMap.invalidateSize();
         leafletMap.setView([place.lat, place.lon], 17);
         const m = markerMapById[placeId];
-        if (m) { if (!markersLayer.hasLayer(m)) { markersLayer.addLayer(m); bindPinDragEventsOnMarker(placeId, m); } m.openPopup(); }
+        if (m) {
+            if (!markersLayer.hasLayer(m)) {
+                markersLayer.addLayer(m);
+                bindPinDragEventsOnMarker(placeId, m);
+                syncSingleMarkerTooltipNow(place, m);
+            }
+            m.openPopup();
+        }
     }
 
     function focusMapOnSearchMatch() {
@@ -5073,6 +5115,10 @@
 
     function renderUnifiedScadaMap(forceRedraw = false) {
         if (activeDragCleanupFn) { pendingRefreshAfterDrag = true; return; }
+        if (leafletMap && isScadaMapContainerZeroSized()) {
+            pendingRedrawOnMapVisible = true;
+            return;
+        }
         loadStoredLabeledPlaces();
         if (!simState.active && !isExternalSandboxActive()) markStorageRefsSynced();
         const pins = labeledPlaces.filter(canCurrentUserSeeEquipPin);

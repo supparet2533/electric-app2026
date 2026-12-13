@@ -5140,19 +5140,32 @@
             });
         }
 
-        // อัปเดตเวลานับถอยหลังการเดินทางสดทุก 1 วินาทีโดยไม่ยิงเครือข่าย
+        const isEmbeddedFrameHiddenInParent = () => {
+            try {
+                const fe = window.frameElement;
+                if (!fe) return false;
+                if (fe.closest?.('.hidden')) return true;
+                const r = fe.getBoundingClientRect?.();
+                return Boolean(r && (r.width === 0 || r.height === 0));
+            } catch (e) {
+                return false;
+            }
+        };
+
+        // อัปเดตเวลานับถอยหลังการเดินทางสดทุก 1 วินาทีโดยไม่ยิงเครือข่าย (พักอัตโนมัติเมื่อหน้าผังซ่อนอยู่ในพื้นหลัง)
         setInterval(() => {
+            if (document.hidden || isEmbeddedFrameHiddenInParent()) return;
             updateLiveNavDomElements();
             if (document.getElementById('pea-equip-nav-banner')?.style.display === 'block') {
                 updateEquipNavFloatingBanner();
             }
         }, 1000);
 
-        // ⚡ สุ่มเหลื่อมเวลาซิงค์ชีตสำรอง 18-23 วินาที (งานใหม่/สถานะวิ่งสดผ่าน MQTT 0.2 วินาทีอยู่แล้ว) รองรับ 40 กฟส. ลื่นไหลไม่ชนโควตาเธรด Google
+        // ⚡ สุ่มเหลื่อมเวลาซิงค์ชีตสำรอง 18-23 วินาที (พักการยิงซ้ำเมื่อ iframe ผัง SCADA ถูกพับซ่อนอุ่นไว้หลังหน้าหลัก)
         const scheduleNextTechCloudPoll = () => {
             const jitterMs = 18000 + Math.floor(Math.random() * 5000);
             setTimeout(async () => {
-                if (!document.hidden && localStorage.getItem('elec_app_logged_in') === 'true') {
+                if (!document.hidden && !isEmbeddedFrameHiddenInParent() && localStorage.getItem('elec_app_logged_in') === 'true') {
                     syncTickCounter++;
                     if (!Core.isEmbeddedIframe) {
                         Core.updateUserOnlineHeartbeat('📱 หน้าช่าง', isGpsTrackingEnabled ? lastKnownTechCoords : null, isGpsTrackingEnabled);
@@ -5169,7 +5182,7 @@
         scheduleNextTechCloudPoll();
 
         document.addEventListener('visibilitychange', () => {
-            if (document.visibilityState === 'visible' && localStorage.getItem('elec_app_logged_in') === 'true') {
+            if (document.visibilityState === 'visible' && !isEmbeddedFrameHiddenInParent() && localStorage.getItem('elec_app_logged_in') === 'true') {
                 resumeMyActiveJobNavWatchIfNeeded();
                 if (Date.now() - lastCloudSyncDoneAtMs >= 8000) {
                     syncJobsFromCloud(true);

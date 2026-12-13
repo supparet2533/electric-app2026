@@ -40,8 +40,21 @@
         radarLoading: false,
         radarErrorMsg: '',
         radarLastFetchedMs: 0,
-        badgeRefreshTimer: null
+        badgeRefreshTimer: null,
+        pendingRefreshOnVisible: false
     };
+
+    function isOpsFrameHiddenInParent() {
+        try {
+            const fe = window.frameElement;
+            if (!fe) return false;
+            if (fe.closest?.('.hidden')) return true;
+            const r = fe.getBoundingClientRect?.();
+            return Boolean(r && (r.width === 0 || r.height === 0));
+        } catch (e) {
+            return false;
+        }
+    }
 
     // ------------------------------------------------------------------------
     // Helpers: Safe Escaping, Formatting, User/Branch & Cloud Shard Sync
@@ -741,8 +754,17 @@
     }
 
     function scheduleLiveOpsBadgesRefresh() {
+        if (isOpsFrameHiddenInParent()) {
+            state.pendingRefreshOnVisible = true;
+            return;
+        }
         if (state.badgeRefreshTimer) clearTimeout(state.badgeRefreshTimer);
         state.badgeRefreshTimer = setTimeout(() => {
+            if (isOpsFrameHiddenInParent()) {
+                state.pendingRefreshOnVisible = true;
+                return;
+            }
+            state.pendingRefreshOnVisible = false;
             updateLiveOpsBadges();
             renderPatrolMarkersOnMap();
         }, 120);
@@ -2544,6 +2566,12 @@
                 TECH_LOC_MAP_KEY,
                 'elec_app_current_group'
             ].includes(ev.key)) {
+                scheduleLiveOpsBadgesRefresh();
+            }
+        });
+
+        window.addEventListener('resize', () => {
+            if (state.pendingRefreshOnVisible && !isOpsFrameHiddenInParent()) {
                 scheduleLiveOpsBadgesRefresh();
             }
         });
