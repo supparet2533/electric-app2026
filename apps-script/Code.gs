@@ -66,6 +66,7 @@ const KYT_LOC_PREFIX = '__KYT_ZERO_ACCIDENT__';
 const LINE_PATROL_LOC_PREFIX = '__LINE_PATROL_V1__';
 const SHIFT_HANDOVER_LOC_PREFIX = '__SHIFT_HANDOVER_V1__';
 const PASSWORD_SALT = 'PEA_SMART_GRID_SALT_2026';
+const CUSTOM_SALT_PROP_KEY_ = 'PEA_CUSTOM_SECRET_SALT';
 const PHOTO_ROOT_FOLDER_NAME = '⚡ PEA_SmartGrid_Photos';
 
 
@@ -73,7 +74,31 @@ let HAS_DIRTY_SHEET_WRITES_ = false;
 let LOCAL_SS_MEMO_ = null;
 let MASTER_SS_MEMO_ = null;
 let SELF_WEBAPP_URL_MEMO_ = null;
+let EFFECTIVE_SALT_MEMO_ = null;
 const OPEN_SS_MEMO_ = {};
+
+
+// 🔐 อ่านค่าเกลือลับเฉพาะองค์กรจาก Script Properties (PEA_CUSTOM_SECRET_SALT) หากแอดมินตั้งค่าไว้ เพื่อแยกคีย์ลับออกจากซอร์สโค้ดหน้าเว็บ
+function getEffectivePasswordSalt_() {
+  if (EFFECTIVE_SALT_MEMO_ !== null) return EFFECTIVE_SALT_MEMO_;
+  try {
+    const cache = CacheService.getScriptCache();
+    const cached = cache.get('PEA_CUSTOM_SALT_CACHE_V1');
+    if (cached !== null) {
+      EFFECTIVE_SALT_MEMO_ = (cached === '-' || !cached) ? PASSWORD_SALT : cached;
+      return EFFECTIVE_SALT_MEMO_;
+    }
+    const propVal = String(
+      PropertiesService.getScriptProperties().getProperty(CUSTOM_SALT_PROP_KEY_) || ''
+    ).trim();
+    cache.put('PEA_CUSTOM_SALT_CACHE_V1', propVal || '-', CACHE_TTL_SEC);
+    EFFECTIVE_SALT_MEMO_ = propVal || PASSWORD_SALT;
+    return EFFECTIVE_SALT_MEMO_;
+  } catch (e) {
+    EFFECTIVE_SALT_MEMO_ = PASSWORD_SALT;
+    return EFFECTIVE_SALT_MEMO_;
+  }
+}
 
 
 // ============================================================================
@@ -233,7 +258,7 @@ function getMasterSpreadsheet_() {
 
 function getServerMqttSecret_() {
   const anchorId = getMasterAuthAnchorId_();
-  const rawKeyMat = ['PEA_MQTT_AES256_GCM_V1', PASSWORD_SALT, anchorId].join('|');
+  const rawKeyMat = ['PEA_MQTT_AES256_GCM_V1', getEffectivePasswordSalt_(), anchorId].join('|');
   const digest = Utilities.computeDigest(Utilities.DigestAlgorithm.SHA_256, rawKeyMat, Utilities.Charset.UTF_8);
   return Utilities.base64Encode(digest); // กุญแจ 256-bit ตรงกันทั้ง Master และ Worker ทุกโหนด
 }
@@ -800,13 +825,15 @@ function refreshGroupNodesCache(skipRemoteBroadcastOpt) {
     'PEA_WKR_GREL_CNT',
     'PEA_WKR_RREL_LOCK',
     'PEA_PII_MK_CACHE_V1',
-    'PEA_PII_MK_V2_' + anchorHash
+    'PEA_PII_MK_V2_' + anchorHash,
+    'PEA_CUSTOM_SALT_CACHE_V1'
   ]);
   if (typeof cleanupCacheSlotChunks_ === 'function') {
     cleanupCacheSlotChunks_(cache, 'PEA_V65_USERS', 'A', 0, MAX_CACHE_CHUNKS);
     cleanupCacheSlotChunks_(cache, 'PEA_V65_USERS', 'B', 0, MAX_CACHE_CHUNKS);
   }
   PII_SUBKEYS_MEMO_ = null;
+  EFFECTIVE_SALT_MEMO_ = null;
   SELF_WEBAPP_URL_MEMO_ = null;
   if (!skipRemoteBroadcastOpt && !isWorkerNode_() && typeof broadcastWorkerCacheInvalidation_ === 'function' && (Date.now() - LAST_WORKER_CACHE_INV_MS_ > 3000)) {
     LAST_WORKER_CACHE_INV_MS_ = Date.now();
@@ -840,14 +867,15 @@ function makeShortJobIdServer_(dtStr) {
 }
 
 
-function createServerAuthToken_(accountObj, issuedAtMsOpt) {
+function createServerAuthToken_(accountObj, issuedAtMsOpt, saltOverrideOpt) {
   const parsed = parseRoleString_(accountObj.role);
   const baseId = getUserBaseIdServer_(accountObj.username);
   const ts = String(issuedAtMsOpt || Date.now());
   const anchorId = getMasterAuthAnchorId_();
+  const activeSalt = String(saltOverrideOpt || getEffectivePasswordSalt_());
   const rawSigInput = [
     'PEA_V65_TOK',
-    PASSWORD_SALT,
+    activeSalt,
     anchorId,
     baseId,
     parsed.role,
@@ -915,8 +943,14 @@ function verifyRequestAuth_(authUserRaw, authTokenRaw, usersArrayOpt) {
               revokedByReset = true;
             }
           }
-          if (!revokedByReset && createServerAuthToken_(matchedAcc, parts[1]) === tok) {
-            tokenValid = true;
+          if (!revokedByReset) {
+            const effSalt = getEffectivePasswordSalt_();
+            if (
+              constantTimeEqualStr_(createServerAuthToken_(matchedAcc, parts[1], effSalt), tok) ||
+              (effSalt !== PASSWORD_SALT && constantTimeEqualStr_(createServerAuthToken_(matchedAcc, parts[1], PASSWORD_SALT), tok))
+            ) {
+              tokenValid = true;
+            }
           }
         }
       }
@@ -6207,10 +6241,11 @@ function computeKeyedRecordFp_(plainJsonStr) {
 }
 
 
-function hashPasswordSha256_(rawPassword) {
+function hashPasswordSha256_(rawPassword, saltOverrideOpt) {
   const str = String(rawPassword || '').trim();
   if (!str || str.indexOf('sha256$') === 0) return str;
-  const digest = Utilities.computeDigest(Utilities.DigestAlgorithm.SHA_256, PASSWORD_SALT + '::' + str, Utilities.Charset.UTF_8);
+  const activeSalt = String(saltOverrideOpt || getEffectivePasswordSalt_());
+  const digest = Utilities.computeDigest(Utilities.DigestAlgorithm.SHA_256, activeSalt + '::' + str, Utilities.Charset.UTF_8);
   let hex = '';
   for (let i = 0; i < digest.length; i++) {
     const b = digest[i] < 0 ? digest[i] + 256 : digest[i];
@@ -6223,7 +6258,13 @@ function hashPasswordSha256_(rawPassword) {
 function verifyPasswordMatch_(inputPlainPass, storedPass) {
   const inputTrim = String(inputPlainPass || '').trim(), storedTrim = String(storedPass || '').trim();
   if (!inputTrim || !storedTrim) return false;
-  return storedTrim.indexOf('sha256$') === 0 ? (hashPasswordSha256_(inputTrim) === storedTrim) : (inputTrim === storedTrim);
+  if (storedTrim.indexOf('sha256$') === 0) {
+    const effSalt = getEffectivePasswordSalt_();
+    if (constantTimeEqualStr_(hashPasswordSha256_(inputTrim, effSalt), storedTrim)) return true;
+    if (effSalt !== PASSWORD_SALT && constantTimeEqualStr_(hashPasswordSha256_(inputTrim, PASSWORD_SALT), storedTrim)) return true;
+    return false;
+  }
+  return constantTimeEqualStr_(inputTrim, storedTrim);
 }
 
 
@@ -7289,10 +7330,15 @@ function getPiiSubkeys_() {
   if (PII_SUBKEYS_MEMO_) return PII_SUBKEYS_MEMO_;
   const anchorId = getMasterAuthAnchorId_();
   const workerMode = isWorkerNode_();
-  const seedStr = ['PEA_PII_AT_REST_V1', PASSWORD_SALT, anchorId].join('|');
+  const effSalt = getEffectivePasswordSalt_();
+  const seedStr = ['PEA_PII_AT_REST_V1', effSalt, anchorId].join('|');
   const derivedB64 = Utilities.base64Encode(
     Utilities.computeDigest(Utilities.DigestAlgorithm.SHA_256, seedStr, Utilities.Charset.UTF_8)
   );
+  const defaultSeedStr = ['PEA_PII_AT_REST_V1', PASSWORD_SALT, anchorId].join('|');
+  const defaultSaltDerivedB64 = effSalt !== PASSWORD_SALT
+    ? Utilities.base64Encode(Utilities.computeDigest(Utilities.DigestAlgorithm.SHA_256, defaultSeedStr, Utilities.Charset.UTF_8))
+    : '';
 
 
   let legacyPropB64 = '';
@@ -7318,8 +7364,9 @@ function getPiiSubkeys_() {
 
 
   const primary = buildSubkeyMaterialFromB64_(derivedB64);
-  if (legacyPropB64) {
-    primary.legacyFallback = buildSubkeyMaterialFromB64_(legacyPropB64);
+  const effectiveLegacyB64 = legacyPropB64 || defaultSaltDerivedB64;
+  if (effectiveLegacyB64) {
+    primary.legacyFallback = buildSubkeyMaterialFromB64_(effectiveLegacyB64);
   }
   PII_SUBKEYS_MEMO_ = primary;
   return PII_SUBKEYS_MEMO_;
