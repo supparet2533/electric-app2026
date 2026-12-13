@@ -4,7 +4,7 @@
 <meta charset="UTF-8">
 <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=5.0, user-scalable=yes">
 <title>รายงานเหตุการณ์มิเตอร์ชำรุด - กฟส.บึง</title>
-<link rel="icon" type="image/png" sizes="192x192" href="./icon-main-192.png?v=274">
+<link rel="icon" type="image/png" sizes="192x192" href="./icon-main-192.png?v=275">
 <link href="https://fonts.googleapis.com/css2?family=Sarabun:wght@400;700&display=swap" rel="stylesheet">
 <style>
   @page {
@@ -1117,15 +1117,16 @@
   </div>
 </div>
 
-<!-- โหลด IndexedDB Engine รองรับข้อมูลใบงานออฟไลน์ (เข้ากันได้กับ sw.js v180+) -->
-<script src="pea-idb-store.js?v=274"></script>
+<!-- โหลดค่าคงที่กลาง & IndexedDB Engine รองรับข้อมูลใบงานออฟไลน์ (เข้ากันได้กับ sw.js v180+) -->
+<script src="pea-config.js?v=275"></script>
+<script src="pea-idb-store.js?v=275"></script>
 <!-- sw-integrity-marker: shared-core.js -->
 <script>
   const THAI_MONTHS_SHORT = ['ม.ค.', 'ก.พ.', 'มี.ค.', 'เม.ย.', 'พ.ค.', 'มิ.ย.', 'ก.ค.', 'ส.ค.', 'ก.ย.', 'ต.ค.', 'พ.ย.', 'ธ.ค.'];
   const THAI_COMBINING_MARKS_RE = /[\u0E31\u0E34-\u0E3A\u0E47-\u0E4E]/g;
   const CUSTOM_LOGO_STORAGE_KEY = 'pea_custom_logo_override_v3';
   const DEFAULT_LOGO_FILE = './pea-logo.png';
-  const FALLBACK_CLOUD_API_URL = 'https://script.google.com/macros/s/AKfycbzLEIlMtJ2u9U8XsSCAbta_Df2mmhzlNN-O2ZKrxH4RiN8-DTyw8bIIn2PCzl9eokpI/exec';
+  const FALLBACK_CLOUD_API_URL = window.PEA_FALLBACK_CLOUD_API_URL || 'https://script.google.com/macros/s/AKfycbzLEIlMtJ2u9U8XsSCAbta_Df2mmhzlNN-O2ZKrxH4RiN8-DTyw8bIIn2PCzl9eokpI/exec';
 
   const TEXT_INPUT_IDS = [
     'docNoInput', 'docDateInput', 'shiftDateInput', 'oldPeaInput', 'addrLine1Input', 'addrLine2Input',

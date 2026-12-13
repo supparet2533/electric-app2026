@@ -2,7 +2,7 @@
 <html lang="th">
 <head>
     <meta charset="UTF-8">
-    <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no, viewport-fit=cover">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=5.0, user-scalable=yes, viewport-fit=cover">
     <title>ระบบเครื่องมือจัดการงานไฟฟ้า (รวมระบบ)</title>
     <meta name="description" content="ระบบบริหารจัดการใบงานกระแสไฟฟ้าขัดข้อง ศูนย์สั่งการ SCADA ปฏิทินแผนดับไฟ แจ้งเตือน Web Push และบันทึกโหลดหม้อแปลงแบบครบวงจร">
     <meta property="og:title" content="ระบบเครื่องมือจัดการงานไฟฟ้า (รวมระบบ)">
@@ -15,10 +15,10 @@
     <meta name="application-name" content="ระบบงานไฟฟ้า">
     <meta name="theme-color" content="#1e3a8a">
 
-    <link id="favIconPng" rel="icon" type="image/png" sizes="192x192" href="./icon-main-192.png?v=274">
-    <link id="appleTouchIconPng" rel="apple-touch-icon" sizes="192x192" href="./icon-main-maskable-192.png?v=274">
-    <link id="webManifestLink" rel="manifest" href="./manifest-main.json?v=274">
-    <link rel="stylesheet" href="./pea-tailwind.css?v=274">
+    <link id="favIconPng" rel="icon" type="image/png" sizes="192x192" href="./icon-main-192.png?v=275">
+    <link id="appleTouchIconPng" rel="apple-touch-icon" sizes="192x192" href="./icon-main-maskable-192.png?v=275">
+    <link id="webManifestLink" rel="manifest" href="./manifest-main.json?v=275">
+    <link rel="stylesheet" href="./pea-tailwind.css?v=275">
     <link href="https://fonts.googleapis.com/css2?family=Prompt:wght@300;400;500;600;700&display=swap" rel="stylesheet">
 
     <style>
@@ -27,7 +27,7 @@
             overflow-x: clip;
             min-height: 100vh;
             min-height: 100dvh;
-            touch-action: pan-y pinch-zoom;
+            touch-action: manipulation;
             font-family: 'Prompt', sans-serif;
             background: #ffffff;
             color: #1e293b;
@@ -96,7 +96,7 @@
         .issue-ghost { background-color: #f1f5f9; opacity: 0.7; }
         mark.search-highlight { background-color: #fef08a; color: #854d0e; padding: 0 3px; border-radius: 4px; font-weight: 600; }
         #historyListFault, #historyListOutage { overflow-x: hidden !important; max-width: 100%; }
-        #historyListFault > div, #historyListOutage > div { max-width: 100%; overflow: hidden; overflow-wrap: anywhere; word-break: break-word; }
+        #historyListFault > div, #historyListOutage > div { max-width: 100%; overflow: hidden; overflow-wrap: anywhere; word-break: break-word; content-visibility: auto; contain-intrinsic-size: auto 180px; }
 
         /* ยกเฉพาะแถวที่กำลังโฟกัสหรือกางเมนู Dropdown/Autocomplete จริง */
         #sortable-tab1 > div, #sortable-tab2 > div { position: relative; }
@@ -895,14 +895,15 @@
     <!-- 📦 โหลด MQTT, IndexedDB Engine และโมดูลระบบตามลำดับ (สำหรับหน้าหลัก index.html) -->
     <script src="https://cdn.jsdelivr.net/npm/mqtt@5.3.4/dist/mqtt.min.js" onerror="var s=document.createElement('script');s.src='https://unpkg.com/mqtt@5.3.4/dist/mqtt.min.js';s.onload=function(){window.dispatchEvent(new Event('online'));};document.head.appendChild(s);"></script>
     <script src="https://cdn.jsdelivr.net/npm/sortablejs@1.15.6/Sortable.min.js" onerror="var s=document.createElement('script');s.src='https://unpkg.com/sortablejs@1.15.6/Sortable.min.js';s.onload=function(){if(window.__peaInitSortable)window.__peaInitSortable();};document.head.appendChild(s);"></script>
-    <script src="pea-idb-store.js?v=274"></script>
-    <script src="shared-core.js?v=274"></script>
-    <script src="node-balancer.js?v=274"></script>
-    <script src="main-app.js?v=274"></script>
-    <script src="duty-roster.js?v=274"></script>
-    <script src="pea-lazy-modules.js?v=274"></script>
-    <script src="pm-push.js?v=274"></script>
-    <script src="pea-live-voice-loader.js?v=274"></script>
+    <script src="pea-config.js?v=275"></script>
+    <script src="pea-idb-store.js?v=275"></script>
+    <script src="shared-core.js?v=275"></script>
+    <script src="node-balancer.js?v=275"></script>
+    <script src="main-app.js?v=275"></script>
+    <script src="duty-roster.js?v=275"></script>
+    <script src="pea-lazy-modules.js?v=275"></script>
+    <script src="pm-push.js?v=275"></script>
+    <script src="pea-live-voice-loader.js?v=275"></script>
 
     <!-- 🛡️ ระบบเฟดปิดหน้าเปิดตัวสายฟ้าสีทองอัตโนมัติ + ป้องกันลูกกลิ้งเมาส์เพี้ยน + ลงทะเบียน SW -->
     <script>
