@@ -13,7 +13,7 @@
     <meta property="og:locale" content="th_TH">
     <meta id="ogTitleMeta" property="og:title" content="📡 เรดาร์ตรวจสอบพื้นที่แผนดับไฟล่วงหน้า — กฟภ.">
     <meta id="ogDescMeta" property="og:description" content="แตะตรวจเช็กพิกัดบ้านของคุณด้วย GPS หรือพิมพ์ชื่อหมู่บ้าน/ซอย เพื่อดูขอบเขตและช่วงเวลาแผนดับไฟปฏิบัติงานล่วงหน้าบนแผนที่ดาวเทียม">
-    <meta property="og:image" content="./icon-main-512.png?v=275">
+    <meta property="og:image" content="./icon-main-512.png?v=276">
     <meta property="og:image:type" content="image/png">
     <meta property="og:image:width" content="512">
     <meta property="og:image:height" content="512">
@@ -21,10 +21,10 @@
     <meta name="twitter:card" content="summary">
     <meta id="twTitleMeta" name="twitter:title" content="📡 เรดาร์ตรวจสอบพื้นที่แผนดับไฟล่วงหน้า — กฟภ.">
     <meta name="twitter:description" content="แตะตรวจเช็กพิกัดบ้านของคุณด้วย GPS หรือพิมพ์ชื่อหมู่บ้าน/ซอย เพื่อดูขอบเขตและช่วงเวลาแผนดับไฟปฏิบัติงานล่วงหน้าบนแผนที่ดาวเทียม">
-    <meta name="twitter:image" content="./icon-main-512.png?v=275">
+    <meta name="twitter:image" content="./icon-main-512.png?v=276">
 
-    <link rel="icon" type="image/png" sizes="192x192" href="./icon-main-192.png?v=275">
-    <link rel="apple-touch-icon" sizes="192x192" href="./icon-main-maskable-192.png?v=275">
+    <link rel="icon" type="image/png" sizes="192x192" href="./icon-main-192.png?v=276">
+    <link rel="apple-touch-icon" sizes="192x192" href="./icon-main-maskable-192.png?v=276">
     <script type="application/ld+json">
     {
       "@context": "https://schema.org",
@@ -36,7 +36,7 @@
       "description": "ระบบแผนที่ดาวเทียมตรวจสอบพื้นที่แผนดับกระแสไฟฟ้าปฏิบัติงานล่วงหน้า เช็กพิกัดบ้านด้วย GPS และค้นหาชื่อหมู่บ้านหรือซอย"
     }
     </script>
-    <link rel="stylesheet" href="./pea-tailwind.css?v=275">
+    <link rel="stylesheet" href="./pea-tailwind.css?v=276">
     <link href="https://fonts.googleapis.com/css2?family=Prompt:wght@300;400;500;600;700;800&display=swap" rel="stylesheet">
     <link rel="stylesheet" href="https://cdn.jsdelivr.net/npm/leaflet@1.9.4/dist/leaflet.css" onerror="this.onerror=null;this.href='https://unpkg.com/leaflet@1.9.4/dist/leaflet.css';">
     <style>
@@ -97,6 +97,12 @@
             <div id="radarResultBox" class="hidden rounded-2xl p-3.5 border-2 transition-all"></div>
         </div>
 
+        <!-- แถบแจ้งเตือนกรณีใช้งานจากแคชออฟไลน์ยามเสาสัญญาณล่มช่วงไฟดับจริง -->
+        <div id="citizenOfflineCacheNotice" class="hidden rounded-2xl bg-amber-50 border-2 border-amber-400 px-3.5 py-2.5 text-xs text-amber-950 font-bold shadow-sm flex flex-wrap items-center justify-between gap-2">
+            <span id="citizenOfflineCacheNoticeText">📡 ขณะนี้สัญญาณอินเทอร์เน็ตขัดข้อง — กำลังแสดงแผนดับไฟจากแคชล่าสุดในเครื่อง คุณยังตรวจพิกัด GPS บ้านได้ตามปกติ</span>
+            <button type="button" onclick="loadOutagePlans(true)" class="bg-amber-500 hover:bg-amber-600 text-slate-950 px-2.5 py-1 rounded-lg text-[11px] font-extrabold shrink-0">🔄 ลองเชื่อมต่อใหม่</button>
+        </div>
+
         <!-- ตัวกรองช่วงวัน & คำอธิบายสีเรดาร์ -->
         <div class="flex flex-wrap items-center justify-between gap-2 px-1">
             <div class="inline-flex bg-white p-1 rounded-xl border border-slate-200 shadow-sm text-[11px] font-extrabold gap-1 flex-wrap">
@@ -138,8 +144,8 @@
         หมายเหตุ: เวลาจ่ายไฟอาจเร็วหรือช้ากว่ากำหนดขึ้นอยู่กับสภาพหน้างานและความปลอดภัยของระบบไฟฟ้า
     </footer>
 
-    <script src="pea-config.js?v=275"></script>
-    <script src="pea-idb-store.js?v=275"></script>
+    <script src="pea-config.js?v=276"></script>
+    <script src="pea-idb-store.js?v=276"></script>
     <script>
         // รองรับทั้ง Server Proxy (/api/public-radar) และการดึงตรงจาก Google Apps Script (สำหรับ GitHub Pages / Static Host / LINE In-App Browser)
         const PUBLIC_RADAR_PROXY_URL = './api/public-radar';
@@ -1740,6 +1746,62 @@
             loadOutagePlans(true, false);
         }
 
+        const CITIZEN_OFFLINE_CACHE_PREFIX = 'pea_pub_radar_offline_v1_';
+        const CITIZEN_OFFLINE_MAX_AGE_MS = 7 * 24 * 60 * 60 * 1000;
+
+        function formatBangkokShortDateTimeStr(tsMs = Date.now()) {
+            try {
+                return new Date(tsMs).toLocaleString('th-TH', {
+                    timeZone: 'Asia/Bangkok',
+                    day: '2-digit',
+                    month: '2-digit',
+                    year: '2-digit',
+                    hour: '2-digit',
+                    minute: '2-digit'
+                }) + ' น.';
+            } catch (e) {
+                return formatBangkokNowTimeStr();
+            }
+        }
+
+        function saveCitizenOfflineRadarCache(branchName, payloadData) {
+            if (!payloadData || payloadData.isOfflineFallback || payloadData.isCitizenOfflineCache) return;
+            try {
+                const grp = normalizeBranchName(branchName || payloadData.group || activeGroup);
+                const nowMs = Date.now();
+                const entry = {
+                    ts: nowMs,
+                    savedAtStr: formatBangkokShortDateTimeStr(nowMs),
+                    data: {
+                        status: 'ok',
+                        group: grp,
+                        groups: Array.isArray(payloadData.groups) ? payloadData.groups : [grp],
+                        plans: Array.isArray(payloadData.plans) ? payloadData.plans : []
+                    }
+                };
+                localStorage.setItem(CITIZEN_OFFLINE_CACHE_PREFIX + grp, JSON.stringify(entry));
+            } catch (e) {}
+        }
+
+        function readCitizenOfflineRadarCache(branchName) {
+            try {
+                const grp = normalizeBranchName(branchName || activeGroup);
+                const raw = localStorage.getItem(CITIZEN_OFFLINE_CACHE_PREFIX + grp);
+                if (!raw) return null;
+                const parsed = JSON.parse(raw);
+                if (!parsed || !parsed.data || !Array.isArray(parsed.data.plans)) return null;
+                if (parsed.ts && (Date.now() - Number(parsed.ts) > CITIZEN_OFFLINE_MAX_AGE_MS)) return null;
+                return Object.assign({}, parsed.data, {
+                    isCitizenOfflineCache: true,
+                    cachedAtStr: parsed.savedAtStr || formatBangkokShortDateTimeStr(parsed.ts || Date.now())
+                });
+            } catch (e) {
+                return null;
+            }
+        }
+        window.saveCitizenOfflineRadarCache = saveCitizenOfflineRadarCache;
+        window.readCitizenOfflineRadarCache = readCitizenOfflineRadarCache;
+
         async function loadOutagePlans(forceFresh = false, silentBackground = false) {
             const seq = ++currentLoadSeq;
             isFetchingPlans = true;
@@ -1775,7 +1837,7 @@
                             const parsed = JSON.parse(cached);
                             const cachedPlans = Array.isArray(parsed?.data?.plans) ? parsed.data.plans : [];
                             const hasPendingPlanInCache = !pendingFocusPlanId || cachedPlans.some(x => String(x?.id || '') === pendingFocusPlanId);
-                            if (parsed?.data && !parsed.data.isOfflineFallback && hasPendingPlanInCache && Date.now() - parsed.ts < 45000) {
+                            if (parsed?.data && !parsed.data.isOfflineFallback && !parsed.data.isCitizenOfflineCache && hasPendingPlanInCache && Date.now() - parsed.ts < 45000) {
                                 applyLoadedData(parsed.data, silentBackground);
                                 overlay.classList.add('hidden');
                                 return;
@@ -1788,6 +1850,7 @@
                 if (seq !== currentLoadSeq) return;
 
                 try { sessionStorage.setItem(cacheKey, JSON.stringify({ ts: Date.now(), data })); } catch (e) {}
+                saveCitizenOfflineRadarCache(reqGroup, data);
                 applyLoadedData(data, silentBackground);
                 overlay.classList.add('hidden');
             } catch (err) {
@@ -1802,6 +1865,13 @@
                 if (seq !== currentLoadSeq) return;
                 if (localFallback) {
                     applyLoadedData(localFallback, silentBackground);
+                    overlay.classList.add('hidden');
+                    return;
+                }
+
+                const citizenOfflineCached = readCitizenOfflineRadarCache(activeGroup);
+                if (citizenOfflineCached) {
+                    applyLoadedData(citizenOfflineCached, silentBackground);
                     overlay.classList.add('hidden');
                     return;
                 }
@@ -1831,9 +1901,21 @@
                 sel.innerHTML = groupList.map(g => `<option value="${escHtml(g)}" class="bg-white text-slate-900" ${g === activeGroup ? 'selected' : ''}>🏢 ${escHtml(g)}</option>`).join('');
             }
             const timeStr = formatBangkokNowTimeStr();
-            document.getElementById('lastUpdatedLabel').textContent = data?.isOfflineFallback
-                ? `โหมดออฟไลน์ในเครื่อง (${timeStr})`
-                : `อัปเดตล่าสุด: ${timeStr}`;
+            const offlineBanner = document.getElementById('citizenOfflineCacheNotice');
+            const offlineBannerTxt = document.getElementById('citizenOfflineCacheNoticeText');
+            if (data?.isCitizenOfflineCache) {
+                const cachedTimeLabel = data.cachedAtStr || timeStr;
+                document.getElementById('lastUpdatedLabel').textContent = `โหมดออฟไลน์ (แคชเมื่อ ${cachedTimeLabel})`;
+                if (offlineBannerTxt) {
+                    offlineBannerTxt.textContent = `📡 สัญญาณเน็ตขัดข้อง — แสดงข้อมูลแผนดับไฟจากแคชในเครื่องเมื่อ ${cachedTimeLabel} (ตรวจพิกัด GPS บ้านได้ตามปกติ)`;
+                }
+                offlineBanner?.classList.remove('hidden');
+            } else {
+                offlineBanner?.classList.add('hidden');
+                document.getElementById('lastUpdatedLabel').textContent = data?.isOfflineFallback
+                    ? `โหมดออฟไลน์ในเครื่อง (${timeStr})`
+                    : `อัปเดตล่าสุด: ${timeStr}`;
+            }
 
             renderRadarZonesAndList();
 
