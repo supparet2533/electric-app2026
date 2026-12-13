@@ -600,7 +600,24 @@
         localStorage.setItem('elec_left_browser_open', 'true');
     }
 
-    function closeLeftWebBrowser() {
+    function isLocalScadaWorkspaceUrl(rawUrl) {
+        const s = String(rawUrl || '').trim();
+        return /^(?:\.\/|\/)?page2(?:\.html)?(?:[?#]|$)/i.test(s);
+    }
+
+    function isIframeWarmOnScadaWorkspace(iframe) {
+        if (!iframe) return false;
+        const attrSrc = iframe.getAttribute('src') || '';
+        if (!isLocalScadaWorkspaceUrl(attrSrc)) return false;
+        try {
+            const pathName = iframe.contentWindow?.location?.pathname || '';
+            return pathName.endsWith('/page2.html') || pathName.endsWith('/page2') || pathName === 'page2.html';
+        } catch (e) {
+            return false;
+        }
+    }
+
+    function closeLeftWebBrowser(forceUnload = false) {
         const logoPanel = document.getElementById('leftLogoPanel');
         const dock = document.getElementById('leftBrowserDock');
         const mainApp = document.getElementById('mainAppContent');
@@ -611,7 +628,9 @@
             mobBar.classList.add('hidden');
             mobBar.classList.remove('flex');
         }
-        if (iframe) iframe.src = 'about:blank';
+        if (iframe && (forceUnload === true || !isLocalScadaWorkspaceUrl(iframe.getAttribute('src') || ''))) {
+            iframe.src = 'about:blank';
+        }
         if (dock) {
             dock.classList.add('hidden');
             dock.classList.remove('flex', 'mobile-force-open');
@@ -657,7 +676,19 @@
 
         const formatted = formatLeftBrowserUrl(rawUrl);
         if (inputEl) inputEl.value = rawTrimmed || formatted;
-        if (iframe) iframe.src = formatted;
+        if (iframe) {
+            if (isLocalScadaWorkspaceUrl(formatted) && isIframeWarmOnScadaWorkspace(iframe)) {
+                const wantTab = /[?&]tab=map\b/i.test(formatted) ? 'map' : (/[?&]tab=jobs\b/i.test(formatted) ? 'jobs' : '');
+                try {
+                    if (wantTab && typeof iframe.contentWindow?.switchTechMainTab === 'function') {
+                        iframe.contentWindow.switchTechMainTab(wantTab);
+                    }
+                    iframe.contentWindow?.__labeledLeafletMap?.invalidateSize?.({ pan: false, animate: false });
+                } catch (e) {}
+            } else {
+                iframe.src = formatted;
+            }
+        }
         localStorage.setItem('elec_left_browser_last_url', formatted);
     }
 
@@ -670,7 +701,16 @@
         const iframe = document.getElementById('leftBrowserIframe');
         const inputEl = document.getElementById('leftBrowserUrlInput');
         if (iframe) {
-            iframe.src = formatLeftBrowserUrl(inputEl?.value || iframe.src);
+            const targetUrl = formatLeftBrowserUrl(inputEl?.value || iframe.getAttribute('src') || iframe.src);
+            if (isLocalScadaWorkspaceUrl(targetUrl) && isIframeWarmOnScadaWorkspace(iframe)) {
+                try {
+                    iframe.contentWindow.location.reload();
+                } catch (e) {
+                    iframe.src = targetUrl;
+                }
+            } else {
+                iframe.src = targetUrl;
+            }
             showToast('🔄 รีเฟรชหน้าเว็บฝั่งซ้ายแล้ว');
         }
     }
@@ -696,20 +736,33 @@
 
         const iframe = document.getElementById('leftBrowserIframe');
         if (iframe) {
-            if (!(iframe.getAttribute('src') || '').includes('page2.html')) {
-                iframe.src = 'page2.html?tab=map';
-            }
-            let attempts = 0;
-            const switchTimer = setInterval(() => {
-                attempts++;
+            const tryActivateScadaMap = () => {
                 try {
                     if (iframe.contentWindow && typeof iframe.contentWindow.switchTechMainTab === 'function') {
                         iframe.contentWindow.switchTechMainTab('map');
-                        clearInterval(switchTimer);
+                        iframe.contentWindow.__labeledLeafletMap?.invalidateSize?.({ pan: false, animate: false });
+                        return true;
                     }
                 } catch (e) {}
-                if (attempts >= 25) clearInterval(switchTimer);
-            }, 160);
+                return false;
+            };
+
+            if (!tryActivateScadaMap()) {
+                if (!isLocalScadaWorkspaceUrl(iframe.getAttribute('src') || '')) {
+                    iframe.src = 'page2.html?tab=map';
+                }
+                let attempts = 0;
+                const switchTimer = setInterval(() => {
+                    attempts++;
+                    if (tryActivateScadaMap() || attempts >= 40) {
+                        clearInterval(switchTimer);
+                    }
+                }, 60);
+            } else if (typeof requestAnimationFrame === 'function') {
+                requestAnimationFrame(() => {
+                    try { iframe.contentWindow?.__labeledLeafletMap?.invalidateSize?.({ pan: false, animate: false }); } catch (e) {}
+                });
+            }
         }
 
         if (window.innerWidth < 1024) {
@@ -1036,6 +1089,7 @@
             localStorage.setItem('elec_tech_locations_map', JSON.stringify(locMap));
         }
         closeUserManageModal();
+        closeLeftWebBrowser(true);
         document.getElementById('monthlyResetAlertBanner')?.remove();
         document.getElementById('adminBranchScopeBar')?.remove();
         checkLoginStatus();
