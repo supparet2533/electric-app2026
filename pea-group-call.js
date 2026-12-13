@@ -697,28 +697,34 @@
         const activeCount = Number(state.activeInCallCount || 0);
         const totalCount = Number(state.totalOnline || 0);
 
+        let nextClass = '';
+        let nextHtml = '';
+
         if (state.inCall) {
-            btn.className = compact
+            nextClass = compact
                 ? 'bg-emerald-500 hover:bg-emerald-600 text-slate-950 px-2.5 py-1 rounded-lg text-[11px] font-extrabold shadow-sm transition flex items-center gap-1 whitespace-nowrap shrink-0 tabular-nums'
                 : 'bg-emerald-500 hover:bg-emerald-400 text-slate-950 px-2.5 py-1.5 rounded-xl text-xs font-extrabold transition shadow-md flex items-center gap-1.5 border border-emerald-200 whitespace-nowrap shrink-0 tabular-nums';
-            btn.innerHTML = `${state.isMuted ? '🔇' : '🔊'} <span>ในสาย (${activeCount}) · ${clockTxt}</span>`;
+            nextHtml = `${state.isMuted ? '🔇' : '🔊'} <span>ในสาย (${activeCount}) · ${clockTxt}</span>`;
         } else if (state.isRinging) {
-            btn.className = compact
+            nextClass = compact
                 ? 'bg-amber-400 hover:bg-amber-300 text-slate-950 px-2.5 py-1 rounded-lg text-[11px] font-extrabold shadow-md transition flex items-center gap-1 whitespace-nowrap shrink-0'
                 : 'bg-amber-400 hover:bg-amber-300 text-slate-950 px-2.5 py-1.5 rounded-xl text-xs font-extrabold transition shadow-md flex items-center gap-1.5 border border-white whitespace-nowrap shrink-0';
-            btn.innerHTML = `🔔 <span>สายเข้ากลุ่ม!</span>`;
+            nextHtml = `🔔 <span>สายเข้ากลุ่ม!</span>`;
         } else if (state.isOnline) {
             const subText = activeCount > 0 ? `คุยอยู่ ${activeCount}` : `ออนไลน์ ${totalCount}`;
-            btn.className = compact
+            nextClass = compact
                 ? 'bg-emerald-600 hover:bg-emerald-500 text-white px-2.5 py-1 rounded-lg text-[11px] font-bold shadow-sm transition flex items-center gap-1 whitespace-nowrap shrink-0 tabular-nums'
                 : 'bg-emerald-600/95 hover:bg-emerald-500 text-white px-2.5 py-1.5 rounded-xl text-xs font-bold transition shadow-sm flex items-center gap-1.5 border border-emerald-300/60 whitespace-nowrap shrink-0 tabular-nums';
-            btn.innerHTML = `🟢 <span>โทรกลุ่ม (${subText})</span>`;
+            nextHtml = `🟢 <span>โทรกลุ่ม (${subText})</span>`;
         } else {
-            btn.className = compact
+            nextClass = compact
                 ? 'bg-slate-700 hover:bg-slate-600 text-slate-100 border border-slate-500 px-2.5 py-1 rounded-lg text-[11px] font-bold shadow-sm transition flex items-center gap-1 whitespace-nowrap shrink-0'
                 : 'bg-sky-600/95 hover:bg-sky-500 text-white px-2.5 py-1.5 rounded-xl text-xs font-bold transition shadow-sm flex items-center gap-1 border border-sky-300/45 whitespace-nowrap shrink-0';
-            btn.innerHTML = `📞 <span>โทรกลุ่ม</span>`;
+            nextHtml = `📞 <span>โทรกลุ่ม</span>`;
         }
+
+        if (btn.className !== nextClass) btn.className = nextClass;
+        if (btn.innerHTML !== nextHtml) btn.innerHTML = nextHtml;
     }
 
     // กรณีเปิด page2.html ซ้อนใน Iframe ฝั่งซ้ายของศูนย์สั่งการ ให้ส่งคำสั่งเปิดหน้าต่างโทรกลุ่มไปที่หน้าหลักตัวแม่ และซิงก์ป้ายสถานะสดตรงกันเสมอ

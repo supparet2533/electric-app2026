@@ -2397,14 +2397,19 @@
     function updateScadaToolbarPmButtonsUI() {
         const pinCount = getPlottablePmMapPins(true).length, toggleBtn = document.getElementById('btnTogglePmMapPins');
         if (toggleBtn) {
-            toggleBtn.textContent = showPmPinsOnMaps ? `📅 หมุดแผน (${pinCount})` : '📅 หมุดแผน: ซ่อน';
-            toggleBtn.className = showPmPinsOnMaps ? 'bg-indigo-700 hover:bg-indigo-600 text-indigo-100 border border-indigo-400/60 px-2.5 py-1 rounded-xl text-[11px] font-extrabold shadow transition' : 'bg-slate-800 hover:bg-slate-700 text-slate-400 border border-slate-600 px-2.5 py-1 rounded-xl text-[11px] font-bold transition';
+            const nextToggleTxt = showPmPinsOnMaps ? `📅 หมุดแผน (${pinCount})` : '📅 หมุดแผน: ซ่อน';
+            const nextToggleCls = showPmPinsOnMaps ? 'bg-indigo-700 hover:bg-indigo-600 text-indigo-100 border border-indigo-400/60 px-2.5 py-1 rounded-xl text-[11px] font-extrabold shadow transition' : 'bg-slate-800 hover:bg-slate-700 text-slate-400 border border-slate-600 px-2.5 py-1 rounded-xl text-[11px] font-bold transition';
+            if (toggleBtn.textContent !== nextToggleTxt) toggleBtn.textContent = nextToggleTxt;
+            if (toggleBtn.className !== nextToggleCls) toggleBtn.className = nextToggleCls;
         }
         const dropBtn = document.getElementById('btnDropNewPmPinOnScada');
         if (dropBtn) {
-            dropBtn.style.display = canManagePmSchedule() ? '' : 'none';
-            dropBtn.textContent = pmPinDropModeActive ? '❌ ยกเลิกปักแผน' : '📍 ปักหมุดแผน';
-            dropBtn.className = pmPinDropModeActive ? 'pm-edit-only bg-amber-400 text-slate-950 border border-white px-2.5 py-1 rounded-xl text-[11px] font-extrabold shadow animate-pulse' : 'pm-edit-only bg-indigo-500 hover:bg-indigo-400 text-white px-2.5 py-1 rounded-xl text-[11px] font-extrabold shadow transition';
+            const nextDropDisp = canManagePmSchedule() ? '' : 'none';
+            const nextDropTxt = pmPinDropModeActive ? '❌ ยกเลิกปักแผน' : '📍 ปักหมุดแผน';
+            const nextDropCls = pmPinDropModeActive ? 'pm-edit-only bg-amber-400 text-slate-950 border border-white px-2.5 py-1 rounded-xl text-[11px] font-extrabold shadow animate-pulse' : 'pm-edit-only bg-indigo-500 hover:bg-indigo-400 text-white px-2.5 py-1 rounded-xl text-[11px] font-extrabold shadow transition';
+            if (dropBtn.style.display !== nextDropDisp) dropBtn.style.display = nextDropDisp;
+            if (dropBtn.textContent !== nextDropTxt) dropBtn.textContent = nextDropTxt;
+            if (dropBtn.className !== nextDropCls) dropBtn.className = nextDropCls;
         }
     }
 

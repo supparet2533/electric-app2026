@@ -1,10 +1,11 @@
 // ============================================================================
 // ⚡🚀 PEA SMART GRID — SMART LAZY LOADER FOR HEAVY SECONDARY MODULES (pea-lazy-modules.js)
-// ลดขนาดดาวน์โหลดและการแปลโค้ดช่วงเปิดแอปครั้งแรก ~844 KB (pm-calendar.js ~662 KB + pea-group-call.js ~182 KB)
-// • หน้าล็อกอิน (#loginScreen / #techLoginScreen): ไม่โหลดทั้ง 2 โมดูล (0 KB overhead)
+// ลดขนาดดาวน์โหลดและการแปลโค้ดช่วงเปิดแอปครั้งแรก:
+// • หน้าล็อกอิน (#loginScreen / #techLoginScreen): ไม่โหลดโมดูลรองทั้งหมด (~1.8 MB saved บน index.html)
+//   (pm-calendar.js + pea-group-call.js + ชุด SCADA/Safety/KYT/Ops บนหน้าหลัก index.html)
 // • หน้าใช้งานจริงหลังล็อกอิน: วาดปุ่มเมนูทันที (Zero Layout Shift) + โหลดทันทีเมื่อกดปุ่ม
-//   และทยอย Hydrate แบบไม่บล็อกเฟรมหลัก (Idle Sequential Hydration) เพื่อให้หมุดแผน PM,
-//   นาฬิกาเตือนแผนงาน และสายเรียกเข้าโทรกลุ่มทำงานเบื้องหลังครบ 100%
+//   และทยอย Hydrate แบบไม่บล็อกเฟรมหลัก (Idle Sequential Hydration) พร้อมสั่งอุ่นแคชชั้นที่ 2
+//   ใน Service Worker เบื้องหลังอย่างนุ่มนวลเมื่อเน็ตพร้อม
 // ============================================================================
 (function () {
     'use strict';
@@ -12,11 +13,23 @@
     const pathLower = String(window.location?.pathname || '').toLowerCase();
     if (/(?:outage-map|meter-form|tx-load-form)\.html$/i.test(pathLower)) return;
 
-    const PM_CALENDAR_SCRIPT_URL = 'pm-calendar.js?v=273';
-    const GROUP_CALL_SCRIPT_URL = 'pea-group-call.js?v=273';
-    const APPS_SCRIPT_STUDIO_URL = 'apps-script-sync.js?v=273';
+    const ASSET_VER = 'v=274';
+    const PM_CALENDAR_SCRIPT_URL = `pm-calendar.js?${ASSET_VER}`;
+    const GROUP_CALL_SCRIPT_URL = `pea-group-call.js?${ASSET_VER}`;
+    const APPS_SCRIPT_STUDIO_URL = `apps-script-sync.js?${ASSET_VER}`;
+
+    const SCADA_PHASE_FILTER_URL = `scada-phase-filter.js?${ASSET_VER}`;
+    const SCADA_GRID_OPS_CORE_URL = `scada-grid-ops-core.js?${ASSET_VER}`;
+    const SCADA_FAULT_LOCATOR_URL = `scada-fault-locator.js?${ASSET_VER}`;
+    const SCADA_SAFETY_GUARD_URL = `scada-safety-guard.js?${ASSET_VER}`;
+    const SCADA_KYT_GUARD_URL = `scada-kyt-guard.js?${ASSET_VER}`;
+    const SCADA_OPS_SUITE_URL = `scada-ops-suite.js?${ASSET_VER}`;
+
     const PENDING_OPEN_PM_SESSION_KEY = 'elec_pm_pending_open_after_login_v1';
     const AUTO_ONLINE_GC_SESSION_KEY = 'elec_pea_gc_auto_online_v1';
+
+    // ตรวจว่าเป็นหน้าศูนย์สั่งการหลัก (index.html) ที่ย้ายชุด SCADA ไปโหลดแบบ Lazy หลังล็อกอิน
+    const isIndexMainPage = Boolean(document.getElementById('mainAppContent')) && !document.getElementById('techMainApp');
 
     let pmLoadPromise = null;
     let isPmLoaded = false;
@@ -24,8 +37,17 @@
     let isGcLoaded = false;
     let gasLoadPromise = null;
     let isGasStudioLoaded = false;
+
+    let isIndexFaultLoaded = !isIndexMainPage;
+    let isIndexSafetyLoaded = !isIndexMainPage;
+    let isIndexKytLoaded = !isIndexMainPage;
+    let isIndexOpsLoaded = !isIndexMainPage;
+
+    const sharedScriptPromises = new Map();
+
     let idleHydrationScheduled = false;
     let idleHydrationTimer = null;
+    let deferredSwWarmTriggered = false;
 
     function rawGet(key) {
         try {
@@ -115,6 +137,25 @@
         }
     }
 
+    function loadScriptUrlOnce(scriptUrl) {
+        if (sharedScriptPromises.has(scriptUrl)) {
+            return sharedScriptPromises.get(scriptUrl);
+        }
+        const p = new Promise((resolve) => {
+            const script = document.createElement('script');
+            script.src = scriptUrl;
+            script.async = true;
+            script.onload = () => resolve(true);
+            script.onerror = () => {
+                sharedScriptPromises.delete(scriptUrl);
+                resolve(false);
+            };
+            (document.head || document.documentElement).appendChild(script);
+        });
+        sharedScriptPromises.set(scriptUrl, p);
+        return p;
+    }
+
     function ensurePmCalendarLoaded(showLoadingHint = false) {
         if (isPmLoaded) return Promise.resolve(true);
         if (pmLoadPromise) return pmLoadPromise;
@@ -124,29 +165,21 @@
             notifyToast('⏳ กำลังเปิดระบบปฏิทินแผนงาน PM...');
         }
 
-        pmLoadPromise = new Promise((resolve) => {
-            const script = document.createElement('script');
-            script.src = PM_CALENDAR_SCRIPT_URL;
-            script.async = true;
-            script.onload = () => {
-                isPmLoaded = true;
-                window.__peaLazyModulesState.pmLoaded = true;
-                window.__peaLazyModulesState.pmLoading = false;
-                // คืนค่าปุ่มเปิดแจ้งเตือน Web Push หลัง pm-calendar.js สร้าง DOM เสร็จ
-                if (typeof window.updatePmPushButtonUI === 'function') {
-                    try { window.updatePmPushButtonUI(); } catch (e) {}
-                }
-                resolve(true);
-            };
-            script.onerror = () => {
+        pmLoadPromise = loadScriptUrlOnce(PM_CALENDAR_SCRIPT_URL).then((ok) => {
+            window.__peaLazyModulesState.pmLoading = false;
+            if (!ok) {
                 pmLoadPromise = null;
-                window.__peaLazyModulesState.pmLoading = false;
                 if (showLoadingHint) {
                     notifyToast('⚠️ โหลดระบบปฏิทินแผนงาน PM ไม่สำเร็จ กรุณาตรวจสอบสัญญาณอินเทอร์เน็ต');
                 }
-                resolve(false);
-            };
-            (document.head || document.documentElement).appendChild(script);
+                return false;
+            }
+            isPmLoaded = true;
+            window.__peaLazyModulesState.pmLoaded = true;
+            if (typeof window.updatePmPushButtonUI === 'function') {
+                try { window.updatePmPushButtonUI(); } catch (e) {}
+            }
+            return true;
         });
 
         return pmLoadPromise;
@@ -166,25 +199,18 @@
             notifyToast('⏳ กำลังเปิดระบบโทรกลุ่มออนไลน์...');
         }
 
-        gcLoadPromise = new Promise((resolve) => {
-            const script = document.createElement('script');
-            script.src = GROUP_CALL_SCRIPT_URL;
-            script.async = true;
-            script.onload = () => {
-                isGcLoaded = true;
-                window.__peaLazyModulesState.groupCallLoaded = true;
-                window.__peaLazyModulesState.groupCallLoading = false;
-                resolve(true);
-            };
-            script.onerror = () => {
+        gcLoadPromise = loadScriptUrlOnce(GROUP_CALL_SCRIPT_URL).then((ok) => {
+            window.__peaLazyModulesState.groupCallLoading = false;
+            if (!ok) {
                 gcLoadPromise = null;
-                window.__peaLazyModulesState.groupCallLoading = false;
                 if (showLoadingHint) {
                     notifyToast('⚠️ โหลดระบบโทรกลุ่มไม่สำเร็จ กรุณาตรวจสอบสัญญาณอินเทอร์เน็ต');
                 }
-                resolve(false);
-            };
-            (document.head || document.documentElement).appendChild(script);
+                return false;
+            }
+            isGcLoaded = true;
+            window.__peaLazyModulesState.groupCallLoaded = true;
+            return true;
         });
 
         return gcLoadPromise;
@@ -210,28 +236,98 @@
             notifyToast('⏳ กำลังเปิดศูนย์จัดการโค้ด Google Apps Script...');
         }
 
-        gasLoadPromise = new Promise((resolve) => {
-            const script = document.createElement('script');
-            script.src = APPS_SCRIPT_STUDIO_URL;
-            script.async = true;
-            script.onload = () => {
-                isGasStudioLoaded = true;
-                window.__peaLazyModulesState.gasStudioLoaded = true;
-                window.__peaLazyModulesState.gasStudioLoading = false;
-                resolve(true);
-            };
-            script.onerror = () => {
+        gasLoadPromise = loadScriptUrlOnce(APPS_SCRIPT_STUDIO_URL).then((ok) => {
+            window.__peaLazyModulesState.gasStudioLoading = false;
+            if (!ok) {
                 gasLoadPromise = null;
-                window.__peaLazyModulesState.gasStudioLoading = false;
                 if (showLoadingHint) {
                     notifyToast('⚠️ โหลดโมดูลจัดการ Apps Script ไม่สำเร็จ กรุณาตรวจสอบอินเทอร์เน็ต');
                 }
-                resolve(false);
-            };
-            (document.head || document.documentElement).appendChild(script);
+                return false;
+            }
+            isGasStudioLoaded = true;
+            window.__peaLazyModulesState.gasStudioLoaded = true;
+            return true;
         });
 
         return gasLoadPromise;
+    }
+
+    // ========================================================================
+    // โหลดชุด SCADA / Safety / KYT / Ops บน index.html แบบแยกตามโมดูลหลังล็อกอิน
+    // ========================================================================
+    function ensureIndexPhaseFilterLoaded() {
+        if (!isIndexMainPage || window.PeaScadaPhase) return Promise.resolve(true);
+        return loadScriptUrlOnce(SCADA_PHASE_FILTER_URL);
+    }
+
+    function ensureIndexGridOpsCoreLoaded() {
+        if (!isIndexMainPage || window.PeaGridOpsCore) return Promise.resolve(true);
+        return ensureIndexPhaseFilterLoaded().then((ok) => (ok ? loadScriptUrlOnce(SCADA_GRID_OPS_CORE_URL) : false));
+    }
+
+    function ensureIndexFaultLocatorLoaded(showLoadingHint = false) {
+        if (isIndexFaultLoaded) return Promise.resolve(true);
+        if (showLoadingHint) notifyToast('⏳ กำลังเตรียมระบบชี้จุดฟอลต์บนผัง SCADA...');
+        return ensureIndexPhaseFilterLoaded()
+            .then((ok) => (ok ? loadScriptUrlOnce(SCADA_FAULT_LOCATOR_URL) : false))
+            .then((ok) => {
+                if (ok) {
+                    isIndexFaultLoaded = true;
+                    window.__peaLazyModulesState.indexFaultLoaded = true;
+                } else if (showLoadingHint) {
+                    notifyToast('⚠️ โหลดโมดูลคำนวณจุดฟอลต์ไม่สำเร็จ กรุณาลองใหม่');
+                }
+                return ok;
+            });
+    }
+
+    function ensureIndexSafetyGuardLoaded(showLoadingHint = false) {
+        if (isIndexSafetyLoaded) return Promise.resolve(true);
+        if (showLoadingHint) notifyToast('⏳ กำลังเปิดฐานข้อมูลโซลาร์ / ผู้ใช้ไฟวิกฤต...');
+        return loadScriptUrlOnce(SCADA_SAFETY_GUARD_URL).then((ok) => {
+            if (ok) {
+                isIndexSafetyLoaded = true;
+                window.__peaLazyModulesState.indexSafetyLoaded = true;
+            } else if (showLoadingHint) {
+                notifyToast('⚠️ โหลดระบบความปลอดภัยโครงข่ายไม่สำเร็จ กรุณาลองใหม่');
+            }
+            return ok;
+        });
+    }
+
+    function ensureIndexKytGuardLoaded(showLoadingHint = false) {
+        if (isIndexKytLoaded) return Promise.resolve(true);
+        if (showLoadingHint) notifyToast('⏳ กำลังเปิดเช็กลิสต์ความปลอดภัย Digital KYT...');
+        return loadScriptUrlOnce(SCADA_KYT_GUARD_URL).then((ok) => {
+            if (ok) {
+                isIndexKytLoaded = true;
+                window.__peaLazyModulesState.indexKytLoaded = true;
+            } else if (showLoadingHint) {
+                notifyToast('⚠️ โหลดระบบเช็กลิสต์ KYT ไม่สำเร็จ กรุณาลองใหม่');
+            }
+            return ok;
+        });
+    }
+
+    function ensureIndexOpsSuiteLoaded(showLoadingHint = false) {
+        if (isIndexOpsLoaded) return Promise.resolve(true);
+        if (showLoadingHint) notifyToast('⏳ กำลังเปิดระบบส่งมอบกะและจุดเสี่ยงลาดตระเวน...');
+        return ensureIndexGridOpsCoreLoaded()
+            .then((ok) => (ok ? loadScriptUrlOnce(SCADA_OPS_SUITE_URL) : false))
+            .then((ok) => {
+                if (ok) {
+                    isIndexOpsLoaded = true;
+                    window.__peaLazyModulesState.indexOpsLoaded = true;
+                } else if (showLoadingHint) {
+                    notifyToast('⚠️ โหลดระบบปฏิบัติการภาคสนามไม่สำเร็จ กรุณาลองใหม่');
+                }
+                return ok;
+            });
+    }
+
+    function isAllIndexScadaHydrated() {
+        return isIndexFaultLoaded && isIndexSafetyLoaded && isIndexKytLoaded && isIndexOpsLoaded;
     }
 
     window.__peaLazyModulesState = {
@@ -244,30 +340,46 @@
         gasStudioLoaded: false,
         gasStudioLoading: false,
         gasStudioScriptUrl: APPS_SCRIPT_STUDIO_URL,
+        indexFaultLoaded: isIndexFaultLoaded,
+        indexSafetyLoaded: isIndexSafetyLoaded,
+        indexKytLoaded: isIndexKytLoaded,
+        indexOpsLoaded: isIndexOpsLoaded,
         ensurePmCalendarLoaded,
         ensurePeaGroupCallLoaded,
-        ensureAppsScriptStudioLoaded
+        ensureAppsScriptStudioLoaded,
+        ensureIndexFaultLocatorLoaded,
+        ensureIndexSafetyGuardLoaded,
+        ensureIndexKytGuardLoaded,
+        ensureIndexOpsSuiteLoaded
     };
     window.ensurePmCalendarLoaded = ensurePmCalendarLoaded;
     window.ensurePeaGroupCallLoaded = ensurePeaGroupCallLoaded;
     window.ensureAppsScriptStudioLoaded = ensureAppsScriptStudioLoaded;
+    window.ensureIndexFaultLocatorLoaded = ensureIndexFaultLocatorLoaded;
+    window.ensureIndexSafetyGuardLoaded = ensureIndexSafetyGuardLoaded;
+    window.ensureIndexKytGuardLoaded = ensureIndexKytGuardLoaded;
+    window.ensureIndexOpsSuiteLoaded = ensureIndexOpsSuiteLoaded;
 
     // ========================================================================
-    // 1. ติดตั้ง Proxy Stubs สำหรับฟังก์ชันทั้งหมดของ pm-calendar.js และ pea-group-call.js
+    // 1. ติดตั้ง Proxy Stubs สำหรับฟังก์ชันทั้งหมดของโมดูลแบบ Lazy
     // ========================================================================
-    function createPmLazyActionStub(methodName, showHintOnLoad = false) {
+    function createGenericLazyStub(loaderFn, methodName, flagProp, showHintOnLoad = false) {
         const stubFn = function (...args) {
-            return ensurePmCalendarLoaded(showHintOnLoad).then((ok) => {
+            return loaderFn(showHintOnLoad).then((ok) => {
                 if (!ok) return false;
                 const realFn = window[methodName];
-                if (typeof realFn === 'function' && !realFn.__isPeaPmLazyStub) {
+                if (typeof realFn === 'function' && !realFn[flagProp]) {
                     return realFn.apply(window, args);
                 }
                 return undefined;
             });
         };
-        stubFn.__isPeaPmLazyStub = true;
+        stubFn[flagProp] = true;
         return stubFn;
+    }
+
+    function createPmLazyActionStub(methodName, showHintOnLoad = false) {
+        return createGenericLazyStub(ensurePmCalendarLoaded, methodName, '__isPeaPmLazyStub', showHintOnLoad);
     }
 
     function createGcLazyActionStub(methodName, showHintOnLoad = false) {
@@ -292,7 +404,6 @@
         return stubFn;
     }
 
-    // ฟังก์ชันอ่านค่าหรือปิดหน้าต่างแบบ Passive: ไม่ต้องดึงไฟล์ 662 KB หากโมดูลยังไม่เคยถูกเปิด
     const PM_PASSIVE_ARRAY_METHODS = ['getActiveCalendarMapPinItems', 'getPlottablePmMapPins'];
     const PM_PASSIVE_NOOP_METHODS = [
         'closePmCalendarModal', 'cancelPmMapInteractiveModes', 'closePmPlanFormModal',
@@ -400,6 +511,76 @@
         }
     });
 
+    // ติดตั้ง Proxy Stubs สำหรับชุด SCADA / Safety / KYT / Ops เฉพาะบน index.html
+    if (isIndexMainPage) {
+        [
+            ['triggerFaultLocatorFromMainForm', true],
+            ['openScadaFaultLocatorFromTab1', true],
+            ['clearQuickFaultLocatorFromMainForm', false],
+            ['syncMainFormFaultCurrentsToQuickBar', false]
+        ].forEach(([fnName, hint]) => {
+            if (typeof window[fnName] !== 'function') {
+                window[fnName] = createGenericLazyStub(ensureIndexFaultLocatorLoaded, fnName, '__isPeaFaultLazyStub', hint);
+            }
+        });
+
+        [
+            ['openPeaGridSafetyModal', true],
+            ['openCriticalImpactAlertModal', false],
+            ['evaluatePmDraftSafetyImpact', false],
+            ['evaluateTab1FaultFormSafetyImpact', false]
+        ].forEach(([fnName, hint]) => {
+            if (typeof window[fnName] !== 'function') {
+                window[fnName] = createGenericLazyStub(ensureIndexSafetyGuardLoaded, fnName, '__isPeaSafetyLazyStub', hint);
+            }
+        });
+        ['closePeaGridSafetyModal', 'refreshPeaGridSafetyMapLayer'].forEach((fnName) => {
+            if (typeof window[fnName] !== 'function') {
+                const s = function () { return undefined; };
+                s.__isPeaSafetyLazyStub = true;
+                window[fnName] = s;
+            }
+        });
+
+        [
+            ['openPeaKytModal', true],
+            ['openPeaKytForPmPlan', true],
+            ['openPeaKytForPmPlanById', true],
+            ['openPeaKytForScadaPin', true],
+            ['openPeaKytForScadaPinById', true]
+        ].forEach(([fnName, hint]) => {
+            if (typeof window[fnName] !== 'function') {
+                window[fnName] = createGenericLazyStub(ensureIndexKytGuardLoaded, fnName, '__isPeaKytLazyStub', hint);
+            }
+        });
+        ['closePeaKytModal', 'refreshPeaKytBadges'].forEach((fnName) => {
+            if (typeof window[fnName] !== 'function') {
+                const s = function () { return undefined; };
+                s.__isPeaKytLazyStub = true;
+                window[fnName] = s;
+            }
+        });
+
+        [
+            ['openShiftHandoverModal', true],
+            ['openLinePatrolModal', true],
+            ['openScadaEngAuditModal', true],
+            ['openLinePatrolForScadaPin', true],
+            ['openLinePatrolAndSelect', true]
+        ].forEach(([fnName, hint]) => {
+            if (typeof window[fnName] !== 'function') {
+                window[fnName] = createGenericLazyStub(ensureIndexOpsSuiteLoaded, fnName, '__isPeaOpsLazyStub', hint);
+            }
+        });
+        ['closeShiftHandoverModal', 'closeLinePatrolModal', 'closeScadaEngAuditModal'].forEach((fnName) => {
+            if (typeof window[fnName] !== 'function') {
+                const s = function () { return undefined; };
+                s.__isPeaOpsLazyStub = true;
+                window[fnName] = s;
+            }
+        });
+    }
+
     function syncPlaceholderAdminGasBtn() {
         if (isGasStudioLoaded) return;
         const hdr = document.getElementById('mainHeaderActionBtns');
@@ -453,7 +634,7 @@
     }
 
     // ========================================================================
-    // 2. วาดปุ่มทางลัดบนเฮดเดอร์และแถบเครื่องมือ SCADA ทันที (Zero Layout Shift)
+    // 2. วาดปุ่มทางลัดบนเฮดเดอร์และแถบเครื่องมือทันที (Zero Layout Shift)
     // ========================================================================
     function injectInstantPlaceholderButtons() {
         syncPlaceholderAdminGasBtn();
@@ -553,19 +734,196 @@
             }
         }
 
+        // วาดปุ่มทางลัดชุด SCADA / Safety / KYT / Ops บน index.html ทันที (Zero Layout Shift)
+        if (isIndexMainPage) {
+            const mainHeaderBar = document.getElementById('mainHeaderActionBtns');
+            if (mainHeaderBar && !isIndexOpsLoaded) {
+                if (!document.getElementById('indexHeaderShiftHandoverBtn')) {
+                    const btnShift = document.createElement('button');
+                    btnShift.type = 'button';
+                    btnShift.id = 'indexHeaderShiftHandoverBtn';
+                    btnShift.className = 'bg-teal-600/95 hover:bg-teal-700 text-white px-2.5 py-1.5 rounded-xl text-xs transition shadow-sm flex items-center gap-1 font-semibold border border-teal-300/50 whitespace-nowrap shrink-0';
+                    btnShift.innerHTML = '<span>📋 ส่งมอบกะ</span><span id="indexShiftAlertCountBadge" class="hidden pea-ops-num bg-rose-500 text-white text-[10px] font-extrabold px-1.5 rounded-md">0</span>';
+                    btnShift.onclick = () => window.openShiftHandoverModal();
+                    const pmBtn = document.getElementById('pmMainHeaderBtn');
+                    if (pmBtn && pmBtn.parentElement === mainHeaderBar) {
+                        mainHeaderBar.insertBefore(btnShift, pmBtn.nextSibling);
+                    } else {
+                        mainHeaderBar.appendChild(btnShift);
+                    }
+                }
+                if (!document.getElementById('indexHeaderLinePatrolBtn')) {
+                    const btnPatrol = document.createElement('button');
+                    btnPatrol.type = 'button';
+                    btnPatrol.id = 'indexHeaderLinePatrolBtn';
+                    btnPatrol.className = 'bg-amber-600/95 hover:bg-amber-700 text-white px-2.5 py-1.5 rounded-xl text-xs transition shadow-sm flex items-center gap-1 font-semibold border border-amber-300/50 whitespace-nowrap shrink-0';
+                    btnPatrol.innerHTML = '<span>🚧 จุดเสี่ยงลาดตระเวน</span><span id="indexPatrolOpenCountBadge" class="hidden pea-ops-num bg-slate-900 text-amber-300 text-[10px] font-extrabold px-1.5 rounded-md">0</span>';
+                    btnPatrol.onclick = () => window.openLinePatrolModal();
+                    const shiftBtn = document.getElementById('indexHeaderShiftHandoverBtn');
+                    if (shiftBtn && shiftBtn.parentElement === mainHeaderBar) {
+                        mainHeaderBar.insertBefore(btnPatrol, shiftBtn.nextSibling);
+                    } else {
+                        mainHeaderBar.appendChild(btnPatrol);
+                    }
+                }
+            }
+
+            const heroCallBtn = document.getElementById('peaGroupCallLeftHeroBtn');
+            const tab1ActionBar = document.getElementById('tab1ScadaActionBtns');
+
+            if (!isIndexSafetyLoaded) {
+                if (tab1ActionBar && !document.getElementById('btnOpenPeaGridSafetyTab1')) {
+                    const btn = document.createElement('button');
+                    btn.type = 'button';
+                    btn.id = 'btnOpenPeaGridSafetyTab1';
+                    btn.className = 'bg-rose-700 hover:bg-rose-800 text-white px-2.5 py-1 rounded-lg text-[11px] font-bold shadow-sm transition whitespace-nowrap shrink-0 pea-safety-tabular';
+                    btn.textContent = 'โซลาร์ / ผู้ใช้ไฟวิกฤต (0)';
+                    btn.onclick = () => window.openPeaGridSafetyModal();
+                    tab1ActionBar.appendChild(btn);
+                }
+                if (heroCallBtn?.parentElement && !document.getElementById('btnOpenPeaGridSafetyHero')) {
+                    const btn = document.createElement('button');
+                    btn.type = 'button';
+                    btn.id = 'btnOpenPeaGridSafetyHero';
+                    btn.className = 'flex items-center gap-1 bg-rose-700 hover:bg-rose-800 text-white px-3 py-1.5 rounded-lg shadow-sm transition whitespace-nowrap shrink-0 pea-safety-tabular';
+                    btn.textContent = 'โซลาร์ / ผู้ใช้ไฟวิกฤต (0)';
+                    btn.onclick = () => window.openPeaGridSafetyModal();
+                    heroCallBtn.parentElement.appendChild(btn);
+                }
+            }
+
+            if (!isIndexKytLoaded) {
+                if (heroCallBtn?.parentElement && !document.getElementById('btnOpenPeaKytHero')) {
+                    const btn = document.createElement('button');
+                    btn.type = 'button';
+                    btn.id = 'btnOpenPeaKytHero';
+                    btn.className = 'flex items-center gap-1 bg-teal-700 hover:bg-teal-800 text-white px-3 py-1.5 rounded-lg shadow-sm transition whitespace-nowrap shrink-0 pea-kyt-tabular';
+                    btn.textContent = 'เช็กลิสต์ KYT (0)';
+                    btn.onclick = () => window.openPeaKytModal({ tab: 'checklist' });
+                    heroCallBtn.parentElement.appendChild(btn);
+                }
+                if (tab1ActionBar && !document.getElementById('btnOpenPeaKytTab1')) {
+                    const btn = document.createElement('button');
+                    btn.type = 'button';
+                    btn.id = 'btnOpenPeaKytTab1';
+                    btn.className = 'bg-teal-700 hover:bg-teal-800 text-white px-2.5 py-1 rounded-lg text-[11px] font-bold shadow-sm transition whitespace-nowrap shrink-0 pea-kyt-tabular';
+                    btn.textContent = 'เช็กลิสต์ KYT (0)';
+                    btn.onclick = () => {
+                        const feeder = (document.getElementById('circuitSelect')?.value || '').trim();
+                        const dev = (document.getElementById('deviceInput')?.value || '').trim();
+                        window.openPeaKytModal({
+                            tab: 'checklist',
+                            prefill: {
+                                workType: 'hv_line',
+                                jobRef: feeder ? `งานแก้ไขเหตุวงจร ${feeder}${dev ? ` (${dev})` : ''}` : (dev || ''),
+                                feeder,
+                                sourceType: 'tab1_fault'
+                            }
+                        });
+                    };
+                    tab1ActionBar.appendChild(btn);
+                }
+            }
+
+            if (!isIndexFaultLoaded) {
+                const currBox = document.getElementById('currentsField');
+                if (currBox && !document.getElementById('tab1FaultLocatorQuickBox')) {
+                    const bar = document.createElement('div');
+                    bar.id = 'tab1FaultLocatorQuickBox';
+                    bar.className = 'mx-2 mt-2 px-2.5 py-2 rounded-xl bg-gradient-to-r from-emerald-50 via-slate-50 to-rose-50 border border-emerald-200/80 flex flex-wrap items-center justify-between gap-2';
+                    bar.innerHTML =
+                        '<div id="tab1QuickFaultPhaseSummary" class="text-[11px] font-medium text-slate-600 min-w-0 truncate">🌿 กรอกกระแส A, B, C, G + โชว์เฟส เพื่อชี้จุดและตัดกิ่งสายแยกคนละเฟสบนผัง SCADA</div>' +
+                        '<button type="button" id="btnTab1LocateFaultOnScada" onclick="triggerFaultLocatorFromMainForm()" class="shrink-0 bg-rose-600 hover:bg-rose-700 text-white px-3 py-1.5 rounded-lg text-[11px] font-extrabold shadow-sm transition whitespace-nowrap">🎯 ชี้จุดฟอลต์บนผัง SCADA</button>';
+                    currBox.appendChild(bar);
+                }
+            }
+        }
+
         if (scadaTouched && typeof window.organizeScadaToolbarCategories === 'function') {
             try { window.organizeScadaToolbarCategories(); } catch (e) {}
         }
     }
 
+    function wireIndexFormEarlyPrewarmHooks() {
+        if (!isIndexMainPage) return;
+        const currField = document.getElementById('currentsField');
+        if (currField && !currField.__peaLazyFaultPrewarmed) {
+            currField.__peaLazyFaultPrewarmed = true;
+            currField.addEventListener('focusin', () => {
+                if (isLoggedIn()) ensureIndexFaultLocatorLoaded(false);
+            }, { once: true, passive: true });
+        }
+        ['circuitSelect', 'deviceInput', 'disconnectDeviceInput'].forEach((id) => {
+            const el = document.getElementById(id);
+            if (el && !el.__peaLazySafetyPrewarmed) {
+                el.__peaLazySafetyPrewarmed = true;
+                el.addEventListener('focus', () => {
+                    if (isLoggedIn()) ensureIndexSafetyGuardLoaded(false);
+                }, { once: true, passive: true });
+            }
+        });
+    }
+
+    // สั่งให้ Service Worker ทยอยอุ่นแคชชั้นที่ 2 เบื้องหลังเมื่อผู้ใช้ล็อกอินแล้วและไม่ได้เปิดโหมดประหยัดดาต้า
+    function scheduleServiceWorkerDeferredCacheWarm() {
+        if (deferredSwWarmTriggered || isNestedAppSubframe()) return;
+        if (typeof navigator === 'undefined' || !('serviceWorker' in navigator)) return;
+        if (navigator.onLine === false || navigator.connection?.saveData) return;
+        deferredSwWarmTriggered = true;
+
+        setTimeout(() => {
+            runWhenIdle(() => {
+                if (navigator.onLine === false || navigator.connection?.saveData) return;
+                try {
+                    const postWarm = (sw) => {
+                        try { sw?.postMessage({ type: 'WARM_DEFERRED_CACHE' }); } catch (e) {}
+                    };
+                    if (navigator.serviceWorker.controller) {
+                        postWarm(navigator.serviceWorker.controller);
+                    } else {
+                        navigator.serviceWorker.ready
+                            .then((reg) => postWarm(reg?.active))
+                            .catch(() => {});
+                    }
+                } catch (e) {}
+            }, 4000);
+        }, 6500);
+    }
+
     // ========================================================================
     // 3. ระบบ Hydrate เบื้องหลังแบบไม่บล็อกหน้าแรก (เฉพาะเมื่อล็อกอินแล้วเท่านั้น)
     // ========================================================================
+    function hydrateIndexScadaSuiteSequentially() {
+        if (!isIndexMainPage || !isLoggedIn() || isAllIndexScadaHydrated()) return;
+        const steps = [
+            () => (isIndexSafetyLoaded ? Promise.resolve(true) : ensureIndexSafetyGuardLoaded(false)),
+            () => (isIndexKytLoaded ? Promise.resolve(true) : ensureIndexKytGuardLoaded(false)),
+            () => (isIndexFaultLoaded ? Promise.resolve(true) : ensureIndexFaultLocatorLoaded(false)),
+            () => (isIndexOpsLoaded ? Promise.resolve(true) : ensureIndexOpsSuiteLoaded(false))
+        ];
+
+        let idx = 0;
+        const runNext = () => {
+            if (!isLoggedIn() || idx >= steps.length) {
+                if (isLoggedIn()) scheduleServiceWorkerDeferredCacheWarm();
+                return;
+            }
+            const task = steps[idx++];
+            runWhenIdle(() => {
+                if (!isLoggedIn()) return;
+                task().finally(() => {
+                    setTimeout(runNext, 60);
+                });
+            }, 400);
+        };
+        setTimeout(runNext, 60);
+    }
+
     function scheduleLoggedInBackgroundHydration() {
         if (!isLoggedIn()) return;
         injectInstantPlaceholderButtons();
+        wireIndexFormEarlyPrewarmHooks();
 
-        // กรณีเปิดจากลิงก์แจ้งเตือน ?openPm=1 หรือค้างสถานะออนไลน์โทรกลุ่มจากหน้าก่อนหน้า ให้โหลดทันที
         let hasOpenPmUrl = false;
         try {
             hasOpenPmUrl = new URLSearchParams(window.location.search || '').get('openPm') === '1';
@@ -579,7 +937,8 @@
             ensurePeaGroupCallLoaded(false);
         }
 
-        if (idleHydrationScheduled || (isPmLoaded && isGcLoaded)) return;
+        const nestedSubframe = isNestedAppSubframe();
+        if (idleHydrationScheduled || (isPmLoaded && (isGcLoaded || nestedSubframe) && isAllIndexScadaHydrated())) return;
         idleHydrationScheduled = true;
 
         const startSequentialIdleLoad = () => {
@@ -594,21 +953,32 @@
                 }
                 const p1 = isPmLoaded ? Promise.resolve(true) : ensurePmCalendarLoaded(false);
                 p1.finally(() => {
-                    if (!isLoggedIn() || isGcLoaded) return;
+                    if (!isLoggedIn()) return;
+                    if (isGcLoaded || isNestedAppSubframe()) {
+                        hydrateIndexScadaSuiteSequentially();
+                        if (!isIndexMainPage) scheduleServiceWorkerDeferredCacheWarm();
+                        return;
+                    }
                     setTimeout(() => {
-                        if (isLoggedIn() && !isGcLoaded) {
-                            runWhenIdle(() => ensurePeaGroupCallLoaded(false), 2500);
-                        }
-                    }, 260);
+                        if (!isLoggedIn()) return;
+                        runWhenIdle(() => {
+                            ensurePeaGroupCallLoaded(false).finally(() => {
+                                hydrateIndexScadaSuiteSequentially();
+                                if (!isIndexMainPage) scheduleServiceWorkerDeferredCacheWarm();
+                            });
+                        }, 450);
+                    }, 80);
                 });
-            }, 2200);
+            }, 450);
         };
 
-        idleHydrationTimer = setTimeout(startSequentialIdleLoad, 1650);
+        idleHydrationTimer = setTimeout(startSequentialIdleLoad, 650);
     }
 
     function bootPeaLazyModules() {
+        const nestedSubframe = isNestedAppSubframe();
         injectInstantPlaceholderButtons();
+        wireIndexFormEarlyPrewarmHooks();
         if (isLoggedIn()) {
             scheduleLoggedInBackgroundHydration();
         }
@@ -630,11 +1000,10 @@
             }
         }, { passive: true });
 
-        // เฝ้าดูการเปลี่ยนสถานะเข้าสู่ระบบในแท็บเดียวกัน และซิงก์ปุ่ม Admin จนกว่าโมดูลจะโหลดครบ
         const watchTimer = setInterval(() => {
             syncPlaceholderAdminGasBtn();
-            const hasMainHeader = Boolean(document.getElementById('mainHeaderActionBtns'));
-            if (isPmLoaded && isGcLoaded && (isGasStudioLoaded || !hasMainHeader)) {
+            const gcReady = isGcLoaded || nestedSubframe;
+            if (isPmLoaded && gcReady && isAllIndexScadaHydrated()) {
                 clearInterval(watchTimer);
                 if (idleHydrationTimer) {
                     clearTimeout(idleHydrationTimer);
@@ -642,11 +1011,9 @@
                 }
                 return;
             }
-            if (!isPmLoaded || !isGcLoaded) {
-                injectInstantPlaceholderButtons();
-                if (isLoggedIn()) {
-                    scheduleLoggedInBackgroundHydration();
-                }
+            injectInstantPlaceholderButtons();
+            if (isLoggedIn()) {
+                scheduleLoggedInBackgroundHydration();
             }
         }, 1000);
     }

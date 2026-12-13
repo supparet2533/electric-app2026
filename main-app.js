@@ -682,15 +682,20 @@
         }
     }
 
-    function scheduleIdleScadaWorkspacePrewarm(delayMs = 2200) {
+    function scheduleIdleScadaWorkspacePrewarm(delayMs = 6500) {
         cancelIdleScadaWorkspacePrewarm();
         if (Core.rawStorageGet('elec_app_logged_in') !== 'true') return;
         if ((Core.rawStorageGet('elec_app_current_role') || 'user') === 'tech') return;
-        if (typeof navigator !== 'undefined' && navigator.connection && navigator.connection.saveData) return;
+        if (typeof window !== 'undefined' && window.innerWidth < 1024) return;
+        if (typeof navigator !== 'undefined') {
+            if (navigator.connection && navigator.connection.saveData) return;
+            if (Number(navigator.deviceMemory) > 0 && Number(navigator.deviceMemory) < 4) return;
+        }
 
         const triggerPrewarm = () => {
             scadaIdlePrewarmIdleId = null;
             if (Core.rawStorageGet('elec_app_logged_in') !== 'true') return;
+            if (typeof window !== 'undefined' && window.innerWidth < 1024) return;
             const dock = document.getElementById('leftBrowserDock');
             const iframe = document.getElementById('leftBrowserIframe');
             if (!iframe) return;
@@ -705,11 +710,11 @@
         scadaIdlePrewarmTimer = setTimeout(() => {
             scadaIdlePrewarmTimer = null;
             if (typeof requestIdleCallback === 'function') {
-                scadaIdlePrewarmIdleId = requestIdleCallback(triggerPrewarm, { timeout: 2500 });
+                scadaIdlePrewarmIdleId = requestIdleCallback(triggerPrewarm, { timeout: 3000 });
             } else {
                 triggerPrewarm();
             }
-        }, Math.max(300, Number(delayMs) || 2200));
+        }, Math.max(300, Number(delayMs) || 6500));
     }
 
     function setLeftBrowserWidth(widthVal) {

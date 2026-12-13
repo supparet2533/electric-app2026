@@ -12,29 +12,28 @@
 //   8) Legacy Opaque Poison Filter During Version-Upgrade Install Fallback
 //   9) Full FCM snake_case (fcm_options.link) Support & Sanitized Non-Empty Push Tag
 // ============================================================================
-const CACHE_NAME = 'pea-smart-tools-v273';
+const CACHE_NAME = 'pea-smart-tools-v274';
 const TILE_CACHE_NAME = 'pea-map-tiles-v2';
 const FONT_CACHE_NAME = 'pea-fonts-v1';
 
 const MAX_TILE_CACHE_ENTRIES = 300;
 const MAX_FONT_CACHE_ENTRIES = 40;
 const INSTALL_CONCURRENCY = 4;
+const DEFERRED_WARM_CONCURRENCY = 2;
 const SHELL_TTFB_TIMEOUT_MS = 4500;
 const SHELL_BODY_TIMEOUT_MS = 15000;
 
-const APP_SHELL_ASSETS = [
+// ชั้นที่ 1 (Core Shell): โหลดเฉพาะไฟล์จำเป็นตอนติดตั้ง/อัปเดตเวอร์ชัน เพื่อให้อัปเดตผ่านเน็ตมือถือ 4G อ่อนได้เร็วและเบาลง >60%
+const CORE_SHELL_ASSETS = [
     './',
     './index.html',
     './page2.html',
     './outage-map.html',
-    './meter-form.html',
-    './tx-load-form.html',
     './pea-tailwind.css',
-    './tx-circuit-1.jpg',
-    './tx-circuit-2.jpg',
     './pea-logo.png',
     './pea-idb-store.js',
     './shared-core.js',
+    './node-balancer.js',
     './main-app.js',
     './duty-roster.js',
     './tech-materials.js',
@@ -42,43 +41,60 @@ const APP_SHELL_ASSETS = [
     './scada-phase-filter.js',
     './scada-grid-ops-core.js',
     './scada-engine.js',
+    './pea-lazy-modules.js',
+    './pm-push.js',
+    './pea-live-voice-loader.js',
+    './manifest.json',
+    './manifest-main.json',
+    './icon-main-192.png',
+    './icon-main-maskable-192.png',
+    './icon-tech-192.png',
+    './icon-tech-maskable-192.png',
+    'https://cdn.jsdelivr.net/npm/leaflet@1.9.4/dist/leaflet.css',
+    'https://cdn.jsdelivr.net/npm/leaflet@1.9.4/dist/leaflet.js',
+    'https://cdn.jsdelivr.net/npm/mqtt@5.3.4/dist/mqtt.min.js',
+    'https://cdn.jsdelivr.net/npm/sortablejs@1.15.6/Sortable.min.js'
+];
+
+// ชั้นที่ 2 (Deferred Field Modules): แคชอัตโนมัติเมื่อเปิดใช้งาน และทยอยอุ่นแคชเบื้องหลังหลังล็อกอิน (ไม่บล็อกการติดตั้ง SW)
+const DEFERRED_FIELD_ASSETS = [
+    './pm-calendar.js',
+    './pea-group-call.js',
     './scada-fault-locator.js',
     './scada-tie-advisor.js',
     './scada-safety-guard.js',
     './scada-kyt-guard.js',
     './scada-ops-suite.js',
-    './pm-calendar.js',
-    './pm-push.js',
-    './pea-lazy-modules.js',
-    './pea-live-voice-loader.js',
+    './meter-form.html',
+    './tx-load-form.html',
+    './tx-circuit-1.jpg',
+    './tx-circuit-2.jpg',
+    './icon-main-512.png',
+    './icon-main-maskable-512.png',
+    './icon-tech-512.png',
+    './icon-tech-maskable-512.png'
+];
+
+// ชั้นที่ 3 (On-Demand Heavy / Admin / Export): ดาวน์โหลดและแคชเฉพาะเมื่อผู้ใช้กดเรียกฟีเจอร์นั้นจริง (0 KB ตอนติดตั้งและตอนอุ่นแคช)
+const ON_DEMAND_HEAVY_ASSETS = [
     './pea-live-voice.js',
-    './pea-group-call.js',
     './apps-script-sync.js',
-    './node-balancer.js',
     './firebase-applet-config.json',
     './apps-script/Code.gs',
     './apps-script/PushAlerts.gs',
     './apps-script/appsscript.json',
-    './manifest.json',
-    './manifest-main.json',
-    './icon-main-192.png',
-    './icon-main-512.png',
-    './icon-main-maskable-192.png',
-    './icon-main-maskable-512.png',
-    './icon-tech-192.png',
-    './icon-tech-512.png',
-    './icon-tech-maskable-192.png',
-    './icon-tech-maskable-512.png',
-    'https://cdn.jsdelivr.net/npm/leaflet@1.9.4/dist/leaflet.css',
-    'https://cdn.jsdelivr.net/npm/leaflet@1.9.4/dist/leaflet.js',
-    'https://cdn.jsdelivr.net/npm/mqtt@5.3.4/dist/mqtt.min.js',
     'https://unpkg.com/leaflet@1.9.4/dist/leaflet.css',
     'https://unpkg.com/leaflet@1.9.4/dist/leaflet.js',
     'https://unpkg.com/mqtt@5.3.4/dist/mqtt.min.js',
     'https://cdn.jsdelivr.net/npm/xlsx@0.18.5/dist/xlsx.full.min.js',
-    'https://cdn.jsdelivr.net/npm/sortablejs@1.15.6/Sortable.min.js',
     'https://cdn.jsdelivr.net/npm/chart.js@4.4.8/dist/chart.umd.min.js',
     'https://cdnjs.cloudflare.com/ajax/libs/html2pdf.js/0.10.1/html2pdf.bundle.min.js'
+];
+
+const APP_SHELL_ASSETS = [
+    ...CORE_SHELL_ASSETS,
+    ...DEFERRED_FIELD_ASSETS,
+    ...ON_DEMAND_HEAVY_ASSETS
 ];
 
 const REQUIRED_LOCAL_SHELL = new Set([
@@ -86,11 +102,10 @@ const REQUIRED_LOCAL_SHELL = new Set([
     './index.html',
     './page2.html',
     './outage-map.html',
-    './meter-form.html',
-    './tx-load-form.html',
     './pea-tailwind.css',
     './pea-idb-store.js',
     './shared-core.js',
+    './node-balancer.js',
     './main-app.js',
     './duty-roster.js',
     './tech-materials.js',
@@ -98,19 +113,9 @@ const REQUIRED_LOCAL_SHELL = new Set([
     './scada-phase-filter.js',
     './scada-grid-ops-core.js',
     './scada-engine.js',
-    './scada-fault-locator.js',
-    './scada-tie-advisor.js',
-    './scada-safety-guard.js',
-    './scada-kyt-guard.js',
-    './scada-ops-suite.js',
-    './pm-calendar.js',
-    './pm-push.js',
     './pea-lazy-modules.js',
-    './pea-live-voice-loader.js',
-    './pea-live-voice.js',
-    './pea-group-call.js',
-    './apps-script-sync.js',
-    './node-balancer.js'
+    './pm-push.js',
+    './pea-live-voice-loader.js'
 ]);
 
 const STATIC_CDN_HOSTS = [
@@ -440,73 +445,100 @@ function buildOfflineFallbackResponse() {
 // ============================================================================
 // 2. ติดตั้งและเปิดใช้งาน Service Worker (คุ้มกัน Timeout ตลอดการอ่านเนื้อไฟล์)
 // ============================================================================
+async function cacheSingleLocalAssetIntoCache(cache, assetUrl, isRequired) {
+    const fetchUrl = `${assetUrl}${assetUrl.includes('?') ? '&' : '?'}_sw=${encodeURIComponent(CACHE_NAME)}`;
+    const cleanPath = assetUrl.split('?')[0];
+    const resolvedCleanKey = new URL(cleanPath, self.location.href).href;
+    const isImageAsset = /\.(?:png|jpe?g|gif|svg|webp|ico)$/i.test(cleanPath);
+    const isHtmlAsset = cleanPath === './' || /\.html$/i.test(cleanPath) || cleanPath.endsWith('/');
+
+    try {
+        await withAbortTimeout(15000, async (signal) => {
+            const res = await fetch(fetchUrl, { cache: 'no-store', signal });
+            if (!res || res.status !== 200) {
+                if (!isRequired && res && res.status === 404) return;
+                throw new Error(`HTTP ${res ? res.status : 'ERR'}: ${assetUrl}`);
+            }
+            if (res.redirected && res.url && new URL(res.url).origin !== self.location.origin) {
+                throw new Error(`Cross-origin redirect blocked: ${assetUrl}`);
+            }
+
+            if (isImageAsset) {
+                if (!isValidAssetResponse(cleanPath, res, 'image')) {
+                    throw new Error(`Invalid image response: ${assetUrl}`);
+                }
+                const finalImgRes = res.redirected ? await buildCleanResponseFromBuffer(res) : res;
+                await cache.put(resolvedCleanKey, finalImgRes);
+                return;
+            }
+
+            if (!isHtmlAsset && !res.redirected) {
+                const validStream = await peekNonHtmlStreamValid(cleanPath, res, '');
+                if (!validStream) throw new Error(`Invalid asset stream blocked: ${assetUrl}`);
+                await cache.put(resolvedCleanKey, res);
+                return;
+            }
+
+            const buf = await res.arrayBuffer();
+            if (!isValidShellPayload(cleanPath, res, buf, '')) {
+                throw new Error(`Invalid payload blocked: ${assetUrl}`);
+            }
+            const cleanRes = await buildCleanResponseFromBuffer(res, buf);
+            await cache.put(resolvedCleanKey, cleanRes);
+        });
+    } catch (err) {
+        if (isRequired) throw err;
+        const prevLocal = await caches.match(resolvedCleanKey, { ignoreSearch: true, ignoreVary: true }).catch(() => null);
+        if (prevLocal && prevLocal.status === 200) {
+            await cache.put(resolvedCleanKey, prevLocal).catch(() => {});
+        }
+    }
+}
+
+let deferredWarmPromise = null;
+function warmDeferredFieldCacheInBackground() {
+    if (deferredWarmPromise) return deferredWarmPromise;
+    if (self.navigator && self.navigator.onLine === false) return Promise.resolve(false);
+
+    deferredWarmPromise = (async () => {
+        try {
+            const cache = await caches.open(CACHE_NAME);
+            await runWithConcurrency(DEFERRED_FIELD_ASSETS, DEFERRED_WARM_CONCURRENCY, async (assetUrl) => {
+                if (self.navigator && self.navigator.onLine === false) return;
+                const cleanKey = new URL(assetUrl.split('?')[0], self.location.href).href;
+                const existing = await cache.match(cleanKey, { ignoreSearch: true, ignoreVary: true }).catch(() => null);
+                if (existing && existing.status === 200) return;
+                await cacheSingleLocalAssetIntoCache(cache, assetUrl, false);
+            });
+            return true;
+        } catch (e) {
+            return false;
+        } finally {
+            deferredWarmPromise = null;
+        }
+    })();
+
+    return deferredWarmPromise;
+}
+
 self.addEventListener('install', (event) => {
     event.waitUntil(
         (async () => {
             try {
                 const cache = await caches.open(CACHE_NAME);
-                const localAssets = APP_SHELL_ASSETS.filter((u) => u.startsWith('./'));
-                const requiredLocals = localAssets.filter((u) => REQUIRED_LOCAL_SHELL.has(u));
-                const optionalLocals = localAssets.filter((u) => !REQUIRED_LOCAL_SHELL.has(u));
-                const externalAssets = APP_SHELL_ASSETS.filter((u) => !u.startsWith('./'));
+                const localCoreAssets = CORE_SHELL_ASSETS.filter((u) => u.startsWith('./'));
+                const requiredLocals = localCoreAssets.filter((u) => REQUIRED_LOCAL_SHELL.has(u));
+                const optionalLocals = localCoreAssets.filter((u) => !REQUIRED_LOCAL_SHELL.has(u));
+                const externalCoreAssets = CORE_SHELL_ASSETS.filter((u) => !u.startsWith('./'));
 
-                const cacheLocalAsset = async (assetUrl, isRequired) => {
-                    const fetchUrl = `${assetUrl}${assetUrl.includes('?') ? '&' : '?'}_sw=${encodeURIComponent(CACHE_NAME)}`;
-                    const cleanPath = assetUrl.split('?')[0];
-                    const isImageAsset = /\.(?:png|jpe?g|gif|svg|webp|ico)$/i.test(cleanPath);
-                    const isHtmlAsset = cleanPath === './' || /\.html$/i.test(cleanPath) || cleanPath.endsWith('/');
+                // ขั้นที่ 1: โหลดเฉพาะ Core Shell ที่จำเป็นต่อการบูตแอปด้วยคิว 4 เธรด
+                await runWithConcurrency(requiredLocals, INSTALL_CONCURRENCY, (u) => cacheSingleLocalAssetIntoCache(cache, u, true));
 
-                    try {
-                        await withAbortTimeout(15000, async (signal) => {
-                            const res = await fetch(fetchUrl, { cache: 'no-store', signal });
-                            if (!res || res.status !== 200) {
-                                if (!isRequired && res && res.status === 404) return;
-                                throw new Error(`HTTP ${res ? res.status : 'ERR'}: ${assetUrl}`);
-                            }
-                            if (res.redirected && res.url && new URL(res.url).origin !== self.location.origin) {
-                                throw new Error(`Cross-origin redirect blocked: ${assetUrl}`);
-                            }
+                // ขั้นที่ 2: โหลด Manifest และไอคอนหลักขนาด 192px สำหรับ PWA
+                await runWithConcurrency(optionalLocals, INSTALL_CONCURRENCY, (u) => cacheSingleLocalAssetIntoCache(cache, u, false));
 
-                            if (isImageAsset) {
-                                if (!isValidAssetResponse(cleanPath, res, 'image')) {
-                                    throw new Error(`Invalid image response: ${assetUrl}`);
-                                }
-                                const finalImgRes = res.redirected ? await buildCleanResponseFromBuffer(res) : res;
-                                await cache.put(assetUrl, finalImgRes);
-                                return;
-                            }
-
-                            if (!isHtmlAsset && !res.redirected) {
-                                const validStream = await peekNonHtmlStreamValid(cleanPath, res, '');
-                                if (!validStream) throw new Error(`Invalid asset stream blocked: ${assetUrl}`);
-                                await cache.put(assetUrl, res);
-                                return;
-                            }
-
-                            const buf = await res.arrayBuffer();
-                            if (!isValidShellPayload(cleanPath, res, buf, '')) {
-                                throw new Error(`Invalid payload blocked: ${assetUrl}`);
-                            }
-                            const cleanRes = await buildCleanResponseFromBuffer(res, buf);
-                            await cache.put(assetUrl, cleanRes);
-                        });
-                    } catch (err) {
-                        if (isRequired) throw err;
-                        const prevLocal = await caches.match(assetUrl, { ignoreSearch: true, ignoreVary: true }).catch(() => null);
-                        if (prevLocal && prevLocal.status === 200) {
-                            await cache.put(assetUrl, prevLocal).catch(() => {});
-                        }
-                    }
-                };
-
-                // ขั้นที่ 1: โหลดไฟล์ระบบหลักที่จำเป็นก่อนด้วยคิว 4 เธรด
-                await runWithConcurrency(requiredLocals, INSTALL_CONCURRENCY, (u) => cacheLocalAsset(u, true));
-
-                // ขั้นที่ 2: โหลดหน้าเสริมและรูปไอคอน
-                await runWithConcurrency(optionalLocals, INSTALL_CONCURRENCY, (u) => cacheLocalAsset(u, false));
-
-                // ขั้นที่ 3: โหลดไลบรารี CDN ด้วยโหมด CORS แท้ และกรองไม่นำไฟล์ opaque เสียจากเวอร์ชันเก่ามาใช้ซ้ำ
-                await runWithConcurrency(externalAssets, INSTALL_CONCURRENCY, async (assetUrl) => {
+                // ขั้นที่ 3: โหลดไลบรารี CDN หลักชุดเดียว (ไม่โหลดซ้ำสองโฮสต์และไม่ดึงไลบรารีส่งออก PDF/Excel ขนาดใหญ่ตอนอัปเดต)
+                await runWithConcurrency(externalCoreAssets, INSTALL_CONCURRENCY, async (assetUrl) => {
                     const cleanPath = assetUrl.split('?')[0];
                     const destHint = /\.css$/i.test(cleanPath) ? 'style' : 'script';
                     let urlObj = null;
@@ -577,6 +609,10 @@ self.addEventListener('message', (event) => {
     const msg = event.data;
     if (msg === 'SKIP_WAITING' || msg?.type === 'SKIP_WAITING') {
         self.skipWaiting();
+        return;
+    }
+    if (msg === 'WARM_DEFERRED_CACHE' || msg?.type === 'WARM_DEFERRED_CACHE') {
+        event.waitUntil(warmDeferredFieldCacheInBackground());
     }
 });
 
