@@ -4,7 +4,7 @@
 <meta charset="UTF-8">
 <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=5.0, user-scalable=yes">
 <title>รายงานเหตุการณ์มิเตอร์ชำรุด - กฟส.บึง</title>
-<link rel="icon" type="image/png" sizes="192x192" href="./icon-main-192.png?v=276">
+<link rel="icon" type="image/png" sizes="192x192" href="./icon-main-192.png?v=277">
 <link href="https://fonts.googleapis.com/css2?family=Sarabun:wght@400;700&display=swap" rel="stylesheet">
 <style>
   @page {
@@ -1118,8 +1118,8 @@
 </div>
 
 <!-- โหลดค่าคงที่กลาง & IndexedDB Engine รองรับข้อมูลใบงานออฟไลน์ (เข้ากันได้กับ sw.js v180+) -->
-<script src="pea-config.js?v=276"></script>
-<script src="pea-idb-store.js?v=276"></script>
+<script src="pea-config.js?v=277"></script>
+<script src="pea-idb-store.js?v=277"></script>
 <!-- sw-integrity-marker: shared-core.js -->
 <script>
   const THAI_MONTHS_SHORT = ['ม.ค.', 'ก.พ.', 'มี.ค.', 'เม.ย.', 'พ.ค.', 'มิ.ย.', 'ก.ค.', 'ส.ค.', 'ก.ย.', 'ต.ค.', 'พ.ย.', 'ธ.ค.'];
@@ -3563,9 +3563,75 @@
     if (typeof fn === 'function') fn();
   }
 
-  document.addEventListener('keydown', (ev) => {
-    if (ev.key === 'Escape' && document.getElementById('meterConfirmModal')?.classList.contains('active')) {
+  function closeTopOpenMeterModal() {
+    if (document.getElementById('meterConfirmModal')?.classList.contains('active')) {
       closeMeterConfirmDialog();
+      return true;
+    }
+    if (document.getElementById('sigModal')?.classList.contains('active')) {
+      closeSigModal();
+      return true;
+    }
+    return false;
+  }
+
+  function hasAnyOpenMeterModal() {
+    return Boolean(
+      document.getElementById('meterConfirmModal')?.classList.contains('active') ||
+      document.getElementById('sigModal')?.classList.contains('active')
+    );
+  }
+
+  (function initMeterModalBackGestureGuard() {
+    let hasModalSentinel = false;
+    let suppressNextPop = false;
+
+    const syncSentinel = () => {
+      const anyOpen = hasAnyOpenMeterModal();
+      if (anyOpen && !hasModalSentinel) {
+        try {
+          const baseState = (history.state && typeof history.state === 'object') ? history.state : {};
+          history.pushState({ ...baseState, __peaSubFormModalGuard: true }, '');
+          hasModalSentinel = true;
+        } catch (e) {}
+      } else if (!anyOpen && hasModalSentinel) {
+        hasModalSentinel = false;
+        if (history.state && history.state.__peaSubFormModalGuard) {
+          suppressNextPop = true;
+          try { history.back(); } catch (e) { suppressNextPop = false; }
+        }
+      }
+    };
+
+    if (typeof MutationObserver !== 'undefined') {
+      const obs = new MutationObserver(syncSentinel);
+      ['meterConfirmModal', 'sigModal'].forEach((id) => {
+        const el = document.getElementById(id);
+        if (el) obs.observe(el, { attributes: true, attributeFilter: ['class'] });
+      });
+    }
+
+    window.addEventListener('popstate', () => {
+      if (suppressNextPop) {
+        suppressNextPop = false;
+        return;
+      }
+      hasModalSentinel = Boolean(history.state && history.state.__peaSubFormModalGuard);
+      if (closeTopOpenMeterModal()) {
+        if (hasAnyOpenMeterModal() && !hasModalSentinel) {
+          try {
+            const baseState = (history.state && typeof history.state === 'object') ? history.state : {};
+            history.pushState({ ...baseState, __peaSubFormModalGuard: true }, '');
+            hasModalSentinel = true;
+          } catch (e) {}
+        }
+      }
+    });
+  })();
+
+  document.addEventListener('keydown', (ev) => {
+    if (ev.key === 'Escape' && closeTopOpenMeterModal()) {
+      ev.preventDefault();
     }
   });
 

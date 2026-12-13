@@ -13,7 +13,7 @@
     <meta property="og:locale" content="th_TH">
     <meta id="ogTitleMeta" property="og:title" content="📡 เรดาร์ตรวจสอบพื้นที่แผนดับไฟล่วงหน้า — กฟภ.">
     <meta id="ogDescMeta" property="og:description" content="แตะตรวจเช็กพิกัดบ้านของคุณด้วย GPS หรือพิมพ์ชื่อหมู่บ้าน/ซอย เพื่อดูขอบเขตและช่วงเวลาแผนดับไฟปฏิบัติงานล่วงหน้าบนแผนที่ดาวเทียม">
-    <meta property="og:image" content="./icon-main-512.png?v=276">
+    <meta property="og:image" content="./icon-main-512.png?v=277">
     <meta property="og:image:type" content="image/png">
     <meta property="og:image:width" content="512">
     <meta property="og:image:height" content="512">
@@ -21,10 +21,10 @@
     <meta name="twitter:card" content="summary">
     <meta id="twTitleMeta" name="twitter:title" content="📡 เรดาร์ตรวจสอบพื้นที่แผนดับไฟล่วงหน้า — กฟภ.">
     <meta name="twitter:description" content="แตะตรวจเช็กพิกัดบ้านของคุณด้วย GPS หรือพิมพ์ชื่อหมู่บ้าน/ซอย เพื่อดูขอบเขตและช่วงเวลาแผนดับไฟปฏิบัติงานล่วงหน้าบนแผนที่ดาวเทียม">
-    <meta name="twitter:image" content="./icon-main-512.png?v=276">
+    <meta name="twitter:image" content="./icon-main-512.png?v=277">
 
-    <link rel="icon" type="image/png" sizes="192x192" href="./icon-main-192.png?v=276">
-    <link rel="apple-touch-icon" sizes="192x192" href="./icon-main-maskable-192.png?v=276">
+    <link rel="icon" type="image/png" sizes="192x192" href="./icon-main-192.png?v=277">
+    <link rel="apple-touch-icon" sizes="192x192" href="./icon-main-maskable-192.png?v=277">
     <script type="application/ld+json">
     {
       "@context": "https://schema.org",
@@ -36,7 +36,7 @@
       "description": "ระบบแผนที่ดาวเทียมตรวจสอบพื้นที่แผนดับกระแสไฟฟ้าปฏิบัติงานล่วงหน้า เช็กพิกัดบ้านด้วย GPS และค้นหาชื่อหมู่บ้านหรือซอย"
     }
     </script>
-    <link rel="stylesheet" href="./pea-tailwind.css?v=276">
+    <link rel="stylesheet" href="./pea-tailwind.css?v=277">
     <link href="https://fonts.googleapis.com/css2?family=Prompt:wght@300;400;500;600;700;800&display=swap" rel="stylesheet">
     <link rel="stylesheet" href="https://cdn.jsdelivr.net/npm/leaflet@1.9.4/dist/leaflet.css" onerror="this.onerror=null;this.href='https://unpkg.com/leaflet@1.9.4/dist/leaflet.css';">
     <style>
@@ -103,6 +103,12 @@
             <button type="button" onclick="loadOutagePlans(true)" class="bg-amber-500 hover:bg-amber-600 text-slate-950 px-2.5 py-1 rounded-lg text-[11px] font-extrabold shrink-0">🔄 ลองเชื่อมต่อใหม่</button>
         </div>
 
+        <!-- แถบแจ้งเตือนกรณีใช้งานจากแคชออฟไลน์ยามเสาสัญญาณล่มช่วงไฟดับจริง -->
+        <div id="citizenOfflineCacheNotice" class="hidden rounded-2xl bg-amber-50 border-2 border-amber-400 px-3.5 py-2.5 text-xs text-amber-950 font-bold shadow-sm flex flex-wrap items-center justify-between gap-2">
+            <span id="citizenOfflineCacheNoticeText">📡 ขณะนี้สัญญาณอินเทอร์เน็ตขัดข้อง — กำลังแสดงแผนดับไฟจากแคชล่าสุดในเครื่อง คุณยังตรวจพิกัด GPS บ้านได้ตามปกติ</span>
+            <button type="button" onclick="loadOutagePlans(true)" class="bg-amber-500 hover:bg-amber-600 text-slate-950 px-2.5 py-1 rounded-lg text-[11px] font-extrabold shrink-0">🔄 ลองเชื่อมต่อใหม่</button>
+        </div>
+
         <!-- ตัวกรองช่วงวัน & คำอธิบายสีเรดาร์ -->
         <div class="flex flex-wrap items-center justify-between gap-2 px-1">
             <div class="inline-flex bg-white p-1 rounded-xl border border-slate-200 shadow-sm text-[11px] font-extrabold gap-1 flex-wrap">
@@ -144,8 +150,8 @@
         หมายเหตุ: เวลาจ่ายไฟอาจเร็วหรือช้ากว่ากำหนดขึ้นอยู่กับสภาพหน้างานและความปลอดภัยของระบบไฟฟ้า
     </footer>
 
-    <script src="pea-config.js?v=276"></script>
-    <script src="pea-idb-store.js?v=276"></script>
+    <script src="pea-config.js?v=277"></script>
+    <script src="pea-idb-store.js?v=277"></script>
     <script>
         // รองรับทั้ง Server Proxy (/api/public-radar) และการดึงตรงจาก Google Apps Script (สำหรับ GitHub Pages / Static Host / LINE In-App Browser)
         const PUBLIC_RADAR_PROXY_URL = './api/public-radar';
@@ -591,18 +597,20 @@
             return ('oz' in p) || ('pbn' in p) || ('pbp' in p) || ('ownerGroup' in p) || ('notifyDaysBefore' in p) || ('alertMode' in p) || ('eqg22' in p) || ('eqg115' in p);
         }
 
-        // สกัดเฉพาะข้อมูลสำหรับประชาชน (ไม่ดึง p.note ที่เป็นโน้ตภายในของช่าง และกรองรายการที่ลบ/เสร็จสิ้น/ไม่เปิดสาธารณะออกเสมอ)
+        // สกัดเฉพาะข้อมูลสำหรับประชาชน (ไม่ดึง p.note ที่เป็นโน้ตภายในของช่าง และคงแผนที่เสร็จแล้วของ "วันนี้" ให้ขึ้นป้ายสีเขียวจ่ายไฟคืนเรียบร้อยแล้วจนหมดวัน)
         function sanitizePlanList(rawPlans) {
             if (!Array.isArray(rawPlans)) return [];
             return rawPlans.map((p, idx) => {
                 if (!p || typeof p !== 'object') return null;
-                if (p.pmDeleted === true || String(p.status || '').toLowerCase() === 'done') return null;
+                if (p.pmDeleted === true) return null;
                 if (p.pub === false || p.pub === 0 || p.pub === '0' || p.pub === 'false') return null;
                 const isRawShard = isRawPmShardRecord(p);
                 const isPubExplicitTrue = (p.pub === true || p.pub === 1 || p.pub === '1' || p.pub === 'true');
                 if (isRawShard && !isPubExplicitTrue) return null;
                 const cleanDate = normalizePlanDateIso(p.date || p.planDate || '');
                 if (!cleanDate) return null;
+                const isDonePlan = String(p.status || '').toLowerCase() === 'done';
+                if (isDonePlan && calcDaysFromToday(cleanDate) !== 0) return null;
                 const allowCoordFallback = !isRawShard || isPubExplicitTrue;
                 const zone = normalizeZone(
                     p.zone || p.outageZone || p.oz,
@@ -614,6 +622,18 @@
                 const rawPublicTitle = String(p.pubNote || p.pbn || p.title || 'แผนดับไฟปฏิบัติงานปรับปรุงระบบจำหน่าย').trim();
                 const explicitPls = p.pls || p.liveStatus || (p.pubLiveState ? { s: p.pubLiveState, e: p.pubLiveEta, a: p.pubLiveAt, n: p.pubLiveNote } : null);
                 const parsedLive = parsePublicLiveStatusFromTitle(rawPublicTitle, explicitPls);
+                const cleanRestoredAt = normalizeEtaTimeText(p.restoredTime ?? p.rt) || '';
+                let finalLiveStatus = parsedLive.liveStatus;
+                if (isDonePlan && calcDaysFromToday(cleanDate) === 0) {
+                    finalLiveStatus = {
+                        state: 'restored',
+                        eta: '',
+                        at: cleanRestoredAt || (finalLiveStatus?.state === 'restored' ? (finalLiveStatus.at || '') : ''),
+                        note: finalLiveStatus?.note || ''
+                    };
+                } else if (finalLiveStatus?.state === 'restored' && cleanRestoredAt) {
+                    finalLiveStatus = { ...finalLiveStatus, at: cleanRestoredAt };
+                }
                 const publicPlaces = String(p.pubPlaces || p.pbp || p.detail || p.publicAreaNote || '').trim();
                 return {
                     id: String(p.id || `plan_${idx}`),
@@ -621,8 +641,10 @@
                     date: cleanDate,
                     timeSlot: String(p.timeSlot || p.timeRange || '09.00-16.00'),
                     detail: publicPlaces,
+                    status: isDonePlan ? 'done' : 'pending',
+                    restoredTime: cleanRestoredAt,
                     zone,
-                    liveStatus: parsedLive.liveStatus
+                    liveStatus: finalLiveStatus
                 };
             }).filter(Boolean).sort((a, b) => {
                 const da = calcDaysFromToday(a.date), db = calcDaysFromToday(b.date);
