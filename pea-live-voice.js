@@ -9436,8 +9436,35 @@
     // ========================================================================
     // ระบบหลบปุ่มบันทึกของหน้าต่าง Modal อัตโนมัติ (เช่น เพิ่มหมุดแผนงานบำรุงรักษาใหม่) + ลากย้ายปุ่มได้
     // ========================================================================
-    let userManualDockPos = null; // { rightPx, bottomPx } เมื่อผู้ใช้ลากย้ายตำแหน่งเอง
-    let lastActiveModalSignature = '';
+    const VOICE_DOCK_POS_STORAGE_KEY = 'elec_pea_voice_dock_pos_v1';
+
+    function loadSavedVoiceDockPos() {
+        try {
+            const raw = rawGet(VOICE_DOCK_POS_STORAGE_KEY);
+            if (!raw) return null;
+            const parsed = JSON.parse(raw);
+            const rightPx = Number(parsed?.rightPx);
+            const bottomPx = Number(parsed?.bottomPx);
+            if (!Number.isFinite(rightPx) || !Number.isFinite(bottomPx)) return null;
+            return {
+                rightPx: Math.max(8, Math.round(rightPx)),
+                bottomPx: Math.max(12, Math.round(bottomPx))
+            };
+        } catch (e) {
+            return null;
+        }
+    }
+
+    function saveVoiceDockPos(pos) {
+        if (!pos || !Number.isFinite(pos.rightPx) || !Number.isFinite(pos.bottomPx)) return;
+        rawSet(VOICE_DOCK_POS_STORAGE_KEY, JSON.stringify({
+            rightPx: Math.max(8, Math.round(pos.rightPx)),
+            bottomPx: Math.max(12, Math.round(pos.bottomPx)),
+            updatedAt: Date.now()
+        }));
+    }
+
+    let userManualDockPos = loadSavedVoiceDockPos(); // { rightPx, bottomPx } จำตำแหน่งที่ผู้ใช้ลากวางถาวร
 
     const MODAL_CLEARANCE_SELECTORS = [
         '#pmPlanFormModal',
@@ -9624,18 +9651,21 @@
 
         const vw = window.innerWidth || document.documentElement.clientWidth || 0;
         const vh = window.innerHeight || document.documentElement.clientHeight || 0;
-        const { rects, signature } = collectVisibleModalBottomObstacleRects();
+        const { rects } = collectVisibleModalBottomObstacleRects();
 
-        if (signature !== lastActiveModalSignature) {
-            lastActiveModalSignature = signature;
-            // เมื่อปิดหน้าต่าง Modal กลับสู่หน้าปกติ ให้คืนตำแหน่งมาตรฐานมุมขวาล่างหากไม่ได้ลากค้างไว้
-            if (!signature && userManualDockPos && userManualDockPos.temporaryForModal) {
-                userManualDockPos = null;
-            }
-        }
-
-        // เมื่อกางการ์ดเมนูเต็ม ให้วางชิดขอบล่างปกติเพื่อให้การ์ดไม่ล้นขอบบนหน้าจอมือถือ
+        // เมื่อกางการ์ดเมนูเต็ม หากผู้ใช้เคยลากปุ่มไปวางไว้ ให้ยึดตำแหน่งที่ผู้ใช้ลากวาง (กันล้นขอบจอ) ไม่เด้งกลับมุมขวาล่าง
         if (!isDockMinimized) {
+            if (userManualDockPos && vw > 0 && vh > 0) {
+                const expEl = document.getElementById('peaVoiceExpandedCard') || dock;
+                const expRect = expEl.getBoundingClientRect();
+                const expW = Math.max(300, Math.round(expRect.width || 378));
+                const expH = Math.max(220, Math.round(expRect.height || 460));
+                const clampedExpRight = Math.max(8, Math.min(Math.max(8, vw - expW - 8), userManualDockPos.rightPx));
+                const clampedExpBottom = Math.max(12, Math.min(Math.max(12, vh - expH - 12), userManualDockPos.bottomPx));
+                dock.style.right = `${clampedExpRight}px`;
+                dock.style.bottom = `${clampedExpBottom}px`;
+                return;
+            }
             dock.style.bottom = '12px';
             dock.style.right = '12px';
             return;
@@ -9680,8 +9710,11 @@
         }, true);
 
         dock.addEventListener('pointerdown', (ev) => {
-            if (!isDockMinimized) return;
             if (ev.button !== undefined && ev.button !== 0) return;
+            if (!isDockMinimized) {
+                const headerEl = ev.target?.closest?.('#peaVoiceExpandedDragHeader');
+                if (!headerEl || ev.target?.closest?.('button, a, input, select, textarea')) return;
+            }
             const rect = dock.getBoundingClientRect();
             const vw = window.innerWidth || document.documentElement.clientWidth || 0;
             const vh = window.innerHeight || document.documentElement.clientHeight || 0;
@@ -9691,40 +9724,51 @@
                 startY: ev.clientY,
                 startRight: Math.max(8, vw - rect.right),
                 startBottom: Math.max(12, vh - rect.bottom),
-                width: rect.width || 210,
-                height: rect.height || 42,
+                width: rect.width || (isDockMinimized ? 215 : 378),
+                height: rect.height || (isDockMinimized ? 42 : 460),
                 moved: false
             };
         }, { passive: true });
 
         window.addEventListener('pointermove', (ev) => {
-            if (!dragState || ev.pointerId !== dragState.pointerId || !isDockMinimized) return;
+            if (!dragState || ev.pointerId !== dragState.pointerId) return;
             const dx = ev.clientX - dragState.startX;
             const dy = ev.clientY - dragState.startY;
-            if (!dragState.moved && Math.hypot(dx, dy) < 7) return;
-            dragState.moved = true;
+            if (!dragState.moved && Math.hypot(dx, dy) < 6) return;
+            const firstMove = !dragState.moved;
+            if (firstMove) {
+                dragState.moved = true;
+                try { dock.setPointerCapture?.(dragState.pointerId); } catch (e) {}
+            }
             const vw = window.innerWidth || document.documentElement.clientWidth || 0;
             const vh = window.innerHeight || document.documentElement.clientHeight || 0;
             const nextRight = Math.round(Math.max(8, Math.min(Math.max(8, vw - dragState.width - 8), dragState.startRight - dx)));
             const nextBottom = Math.round(Math.max(12, Math.min(Math.max(12, vh - dragState.height - 12), dragState.startBottom - dy)));
             userManualDockPos = {
                 rightPx: nextRight,
-                bottomPx: nextBottom,
-                temporaryForModal: Boolean(lastActiveModalSignature)
+                bottomPx: nextBottom
             };
+            dock.setAttribute('data-pea-manual-pos', '1');
             dock.style.transition = 'none';
             dock.style.right = `${nextRight}px`;
             dock.style.bottom = `${nextBottom}px`;
+            if (firstMove) saveVoiceDockPos(userManualDockPos);
         }, { passive: true });
 
         const finishDrag = (ev) => {
-            if (!dragState || (ev.pointerId !== undefined && ev.pointerId !== dragState.pointerId)) return;
-            if (dragState.moved) {
+            if (!dragState || (ev && ev.pointerId !== undefined && ev.pointerId !== dragState.pointerId)) return;
+            const ptrId = dragState.pointerId;
+            const didMove = dragState.moved;
+            dragState = null;
+            try {
+                if (dock.hasPointerCapture?.(ptrId)) dock.releasePointerCapture(ptrId);
+            } catch (e) {}
+            if (didMove) {
+                if (userManualDockPos) saveVoiceDockPos(userManualDockPos);
                 suppressNextClick = true;
-                setTimeout(() => { suppressNextClick = false; }, 220);
+                setTimeout(() => { suppressNextClick = false; }, 240);
             }
             dock.style.transition = '';
-            dragState = null;
         };
         window.addEventListener('pointerup', finishDrag, { passive: true });
         window.addEventListener('pointercancel', finishDrag, { passive: true });
@@ -10146,15 +10190,22 @@
                 const manualFlag = existingDock.getAttribute('data-pea-manual-pos');
                 if (manualFlag && (inheritedBottom || inheritedRight)) {
                     userManualDockPos = {
-                        rightPx: parseInt(inheritedRight, 10) || 12,
-                        bottomPx: parseInt(inheritedBottom, 10) || 12,
-                        temporaryForModal: manualFlag === 'modal'
+                        rightPx: Math.max(8, parseInt(inheritedRight, 10) || 12),
+                        bottomPx: Math.max(12, parseInt(inheritedBottom, 10) || 12)
                     };
+                    saveVoiceDockPos(userManualDockPos);
                 }
                 existingDock.remove();
             } else {
                 return;
             }
+        }
+        if (!userManualDockPos) {
+            userManualDockPos = loadSavedVoiceDockPos();
+        }
+        if (userManualDockPos) {
+            inheritedRight = `${userManualDockPos.rightPx}px`;
+            inheritedBottom = `${userManualDockPos.bottomPx}px`;
         }
 
         const acc = getVoiceAccessProfile();
@@ -10187,8 +10238,9 @@
         dock.className = 'fixed bottom-3 right-3 z-[1490] max-w-[calc(100vw-1.25rem)] select-none transition-[bottom,right] duration-150 ease-out touch-none';
         if (inheritedBottom) dock.style.bottom = inheritedBottom;
         if (inheritedRight) dock.style.right = inheritedRight;
+        if (userManualDockPos) dock.setAttribute('data-pea-manual-pos', '1');
         dock.innerHTML = `
-            <div id="peaVoiceFloatingBar" class="flex items-center gap-1.5 bg-gradient-to-r from-fuchsia-700 via-rose-600 to-indigo-800 text-white px-3 py-2 rounded-full shadow-2xl border-2 border-white/40 backdrop-blur-md">
+            <div id="peaVoiceFloatingBar" class="cursor-grab flex items-center gap-1.5 bg-gradient-to-r from-fuchsia-700 via-rose-600 to-indigo-800 text-white px-3 py-2 rounded-full shadow-2xl border-2 border-white/40 backdrop-blur-md">
                 <button type="button" onclick="togglePeaLiveVoiceDock()" class="flex items-center gap-2 text-left min-w-0">
                     <span id="peaVoiceLiveDot" class="w-2.5 h-2.5 rounded-full bg-rose-200 shrink-0"></span>
                     <span id="peaVoiceMiniStatusText" class="text-xs font-extrabold truncate max-w-[155px]">${acc.isTechPage ? '🎙️ ผู้ช่วย AI หน้าช่าง' : '🎙️ ผู้ช่วย AI พรีเซนต์'}</span>
@@ -10204,7 +10256,7 @@
             </div>
 
             <div id="peaVoiceExpandedCard" class="hidden w-[345px] sm:w-[378px] max-w-[calc(100vw-1.25rem)] bg-slate-900/95 text-white rounded-3xl shadow-2xl border-2 border-pink-400/60 backdrop-blur-xl overflow-hidden touch-auto">
-                <div class="px-4 py-3 bg-gradient-to-r from-fuchsia-700 via-pink-600 to-indigo-800 flex items-center justify-between gap-2">
+                <div id="peaVoiceExpandedDragHeader" class="cursor-move px-4 py-3 bg-gradient-to-r from-fuchsia-700 via-pink-600 to-indigo-800 flex items-center justify-between gap-2">
                     <div class="min-w-0">
                         <div class="flex items-center gap-1.5 flex-wrap">
                             <span class="text-sm font-extrabold truncate">🌸 น้องพีอา AI</span>
@@ -10367,6 +10419,11 @@
     });
 
     window.addEventListener('storage', (ev) => {
+        if (!ev.key || ev.key === VOICE_DOCK_POS_STORAGE_KEY) {
+            const latestPos = loadSavedVoiceDockPos();
+            if (latestPos) userManualDockPos = latestPos;
+            syncVoiceDockModalClearance();
+        }
         if (!ev.key || ev.key === 'elec_app_logged_in' || ev.key === 'elec_app_current_group' || ev.key === 'elec_app_current_role' || ev.key === 'gemini_api_key' || ev.key.startsWith(SHARED_GROUP_AI_KEY_PREFIX)) {
             syncRuntimeAuthAndGroupChanges();
         }

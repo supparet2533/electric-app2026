@@ -40,6 +40,7 @@
     if (shouldSuppressNestedVoiceDock()) return;
 
     const FULL_VOICE_SCRIPT_URL = 'pea-live-voice.js?v=271';
+    const VOICE_DOCK_POS_STORAGE_KEY = 'elec_pea_voice_dock_pos_v1';
     let fullModuleLoadPromise = null;
     let isFullModuleLoaded = false;
     let teardownStubRuntime = null;
@@ -73,6 +74,42 @@
         } catch (e) {
             return null;
         }
+    }
+
+    function rawSet(key, val) {
+        try {
+            if (window.PeaCore && typeof window.PeaCore.rawStorageSet === 'function') {
+                window.PeaCore.rawStorageSet(key, val);
+                return;
+            }
+            localStorage.setItem(key, val);
+        } catch (e) {}
+    }
+
+    function loadSavedVoiceDockPos() {
+        try {
+            const raw = rawGet(VOICE_DOCK_POS_STORAGE_KEY);
+            if (!raw) return null;
+            const parsed = JSON.parse(raw);
+            const rightPx = Number(parsed?.rightPx);
+            const bottomPx = Number(parsed?.bottomPx);
+            if (!Number.isFinite(rightPx) || !Number.isFinite(bottomPx)) return null;
+            return {
+                rightPx: Math.max(8, Math.round(rightPx)),
+                bottomPx: Math.max(12, Math.round(bottomPx))
+            };
+        } catch (e) {
+            return null;
+        }
+    }
+
+    function saveVoiceDockPos(pos) {
+        if (!pos || !Number.isFinite(pos.rightPx) || !Number.isFinite(pos.bottomPx)) return;
+        rawSet(VOICE_DOCK_POS_STORAGE_KEY, JSON.stringify({
+            rightPx: Math.max(8, Math.round(pos.rightPx)),
+            bottomPx: Math.max(12, Math.round(pos.bottomPx)),
+            updatedAt: Date.now()
+        }));
     }
 
     function isLoginOverlayBlocking() {
@@ -216,9 +253,11 @@
 
         let dragState = null;
         let suppressNextClick = false;
-        let manualPos = null;
-        let lastModalSig = '';
+        let manualPos = loadSavedVoiceDockPos();
         let clearanceTimer = null;
+        if (manualPos) {
+            dock.setAttribute('data-pea-manual-pos', '1');
+        }
 
         function syncStubModalClearance() {
             if (!dock.isConnected || isFullModuleLoaded) return;
@@ -274,15 +313,6 @@
                 if (!isElementVisible(el)) continue;
                 activeIds.push(extraSelectors[j]);
                 obstacleRects.push(el.getBoundingClientRect());
-            }
-
-            const sig = activeIds.join('|');
-            if (sig !== lastModalSig) {
-                lastModalSig = sig;
-                if (!sig && manualPos && manualPos.temporaryForModal) {
-                    manualPos = null;
-                    dock.removeAttribute('data-pea-manual-pos');
-                }
             }
 
             const fabEl = document.getElementById('peaVoiceFloatingBar') || dock;
@@ -365,31 +395,52 @@
             if (!dragState || ev.pointerId !== dragState.pointerId) return;
             const dx = ev.clientX - dragState.startX;
             const dy = ev.clientY - dragState.startY;
-            if (!dragState.moved && Math.hypot(dx, dy) < 7) return;
-            dragState.moved = true;
+            if (!dragState.moved && Math.hypot(dx, dy) < 6) return;
+            const firstMove = !dragState.moved;
+            if (firstMove) {
+                dragState.moved = true;
+                try { dock.setPointerCapture?.(dragState.pointerId); } catch (e) {}
+            }
             const vw = window.innerWidth || document.documentElement.clientWidth || 0;
             const vh = window.innerHeight || document.documentElement.clientHeight || 0;
             const nextRight = Math.max(8, Math.min(Math.max(8, vw - dragState.width - 8), Math.round(dragState.startRight - dx)));
             const nextBottom = Math.max(12, Math.min(Math.max(12, vh - dragState.height - 12), Math.round(dragState.startBottom - dy)));
             manualPos = {
                 rightPx: nextRight,
-                bottomPx: nextBottom,
-                temporaryForModal: Boolean(lastModalSig)
+                bottomPx: nextBottom
             };
-            dock.setAttribute('data-pea-manual-pos', manualPos.temporaryForModal ? 'modal' : '1');
+            dock.setAttribute('data-pea-manual-pos', '1');
             dock.style.transition = 'none';
             dock.style.right = `${nextRight}px`;
             dock.style.bottom = `${nextBottom}px`;
+            if (firstMove) saveVoiceDockPos(manualPos);
         };
 
         const clearDrag = (ev) => {
             if (!dragState || (ev && ev.pointerId !== undefined && ev.pointerId !== dragState.pointerId)) return;
-            if (dragState.moved) {
+            const ptrId = dragState.pointerId;
+            const didMove = dragState.moved;
+            dragState = null;
+            try {
+                if (dock.hasPointerCapture?.(ptrId)) dock.releasePointerCapture(ptrId);
+            } catch (e) {}
+            if (didMove) {
+                if (manualPos) saveVoiceDockPos(manualPos);
                 suppressNextClick = true;
-                setTimeout(() => { suppressNextClick = false; }, 220);
+                setTimeout(() => { suppressNextClick = false; }, 240);
             }
             dock.style.transition = '';
-            dragState = null;
+        };
+
+        const onStorageSync = (ev) => {
+            if (!ev || !ev.key || ev.key === VOICE_DOCK_POS_STORAGE_KEY) {
+                const latest = loadSavedVoiceDockPos();
+                if (latest) {
+                    manualPos = latest;
+                    dock.setAttribute('data-pea-manual-pos', '1');
+                }
+            }
+            scheduleClearance();
         };
 
         dock.addEventListener('click', onClickCapture, true);
@@ -398,7 +449,7 @@
         window.addEventListener('pointerup', clearDrag, { passive: true });
         window.addEventListener('pointercancel', clearDrag, { passive: true });
         window.addEventListener('resize', scheduleClearance, { passive: true });
-        window.addEventListener('storage', scheduleClearance, { passive: true });
+        window.addEventListener('storage', onStorageSync, { passive: true });
 
         if (window.PeaCore && typeof window.PeaCore.onRealtimeChange === 'function') {
             window.PeaCore.onRealtimeChange((keys) => {
@@ -435,7 +486,7 @@
             window.removeEventListener('pointerup', clearDrag);
             window.removeEventListener('pointercancel', clearDrag);
             window.removeEventListener('resize', scheduleClearance);
-            window.removeEventListener('storage', scheduleClearance);
+            window.removeEventListener('storage', onStorageSync);
         };
     }
 
@@ -458,12 +509,22 @@
         }
 
         const techMode = isTechPage();
+        const initSavedPos = loadSavedVoiceDockPos();
         const dock = document.createElement('div');
         dock.id = 'peaLiveVoiceDock';
         dock.setAttribute('data-pea-voice-stub', '1');
         dock.className = `${shouldHideStubDock() ? 'hidden ' : ''}fixed bottom-3 right-3 z-[1490] max-w-[calc(100vw-1.25rem)] select-none transition-[bottom,right] duration-150 ease-out touch-none`;
+        if (initSavedPos) {
+            const vw = window.innerWidth || document.documentElement.clientWidth || 0;
+            const vh = window.innerHeight || document.documentElement.clientHeight || 0;
+            const cRight = vw > 0 ? Math.max(8, Math.min(Math.max(8, vw - 215 - 8), initSavedPos.rightPx)) : initSavedPos.rightPx;
+            const cBottom = vh > 0 ? Math.max(12, Math.min(Math.max(12, vh - 42 - 12), initSavedPos.bottomPx)) : initSavedPos.bottomPx;
+            dock.style.right = `${cRight}px`;
+            dock.style.bottom = `${cBottom}px`;
+            dock.setAttribute('data-pea-manual-pos', '1');
+        }
         dock.innerHTML = `
-            <div id="peaVoiceFloatingBar" class="flex items-center gap-1.5 bg-gradient-to-r from-fuchsia-700 via-rose-600 to-indigo-800 text-white px-3 py-2 rounded-full shadow-2xl border-2 border-white/40 backdrop-blur-md">
+            <div id="peaVoiceFloatingBar" class="cursor-grab flex items-center gap-1.5 bg-gradient-to-r from-fuchsia-700 via-rose-600 to-indigo-800 text-white px-3 py-2 rounded-full shadow-2xl border-2 border-white/40 backdrop-blur-md">
                 <button type="button" onclick="togglePeaLiveVoiceDock()" class="flex items-center gap-2 text-left min-w-0">
                     <span id="peaVoiceLiveDot" class="w-2.5 h-2.5 rounded-full bg-rose-200 shrink-0"></span>
                     <span id="peaVoiceMiniStatusText" class="text-xs font-extrabold truncate max-w-[155px]">${techMode ? '🎙️ ผู้ช่วย AI หน้าช่าง' : '🎙️ ผู้ช่วย AI พรีเซนต์'}</span>

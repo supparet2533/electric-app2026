@@ -345,7 +345,7 @@
         'onFormLiveRadarStateChange', 'applyQuickLiveEtaPreset',
         'appendCriticalPlacesNoteToPmForm', 'focusConflictPmPlanFromAlert',
         'analyzeCurrentDraftZoneConflictsPm', 'updatePmZoneConflictAlertUI',
-        'createPmPlanFromLinePatrol'
+        'createPmPlanFromLinePatrol', 'openScadaEquipOperateFromPm'
     ];
 
     const PM_HINT_METHODS = new Set([

@@ -959,7 +959,7 @@
                 #jobCardsContainer > button, #jobCardsContainer > div.sticky, #jobCardsContainer > div.text-center, #jobCardsContainer > .pea-full-row { grid-column: 1 / -1 !important; }
                 #jobCardsContainer > div.rounded-2xl { display: flex !important; flex-direction: column !important; height: 100% !important; }
                 #jobCardsContainer > div.rounded-2xl > div:last-child { margin-top: auto !important; padding-top: 0.65rem !important; }
-                #techMainApp #labeledInteractiveMap { height: 76vh !important; min-height: 620px !important; }
+                #techMainApp #labeledInteractiveMap { height: clamp(470px, calc(100dvh - 285px), 74vh) !important; min-height: 470px !important; }
             }
             #mapFullscreenContainer.map-is-fullscreen { position: fixed !important; inset: 0 !important; z-index: 900 !important; background: #0f172a !important; padding: 0.75rem !important; display: flex !important; flex-direction: column !important; overflow: hidden !important; }
             #mapFullscreenContainer.map-is-fullscreen > #scadaControlToolbar { flex: 0 0 auto !important; max-height: 38dvh !important; overflow-y: auto !important; }
@@ -3436,6 +3436,79 @@
     // 8. แผนที่ Leaflet, อัปเดตหมุดเฉพาะจุดไม่รื้อ DOM, คงตำแหน่งเลื่อน Popup & Smart LOD รายสาขา
     // ========================================================================
     function isAnyEditModeActive() { return Boolean(scadaSettings.drawActive || moveState.active || pinMoveState.active); }
+    let isPreservingMapAnchor = false;
+
+    function preserveMapScreenAnchorAcrossLayout(anchorPinId, layoutMutatorFn) {
+        if (isPreservingMapAnchor) {
+            layoutMutatorFn();
+            return;
+        }
+        const mapEl = leafletMap?.getContainer?.();
+        if (!leafletMap || !mapEl || mapEl.clientWidth <= 0 || mapEl.clientHeight <= 0 || typeof L === 'undefined') {
+            layoutMutatorFn();
+            setTimeout(() => leafletMap?.invalidateSize({ pan: false, animate: false }), 60);
+            return;
+        }
+        isPreservingMapAnchor = true;
+        try {
+            const vh = window.innerHeight || document.documentElement.clientHeight || 900;
+            const resolvedPinId = anchorPinId || scadaSettings.fromPinId || pinMoveState.selectedPinId || currentlyOpenPopupPinId || '';
+            const anchorPin = resolvedPinId ? labeledPlaces.find(p => p?.id === resolvedPinId) : null;
+            const anchorLL = (anchorPin && !isNaN(parseFloat(anchorPin.lat)) && !isNaN(parseFloat(anchorPin.lon)))
+                ? L.latLng(parseFloat(anchorPin.lat), parseFloat(anchorPin.lon))
+                : leafletMap.getCenter();
+            const beforeRect = mapEl.getBoundingClientRect();
+            const wasMapComfortablyInView = beforeRect.top >= -40 && beforeRect.top <= vh - 330;
+            const beforePt = leafletMap.latLngToContainerPoint(anchorLL);
+            const beforeScreenX = beforeRect.left + beforePt.x;
+            const beforeScreenY = beforeRect.top + beforePt.y;
+
+            layoutMutatorFn();
+            leafletMap.invalidateSize({ pan: false, animate: false });
+
+            let midRect = mapEl.getBoundingClientRect();
+            if (!isMapFullscreen && midRect.width > 0 && midRect.height > 0) {
+                if (isAnyEditModeActive() && midRect.top > vh - 330) {
+                    const tbEl = document.getElementById('scadaControlToolbar');
+                    const topTargetEl = tbEl || mapEl;
+                    const topRect = topTargetEl.getBoundingClientRect();
+                    const desiredTop = 12;
+                    const scrollDy = Math.round(topRect.top - desiredTop);
+                    if (scrollDy > 4) {
+                        window.scrollBy(0, scrollDy);
+                        midRect = mapEl.getBoundingClientRect();
+                    }
+                } else if (wasMapComfortablyInView) {
+                    const rectDeltaTop = Math.round(midRect.top - beforeRect.top);
+                    if (Math.abs(rectDeltaTop) >= 2 && (rectDeltaTop > 0 || window.scrollY > 0)) {
+                        window.scrollBy(0, rectDeltaTop);
+                        midRect = mapEl.getBoundingClientRect();
+                    }
+                }
+            }
+
+            if (wasMapComfortablyInView && midRect.width > 0 && midRect.height > 0) {
+                const padY = Math.min(34, Math.floor(midRect.height * 0.2));
+                const visTop = Math.max(midRect.top, 0) + padY;
+                const visBottom = Math.min(midRect.bottom, vh) - padY;
+                if (visBottom > visTop) {
+                    const targetScreenX = beforeScreenX;
+                    const targetScreenY = Math.max(visTop, Math.min(visBottom, beforeScreenY));
+                    const afterPt = leafletMap.latLngToContainerPoint(anchorLL);
+                    const afterScreenX = midRect.left + afterPt.x;
+                    const afterScreenY = midRect.top + afterPt.y;
+                    const panDx = Math.round(afterScreenX - targetScreenX);
+                    const panDy = Math.round(afterScreenY - targetScreenY);
+                    if (Math.abs(panDx) >= 1 || Math.abs(panDy) >= 1) {
+                        leafletMap.panBy([panDx, panDy], { animate: false });
+                    }
+                }
+            }
+            setTimeout(() => leafletMap?.invalidateSize({ pan: false, animate: false }), 65);
+        } finally {
+            isPreservingMapAnchor = false;
+        }
+    }
 
     function refreshScadaTooltipPositionsNow() {
         if (!markersLayer) return;
@@ -3579,7 +3652,9 @@
 
         if (!scadaMapResizeObserver && typeof ResizeObserver !== 'undefined') {
             scadaMapResizeObserver = new ResizeObserver(() => {
-                if (leafletMap && mapContainer.clientWidth > 0 && mapContainer.clientHeight > 0) leafletMap.invalidateSize();
+                if (leafletMap && mapContainer.clientWidth > 0 && mapContainer.clientHeight > 0) {
+                    leafletMap.invalidateSize({ pan: false, animate: false });
+                }
             });
             scadaMapResizeObserver.observe(mapContainer);
         }
@@ -3635,6 +3710,12 @@
         leafletMap.on('click', (e) => handleMapClickForScada(e));
 
         leafletMap.on('popupopen', (e) => {
+            if (isAnyEditModeActive()) {
+                currentlyOpenPopupPinId = null;
+                currentlyOpenEdgePopup = null;
+                leafletMap?.closePopup();
+                return;
+            }
             const pEl = e.popup?.getElement?.()?.querySelector('.leaflet-popup-content');
             if (pEl && !pEl.__scrollFixed) {
                 pEl.__scrollFixed = true;
@@ -3645,8 +3726,9 @@
             if (fBtns) { fBtns.style.opacity = '0.12'; fBtns.style.pointerEvents = 'none'; }
             if (hBdg) hBdg.style.opacity = '0';
             setTimeout(() => {
+                if (isAnyEditModeActive() || !leafletMap || !e.popup || (typeof e.popup.isOpen === 'function' && !e.popup.isOpen()) || leafletMap._popup !== e.popup) return;
                 enhanceOpenedPopup(e.popup);
-                const wrap = mapContainer.querySelector('.leaflet-popup-content-wrapper');
+                const wrap = e.popup.getElement?.()?.querySelector('.leaflet-popup-content-wrapper');
                 if (wrap && leafletMap) {
                     const gap = wrap.getBoundingClientRect().top - mapContainer.getBoundingClientRect().top;
                     if (gap < 62) leafletMap.panBy([0, -Math.round(62 - gap)], { animate: true, duration: 0.22 });
@@ -3811,7 +3893,32 @@
                 marker.bindTooltip(tipHtml, { permanent: true, direction: 'top', offset: [0, -26], className: 'labeled-pin-tooltip' });
             }
             marker.bindPopup(buildPinPopupBaseHtml(place));
-            marker.on('click', () => { if (scadaSettings.drawActive) { leafletMap.closePopup(); handlePinClickedInDrawMode(place.id); } });
+            if (typeof marker._openPopup === 'function' && !marker.__editSafeOpenWrapped) {
+                const origInternalOpen = marker._openPopup;
+                marker.__editSafeOpenWrapped = true;
+                marker._openPopup = function (ev) {
+                    if (isAnyEditModeActive()) return;
+                    return origInternalOpen.call(this, ev);
+                };
+            }
+            if (typeof marker.openPopup === 'function' && !marker.__editSafePublicOpenWrapped) {
+                const origPublicOpen = marker.openPopup;
+                marker.__editSafePublicOpenWrapped = true;
+                marker.openPopup = function (...args) {
+                    if (isAnyEditModeActive()) return this;
+                    return origPublicOpen.apply(this, args);
+                };
+            }
+            marker.on('click', (ev) => {
+                if (scadaSettings.drawActive) {
+                    if (ev?.originalEvent && typeof L !== 'undefined' && L.DomEvent) {
+                        L.DomEvent.stopPropagation(ev.originalEvent);
+                    }
+                    currentlyOpenPopupPinId = null;
+                    leafletMap?.closePopup();
+                    handlePinClickedInDrawMode(place.id);
+                }
+            });
             marker.on('popupopen', () => { currentlyOpenPopupPinId = place.id; currentlyOpenEdgePopup = null; });
             marker.on('popupclose', () => { if (!isRebuildingUnifiedLines && currentlyOpenPopupPinId === place.id) currentlyOpenPopupPinId = null; });
             markerMapById[place.id] = marker;
@@ -3820,7 +3927,7 @@
 
         syncLodAndViewportMarkersNow();
         updatePinTooltipsVisibilityByZoom();
-        if (savedPopupId && markerMapById[savedPopupId]) {
+        if (!isAnyEditModeActive() && savedPopupId && markerMapById[savedPopupId]) {
             if (!markersLayer.hasLayer(markerMapById[savedPopupId])) { markersLayer.addLayer(markerMapById[savedPopupId]); bindPinDragEventsOnMarker(savedPopupId, markerMapById[savedPopupId]); }
             markerMapById[savedPopupId].openPopup();
             if (savedPopupScrollTop > 0) {
@@ -4010,14 +4117,18 @@
         }
         if (updateMapMarkers) renderMarkersOnMap(filtered, false, false);
 
+        const savedWinScrollX = window.scrollX;
+        const savedWinScrollY = window.scrollY;
         lazyScrollObserver?.disconnect();
         container.innerHTML = '';
         if (filtered.length === 0) {
             container.innerHTML = `<div class="text-center py-8 px-4 bg-slate-50 rounded-2xl border border-dashed border-slate-300 text-xs text-slate-500 space-y-2"><div class="text-base font-bold text-slate-600">⚡ ไม่พบรายการอุปกรณ์ไฟฟ้า</div><div class="flex flex-wrap justify-center gap-1.5">${currentPinColorFilter !== 'all' ? `<button type="button" onclick="selectEquipPinColorFilter('all')" class="bg-teal-600 text-white px-3 py-1.5 rounded-xl font-bold text-xs shadow-sm">🔄 แสดงหมุดทุกสี</button>` : ''}${scadaSettings.feederFilter !== 'ALL' ? `<button type="button" onclick="onScadaFeederFilterChange('ALL')" class="bg-indigo-600 text-white px-3 py-1.5 rounded-xl font-bold text-xs shadow-sm">🔌 แสดงทุกวงจร</button>` : ''}</div></div>`;
+            if (window.scrollY !== savedWinScrollY) window.scrollTo(savedWinScrollX, savedWinScrollY);
             return;
         }
         lazyCardsQueue = [...filtered]; lazyTotalCount = filtered.length; lazyMountedCount = 0;
         appendNextEquipCardsBatch();
+        if (window.scrollY !== savedWinScrollY) window.scrollTo(savedWinScrollX, savedWinScrollY);
     }
 
     // ========================================================================
@@ -4999,7 +5110,7 @@
         });
         cachedUnderPolylinesPx = underPolys;
 
-        if (savedEdgePop) {
+        if (!isAnyEditModeActive() && savedEdgePop) {
             const matchedOpenEdgeHtml = exactOpenEdgeHtml !== null ? exactOpenEdgeHtml : fallbackOpenEdgeHtml;
             const pop = edgeSharedPopup;
             if (matchedOpenEdgeHtml !== null && pop && leafletMap.hasLayer(pop)) {
@@ -5087,21 +5198,15 @@
         if (!body) return false;
         const next = typeof forceCollapsed === 'boolean' ? forceCollapsed : !body.classList.contains('is-collapsed');
         try { sessionStorage.setItem(SCADA_TOOLBAR_COLLAPSED_KEY, next ? 'true' : 'false'); } catch (e) {}
-        applyScadaToolbarCollapseUI(next);
-        setTimeout(() => leafletMap?.invalidateSize(), 60);
+        preserveMapScreenAnchorAcrossLayout(null, () => {
+            applyScadaToolbarCollapseUI(next);
+        });
         return next;
     }
 
-    function setScadaToolbarCategory(catKey, autoExpand = true) {
-        const cleanCat = SCADA_TOOLBAR_VALID_CATS.includes(catKey) ? catKey : 'all';
-        try { localStorage.setItem(SCADA_TOOLBAR_CAT_STORAGE_KEY, cleanCat); } catch (e) {}
-        if (autoExpand) {
-            const body = document.getElementById('scadaToolbarCollapsibleBody');
-            if (body?.classList.contains('is-collapsed')) {
-                try { sessionStorage.setItem(SCADA_TOOLBAR_COLLAPSED_KEY, 'false'); } catch (e) {}
-                applyScadaToolbarCollapseUI(false);
-            }
-        }
+    let autoSwitchedToolbarCatFromAll = false;
+
+    function applyScadaToolbarCategoryVisual(cleanCat) {
         const grid = document.getElementById('scadaToolbarCategoriesGrid');
         if (grid) grid.setAttribute('data-active-cat', cleanCat);
         document.querySelectorAll('#scadaToolbarCategoryTabs [data-scada-cat-tab]').forEach(tabBtn => {
@@ -5112,7 +5217,37 @@
             const cardCat = card.getAttribute('data-scada-cat-card');
             card.classList.toggle('is-hidden-by-cat', cleanCat !== 'all' && cardCat !== cleanCat);
         });
-        setTimeout(() => leafletMap?.invalidateSize(), 60);
+    }
+
+    function syncScadaToolbarCompactForEditMode(enteringEdit) {
+        const grid = document.getElementById('scadaToolbarCategoriesGrid');
+        if (!grid) return;
+        if (enteringEdit) {
+            const curCat = grid.getAttribute('data-active-cat') || 'all';
+            if (curCat === 'all') {
+                autoSwitchedToolbarCatFromAll = true;
+                applyScadaToolbarCategoryVisual('edit');
+            }
+        } else if (!isAnyEditModeActive() && autoSwitchedToolbarCatFromAll) {
+            autoSwitchedToolbarCatFromAll = false;
+            applyScadaToolbarCategoryVisual(readSavedScadaToolbarCat());
+        }
+    }
+
+    function setScadaToolbarCategory(catKey, autoExpand = true) {
+        const cleanCat = SCADA_TOOLBAR_VALID_CATS.includes(catKey) ? catKey : 'all';
+        autoSwitchedToolbarCatFromAll = false;
+        try { localStorage.setItem(SCADA_TOOLBAR_CAT_STORAGE_KEY, cleanCat); } catch (e) {}
+        preserveMapScreenAnchorAcrossLayout(null, () => {
+            if (autoExpand) {
+                const body = document.getElementById('scadaToolbarCollapsibleBody');
+                if (body?.classList.contains('is-collapsed')) {
+                    try { sessionStorage.setItem(SCADA_TOOLBAR_COLLAPSED_KEY, 'false'); } catch (e) {}
+                    applyScadaToolbarCollapseUI(false);
+                }
+            }
+            applyScadaToolbarCategoryVisual(cleanCat);
+        });
         return cleanCat;
     }
 
@@ -5228,7 +5363,9 @@
         if (v === '__CUSTOM__') {
             scadaSettings.activeCableKey = '__CUSTOM__';
             localStorage.setItem('elec_scada_last_cable_key', '__CUSTOM__');
-            customRow?.classList.remove('hidden');
+            preserveMapScreenAnchorAcrossLayout(scadaSettings.fromPinId, () => {
+                customRow?.classList.remove('hidden');
+            });
             if (isPureCableSpecLabelScada(scadaSettings.activeSpec)) {
                 scadaSettings.activeSpec = '';
                 localStorage.setItem('elec_scada_last_spec', '');
@@ -5240,7 +5377,13 @@
             updateDrawHintText();
             return;
         }
-        customRow?.classList.add('hidden');
+        if (customRow && !customRow.classList.contains('hidden')) {
+            preserveMapScreenAnchorAcrossLayout(scadaSettings.fromPinId, () => {
+                customRow.classList.add('hidden');
+            });
+        } else {
+            customRow?.classList.add('hidden');
+        }
         const code = normConductorCodeScada(v, false) || 'SAC185';
         scadaSettings.activeCableKey = code;
         localStorage.setItem('elec_scada_last_cable_key', code);
@@ -5433,21 +5576,27 @@
         });
     }
 
-    function toggleScadaDrawMode(forceState) {
+    function toggleScadaDrawMode(forceState, anchorPinIdOpt = null) {
         const next = typeof forceState === 'boolean' ? forceState : !scadaSettings.drawActive;
         if (next && !guardRealScadaEdit()) return false;
+        const anchorPinId = anchorPinIdOpt || scadaSettings.fromPinId || currentlyOpenPopupPinId || null;
         cancelActiveScadaDrag(); isConnectingDrawPin = false;
-        if (next) { if (moveState.active) toggleScadaWireMoveMode(false); if (pinMoveState.active) toggleScadaPinMoveMode(false); resetMapFiltersForScadaAction(); }
-        scadaSettings.drawActive = next; scadaSettings.fromPinId = null; scadaSettings.tempWaypoints = [];
-        if (!next) { onScadaActivePhaseChange('ABC'); onScadaActiveCableChange('SAC185'); }
-        drawTracker.undoStack = []; drawTracker.redoStack = []; currentlyOpenEdgePopup = null;
-        document.getElementById('scadaDrawActivePanel')?.classList.toggle('hidden', !next);
-        document.getElementById('labeledInteractiveMap')?.classList.toggle('scada-draw-cursor', next);
-        const btn = document.getElementById('btnToggleScadaDrawMode');
-        if (btn) { btn.innerHTML = next ? '✅ เสร็จสิ้นการวาด' : '✏️ วาดเส้นสายไฟ'; btn.className = `scada-edit-only ${next ? 'bg-emerald-500' : 'bg-amber-500'} text-slate-950 px-3 py-1 rounded-xl text-[11px] font-extrabold shadow transition`; }
-        leafletMap?.closePopup(); restoreMapFloatingUiIfNoPopup();
-        updateDrawHintText(); updateDrawUndoButtonsUI(); renderScadaDrawPreview(); syncLodAndViewportMarkersNow();
-        setTimeout(() => leafletMap?.invalidateSize(), 60);
+        currentlyOpenEdgePopup = null;
+        currentlyOpenPopupPinId = null;
+        leafletMap?.closePopup();
+        preserveMapScreenAnchorAcrossLayout(anchorPinId, () => {
+            if (next) { if (moveState.active) toggleScadaWireMoveMode(false); if (pinMoveState.active) toggleScadaPinMoveMode(false); resetMapFiltersForScadaAction(); }
+            scadaSettings.drawActive = next; scadaSettings.fromPinId = null; scadaSettings.tempWaypoints = [];
+            if (!next) { onScadaActivePhaseChange('ABC'); onScadaActiveCableChange('SAC185'); }
+            drawTracker.undoStack = []; drawTracker.redoStack = [];
+            syncScadaToolbarCompactForEditMode(next);
+            document.getElementById('scadaDrawActivePanel')?.classList.toggle('hidden', !next);
+            document.getElementById('labeledInteractiveMap')?.classList.toggle('scada-draw-cursor', next);
+            const btn = document.getElementById('btnToggleScadaDrawMode');
+            if (btn) { btn.innerHTML = next ? '✅ เสร็จสิ้นการวาด' : '✏️ วาดเส้นสายไฟ'; btn.className = `scada-edit-only ${next ? 'bg-emerald-500' : 'bg-amber-500'} text-slate-950 px-3 py-1 rounded-xl text-[11px] font-extrabold shadow transition`; }
+            restoreMapFloatingUiIfNoPopup();
+            updateDrawHintText(); updateDrawUndoButtonsUI(); renderScadaDrawPreview(); syncLodAndViewportMarkersNow();
+        });
     }
 
     function resetScadaDrawSource() {
@@ -5458,9 +5607,12 @@
 
     function startDrawFromPopupPin(pinId) {
         if (!pinId || !guardRealScadaEdit()) return;
+        currentlyOpenPopupPinId = null;
+        currentlyOpenEdgePopup = null;
+        leafletMap?.closePopup();
         resetMapFiltersForScadaAction();
         const target = labeledPlaces.find(p => p?.id === pinId);
-        toggleScadaDrawMode(true);
+        toggleScadaDrawMode(true, pinId);
         scadaSettings.fromPinId = pinId;
         drawTracker.undoStack = [{ type: 'select_start', pinId }];
         if (target) {
@@ -6056,16 +6208,20 @@
     function toggleScadaWireMoveMode(forceState, preRef = null) {
         const next = typeof forceState === 'boolean' ? forceState : !moveState.active;
         if (next && !guardRealScadaEdit()) return false;
-        cancelActiveScadaDrag(); currentlyOpenEdgePopup = null;
-        if (next) { if (scadaSettings.drawActive) toggleScadaDrawMode(false); if (pinMoveState.active) toggleScadaPinMoveMode(false); resetMapFiltersForScadaAction(); }
-        moveState.active = next; moveState.selectedRef = preRef || (next ? moveState.selectedRef : null);
-        document.getElementById('labeledInteractiveMap')?.classList.toggle('scada-move-wire-active', next);
-        document.getElementById('scadaMoveWirePanel')?.classList.toggle('hidden', !next);
-        const btn = document.getElementById('btnToggleWireMoveMode');
-        if (btn) { btn.innerHTML = next ? '✅ เสร็จสิ้นขยับสาย' : '✋ ขยับสาย'; btn.className = `scada-edit-only ${next ? 'bg-cyan-400 text-slate-950' : 'bg-sky-600 text-white'} px-2.5 py-1 rounded-xl text-[11px] font-extrabold shadow transition`; }
-        leafletMap?.closePopup(); restoreMapFloatingUiIfNoPopup();
-        updateDrawUndoButtonsUI(); updateMovePanelButtonsUI(); scheduleRebuildGrabHandles(); syncLodAndViewportMarkersNow();
-        setTimeout(() => leafletMap?.invalidateSize(), 60);
+        const anchorPinId = preRef?.fromId || currentlyOpenPopupPinId || scadaSettings.fromPinId || null;
+        cancelActiveScadaDrag(); currentlyOpenEdgePopup = null; currentlyOpenPopupPinId = null;
+        leafletMap?.closePopup();
+        preserveMapScreenAnchorAcrossLayout(anchorPinId, () => {
+            if (next) { if (scadaSettings.drawActive) toggleScadaDrawMode(false); if (pinMoveState.active) toggleScadaPinMoveMode(false); resetMapFiltersForScadaAction(); }
+            moveState.active = next; moveState.selectedRef = preRef || (next ? moveState.selectedRef : null);
+            syncScadaToolbarCompactForEditMode(next);
+            document.getElementById('labeledInteractiveMap')?.classList.toggle('scada-move-wire-active', next);
+            document.getElementById('scadaMoveWirePanel')?.classList.toggle('hidden', !next);
+            const btn = document.getElementById('btnToggleWireMoveMode');
+            if (btn) { btn.innerHTML = next ? '✅ เสร็จสิ้นขยับสาย' : '✋ ขยับสาย'; btn.className = `scada-edit-only ${next ? 'bg-cyan-400 text-slate-950' : 'bg-sky-600 text-white'} px-2.5 py-1 rounded-xl text-[11px] font-extrabold shadow transition`; }
+            restoreMapFloatingUiIfNoPopup();
+            updateDrawUndoButtonsUI(); updateMovePanelButtonsUI(); scheduleRebuildGrabHandles(); syncLodAndViewportMarkersNow();
+        });
     }
     function setScadaWireMoveSubMode(m) { moveState.subMode = m || 'grip'; updateMovePanelButtonsUI(); scheduleRebuildGrabHandles(); }
     function toggleScadaWireOrthoSnap() { moveState.orthoSnap = !moveState.orthoSnap; updateMovePanelButtonsUI(); }
@@ -6190,17 +6346,21 @@
     function toggleScadaPinMoveMode(forceState, prePinId = null) {
         const next = typeof forceState === 'boolean' ? forceState : !pinMoveState.active;
         if (next && !guardRealScadaEdit()) return false;
-        cancelActiveScadaDrag(); currentlyOpenEdgePopup = null;
-        if (next) { if (scadaSettings.drawActive) toggleScadaDrawMode(false); if (moveState.active) toggleScadaWireMoveMode(false); resetMapFiltersForScadaAction(); }
-        pinMoveState.active = next; pinMoveState.selectedPinId = next ? (prePinId || pinMoveState.selectedPinId) : null;
-        if (!next) pinMoveState.tapToPlace = false;
-        document.getElementById('labeledInteractiveMap')?.classList.toggle('scada-move-pin-active', next);
-        document.getElementById('scadaMovePinPanel')?.classList.toggle('hidden', !next);
-        const btn = document.getElementById('btnTogglePinMoveMode');
-        if (btn) { btn.innerHTML = next ? '✅ เสร็จสิ้นย้ายหมุด' : '📍 ขยับหมุด'; btn.className = `scada-edit-only ${next ? 'bg-teal-400 text-slate-950' : 'bg-teal-700 text-white border border-teal-400/50'} px-2.5 py-1 rounded-xl text-[11px] font-extrabold shadow transition`; }
-        leafletMap?.closePopup(); restoreMapFloatingUiIfNoPopup();
-        updateDrawUndoButtonsUI(); renderSelectedPinRing(); updatePinMoveToolbarUI(); syncLodAndViewportMarkersNow();
-        setTimeout(() => leafletMap?.invalidateSize(), 60);
+        const anchorPinId = prePinId || pinMoveState.selectedPinId || currentlyOpenPopupPinId || null;
+        cancelActiveScadaDrag(); currentlyOpenEdgePopup = null; currentlyOpenPopupPinId = null;
+        leafletMap?.closePopup();
+        preserveMapScreenAnchorAcrossLayout(anchorPinId, () => {
+            if (next) { if (scadaSettings.drawActive) toggleScadaDrawMode(false); if (moveState.active) toggleScadaWireMoveMode(false); resetMapFiltersForScadaAction(); }
+            pinMoveState.active = next; pinMoveState.selectedPinId = next ? (prePinId || pinMoveState.selectedPinId) : null;
+            if (!next) pinMoveState.tapToPlace = false;
+            syncScadaToolbarCompactForEditMode(next);
+            document.getElementById('labeledInteractiveMap')?.classList.toggle('scada-move-pin-active', next);
+            document.getElementById('scadaMovePinPanel')?.classList.toggle('hidden', !next);
+            const btn = document.getElementById('btnTogglePinMoveMode');
+            if (btn) { btn.innerHTML = next ? '✅ เสร็จสิ้นย้ายหมุด' : '📍 ขยับหมุด'; btn.className = `scada-edit-only ${next ? 'bg-teal-400 text-slate-950' : 'bg-teal-700 text-white border border-teal-400/50'} px-2.5 py-1 rounded-xl text-[11px] font-extrabold shadow transition`; }
+            restoreMapFloatingUiIfNoPopup();
+            updateDrawUndoButtonsUI(); renderSelectedPinRing(); updatePinMoveToolbarUI(); syncLodAndViewportMarkersNow();
+        });
     }
     function startSinglePinMoveFromPopup(id) { toggleScadaPinMoveMode(true, id); }
     function togglePinMoveWireSnap() { pinMoveState.snapToWire = !pinMoveState.snapToWire; updatePinMoveToolbarUI(); }
