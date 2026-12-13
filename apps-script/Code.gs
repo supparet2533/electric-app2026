@@ -835,6 +835,9 @@ function refreshGroupNodesCache(skipRemoteBroadcastOpt) {
   PII_SUBKEYS_MEMO_ = null;
   EFFECTIVE_SALT_MEMO_ = null;
   SELF_WEBAPP_URL_MEMO_ = null;
+  if (typeof bumpGlobalMetaDataEtag_ === 'function') {
+    bumpGlobalMetaDataEtag_();
+  }
   if (!skipRemoteBroadcastOpt && !isWorkerNode_() && typeof broadcastWorkerCacheInvalidation_ === 'function' && (Date.now() - LAST_WORKER_CACHE_INV_MS_ > 3000)) {
     LAST_WORKER_CACHE_INV_MS_ = Date.now();
     try { broadcastWorkerCacheInvalidation_(); } catch (e) {}
@@ -1003,11 +1006,74 @@ function collectOrderedMeterSearchGroups_(preferredGroup, nodesMap, rawUsers) {
 }
 
 
-const SEC_LOGIN_MAX_FAIL = 6;
+const SEC_LOGIN_MAX_FAIL = 5;
 const SEC_LOGIN_LOCKOUT_SEC = 300;
 const SEC_PUBLIC_SHORTURL_MAX = 60;
 const SEC_PUBLIC_SHORTURL_WIN_SEC = 600;
 const SEC_MAX_POST_CHARS = 7000000;
+const DATA_ETAG_TTL_SEC = 180;
+
+
+function makeFreshEtagToken_() {
+  return Date.now().toString(36) + Math.random().toString(36).slice(2, 7);
+}
+
+
+function makeGroupEtagCacheKey_(groupName) {
+  const norm = normalizePeaGroupNameServer_(groupName) || 'กฟส.บึง';
+  return 'PEA_ETAG_GRP_' + computeMd5Hex_(norm).substring(0, 12);
+}
+
+
+function bumpGlobalMetaDataEtag_() {
+  try {
+    const cache = CacheService.getScriptCache();
+    const tok = makeFreshEtagToken_();
+    cache.putAll({
+      'PEA_ETAG_GLOBAL_META': tok,
+      'PEA_ETAG_ALL_LOCAL': tok
+    }, DATA_ETAG_TTL_SEC);
+  } catch (e) {}
+}
+
+
+function bumpGroupDataEtag_(groupName) {
+  try {
+    const cache = CacheService.getScriptCache();
+    const tok = makeFreshEtagToken_();
+    const putObj = { 'PEA_ETAG_ALL_LOCAL': tok };
+    putObj[makeGroupEtagCacheKey_(groupName)] = tok;
+    cache.putAll(putObj, DATA_ETAG_TTL_SEC);
+  } catch (e) {}
+}
+
+
+function getScopeDataEtag_(activeGroupLabel, authRole) {
+  try {
+    const cache = CacheService.getScriptCache();
+    const scopeKey = (activeGroupLabel === 'ALL')
+      ? 'PEA_ETAG_ALL_LOCAL'
+      : makeGroupEtagCacheKey_(activeGroupLabel);
+    const rawMap = cache.getAll(['PEA_ETAG_GLOBAL_META', scopeKey]);
+    let metaTok = rawMap['PEA_ETAG_GLOBAL_META'];
+    let scopeTok = rawMap[scopeKey];
+    const missingObj = {};
+    if (!metaTok) {
+      metaTok = makeFreshEtagToken_();
+      missingObj['PEA_ETAG_GLOBAL_META'] = metaTok;
+    }
+    if (!scopeTok) {
+      scopeTok = makeFreshEtagToken_();
+      missingObj[scopeKey] = scopeTok;
+    }
+    if (Object.keys(missingObj).length > 0) {
+      cache.putAll(missingObj, DATA_ETAG_TTL_SEC);
+    }
+    return 'v1-' + metaTok + '-' + scopeTok + '-' + String(authRole || 'user');
+  } catch (e) {
+    return '';
+  }
+}
 
 
 function readSecCountVal_(rawVal, resetTs) {
@@ -1073,6 +1139,19 @@ function handleLoginSecure_(payload) {
   }
 
 
+  const unknownFailKey = 'PEA_SEC_LUFAIL_' + computeMd5Hex_(inputUser.toLowerCase()).substring(0, 16);
+  const unkCounts = getSecCountersMap_([unknownFailKey]);
+  if ((unkCounts[unknownFailKey] || 0) >= SEC_LOGIN_MAX_FAIL) {
+    return {
+      status: 'ok',
+      authenticated: false,
+      verified: false,
+      rateLimited: true,
+      message: 'กรอกรหัสผ่านผิดเกินกำหนด ระบบล็อกบัญชีนี้ชั่วคราว 5 นาที'
+    };
+  }
+
+
   let preUsers = getUsersData_();
   let matchedCandidates = [];
   for (let i = 0; i < preUsers.length; i++) {
@@ -1092,6 +1171,10 @@ function handleLoginSecure_(payload) {
 
 
   if (matchedCandidates.length === 0) {
+    const nextUnkFail = bumpSecCounterWithTs_(unknownFailKey, SEC_LOGIN_LOCKOUT_SEC);
+    if (nextUnkFail === SEC_LOGIN_MAX_FAIL) {
+      logSystemEvent_('WARN', 'loginUnknownLockout', '', inputUser.substring(0, 40), 'กรอกรหัสพนักงานที่ไม่พบในระบบผิดครบ 5 ครั้ง ล็อกชั่วคราว 5 นาที', '');
+    }
     return { status: 'ok', authenticated: false, verified: false, message: 'รหัสพนักงาน หรือ รหัสผ่านไม่ถูกต้อง' };
   }
 
@@ -1143,13 +1226,14 @@ function handleLoginSecure_(payload) {
   if (preMatchIdx === -1) {
     const nextFail = bumpSecCounterWithTs_(userFailKey, SEC_LOGIN_LOCKOUT_SEC);
     if (nextFail === SEC_LOGIN_MAX_FAIL) {
-      logSystemEvent_('WARN', 'loginLockout', '', targetAccForKey.username, 'กรอกรหัสผ่านผิดครบ 6 ครั้ง ล็อกเฉพาะบัญชีนี้ชั่วคราว 5 นาที', '');
+      logSystemEvent_('WARN', 'loginLockout', '', targetAccForKey.username, 'กรอกรหัสผ่านผิดครบ 5 ครั้ง ล็อกเฉพาะบัญชีนี้ชั่วคราว 5 นาที', '');
     }
     return { status: 'ok', authenticated: false, verified: false, message: 'รหัสพนักงาน หรือ รหัสผ่านไม่ถูกต้อง' };
   }
 
 
   clearSecCounterSafe_(userFailKey);
+  clearSecCounterSafe_(unknownFailKey);
 
 
   const accSnap = preUsers[preMatchIdx];
@@ -2684,21 +2768,36 @@ function doGet(e) {
 
     let jobs = [];
     let activeGroupLabel = 'ALL';
-
-
-    if (auth.role === 'admin' && !reqGroup) {
-      jobs = assembleAllGroupsJobsForAdmin_(nodesMap, rawUsers, remoteAuthCtx);
-    } else {
+    if (!(auth.role === 'admin' && !reqGroup)) {
       const targetGrp = (auth.role === 'admin' && reqGroup) ? reqGroup : auth.group;
-      const validGroup = (targetGrp && isKnownOrValidSystemGroup_(targetGrp, nodesMap, rawUsers))
+      activeGroupLabel = (targetGrp && isKnownOrValidSystemGroup_(targetGrp, nodesMap, rawUsers))
         ? targetGrp
         : 'กฟส.บึง';
-      activeGroupLabel = validGroup;
-      jobs = assembleFullJobsForGroup_(validGroup);
     }
 
 
-        const routeMapOut = isWorkerNode_() ? getMasterGroupNodesRoutingMap_() : nodesMap;
+    const canUseEtag = (activeGroupLabel !== 'ALL') || isWorkerNode_() || (getUniqueRemoteWorkerUrls_(nodesMap).length === 0);
+    const currentEtag = canUseEtag ? getScopeDataEtag_(activeGroupLabel, auth.role) : '';
+    const reqEtag = String((e && e.parameter && e.parameter.etag) || '').trim();
+    if (canUseEtag && currentEtag && reqEtag && reqEtag.length <= 96 && constantTimeEqualStr_(reqEtag, currentEtag)) {
+      return buildJsonResponse_({
+        status: 'ok',
+        notModified: true,
+        etag: currentEtag,
+        activeGroup: activeGroupLabel,
+        serverTime: new Date().toISOString()
+      });
+    }
+
+
+    if (activeGroupLabel === 'ALL') {
+      jobs = assembleAllGroupsJobsForAdmin_(nodesMap, rawUsers, remoteAuthCtx);
+    } else {
+      jobs = assembleFullJobsForGroup_(activeGroupLabel);
+    }
+
+
+    const routeMapOut = isWorkerNode_() ? getMasterGroupNodesRoutingMap_() : nodesMap;
     const assignedRoute = (auth.role !== 'admin' && auth.group && routeMapOut[auth.group]) ? routeMapOut[auth.group] : null;
     const partialFail = (activeGroupLabel === 'ALL' && typeof LAST_ADMIN_WORKER_PARTIAL_FAIL_ !== 'undefined')
       ? Boolean(LAST_ADMIN_WORKER_PARTIAL_FAIL_)
@@ -2707,6 +2806,7 @@ function doGet(e) {
 
     return buildJsonResponse_({
       status: 'ok',
+      etag: (!partialFail && currentEtag) ? currentEtag : '',
       mqttKey: getServerMqttSecret_(),
       targetApiUrl: (assignedRoute && assignedRoute.customWebAppUrl) ? assignedRoute.customWebAppUrl : '',
       users: safeUsers,
@@ -4698,6 +4798,7 @@ function saveJobsPool_(groupName, jobsArray, writeToSheet, closedJobsMapOpt) {
     writeKeyedSheetRecords_(ss, SHEET_JOBS, records);
   }
   putLargeCache_(cacheKey, cappedJobs);
+  bumpGroupDataEtag_(targetGrp);
 }
 
 
@@ -4734,6 +4835,7 @@ function saveStatePool_(groupName, stateObj, writeToSheet, skipPublicCacheInvali
     writeKeyedSheetRecords_(openGroupSpreadsheet_(targetGrp), SHEET_TECH_STATE, [{ key: 'TECH_STATE', data: stateObj }]);
   }
   putLargeCache_(getGroupCacheKey_('PEA_V65_STATE', targetGrp), stateObj);
+  bumpGroupDataEtag_(targetGrp);
   if (!skipPublicCacheInvalidate) invalidatePublicOutageCache_(targetGrp);
 }
 
@@ -4795,6 +4897,7 @@ function savePinsPool_(groupName, pinsObj, writeToSheet) {
     writeKeyedSheetRecords_(openGroupSpreadsheet_(targetGrp), SHEET_PINS, rows);
   }
   putLargeCache_(getGroupCacheKey_('PEA_V65_PINS', targetGrp), pinsObj);
+  bumpGroupDataEtag_(targetGrp);
 }
 
 
@@ -4828,6 +4931,7 @@ function saveBackupsPool_(groupName, backupsMap, writeToSheet) {
     writeKeyedSheetRecords_(openGroupSpreadsheet_(targetGrp), SHEET_BACKUPS, rows);
   }
   putLargeCache_(getGroupCacheKey_('PEA_V65_BACKUPS', targetGrp), backupsMap);
+  bumpGroupDataEtag_(targetGrp);
 }
 
 
@@ -6470,6 +6574,7 @@ function saveUsersData_(usersArray) {
   if (prevLastRow > rows.length) sheet.getRange(rows.length + 1, 1, prevLastRow - rows.length, Math.max(prevLastCol, 3)).clearContent();
   HAS_DIRTY_SHEET_WRITES_ = true;
   putLargeCache_('PEA_V65_USERS', cleanUsersForCache);
+  bumpGlobalMetaDataEtag_();
 }
 
 
