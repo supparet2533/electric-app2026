@@ -2765,6 +2765,13 @@ function doGet(e) {
       });
     }
 
+    if (reqAction === 'listDriveBackups') {
+      if (auth.role !== 'admin') {
+        return buildJsonResponse_({ status: 'error', message: 'เฉพาะผู้ดูแลระบบ (Admin) เท่านั้น' });
+      }
+      return buildJsonResponse_(listWeeklyDriveSnapshots_());
+    }
+
 
     const targetGrpForRoute = (auth.role === 'admin' && reqGroup) ? reqGroup : (auth.role !== 'admin' ? auth.group : '');
     if (!isHop && !isWorkerNode_() && targetGrpForRoute) {
@@ -3046,6 +3053,26 @@ function doPost(e) {
       }
       refreshGroupNodesCache();
       return buildJsonResponse_({ status: 'ok', invalidated: true, serverTime: new Date().toISOString() });
+    }
+
+    if (action === 'runDriveBackupNow') {
+      if (auth.role !== 'admin') {
+        return buildJsonResponse_({ status: 'error', message: 'เฉพาะผู้ดูแลระบบ (Admin) เท่านั้น' });
+      }
+      const snapRes = runWeeklyDriveSnapshotBackup({
+        triggeredBy: auth.username || 'admin',
+        authUser: authUser,
+        authToken: authToken
+      });
+      return buildJsonResponse_(snapRes);
+    }
+
+    if (action === 'setupWeeklyBackup') {
+      if (auth.role !== 'admin') {
+        return buildJsonResponse_({ status: 'error', message: 'เฉพาะผู้ดูแลระบบ (Admin) เท่านั้น' });
+      }
+      const enableFlag = payload.enabled !== false;
+      return buildJsonResponse_(setupWeeklyDriveBackupTrigger_(enableFlag, auth.username || 'admin'));
     }
 
 
@@ -6415,6 +6442,7 @@ function computeKeyedRecordFp_(plainJsonStr) {
 function hashPasswordSha256_(rawPassword, saltOverrideOpt) {
   const str = String(rawPassword || '').trim();
   if (!str || str.indexOf('sha256$') === 0) return str;
+  if (/^sha256:[a-f0-9]{64}$/i.test(str)) return 'sha256:' + str.slice(7).toLowerCase();
   const activeSalt = String(saltOverrideOpt || getEffectivePasswordSalt_());
   const digest = Utilities.computeDigest(Utilities.DigestAlgorithm.SHA_256, activeSalt + '::' + str, Utilities.Charset.UTF_8);
   let hex = '';
@@ -6426,6 +6454,17 @@ function hashPasswordSha256_(rawPassword, saltOverrideOpt) {
 }
 
 
+function computePlainSha256HexServer_(plainText) {
+  const digest = Utilities.computeDigest(Utilities.DigestAlgorithm.SHA_256, String(plainText || ''), Utilities.Charset.UTF_8);
+  let hex = '';
+  for (let i = 0; i < digest.length; i++) {
+    const b = digest[i] < 0 ? digest[i] + 256 : digest[i];
+    hex += (b < 16 ? '0' : '') + b.toString(16);
+  }
+  return hex;
+}
+
+
 function verifyPasswordMatch_(inputPlainPass, storedPass) {
   const inputTrim = String(inputPlainPass || '').trim(), storedTrim = String(storedPass || '').trim();
   if (!inputTrim || !storedTrim) return false;
@@ -6434,6 +6473,10 @@ function verifyPasswordMatch_(inputPlainPass, storedPass) {
     if (constantTimeEqualStr_(hashPasswordSha256_(inputTrim, effSalt), storedTrim)) return true;
     if (effSalt !== PASSWORD_SALT && constantTimeEqualStr_(hashPasswordSha256_(inputTrim, PASSWORD_SALT), storedTrim)) return true;
     return false;
+  }
+  if (storedTrim.toLowerCase().indexOf('sha256:') === 0) {
+    const expectedHex = storedTrim.slice(7).toLowerCase();
+    return constantTimeEqualStr_(computePlainSha256HexServer_(inputTrim), expectedHex);
   }
   return constantTimeEqualStr_(inputTrim, storedTrim);
 }
@@ -8876,4 +8919,156 @@ function buildPublicEmergencyOutageZonesServer_(targetGrp, stateObj, todayIso) {
     };
   });
 }
-// ==================== จบไฟล์ Code.gs (v6.9.7 Multi-Node 40 Offices + 500 Cap + v279) ====================
+
+
+// ============================================================================
+// 📦 ระบบสำรองข้อมูลทุกสาขาลง Google Drive อัตโนมัติรายสัปดาห์ (Weekly Auto-Backup v282)
+// ============================================================================
+const DRIVE_AUTO_BACKUP_FOLDER_NAME = '📦 PEA_SmartGrid_Weekly_Backups';
+const MAX_DRIVE_WEEKLY_SNAPSHOTS = 8;
+
+function getOrCreateDriveWeeklyBackupFolder_() {
+  const root = getOrCreateMainPhotoRootFolder_();
+  const it = root.getFoldersByName(DRIVE_AUTO_BACKUP_FOLDER_NAME);
+  if (it.hasNext()) return it.next();
+  return root.createFolder(DRIVE_AUTO_BACKUP_FOLDER_NAME);
+}
+
+function hasWeeklyDriveBackupTrigger_() {
+  try {
+    const triggers = ScriptApp.getProjectTriggers();
+    for (let i = 0; i < triggers.length; i++) {
+      if (triggers[i].getHandlerFunction() === 'runWeeklyDriveSnapshotBackup') return true;
+    }
+  } catch (e) {}
+  return false;
+}
+
+function setupWeeklyDriveBackupTrigger_(enableWeekly, actorNameOpt) {
+  try {
+    const triggers = ScriptApp.getProjectTriggers();
+    for (let i = 0; i < triggers.length; i++) {
+      if (triggers[i].getHandlerFunction() === 'runWeeklyDriveSnapshotBackup') {
+        ScriptApp.deleteTrigger(triggers[i]);
+      }
+    }
+    if (enableWeekly) {
+      ScriptApp.newTrigger('runWeeklyDriveSnapshotBackup')
+        .timeBased()
+        .onWeekDay(ScriptApp.WeekDay.SUNDAY)
+        .atHour(2)
+        .create();
+    }
+    logSystemEvent_('INFO', 'setupWeeklyBackup', 'ALL', actorNameOpt || 'admin',
+      enableWeekly ? 'เปิดตั้งเวลาสำรองข้อมูลทุกสาขาลง Google Drive รายสัปดาห์ (ทุกวันอาทิตย์ 02:00 น.)' : 'ปิดตั้งเวลาสำรองข้อมูลรายสัปดาห์', '');
+    return Object.assign(listWeeklyDriveSnapshots_(), {
+      triggerEnabled: Boolean(enableWeekly),
+      message: enableWeekly
+        ? 'เปิดสำรองข้อมูลอัตโนมัติทุกวันอาทิตย์ เวลา 02:00 น. เรียบร้อยแล้ว'
+        : 'ปิดการสำรองข้อมูลรายสัปดาห์อัตโนมัติแล้ว'
+    });
+  } catch (err) {
+    return { status: 'error', message: String(err.message || err) };
+  }
+}
+
+function listWeeklyDriveSnapshots_() {
+  try {
+    const folder = getOrCreateDriveWeeklyBackupFolder_();
+    const filesIt = folder.getFiles();
+    const list = [];
+    while (filesIt.hasNext()) {
+      const f = filesIt.next();
+      const name = String(f.getName() || '');
+      if (name.indexOf('PEA_AllBranches_Backup_') !== 0) continue;
+      list.push({
+        id: f.getId(),
+        name: name,
+        sizeBytes: f.getSize(),
+        createdAt: f.getDateCreated().toISOString(),
+        url: f.getUrl()
+      });
+    }
+    list.sort(function(a, b) { return String(b.createdAt).localeCompare(String(a.createdAt)); });
+    return {
+      status: 'ok',
+      folderName: folder.getName(),
+      folderUrl: folder.getUrl(),
+      triggerEnabled: hasWeeklyDriveBackupTrigger_(),
+      maxRetained: MAX_DRIVE_WEEKLY_SNAPSHOTS,
+      snapshots: list.slice(0, MAX_DRIVE_WEEKLY_SNAPSHOTS)
+    };
+  } catch (err) {
+    return { status: 'error', message: String(err.message || err), snapshots: [] };
+  }
+}
+
+function runWeeklyDriveSnapshotBackup(ctxOpt) {
+  const lock = LockService.getScriptLock();
+  if (!lock.tryLock(25000)) {
+    return { status: 'error', busy: true, message: 'ระบบกำลังประมวลผลคิวอื่น กรุณาลองใหม่อีกครั้ง' };
+  }
+  try {
+    const rawUsers = getUsersData_();
+    const safeUsers = sanitizeUsersForClient_(rawUsers);
+    const nodesMap = isWorkerNode_() ? getMasterGroupNodesRoutingMap_() : getGroupNodesMap_();
+    const remoteAuthCtx = (ctxOpt && ctxOpt.authUser && ctxOpt.authToken)
+      ? { authUser: ctxOpt.authUser, authToken: ctxOpt.authToken }
+      : null;
+    const allJobs = isWorkerNode_()
+      ? assembleAllLocalHostedJobs_()
+      : assembleAllGroupsJobsForAdmin_(nodesMap, rawUsers, remoteAuthCtx);
+
+    const bkkNow = Utilities.formatDate(new Date(), 'Asia/Bangkok', 'yyyy-MM-dd_HHmm');
+    const fileName = 'PEA_AllBranches_Backup_' + bkkNow + '.json';
+    const snapshotObj = {
+      schema: 'pea-smartgrid-weekly-drive-backup-v282',
+      version: 'v282',
+      createdAt: new Date().toISOString(),
+      createdAtTh: Utilities.formatDate(new Date(), 'Asia/Bangkok', 'dd/MM/yyyy HH:mm:ss'),
+      nodeRole: isWorkerNode_() ? 'WORKER' : 'MASTER',
+      branchCount: Object.keys(nodesMap || {}).length,
+      userCount: safeUsers.length,
+      jobRecordCount: Array.isArray(allJobs) ? allJobs.length : 0,
+      groupNodes: nodesMap,
+      users: safeUsers,
+      jobs: allJobs
+    };
+
+    const folder = getOrCreateDriveWeeklyBackupFolder_();
+    const createdFile = folder.createFile(fileName, JSON.stringify(snapshotObj), MimeType.PLAIN_TEXT);
+
+    // เก็บเฉพาะไฟล์ล่าสุดไม่เกิน MAX_DRIVE_WEEKLY_SNAPSHOTS ชุด เพื่อประหยัดพื้นที่ Google Drive
+    const filesIt = folder.getFiles();
+    const allFiles = [];
+    while (filesIt.hasNext()) {
+      const f = filesIt.next();
+      if (String(f.getName() || '').indexOf('PEA_AllBranches_Backup_') === 0) {
+        allFiles.push(f);
+      }
+    }
+    allFiles.sort(function(a, b) { return b.getDateCreated().getTime() - a.getDateCreated().getTime(); });
+    for (let k = MAX_DRIVE_WEEKLY_SNAPSHOTS; k < allFiles.length; k++) {
+      try { allFiles[k].setTrashed(true); } catch (eTrash) {}
+    }
+
+    logSystemEvent_('INFO', 'weeklyDriveBackup', 'ALL', (ctxOpt && ctxOpt.triggeredBy) || 'cron',
+      'สำรองข้อมูลรวมทุกสาขาลง Google Drive สำเร็จ (' + fileName + ')', {
+        jobs: snapshotObj.jobRecordCount,
+        branches: snapshotObj.branchCount
+      });
+
+    return Object.assign(listWeeklyDriveSnapshots_(), {
+      createdFileName: createdFile.getName(),
+      createdFileUrl: createdFile.getUrl(),
+      jobRecordCount: snapshotObj.jobRecordCount,
+      branchCount: snapshotObj.branchCount
+    });
+  } catch (err) {
+    logSystemEvent_('ERROR', 'weeklyDriveBackup', 'ALL', (ctxOpt && ctxOpt.triggeredBy) || 'cron', 'สำรองข้อมูลลง Google Drive ล้มเหลว', err);
+    return { status: 'error', message: String(err.message || err) };
+  } finally {
+    try { lock.releaseLock(); } catch (eRel) {}
+  }
+}
+// ==================== จบไฟล์ Code.gs (v6.9.8 Multi-Node 40 Offices + Drive Auto-Backup + v282) ====================
