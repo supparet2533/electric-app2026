@@ -180,8 +180,8 @@ function tryHandlePmPushPost(e) {
   try {
     if (!e || !e.postData || typeof e.postData.contents !== 'string') return null;
     const rawContents = e.postData.contents;
-    if (rawContents.indexOf('"pmPush') === -1 && rawContents.indexOf('"notifyNewJobPush"') === -1) return null;
-    if (!/"action"\s*:\s*"(?:pmPush(?:Register|Unregister|SyncSchedule|Test)|notifyNewJobPush)"/.test(rawContents)) {
+    if (rawContents.indexOf('"pmPush') === -1 && rawContents.indexOf('"notifyNewJobPush"') === -1 && rawContents.indexOf('"notifyJobClosedPush"') === -1) return null;
+    if (!/"action"\s*:\s*"(?:pmPush(?:Register|Unregister|SyncSchedule|Test)|notifyNewJobPush|notifyJobClosedPush)"/.test(rawContents)) {
       return null;
     }
     if (rawContents.length > PM_PUSH_MAX_POST_CHARS) {
@@ -203,7 +203,7 @@ function tryHandlePmPushPost(e) {
 
 
     const act = String(body.action || '').trim();
-    if (act !== 'pmPushRegister' && act !== 'pmPushUnregister' && act !== 'pmPushSyncSchedule' && act !== 'pmPushTest' && act !== 'notifyNewJobPush') {
+    if (act !== 'pmPushRegister' && act !== 'pmPushUnregister' && act !== 'pmPushSyncSchedule' && act !== 'pmPushTest' && act !== 'notifyNewJobPush' && act !== 'notifyJobClosedPush') {
       return null;
     }
 
@@ -465,6 +465,93 @@ function tryHandlePmPushPost(e) {
         jobType: cleanJobType,
         sentCount: okCount,
         subscriberCount: branchSubs.length
+      });
+    }
+
+    // แจ้งเตือนขากลับเมื่อช่างปิดงานสำคัญเสร็จสิ้น / จ่ายไฟคืนเรียบร้อยแล้ว (notifyJobClosedPush)
+    if (act === 'notifyJobClosedPush') {
+      const cleanClosedType = String(body.jobType || '').trim() === 'fault' ? 'fault' : 'outage';
+      const cleanClosedId = String(body.jobId || '').replace(/[^A-Za-z0-9_.:|-]/g, '').substring(0, 96);
+      const closedCache = CacheService.getScriptCache();
+
+      if (cleanClosedId) {
+        const closedDedupKey = 'CLOSEDJOB_PUSH_' + effectiveGroup + '_' + cleanClosedId;
+        if (closedCache.get(closedDedupKey)) {
+          return jsonOut_({ ok: true, deduplicated: true, group: effectiveGroup, sentCount: 0 });
+        }
+        try { closedCache.put(closedDedupKey, '1', 600); } catch (eClosedDedup) {}
+      }
+
+      const closedMinuteBucket = Math.floor(Date.now() / 60000);
+      const closedRateKey = 'CLOSEDJOB_RATE_' + effectiveGroup + '_' + closedMinuteBucket;
+      const curClosedRate = parseInt(String(closedCache.get(closedRateKey) || '0'), 10) || 0;
+      if (curClosedRate >= 15) {
+        return jsonOut_({ ok: true, rateLimited: true, group: effectiveGroup, sentCount: 0 });
+      }
+      try { closedCache.put(closedRateKey, String(curClosedRate + 1), 90); } catch (eClosedRate) {}
+
+      const snapClosedState = loadPmPushState_(false);
+      const branchClosedSubs = Object.values(snapClosedState.tokens || {}).filter(function (sub) {
+        return sub && sub.token && normPmPushGroup_(sub.group) === effectiveGroup;
+      });
+      if (branchClosedSubs.length === 0) {
+        return jsonOut_({ ok: true, group: effectiveGroup, sentCount: 0, noSubscribers: true });
+      }
+
+      const rawClosedTitle = String(body.title || '').replace(/[\r\n\t\x00-\x1F]+/g, ' ').trim().substring(0, 120);
+      const rawClosedBody = String(body.body || '').replace(/[\r\n\t\x00-\x1F]+/g, ' ').trim().substring(0, 220);
+      const defClosedTitle = cleanClosedType === 'fault'
+        ? ('✅ จ่ายไฟคืนงานเหตุสถานี TR/TL แล้ว (' + effectiveGroup + ')')
+        : ('✅ ปิดงานแก้ไขไฟขัดข้องแล้ว (' + effectiveGroup + ')');
+      const finalClosedTitle = rawClosedTitle || defClosedTitle;
+      const finalClosedBody = rawClosedBody || ('🏢 ' + effectiveGroup + ': ช่างรายงานแก้ไขเสร็จสิ้นและจ่ายไฟคืนเรียบร้อยแล้ว');
+      const closedTag = 'pea-closedjob-' + cleanClosedType + '-' + (cleanClosedId || Date.now());
+
+      const closedMessages = branchClosedSubs.map(function (sub) {
+        const subIsTech = /page2\.html/i.test(String(sub.pageUrl || ''));
+        return {
+          token: sub.token,
+          group: effectiveGroup,
+          title: finalClosedTitle,
+          body: finalClosedBody,
+          tag: closedTag,
+          pageUrl: subIsTech ? ('./page2.html?jobType=' + cleanClosedType) : './index.html'
+        };
+      });
+
+      const sendClosedRes = sendFcmBatchParallel_(closedMessages);
+      let okClosedCount = 0;
+      const deadClosedList = [];
+      sendClosedRes.forEach(function (r, idx) {
+        if (r && r.ok) okClosedCount++;
+        if (r && r.unregistered) deadClosedList.push(closedMessages[idx].token);
+      });
+
+      if (deadClosedList.length > 0) {
+        const cleanClosedLock = LockService.getScriptLock();
+        if (cleanClosedLock.tryLock(4000)) {
+          try {
+            const stClean2 = loadPmPushState_(false);
+            let pruned2 = false;
+            deadClosedList.forEach(function (dt) {
+              if (stClean2.tokens && stClean2.tokens[dt]) {
+                delete stClean2.tokens[dt];
+                pruned2 = true;
+              }
+            });
+            if (pruned2) savePmPushState_(stClean2);
+          } finally {
+            try { cleanClosedLock.releaseLock(); } catch (eRel2) {}
+          }
+        }
+      }
+
+      return jsonOut_({
+        ok: true,
+        group: effectiveGroup,
+        jobType: cleanClosedType,
+        sentCount: okClosedCount,
+        subscriberCount: branchClosedSubs.length
       });
     }
 

@@ -65,6 +65,8 @@ const GRID_SAFETY_LOC_PREFIX = '__GRID_SAFETY_V1__';
 const KYT_LOC_PREFIX = '__KYT_ZERO_ACCIDENT__';
 const LINE_PATROL_LOC_PREFIX = '__LINE_PATROL_V1__';
 const SHIFT_HANDOVER_LOC_PREFIX = '__SHIFT_HANDOVER_V1__';
+const MAT_CATALOG_LOC_PREFIX = '__PEA_MAT_CATALOG__';
+const BRANCH_PREFS_LOC_PREFIX = '__BRANCH_PREFS_V1__';
 const PASSWORD_SALT = 'PEA_SMART_GRID_SALT_2026';
 const CUSTOM_SALT_PROP_KEY_ = 'PEA_CUSTOM_SECRET_SALT';
 const PHOTO_ROOT_FOLDER_NAME = '⚡ PEA_SmartGrid_Photos';
@@ -2851,8 +2853,8 @@ function doPost(e) {
     // - หากติดตั้ง PushAlerts.gs v2.2+ แล้ว (มี PM_PUSH_CRON_GUARD_KEY) ให้เรียกใช้งานระบบตรวจสิทธิ์/Multi-Node ภายใน v2.2 ได้โดยตรง
     // - หากโหนดใดยังใช้ PushAlerts.gs รุ่นเก่า ระบบจะกรองสิทธิ์ Viewer และส่งต่อข้ามโหนดให้ก่อนเรียกใช้งานอัตโนมัติ
     if (typeof tryHandlePmPushPost === 'function' &&
-        (rawBody.indexOf('"pmPush') !== -1 || rawBody.indexOf('"notifyNewJobPush"') !== -1) &&
-        /"action"\s*:\s*"(?:pmPush(?:Register|Unregister|SyncSchedule|Test)|notifyNewJobPush)"/.test(rawBody)) {
+        (rawBody.indexOf('"pmPush') !== -1 || rawBody.indexOf('"notifyNewJobPush"') !== -1 || rawBody.indexOf('"notifyJobClosedPush"') !== -1) &&
+        /"action"\s*:\s*"(?:pmPush(?:Register|Unregister|SyncSchedule|Test)|notifyNewJobPush|notifyJobClosedPush)"/.test(rawBody)) {
       if (typeof PM_PUSH_CRON_GUARD_KEY !== 'undefined') {
         const pmPushResV22 = tryHandlePmPushPost(e);
         if (pmPushResV22) return pmPushResV22;
@@ -3705,7 +3707,15 @@ function filterTechLocationsForGroup_(techLocationsObj, groupName) {
       }
       return;
     }
-    const extraSysPrefixes = [DUTY_ROSTER_LOC_PREFIX, GRID_SAFETY_LOC_PREFIX, KYT_LOC_PREFIX, LINE_PATROL_LOC_PREFIX, SHIFT_HANDOVER_LOC_PREFIX];
+    const extraSysPrefixes = [
+      DUTY_ROSTER_LOC_PREFIX,
+      GRID_SAFETY_LOC_PREFIX,
+      KYT_LOC_PREFIX,
+      LINE_PATROL_LOC_PREFIX,
+      SHIFT_HANDOVER_LOC_PREFIX,
+      MAT_CATALOG_LOC_PREFIX,
+      BRANCH_PREFS_LOC_PREFIX
+    ];
     for (let pIdx = 0; pIdx < extraSysPrefixes.length; pIdx++) {
       const pfx = extraSysPrefixes[pIdx];
       if (String(k).indexOf(pfx) === 0) {
@@ -4479,7 +4489,15 @@ function hasNewerPmSchedule_(oldLocs, newLocs, groupName) {
   }
 
 
-  const jsonShardPrefixes = [DUTY_ROSTER_LOC_PREFIX, GRID_SAFETY_LOC_PREFIX, KYT_LOC_PREFIX, LINE_PATROL_LOC_PREFIX, SHIFT_HANDOVER_LOC_PREFIX];
+  const jsonShardPrefixes = [
+    DUTY_ROSTER_LOC_PREFIX,
+    GRID_SAFETY_LOC_PREFIX,
+    KYT_LOC_PREFIX,
+    LINE_PATROL_LOC_PREFIX,
+    SHIFT_HANDOVER_LOC_PREFIX,
+    MAT_CATALOG_LOC_PREFIX,
+    BRANCH_PREFS_LOC_PREFIX
+  ];
   const allNewKeys = Object.keys(newLocs);
   for (let s = 0; s < allNewKeys.length; s++) {
     const sk = String(allNewKeys[s]);
@@ -4494,8 +4512,8 @@ function hasNewerPmSchedule_(oldLocs, newLocs, groupName) {
         if (!curS) return true;
         const incSMs = parseTimestampMs_(incS.updatedAt || incS.lastSeenAt);
         const curSMs = parseTimestampMs_(curS.updatedAt || curS.lastSeenAt);
-        const incJson = String(incS.recordsJson || incS.payloadJson || '');
-        const curJson = String(curS.recordsJson || curS.payloadJson || '');
+        const incJson = String(incS.recordsJson || incS.payloadJson || (incS.customItems ? JSON.stringify(incS.customItems) : ''));
+        const curJson = String(curS.recordsJson || curS.payloadJson || (curS.customItems ? JSON.stringify(curS.customItems) : ''));
         if (incSMs > curSMs || incJson !== curJson) return true;
         break;
       }
@@ -4802,6 +4820,7 @@ function saveJobsPool_(groupName, jobsArray, writeToSheet, closedJobsMapOpt) {
   }
   putLargeCache_(cacheKey, cappedJobs);
   bumpGroupDataEtag_(targetGrp);
+  invalidatePublicOutageCache_(targetGrp);
 }
 
 
@@ -5528,6 +5547,8 @@ function pruneTechLocationsMap_(locsMap) {
         String(k).indexOf(KYT_LOC_PREFIX) === 0 ||
         String(k).indexOf(LINE_PATROL_LOC_PREFIX) === 0 ||
         String(k).indexOf(SHIFT_HANDOVER_LOC_PREFIX) === 0 ||
+        String(k).indexOf(MAT_CATALOG_LOC_PREFIX) === 0 ||
+        String(k).indexOf(BRANCH_PREFS_LOC_PREFIX) === 0 ||
         item.isSystemRegistry ||
         item.isSystemShard) {
       out[k] = item;
@@ -5905,6 +5926,22 @@ function mergeStateObjects_(oldState, incReg, reopenedMap, targetGroup, activeSe
       const shfGrp = normalizePeaGroupNameServer_(k.substring(SHIFT_HANDOVER_LOC_PREFIX.length)) || normTarget || 'กฟส.บึง';
       const shfKey = SHIFT_HANDOVER_LOC_PREFIX + shfGrp;
       mergedLocs[shfKey] = mergeJsonRecordArrayShard_(mergedLocs[shfKey], inItem, shfGrp, 150, false);
+      return;
+    }
+
+
+    if (String(k).indexOf(MAT_CATALOG_LOC_PREFIX) === 0) {
+      const matGrp = normalizePeaGroupNameServer_(k.substring(MAT_CATALOG_LOC_PREFIX.length)) || normTarget || 'กฟส.บึง';
+      const matKey = MAT_CATALOG_LOC_PREFIX + matGrp;
+      mergedLocs[matKey] = mergeMaterialCatalogShardServer_(mergedLocs[matKey], inItem, matGrp);
+      return;
+    }
+
+
+    if (String(k).indexOf(BRANCH_PREFS_LOC_PREFIX) === 0) {
+      const prfGrp = normalizePeaGroupNameServer_(k.substring(BRANCH_PREFS_LOC_PREFIX.length)) || normTarget || 'กฟส.บึง';
+      const prfKey = BRANCH_PREFS_LOC_PREFIX + prfGrp;
+      mergedLocs[prfKey] = mergeBranchPrefsShardServer_(mergedLocs[prfKey], inItem, prfGrp);
       return;
     }
 
@@ -8387,7 +8424,19 @@ function handleGetPublicOutagesFast_(e) {
   });
 
 
+  // รวมจุดไฟดับฉุกเฉินนอกแผน (PDPA-Safe 100%: ไม่มีชื่อ/เบอร์โทร/เลข CA/บ้านเลขที่)
+  try {
+    const emergencyZones = buildPublicEmergencyOutageZonesServer_(targetGrp, stateObj, todayIso);
+    for (let ez = 0; ez < emergencyZones.length; ez++) {
+      publicPlans.push(emergencyZones[ez]);
+    }
+  } catch (emgErr) {}
+
+
   publicPlans.sort(function(a, b) {
+    const aEmg = (a && a.isEmergency && a.status !== 'done') ? 0 : 1;
+    const bEmg = (b && b.isEmergency && b.status !== 'done') ? 0 : 1;
+    if (aEmg !== bEmg) return aEmg - bEmg;
     return String(a.date).localeCompare(String(b.date)) || String(a.timeSlot).localeCompare(String(b.timeSlot));
   });
 
@@ -8404,4 +8453,365 @@ function handleGetPublicOutagesFast_(e) {
   try { cache.put(cacheKey, outJson, PUBLIC_OUTAGE_CACHE_SEC_); } catch (err) {}
   return ContentService.createTextOutput(outJson).setMimeType(ContentService.MimeType.JSON);
 }
-// ==================== จบไฟล์ Code.gs (v6.9.5 Multi-Node 40 Offices + 500 Cap) ====================
+
+
+function parseJsonShardPayloadServer_(entry) {
+  if (!entry || typeof entry !== 'object') return null;
+  const raw = entry.recordsJson || entry.payloadJson || '';
+  if (typeof raw === 'string' && raw.trim()) {
+    try {
+      const parsed = JSON.parse(raw);
+      if (parsed && typeof parsed === 'object') return parsed;
+    } catch (e) {}
+  }
+  return entry;
+}
+
+
+function mergeMaterialCatalogShardServer_(oldEntry, incEntry, groupName) {
+  if (!oldEntry || typeof oldEntry !== 'object') {
+    return Object.assign({}, incEntry, { group: groupName, isSystemRegistry: true, isSystemShard: true });
+  }
+  if (!incEntry || typeof incEntry !== 'object') {
+    return Object.assign({}, oldEntry, { group: groupName, isSystemRegistry: true, isSystemShard: true });
+  }
+  const oldObj = parseJsonShardPayloadServer_(oldEntry) || {};
+  const incObj = parseJsonShardPayloadServer_(incEntry) || {};
+  const oldUpdMs = parseTimestampMs_(oldObj.updatedAt || oldEntry.updatedAt || oldEntry.lastSeenAt);
+  const incUpdMs = parseTimestampMs_(incObj.updatedAt || incEntry.updatedAt || incEntry.lastSeenAt);
+  const incNewer = incUpdMs >= oldUpdMs;
+
+  const customByCode = {};
+  const ingestCustoms = function(arr, parentMs) {
+    if (!Array.isArray(arr)) return;
+    for (let i = 0; i < arr.length; i++) {
+      const it = arr[i];
+      if (!it || typeof it !== 'object') continue;
+      const code = String(it.code || '').trim();
+      const name = String(it.name || '').trim();
+      if (!code || (!name && !it._deleted)) continue;
+      const k = code.toLowerCase();
+      const itMs = parseTimestampMs_(it.updatedAt) || parentMs || 0;
+      const ex = customByCode[k];
+      if (!ex || itMs >= ex._ms) {
+        customByCode[k] = {
+          code: code,
+          name: name,
+          updatedAt: it.updatedAt || new Date(itMs || Date.now()).toISOString(),
+          _deleted: Boolean(it._deleted),
+          _ms: itMs
+        };
+      }
+    }
+  };
+  ingestCustoms(oldObj.customItems, oldUpdMs);
+  ingestCustoms(incObj.customItems, incUpdMs);
+
+  const mergedCustomItems = [];
+  Object.keys(customByCode).forEach(function(k) {
+    const rec = customByCode[k];
+    if (!rec._deleted && rec.name) {
+      mergedCustomItems.push({ code: rec.code, name: rec.name, updatedAt: rec.updatedAt });
+    }
+  });
+
+  const kitsById = {};
+  const ingestKits = function(arr, parentMs) {
+    if (!Array.isArray(arr)) return;
+    for (let i = 0; i < arr.length; i++) {
+      const kit = arr[i];
+      if (!kit || typeof kit !== 'object' || !kit.id) continue;
+      const kid = String(kit.id).trim();
+      const kMs = parseTimestampMs_(kit.updatedAt) || parentMs || 0;
+      const ex = kitsById[kid];
+      if (!ex || kMs >= ex._ms) {
+        kitsById[kid] = Object.assign({}, kit, { _ms: kMs });
+      }
+    }
+  };
+  ingestKits(oldObj.customKits, oldUpdMs);
+  ingestKits(incObj.customKits, incUpdMs);
+  const mergedKits = Object.keys(kitsById).map(function(kid) {
+    const copy = Object.assign({}, kitsById[kid]);
+    delete copy._ms;
+    return copy;
+  }).slice(0, 40);
+
+  const primaryDel = incNewer ? incObj.deletedDefaultCodes : oldObj.deletedDefaultCodes;
+  const deletedDefaultCodes = Array.isArray(primaryDel) ? primaryDel.slice(0, 100) : [];
+  const bestIso = (incNewer
+    ? (incObj.updatedAt || incEntry.updatedAt || incEntry.lastSeenAt)
+    : (oldObj.updatedAt || oldEntry.updatedAt || oldEntry.lastSeenAt)) || new Date().toISOString();
+
+  const mergedPayload = {
+    version: 2,
+    updatedAt: bestIso,
+    customItems: mergedCustomItems.slice(0, 250),
+    deletedDefaultCodes: deletedDefaultCodes,
+    customKits: mergedKits
+  };
+
+  return Object.assign({}, oldEntry, incNewer ? incEntry : {}, {
+    name: MAT_CATALOG_LOC_PREFIX + groupName,
+    group: groupName,
+    isSystemRegistry: true,
+    isSystemShard: true,
+    updatedAt: bestIso,
+    lastSeenAt: bestIso,
+    recordsJson: JSON.stringify(mergedPayload)
+  });
+}
+
+
+function mergeBranchPrefsShardServer_(oldEntry, incEntry, groupName) {
+  if (!oldEntry || typeof oldEntry !== 'object') {
+    return Object.assign({}, incEntry, { group: groupName, isSystemRegistry: true, isSystemShard: true });
+  }
+  if (!incEntry || typeof incEntry !== 'object') {
+    return Object.assign({}, oldEntry, { group: groupName, isSystemRegistry: true, isSystemShard: true });
+  }
+  const oldObj = parseJsonShardPayloadServer_(oldEntry) || {};
+  const incObj = parseJsonShardPayloadServer_(incEntry) || {};
+  const oldFields = (oldObj.fields && typeof oldObj.fields === 'object') ? oldObj.fields : {};
+  const incFields = (incObj.fields && typeof incObj.fields === 'object') ? incObj.fields : {};
+  const mergedFields = {};
+  const fieldKeys = ['stations', 'tambons', 'issues', 'stripWords', 'stripRules'];
+
+  for (let i = 0; i < fieldKeys.length; i++) {
+    const fk = fieldKeys[i];
+    const of = oldFields[fk];
+    const nf = incFields[fk];
+    if (of && nf) {
+      const oMs = parseTimestampMs_(of.updatedAt) || parseTimestampMs_(oldObj.updatedAt) || 0;
+      const nMs = parseTimestampMs_(nf.updatedAt) || parseTimestampMs_(incObj.updatedAt) || 0;
+      mergedFields[fk] = (nMs >= oMs) ? nf : of;
+    } else if (nf || of) {
+      mergedFields[fk] = nf || of;
+    }
+  }
+
+  const oldMs = parseTimestampMs_(oldObj.updatedAt || oldEntry.updatedAt);
+  const incMs = parseTimestampMs_(incObj.updatedAt || incEntry.updatedAt);
+  const bestIso = (incMs >= oldMs
+    ? (incObj.updatedAt || incEntry.updatedAt)
+    : (oldObj.updatedAt || oldEntry.updatedAt)) || new Date().toISOString();
+
+  return Object.assign({}, oldEntry, incMs >= oldMs ? incEntry : {}, {
+    name: BRANCH_PREFS_LOC_PREFIX + groupName,
+    group: groupName,
+    isSystemRegistry: true,
+    isSystemShard: true,
+    updatedAt: bestIso,
+    lastSeenAt: bestIso,
+    recordsJson: JSON.stringify({
+      version: 1,
+      updatedAt: bestIso,
+      fields: mergedFields
+    })
+  });
+}
+
+
+function sanitizePublicEmergencyAreaServer_(rawArea, targetGrp) {
+  let s = String(rawArea || '').replace(/[\r\n\t]+/g, ' ').trim();
+  if (!s) return 'พื้นที่บริการ ' + targetGrp;
+  s = s.replace(/https?:\/\/\S+/gi, ' ')
+       .replace(/0\d[\d\-\s]{7,12}/g, ' ')
+       .replace(/\b\d{6,}\b/g, ' ')
+       .replace(/(?:บ้านเลขที่|เลขที่)\s*[\d\/\-ก-ฮA-Za-z]+/gi, ' ')
+       .replace(/\b\d{1,4}\s*\/\s*\d{1,4}\b/g, ' ')
+       .replace(/(?:คุณ|นาย|นางสาว|นาง|น\.ส\.|ผู้แจ้ง)\s*[^\s,;|()]{1,35}/g, ' ')
+       .replace(/\s+/g, ' ')
+       .trim();
+  if (!s || s.length < 2) return 'พื้นที่บริการ ' + targetGrp;
+  return s.substring(0, 85);
+}
+
+
+function classifyPublicEmergencyTitleServer_(job, isFault) {
+  if (isFault) return 'เหตุฉุกเฉินระบบจำหน่ายแรงสูงขัดข้องนอกแผน';
+  const rawIssue = String((job && job.issueType) || '').trim();
+  if (/(?:มิเตอร์|จดหน่วย|ขอติดตั้ง|ขอตัด|ขอต่อ|ย้ายมิเตอร์|ทดสอบมิเตอร์)/i.test(rawIssue)) {
+    return '';
+  }
+  if (/หม้อแปลง/i.test(rawIssue)) return 'เหตุฉุกเฉินหม้อแปลงจำหน่ายขัดข้องนอกแผน';
+  if (/ต้นไม้|กิ่งไม้/i.test(rawIssue)) return 'เหตุฉุกเฉินต้นไม้/กิ่งไม้กระทบสายไฟฟ้า';
+  if (/เสาไฟ|เสาล้ม|รถชนเสา/i.test(rawIssue)) return 'เหตุฉุกเฉินเสาไฟฟ้า/อุปกรณ์ระบบจำหน่ายชำรุด';
+  if (/สายขาด|สายไฟ/i.test(rawIssue)) return 'เหตุฉุกเฉินสายไฟฟ้าขัดข้องนอกแผน';
+  if (/ไฟตก|เฟส/i.test(rawIssue)) return 'เหตุฉุกเฉินกระแสไฟฟ้าขัดข้องบางเฟส';
+  return 'เหตุฉุกเฉินกระแสไฟฟ้าขัดข้องนอกแผน';
+}
+
+
+function calcMetersServer_(lat1, lon1, lat2, lon2) {
+  const R = 6371000;
+  const toRad = function(d) { return d * Math.PI / 180; };
+  const dLat = toRad(lat2 - lat1);
+  const dLon = toRad(lon2 - lon1);
+  const a = Math.sin(dLat / 2) * Math.sin(dLat / 2) +
+            Math.cos(toRad(lat1)) * Math.cos(toRad(lat2)) *
+            Math.sin(dLon / 2) * Math.sin(dLon / 2);
+  return 2 * R * Math.atan2(Math.sqrt(a), Math.sqrt(1 - a));
+}
+
+
+function buildPublicEmergencyOutageZonesServer_(targetGrp, stateObj, todayIso) {
+  const jobsList = getJobsPool_(targetGrp) || [];
+  if (!jobsList.length) return [];
+  const closedMap = (stateObj && stateObj.closedJobsMap) || {};
+  const deletedMap = (stateObj && stateObj.deletedJobsMap) || {};
+  const nowMs = Date.now();
+  const maxActiveAgeMs = 36 * 3600 * 1000;
+  const maxDoneShowMs = 3 * 3600 * 1000;
+  const candidates = [];
+
+  for (let i = 0; i < jobsList.length; i++) {
+    const job = jobsList[i];
+    if (!job || typeof job !== 'object' || job.jobType === 'tech_loc') continue;
+    const rk = getRawJobKey_(job);
+    if (rk && deletedMap[rk] && !isJobNewerThanDelete_(job, deletedMap[rk])) continue;
+    const jobGrp = normalizePeaGroupNameServer_(job.ownerGroup);
+    if (jobGrp && jobGrp !== targetGrp) continue;
+
+    const isFault = (job.jobType === 'fault');
+    const safeTitle = classifyPublicEmergencyTitleServer_(job, isFault);
+    if (!safeTitle) continue;
+
+    const rep = (job.techReport && !isFakeAutoCloseServer_(job.techReport))
+      ? job.techReport
+      : ((rk && closedMap[rk] && !isFakeAutoCloseServer_(closedMap[rk])) ? closedMap[rk] : null);
+    const isDone = isJobCompletedServer_(job, closedMap);
+    const createdMs = parseAnyRecordDateMs_(job.timestamp || job.dateTimeSaved || job.createdAt || job.reportDate) || 0;
+    const doneMs = isDone ? (parseTimestampMs_(rep && rep.updatedAt) || createdMs) : 0;
+
+    if (!isDone) {
+      if (createdMs > 0 && (nowMs - createdMs > maxActiveAgeMs)) continue;
+    } else {
+      if (!doneMs || (nowMs - doneMs > maxDoneShowMs)) continue;
+      const doneDateIso = Utilities.formatDate(new Date(doneMs), 'GMT+7', 'yyyy-MM-dd');
+      if (doneDateIso !== todayIso) continue;
+    }
+
+    const coordSource = String(
+      (rep && rep.fieldGps) ||
+      job.gps ||
+      job.mapsUrl ||
+      job.locationUrl ||
+      job.mapLink ||
+      ''
+    ).trim();
+    let coords = extractCoordsFromUrlServer_(coordSource);
+    if (!coords && typeof job.formattedText === 'string') {
+      const basePart = job.formattedText.split('--- 🛠️ ผลตรวจสอบหน้างาน ---')[0];
+      coords = extractCoordsFromUrlServer_(basePart);
+    }
+    if (!coords) continue;
+
+    const cleanArea = sanitizePublicEmergencyAreaServer_(isFault ? job.station : job.area, targetGrp);
+    let progressNote = 'รับแจ้งเหตุแล้ว อยู่ระหว่างจัดชุดปฏิบัติการเข้าแก้ไข';
+    let liveState = 'active';
+    if (isDone) {
+      liveState = 'restored';
+      progressNote = 'เจ้าหน้าที่แก้ไขและจ่ายกระแสไฟฟ้าคืนเรียบร้อยแล้ว';
+    } else if (job.techNav && typeof job.techNav === 'object') {
+      if (job.techNav.arrivedAt) {
+        progressNote = 'ทีมช่างถึงพื้นที่แล้ว กำลังดำเนินการแก้ไขระบบจำหน่าย';
+      } else {
+        progressNote = 'ทีมช่างกำลังเดินทางเข้าตรวจสอบและแก้ไขในพื้นที่';
+      }
+    }
+
+    let restoredTime = '';
+    if (isDone) {
+      const rawFt = String((rep && rep.finishTime) || '').trim();
+      const mFt = rawFt.match(/([01]?\d|2[0-3])[:.]([0-5]\d)/);
+      if (mFt) {
+        restoredTime = ('0' + mFt[1]).slice(-2) + '.' + mFt[2];
+      } else if (doneMs > 0) {
+        restoredTime = Utilities.formatDate(new Date(doneMs), 'GMT+7', 'HH.mm');
+      }
+    }
+
+    candidates.push({
+      rk: rk || String(i),
+      isDone: isDone,
+      isFault: isFault,
+      lat: coords.lat,
+      lon: coords.lon,
+      title: safeTitle,
+      area: cleanArea,
+      progressNote: progressNote,
+      liveState: liveState,
+      restoredTime: restoredTime,
+      sortMs: isDone ? doneMs : (createdMs || nowMs)
+    });
+  }
+
+  if (!candidates.length) return [];
+  candidates.sort(function(a, b) { return b.sortMs - a.sortMs; });
+
+  const clusters = [];
+  for (let c = 0; c < candidates.length; c++) {
+    const item = candidates[c];
+    let matchedCluster = null;
+    for (let k = 0; k < clusters.length; k++) {
+      const cl = clusters[k];
+      if (cl.isDone !== item.isDone) continue;
+      if (calcMetersServer_(cl.sumLat / cl.count, cl.sumLon / cl.count, item.lat, item.lon) <= 350) {
+        matchedCluster = cl;
+        break;
+      }
+    }
+    if (matchedCluster) {
+      matchedCluster.sumLat += item.lat;
+      matchedCluster.sumLon += item.lon;
+      matchedCluster.count += 1;
+      if (matchedCluster.areas.indexOf(item.area) === -1 && matchedCluster.areas.length < 3) {
+        matchedCluster.areas.push(item.area);
+      }
+      if (!matchedCluster.isDone && item.progressNote.indexOf('ถึงพื้นที่แล้ว') !== -1) {
+        matchedCluster.progressNote = item.progressNote;
+      }
+    } else {
+      clusters.push({
+        seedKey: computeMd5Hex_(targetGrp + '|' + item.rk).substring(0, 10),
+        isDone: item.isDone,
+        sumLat: item.lat,
+        sumLon: item.lon,
+        count: 1,
+        title: item.title,
+        areas: [item.area],
+        progressNote: item.progressNote,
+        liveState: item.liveState,
+        restoredTime: item.restoredTime
+      });
+    }
+  }
+
+  return clusters.slice(0, 25).map(function(cl) {
+    // ปัดทศนิยมพิกัดเป็นระดับโซน (~110 เมตร) เพื่อคุ้มครองความเป็นส่วนตัวตามหลัก PDPA ไม่ชี้หลังคาบ้านผู้แจ้งรายบุคคล
+    const safeLat = Number((cl.sumLat / cl.count).toFixed(3));
+    const safeLon = Number((cl.sumLon / cl.count).toFixed(3));
+    const radiusM = cl.count >= 3 ? 450 : 350;
+    const areaText = cl.areas.join(', ');
+    const countSuffix = cl.count > 1 ? (' (รับแจ้งในรัศมีเดียวกัน ' + cl.count + ' จุด)') : '';
+    return {
+      id: 'emg_' + cl.seedKey,
+      date: todayIso,
+      timeSlot: cl.isDone ? 'แก้ไขเสร็จสิ้น' : 'เหตุฉุกเฉินนอกแผน',
+      category: 'emergency',
+      isEmergency: true,
+      status: cl.isDone ? 'done' : 'pending',
+      restoredTime: cl.restoredTime || '',
+      title: cl.title,
+      detail: 'บริเวณ: ' + areaText + countSuffix + ' • สถานะ: ' + cl.progressNote,
+      liveStatus: {
+        s: cl.isDone ? 'restored' : 'active',
+        a: cl.restoredTime || '',
+        n: cl.progressNote
+      },
+      zone: { t: 'c', c: [safeLat, safeLon], r: radiusM }
+    };
+  });
+}
+// ==================== จบไฟล์ Code.gs (v6.9.6 Multi-Node 40 Offices + 500 Cap + v278) ====================
