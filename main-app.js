@@ -597,7 +597,8 @@
         if (dock) {
             dock.style.width = isDesktop ? savedWidth : '100vw';
             dock.classList.remove('hidden');
-            dock.classList.add('flex', 'mobile-force-open');
+            dock.classList.add('flex');
+            dock.classList.toggle('mobile-force-open', !isDesktop);
         }
         if (mainApp) {
             mainApp.classList.remove('lg:grid-cols-2', 'max-w-7xl');
@@ -3283,6 +3284,837 @@
 
     function updateMapPreview(coords) { renderMapIframePreview(coords, false); }
     function updateMapPreviewTab1(coords) { renderMapIframePreview(coords, true); }
+
+    // ========================================================================
+    // 7.1 แผนที่จิ้มเลือกพิกัด GPS สำหรับแท็บ TR/TL และ รับแจ้ง (Desktop Dialog + Mobile Fullscreen -> ย่อกลับเป็นพรีวิว h-56)
+    // ========================================================================
+    const KNOWN_BRANCH_PICKER_CENTERS = {
+        'กฟส.บึง': { lat: 13.1361, lon: 101.0322 },
+        'กฟส.บ่อวิน': { lat: 13.0645, lon: 101.1611 },
+        'กฟส.ปลวกแดง': { lat: 12.9736, lon: 101.2155 },
+        'กฟอ.ศรีราชา': { lat: 13.1678, lon: 100.9318 },
+        'กฟอ.บ้านบึง': { lat: 13.3114, lon: 101.1122 },
+        'กฟส.แหลมฉบัง': { lat: 13.0825, lon: 100.9167 }
+    };
+
+    function formatPickedGpsUrl(lat, lon) {
+        const la = Number(lat), lo = Number(lon);
+        if (!Number.isFinite(la) || !Number.isFinite(lo) || Math.abs(la) > 90 || Math.abs(lo) > 180) return '';
+        return `https://www.google.com/maps?q=${la.toFixed(6)},${lo.toFixed(6)}`;
+    }
+
+    function shouldAutoCollapseGpsPickerOnTap(viewportWidth, userOverridePref) {
+        if (typeof userOverridePref === 'boolean') return userOverridePref;
+        return Number(viewportWidth || 0) < 768;
+    }
+
+    function resolveInitialGpsPickerCenter(opts = {}) {
+        const rawInput = String(opts.rawInput || '').trim();
+        const parsed = extractCoordsFromInput(rawInput);
+        if (parsed && Number.isFinite(parsed.lat) && Number.isFinite(parsed.lon)) {
+            return { lat: parsed.lat, lon: parsed.lon, zoom: 16, hasInitialPin: true };
+        }
+
+        const branchPins = Array.isArray(opts.branchPins) ? opts.branchPins : [];
+        const deviceCode = String(opts.deviceCode || '').trim().toLowerCase();
+        if (opts.tabKey === 'tab1' && deviceCode) {
+            const matchedPin = branchPins.find(p => {
+                if (!p) return false;
+                const la = Number(p.lat), lo = Number(p.lon ?? p.lng);
+                if (!Number.isFinite(la) || !Number.isFinite(lo)) return false;
+                const cand = `${p.name || ''} ${p.scadaNode?.id || ''} ${p.peaNo || ''}`.toLowerCase();
+                return cand.includes(deviceCode);
+            });
+            if (matchedPin) {
+                return {
+                    lat: Number(Number(matchedPin.lat).toFixed(6)),
+                    lon: Number(Number(matchedPin.lon ?? matchedPin.lng).toFixed(6)),
+                    zoom: 16,
+                    hasInitialPin: false
+                };
+            }
+        }
+
+        const tambonMap = opts.tambonCoordsMap && typeof opts.tambonCoordsMap === 'object' ? opts.tambonCoordsMap : {};
+        const tambonVal = String(opts.tambonVal || '').trim();
+        if (opts.tabKey === 'tab1' && tambonVal && tambonMap[tambonVal]) {
+            const tc = tambonMap[tambonVal];
+            if (Number.isFinite(Number(tc.lat)) && Number.isFinite(Number(tc.lon))) {
+                return { lat: Number(tc.lat), lon: Number(tc.lon), zoom: 14, hasInitialPin: false };
+            }
+        }
+
+        if (opts.lastPickedCoords && Number.isFinite(opts.lastPickedCoords.lat) && Number.isFinite(opts.lastPickedCoords.lon)) {
+            return { lat: opts.lastPickedCoords.lat, lon: opts.lastPickedCoords.lon, zoom: 15, hasInitialPin: false };
+        }
+
+        const validPins = branchPins.filter(p => p && Number.isFinite(Number(p.lat)) && Number.isFinite(Number(p.lon ?? p.lng)) && Math.abs(Number(p.lat)) > 0.1);
+        if (validPins.length > 0) {
+            const sumLat = validPins.reduce((acc, p) => acc + Number(p.lat), 0);
+            const sumLon = validPins.reduce((acc, p) => acc + Number(p.lon ?? p.lng), 0);
+            return {
+                lat: Number((sumLat / validPins.length).toFixed(6)),
+                lon: Number((sumLon / validPins.length).toFixed(6)),
+                zoom: 13,
+                hasInitialPin: false
+            };
+        }
+
+        const activeBranch = String(opts.activeBranch || '').trim();
+        const known = KNOWN_BRANCH_PICKER_CENTERS[activeBranch] || defaultTambonCoordinates['ตำบลบึง'] || { lat: 13.1361, lon: 101.0322 };
+        return { lat: known.lat, lon: known.lon, zoom: 13, hasInitialPin: false };
+    }
+
+    function searchLocalPickerPlaces(query, branchPins = [], tambonCoordsMap = {}) {
+        const q = String(query || '').trim().toLowerCase().replace(/เเ/g, 'แ');
+        if (!q) return [];
+        const tokens = q.split(/\s+/).filter(Boolean);
+        const matches = [];
+
+        const directCoord = extractCoordsFromInput(query);
+        if (directCoord) {
+            matches.push({
+                label: `📍 พิกัด ${directCoord.lat}, ${directCoord.lon}`,
+                sub: 'ไปยังพิกัดที่ระบุทันที',
+                lat: directCoord.lat,
+                lon: directCoord.lon,
+                source: 'coord'
+            });
+        }
+
+        Object.entries(tambonCoordsMap || {}).forEach(([tName, tc]) => {
+            if (!tc || !Number.isFinite(Number(tc.lat)) || !Number.isFinite(Number(tc.lon))) return;
+            const normName = String(tName).toLowerCase().replace(/เเ/g, 'แ');
+            if (tokens.every(tk => normName.includes(tk))) {
+                matches.push({
+                    label: `🏘️ ${tName}`,
+                    sub: `ศูนย์กลางพื้นที่ (${Number(tc.lat).toFixed(4)}, ${Number(tc.lon).toFixed(4)})`,
+                    lat: Number(tc.lat),
+                    lon: Number(tc.lon),
+                    source: 'tambon'
+                });
+            }
+        });
+
+        (Array.isArray(branchPins) ? branchPins : []).forEach(p => {
+            if (!p) return;
+            const la = Number(p.lat), lo = Number(p.lon ?? p.lng);
+            if (!Number.isFinite(la) || !Number.isFinite(lo)) return;
+            const eqId = p.scadaNode?.id || p.peaNo || '';
+            const eqType = p.scadaNode?.t || p.type || 'หมุด';
+            const fd = p.scadaNode?.fd || p.circuit || '';
+            const hay = `${p.name || ''} ${eqId} ${eqType} ${fd} ${p.station || ''} ${p.note || ''}`.toLowerCase().replace(/เเ/g, 'แ');
+            if (tokens.every(tk => hay.includes(tk))) {
+                matches.push({
+                    label: `⚡ ${p.name || 'หมุดอุปกรณ์'}${eqId ? ` [${eqId}]` : ''}`,
+                    sub: `${eqType}${fd ? ` • วงจร ${fd}` : ''} (${la.toFixed(5)}, ${lo.toFixed(5)})`,
+                    lat: Number(la.toFixed(6)),
+                    lon: Number(lo.toFixed(6)),
+                    source: 'scada'
+                });
+            }
+        });
+
+        return matches.slice(0, 10);
+    }
+
+    let mainGpsPickerLeafletPromise = null;
+    let gpsPickerMapInstance = null;
+    let gpsPickerPinMarker = null;
+    let gpsPickerStreetLayer = null;
+    let gpsPickerHybridLayer = null;
+    let gpsPickerOsmLayer = null;
+    let gpsPickerScadaGroup = null;
+    let gpsPickerActiveLayerMode = 'street';
+    let gpsPickerShowScadaPins = true;
+    let gpsPickerActiveTabKey = 'tab2';
+    let gpsPickerSelectedCoords = null;
+    let gpsPickerLastSessionCoords = null;
+    let gpsPickerUserAutoCollapseOverride = null;
+    let gpsPickerDesktopFullscreen = false;
+    let gpsPickerAutoCollapseTimer = null;
+    let gpsPickerHistoryPushed = false;
+
+    function ensureMainGpsPickerLeaflet() {
+        if (typeof window.L !== 'undefined' && typeof window.L.map === 'function') return Promise.resolve(true);
+        if (mainGpsPickerLeafletPromise) return mainGpsPickerLeafletPromise;
+        mainGpsPickerLeafletPromise = new Promise(resolve => {
+            if (!document.querySelector('link[href*="leaflet.css"]')) {
+                const link = document.createElement('link');
+                link.rel = 'stylesheet';
+                link.href = 'https://cdn.jsdelivr.net/npm/leaflet@1.9.4/dist/leaflet.css';
+                link.onerror = function () { this.onerror = null; this.href = 'https://unpkg.com/leaflet@1.9.4/dist/leaflet.css'; };
+                document.head.appendChild(link);
+            }
+            const loadScript = (src, fallbackSrc) => {
+                const sc = document.createElement('script');
+                sc.src = src;
+                sc.onload = () => resolve(typeof window.L !== 'undefined' && typeof window.L.map === 'function');
+                sc.onerror = () => {
+                    if (fallbackSrc) return loadScript(fallbackSrc, '');
+                    mainGpsPickerLeafletPromise = null;
+                    resolve(false);
+                };
+                document.head.appendChild(sc);
+            };
+            loadScript('https://cdn.jsdelivr.net/npm/leaflet@1.9.4/dist/leaflet.js', 'https://unpkg.com/leaflet@1.9.4/dist/leaflet.js');
+        });
+        return mainGpsPickerLeafletPromise;
+    }
+
+    function getActiveBranchSavedPinsForPicker() {
+        try {
+            const rawPins = JSON.parse(localStorage.getItem('elec_labeled_places_list') || '[]');
+            const delMap = JSON.parse(localStorage.getItem('elec_deleted_labeled_places_map') || '{}');
+            const isAdmin = isCurrentUserAdmin();
+            const myGrp = normGrp(
+                isAdmin
+                    ? (Core.rawStorageGet('elec_app_current_group') || '')
+                    : (getCurrentUserGroup() || 'กฟส.บึง')
+            );
+            return (Array.isArray(rawPins) ? rawPins : []).filter(p => {
+                if (!p || !p.id || delMap[p.id]) return false;
+                if (!myGrp || myGrp === 'ALL' || myGrp === '__ADMIN_ALL__') return true;
+                const pg = normGrp(p.ownerGroup || '');
+                return !pg || pg === myGrp;
+            });
+        } catch (e) {
+            return [];
+        }
+    }
+
+    function ensureGpsMapPickerStyles() {
+        if (document.getElementById('peaGpsMapPickerCss')) return;
+        const st = document.createElement('style');
+        st.id = 'peaGpsMapPickerCss';
+        st.textContent = `
+            #peaGpsMapPickerModal {
+                position: fixed !important;
+                inset: 0 !important;
+                z-index: 10065 !important;
+                background: rgba(2, 6, 23, 0.76);
+                -webkit-backdrop-filter: blur(4px);
+                backdrop-filter: blur(4px);
+                display: flex;
+                align-items: center;
+                justify-content: center;
+                padding: 0;
+            }
+            #peaGpsMapPickerModal.hidden { display: none !important; }
+            body:has(#peaGpsMapPickerModal:not(.hidden)) #aisPreviewZipDownloadBar { display: none !important; }
+            #peaGpsMapPickerModal .pea-gps-picker-card {
+                width: 100vw;
+                height: 100vh;
+                height: 100dvh;
+                max-width: none;
+                max-height: none;
+                background: #0f172a;
+                display: flex;
+                flex-direction: column;
+                overflow: hidden;
+                padding-top: env(safe-area-inset-top);
+                padding-bottom: env(safe-area-inset-bottom);
+            }
+            @media (min-width: 768px) {
+                #peaGpsMapPickerModal:not(.is-desktop-fs) {
+                    padding: 1.25rem;
+                }
+                #peaGpsMapPickerModal:not(.is-desktop-fs) .pea-gps-picker-card {
+                    width: min(92vw, 960px);
+                    height: min(85vh, 720px);
+                    border-radius: 1rem;
+                    border: 1px solid rgba(148, 163, 184, 0.35);
+                    box-shadow: 0 25px 50px -12px rgba(0, 0, 0, 0.55);
+                    padding-top: 0;
+                    padding-bottom: 0;
+                }
+                #peaGpsMapPickerModal .pea-gps-desktop-fs-btn { display: inline-flex !important; }
+            }
+            @media (max-width: 767.98px) {
+                #peaGpsMapPickerModal .pea-gps-desktop-fs-btn { display: none !important; }
+            }
+            #peaGpsPickerLeafletMap {
+                flex: 1 1 auto;
+                min-height: 0;
+                width: 100%;
+                background: #e2e8f0;
+                position: relative;
+                cursor: crosshair;
+            }
+            #peaGpsPickerLeafletMap img,
+            #peaGpsPickerLeafletMap svg {
+                max-width: none !important;
+                max-height: none !important;
+            }
+            .pea-gps-red-pin-icon {
+                background: transparent !important;
+                border: 0 !important;
+            }
+            @keyframes peaGpsPinBounce {
+                0% { transform: translateY(-14px) scale(0.92); opacity: 0.7; }
+                70% { transform: translateY(2px) scale(1.04); opacity: 1; }
+                100% { transform: translateY(0) scale(1); opacity: 1; }
+            }
+            .pea-gps-pin-svg-wrap {
+                animation: peaGpsPinBounce 0.24s cubic-bezier(0.22, 1, 0.36, 1);
+                filter: drop-shadow(0 5px 8px rgba(15, 23, 42, 0.42));
+            }
+        `;
+        document.head.appendChild(st);
+    }
+
+    function updateGpsPickerAutoCollapseBtnUI() {
+        const btn = document.getElementById('peaGpsPickerAutoCollapseBtn');
+        if (!btn) return;
+        const isAuto = shouldAutoCollapseGpsPickerOnTap(window.innerWidth, gpsPickerUserAutoCollapseOverride);
+        btn.setAttribute('aria-pressed', isAuto ? 'true' : 'false');
+        btn.textContent = isAuto ? '⚡ แตะจุดแล้วย่อทันที: เปิด' : '⚡ แตะจุดแล้วย่อทันที: ปิด';
+        btn.className = isAuto
+            ? 'px-2.5 py-1 rounded-lg text-[11px] font-bold bg-emerald-500/20 text-emerald-300 border border-emerald-400/50 cursor-pointer transition whitespace-nowrap'
+            : 'px-2.5 py-1 rounded-lg text-[11px] font-semibold bg-slate-800 text-slate-300 border border-slate-600 hover:bg-slate-700 cursor-pointer transition whitespace-nowrap';
+    }
+
+    function updateGpsPickerLayerBtnsUI() {
+        const stBtn = document.getElementById('peaGpsLayerStreetBtn');
+        const hyBtn = document.getElementById('peaGpsLayerHybridBtn');
+        const scBtn = document.getElementById('peaGpsLayerScadaBtn');
+        if (stBtn) {
+            stBtn.className = gpsPickerActiveLayerMode === 'street'
+                ? 'px-2.5 py-1 rounded-lg text-[11px] font-bold bg-blue-600 text-white shadow cursor-pointer'
+                : 'px-2.5 py-1 rounded-lg text-[11px] font-semibold bg-slate-800 text-slate-200 border border-slate-700 hover:bg-slate-700 cursor-pointer';
+        }
+        if (hyBtn) {
+            hyBtn.className = gpsPickerActiveLayerMode === 'hybrid'
+                ? 'px-2.5 py-1 rounded-lg text-[11px] font-bold bg-blue-600 text-white shadow cursor-pointer'
+                : 'px-2.5 py-1 rounded-lg text-[11px] font-semibold bg-slate-800 text-slate-200 border border-slate-700 hover:bg-slate-700 cursor-pointer';
+        }
+        if (scBtn) {
+            scBtn.className = gpsPickerShowScadaPins
+                ? 'px-2.5 py-1 rounded-lg text-[11px] font-bold bg-amber-500/20 text-amber-300 border border-amber-400/50 cursor-pointer'
+                : 'px-2.5 py-1 rounded-lg text-[11px] font-semibold bg-slate-800 text-slate-400 border border-slate-700 hover:bg-slate-700 cursor-pointer';
+        }
+    }
+
+    function updateGpsPickerCoordFooterUI(statusNote = '') {
+        const readout = document.getElementById('peaGpsPickerCoordReadout');
+        const confirmBtn = document.getElementById('peaGpsPickerConfirmBtn');
+        if (readout) {
+            if (statusNote) {
+                readout.textContent = statusNote;
+            } else if (gpsPickerSelectedCoords) {
+                readout.textContent = `📍 พิกัดที่เลือก: ${gpsPickerSelectedCoords.lat.toFixed(6)}, ${gpsPickerSelectedCoords.lon.toFixed(6)}`;
+            } else {
+                readout.textContent = '👆 แตะจุดเกิดเหตุบนแผนที่เพื่อปักหมุดพิกัด GPS';
+            }
+        }
+        if (confirmBtn) {
+            confirmBtn.disabled = false;
+            confirmBtn.textContent = gpsPickerSelectedCoords
+                ? '✅ ใช้พิกัดนี้'
+                : '🎯 ใช้พิกัดกึ่งกลางแผนที่';
+        }
+    }
+
+    function placeOrMoveGpsPickerPin(lat, lon, panTo = false, targetZoom = null) {
+        if (!gpsPickerMapInstance || typeof window.L === 'undefined') return;
+        const la = Number(Number(lat).toFixed(6));
+        const lo = Number(Number(lon).toFixed(6));
+        if (!Number.isFinite(la) || !Number.isFinite(lo)) return;
+        gpsPickerSelectedCoords = { lat: la, lon: lo };
+
+        const pinHtml = `
+            <div class="pea-gps-pin-svg-wrap" style="width:36px;height:46px;display:flex;align-items:center;justify-content:center;">
+                <svg viewBox="0 0 36 46" width="36" height="46" xmlns="http://www.w3.org/2000/svg">
+                    <path d="M18 1.5C9.44 1.5 2.5 8.44 2.5 17c0 11.45 13.72 25.7 14.31 26.3a1.68 1.68 0 0 0 2.38 0C19.78 42.7 33.5 28.45 33.5 17 33.5 8.44 26.56 1.5 18 1.5z" fill="#ef4444" stroke="#ffffff" stroke-width="2.4"/>
+                    <circle cx="18" cy="16.5" r="5.6" fill="#7f1d1d"/>
+                    <circle cx="18" cy="16.5" r="3.2" fill="#ffffff"/>
+                </svg>
+            </div>`;
+        const icon = window.L.divIcon({
+            className: 'pea-gps-red-pin-icon',
+            html: pinHtml,
+            iconSize: [36, 46],
+            iconAnchor: [18, 44]
+        });
+
+        if (!gpsPickerPinMarker) {
+            gpsPickerPinMarker = window.L.marker([la, lo], { icon, draggable: true, zIndexOffset: 900 }).addTo(gpsPickerMapInstance);
+            gpsPickerPinMarker.on('dragend', () => {
+                const pos = gpsPickerPinMarker.getLatLng();
+                if (pos) {
+                    gpsPickerSelectedCoords = { lat: Number(pos.lat.toFixed(6)), lon: Number(pos.lng.toFixed(6)) };
+                    updateGpsPickerCoordFooterUI();
+                }
+            });
+        } else {
+            gpsPickerPinMarker.setLatLng([la, lo]);
+            gpsPickerPinMarker.setIcon(icon);
+        }
+
+        if (panTo) {
+            const z = targetZoom || Math.max(gpsPickerMapInstance.getZoom() || 15, 16);
+            gpsPickerMapInstance.setView([la, lo], z);
+        }
+        updateGpsPickerCoordFooterUI();
+    }
+
+    function renderScadaPinsOnGpsPickerMap() {
+        if (!gpsPickerMapInstance || typeof window.L === 'undefined') return;
+        if (!gpsPickerScadaGroup) {
+            gpsPickerScadaGroup = window.L.layerGroup().addTo(gpsPickerMapInstance);
+        }
+        gpsPickerScadaGroup.clearLayers();
+        if (!gpsPickerShowScadaPins) return;
+
+        const pins = getActiveBranchSavedPinsForPicker();
+        pins.slice(0, 350).forEach(p => {
+            const la = Number(p.lat), lo = Number(p.lon ?? p.lng);
+            if (!Number.isFinite(la) || !Number.isFinite(lo)) return;
+            const eqId = p.scadaNode?.id || p.peaNo || '';
+            const label = `${p.name || 'หมุดอุปกรณ์'}${eqId ? ` [${eqId}]` : ''}`;
+            const dot = window.L.circleMarker([la, lo], {
+                radius: 5.5,
+                color: '#ffffff',
+                weight: 1.5,
+                fillColor: '#f59e0b',
+                fillOpacity: 0.92
+            });
+            dot.bindTooltip(escapeHtmlStr(label), { direction: 'top', offset: [0, -6] });
+            dot.on('click', ev => {
+                if (ev && window.L.DomEvent) window.L.DomEvent.stopPropagation(ev);
+                handleGpsPickerPointTap(la, lo, label);
+            });
+            gpsPickerScadaGroup.addLayer(dot);
+        });
+    }
+
+    function handleGpsPickerPointTap(lat, lon, optionalLabel = '') {
+        if (gpsPickerAutoCollapseTimer) {
+            clearTimeout(gpsPickerAutoCollapseTimer);
+            gpsPickerAutoCollapseTimer = null;
+        }
+        placeOrMoveGpsPickerPin(lat, lon, false);
+        const la = Number(Number(lat).toFixed(6));
+        const lo = Number(Number(lon).toFixed(6));
+        const autoCollapse = shouldAutoCollapseGpsPickerOnTap(window.innerWidth, gpsPickerUserAutoCollapseOverride);
+        if (autoCollapse) {
+            updateGpsPickerCoordFooterUI(`✅ เลือกพิกัด ${la.toFixed(6)}, ${lo.toFixed(6)} แล้ว กำลังย่อแผนที่...`);
+            gpsPickerAutoCollapseTimer = setTimeout(() => {
+                gpsPickerAutoCollapseTimer = null;
+                commitPeaGpsMapPickerSelection(la, lo, optionalLabel);
+            }, 220);
+        }
+    }
+
+    function commitPeaGpsMapPickerSelection(lat, lon, optionalPlaceHint = '') {
+        const la = Number(Number(lat).toFixed(6));
+        const lo = Number(Number(lon).toFixed(6));
+        if (!Number.isFinite(la) || !Number.isFinite(lo)) return;
+
+        gpsPickerLastSessionCoords = { lat: la, lon: lo };
+        const isTab1 = (gpsPickerActiveTabKey === 'tab1');
+        const inputEl = document.getElementById(isTab1 ? 'gpsInput' : 'gps');
+        const gpsUrl = formatPickedGpsUrl(la, lo);
+
+        if (inputEl && gpsUrl) {
+            inputEl.value = gpsUrl;
+        }
+
+        if (isTab1) {
+            updateMapPreviewTab1({ lat: la, lon: lo });
+            if (typeof saveFaultDraft === 'function') saveFaultDraft();
+        } else {
+            updateMapPreview({ lat: la, lon: lo });
+            if (typeof checkRepeatOutageHotspotInTab2Form === 'function') checkRepeatOutageHotspotInTab2Form();
+            if (typeof saveOutageDraft === 'function') saveOutageDraft();
+            if (optionalPlaceHint) {
+                handleAreaAutoFill(optionalPlaceHint);
+            } else {
+                fetchPlaceNameFromCoords(la, lo).then(pl => {
+                    if (pl) handleAreaAutoFill(pl);
+                }).catch(() => {});
+            }
+        }
+
+        if (inputEl) {
+            inputEl.dispatchEvent(new Event('input', { bubbles: true }));
+        }
+
+        closePeaGpsMapPicker();
+
+        const previewEl = document.getElementById(isTab1 ? 'mapPreviewContainerTab1' : 'mapPreviewContainer');
+        if (previewEl && typeof previewEl.scrollIntoView === 'function') {
+            setTimeout(() => {
+                try { previewEl.scrollIntoView({ behavior: 'smooth', block: 'nearest' }); } catch (e) {}
+            }, 60);
+        }
+        showToast(`📍 เลือกพิกัด ${la.toFixed(6)}, ${lo.toFixed(6)} เรียบร้อย`);
+    }
+
+    function ensureGpsMapPickerModalDom() {
+        ensureGpsMapPickerStyles();
+        let modal = document.getElementById('peaGpsMapPickerModal');
+        if (modal) return modal;
+
+        modal = document.createElement('div');
+        modal.id = 'peaGpsMapPickerModal';
+        modal.className = 'hidden';
+        modal.setAttribute('role', 'dialog');
+        modal.setAttribute('aria-modal', 'true');
+        modal.setAttribute('aria-label', 'เลือกพิกัด GPS จากแผนที่');
+        modal.addEventListener('click', ev => {
+            if (ev.target === modal) closePeaGpsMapPicker();
+        });
+
+        modal.innerHTML = `
+            <div class="pea-gps-picker-card">
+                <div class="bg-slate-900 text-white px-3.5 py-2.5 border-b border-slate-800 flex items-center justify-between gap-2 shrink-0">
+                    <div class="flex items-center gap-2 min-w-0">
+                        <span class="text-base shrink-0">🗺️</span>
+                        <div class="min-w-0">
+                            <div id="peaGpsPickerTitle" class="text-xs sm:text-sm font-bold truncate">เลือกพิกัดจุดเกิดเหตุบนแผนที่</div>
+                            <div class="text-[10px] text-slate-400 truncate">แตะบนแผนที่เพื่อปักหมุดพิกัด GPS หรือลากหมุดสีแดงเพื่อปรับจุด</div>
+                        </div>
+                    </div>
+                    <div class="flex items-center gap-1.5 shrink-0">
+                        <button type="button" id="peaGpsDesktopFsToggleBtn" class="pea-gps-desktop-fs-btn px-2.5 py-1 rounded-lg bg-slate-800 hover:bg-slate-700 border border-slate-700 text-[11px] font-semibold text-slate-200 cursor-pointer">⛶ เต็มจอ</button>
+                        <button type="button" id="peaGpsPickerCloseBtn" aria-label="ปิดหน้าต่างแผนที่เลือกพิกัด" class="px-2.5 py-1 rounded-lg bg-rose-600/90 hover:bg-rose-600 text-white text-xs font-bold cursor-pointer">✕ ปิด</button>
+                    </div>
+                </div>
+
+                <div class="bg-slate-900/95 px-3 py-2 border-b border-slate-800 space-y-2 shrink-0 relative">
+                    <div class="flex items-center gap-1.5">
+                        <input type="text" id="peaGpsPickerSearchInput" autocomplete="off" placeholder="ค้นหาหมู่บ้าน ถนน สถานที่ หมุดอุปกรณ์ หรือวางพิกัด..." class="flex-1 min-w-0 px-3 py-1.5 text-xs bg-white text-slate-900 rounded-lg border border-slate-300">
+                        <button type="button" id="peaGpsPickerSearchBtn" class="px-3 py-1.5 rounded-lg bg-indigo-600 hover:bg-indigo-500 text-white text-xs font-bold shrink-0 cursor-pointer">🔍 ค้นหา</button>
+                    </div>
+                    <div id="peaGpsPickerSearchDropdown" class="hidden absolute left-3 right-3 top-11 z-[1100] bg-white border border-slate-200 rounded-xl shadow-2xl max-h-52 overflow-y-auto divide-y divide-slate-100 text-xs"></div>
+
+                    <div class="flex items-center justify-between gap-1.5 flex-wrap">
+                        <div class="flex items-center gap-1.5 flex-wrap">
+                            <button type="button" id="peaGpsLayerStreetBtn" class="px-2.5 py-1 rounded-lg text-[11px] font-bold bg-blue-600 text-white shadow cursor-pointer">🗺️ แผนที่ถนน</button>
+                            <button type="button" id="peaGpsLayerHybridBtn" class="px-2.5 py-1 rounded-lg text-[11px] font-semibold bg-slate-800 text-slate-200 border border-slate-700 hover:bg-slate-700 cursor-pointer">🛰️ ดาวเทียม</button>
+                            <button type="button" id="peaGpsLayerScadaBtn" class="px-2.5 py-1 rounded-lg text-[11px] font-bold bg-amber-500/20 text-amber-300 border border-amber-400/50 cursor-pointer">⚡ หมุดอุปกรณ์</button>
+                        </div>
+                        <button type="button" id="peaGpsLocateMeBtn" class="px-2.5 py-1 rounded-lg text-[11px] font-bold bg-sky-500/20 hover:bg-sky-500/30 text-sky-300 border border-sky-400/50 cursor-pointer">🎯 พิกัดฉัน</button>
+                    </div>
+                </div>
+
+                <div id="peaGpsPickerLeafletMap" data-testid="pea-gps-picker-map"></div>
+
+                <div class="bg-slate-900 text-white px-3.5 py-2.5 border-t border-slate-800 flex flex-wrap items-center justify-between gap-2 shrink-0">
+                    <div id="peaGpsPickerCoordReadout" class="text-xs font-semibold text-emerald-300 truncate min-w-0 flex-1">👆 แตะจุดเกิดเหตุบนแผนที่เพื่อปักหมุดพิกัด GPS</div>
+                    <div class="flex items-center gap-2 shrink-0 ml-auto">
+                        <button type="button" id="peaGpsPickerAutoCollapseBtn" class="px-2.5 py-1 rounded-lg text-[11px] font-bold bg-emerald-500/20 text-emerald-300 border border-emerald-400/50 cursor-pointer whitespace-nowrap">⚡ แตะจุดแล้วย่อทันที: เปิด</button>
+                        <button type="button" id="peaGpsPickerConfirmBtn" class="px-3.5 py-1.5 rounded-xl bg-emerald-600 hover:bg-emerald-500 text-white text-xs sm:text-sm font-bold shadow-lg cursor-pointer whitespace-nowrap">✅ ใช้พิกัดนี้</button>
+                    </div>
+                </div>
+            </div>
+        `;
+        document.body.appendChild(modal);
+
+        modal.querySelector('#peaGpsPickerCloseBtn')?.addEventListener('click', () => closePeaGpsMapPicker());
+        modal.querySelector('#peaGpsDesktopFsToggleBtn')?.addEventListener('click', () => {
+            gpsPickerDesktopFullscreen = !gpsPickerDesktopFullscreen;
+            modal.classList.toggle('is-desktop-fs', gpsPickerDesktopFullscreen);
+            const fsBtn = document.getElementById('peaGpsDesktopFsToggleBtn');
+            if (fsBtn) fsBtn.textContent = gpsPickerDesktopFullscreen ? '🗗 ย่อหน้าต่าง' : '⛶ เต็มจอ';
+            setTimeout(() => gpsPickerMapInstance?.invalidateSize(), 60);
+        });
+
+        modal.querySelector('#peaGpsPickerAutoCollapseBtn')?.addEventListener('click', () => {
+            const cur = shouldAutoCollapseGpsPickerOnTap(window.innerWidth, gpsPickerUserAutoCollapseOverride);
+            gpsPickerUserAutoCollapseOverride = !cur;
+            updateGpsPickerAutoCollapseBtnUI();
+        });
+
+        modal.querySelector('#peaGpsLayerStreetBtn')?.addEventListener('click', () => setGpsPickerBaseLayer('street'));
+        modal.querySelector('#peaGpsLayerHybridBtn')?.addEventListener('click', () => setGpsPickerBaseLayer('hybrid'));
+        modal.querySelector('#peaGpsLayerScadaBtn')?.addEventListener('click', () => {
+            gpsPickerShowScadaPins = !gpsPickerShowScadaPins;
+            updateGpsPickerLayerBtnsUI();
+            renderScadaPinsOnGpsPickerMap();
+        });
+
+        modal.querySelector('#peaGpsLocateMeBtn')?.addEventListener('click', () => {
+            if (!navigator.geolocation) {
+                showToast('⚠️ เบราว์เซอร์นี้ไม่รองรับการดึงพิกัด GPS ปัจจุบัน');
+                return;
+            }
+            updateGpsPickerCoordFooterUI('📡 กำลังค้นหาพิกัด GPS ปัจจุบันของคุณ...');
+            navigator.geolocation.getCurrentPosition(
+                pos => {
+                    const la = Number(pos.coords.latitude.toFixed(6));
+                    const lo = Number(pos.coords.longitude.toFixed(6));
+                    placeOrMoveGpsPickerPin(la, lo, true, 17);
+                },
+                () => {
+                    updateGpsPickerCoordFooterUI();
+                    showToast('⚠️ ไม่สามารถดึงพิกัดปัจจุบันได้ กรุณาเปิดสิทธิ์ Location');
+                },
+                { enableHighAccuracy: true, timeout: 10000, maximumAge: 15000 }
+            );
+        });
+
+        modal.querySelector('#peaGpsPickerConfirmBtn')?.addEventListener('click', () => {
+            if (gpsPickerSelectedCoords) {
+                commitPeaGpsMapPickerSelection(gpsPickerSelectedCoords.lat, gpsPickerSelectedCoords.lon);
+            } else if (gpsPickerMapInstance) {
+                const c = gpsPickerMapInstance.getCenter();
+                commitPeaGpsMapPickerSelection(c.lat, c.lng);
+            }
+        });
+
+        const searchInp = modal.querySelector('#peaGpsPickerSearchInput');
+        const searchBtn = modal.querySelector('#peaGpsPickerSearchBtn');
+        const searchDd = modal.querySelector('#peaGpsPickerSearchDropdown');
+
+        const renderSearchDropdownItems = items => {
+            if (!searchDd) return;
+            if (!items || !items.length) {
+                searchDd.innerHTML = `<div class="px-3 py-2.5 text-slate-500 text-center">ไม่พบสถานที่ที่ค้นหา</div>`;
+                searchDd.classList.remove('hidden');
+                return;
+            }
+            searchDd.innerHTML = items.map((it, idx) => `
+                <button type="button" data-gps-sidx="${idx}" class="w-full text-left px-3 py-2 hover:bg-blue-50 transition flex flex-col cursor-pointer">
+                    <span class="font-bold text-slate-800 truncate">${escapeHtmlStr(it.label)}</span>
+                    <span class="text-[10.5px] text-slate-500 truncate">${escapeHtmlStr(it.sub || '')}</span>
+                </button>
+            `).join('');
+            searchDd.classList.remove('hidden');
+            searchDd.querySelectorAll('[data-gps-sidx]').forEach(btn => {
+                btn.addEventListener('click', () => {
+                    const picked = items[Number(btn.getAttribute('data-gps-sidx'))];
+                    if (!picked) return;
+                    searchDd.classList.add('hidden');
+                    placeOrMoveGpsPickerPin(picked.lat, picked.lon, true, 17);
+                });
+            });
+        };
+
+        const runPickerPlaceSearch = async (includeRemote = false) => {
+            const q = String(searchInp?.value || '').trim();
+            if (!q) {
+                searchDd?.classList.add('hidden');
+                return;
+            }
+            const localItems = searchLocalPickerPlaces(q, getActiveBranchSavedPinsForPicker(), targetTambonCoordinates);
+            if (!includeRemote) {
+                if (localItems.length > 0) renderSearchDropdownItems(localItems);
+                else searchDd?.classList.add('hidden');
+                return;
+            }
+            if (localItems.length === 1 && localItems[0].source === 'coord') {
+                searchDd?.classList.add('hidden');
+                placeOrMoveGpsPickerPin(localItems[0].lat, localItems[0].lon, true, 17);
+                return;
+            }
+            try {
+                const res = await fetch(`https://nominatim.openstreetmap.org/search?format=json&limit=6&countrycodes=th&accept-language=th&q=${encodeURIComponent(q)}`);
+                const remoteJson = res.ok ? await res.json() : [];
+                const remoteItems = (Array.isArray(remoteJson) ? remoteJson : []).map(r => ({
+                    label: `📍 ${(r.display_name || '').split(',')[0] || q}`,
+                    sub: r.display_name || '',
+                    lat: Number(parseFloat(r.lat).toFixed(6)),
+                    lon: Number(parseFloat(r.lon).toFixed(6)),
+                    source: 'nominatim'
+                })).filter(r => Number.isFinite(r.lat) && Number.isFinite(r.lon));
+                renderSearchDropdownItems([...localItems, ...remoteItems].slice(0, 10));
+            } catch (e) {
+                renderSearchDropdownItems(localItems);
+            }
+        };
+
+        searchInp?.addEventListener('input', () => runPickerPlaceSearch(false));
+        searchInp?.addEventListener('keydown', ev => {
+            if (ev.key === 'Enter') {
+                ev.preventDefault();
+                runPickerPlaceSearch(true);
+            }
+        });
+        searchBtn?.addEventListener('click', () => runPickerPlaceSearch(true));
+
+        return modal;
+    }
+
+    function setGpsPickerBaseLayer(mode) {
+        gpsPickerActiveLayerMode = mode === 'hybrid' ? 'hybrid' : 'street';
+        updateGpsPickerLayerBtnsUI();
+        if (!gpsPickerMapInstance) return;
+        if (gpsPickerStreetLayer && gpsPickerMapInstance.hasLayer(gpsPickerStreetLayer)) gpsPickerMapInstance.removeLayer(gpsPickerStreetLayer);
+        if (gpsPickerHybridLayer && gpsPickerMapInstance.hasLayer(gpsPickerHybridLayer)) gpsPickerMapInstance.removeLayer(gpsPickerHybridLayer);
+        if (gpsPickerOsmLayer && gpsPickerMapInstance.hasLayer(gpsPickerOsmLayer)) gpsPickerMapInstance.removeLayer(gpsPickerOsmLayer);
+
+        if (gpsPickerActiveLayerMode === 'hybrid' && gpsPickerHybridLayer) {
+            gpsPickerHybridLayer.addTo(gpsPickerMapInstance);
+        } else if (gpsPickerStreetLayer) {
+            gpsPickerStreetLayer.addTo(gpsPickerMapInstance);
+        } else if (gpsPickerOsmLayer) {
+            gpsPickerOsmLayer.addTo(gpsPickerMapInstance);
+        }
+    }
+
+    async function openPeaGpsMapPicker(tabKey = 'tab2') {
+        if (!guardNotViewer()) return;
+        gpsPickerActiveTabKey = tabKey === 'tab1' ? 'tab1' : 'tab2';
+        const isTab1 = (gpsPickerActiveTabKey === 'tab1');
+        const modal = ensureGpsMapPickerModalDom();
+
+        const titleEl = document.getElementById('peaGpsPickerTitle');
+        if (titleEl) {
+            titleEl.textContent = isTab1
+                ? 'เลือกพิกัด GPS บนแผนที่ (รายงานเหตุ TR/TL)'
+                : 'เลือกพิกัด GPS บนแผนที่ (รับแจ้งไฟฟ้าขัดข้อง)';
+        }
+
+        const searchInp = document.getElementById('peaGpsPickerSearchInput');
+        if (searchInp) searchInp.value = '';
+        document.getElementById('peaGpsPickerSearchDropdown')?.classList.add('hidden');
+
+        updateGpsPickerAutoCollapseBtnUI();
+        updateGpsPickerLayerBtnsUI();
+        modal.classList.remove('hidden');
+
+        if (!gpsPickerHistoryPushed && window.history && typeof window.history.pushState === 'function') {
+            try {
+                window.history.pushState({ peaGpsMapPicker: true }, '');
+                gpsPickerHistoryPushed = true;
+            } catch (e) {}
+        }
+
+        const rawVal = String(document.getElementById(isTab1 ? 'gpsInput' : 'gps')?.value || '').trim();
+        let resolvedRaw = rawVal;
+        if (rawVal && !extractCoordsFromInput(rawVal) && typeof resolveGoogleShortLinkUniversal === 'function') {
+            try {
+                const shortCoords = await resolveGoogleShortLinkUniversal(rawVal);
+                if (shortCoords?.lat && shortCoords?.lon) {
+                    resolvedRaw = `${shortCoords.lat},${shortCoords.lon}`;
+                }
+            } catch (e) {}
+        }
+
+        const leafletOk = await ensureMainGpsPickerLeaflet();
+        if (!leafletOk || typeof window.L === 'undefined') {
+            showToast('⚠️ โหลดแผนที่ไม่สำเร็จ กรุณาตรวจสอบอินเทอร์เน็ต');
+            return;
+        }
+
+        const activeBranch = normGrp(
+            isCurrentUserAdmin()
+                ? (Core.rawStorageGet('elec_app_current_group') || 'กฟส.บึง')
+                : (getCurrentUserGroup() || 'กฟส.บึง')
+        ) || 'กฟส.บึง';
+        const branchPins = getActiveBranchSavedPinsForPicker();
+        const initial = resolveInitialGpsPickerCenter({
+            rawInput: resolvedRaw,
+            tabKey: gpsPickerActiveTabKey,
+            tambonVal: document.getElementById('tambonSelect')?.value || '',
+            tambonCoordsMap: targetTambonCoordinates,
+            deviceCode: document.getElementById('deviceInput')?.value || '',
+            branchPins,
+            activeBranch,
+            lastPickedCoords: gpsPickerLastSessionCoords
+        });
+
+        if (!gpsPickerMapInstance) {
+            gpsPickerMapInstance = window.L.map('peaGpsPickerLeafletMap', {
+                zoomControl: true,
+                doubleClickZoom: false
+            }).setView([initial.lat, initial.lon], initial.zoom);
+
+            gpsPickerStreetLayer = window.L.tileLayer('https://mt1.google.com/vt/lyrs=m&x={x}&y={y}&z={z}', {
+                maxZoom: 20,
+                attribution: '© Google Maps'
+            });
+            gpsPickerHybridLayer = window.L.tileLayer('https://mt1.google.com/vt/lyrs=y&x={x}&y={y}&z={z}', {
+                maxZoom: 20,
+                attribution: '© Google Maps'
+            });
+            gpsPickerOsmLayer = window.L.tileLayer('https://{s}.tile.openstreetmap.org/{z}/{x}/{y}.png', {
+                maxZoom: 19,
+                attribution: '© OpenStreetMap'
+            });
+
+            let streetTileErrCount = 0;
+            gpsPickerStreetLayer.on('tileerror', () => {
+                streetTileErrCount++;
+                if (streetTileErrCount >= 4 && gpsPickerActiveLayerMode === 'street' && gpsPickerMapInstance && gpsPickerOsmLayer && !gpsPickerMapInstance.hasLayer(gpsPickerOsmLayer)) {
+                    gpsPickerMapInstance.removeLayer(gpsPickerStreetLayer);
+                    gpsPickerOsmLayer.addTo(gpsPickerMapInstance);
+                }
+            });
+
+            setGpsPickerBaseLayer(gpsPickerActiveLayerMode);
+
+            gpsPickerMapInstance.on('click', ev => {
+                document.getElementById('peaGpsPickerSearchDropdown')?.classList.add('hidden');
+                if (!ev?.latlng) return;
+                handleGpsPickerPointTap(ev.latlng.lat, ev.latlng.lng);
+            });
+
+            gpsPickerMapInstance.on('dblclick', ev => {
+                if (!ev?.latlng) return;
+                commitPeaGpsMapPickerSelection(ev.latlng.lat, ev.latlng.lng);
+            });
+
+            if (typeof ResizeObserver !== 'undefined') {
+                new ResizeObserver(() => {
+                    try { gpsPickerMapInstance?.invalidateSize({ pan: false }); } catch (e) {}
+                }).observe(gpsPickerMapInstance.getContainer());
+            }
+        } else {
+            gpsPickerMapInstance.setView([initial.lat, initial.lon], initial.zoom);
+        }
+
+        if (initial.hasInitialPin) {
+            placeOrMoveGpsPickerPin(initial.lat, initial.lon, false);
+        } else {
+            gpsPickerSelectedCoords = null;
+            if (gpsPickerPinMarker && gpsPickerMapInstance.hasLayer(gpsPickerPinMarker)) {
+                gpsPickerMapInstance.removeLayer(gpsPickerPinMarker);
+                gpsPickerPinMarker = null;
+            }
+            updateGpsPickerCoordFooterUI();
+        }
+
+        renderScadaPinsOnGpsPickerMap();
+        setTimeout(() => gpsPickerMapInstance?.invalidateSize(), 50);
+        setTimeout(() => gpsPickerMapInstance?.invalidateSize(), 220);
+    }
+
+    function closePeaGpsMapPicker(fromPopState = false) {
+        if (gpsPickerAutoCollapseTimer) {
+            clearTimeout(gpsPickerAutoCollapseTimer);
+            gpsPickerAutoCollapseTimer = null;
+        }
+        const modal = document.getElementById('peaGpsMapPickerModal');
+        if (modal) modal.classList.add('hidden');
+        document.getElementById('peaGpsPickerSearchDropdown')?.classList.add('hidden');
+
+        if (gpsPickerHistoryPushed) {
+            gpsPickerHistoryPushed = false;
+            if (!fromPopState && window.history && window.history.state && window.history.state.peaGpsMapPicker) {
+                try { window.history.back(); } catch (e) {}
+            }
+        }
+    }
+
+    window.addEventListener('popstate', () => {
+        const modal = document.getElementById('peaGpsMapPickerModal');
+        if (modal && !modal.classList.contains('hidden')) {
+            closePeaGpsMapPicker(true);
+        }
+    });
+
+    document.addEventListener('keydown', ev => {
+        if (ev.key === 'Escape') {
+            const modal = document.getElementById('peaGpsMapPickerModal');
+            if (modal && !modal.classList.contains('hidden')) {
+                ev.preventDefault();
+                closePeaGpsMapPicker();
+            }
+        }
+    });
 
     // ========================================================================
     // 8. สลับแท็บ, เปลี่ยนกะอัตโนมัติ (ผูกกะ 3 ช่วง 00.00-00.29 น.) & รันเลขงานตรงกันทุกเครื่อง
@@ -7002,7 +7834,19 @@
         openBackupModal, closeBackupModal, exportBackupJson, importBackupJson, restoreFromAutoBackup,
         quickCloseJobFromMainHistory, stopEquipNavFromMainPage, renderNavEtaBadgesInMainHistory, syncJobsWithFieldPage, pullFieldReportsFromCloud,
         openScadaCadImportModal, closeScadaCadImportModal, processScadaCadBatchImport, applyScadaSwitchGpsToTab1,
-        updateMapPreview, updateMapPreviewTab1, fetchPlaceNameFromCoords, handleAreaAutoFill, checkActiveAreaOutageClusterInTab2, saveFaultDraft, saveOutageDraft
+        updateMapPreview, updateMapPreviewTab1, openPeaGpsMapPicker, closePeaGpsMapPicker,
+        fetchPlaceNameFromCoords, handleAreaAutoFill, checkActiveAreaOutageClusterInTab2, saveFaultDraft, saveOutageDraft,
+        __peaMainGpsPickerTestHooks: {
+            formatPickedGpsUrl,
+            shouldAutoCollapseGpsPickerOnTap,
+            resolveInitialGpsPickerCenter,
+            searchLocalPickerPlaces,
+            extractCoordsFromInput,
+            commitPeaGpsMapPickerSelection: (lat, lon, tabKey) => {
+                if (tabKey) gpsPickerActiveTabKey = tabKey;
+                return commitPeaGpsMapPickerSelection(lat, lon);
+            }
+        }
     });
 
     let lastObservedResetMsMain = 0;

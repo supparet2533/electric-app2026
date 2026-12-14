@@ -9467,6 +9467,8 @@
     let userManualDockPos = loadSavedVoiceDockPos(); // { rightPx, bottomPx } จำตำแหน่งที่ผู้ใช้ลากวางถาวร
 
     const MODAL_CLEARANCE_SELECTORS = [
+        '#peaGpsMapPickerModal',
+        '#peaGlobalOmniboxModal',
         '#pmPlanFormModal',
         '#inspectModal',
         '#pmAlertPopupModal',

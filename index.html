@@ -15,10 +15,10 @@
     <meta name="application-name" content="ระบบงานไฟฟ้า">
     <meta name="theme-color" content="#1e3a8a">
 
-    <link id="favIconPng" rel="icon" type="image/png" sizes="192x192" href="./icon-main-192.png?v=280">
-    <link id="appleTouchIconPng" rel="apple-touch-icon" sizes="192x192" href="./icon-main-maskable-192.png?v=280">
-    <link id="webManifestLink" rel="manifest" href="./manifest-main.json?v=280">
-    <link rel="stylesheet" href="./pea-tailwind.css?v=280">
+    <link id="favIconPng" rel="icon" type="image/png" sizes="192x192" href="./icon-main-192.png?v=281">
+    <link id="appleTouchIconPng" rel="apple-touch-icon" sizes="192x192" href="./icon-main-maskable-192.png?v=281">
+    <link id="webManifestLink" rel="manifest" href="./manifest-main.json?v=281">
+    <link rel="stylesheet" href="./pea-tailwind.css?v=281">
     <link href="https://fonts.googleapis.com/css2?family=Prompt:wght@300;400;500;600;700&display=swap" rel="stylesheet">
 
     <style>
@@ -117,6 +117,7 @@
         #leftBrowserBookmarksBar { touch-action: pan-x; -webkit-overflow-scrolling: touch; }
 
         @media (max-width: 1023px) {
+            #mainAppContent { padding-left: 0 !important; }
             #historyListFault, #historyListOutage { max-height: none !important; overflow-y: visible !important; }
             #leftBrowserDock:not(.mobile-force-open) { display: none !important; }
             #leftBrowserDock.mobile-force-open { width: 100vw !important; z-index: 900 !important; padding-bottom: 3.75rem !important; }
@@ -593,10 +594,19 @@
                     </div>
 
                     <div data-id="gps">
-                        <label class="drag-handle flex items-center gap-2 text-sm font-semibold text-slate-700 mb-1 cursor-move"><span class="text-slate-400 text-lg leading-none">≡</span> <span>📍 พิกัด GPS</span></label>
+                        <div class="flex items-center justify-between gap-2 mb-1.5">
+                            <label for="gpsInput" class="drag-handle flex items-center gap-2 text-sm font-semibold text-slate-700 cursor-move"><span class="text-slate-400 text-lg leading-none">≡</span> <span>📍 พิกัด GPS</span></label>
+                            <button type="button" id="openGpsPickerTab1Btn" onclick="openPeaGpsMapPicker('tab1')" aria-label="เลือกพิกัด GPS ในแผนที่ (TR/TL)" class="text-xs bg-blue-50 hover:bg-blue-100 text-blue-700 border border-blue-200 px-2.5 py-1 rounded-lg font-bold shadow-sm transition flex items-center gap-1 shrink-0 cursor-pointer">🗺️ เลือกพิกัดในแมป</button>
+                        </div>
                         <input type="text" id="gpsInput" class="w-full px-4 py-2" placeholder="วางพิกัด Lat, Long หรือลิงก์ Google Maps / maps.app.goo.gl">
                         <div id="mapPreviewContainerTab1" class="hidden mt-2.5 rounded-xl overflow-hidden border border-slate-300 shadow-sm bg-slate-100">
-                            <div class="bg-slate-800 text-white text-[11px] px-3 py-1.5 flex justify-between items-center"><span id="mapCoordLabelTab1" class="font-medium truncate">📍 แผนที่จุดเกิดเหตุ</span><a id="mapExternalLinkTab1" href="#" target="_blank" rel="noopener noreferrer" class="text-blue-300 hover:text-white underline ml-2">เปิดแอป Maps ↗</a></div>
+                            <div class="bg-slate-800 text-white text-[11px] px-3 py-1.5 flex justify-between items-center gap-2">
+                                <span id="mapCoordLabelTab1" class="font-medium truncate">📍 แผนที่จุดเกิดเหตุ</span>
+                                <div class="flex items-center gap-2.5 shrink-0">
+                                    <button type="button" onclick="openPeaGpsMapPicker('tab1')" class="text-emerald-300 hover:text-white font-semibold underline cursor-pointer">🗺️ เลือกจุดใหม่</button>
+                                    <a id="mapExternalLinkTab1" href="#" target="_blank" rel="noopener noreferrer" class="text-blue-300 hover:text-white underline">เปิดแอป Maps ↗</a>
+                                </div>
+                            </div>
                             <iframe id="googleMapIframeTab1" class="w-full h-56 border-0" allowfullscreen referrerpolicy="no-referrer-when-downgrade"></iframe>
                         </div>
                     </div>
@@ -708,10 +718,19 @@
                     </div>
 
                     <div data-id="gps2">
-                        <label class="drag-handle flex items-center gap-2 text-sm font-semibold text-slate-700 mb-1 cursor-move"><span class="text-slate-400 text-lg leading-none">≡</span> <span>📌 พิกัด (GPS Link):</span></label>
+                        <div class="flex items-center justify-between gap-2 mb-1.5">
+                            <label for="gps" class="drag-handle flex items-center gap-2 text-sm font-semibold text-slate-700 cursor-move"><span class="text-slate-400 text-lg leading-none">≡</span> <span>📌 พิกัด (GPS Link):</span></label>
+                            <button type="button" id="openGpsPickerTab2Btn" onclick="openPeaGpsMapPicker('tab2')" aria-label="เลือกพิกัด GPS ในแผนที่ (รับแจ้ง)" class="text-xs bg-blue-50 hover:bg-blue-100 text-blue-700 border border-blue-200 px-2.5 py-1 rounded-lg font-bold shadow-sm transition flex items-center gap-1 shrink-0 cursor-pointer">🗺️ เลือกพิกัดในแมป</button>
+                        </div>
                         <input type="text" id="gps" class="w-full px-4 py-2 text-sm" placeholder="วางพิกัด หรือลิงก์ Google Maps / maps.app.goo.gl">
                         <div id="mapPreviewContainer" class="hidden mt-2.5 rounded-xl overflow-hidden border border-slate-300 shadow-sm bg-slate-100">
-                            <div class="bg-slate-800 text-white text-[11px] px-3 py-1.5 flex justify-between items-center"><span id="mapCoordLabel" class="font-medium truncate">📍 แผนที่จุดเกิดเหตุ</span><a id="mapExternalLink" href="#" target="_blank" rel="noopener noreferrer" class="text-blue-300 hover:text-white underline ml-2">เปิดแอป Maps ↗</a></div>
+                            <div class="bg-slate-800 text-white text-[11px] px-3 py-1.5 flex justify-between items-center gap-2">
+                                <span id="mapCoordLabel" class="font-medium truncate">📍 แผนที่จุดเกิดเหตุ</span>
+                                <div class="flex items-center gap-2.5 shrink-0">
+                                    <button type="button" onclick="openPeaGpsMapPicker('tab2')" class="text-emerald-300 hover:text-white font-semibold underline cursor-pointer">🗺️ เลือกจุดใหม่</button>
+                                    <a id="mapExternalLink" href="#" target="_blank" rel="noopener noreferrer" class="text-blue-300 hover:text-white underline">เปิดแอป Maps ↗</a>
+                                </div>
+                            </div>
                             <iframe id="googleMapIframe" class="w-full h-56 border-0" allowfullscreen referrerpolicy="no-referrer-when-downgrade"></iframe>
                         </div>
                     </div>
@@ -934,15 +953,15 @@
     <!-- 📦 โหลด MQTT, IndexedDB Engine และโมดูลระบบตามลำดับ (สำหรับหน้าหลัก index.html) -->
     <script src="https://cdn.jsdelivr.net/npm/mqtt@5.3.4/dist/mqtt.min.js" onerror="var s=document.createElement('script');s.src='https://unpkg.com/mqtt@5.3.4/dist/mqtt.min.js';s.onload=function(){window.dispatchEvent(new Event('online'));};document.head.appendChild(s);"></script>
     <script src="https://cdn.jsdelivr.net/npm/sortablejs@1.15.6/Sortable.min.js" onerror="var s=document.createElement('script');s.src='https://unpkg.com/sortablejs@1.15.6/Sortable.min.js';s.onload=function(){if(window.__peaInitSortable)window.__peaInitSortable();};document.head.appendChild(s);"></script>
-    <script src="pea-config.js?v=280"></script>
-    <script src="pea-idb-store.js?v=280"></script>
-    <script src="shared-core.js?v=280"></script>
-    <script src="node-balancer.js?v=280"></script>
-    <script src="main-app.js?v=280"></script>
-    <script src="duty-roster.js?v=280"></script>
-    <script src="pea-lazy-modules.js?v=280"></script>
-    <script src="pm-push.js?v=280"></script>
-    <script src="pea-live-voice-loader.js?v=280"></script>
+    <script src="pea-config.js?v=281"></script>
+    <script src="pea-idb-store.js?v=281"></script>
+    <script src="shared-core.js?v=281"></script>
+    <script src="node-balancer.js?v=281"></script>
+    <script src="main-app.js?v=281"></script>
+    <script src="duty-roster.js?v=281"></script>
+    <script src="pea-lazy-modules.js?v=281"></script>
+    <script src="pm-push.js?v=281"></script>
+    <script src="pea-live-voice-loader.js?v=281"></script>
 
     <!-- 🛡️ ระบบเฟดปิดหน้าเปิดตัวสายฟ้าสีทองอัตโนมัติ + ป้องกันลูกกลิ้งเมาส์เพี้ยน + ลงทะเบียน SW -->
     <script>
@@ -1036,7 +1055,7 @@
                         if (!hadSwController || isSwReloading) return;
                         const tag = (document.activeElement && document.activeElement.tagName) || '';
                         const hasOpenModalOrDock = Boolean(document.querySelector(
-                            '#leftBrowserDock:not(.hidden), #stationModal:not(.hidden), #issueModal:not(.hidden), #tambonModal:not(.hidden), #apiKeyModal:not(.hidden), #meterLinkModal:not(.hidden), #backupModal:not(.hidden), #caModal:not(.hidden), #stripWordsModal:not(.hidden), #scadaCadImportModal:not(.hidden), #userManageModal:not(.hidden), #onlineUsersModal:not(.hidden), #pmCalendarModal:not(.hidden), #pmPlanFormModal:not(.hidden), #pmSimReturnFloatingBar:not(.hidden), #pmFallbackPromptModal:not(.hidden), #pmAlertPopupModal:not(.hidden), #pmPublicAnnounceModal:not(.hidden), #pmLiveRadarStatusModal:not(.hidden), #pmLineSummaryModal:not(.hidden), #pmLineShareReadyModal:not(.hidden), #pmAiKeyConfigModal:not(.hidden), #pmPhotoLightboxModal:not(.hidden), #peaLivePublicRadarModal:not(.hidden), #peaVoiceSubToolModal:not(.hidden), #peaVoiceExpandedCard:not(.hidden), #peaVoiceMiniStopBtn:not(.hidden), #peaVoiceScreenSharePreviewWrap:not(.hidden), #peaGroupCallModal:not(.hidden), #peaGroupCallFloatingBar:not(.hidden), #peaGroupCallRingBanner:not(.hidden), #peaGridSafetyModal:not(.hidden), #peaCriticalImpactAlertModal:not(.hidden), #peaSafetyMapPickBanner, #peaKytModal:not(.hidden), #peaDutyRosterModal:not(.hidden), #peaGasStudioModal:not(.hidden), #peaGasConfirmModal:not(.hidden), #peaScadaEngAuditModal:not(.hidden), #peaLinePatrolModal:not(.hidden), #peaShiftHandoverModal:not(.hidden), #peaPatrolMapPickBanner'
+                            '#peaGpsMapPickerModal:not(.hidden), #peaGlobalOmniboxModal:not(.hidden), #leftBrowserDock:not(.hidden), #stationModal:not(.hidden), #issueModal:not(.hidden), #tambonModal:not(.hidden), #apiKeyModal:not(.hidden), #meterLinkModal:not(.hidden), #backupModal:not(.hidden), #caModal:not(.hidden), #stripWordsModal:not(.hidden), #scadaCadImportModal:not(.hidden), #userManageModal:not(.hidden), #onlineUsersModal:not(.hidden), #pmCalendarModal:not(.hidden), #pmPlanFormModal:not(.hidden), #pmSimReturnFloatingBar:not(.hidden), #pmFallbackPromptModal:not(.hidden), #pmAlertPopupModal:not(.hidden), #pmPublicAnnounceModal:not(.hidden), #pmLiveRadarStatusModal:not(.hidden), #pmLineSummaryModal:not(.hidden), #pmLineShareReadyModal:not(.hidden), #pmAiKeyConfigModal:not(.hidden), #pmPhotoLightboxModal:not(.hidden), #peaLivePublicRadarModal:not(.hidden), #peaVoiceSubToolModal:not(.hidden), #peaVoiceExpandedCard:not(.hidden), #peaVoiceMiniStopBtn:not(.hidden), #peaVoiceScreenSharePreviewWrap:not(.hidden), #peaGroupCallModal:not(.hidden), #peaGroupCallFloatingBar:not(.hidden), #peaGroupCallRingBanner:not(.hidden), #peaGridSafetyModal:not(.hidden), #peaCriticalImpactAlertModal:not(.hidden), #peaSafetyMapPickBanner, #peaKytModal:not(.hidden), #peaDutyRosterModal:not(.hidden), #peaGasStudioModal:not(.hidden), #peaGasConfirmModal:not(.hidden), #peaScadaEngAuditModal:not(.hidden), #peaLinePatrolModal:not(.hidden), #peaShiftHandoverModal:not(.hidden), #peaPatrolMapPickBanner'
                         )) || Boolean(window.__peaGroupCallState && (window.__peaGroupCallState.isOnline || window.__peaGroupCallState.inCall || window.__peaGroupCallState.isJoiningCall || window.__peaGroupCallState.isRinging));
                         const hasUnsavedFormDraft = [
                             'currA', 'currB', 'currC', 'currG', 'tab1QuickFaultAmpInput', 'tab1QuickFaultKmInput',

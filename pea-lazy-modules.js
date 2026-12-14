@@ -13,7 +13,7 @@
     const pathLower = String(window.location?.pathname || '').toLowerCase();
     if (/(?:outage-map|meter-form|tx-load-form)\.html$/i.test(pathLower)) return;
 
-    const ASSET_VER = 'v=280';
+    const ASSET_VER = 'v=281';
     const PM_CALENDAR_SCRIPT_URL = `pm-calendar.js?${ASSET_VER}`;
     const GROUP_CALL_SCRIPT_URL = `pea-group-call.js?${ASSET_VER}`;
     const APPS_SCRIPT_STUDIO_URL = `apps-script-sync.js?${ASSET_VER}`;
