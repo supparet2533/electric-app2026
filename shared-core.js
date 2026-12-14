@@ -5037,7 +5037,7 @@
 })();
 
 // ============================================================================
-// 🔍 Global Quick Search Omnibox (Ctrl+K / ปุ่มค้นหารวมทุกโมดูล) — v278
+// 🔍 Global Quick Search Omnibox (Ctrl+K / ปุ่มค้นหารวมทุกโมดูล) — v280
 // ค้นหาข้ามใบงาน (เลขงาน/CA/เบอร์โทร/พื้นที่), หมุดอุปกรณ์ SCADA, ประวัติวัดโหลดหม้อแปลง และแผนงาน PM
 // ============================================================================
 (function initPeaGlobalOmniboxSearch() {
@@ -5047,6 +5047,26 @@
 
     let currentResults = [];
     let activeFilter = 'all';
+
+    function sortOmniboxPmCandidates(pmItems) {
+        if (!Array.isArray(pmItems)) return [];
+        return pmItems.slice().sort((a, b) => {
+            const doneA = Boolean(a && a.isPmDone);
+            const doneB = Boolean(b && b.isPmDone);
+            if (doneA !== doneB) return doneA ? 1 : -1;
+            const dateA = String(a?.pmDate || '').trim();
+            const dateB = String(b?.pmDate || '').trim();
+            if (Boolean(dateA) !== Boolean(dateB)) return dateA ? -1 : 1;
+            if (!doneA) {
+                const cmpAsc = dateA.localeCompare(dateB);
+                if (cmpAsc !== 0) return cmpAsc;
+            } else {
+                const cmpDesc = dateB.localeCompare(dateA);
+                if (cmpDesc !== 0) return cmpDesc;
+            }
+            return String(a?.pmTimeSlot || '').localeCompare(String(b?.pmTimeSlot || ''));
+        });
+    }
 
     function escOmniHtml(val) {
         return String(val ?? '')
@@ -5331,26 +5351,35 @@
             try {
                 const pmRaw = JSON.parse(localStorage.getItem('elec_pm_calendar_plans_v1') || '[]');
                 const pmArr = Array.isArray(pmRaw) ? pmRaw : Object.values(pmRaw?.pmPlansMap || {});
+                const pmCandidates = [];
                 pmArr.forEach((pm) => {
                     if (!pm || pm.pmDeleted) return;
                     if (!matchesBranch(pm.ownerGroup || pm.group, ctx)) return;
                     const hay = `${pm.title || ''} ${pm.detail || ''} ${pm.date || ''} ${pm.inspector || ''} ${pm.category || ''}`;
                     if (!matchTokens(hay)) return;
-                    const isDone = String(pm.status || '').toLowerCase() === 'done';
-                    results.push({
+                    const isDone = String(pm.status || '').trim().toLowerCase() === 'done' || Boolean(pm.done);
+                    const timeSlotStr = String(pm.timeSlot || '09.00-16.00').trim() || '09.00-16.00';
+                    pmCandidates.push({
                         cat: 'pm',
+                        isPmDone: isDone,
                         badge: isDone ? '✅ แผน PM (เสร็จแล้ว)' : '🗓️ แผนงาน PM',
                         badgeCls: isDone ? 'bg-emerald-100 text-emerald-800' : 'bg-purple-100 text-purple-800',
                         title: pm.title || 'แผนงานบำรุงรักษา',
-                        sub: `📅 ${pm.date || '-'} (${pm.timeSlot || '09.00-16.00'}) ${pm.detail ? `• ${String(pm.detail).slice(0, 70)}` : ''}`,
-                        pmDate: pm.date || '',
+                        sub: `📅 ${pm.date || '-'} (${timeSlotStr}) ${pm.detail ? `• ${String(pm.detail).slice(0, 70)}` : ''}`,
+                        pmDate: String(pm.date || '').trim(),
+                        pmTimeSlot: timeSlotStr,
                         pmId: pm.id || ''
                     });
                 });
+                results.push(...sortOmniboxPmCandidates(pmCandidates));
             } catch (e) {}
         }
 
-        return results.slice(0, 45);
+        // บังคับให้ "แผน PM (เสร็จแล้ว)" อยู่ด้านล่างสุดเสมอในทุกโหมดตัวกรองและทุกคำค้นหา (Stable Sort)
+        results.sort((a, b) => ((a?.cat === 'pm' && a?.isPmDone) ? 1 : 0) - ((b?.cat === 'pm' && b?.isPmDone) ? 1 : 0));
+
+        const maxItems = activeFilter === 'pm' ? 300 : 45;
+        return results.slice(0, maxItems);
     }
 
     function renderOmniboxResults() {
@@ -5506,5 +5535,17 @@
 
     window.openPeaGlobalOmnibox = openPeaGlobalOmnibox;
     window.closePeaGlobalOmnibox = closePeaGlobalOmnibox;
+    window.__peaOmniboxTestHooks = {
+        sortOmniboxPmCandidates,
+        collectOmniboxCandidates: (queryStr, filterCat) => {
+            const prevFilter = activeFilter;
+            if (filterCat) activeFilter = filterCat;
+            try {
+                return collectOmniboxCandidates(queryStr);
+            } finally {
+                activeFilter = prevFilter;
+            }
+        }
+    };
 })();
-// ==================== จบไฟล์ shared-core.js (v278) ====================
+// ==================== จบไฟล์ shared-core.js (v280) ====================
