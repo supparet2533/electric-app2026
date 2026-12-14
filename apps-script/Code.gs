@@ -2658,6 +2658,33 @@ function doGet(e) {
     const reqAction = cleanGroupParam_(e && e.parameter ? e.parameter.action : '');
 
 
+    // ⚡ Fast-Exit ตรวจสุขภาพโหนดและความพร้อมระบบ Web Push (Cluster Health Check) โดยไม่เปิดเผยคีย์ลับ
+    if (reqAction === 'verifyPushReady') {
+      let pushReady = false;
+      try {
+        const cache = CacheService.getScriptCache();
+        const cachedFlag = cache.get('PEA_PUSH_READY_FLAG_V1');
+        if (cachedFlag !== null) {
+          pushReady = (cachedFlag === '1');
+        } else if (typeof getFcmAccessToken_ === 'function') {
+          const rawSa = String(PropertiesService.getScriptProperties().getProperty('FIREBASE_SERVICE_ACCOUNT_JSON') || '').trim();
+          if (rawSa && rawSa.indexOf('"project_id"') !== -1 && rawSa.indexOf('"private_key"') !== -1 && rawSa.indexOf('"client_email"') !== -1) {
+            pushReady = true;
+          }
+          cache.put('PEA_PUSH_READY_FLAG_V1', pushReady ? '1' : '0', 120);
+        }
+      } catch (ePushChk) {}
+      return buildJsonResponse_({
+        status: 'success',
+        ok: true,
+        pushReady: pushReady,
+        nodeMode: isWorkerNode_() ? 'worker' : 'master',
+        version: 'v279',
+        serverTime: new Date().toISOString()
+      });
+    }
+
+
     // ⚡ Fast-Exit สำหรับหน้าแมพเรดาร์แจ้งดับไฟประชาชน (รองรับ Multi-Node Proxy)
     if (reqAction === 'getPublicOutages') {
       const pubGrp = normalizePeaGroupNameServer_(cleanGroupParam_(e && e.parameter ? e.parameter.group : '')) || 'กฟส.บึง';
@@ -8410,7 +8437,7 @@ function handleGetPublicOutagesFast_(e) {
     const cleanRt = mRt ? (('0' + mRt[1]).slice(-2) + '.' + mRt[2]) : '';
 
 
-    publicPlans.push({
+    const outPlanObj = {
       id: String(p.id || pid),
       date: dateStr,
       timeSlot: String(p.timeSlot || '09.00-16.00'),
@@ -8420,7 +8447,13 @@ function handleGetPublicOutagesFast_(e) {
       title: publicCauseTitle.substring(0, 200),
       detail: publicPlacesDetail.substring(0, 900),
       zone: cleanZone
-    });
+    };
+    if (p.pls && typeof p.pls === 'object') {
+      outPlanObj.pls = p.pls;
+    } else if (isDonePlan) {
+      outPlanObj.pls = { s: 'restored', e: '', a: cleanRt, n: 'เจ้าหน้าที่แก้ไขและจ่ายกระแสไฟฟ้าคืนเรียบร้อยแล้ว' };
+    }
+    publicPlans.push(outPlanObj);
   });
 
 
@@ -8508,12 +8541,21 @@ function mergeMaterialCatalogShardServer_(oldEntry, incEntry, groupName) {
   ingestCustoms(incObj.customItems, incUpdMs);
 
   const mergedCustomItems = [];
+  const mergedTombstoneItems = [];
   Object.keys(customByCode).forEach(function(k) {
     const rec = customByCode[k];
     if (!rec._deleted && rec.name) {
       mergedCustomItems.push({ code: rec.code, name: rec.name, updatedAt: rec.updatedAt });
+    } else if (rec._deleted) {
+      mergedTombstoneItems.push({ code: rec.code, name: rec.name || '', updatedAt: rec.updatedAt, _deleted: true, _ms: rec._ms || 0 });
     }
   });
+  mergedTombstoneItems.sort(function(a, b) { return (b._ms || 0) - (a._ms || 0); });
+  const finalCustomItemsPayload = mergedCustomItems.slice(0, 250).concat(
+    mergedTombstoneItems.slice(0, 120).map(function(t) {
+      return { code: t.code, name: t.name, updatedAt: t.updatedAt, _deleted: true };
+    })
+  );
 
   const kitsById = {};
   const ingestKits = function(arr, parentMs) {
@@ -8522,20 +8564,40 @@ function mergeMaterialCatalogShardServer_(oldEntry, incEntry, groupName) {
       const kit = arr[i];
       if (!kit || typeof kit !== 'object' || !kit.id) continue;
       const kid = String(kit.id).trim();
+      const kKey = kid.toLowerCase();
       const kMs = parseTimestampMs_(kit.updatedAt) || parentMs || 0;
-      const ex = kitsById[kid];
+      const ex = kitsById[kKey];
       if (!ex || kMs >= ex._ms) {
-        kitsById[kid] = Object.assign({}, kit, { _ms: kMs });
+        kitsById[kKey] = Object.assign({}, kit, {
+          id: kid,
+          updatedAt: kit.updatedAt || new Date(kMs || Date.now()).toISOString(),
+          _deleted: Boolean(kit._deleted),
+          _ms: kMs
+        });
       }
     }
   };
   ingestKits(oldObj.customKits, oldUpdMs);
   ingestKits(incObj.customKits, incUpdMs);
-  const mergedKits = Object.keys(kitsById).map(function(kid) {
-    const copy = Object.assign({}, kitsById[kid]);
+  const activeKits = [];
+  const deletedKitTombstones = [];
+  Object.keys(kitsById).forEach(function(kKey) {
+    const copy = Object.assign({}, kitsById[kKey]);
+    const ms = copy._ms || 0;
     delete copy._ms;
-    return copy;
-  }).slice(0, 40);
+    if (copy._deleted) {
+      deletedKitTombstones.push({ id: copy.id, updatedAt: copy.updatedAt, _deleted: true, _ms: ms });
+    } else {
+      delete copy._deleted;
+      activeKits.push(copy);
+    }
+  });
+  deletedKitTombstones.sort(function(a, b) { return (b._ms || 0) - (a._ms || 0); });
+  const mergedKits = activeKits.slice(0, 40).concat(
+    deletedKitTombstones.slice(0, 40).map(function(t) {
+      return { id: t.id, updatedAt: t.updatedAt, _deleted: true };
+    })
+  );
 
   const primaryDel = incNewer ? incObj.deletedDefaultCodes : oldObj.deletedDefaultCodes;
   const deletedDefaultCodes = Array.isArray(primaryDel) ? primaryDel.slice(0, 100) : [];
@@ -8546,7 +8608,7 @@ function mergeMaterialCatalogShardServer_(oldEntry, incEntry, groupName) {
   const mergedPayload = {
     version: 2,
     updatedAt: bestIso,
-    customItems: mergedCustomItems.slice(0, 250),
+    customItems: finalCustomItemsPayload,
     deletedDefaultCodes: deletedDefaultCodes,
     customKits: mergedKits
   };
@@ -8814,4 +8876,4 @@ function buildPublicEmergencyOutageZonesServer_(targetGrp, stateObj, todayIso) {
     };
   });
 }
-// ==================== จบไฟล์ Code.gs (v6.9.6 Multi-Node 40 Offices + 500 Cap + v278) ====================
+// ==================== จบไฟล์ Code.gs (v6.9.7 Multi-Node 40 Offices + 500 Cap + v279) ====================
