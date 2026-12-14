@@ -13,7 +13,7 @@
     <meta property="og:locale" content="th_TH">
     <meta id="ogTitleMeta" property="og:title" content="📡 เรดาร์ตรวจสอบพื้นที่แผนดับไฟล่วงหน้า — กฟภ.">
     <meta id="ogDescMeta" property="og:description" content="แตะตรวจเช็กพิกัดบ้านของคุณด้วย GPS หรือพิมพ์ชื่อหมู่บ้าน/ซอย เพื่อดูขอบเขตและช่วงเวลาแผนดับไฟปฏิบัติงานล่วงหน้าบนแผนที่ดาวเทียม">
-    <meta property="og:image" content="./icon-main-512.png?v=277">
+    <meta property="og:image" content="./icon-main-512.png?v=278">
     <meta property="og:image:type" content="image/png">
     <meta property="og:image:width" content="512">
     <meta property="og:image:height" content="512">
@@ -21,10 +21,10 @@
     <meta name="twitter:card" content="summary">
     <meta id="twTitleMeta" name="twitter:title" content="📡 เรดาร์ตรวจสอบพื้นที่แผนดับไฟล่วงหน้า — กฟภ.">
     <meta name="twitter:description" content="แตะตรวจเช็กพิกัดบ้านของคุณด้วย GPS หรือพิมพ์ชื่อหมู่บ้าน/ซอย เพื่อดูขอบเขตและช่วงเวลาแผนดับไฟปฏิบัติงานล่วงหน้าบนแผนที่ดาวเทียม">
-    <meta name="twitter:image" content="./icon-main-512.png?v=277">
+    <meta name="twitter:image" content="./icon-main-512.png?v=278">
 
-    <link rel="icon" type="image/png" sizes="192x192" href="./icon-main-192.png?v=277">
-    <link rel="apple-touch-icon" sizes="192x192" href="./icon-main-maskable-192.png?v=277">
+    <link rel="icon" type="image/png" sizes="192x192" href="./icon-main-192.png?v=278">
+    <link rel="apple-touch-icon" sizes="192x192" href="./icon-main-maskable-192.png?v=278">
     <script type="application/ld+json">
     {
       "@context": "https://schema.org",
@@ -36,7 +36,7 @@
       "description": "ระบบแผนที่ดาวเทียมตรวจสอบพื้นที่แผนดับกระแสไฟฟ้าปฏิบัติงานล่วงหน้า เช็กพิกัดบ้านด้วย GPS และค้นหาชื่อหมู่บ้านหรือซอย"
     }
     </script>
-    <link rel="stylesheet" href="./pea-tailwind.css?v=277">
+    <link rel="stylesheet" href="./pea-tailwind.css?v=278">
     <link href="https://fonts.googleapis.com/css2?family=Prompt:wght@300;400;500;600;700;800&display=swap" rel="stylesheet">
     <link rel="stylesheet" href="https://cdn.jsdelivr.net/npm/leaflet@1.9.4/dist/leaflet.css" onerror="this.onerror=null;this.href='https://unpkg.com/leaflet@1.9.4/dist/leaflet.css';">
     <style>
@@ -150,8 +150,8 @@
         หมายเหตุ: เวลาจ่ายไฟอาจเร็วหรือช้ากว่ากำหนดขึ้นอยู่กับสภาพหน้างานและความปลอดภัยของระบบไฟฟ้า
     </footer>
 
-    <script src="pea-config.js?v=277"></script>
-    <script src="pea-idb-store.js?v=277"></script>
+    <script src="pea-config.js?v=278"></script>
+    <script src="pea-idb-store.js?v=278"></script>
     <script>
         // รองรับทั้ง Server Proxy (/api/public-radar) และการดึงตรงจาก Google Apps Script (สำหรับ GitHub Pages / Static Host / LINE In-App Browser)
         const PUBLIC_RADAR_PROXY_URL = './api/public-radar';
@@ -340,6 +340,7 @@
 
         function fmtTimeSlot(ts) {
             const clean = String(ts || '09.00-16.00').replace(/\s*น\.?\s*$/g, '').trim();
+            if (!/\d/.test(clean)) return clean || 'เหตุฉุกเฉินนอกแผน';
             return (clean || '09.00-16.00') + ' น.';
         }
 
@@ -393,9 +394,10 @@
             }
             if (explicitPls && typeof explicitPls === 'object') {
                 const rawState = String(explicitPls.state ?? explicitPls.s ?? '').toLowerCase();
-                if (rawState === 'working' || rawState === 'delayed' || rawState === 'restored') {
+                const normState = rawState === 'active' ? 'working' : rawState;
+                if (normState === 'working' || normState === 'delayed' || normState === 'restored') {
                     liveStatus = {
-                        state: rawState,
+                        state: normState,
                         eta: normalizeEtaTimeText(explicitPls.eta ?? explicitPls.e) || sanitizeLiveFieldPart(explicitPls.eta ?? explicitPls.e, 12),
                         at: sanitizeLiveFieldPart(explicitPls.at ?? explicitPls.a, 12),
                         note: sanitizeLiveFieldPart(explicitPls.note ?? explicitPls.n, 90)
@@ -439,13 +441,27 @@
             return '';
         }
 
-        function evaluatePlanTimeStatus(daysFromToday, timeSlot, nowMinutesBkk, liveStatus = null) {
+        function evaluatePlanTimeStatus(daysFromToday, timeSlot, nowMinutesBkk, liveStatus = null, isEmergency = false) {
             if (daysFromToday < 0) {
                 return { state: 'past_day', tag: 'สิ้นสุดแล้ว', badgeCls: 'bg-slate-500 text-white', stroke: '#64748b', fill: '#94a3b8', cls: '', isLiveNow: false, isEndedToday: false };
             }
             if (daysFromToday === 0 && liveStatus?.state === 'restored') {
                 const atSuffix = liveStatus.at ? ` (${liveStatus.at} น.)` : '';
-                return { state: 'restored_live', tag: `⚡ จ่ายไฟคืนเรียบร้อยแล้ว${atSuffix}`, badgeCls: 'bg-emerald-600 text-white', stroke: '#059669', fill: '#10b981', cls: '', isLiveNow: false, isEndedToday: true, isRestoredLive: true };
+                const emgPrefix = isEmergency ? '⚡ เหตุฉุกเฉิน: จ่ายไฟคืนแล้ว' : '⚡ จ่ายไฟคืนเรียบร้อยแล้ว';
+                return { state: 'restored_live', tag: `${emgPrefix}${atSuffix}`, badgeCls: 'bg-emerald-600 text-white', stroke: '#059669', fill: '#10b981', cls: '', isLiveNow: false, isEndedToday: true, isRestoredLive: true };
+            }
+            if (isEmergency && daysFromToday === 0) {
+                return {
+                    state: 'emergency_live',
+                    tag: '🚨 เหตุไฟดับฉุกเฉินนอกแผน (กำลังเร่งแก้ไข)',
+                    badgeCls: 'bg-red-700 text-white',
+                    stroke: '#b91c1c',
+                    fill: '#ef4444',
+                    cls: 'zone-today-pulse',
+                    isLiveNow: true,
+                    isEndedToday: false,
+                    isEmergencyLive: true
+                };
             }
             if (daysFromToday === 0 && liveStatus?.state === 'delayed') {
                 let etaLabel = liveStatus.eta ? `คาดจ่ายไฟ ${liveStatus.eta} น.` : 'ขยายเวลาปฏิบัติงาน';
@@ -635,18 +651,24 @@
                     finalLiveStatus = { ...finalLiveStatus, at: cleanRestoredAt };
                 }
                 const publicPlaces = String(p.pubPlaces || p.pbp || p.detail || p.publicAreaNote || '').trim();
+                const isEmergency = Boolean(p.isEmergency || String(p.category || '').toLowerCase() === 'emergency');
                 return {
                     id: String(p.id || `plan_${idx}`),
                     title: parsedLive.cleanTitle,
                     date: cleanDate,
-                    timeSlot: String(p.timeSlot || p.timeRange || '09.00-16.00'),
+                    timeSlot: String(p.timeSlot || p.timeRange || (isEmergency ? 'เหตุฉุกเฉินนอกแผน' : '09.00-16.00')),
                     detail: publicPlaces,
+                    category: String(p.category || ''),
+                    isEmergency,
                     status: isDonePlan ? 'done' : 'pending',
                     restoredTime: cleanRestoredAt,
                     zone,
                     liveStatus: finalLiveStatus
                 };
             }).filter(Boolean).sort((a, b) => {
+                const aEmgAct = (a.isEmergency && a.status !== 'done') ? 0 : 1;
+                const bEmgAct = (b.isEmergency && b.status !== 'done') ? 0 : 1;
+                if (aEmgAct !== bEmgAct) return aEmgAct - bEmgAct;
                 const da = calcDaysFromToday(a.date), db = calcDaysFromToday(b.date);
                 if (da !== db) return da - db;
                 return a.timeSlot.localeCompare(b.timeSlot);
@@ -733,6 +755,54 @@
                     zone: p.oz,
                     pls: p.pls || (p.pubLiveState ? { s: p.pubLiveState, e: p.pubLiveEta || '', a: p.pubLiveAt || '', n: p.pubLiveNote || '' } : null)
                 }));
+                // เสริมจุดไฟดับฉุกเฉินนอกแผนในโหมด Fallback ท้องถิ่นแบบคัดกรอง PDPA 100% (ไม่มีชื่อ/เบอร์โทร/เลข CA/บ้านเลขที่)
+                try {
+                    const localOutages = JSON.parse(localStorage.getItem('elecReportsComplete_all') || '[]');
+                    const closedReg = JSON.parse(localStorage.getItem('elec_closed_jobs_registry') || '{}');
+                    const delReg = JSON.parse(localStorage.getItem('elec_deleted_jobs_registry') || '{}');
+                    const todayIso = getTodayIsoBkk();
+                    localOutages.forEach((job, jIdx) => {
+                        if (!job || typeof job !== 'object' || job.jobType === 'tech_loc') return;
+                        const rk = job.dateTimeSaved;
+                        if (rk && delReg[rk]) return;
+                        if (normalizeBranchName(job.ownerGroup || 'กฟส.บึง') !== normTarget) return;
+                        const rawIssue = String(job.issueType || '');
+                        if (/(?:มิเตอร์|จดหน่วย|ขอติดตั้ง|ขอตัด|ขอต่อ)/i.test(rawIssue)) return;
+                        const rep = job.techReport || (rk ? closedReg[rk] : null);
+                        const isDone = Boolean(rep && String(rep.status || '').includes('เสร็จสิ้น'));
+                        if (isDone) return;
+                        const rawGps = String(rep?.fieldGps || job.gps || job.mapsUrl || '');
+                        const cm = rawGps.match(/(-?\d{1,2}\.\d{3,})\s*,\s*\+?(-?\d{2,3}\.\d{3,})/);
+                        if (!cm) return;
+                        const safeLat = Number(parseFloat(cm[1]).toFixed(3));
+                        const safeLon = Number(parseFloat(cm[2]).toFixed(3));
+                        if (!Number.isFinite(safeLat) || !Number.isFinite(safeLon)) return;
+                        const safeArea = String(job.area || '')
+                            .replace(/https?:\/\/\S+/gi, ' ')
+                            .replace(/0\d[\d\-\s]{7,12}/g, ' ')
+                            .replace(/\b\d{6,}\b/g, ' ')
+                            .replace(/(?:บ้านเลขที่|เลขที่)\s*[\d\/\-ก-ฮA-Za-z]+/gi, ' ')
+                            .replace(/\b\d{1,4}\s*\/\s*\d{1,4}\b/g, ' ')
+                            .replace(/(?:คุณ|นาย|นางสาว|นาง|น\.ส\.)\s*\S+/g, ' ')
+                            .replace(/\s+/g, ' ')
+                            .trim() || `พื้นที่บริการ ${normTarget}`;
+                        const navNote = job.techNav?.arrivedAt
+                            ? 'ทีมช่างถึงพื้นที่แล้ว กำลังดำเนินการแก้ไขระบบจำหน่าย'
+                            : (job.techNav ? 'ทีมช่างกำลังเดินทางเข้าตรวจสอบและแก้ไขในพื้นที่' : 'รับแจ้งเหตุแล้ว อยู่ระหว่างจัดชุดปฏิบัติการเข้าแก้ไข');
+                        matched.push({
+                            id: `emg_loc_${jIdx}`,
+                            pub: 1,
+                            category: 'emergency',
+                            isEmergency: true,
+                            title: /หม้อแปลง/i.test(rawIssue) ? 'เหตุฉุกเฉินหม้อแปลงจำหน่ายขัดข้องนอกแผน' : 'เหตุฉุกเฉินกระแสไฟฟ้าขัดข้องนอกแผน',
+                            date: todayIso,
+                            timeSlot: 'เหตุฉุกเฉินนอกแผน',
+                            detail: `บริเวณ: ${safeArea.slice(0, 80)} • สถานะ: ${navNote}`,
+                            zone: { t: 'c', c: [safeLat, safeLon], r: 350 },
+                            pls: { s: 'working', e: '', a: '', n: navNote }
+                        });
+                    });
+                } catch (e) {}
                 const sanitized = sanitizePlanList(matched);
                 const activeUpcoming = sanitized.filter(p => calcDaysFromToday(p.date) >= 0 && p.zone);
                 // ป้องกันแคชเก่าที่ไม่มีโซนไฟดับปัจจุบันไปทับการแจ้งเตือนเมื่อออนไลน์แล้วเชื่อมต่อคลาวด์ไม่สำเร็จ
@@ -1062,8 +1132,8 @@
             });
         }
 
-        function getZoneTheme(daysLeft, timeSlot = '', liveStatus = null) {
-            return evaluatePlanTimeStatus(daysLeft, timeSlot, getNowMinutesBkk(), liveStatus);
+        function getZoneTheme(daysLeft, timeSlot = '', liveStatus = null, isEmergency = false) {
+            return evaluatePlanTimeStatus(daysLeft, timeSlot, getNowMinutesBkk(), liveStatus, isEmergency);
         }
 
         function getZoneCentroidLatLon(z) {
@@ -1125,7 +1195,7 @@
                 [...list].reverse().forEach(p => {
                     const z = p.zone;
                     if (z.t !== 'c' && z.t !== 'p') return;
-                    const dLeft = calcDaysFromToday(p.date), th = getZoneTheme(dLeft, p.timeSlot, p.liveStatus);
+                    const dLeft = calcDaysFromToday(p.date), th = getZoneTheme(dLeft, p.timeSlot, p.liveStatus, p.isEmergency);
                     const opts = {
                         color: th.stroke, weight: 3.4, fillColor: th.fill,
                         fillOpacity: (dLeft === 0 && !th.isEndedToday) ? 0.34 : 0.24,
@@ -1141,18 +1211,18 @@
                         lyr.on('click', ev => { if (ev.latlng) inspectUserCoordinate(ev.latlng.lat, ev.latlng.lng, false, true); });
                         lyr.addTo(zonesLayer);
 
-                        // ปักหมุดสัญลักษณ์ ⚡ กลางพื้นที่ไฟดับเพื่อให้มองเห็นตำแหน่งชัดเจนทันทีแม้เปิดผ่านจอเล็กใน LINE
+                        // ปักหมุดสัญลักษณ์ ⚡ หรือ 🚨 กลางพื้นที่ไฟดับเพื่อให้มองเห็นตำแหน่งชัดเจนทันทีแม้เปิดผ่านจอเล็กใน LINE
                         const centroid = getZoneCentroidLatLon(z);
                         if (centroid && !isNaN(centroid[0]) && !isNaN(centroid[1])) {
                             lyr._safeAnchor = centroid;
-                            const pinGlyph = th.isEndedToday ? '✓' : (th.state === 'delayed_live' ? '⏳' : '⚡');
+                            const pinGlyph = th.isEndedToday ? '✓' : (p.isEmergency ? '🚨' : (th.state === 'delayed_live' ? '⏳' : '⚡'));
                             const pinIcon = L.divIcon({
                                 className: '',
                                 html: `<div title="${escHtml(p.title)}" style="display:inline-flex;align-items:center;justify-content:center;width:26px;height:26px;border-radius:9999px;background:${th.stroke};color:#fff;border:2.5px solid #fff;box-shadow:0 2px 8px rgba(0,0,0,0.45);font-size:13px;font-weight:800;">${pinGlyph}</div>`,
                                 iconSize: [26, 26],
                                 iconAnchor: [13, 13]
                             });
-                            const badgeMarker = L.marker(centroid, { icon: pinIcon, zIndexOffset: dLeft === 0 ? 700 : 600 });
+                            const badgeMarker = L.marker(centroid, { icon: pinIcon, zIndexOffset: p.isEmergency ? 780 : (dLeft === 0 ? 700 : 600) });
                             badgeMarker.on('click', () => { lyr.openPopup(lyr._safeAnchor || undefined); });
                             badgeMarker.addTo(zonesLayer);
                         }
@@ -1179,10 +1249,12 @@
                 return;
             }
             listEl.innerHTML = list.map(p => {
-                const dLeft = calcDaysFromToday(p.date), th = getZoneTheme(dLeft, p.timeSlot, p.liveStatus);
-                const cardBorderCls = th.state === 'delayed_live'
-                    ? 'border-amber-300 bg-amber-50/55'
-                    : (th.isRestoredLive ? 'border-emerald-300 bg-emerald-50/55' : (th.isLiveNow ? 'border-rose-300 bg-rose-50/50' : 'border-slate-200 bg-slate-50/70'));
+                const dLeft = calcDaysFromToday(p.date), th = getZoneTheme(dLeft, p.timeSlot, p.liveStatus, p.isEmergency);
+                const cardBorderCls = p.isEmergency && !th.isEndedToday
+                    ? 'border-red-400 bg-red-50/70'
+                    : (th.state === 'delayed_live'
+                        ? 'border-amber-300 bg-amber-50/55'
+                        : (th.isRestoredLive ? 'border-emerald-300 bg-emerald-50/55' : (th.isLiveNow ? 'border-rose-300 bg-rose-50/50' : 'border-slate-200 bg-slate-50/70')));
                 const liveCalloutHtml = buildLiveStatusCalloutHtml(p, false);
                 return `<div data-plan-id="${escHtml(p.id)}" onclick="focusSingleZone(this.dataset.planId)" class="cursor-pointer p-3 rounded-xl border ${cardBorderCls} hover:border-indigo-400 hover:bg-indigo-50/40 transition space-y-1 text-xs"><div class="flex items-center justify-between gap-2 flex-wrap"><span class="px-2 py-0.5 rounded-full text-[10px] font-extrabold ${th.badgeCls}">${escHtml(th.tag)}</span><span class="font-bold text-slate-600">⏰ ${escHtml(fmtTimeSlot(p.timeSlot))}</span></div><div class="font-extrabold text-slate-900 text-sm">${escHtml(p.title)}</div><div class="text-[11px] font-bold text-indigo-700">📅 ${escHtml(formatThaiDate(p.date))}</div>${liveCalloutHtml}${p.detail ? `<div class="text-[11px] text-slate-600">🏘️ ${escHtml(p.detail)}</div>` : ''}</div>`;
             }).join('');
@@ -1282,7 +1354,7 @@
 
             activePlans.forEach(p => {
                 const res = evaluatePointAgainstPlan(numLat, numLon, p);
-                const th = getZoneTheme(calcDaysFromToday(p.date), p.timeSlot, p.liveStatus);
+                const th = getZoneTheme(calcDaysFromToday(p.date), p.timeSlot, p.liveStatus, p.isEmergency);
                 if (res.inside) {
                     if (th.isEndedToday) endedTodayHits.push(p);
                     else activeHits.push(p);
@@ -1298,42 +1370,45 @@
             box.classList.remove('hidden');
 
             if (activeHits.length > 0) {
+                const emergencyHitsCount = activeHits.filter(h => h.isEmergency).length;
                 const delayedHitsCount = activeHits.filter(h => h.liveStatus?.state === 'delayed' && calcDaysFromToday(h.date) === 0).length;
-                const hasDelayedHit = delayedHitsCount > 0;
-                const allDelayedHits = delayedHitsCount === activeHits.length;
+                const hasDelayedHit = delayedHitsCount > 0 && emergencyHitsCount === 0;
+                const allDelayedHits = delayedHitsCount === activeHits.length && emergencyHitsCount === 0;
                 box.className = hasDelayedHit
                     ? 'rounded-2xl p-3.5 border-2 border-amber-500 bg-amber-50 text-amber-950 space-y-2'
                     : 'rounded-2xl p-3.5 border-2 border-rose-500 bg-rose-50 text-rose-950 space-y-2';
-                const hdrTxt = allDelayedHits
-                    ? `⏳ ${escHtml(targetNameTxt)} อยู่ในเขตแผนดับไฟที่กำลังขยายเวลาปฏิบัติงาน (${activeHits.length} รายการ)`
-                    : (hasDelayedHit
-                        ? `⏳ ${escHtml(targetNameTxt)} อยู่ในเขตแผนดับไฟ ${activeHits.length} รายการ (มีงานกำลังขยายเวลาวันนี้)`
-                        : `🚨 ${escHtml(targetNameTxt)} อยู่ในเขตแผนดับไฟ ${activeHits.length} รายการ!`);
+                const hdrTxt = emergencyHitsCount > 0
+                    ? `🚨 ${escHtml(targetNameTxt)} อยู่ในพื้นที่ไฟดับฉุกเฉินนอกแผนที่ทีมช่างกำลังเร่งแก้ไข (${activeHits.length} รายการ)`
+                    : (allDelayedHits
+                        ? `⏳ ${escHtml(targetNameTxt)} อยู่ในเขตแผนดับไฟที่กำลังขยายเวลาปฏิบัติงาน (${activeHits.length} รายการ)`
+                        : (hasDelayedHit
+                            ? `⏳ ${escHtml(targetNameTxt)} อยู่ในเขตแผนดับไฟ ${activeHits.length} รายการ (มีงานกำลังขยายเวลาวันนี้)`
+                            : `🚨 ${escHtml(targetNameTxt)} อยู่ในเขตแผนดับไฟ ${activeHits.length} รายการ!`));
                 box.innerHTML = `<div class="font-extrabold text-sm ${hasDelayedHit ? 'text-amber-800' : 'text-rose-700'}">${hdrTxt}</div>` +
                     activeHits.map(h => {
-                        const th = getZoneTheme(calcDaysFromToday(h.date), h.timeSlot, h.liveStatus);
+                        const th = getZoneTheme(calcDaysFromToday(h.date), h.timeSlot, h.liveStatus, h.isEmergency);
                         const liveCalloutHtml = buildLiveStatusCalloutHtml(h, false);
-                        return `<div data-plan-id="${escHtml(h.id)}" onclick="focusSingleZone(this.dataset.planId)" class="cursor-pointer p-2.5 bg-white hover:bg-rose-50/60 rounded-xl border border-rose-200 text-xs space-y-1 transition"><div class="flex items-center justify-between gap-2"><span class="px-2 py-0.5 rounded-full text-[10px] font-extrabold ${th.badgeCls}">${escHtml(th.tag)}</span><span class="shrink-0 text-[10px] font-extrabold text-indigo-600">🔍 ดูขอบเขตบนแมพ</span></div><div class="font-extrabold text-slate-900 pt-0.5">${escHtml(h.title)}</div><div class="font-bold text-rose-700">🗓️ ${escHtml(formatThaiDate(h.date))} • เวลา ${escHtml(fmtTimeSlot(h.timeSlot))}</div>${liveCalloutHtml}${h.detail ? `<div class="text-slate-600">🏘️ ${escHtml(h.detail)}</div>` : ''}</div>`;
+                        return `<div data-plan-id="${escHtml(h.id)}" onclick="focusSingleZone(this.dataset.planId)" class="cursor-pointer p-2.5 bg-white hover:bg-rose-50/60 rounded-xl border border-rose-200 text-xs space-y-1 transition"><div class="flex items-center justify-between gap-2"><span class="px-2 py-0.5 rounded-full text-[10px] font-extrabold ${th.badgeCls}">${escHtml(th.tag)}</span><span class="shrink-0 text-[10px] font-extrabold text-indigo-600">🔍 ดูขอบเขตบนแมพ</span></div><div class="font-extrabold text-slate-900 pt-0.5">${escHtml(h.title)}</div><div class="font-bold text-rose-700">🗓️ ${escHtml(formatThaiDate(h.date))} • ${escHtml(fmtTimeSlot(h.timeSlot))}</div>${liveCalloutHtml}${h.detail ? `<div class="text-slate-600">🏘️ ${escHtml(h.detail)}</div>` : ''}</div>`;
                     }).join('') + accNoteHtml;
 
                 const popRows = activeHits.map(h => {
-                    const th = getZoneTheme(calcDaysFromToday(h.date), h.timeSlot, h.liveStatus);
+                    const th = getZoneTheme(calcDaysFromToday(h.date), h.timeSlot, h.liveStatus, h.isEmergency);
                     const liveCalloutHtml = buildLiveStatusCalloutHtml(h, true);
                     return `<div class="pt-1.5 border-t border-rose-100 space-y-0.5"><span class="inline-block px-1.5 py-0.5 rounded-full text-[9.5px] font-extrabold ${th.badgeCls}">${escHtml(th.tag)}</span><div class="font-extrabold text-slate-900">${escHtml(h.title)}</div><div class="text-rose-700 font-bold">🗓️ ${escHtml(formatThaiDate(h.date))} (${escHtml(fmtTimeSlot(h.timeSlot))})</div>${liveCalloutHtml}${h.detail ? `<div class="text-[11px] text-slate-600 leading-snug">🏘️ ${escHtml(h.detail)}</div>` : ''}</div>`;
                 }).join('');
-                setUserMarkerPopupHtml(`<div style="font-family:'Prompt',sans-serif;min-width:190px;max-height:195px;overflow-y:auto;" class="text-xs space-y-1.5 pr-0.5"><div class="font-extrabold ${hasDelayedHit ? 'text-amber-700' : 'text-rose-600'}">${allDelayedHits ? '⏳ ขยายเวลาปฏิบัติงาน' : `🚨 อยู่ในเขตแผนดับไฟ (${activeHits.length} รายการ)`}</div>${placeLabel ? `<div class="text-[11px] font-bold text-slate-700">📍 ${escHtml(placeLabel)}</div>` : ''}${popRows}</div>`, openPinPopup);
+                setUserMarkerPopupHtml(`<div style="font-family:'Prompt',sans-serif;min-width:190px;max-height:195px;overflow-y:auto;" class="text-xs space-y-1.5 pr-0.5"><div class="font-extrabold ${hasDelayedHit ? 'text-amber-700' : 'text-rose-600'}">${emergencyHitsCount > 0 ? '🚨 พื้นที่ไฟดับฉุกเฉินกำลังแก้ไข' : (allDelayedHits ? '⏳ ขยายเวลาปฏิบัติงาน' : `🚨 อยู่ในเขตแผนดับไฟ (${activeHits.length} รายการ)`)}</div>${placeLabel ? `<div class="text-[11px] font-bold text-slate-700">📍 ${escHtml(placeLabel)}</div>` : ''}${popRows}</div>`, openPinPopup);
             } else if (endedTodayHits.length > 0) {
                 const allRestored = endedTodayHits.every(h => h.liveStatus?.state === 'restored' && calcDaysFromToday(h.date) === 0);
                 const anyRestored = endedTodayHits.some(h => h.liveStatus?.state === 'restored' && calcDaysFromToday(h.date) === 0);
                 box.className = 'rounded-2xl p-3.5 border-2 border-emerald-500 bg-emerald-50 text-emerald-950 space-y-2';
                 const endedHdr = anyRestored
-                    ? `⚡ ${escHtml(targetNameTxt)} อยู่ในเขตแผนดับไฟที่เจ้าหน้าที่จ่ายกระแสไฟฟ้าคืนเรียบร้อยแล้ว!`
+                    ? `⚡ ${escHtml(targetNameTxt)} อยู่ในพื้นที่ที่เจ้าหน้าที่จ่ายกระแสไฟฟ้าคืนเรียบร้อยแล้ว!`
                     : `✅ ${escHtml(targetNameTxt)} อยู่ในเขตแผนดับไฟวันนี้ซึ่งผ่านช่วงเวลาตามกำหนดแล้ว`;
                 box.innerHTML = `<div class="font-extrabold text-xs sm:text-sm text-emerald-800">${endedHdr}</div>` +
                     endedTodayHits.map(h => {
-                        const th = getZoneTheme(calcDaysFromToday(h.date), h.timeSlot, h.liveStatus);
+                        const th = getZoneTheme(calcDaysFromToday(h.date), h.timeSlot, h.liveStatus, h.isEmergency);
                         const liveCalloutHtml = buildLiveStatusCalloutHtml(h, false);
-                        return `<div data-plan-id="${escHtml(h.id)}" onclick="focusSingleZone(this.dataset.planId)" class="cursor-pointer p-2.5 bg-white hover:bg-emerald-50/60 rounded-xl border border-emerald-200 text-xs space-y-1 transition"><div class="flex items-center justify-between gap-2"><span class="px-2 py-0.5 rounded-full text-[10px] font-extrabold ${th.badgeCls}">${escHtml(th.tag)}</span><span class="shrink-0 text-[10px] font-extrabold text-indigo-600">🔍 ดูขอบเขตบนแมพ</span></div><div class="font-extrabold text-slate-900 pt-0.5">${escHtml(h.title)}</div><div class="font-bold text-emerald-700">🗓️ ${escHtml(formatThaiDate(h.date))} • เวลา ${escHtml(fmtTimeSlot(h.timeSlot))}</div>${liveCalloutHtml}${h.detail ? `<div class="text-slate-600">🏘️ ${escHtml(h.detail)}</div>` : ''}</div>`;
+                        return `<div data-plan-id="${escHtml(h.id)}" onclick="focusSingleZone(this.dataset.planId)" class="cursor-pointer p-2.5 bg-white hover:bg-emerald-50/60 rounded-xl border border-emerald-200 text-xs space-y-1 transition"><div class="flex items-center justify-between gap-2"><span class="px-2 py-0.5 rounded-full text-[10px] font-extrabold ${th.badgeCls}">${escHtml(th.tag)}</span><span class="shrink-0 text-[10px] font-extrabold text-indigo-600">🔍 ดูขอบเขตบนแมพ</span></div><div class="font-extrabold text-slate-900 pt-0.5">${escHtml(h.title)}</div><div class="font-bold text-emerald-700">🗓️ ${escHtml(formatThaiDate(h.date))} • ${escHtml(fmtTimeSlot(h.timeSlot))}</div>${liveCalloutHtml}${h.detail ? `<div class="text-slate-600">🏘️ ${escHtml(h.detail)}</div>` : ''}</div>`;
                     }).join('') +
                     (allRestored
                         ? `<div class="text-[11px] text-emerald-800">หากเฉพาะบ้านของท่านยังไม่มีกระแสไฟฟ้า กรุณาตรวจสอบเบรกเกอร์หลักภายในบ้าน หรือติดต่อแจ้งเหตุกระแสไฟฟ้าขัดข้อง 1129 PEA Contact Center</div>`
@@ -1344,9 +1419,9 @@
                 setUserMarkerPopupHtml(`<div style="font-family:'Prompt',sans-serif;min-width:195px;" class="text-xs space-y-1"><div class="font-extrabold text-emerald-700">${anyRestored ? '⚡ จ่ายไฟคืนเรียบร้อยแล้ว' : '✅ สิ้นสุดช่วงเวลาตามแผนวันนี้แล้ว'}</div>${placeLabel ? `<div class="text-[11px] font-bold text-slate-700">📍 ${escHtml(placeLabel)}</div>` : ''}<div class="font-bold text-slate-900">${escHtml(topEnded.title)}</div><div class="text-[11px] text-emerald-700 font-semibold">🗓️ ${escHtml(formatThaiDate(topEnded.date))} (${escHtml(fmtTimeSlot(topEnded.timeSlot))})</div>${topEndedLiveHtml}</div>`, openPinPopup);
             } else if (nearHits.length > 0) {
                 box.className = 'rounded-2xl p-3.5 border-2 border-amber-400 bg-amber-50 text-amber-950 space-y-1.5';
-                box.innerHTML = `<div class="font-extrabold text-sm text-amber-800">⚠️ ${escHtml(targetNameTxt)} อยู่ใกล้ขอบเขตแผนดับไฟ (ห่างแนวเขตเพียง ${nearHits[0].dist} เมตร)</div><p class="text-xs text-amber-900">อาจได้รับผลกระทบหากรับไฟต่อเนื่องจากหม้อแปลงชุดเดียวกัน:</p>` +
+                box.innerHTML = `<div class="font-extrabold text-sm text-amber-800">⚠️ ${escHtml(targetNameTxt)} อยู่ใกล้ขอบเขตพื้นที่ไฟดับ (ห่างแนวเขตเพียง ${nearHits[0].dist} เมตร)</div><p class="text-xs text-amber-900">อาจได้รับผลกระทบหากรับไฟต่อเนื่องจากหม้อแปลงชุดเดียวกัน:</p>` +
                     nearHits.map(n => {
-                        const th = getZoneTheme(calcDaysFromToday(n.plan.date), n.plan.timeSlot, n.plan.liveStatus);
+                        const th = getZoneTheme(calcDaysFromToday(n.plan.date), n.plan.timeSlot, n.plan.liveStatus, n.plan.isEmergency);
                         const liveCalloutHtml = buildLiveStatusCalloutHtml(n.plan, true);
                         return `<div data-plan-id="${escHtml(n.plan.id)}" onclick="focusSingleZone(this.dataset.planId)" class="cursor-pointer p-2 bg-white hover:bg-amber-50/60 rounded-xl border border-amber-200 text-xs space-y-0.5 transition"><div class="flex items-center justify-between gap-2"><span class="px-2 py-0.5 rounded-full text-[10px] font-extrabold ${th.badgeCls}">${escHtml(th.tag)}</span><span class="shrink-0 text-[10px] font-extrabold text-indigo-600">🔍 ดูแมพ</span></div><div class="font-bold text-slate-900 pt-0.5">${escHtml(n.plan.title)}</div><div class="text-amber-800 font-semibold">🗓️ ${escHtml(formatThaiDate(n.plan.date))} (${escHtml(fmtTimeSlot(n.plan.timeSlot))})</div>${liveCalloutHtml}${n.plan.detail ? `<div class="text-[11px] text-slate-600">🏘️ ${escHtml(n.plan.detail)}</div>` : ''}</div>`;
                     }).join('') + accNoteHtml;

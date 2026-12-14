@@ -4,7 +4,7 @@
 <meta charset="UTF-8">
 <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=5.0, user-scalable=yes">
 <title>รายงานเหตุการณ์มิเตอร์ชำรุด - กฟส.บึง</title>
-<link rel="icon" type="image/png" sizes="192x192" href="./icon-main-192.png?v=277">
+<link rel="icon" type="image/png" sizes="192x192" href="./icon-main-192.png?v=278">
 <link href="https://fonts.googleapis.com/css2?family=Sarabun:wght@400;700&display=swap" rel="stylesheet">
 <style>
   @page {
@@ -154,6 +154,42 @@
     font-family: 'Sarabun', sans-serif;
     font-size: 12.5px;
     font-weight: bold;
+  }
+  .offline-sync-bar {
+    display: none;
+    flex-wrap: wrap;
+    align-items: center;
+    justify-content: space-between;
+    gap: 8px;
+    background: #fff7ed;
+    border: 1.5px solid #fdba74;
+    color: #9a3412;
+    padding: 6px 10px;
+    border-radius: 8px;
+    font-family: 'Sarabun', sans-serif;
+    font-size: 12.5px;
+    font-weight: bold;
+  }
+  .offline-sync-bar.is-offline {
+    background: #fef2f2;
+    border-color: #fca5a5;
+    color: #991b1b;
+  }
+  .btn-offline-retry {
+    background: #ea580c;
+    color: #fff;
+    border: none;
+    border-radius: 6px;
+    padding: 4px 10px;
+    font-family: 'Sarabun', sans-serif;
+    font-size: 12px;
+    font-weight: bold;
+    cursor: pointer;
+    white-space: nowrap;
+  }
+  .btn-offline-retry:disabled {
+    opacity: 0.55;
+    cursor: not-allowed;
   }
 
   .linked-job-bar {
@@ -826,6 +862,10 @@
   </div>
 
   <div id="cloudFetchBar" class="cloud-fetch-bar">⏳ กำลังดึงข้อมูลใบงานจากระบบคลาวด์...</div>
+  <div id="meterOfflineSyncBar" class="offline-sync-bar" role="status" aria-live="polite">
+    <span id="meterOfflineSyncMsg">📡 ออฟไลน์: บันทึกร่างไว้ในเครื่องแล้ว ระบบจะซิงค์อัตโนมัติเมื่อสัญญาณกลับมา</span>
+    <button type="button" id="meterOfflineRetryBtn" class="btn-offline-retry" onclick="syncMeterStateToCloud(false)">🔄 ส่งขึ้นคลาวด์ทันที</button>
+  </div>
 
   <div id="linkedJobInfoBar" class="linked-job-bar">
     <div id="linkedJobBadges" class="linked-job-badges"></div>
@@ -1118,8 +1158,8 @@
 </div>
 
 <!-- โหลดค่าคงที่กลาง & IndexedDB Engine รองรับข้อมูลใบงานออฟไลน์ (เข้ากันได้กับ sw.js v180+) -->
-<script src="pea-config.js?v=277"></script>
-<script src="pea-idb-store.js?v=277"></script>
+<script src="pea-config.js?v=278"></script>
+<script src="pea-idb-store.js?v=278"></script>
 <!-- sw-integrity-marker: shared-core.js -->
 <script>
   const THAI_MONTHS_SHORT = ['ม.ค.', 'ก.พ.', 'มี.ค.', 'เม.ย.', 'พ.ค.', 'มิ.ย.', 'ก.ค.', 'ส.ค.', 'ก.ย.', 'ต.ค.', 'พ.ย.', 'ธ.ค.'];
@@ -1156,9 +1196,62 @@
   ];
   let meterPhotoPdfLayout = 'page2'; // 'page2' | 'inline'
   let attachedMeterPhotos = [
-    { src: '', hdSrc: '', caption: '', ts: 0, cleared: false },
-    { src: '', hdSrc: '', caption: '', ts: 0, cleared: false }
+    { src: '', hdSrc: '', driveUrl: '', driveFileId: '', caption: '', ts: 0, cleared: false },
+    { src: '', hdSrc: '', driveUrl: '', driveFileId: '', caption: '', ts: 0, cleared: false }
   ];
+
+  function getPendingMeterSyncStorageKey() {
+    return 'pea_meter_pending_sync_' + (activeShortJobId || 'standalone');
+  }
+
+  function hasPendingMeterCloudSync() {
+    if (!activeShortJobId || activeShortJobId === 'draft_preview' || activeShortJobId === 'standalone') return false;
+    try { return localStorage.getItem(getPendingMeterSyncStorageKey()) === '1'; } catch (e) { return false; }
+  }
+
+  function setPendingMeterCloudSync(flag) {
+    if (!activeShortJobId || activeShortJobId === 'draft_preview' || activeShortJobId === 'standalone') return;
+    try {
+      if (flag) localStorage.setItem(getPendingMeterSyncStorageKey(), '1');
+      else localStorage.removeItem(getPendingMeterSyncStorageKey());
+    } catch (e) {}
+    updateMeterOfflineSyncBar();
+  }
+
+  function updateMeterOfflineSyncBar() {
+    const bar = document.getElementById('meterOfflineSyncBar');
+    const msg = document.getElementById('meterOfflineSyncMsg');
+    const btn = document.getElementById('meterOfflineRetryBtn');
+    if (!bar || !msg) return;
+    if (isLoggedViewerRole()) {
+      bar.style.display = 'none';
+      return;
+    }
+    const isOffline = navigator.onLine === false;
+    const isLinkedJob = Boolean(activeShortJobId && activeShortJobId !== 'draft_preview' && activeShortJobId !== 'standalone');
+    const hasPending = isLinkedJob && hasPendingMeterCloudSync();
+    if (!isOffline && !hasPending) {
+      bar.style.display = 'none';
+      return;
+    }
+    bar.style.display = 'flex';
+    bar.classList.toggle('is-offline', isOffline);
+    if (isOffline) {
+      msg.textContent = hasPending
+        ? '📡 ขณะนี้ออฟไลน์: มีข้อมูลใบมิเตอร์รอซิงค์ขึ้นคลาวด์ (บันทึกในเครื่องปลอดภัยแล้ว)'
+        : '📡 ขณะนี้ออฟไลน์: ข้อมูลที่กรอกจะเซฟในเครื่องและซิงค์ขึ้นคลาวด์อัตโนมัติเมื่อเน็ตกลับมา';
+      if (btn) {
+        btn.disabled = true;
+        btn.style.display = isLinkedJob ? 'inline-block' : 'none';
+      }
+    } else {
+      msg.textContent = '☁️ มีการแก้ไขใบมิเตอร์รอซิงค์ขึ้นคลาวด์ กดปุ่มเพื่อส่งข้อมูลทันที';
+      if (btn) {
+        btn.disabled = isCloudSyncInFlight;
+        btn.style.display = 'inline-block';
+      }
+    }
+  }
 
   function getPhotoHdStorageKey() {
     return 'pea_meter_hd_photos_' + (activeShortJobId || 'standalone');
@@ -1175,6 +1268,8 @@
     try {
       const hdPayload = attachedMeterPhotos.map(p => ({
         hdSrc: (!p.cleared && (p.hdSrc || p.src)) ? (p.hdSrc || p.src) : '',
+        driveUrl: (!p.cleared && p.driveUrl) ? p.driveUrl : '',
+        driveFileId: (!p.cleared && p.driveFileId) ? p.driveFileId : '',
         caption: p.caption || '',
         ts: Number(p.ts || 0),
         cleared: Boolean(p.cleared)
@@ -1307,13 +1402,15 @@
       }
     });
     const photos = attachedMeterPhotos.map(p => {
-      if (p.cleared || !(p.src || p.hdSrc)) {
+      if (p.cleared || !(p.driveUrl || p.src || p.hdSrc)) {
         return p.cleared && p.ts > 0
-          ? { src: '', caption: p.caption || '', cleared: true, ts: Number(p.ts || 0) }
-          : { src: '', caption: p.caption || '', ts: Number(p.ts || 0) };
+          ? { src: '', driveUrl: '', driveFileId: '', caption: p.caption || '', cleared: true, ts: Number(p.ts || 0) }
+          : { src: '', driveUrl: '', driveFileId: '', caption: p.caption || '', ts: Number(p.ts || 0) };
       }
       return {
-        src: p.src || p.hdSrc,
+        src: p.driveUrl || p.src || p.hdSrc,
+        driveUrl: p.driveUrl || '',
+        driveFileId: p.driveFileId || '',
         caption: p.caption || '',
         ts: Number(p.ts || Date.now())
       };
@@ -1414,20 +1511,23 @@
     if (Array.isArray(saved.photos) || localHdArr.length > 0) {
       const incPhotos = Array.isArray(saved.photos) ? saved.photos : [];
       for (let i = 0; i < 2; i++) {
-        const curSlot = attachedMeterPhotos[i] || { src: '', hdSrc: '', caption: '', ts: 0, cleared: false };
+        const curSlot = attachedMeterPhotos[i] || { src: '', hdSrc: '', driveUrl: '', driveFileId: '', caption: '', ts: 0, cleared: false };
         const inc = incPhotos[i];
         const hdSlot = localHdArr[i];
         const curTs = Number(curSlot.ts || 0);
         const incTs = Number(inc?.ts || 0);
         const hdTs = Number(hdSlot?.ts || 0);
 
-        if (inc && (incTs >= curTs && incTs > 0 || (!curSlot.src && inc.src))) {
-          if (inc.cleared || (!inc.src && !inc.omittedForSize)) {
-            attachedMeterPhotos[i] = { src: '', hdSrc: '', caption: inc.caption || '', ts: incTs, cleared: true };
-          } else if (inc.src) {
+        if (inc && (incTs >= curTs && incTs > 0 || (!curSlot.src && (inc.src || inc.driveUrl)))) {
+          if (inc.cleared || (!inc.src && !inc.driveUrl && !inc.omittedForSize)) {
+            attachedMeterPhotos[i] = { src: '', hdSrc: '', driveUrl: '', driveFileId: '', caption: inc.caption || '', ts: incTs, cleared: true };
+          } else if (inc.driveUrl || inc.src) {
+            const effectiveSrc = inc.driveUrl || inc.src;
             attachedMeterPhotos[i] = {
-              src: inc.src,
-              hdSrc: inc.hdSrc || inc.src,
+              src: effectiveSrc,
+              hdSrc: inc.hdSrc || effectiveSrc,
+              driveUrl: inc.driveUrl || (/^https?:\/\//i.test(String(inc.src || '')) ? inc.src : (curSlot.driveUrl || '')),
+              driveFileId: inc.driveFileId || curSlot.driveFileId || '',
               caption: inc.caption !== undefined ? inc.caption : curSlot.caption,
               ts: incTs || Date.now(),
               cleared: false
@@ -1438,8 +1538,10 @@
         }
         if (hdSlot && !hdSlot.cleared && hdSlot.hdSrc && hdTs >= Number(attachedMeterPhotos[i].ts || 0)) {
           attachedMeterPhotos[i] = {
-            src: attachedMeterPhotos[i].src || hdSlot.hdSrc,
+            src: attachedMeterPhotos[i].driveUrl || attachedMeterPhotos[i].src || hdSlot.hdSrc,
             hdSrc: hdSlot.hdSrc,
+            driveUrl: attachedMeterPhotos[i].driveUrl || hdSlot.driveUrl || '',
+            driveFileId: attachedMeterPhotos[i].driveFileId || hdSlot.driveFileId || '',
             caption: attachedMeterPhotos[i].caption || hdSlot.caption || '',
             ts: hdTs || attachedMeterPhotos[i].ts || Date.now(),
             cleared: false
@@ -1462,6 +1564,12 @@
         pill.textContent = '💾 เซฟอัตโนมัติแล้ว';
         pill.style.display = 'inline-block';
       }
+      if (activeShortJobId && activeShortJobId !== 'draft_preview' && activeShortJobId !== 'standalone' && !isLoggedViewerRole()) {
+        if (navigator.onLine === false) {
+          setPendingMeterCloudSync(true);
+        }
+      }
+      updateMeterOfflineSyncBar();
     } catch (e) {}
   }
 
@@ -1582,11 +1690,93 @@
     return '';
   }
 
+  function getStoredStaffAuthPayload() {
+    try {
+      if (localStorage.getItem('elec_app_logged_in') !== 'true') return null;
+      const authUser = (localStorage.getItem('elec_app_current_user') || '').trim();
+      const authToken = (localStorage.getItem('elec_app_session_token') || '').trim();
+      if (authUser && authToken) return { authUser, authToken, sessionToken: authToken };
+    } catch (e) {}
+    return null;
+  }
+
+  // อัปโหลดรูปประกอบใบมิเตอร์ขึ้น Google Drive อัตโนมัติ (ป้องกันรูปหายเมื่อข้อมูลใบมิเตอร์เกิน 45KB)
+  async function uploadMeterPhotosToDriveIfOnline(initialBaseUrl, strictGroup) {
+    if (navigator.onLine === false || isLoggedViewerRole()) return false;
+    const staffAuth = getStoredStaffAuthPayload();
+    if (!staffAuth || !initialBaseUrl) return false;
+    let baseUrl = initialBaseUrl;
+    let uploadedAny = false;
+    const peaHint = (document.getElementById('oldPeaInput')?.value || activeShortJobId || 'PEA').trim();
+
+    for (let i = 0; i < attachedMeterPhotos.length; i++) {
+      const slot = attachedMeterPhotos[i];
+      if (!slot || slot.cleared || slot.driveUrl) continue;
+      const candidateDataUrl = String(slot.hdSrc || slot.src || '');
+      const m = candidateDataUrl.match(/^data:(image\/[a-zA-Z0-9.+-]+);base64,(.+)$/);
+      if (!m) continue;
+      const mimeType = m[1];
+      const rawBase64 = m[2];
+      const payloadStr = JSON.stringify({
+        ...staffAuth,
+        action: 'uploadJobPhoto',
+        group: strictGroup,
+        jobLabel: `ใบมิเตอร์_${peaHint}_รูปที่${i + 1}`,
+        mimeType,
+        base64Data: rawBase64
+      });
+
+      for (let hop = 0; hop < 2; hop++) {
+        try {
+          const grpQuery = strictGroup ? `group=${encodeURIComponent(strictGroup)}` : 'group=';
+          const postUrl = `${baseUrl}?${grpQuery}${getStoredStaffAuthQuery()}`;
+          const ctrl = typeof AbortController !== 'undefined' ? new AbortController() : null;
+          const timer = ctrl ? setTimeout(() => ctrl.abort(), 14000) : null;
+          const res = await fetch(postUrl, {
+            method: 'POST',
+            headers: { 'Content-Type': 'text/plain;charset=utf-8' },
+            body: payloadStr,
+            signal: ctrl ? ctrl.signal : undefined
+          });
+          if (timer) clearTimeout(timer);
+          const upData = await res.json().catch(() => null);
+          if (upData?.wrongNode === true && hop === 0) {
+            const redirected = rememberWrongNodeRedirect(upData, strictGroup);
+            if (redirected) {
+              baseUrl = redirected;
+              continue;
+            }
+          }
+          const driveLink = String(upData?.thumbUrl || upData?.viewUrl || upData?.directUrl || '').trim();
+          if (upData?.status === 'ok' && /^https?:\/\//i.test(driveLink)) {
+            slot.driveUrl = driveLink;
+            slot.driveFileId = String(upData.fileId || '').trim();
+            uploadedAny = true;
+          }
+          break;
+        } catch (e) {
+          break;
+        }
+      }
+    }
+    if (uploadedAny) {
+      saveLocalHdMeterPhotos();
+    }
+    return uploadedAny;
+  }
+
   // --- ซิงค์ข้อมูลใบมิเตอร์และลายเซ็นขึ้น Google Sheets (รองรับ Cross-Node & wrongNode Auto-Retry) ---
   async function syncMeterStateToCloud(isSilent = true) {
     if (isLoggedViewerRole()) return false;
     saveLocalDraftState();
-    if (!activeShortJobId || activeShortJobId === 'draft_preview' || !navigator.onLine) return false;
+    if (!activeShortJobId || activeShortJobId === 'draft_preview' || activeShortJobId === 'standalone') {
+      updateMeterOfflineSyncBar();
+      return false;
+    }
+    if (!navigator.onLine) {
+      setPendingMeterCloudSync(true);
+      return false;
+    }
 
     if (isCloudSyncInFlight) {
       hasQueuedCloudSync = true;
@@ -1594,6 +1784,7 @@
     }
 
     isCloudSyncInFlight = true;
+    updateMeterOfflineSyncBar();
     const cloudBtn = document.getElementById('cloudSaveBtn');
     const origTxt = cloudBtn ? cloudBtn.textContent : '☁️ บันทึกออนไลน์';
     if (cloudBtn && !isSilent) {
@@ -1605,10 +1796,12 @@
     try {
       do {
         hasQueuedCloudSync = false;
-        const curState = collectCurrentFormState();
         const strictGroup = normMeterOfficeName(loadedRawJobRecord?.ownerGroup || activeOfficeGroup);
         let baseUrl = await resolveCloudApiBaseUrl(strictGroup);
         if (!baseUrl) break;
+
+        await uploadMeterPhotosToDriveIfOnline(baseUrl, strictGroup);
+        const curState = collectCurrentFormState();
 
         if (loadedRawJobRecord) {
           loadedRawJobRecord.meterFormState = curState;
@@ -1627,11 +1820,13 @@
           cloudSafeState = {
             ...curState,
             photos: curState.photos.map(p => ({
-              src: '',
+              src: p?.driveUrl || (/^https?:\/\//i.test(String(p?.src || '')) ? p.src : ''),
+              driveUrl: p?.driveUrl || '',
+              driveFileId: p?.driveFileId || '',
               caption: p?.caption || '',
               ts: Number(p?.ts || 0),
               cleared: Boolean(p?.cleared),
-              omittedForSize: Boolean(p?.src)
+              omittedForSize: Boolean(!p?.driveUrl && p?.src && !/^https?:\/\//i.test(String(p.src)))
             }))
           };
         }
@@ -1696,6 +1891,7 @@
         cloudBtn.disabled = false;
         cloudBtn.textContent = origTxt;
       }
+      setPendingMeterCloudSync(!okResult);
     }
     return okResult;
   }
@@ -2135,6 +2331,8 @@
     attachedMeterPhotos[slotIdx] = {
       src: '',
       hdSrc: '',
+      driveUrl: '',
+      driveFileId: '',
       caption: '',
       ts: Date.now(),
       cleared: true
@@ -2143,7 +2341,7 @@
     if (capInp) capInp.value = '';
     renderMeterPhotosUI();
     saveLocalDraftState();
-    if (activeShortJobId && activeShortJobId !== 'draft_preview' && navigator.onLine) {
+    if (activeShortJobId && activeShortJobId !== 'draft_preview' && activeShortJobId !== 'standalone') {
       syncMeterStateToCloud(true);
     }
   }
@@ -2210,6 +2408,8 @@
     attachedMeterPhotos[slotIdx] = {
       src: cloudSrc,
       hdSrc: hdSrc,
+      driveUrl: '',
+      driveFileId: '',
       caption: prevCap,
       ts: Date.now(),
       cleared: false
@@ -3525,10 +3725,15 @@
     fitPaperToScreen();
   });
   window.addEventListener('online', () => {
-    if (activeShortJobId && activeShortJobId !== 'draft_preview' && !isLoggedViewerRole()) {
+    updateMeterOfflineSyncBar();
+    if (activeShortJobId && activeShortJobId !== 'draft_preview' && activeShortJobId !== 'standalone' && !isLoggedViewerRole()) {
       syncMeterStateToCloud(true);
     }
   });
+  window.addEventListener('offline', () => {
+    updateMeterOfflineSyncBar();
+  });
+  setTimeout(updateMeterOfflineSyncBar, 150);
 
   let pendingMeterConfirmFn = null;
 
@@ -3652,8 +3857,8 @@
     });
     const clearTsNum = Number(clearTs);
     attachedMeterPhotos = [
-      { src: '', hdSrc: '', caption: '', ts: clearTsNum, cleared: true },
-      { src: '', hdSrc: '', caption: '', ts: clearTsNum, cleared: true }
+      { src: '', hdSrc: '', driveUrl: '', driveFileId: '', caption: '', ts: clearTsNum, cleared: true },
+      { src: '', hdSrc: '', driveUrl: '', driveFileId: '', caption: '', ts: clearTsNum, cleared: true }
     ];
     ['meterPhotoCap0', 'meterPhotoCap1'].forEach(cid => {
       const cel = document.getElementById(cid);

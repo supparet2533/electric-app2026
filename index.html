@@ -15,10 +15,10 @@
     <meta name="application-name" content="ระบบงานไฟฟ้า">
     <meta name="theme-color" content="#1e3a8a">
 
-    <link id="favIconPng" rel="icon" type="image/png" sizes="192x192" href="./icon-main-192.png?v=277">
-    <link id="appleTouchIconPng" rel="apple-touch-icon" sizes="192x192" href="./icon-main-maskable-192.png?v=277">
-    <link id="webManifestLink" rel="manifest" href="./manifest-main.json?v=277">
-    <link rel="stylesheet" href="./pea-tailwind.css?v=277">
+    <link id="favIconPng" rel="icon" type="image/png" sizes="192x192" href="./icon-main-192.png?v=278">
+    <link id="appleTouchIconPng" rel="apple-touch-icon" sizes="192x192" href="./icon-main-maskable-192.png?v=278">
+    <link id="webManifestLink" rel="manifest" href="./manifest-main.json?v=278">
+    <link rel="stylesheet" href="./pea-tailwind.css?v=278">
     <link href="https://fonts.googleapis.com/css2?family=Prompt:wght@300;400;500;600;700&display=swap" rel="stylesheet">
 
     <style>
@@ -403,10 +403,12 @@
                     <div id="mainHeaderActionBtns" class="flex items-center gap-1.5 shrink-0 flex-wrap w-full justify-start sm:justify-end">
                         <button type="button" id="adminUserManageBtn" onclick="openUserManageModal()" class="hidden bg-amber-500/90 hover:bg-amber-600 text-white px-2.5 py-1.5 rounded-xl text-xs transition shadow-sm items-center gap-1 font-semibold">👤 <span>ผู้ใช้</span></button>
                         <button type="button" id="adminGasSyncBtn" onclick="if(typeof openAppsScriptStudioModal==='function') openAppsScriptStudioModal()" aria-label="จัดการและตรวจสอบโค้ด Google Apps Script" class="hidden bg-violet-600/95 hover:bg-violet-500 text-white px-2.5 py-1.5 rounded-xl text-xs transition shadow-sm items-center gap-1 font-semibold border border-violet-300/45">🔧 <span>Apps Script</span></button>
+                        <button type="button" id="mainGlobalSearchBtn" onclick="if(typeof window.openPeaGlobalOmnibox==='function') window.openPeaGlobalOmnibox('all')" aria-label="ค้นหารวมทุกหมวด (Ctrl+K)" title="ค้นหารวมใบงาน หม้อแปลง สวิตช์ SCADA แผน PM และพิกัด (Ctrl+K)" class="bg-slate-900/55 hover:bg-slate-900/80 text-white px-2.5 py-1.5 rounded-xl text-xs transition shadow-sm flex items-center gap-1 font-semibold border border-white/25 whitespace-nowrap">🔍 <span>ค้นหารวม</span></button>
                         <a href="page2.html" class="bg-teal-500/90 hover:bg-teal-600 text-white px-2.5 py-1.5 rounded-xl text-xs transition shadow-sm flex items-center gap-1 font-semibold">🛠️ <span>หน้าช่าง</span></a>
                         <a href="tx-load-form.html" class="bg-emerald-500/90 hover:bg-emerald-600 text-white px-2.5 py-1.5 rounded-xl text-xs transition shadow-sm flex items-center gap-1 font-semibold">📊 <span>วัดโหลด</span></a>
                         <button type="button" id="peaGroupCallMainBtn" onclick="if(typeof openPeaGroupCallModal==='function') openPeaGroupCallModal()" class="bg-sky-600/95 hover:bg-sky-500 text-white px-2.5 py-1.5 rounded-xl text-xs font-bold transition shadow-sm flex items-center gap-1 border border-sky-300/45 whitespace-nowrap shrink-0">📞 <span>โทรกลุ่ม</span></button>
                         <button type="button" id="pmMainHeaderBtn" onclick="if(typeof openPmCalendarModal==='function') openPmCalendarModal()" class="bg-indigo-500/95 hover:bg-indigo-600 text-white px-2.5 py-1.5 rounded-xl text-xs transition shadow-sm flex items-center gap-1 font-semibold border border-indigo-300/50">📅 <span>ปฏิทินแผน PM</span><span id="pmMainAlertCountBadge" class="hidden bg-rose-500 text-white text-[10px] font-extrabold px-1.5 rounded-full">0</span></button>
+                        <button type="button" id="mainHeaderPushPermBtn" onclick="if(typeof window.requestPmPushPermission==='function') window.requestPmPushPermission()" aria-label="เปิดรับแจ้งเตือนบนมือถือแม้ปิดแอป" class="bg-amber-500/95 hover:bg-amber-600 text-white px-2.5 py-1.5 rounded-xl text-xs transition shadow-sm flex items-center gap-1 font-semibold border border-amber-200/50 whitespace-nowrap">📲 <span>แจ้งเตือนปิดแอป</span></button>
                         <button type="button" onclick="openBackupModal()" class="bg-white/20 hover:bg-white/30 text-white px-2.5 py-1.5 rounded-xl text-xs transition shadow-sm flex items-center gap-1 font-semibold">💾 <span>สำรอง</span></button>
                         <button type="button" onclick="handleLogout()" class="bg-rose-500/90 hover:bg-rose-600 text-white px-2.5 py-1.5 rounded-xl text-xs transition shadow-sm flex items-center gap-1 font-semibold">🚪 <span>ออก</span></button>
                     </div>
@@ -690,7 +692,8 @@
 
                     <div data-id="area">
                         <label class="drag-handle flex items-center gap-2 text-sm font-semibold text-slate-700 mb-1 cursor-move"><span class="text-slate-400 text-lg leading-none">≡</span> <span>🏠 บริเวณ:</span></label>
-                        <div class="relative"><input type="text" id="area" autocomplete="off" oninput="if (document.activeElement === this) showSuggestionsData(this, 'suggest-area', 'area')" onfocus="showSuggestionsData(this, 'suggest-area', 'area')" class="w-full px-4 py-2 pr-10 text-sm" placeholder="ระบุบริเวณที่เกิดเหตุ"><button type="button" onclick="startVoiceInput('area', this)" class="absolute right-1 top-1/2 -translate-y-1/2 p-2 text-slate-400 hover:text-blue-600">🎙️</button><ul id="suggest-area" class="hidden absolute left-0 right-0 top-full mt-1 bg-white border border-slate-200 rounded-lg shadow-xl max-h-48 overflow-y-auto z-50 text-sm"></ul></div>
+                        <div class="relative"><input type="text" id="area" autocomplete="off" oninput="if (document.activeElement === this) showSuggestionsData(this, 'suggest-area', 'area'); if (typeof checkActiveAreaOutageClusterInTab2 === 'function') checkActiveAreaOutageClusterInTab2();" onfocus="showSuggestionsData(this, 'suggest-area', 'area')" class="w-full px-4 py-2 pr-10 text-sm" placeholder="ระบุบริเวณที่เกิดเหตุ"><button type="button" onclick="startVoiceInput('area', this)" class="absolute right-1 top-1/2 -translate-y-1/2 p-2 text-slate-400 hover:text-blue-600">🎙️</button><ul id="suggest-area" class="hidden absolute left-0 right-0 top-full mt-1 bg-white border border-slate-200 rounded-lg shadow-xl max-h-48 overflow-y-auto z-50 text-sm"></ul></div>
+                        <div id="activeAreaClusterBanner" class="hidden mt-1.5 p-2 bg-amber-50 border border-amber-300 text-amber-950 rounded-xl text-xs font-bold leading-snug" role="status" aria-live="polite"></div>
                     </div>
 
                     <div data-id="address">
@@ -782,24 +785,55 @@
                 <div class="bg-white p-4 rounded-xl border border-slate-200 shadow-sm space-y-3">
                     <div class="grid grid-cols-2 gap-3">
                         <div class="col-span-2">
-                            <label class="block text-[11px] text-slate-500 mb-1 font-semibold">ช่วงเวลา</label>
-                            <select id="dashboardDateFilter" onchange="toggleCustomDateFilter()" class="w-full text-xs px-2.5 py-2 bg-white">
-                                <option value="all">ทั้งหมด (All time)</option><option value="today">วันนี้ (Today)</option><option value="7days">7 วันที่ผ่านมา</option>
-                                <option value="thisMonth">เดือนนี้</option><option value="lastMonth">เดือนที่แล้ว</option><option value="custom">ระบุช่วงวันที่...</option>
+                            <label for="dashboardDateFilter" class="block text-[11px] text-slate-500 mb-1 font-semibold">ช่วงเวลา</label>
+                            <select id="dashboardDateFilter" onchange="toggleCustomDateFilter(); loadAnalyticsData();" class="w-full text-xs px-2.5 py-2 bg-white">
+                                <option value="all">ทั้งหมด (All time)</option>
+                                <option value="today">วันนี้ (Today)</option>
+                                <option value="7days">7 วันที่ผ่านมา</option>
+                                <option value="30days">30 วันล่าสุด</option>
+                                <option value="thisMonth">เดือนนี้</option>
+                                <option value="lastMonth">เดือนที่แล้ว</option>
+                                <option value="thisQuarter">ไตรมาสนี้</option>
+                                <option value="pickMonth">เลือกเดือน...</option>
+                                <option value="custom">ระบุช่วงวันที่...</option>
                             </select>
                         </div>
-                        <div id="customDateRange" class="col-span-2 hidden grid-cols-2 gap-2">
-                            <div><label class="block text-[10px] text-slate-500 mb-1">วันเริ่มต้น</label><input type="date" id="dashStartDate" class="w-full text-xs px-2 py-1.5 bg-white"></div>
-                            <div><label class="block text-[10px] text-slate-500 mb-1">วันสิ้นสุด</label><input type="date" id="dashEndDate" class="w-full text-xs px-2 py-1.5 bg-white"></div>
+                        <div id="specificMonthWrap" class="col-span-2 hidden">
+                            <label for="dashSpecificMonth" class="block text-[10px] text-slate-500 mb-1 font-semibold">ระบุเดือนที่ต้องการดูสถิติ</label>
+                            <input type="month" id="dashSpecificMonth" onchange="loadAnalyticsData()" class="w-full text-xs px-2.5 py-1.5 bg-white">
                         </div>
-                        <div><label class="block text-[11px] text-slate-500 mb-1 font-semibold">ระบบ (TR/TL)</label><select id="dashboardSystemFilter" class="w-full text-xs px-2.5 py-2 bg-white"><option value="all">ทุกระบบ</option><option value="22kV">22kV</option><option value="115kV">115kV</option></select></div>
-                        <div><label class="block text-[11px] text-slate-500 mb-1 font-semibold">กะ (รับแจ้ง)</label><select id="dashboardShiftFilter" class="w-full text-xs px-2.5 py-2 bg-white"><option value="all">ทุกกะ</option><option value="1">กะ 1</option><option value="2">กะ 2</option><option value="3">กะ 3</option></select></div>
+                        <div id="customDateRange" class="col-span-2 hidden grid-cols-2 gap-2">
+                            <div><label for="dashStartDate" class="block text-[10px] text-slate-500 mb-1">วันเริ่มต้น</label><input type="date" id="dashStartDate" class="w-full text-xs px-2 py-1.5 bg-white"></div>
+                            <div><label for="dashEndDate" class="block text-[10px] text-slate-500 mb-1">วันสิ้นสุด</label><input type="date" id="dashEndDate" class="w-full text-xs px-2 py-1.5 bg-white"></div>
+                        </div>
+                        <div><label for="dashboardSystemFilter" class="block text-[11px] text-slate-500 mb-1 font-semibold">ระบบ (TR/TL)</label><select id="dashboardSystemFilter" class="w-full text-xs px-2.5 py-2 bg-white"><option value="all">ทุกระบบ</option><option value="22kV">22kV</option><option value="115kV">115kV</option></select></div>
+                        <div><label for="dashboardShiftFilter" class="block text-[11px] text-slate-500 mb-1 font-semibold">กะ (รับแจ้ง)</label><select id="dashboardShiftFilter" class="w-full text-xs px-2.5 py-2 bg-white"><option value="all">ทุกกะ</option><option value="1">กะ 1</option><option value="2">กะ 2</option><option value="3">กะ 3</option></select></div>
                     </div>
                     <button type="button" onclick="loadAnalyticsData()" class="w-full bg-blue-600 hover:bg-blue-700 text-white text-xs py-2.5 rounded-lg font-bold shadow-sm">⚙️ กรองข้อมูล</button>
                 </div>
                 <div class="grid grid-cols-2 gap-3">
                     <div class="bg-blue-50 border border-blue-200 p-3.5 rounded-xl"><div class="text-xs text-blue-600 font-semibold">รายงานเหตุ (TR/TL)</div><div id="analyticsFaultCount" class="text-xl font-bold text-blue-900 mt-1">0 รายการ</div></div>
                     <div class="bg-emerald-50 border border-emerald-200 p-3.5 rounded-xl"><div class="text-xs text-emerald-600 font-semibold">รับแจ้งขัดข้อง</div><div id="analyticsOutageCount" class="text-xl font-bold text-emerald-900 mt-1">0 รายการ</div></div>
+                </div>
+                <div class="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                    <div class="bg-white p-3.5 rounded-xl border border-slate-200 shadow-sm space-y-2">
+                        <div class="text-xs font-extrabold text-slate-800 flex items-center justify-between gap-1">
+                            <span>🔍 Top 5 สาเหตุไฟดับจริง</span>
+                            <span class="text-[10px] font-semibold text-slate-400">จากรายงานช่าง</span>
+                        </div>
+                        <div id="analyticsTopRealCausesBox" class="space-y-1.5 text-xs text-slate-600">
+                            <div class="text-slate-400 text-center py-3">ยังไม่มีข้อมูลสาเหตุจริง</div>
+                        </div>
+                    </div>
+                    <div class="bg-white p-3.5 rounded-xl border border-slate-200 shadow-sm space-y-2">
+                        <div class="text-xs font-extrabold text-slate-800 flex items-center justify-between gap-1">
+                            <span>📍 Top 5 พื้นที่เกิดเหตุสูงสุด</span>
+                            <span class="text-[10px] font-semibold text-slate-400">บริเวณ / โซน</span>
+                        </div>
+                        <div id="analyticsTopHotspotAreasBox" class="space-y-1.5 text-xs text-slate-600">
+                            <div class="text-slate-400 text-center py-3">ยังไม่มีข้อมูลพื้นที่เกิดเหตุ</div>
+                        </div>
+                    </div>
                 </div>
                 <div class="bg-white p-4 rounded-xl border border-slate-200 shadow-sm space-y-2"><div class="text-sm font-bold text-slate-800">⚡ ลักษณะอาการขัดข้องยอดฮิต</div><div class="relative w-full h-60"><canvas id="issueBarChart"></canvas></div></div>
                 <div class="bg-white p-4 rounded-xl border border-slate-200 shadow-sm space-y-2"><div class="text-sm font-bold text-slate-800">🔌 สัดส่วนระบบที่เกิดเหตุ</div><div class="relative w-full h-52 flex justify-center"><canvas id="systemDoughnutChart"></canvas></div></div>
@@ -899,15 +933,15 @@
     <!-- 📦 โหลด MQTT, IndexedDB Engine และโมดูลระบบตามลำดับ (สำหรับหน้าหลัก index.html) -->
     <script src="https://cdn.jsdelivr.net/npm/mqtt@5.3.4/dist/mqtt.min.js" onerror="var s=document.createElement('script');s.src='https://unpkg.com/mqtt@5.3.4/dist/mqtt.min.js';s.onload=function(){window.dispatchEvent(new Event('online'));};document.head.appendChild(s);"></script>
     <script src="https://cdn.jsdelivr.net/npm/sortablejs@1.15.6/Sortable.min.js" onerror="var s=document.createElement('script');s.src='https://unpkg.com/sortablejs@1.15.6/Sortable.min.js';s.onload=function(){if(window.__peaInitSortable)window.__peaInitSortable();};document.head.appendChild(s);"></script>
-    <script src="pea-config.js?v=277"></script>
-    <script src="pea-idb-store.js?v=277"></script>
-    <script src="shared-core.js?v=277"></script>
-    <script src="node-balancer.js?v=277"></script>
-    <script src="main-app.js?v=277"></script>
-    <script src="duty-roster.js?v=277"></script>
-    <script src="pea-lazy-modules.js?v=277"></script>
-    <script src="pm-push.js?v=277"></script>
-    <script src="pea-live-voice-loader.js?v=277"></script>
+    <script src="pea-config.js?v=278"></script>
+    <script src="pea-idb-store.js?v=278"></script>
+    <script src="shared-core.js?v=278"></script>
+    <script src="node-balancer.js?v=278"></script>
+    <script src="main-app.js?v=278"></script>
+    <script src="duty-roster.js?v=278"></script>
+    <script src="pea-lazy-modules.js?v=278"></script>
+    <script src="pm-push.js?v=278"></script>
+    <script src="pea-live-voice-loader.js?v=278"></script>
 
     <!-- 🛡️ ระบบเฟดปิดหน้าเปิดตัวสายฟ้าสีทองอัตโนมัติ + ป้องกันลูกกลิ้งเมาส์เพี้ยน + ลงทะเบียน SW -->
     <script>

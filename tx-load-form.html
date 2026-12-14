@@ -5,9 +5,9 @@
     <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=5.0, user-scalable=yes, viewport-fit=cover">
     <title>ระบบวัดโหลดหม้อแปลง — PEA Smart Grid</title>
     <meta name="theme-color" content="#1e3a8a">
-    <link rel="icon" type="image/png" sizes="192x192" href="./icon-main-192.png?v=277">
+    <link rel="icon" type="image/png" sizes="192x192" href="./icon-main-192.png?v=278">
 
-    <link rel="stylesheet" href="./pea-tailwind.css?v=277">
+    <link rel="stylesheet" href="./pea-tailwind.css?v=278">
     <link href="https://fonts.googleapis.com/css2?family=Prompt:wght@300;400;500;600;700&family=Sarabun:wght@400;600;700&display=swap" rel="stylesheet">
 
     <style>
@@ -154,6 +154,12 @@
 
     <div class="max-w-5xl mx-auto px-3 sm:px-4 pt-4 space-y-4">
 
+        <!-- แถบแจ้งเตือนคิวออฟไลน์ & ซิงค์คลาวด์อัตโนมัติ (Item 4) -->
+        <div id="txOfflineSyncBar" role="status" aria-live="polite" class="no-print hidden rounded-2xl border border-amber-300 bg-amber-50 px-3.5 py-2.5 shadow-sm flex flex-wrap items-center justify-between gap-2 text-xs">
+            <span id="txOfflineSyncMsg" class="font-bold text-amber-900">☁️ มีรายการวัดโหลดรอซิงค์ขึ้นคลาวด์</span>
+            <button type="button" id="txOfflineRetryBtn" onclick="syncTxLoadsFromCloud(false)" class="bg-amber-600 hover:bg-amber-700 disabled:opacity-50 text-white px-3 py-1.5 rounded-xl text-[11px] font-extrabold shadow-sm transition whitespace-nowrap">🔄 ส่งขึ้นคลาวด์ทันที</button>
+        </div>
+
         <!-- แผนผังวงจรหม้อแปลงต้นฉบับ กฟภ. (แตะที่รูปเพื่อขยายเต็มจอได้) -->
         <div class="no-print bg-white rounded-2xl border border-slate-200 shadow-sm overflow-hidden">
             <button type="button" onclick="toggleWiringGuide()" class="w-full px-4 py-2.5 bg-slate-50 hover:bg-slate-100 flex items-center justify-between gap-2 text-xs font-bold text-slate-700 transition">
@@ -163,11 +169,11 @@
             <div id="wiringGuideBody" class="p-3 sm:p-4 border-t border-slate-200 grid grid-cols-1 md:grid-cols-2 gap-3 bg-slate-50/60">
                 <div class="bg-white p-3 rounded-xl border border-slate-200 shadow-sm">
                     <div class="text-xs font-bold text-slate-700 mb-2">วงจรหม้อแปลง (แบบนั่งร้าน / เสาคู่)</div>
-                    <img src="./tx-circuit-1.jpg?v=277" alt="วงจรหม้อแปลงแบบเสาคู่" onclick="openDiagramZoom(this.src)" onerror="this.outerHTML='<div class=\'py-8 text-center text-xs text-rose-600 bg-rose-50 rounded-lg border border-dashed border-rose-300\'>⚠️ กรุณาวางไฟล์รูปชื่อ <b>tx-circuit-1.jpg</b> ในโฟลเดอร์โปรเจกต์</div>'" class="w-full h-auto rounded-lg cursor-zoom-in">
+                    <img src="./tx-circuit-1.jpg?v=278" alt="วงจรหม้อแปลงแบบเสาคู่" onclick="openDiagramZoom(this.src)" onerror="this.outerHTML='<div class=\'py-8 text-center text-xs text-rose-600 bg-rose-50 rounded-lg border border-dashed border-rose-300\'>⚠️ กรุณาวางไฟล์รูปชื่อ <b>tx-circuit-1.jpg</b> ในโฟลเดอร์โปรเจกต์</div>'" class="w-full h-auto rounded-lg cursor-zoom-in">
                 </div>
                 <div class="bg-white p-3 rounded-xl border border-slate-200 shadow-sm">
                     <div class="text-xs font-bold text-slate-700 mb-2">วงจรหม้อแปลง (แบบแขวนเสาเดี่ยว)</div>
-                    <img src="./tx-circuit-2.jpg?v=277" alt="วงจรหม้อแปลงแบบเสาเดี่ยว" onclick="openDiagramZoom(this.src)" onerror="this.outerHTML='<div class=\'py-8 text-center text-xs text-rose-600 bg-rose-50 rounded-lg border border-dashed border-rose-300\'>⚠️ กรุณาวางไฟล์รูปชื่อ <b>tx-circuit-2.jpg</b> ในโฟลเดอร์โปรเจกต์</div>'" class="w-full h-auto rounded-lg cursor-zoom-in">
+                    <img src="./tx-circuit-2.jpg?v=278" alt="วงจรหม้อแปลงแบบเสาเดี่ยว" onclick="openDiagramZoom(this.src)" onerror="this.outerHTML='<div class=\'py-8 text-center text-xs text-rose-600 bg-rose-50 rounded-lg border border-dashed border-rose-300\'>⚠️ กรุณาวางไฟล์รูปชื่อ <b>tx-circuit-2.jpg</b> ในโฟลเดอร์โปรเจกต์</div>'" class="w-full h-auto rounded-lg cursor-zoom-in">
                 </div>
             </div>
         </div>
@@ -472,9 +478,9 @@
     <div id="toast" class="no-print print-hide fixed bottom-5 left-1/2 -translate-x-1/2 bg-slate-900 text-white px-5 py-2.5 rounded-xl shadow-2xl opacity-0 pointer-events-none transition-opacity text-xs z-[1500]"></div>
 
     <!-- โหลดแกนกลางระบบเพื่อแชร์บัญชีผู้ใช้ สิทธิ์ และสาขา กฟส. -->
-    <script src="pea-config.js?v=277"></script>
-    <script src="pea-idb-store.js?v=277"></script>
-    <script src="shared-core.js?v=277"></script>
+    <script src="pea-config.js?v=278"></script>
+    <script src="pea-idb-store.js?v=278"></script>
+    <script src="shared-core.js?v=278"></script>
 
     <script>
     (function () {
@@ -1464,6 +1470,42 @@
             if (!Array.isArray(txRecords)) txRecords = [];
         }
 
+        function updateTxOfflineSyncBanner() {
+            const bar = document.getElementById('txOfflineSyncBar');
+            const msg = document.getElementById('txOfflineSyncMsg');
+            const btn = document.getElementById('txOfflineRetryBtn');
+            if (!bar || !msg || isPublicViewerSession || window.isViewerRole?.()) {
+                if (bar) bar.classList.add('hidden');
+                return;
+            }
+            const isAdmin = typeof window.isCurrentUserAdmin === 'function' && window.isCurrentUserAdmin();
+            const myBranch = getActiveBranch();
+            const inScope = (r) => isAdmin ? true : (normGrp(r?.ownerGroup) === myBranch);
+            const pendingSaveCnt = (txRecords || []).filter((r) => r && !r.deleted && r.pendingCloudSync && inScope(r)).length;
+            const pendingDelCnt = (txRecords || []).filter((r) => r && r.deleted && r.pendingCloudDelete && inScope(r)).length;
+            const totalPending = pendingSaveCnt + pendingDelCnt;
+            const isOffline = navigator.onLine === false;
+
+            if (!isOffline && totalPending === 0) {
+                bar.classList.add('hidden');
+                return;
+            }
+            bar.classList.remove('hidden');
+            if (isOffline) {
+                bar.className = 'no-print rounded-2xl border border-rose-300 bg-rose-50 px-3.5 py-2.5 shadow-sm flex flex-wrap items-center justify-between gap-2 text-xs';
+                msg.className = 'font-bold text-rose-900';
+                msg.textContent = totalPending > 0
+                    ? `📡 ออฟไลน์: มีข้อมูลวัดโหลดรอซิงค์ ${totalPending} รายการ (เซฟลงเครื่องแล้ว จะส่งอัตโนมัติเมื่อเน็ตกลับมา)`
+                    : '📡 ขณะนี้ออฟไลน์: สามารถกรอกและบันทึกผลวัดโหลดได้ตามปกติ ระบบจะส่งขึ้นคลาวด์อัตโนมัติเมื่อสัญญาณกลับมา';
+                if (btn) btn.disabled = true;
+            } else {
+                bar.className = 'no-print rounded-2xl border border-amber-300 bg-amber-50 px-3.5 py-2.5 shadow-sm flex flex-wrap items-center justify-between gap-2 text-xs';
+                msg.className = 'font-bold text-amber-900';
+                msg.textContent = `☁️ มีข้อมูลวัดโหลดรอซิงค์ขึ้นคลาวด์ ${totalPending} รายการ`;
+                if (btn) btn.disabled = isSyncingTxCloud;
+            }
+        }
+
         function saveLocalTxRecords() {
             if (window.PeaCore?.simSandbox?.active) return;
             txRecords.sort((a, b) => parseTxDateMs(b?.updatedAt) - parseTxDateMs(a?.updatedAt));
@@ -1477,6 +1519,7 @@
                 } catch (e) {}
             }
             window.PeaCore?.notifyStorageUpdated?.([TX_STORAGE_KEY]);
+            updateTxOfflineSyncBanner();
         }
 
         function isRealCloudPdfUrl(url) {
@@ -1960,6 +2003,7 @@
             } finally {
                 isSyncingTxCloud = false;
                 if (syncBtn) syncBtn.disabled = false;
+                updateTxOfflineSyncBanner();
             }
         };
 
@@ -2131,8 +2175,25 @@
         window.renderTxHistoryList = function () {
             loadLocalTxRecords();
             const kw = (document.getElementById('searchTxHistoryInput')?.value || '').trim().toLowerCase();
-            const visible = txRecords.filter((r) => {
-                if (!canSeeTxRecord(r)) return false;
+            const allScoped = txRecords.filter((r) => canSeeTxRecord(r));
+
+            // จัดกลุ่มตามรหัส PEA เรียงจากใหม่ไปเก่า เพื่อคำนวณแนวโน้มโหลด (Trend ▲/▼) และตรวจรอบวัดโหลดเกิน 1 ปี
+            const byPeaHistory = new Map();
+            allScoped.forEach((rec) => {
+                const pKey = window.normalizePeaNo(rec?.peaNo || '');
+                if (!pKey) return;
+                if (!byPeaHistory.has(pKey)) byPeaHistory.set(pKey, []);
+                byPeaHistory.get(pKey).push(rec);
+            });
+            byPeaHistory.forEach((arr) => {
+                arr.sort((a, b) => {
+                    const tB = Math.max(parseTxDateMs(b?.measureDate), parseTxDateMs(b?.updatedAt));
+                    const tA = Math.max(parseTxDateMs(a?.measureDate), parseTxDateMs(a?.updatedAt));
+                    return tB - tA;
+                });
+            });
+
+            const visible = allScoped.filter((r) => {
                 if (!kw) return true;
                 return `${r.peaNo || ''} ${r.reqNo || ''} ${r.locationNote || ''} ${r.inspector || ''} ${r.measureDate || ''} ${r.ownerGroup || ''}`.toLowerCase().includes(kw);
             });
@@ -2143,6 +2204,7 @@
                 container.innerHTML = '<div class="col-span-full text-center py-8 text-xs text-slate-400">ยังไม่มีประวัติการวัดโหลดหม้อแปลงในสังกัดนี้</div>';
                 return;
             }
+            const nowMs = Date.now();
             container.innerHTML = visible.map((r) => {
                 const maxPct = Number(r.totals?.maxPct || 0);
                 const over = maxPct > LOAD_LIMIT_PCT;
@@ -2155,12 +2217,44 @@
                     sysType === '3P' ? `C: ${Number(r.totals?.pctC || 0).toFixed(1)}% (${escHtml(r.totals?.resC || '-')})` : ''
                 ].filter(Boolean).join(' | ');
 
+                const pKey = window.normalizePeaNo(r?.peaNo || '');
+                const peaList = pKey ? (byPeaHistory.get(pKey) || []) : [];
+                const idxInPea = peaList.findIndex((x) => x.id === r.id);
+                const prevRec = (idxInPea !== -1 && idxInPea + 1 < peaList.length) ? peaList[idxInPea + 1] : null;
+                let trendBadgeHtml = '';
+                if (prevRec) {
+                    const prevPct = Number(prevRec.totals?.maxPct || 0);
+                    const delta = maxPct - prevPct;
+                    const absStr = Math.abs(delta).toFixed(1);
+                    if (delta >= 0.5) {
+                        const cls = delta >= 10 ? 'bg-rose-100 text-rose-800 border-rose-300' : 'bg-amber-100 text-amber-900 border-amber-300';
+                        trendBadgeHtml = `<span class="px-1.5 py-0.5 rounded-md border text-[10px] font-extrabold ${cls}" title="เทียบครั้งก่อน (${prevPct.toFixed(1)}%)">▲ +${absStr}%</span>`;
+                    } else if (delta <= -0.5) {
+                        trendBadgeHtml = `<span class="px-1.5 py-0.5 rounded-md border bg-emerald-50 text-emerald-800 border-emerald-300 text-[10px] font-extrabold" title="เทียบครั้งก่อน (${prevPct.toFixed(1)}%)">▼ -${absStr}%</span>`;
+                    } else {
+                        trendBadgeHtml = `<span class="px-1.5 py-0.5 rounded-md border bg-slate-100 text-slate-600 border-slate-300 text-[10px] font-bold" title="ใกล้เคียงครั้งก่อน (${prevPct.toFixed(1)}%)">• คงที่</span>`;
+                    }
+                }
+                const recMeasureMs = parseTxDateMs(r.measureDate) || parseTxDateMs(r.updatedAt);
+                const daysSince = recMeasureMs > 0 ? Math.floor((nowMs - recMeasureMs) / 86400000) : 0;
+                const isLatestForPea = idxInPea <= 0;
+                const overdueBadgeHtml = (isLatestForPea && daysSince > 365)
+                    ? `<span class="px-1.5 py-0.5 rounded-md border bg-orange-100 text-orange-900 border-orange-300 text-[10px] font-extrabold" title="ควรตรวจวัดโหลดซ้ำประจำปี">⏳ เกินรอบ 1 ปี (${daysSince} วัน)</span>`
+                    : '';
+                const pendingSyncBadgeHtml = r.pendingCloudSync
+                    ? `<span class="px-1.5 py-0.5 rounded-md border bg-amber-50 text-amber-800 border-amber-300 text-[10px] font-bold">☁️ รอซิงค์</span>`
+                    : '';
+
                 return `<div class="p-3 rounded-xl border ${over ? 'border-rose-300 bg-rose-50/30' : 'border-slate-200 bg-slate-50/60'} flex flex-col justify-between gap-2 text-xs">
                     <div>
-                        <div class="flex items-center justify-between gap-1">
+                        <div class="flex items-center justify-between gap-1 flex-wrap">
                             <span class="font-extrabold text-blue-950 text-sm">⚡ PEA ${escHtml(r.peaNo)} (${escHtml(r.kva)} kVA)</span>
-                            <span class="px-2 py-0.5 rounded-full text-[10px] font-extrabold ${over ? 'bg-rose-600 text-white' : 'bg-emerald-100 text-emerald-800 border border-emerald-300'}">สูงสุด ${maxPct.toFixed(1)}%</span>
+                            <div class="flex items-center flex-wrap gap-1">
+                                ${trendBadgeHtml}
+                                <span class="px-2 py-0.5 rounded-full text-[10px] font-extrabold ${over ? 'bg-rose-600 text-white' : 'bg-emerald-100 text-emerald-800 border border-emerald-300'}">สูงสุด ${maxPct.toFixed(1)}%</span>
+                            </div>
                         </div>
+                        ${(overdueBadgeHtml || pendingSyncBadgeHtml) ? `<div class="flex flex-wrap items-center gap-1 mt-1">${overdueBadgeHtml}${pendingSyncBadgeHtml}</div>` : ''}
                         <div class="text-[11px] text-slate-600 mt-0.5">
                             🏢 ${escHtml(normGrp(r.ownerGroup))} • 📅 ${escHtml(r.measureDate)} ${r.reqNo ? `• คำร้อง #${escHtml(r.reqNo)}` : ''}
                         </div>
@@ -2925,10 +3019,10 @@
             document.getElementById('flAmpInput').value = calcDefaultFullLoadAmp('3P', 160);
             syncAdminBranchSelectorUI();
 
-            if (q.has('pea') || q.has('kva') || q.has('req') || q.has('note') || q.has('group')) {
+            if (q.has('pea') || q.has('peaNo') || q.has('kva') || q.has('req') || q.has('note') || q.has('group')) {
                 clearSessionFormDraft();
                 applyExternalParamsToForm({
-                    pea: q.get('pea') || '', kva: q.get('kva') || '',
+                    pea: q.get('pea') || q.get('peaNo') || '', kva: q.get('kva') || '',
                     note: q.get('note') || '', lat: q.get('lat') || '', lon: q.get('lon') || '',
                     req: q.get('req') || '', group: q.get('group') || ''
                 });
@@ -2937,6 +3031,14 @@
             }
 
             renderTxHistoryList();
+            updateTxOfflineSyncBanner();
+            window.addEventListener('online', () => {
+                updateTxOfflineSyncBanner();
+                syncTxLoadsFromCloud(true);
+            });
+            window.addEventListener('offline', () => {
+                updateTxOfflineSyncBanner();
+            });
             setTimeout(() => syncTxLoadsFromCloud(true), 500);
         }
 
