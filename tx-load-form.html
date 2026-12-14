@@ -5,9 +5,9 @@
     <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=5.0, user-scalable=yes, viewport-fit=cover">
     <title>ระบบวัดโหลดหม้อแปลง — PEA Smart Grid</title>
     <meta name="theme-color" content="#1e3a8a">
-    <link rel="icon" type="image/png" sizes="192x192" href="./icon-main-192.png?v=281">
+    <link rel="icon" type="image/png" sizes="192x192" href="./icon-main-192.png?v=282">
 
-    <link rel="stylesheet" href="./pea-tailwind.css?v=281">
+    <link rel="stylesheet" href="./pea-tailwind.css?v=282">
     <link href="https://fonts.googleapis.com/css2?family=Prompt:wght@300;400;500;600;700&family=Sarabun:wght@400;600;700&display=swap" rel="stylesheet">
 
     <style>
@@ -169,11 +169,11 @@
             <div id="wiringGuideBody" class="p-3 sm:p-4 border-t border-slate-200 grid grid-cols-1 md:grid-cols-2 gap-3 bg-slate-50/60">
                 <div class="bg-white p-3 rounded-xl border border-slate-200 shadow-sm">
                     <div class="text-xs font-bold text-slate-700 mb-2">วงจรหม้อแปลง (แบบนั่งร้าน / เสาคู่)</div>
-                    <img src="./tx-circuit-1.jpg?v=281" alt="วงจรหม้อแปลงแบบเสาคู่" onclick="openDiagramZoom(this.src)" onerror="this.outerHTML='<div class=\'py-8 text-center text-xs text-rose-600 bg-rose-50 rounded-lg border border-dashed border-rose-300\'>⚠️ กรุณาวางไฟล์รูปชื่อ <b>tx-circuit-1.jpg</b> ในโฟลเดอร์โปรเจกต์</div>'" class="w-full h-auto rounded-lg cursor-zoom-in">
+                    <img src="./tx-circuit-1.jpg?v=282" alt="วงจรหม้อแปลงแบบเสาคู่" onclick="openDiagramZoom(this.src)" onerror="this.outerHTML='<div class=\'py-8 text-center text-xs text-rose-600 bg-rose-50 rounded-lg border border-dashed border-rose-300\'>⚠️ กรุณาวางไฟล์รูปชื่อ <b>tx-circuit-1.jpg</b> ในโฟลเดอร์โปรเจกต์</div>'" class="w-full h-auto rounded-lg cursor-zoom-in">
                 </div>
                 <div class="bg-white p-3 rounded-xl border border-slate-200 shadow-sm">
                     <div class="text-xs font-bold text-slate-700 mb-2">วงจรหม้อแปลง (แบบแขวนเสาเดี่ยว)</div>
-                    <img src="./tx-circuit-2.jpg?v=281" alt="วงจรหม้อแปลงแบบเสาเดี่ยว" onclick="openDiagramZoom(this.src)" onerror="this.outerHTML='<div class=\'py-8 text-center text-xs text-rose-600 bg-rose-50 rounded-lg border border-dashed border-rose-300\'>⚠️ กรุณาวางไฟล์รูปชื่อ <b>tx-circuit-2.jpg</b> ในโฟลเดอร์โปรเจกต์</div>'" class="w-full h-auto rounded-lg cursor-zoom-in">
+                    <img src="./tx-circuit-2.jpg?v=282" alt="วงจรหม้อแปลงแบบเสาเดี่ยว" onclick="openDiagramZoom(this.src)" onerror="this.outerHTML='<div class=\'py-8 text-center text-xs text-rose-600 bg-rose-50 rounded-lg border border-dashed border-rose-300\'>⚠️ กรุณาวางไฟล์รูปชื่อ <b>tx-circuit-2.jpg</b> ในโฟลเดอร์โปรเจกต์</div>'" class="w-full h-auto rounded-lg cursor-zoom-in">
                 </div>
             </div>
         </div>
@@ -212,9 +212,12 @@
 
                 <div class="grid grid-cols-1 sm:grid-cols-12 gap-2.5 text-xs">
                     <div class="sm:col-span-5 relative">
-                        <div class="flex items-center justify-between mb-1">
-                            <label class="font-bold text-slate-700">⚡ รหัส PEA หม้อแปลง <span class="text-rose-500">*</span></label>
-                            <button type="button" onclick="openScadaTrSearchModal()" class="text-[10px] text-teal-700 bg-teal-50 hover:bg-teal-100 border border-teal-200 px-2 py-0.5 rounded font-bold">🔍 ดึงจากหมุดผัง</button>
+                        <div class="flex flex-wrap items-center justify-between gap-1 mb-1">
+                            <label for="peaNoInput" class="font-bold text-slate-700">⚡ รหัส PEA หม้อแปลง <span class="text-rose-500">*</span></label>
+                            <div class="flex items-center gap-1">
+                                <button type="button" onclick="if(typeof window.openPeaBarcodeScanner==='function') window.openPeaBarcodeScanner({ targetInputId: 'peaNoInput', label: 'สแกนบาร์โค้ด/QR รหัสหม้อแปลง PEA' })" class="text-[10px] text-indigo-700 bg-indigo-50 hover:bg-indigo-100 border border-indigo-200 px-2 py-0.5 rounded font-bold">📷 สแกนบาร์โค้ด</button>
+                                <button type="button" onclick="openScadaTrSearchModal()" class="text-[10px] text-teal-700 bg-teal-50 hover:bg-teal-100 border border-teal-200 px-2 py-0.5 rounded font-bold">🔍 ดึงจากหมุดผัง</button>
+                            </div>
                         </div>
                         <input type="text" id="peaNoInput" oninput="recalcAndRender()" onblur="this.value=normalizePeaNo(this.value);recalcAndRender();" placeholder="เช่น 60-035331" class="w-full px-3 py-2 font-mono font-bold text-sm text-blue-900">
                     </div>
@@ -257,9 +260,12 @@
                 </div>
 
                 <div>
-                    <div class="flex items-center justify-between mb-1 text-xs">
-                        <label class="font-bold text-slate-700">📍 สถานที่ / บริเวณติดตั้งหม้อแปลง (บันทึกช่วยจำในระบบ)</label>
-                        <button type="button" onclick="fillCurrentGpsToLocation()" class="text-[10px] bg-blue-50 hover:bg-blue-100 text-blue-700 border border-blue-200 px-2 py-0.5 rounded font-bold">📍 แนบพิกัดมือถือ</button>
+                    <div class="flex flex-wrap items-center justify-between gap-1 mb-1 text-xs">
+                        <label for="locationNoteInput" class="font-bold text-slate-700">📍 สถานที่ / บริเวณติดตั้งหม้อแปลง (บันทึกช่วยจำในระบบ)</label>
+                        <div class="flex items-center gap-1">
+                            <button type="button" onclick="if(typeof window.openUniversalPeaGpsPicker==='function') window.openUniversalPeaGpsPicker({ inputId: 'locationNoteInput', appendMode: true, title: 'เลือกพิกัดจุดติดตั้งหม้อแปลง' })" class="text-[10px] bg-emerald-50 hover:bg-emerald-100 text-emerald-800 border border-emerald-300 px-2 py-0.5 rounded font-bold">🗺️ เลือกพิกัดในแมป</button>
+                            <button type="button" onclick="fillCurrentGpsToLocation()" class="text-[10px] bg-blue-50 hover:bg-blue-100 text-blue-700 border border-blue-200 px-2 py-0.5 rounded font-bold">📍 แนบพิกัดมือถือ</button>
+                        </div>
                     </div>
                     <input type="text" id="locationNoteInput" oninput="recalcAndRender()" placeholder="เช่น หน้าหมู่บ้านสิลันตา / ซอย 3..." class="w-full px-3 py-1.5 text-xs">
                 </div>
@@ -478,9 +484,9 @@
     <div id="toast" class="no-print print-hide fixed bottom-5 left-1/2 -translate-x-1/2 bg-slate-900 text-white px-5 py-2.5 rounded-xl shadow-2xl opacity-0 pointer-events-none transition-opacity text-xs z-[1500]"></div>
 
     <!-- โหลดแกนกลางระบบเพื่อแชร์บัญชีผู้ใช้ สิทธิ์ และสาขา กฟส. -->
-    <script src="pea-config.js?v=281"></script>
-    <script src="pea-idb-store.js?v=281"></script>
-    <script src="shared-core.js?v=281"></script>
+    <script src="pea-config.js?v=282"></script>
+    <script src="pea-idb-store.js?v=282"></script>
+    <script src="shared-core.js?v=282"></script>
 
     <script>
     (function () {
@@ -3262,5 +3268,6 @@
         else bootTxLoadApp();
     })();
     </script>
+    <script src="pea-v282-enhancements.js?v=282"></script>
 </body>
 </html>

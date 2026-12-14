@@ -15,9 +15,9 @@
     <meta name="application-name" content="ช่างไฟฟ้า">
     <meta name="theme-color" content="#0f766e">
 
-    <link id="favIconPng" rel="icon" type="image/png" sizes="192x192" href="./icon-tech-192.png?v=281">
-    <link id="appleTouchIconPng" rel="apple-touch-icon" sizes="192x192" href="./icon-tech-maskable-192.png?v=281">
-    <link id="webManifestLink" rel="manifest" href="./manifest.json?v=281">
+    <link id="favIconPng" rel="icon" type="image/png" sizes="192x192" href="./icon-tech-192.png?v=282">
+    <link id="appleTouchIconPng" rel="apple-touch-icon" sizes="192x192" href="./icon-tech-maskable-192.png?v=282">
+    <link id="webManifestLink" rel="manifest" href="./manifest.json?v=282">
 
     <script>
         (function () {
@@ -48,7 +48,7 @@
     <link rel="preconnect" href="https://a.tile.openstreetmap.org" crossorigin>
     <link rel="dns-prefetch" href="//mt0.google.com">
     <link rel="dns-prefetch" href="//mt1.google.com">
-    <link rel="stylesheet" href="./pea-tailwind.css?v=281">
+    <link rel="stylesheet" href="./pea-tailwind.css?v=282">
     <link href="https://fonts.googleapis.com/css2?family=Prompt:wght@300;400;500;600;700&display=swap" rel="stylesheet">
     <link rel="stylesheet" href="https://cdn.jsdelivr.net/npm/leaflet@1.9.4/dist/leaflet.css" onerror="this.onerror=null;this.href='https://unpkg.com/leaflet@1.9.4/dist/leaflet.css';" />
 
@@ -436,11 +436,14 @@
                 </div>
 
                 <div>
-                    <div class="flex items-center justify-between mb-1">
-                        <label class="block font-bold text-slate-700">📍 พิกัดหน้างานจริง (GPS)</label>
-                        <button type="button" onclick="captureCurrentTechGpsForModal()" class="text-[11px] bg-blue-50 hover:bg-blue-100 text-blue-700 border border-blue-200 px-2.5 py-1 rounded-lg font-bold transition flex items-center gap-1 shadow-sm">📍 ดึงพิกัดมือถือปัจจุบัน</button>
+                    <div class="flex flex-wrap items-center justify-between gap-1.5 mb-1">
+                        <label for="techGpsInput" class="block font-bold text-slate-700">📍 พิกัดหน้างานจริง (GPS)</label>
+                        <div class="flex items-center gap-1">
+                            <button type="button" onclick="if(typeof window.openUniversalPeaGpsPicker==='function') window.openUniversalPeaGpsPicker({ inputId: 'techGpsInput', preferUrl: true, title: 'เลือกพิกัดหน้างานจริงบนแผนที่' })" class="text-[11px] bg-emerald-50 hover:bg-emerald-100 text-emerald-800 border border-emerald-300 px-2 py-1 rounded-lg font-bold transition flex items-center gap-1 shadow-sm">🗺️ เลือกพิกัดในแมป</button>
+                            <button type="button" onclick="captureCurrentTechGpsForModal()" class="text-[11px] bg-blue-50 hover:bg-blue-100 text-blue-700 border border-blue-200 px-2 py-1 rounded-lg font-bold transition flex items-center gap-1 shadow-sm">📍 ดึงพิกัดมือถือ</button>
+                        </div>
                     </div>
-                    <input type="text" id="techGpsInput" placeholder="กดปุ่มด้านบนเพื่อดึงพิกัดจุดเกิดเหตุ หรือวางลิงก์ Maps..." class="w-full px-3 py-1.5 text-xs">
+                    <input type="text" id="techGpsInput" placeholder="กดปุ่มเลือกในแมป / ดึงพิกัดมือถือ หรือวางลิงก์ Maps..." class="w-full px-3 py-1.5 text-xs">
                 </div>
 
                 <div class="grid grid-cols-2 gap-2">
@@ -473,14 +476,15 @@
     <!-- 📦 โหลดไลบรารีแผนที่, MQTT, IndexedDB Engine และโมดูลระบบครบทุกไฟล์ตามลำดับ -->
     <script src="https://cdn.jsdelivr.net/npm/leaflet@1.9.4/dist/leaflet.js" onerror="var s=document.createElement('script');s.src='https://unpkg.com/leaflet@1.9.4/dist/leaflet.js';s.onload=function(){if(typeof window.renderJobCards==='function')window.renderJobCards(true);if(typeof window.switchTechMainTab==='function'&&(!document.getElementById('labeledMapViewWrapper')?.classList.contains('hidden')||new URLSearchParams(window.location.search).get('tab')==='map'))window.switchTechMainTab('map');};document.head.appendChild(s);"></script>
     <script src="https://cdn.jsdelivr.net/npm/mqtt@5.3.4/dist/mqtt.min.js" onerror="var s=document.createElement('script');s.src='https://unpkg.com/mqtt@5.3.4/dist/mqtt.min.js';s.onload=function(){window.dispatchEvent(new Event('online'));};document.head.appendChild(s);"></script>
-    <script src="pea-config.js?v=281"></script>
-    <script src="pea-idb-store.js?v=281"></script>
-    <script src="shared-core.js?v=281"></script>
-    <script src="tech-materials.js?v=281"></script>
-    <script src="tech-jobs.js?v=281"></script>
-    <script src="pea-lazy-modules.js?v=281"></script>
-    <script src="pm-push.js?v=281"></script>
-    <script src="pea-live-voice-loader.js?v=281"></script>
+    <script src="pea-config.js?v=282"></script>
+    <script src="pea-idb-store.js?v=282"></script>
+    <script src="shared-core.js?v=282"></script>
+    <script src="tech-materials.js?v=282"></script>
+    <script src="tech-jobs.js?v=282"></script>
+    <script src="pea-lazy-modules.js?v=282"></script>
+    <script src="pm-push.js?v=282"></script>
+    <script src="pea-v282-enhancements.js?v=282"></script>
+    <script src="pea-live-voice-loader.js?v=282"></script>
 
     <!-- 🛡️ ป้องกันลูกกลิ้งเมาส์เลื่อนค่าตัวเลขเพี้ยนขณะซูมแผนที่ + ลงทะเบียน Service Worker -->
     <script>

@@ -184,21 +184,24 @@
         }
     }
 
-    function getScopedScadaPins() {
+    function getAllStoredPinsRaw() {
         const hooks = getScadaHooks();
         const st = hooks?.getInternalState?.();
-        let list = [];
         if (Array.isArray(st?.labeledPlaces) && st.labeledPlaces.length > 0) {
-            list = st.labeledPlaces;
-        } else {
-            try {
-                const raw = (typeof window.PeaCore?.rawStorageGet === 'function'
-                    ? window.PeaCore.rawStorageGet('elec_labeled_places_list')
-                    : localStorage.getItem('elec_labeled_places_list')) || '[]';
-                const parsed = JSON.parse(raw);
-                if (Array.isArray(parsed)) list = parsed;
-            } catch (e) {}
+            return st.labeledPlaces;
         }
+        try {
+            const raw = (typeof window.PeaCore?.rawStorageGet === 'function'
+                ? window.PeaCore.rawStorageGet('elec_labeled_places_list')
+                : localStorage.getItem('elec_labeled_places_list')) || '[]';
+            const parsed = JSON.parse(raw);
+            if (Array.isArray(parsed)) return parsed;
+        } catch (e) {}
+        return [];
+    }
+
+    function getScopedScadaPins() {
+        const list = getAllStoredPinsRaw();
         const grp = getActiveBranchGroup();
         if (!grp) return list.filter(Boolean);
         return list.filter((p) => p && (!p.ownerGroup || String(p.ownerGroup).trim() === grp));
@@ -1386,7 +1389,10 @@
                                                 : `<span class="font-bold ${eq.fuseRaw ? 'text-teal-800' : 'text-slate-400'}">${escHtml(eq.fuseRaw || 'ยังไม่ระบุ')}</span>`}
                                         </td>
                                         <td class="py-2 px-3 text-right">
-                                            <button type="button" onclick="flyToScadaAuditTarget(${Number(eq.lat)}, ${Number(eq.lon)}, '${sPid}')" class="px-2 py-1 bg-slate-100 hover:bg-slate-200 text-slate-800 rounded-lg font-bold text-[11px] whitespace-nowrap shrink-0">ดูจุด</button>
+                                            <div class="inline-flex items-center gap-1 justify-end">
+                                                ${canEditScadaSafe() ? `<button type="button" onclick="openPinMainlineFuseCalcModal('${sPid}', false)" class="px-2 py-1 bg-amber-600 hover:bg-amber-700 text-white rounded-lg font-bold text-[10.5px] whitespace-nowrap shrink-0">🧮 คำนวณ</button>` : ''}
+                                                <button type="button" onclick="flyToScadaAuditTarget(${Number(eq.lat)}, ${Number(eq.lon)}, '${sPid}')" class="px-2 py-1 bg-slate-100 hover:bg-slate-200 text-slate-800 rounded-lg font-bold text-[11px] whitespace-nowrap shrink-0">ดูจุด</button>
+                                            </div>
                                         </td>
                                     </tr>
                                 `;
@@ -1493,9 +1499,10 @@
                         <div>
                             <div class="flex flex-wrap items-center justify-between gap-1 mb-1">
                                 <label for="peaPatrolCoordInput" class="font-bold text-amber-950">พิกัดจุดเสี่ยง (Lat, Lon) *</label>
-                                <div class="flex items-center gap-1.5">
-                                    <button type="button" onclick="fillPatrolCurrentGps()" class="px-2.5 py-1 rounded-lg bg-sky-600 hover:bg-sky-700 text-white shadow-sm text-[10.5px] font-bold whitespace-nowrap shrink-0 transition">ดึง GPS มือถือ</button>
-                                    <button type="button" id="btnStartPatrolMapPick" onclick="startPatrolMapPickMode()" class="px-2.5 py-1 rounded-lg bg-amber-500 hover:bg-amber-600 text-slate-950 shadow-sm text-[10.5px] font-extrabold whitespace-nowrap shrink-0 transition">แตะเลือกบนผัง</button>
+                                <div class="flex flex-wrap items-center gap-1">
+                                    <button type="button" onclick="if(window.openUniversalPeaGpsPicker) window.openUniversalPeaGpsPicker({ inputId: 'peaPatrolCoordInput', title: 'เลือกพิกัดจุดเสี่ยงลาดตระเวน' })" class="px-2 py-1 rounded-lg bg-teal-600 hover:bg-teal-700 text-white shadow-sm text-[10.5px] font-bold whitespace-nowrap shrink-0 transition">🗺️ เลือกพิกัดในแมป</button>
+                                    <button type="button" onclick="fillPatrolCurrentGps()" class="px-2 py-1 rounded-lg bg-sky-600 hover:bg-sky-700 text-white shadow-sm text-[10.5px] font-bold whitespace-nowrap shrink-0 transition">ดึง GPS มือถือ</button>
+                                    <button type="button" id="btnStartPatrolMapPick" onclick="startPatrolMapPickMode()" class="px-2 py-1 rounded-lg bg-amber-500 hover:bg-amber-600 text-slate-950 shadow-sm text-[10.5px] font-extrabold whitespace-nowrap shrink-0 transition">แตะเลือกบนผัง</button>
                                 </div>
                             </div>
                             <input type="text" id="peaPatrolCoordInput" placeholder="เช่น 13.136500, 101.032400" class="w-full px-3 py-2 rounded-xl border border-amber-300 bg-white font-mono text-slate-800 pea-ops-num">
@@ -2740,22 +2747,50 @@
             `);
         }
 
-        // แสดงพิกัดฟิวส์ประจำจุด DF / หม้อแปลงเด่นชัดสำหรับช่างดูบนมือถือตอนกลางคืน + ปุ่มเปลี่ยนเบอร์ด่วน
+        // แสดงพิกัดฟิวส์ประจำจุด DF / หม้อแปลงเด่นชัดสำหรับช่างดูบนมือถือตอนกลางคืน + ปุ่มคำนวณหม้อแปลงอัตโนมัติ
         if (eqT === 'DF' || eqT === 'TR' || fuseRaw) {
             const quickFuses = ['6K', '10K', '15K', '25K', '30K', '40K', '50K', '40T'];
             const selOpts = `<option value="">-- ระบุเบอร์ฟิวส์ --</option>` +
                 (Core.FUSE_LINK_PRESETS || quickFuses).map((f) => `<option value="${f}" ${fuseRaw === f ? 'selected' : ''}>ฟิวส์ ${f}</option>`).join('') +
                 (fuseRaw && !(Core.FUSE_LINK_PRESETS || quickFuses).includes(fuseRaw) ? `<option value="${escHtml(fuseRaw)}" selected>ฟิวส์ ${escHtml(fuseRaw)}</option>` : '');
+            const autoSummary = pin?.scadaNode?.autoMainlineFuse && pin?.scadaNode?.autoFuseSummary
+                ? String(pin.scadaNode.autoFuseSummary)
+                : '';
 
             parts.push(`
                 <div class="p-2 rounded-lg bg-amber-50 border border-amber-300 text-amber-950 space-y-1">
                     <div class="flex items-center justify-between gap-1">
-                        <span class="font-extrabold text-[10.5px]">พิกัดฟิวส์ลิ้งค์ประจำจุด${kva ? ` (${kva} kVA)` : ''}:</span>
+                        <span class="font-extrabold text-[10.5px]">พิกัดฟิวส์ลิ้งประจำจุด${kva ? ` (${kva} kVA)` : ''}:</span>
                         <span class="pea-ops-num font-extrabold text-xs ${fuseRaw ? 'text-rose-700' : 'text-slate-500'}">${escHtml(fuseRaw || 'ยังไม่ระบุ')}</span>
                     </div>
+                    ${autoSummary ? `<div class="text-[9.5px] text-teal-800 font-semibold pea-ops-num">ปรับตามหม้อแปลงอัตโนมัติ: ${escHtml(autoSummary)}</div>` : ''}
                     ${rec ? `<div class="text-[9.5px] text-teal-800 font-semibold pea-ops-num">เกณฑ์มาตรฐาน ${kva} kVA: แนะนำฟิวส์ ${escHtml(rec.recFuse)}</div>` : ''}
                     ${canEditScadaSafe() ? `
-                        <select aria-label="เลือกพิกัดฟิวส์ประจำจุด" onchange="saveQuickPinFuseAndKva('${sPid}', this.value)" class="w-full px-2 py-1 rounded bg-white border border-amber-300 font-bold text-[10.5px] text-slate-900">${selOpts}</select>
+                        <div class="flex items-center gap-1 pt-0.5">
+                            <select aria-label="เลือกพิกัดฟิวส์ประจำจุด" onchange="saveQuickPinFuseAndKva('${sPid}', this.value)" class="flex-1 min-w-0 px-2 py-1 rounded bg-white border border-amber-300 font-bold text-[10.5px] text-slate-900">${selOpts}</select>
+                            <button type="button" onclick="openPinMainlineFuseCalcModal('${sPid}', false)" class="px-2 py-1 rounded bg-amber-600 hover:bg-amber-700 text-white font-extrabold text-[10px] whitespace-nowrap shrink-0 transition">🧮 คำนวณหม้อแปลง</button>
+                        </div>
+                    ` : ''}
+                </div>
+            `);
+        }
+
+        // เชื่อมผลตรวจวัดโหลดหม้อแปลง (Overload >= 80% / Unbalance >= 20%) แสดงเตือนบนหมุดแผนที่ + ส่งเข้าแผน PM 1 คลิก
+        const matchedTxAlert = findMatchingTxLoadAlertForPin(pin);
+        if (matchedTxAlert) {
+            const sAlertKey = escJsAttr(matchedTxAlert.key);
+            const isCritLoad = Number(matchedTxAlert.loadPct) >= 100 || Number(matchedTxAlert.unbPct) >= 30;
+            parts.push(`
+                <div class="p-2 rounded-lg border ${isCritLoad ? 'bg-rose-50 border-rose-400 text-rose-950' : 'bg-orange-50 border-orange-300 text-orange-950'} space-y-1">
+                    <div class="flex items-center justify-between gap-1 text-[10.5px] font-extrabold">
+                        <span>แจ้งเตือนโหลดหม้อแปลง (${escHtml(matchedTxAlert.peaNo || pin.name || '-')})</span>
+                        <span class="pea-ops-num">${Number(matchedTxAlert.loadPct || 0).toFixed(1)}% · Unb ${Number(matchedTxAlert.unbPct || 0).toFixed(1)}%</span>
+                    </div>
+                    <div class="text-[9.5px] opacity-90">${escHtml(matchedTxAlert.reasonTh || 'โหลดสูงหรือเฟสไม่สมดุล ควรตรวจสอบบาลานซ์เฟส')}</div>
+                    ${!isViewerReadOnly() ? `
+                        <button type="button" onclick="if(window.createPmPlanFromTxAlertKey) window.createPmPlanFromTxAlertKey('${sAlertKey}')" class="w-full py-1 px-2 rounded bg-rose-600 hover:bg-rose-700 text-white font-extrabold text-[10px] transition">
+                            📅 ส่งเข้าแผน PM บำรุงรักษาหม้อแปลง
+                        </button>
                     ` : ''}
                 </div>
             `);
@@ -2828,8 +2863,371 @@
                 closeScadaEngAuditModal();
                 closeLinePatrolModal();
                 closeShiftHandoverModal();
+                closePinMainlineFuseCalcModal();
             }
         });
+    }
+
+    // ------------------------------------------------------------------------
+    // FEATURE 5: Mainline 22kV Fuse Calculator for Pin ("พิกัดฟิวส์ลิ้งประจำจุด")
+    // Auto-calculates from downstream SCADA TR pins + added transformers & auto-shifts fuse size
+    // ------------------------------------------------------------------------
+    const TX_KVA_PRESET_OPTIONS = [
+        { kva: 30, phase: 1, label: '30 kVA (1 เฟส)' },
+        { kva: 50, phase: 3, label: '50 kVA (3 เฟส)' },
+        { kva: 100, phase: 3, label: '100 kVA (3 เฟส)' },
+        { kva: 160, phase: 3, label: '160 kVA (3 เฟส)' },
+        { kva: 250, phase: 3, label: '250 kVA (3 เฟส)' },
+        { kva: 315, phase: 3, label: '315 kVA (3 เฟส)' },
+        { kva: 400, phase: 3, label: '400 kVA (3 เฟส)' },
+        { kva: 500, phase: 3, label: '500 kVA (3 เฟส)' },
+        { kva: 630, phase: 3, label: '630 kVA (3 เฟส)' },
+        { kva: 800, phase: 3, label: '800 kVA (3 เฟส)' },
+        { kva: 1000, phase: 3, label: '1000 kVA (3 เฟส)' },
+        { kva: 1250, phase: 3, label: '1250 kVA (3 เฟส)' },
+        { kva: 1500, phase: 3, label: '1500 kVA (3 เฟส)' },
+        { kva: 2000, phase: 3, label: '2000 kVA (3 เฟส)' },
+        { kva: 2500, phase: 3, label: '2500 kVA (3 เฟส)' }
+    ];
+
+    const fuseCalcState = {
+        pinId: '',
+        fromNodeModal: false,
+        topoItems: [],
+        manualRows: [],
+        multiplier: 1.5,
+        autoUpgradeOnTopoAdd: true
+    };
+
+    function findMatchingTxLoadAlertForPin(pin) {
+        if (!pin) return null;
+        try {
+            const raw = localStorage.getItem('elec_tx_load_alerts_map');
+            if (!raw) return null;
+            const mapObj = JSON.parse(raw);
+            if (!mapObj || typeof mapObj !== 'object') return null;
+            const pid = String(pin.id || '').trim();
+            if (pid && mapObj[`pin:${pid}`]) return { key: `pin:${pid}`, ...mapObj[`pin:${pid}`] };
+            const hay = `${pin.name || ''} ${pin.note || ''} ${pin?.scadaNode?.id || ''}`.toUpperCase();
+            for (const [k, rec] of Object.entries(mapObj)) {
+                if (!rec || rec.resolved) continue;
+                const pea = String(rec.peaNo || '').trim().toUpperCase();
+                if (pea && pea.length >= 4 && hay.includes(pea)) {
+                    return { key: k, ...rec };
+                }
+            }
+        } catch (e) {}
+        return null;
+    }
+
+    function ensurePinMainlineFuseModalDom() {
+        if (document.getElementById('peaPinMainlineFuseModal')) return;
+        const modal = document.createElement('div');
+        modal.id = 'peaPinMainlineFuseModal';
+        modal.className = 'pea-ops-modal-backdrop fixed inset-0 bg-slate-950/75 hidden flex items-center justify-center p-3 backdrop-blur-sm';
+        modal.style.zIndex = '10070';
+        modal.setAttribute('role', 'dialog');
+        modal.setAttribute('aria-modal', 'true');
+        modal.setAttribute('aria-labelledby', 'peaPinMainlineFuseModalTitle');
+        modal.innerHTML = `
+            <div class="bg-white rounded-2xl shadow-2xl w-full max-w-lg max-h-[90dvh] overflow-hidden border border-amber-300 flex flex-col text-xs">
+                <div class="px-4 py-3 bg-slate-900 text-white flex items-center justify-between gap-2">
+                    <div class="min-w-0">
+                        <h3 id="peaPinMainlineFuseModalTitle" class="font-extrabold text-sm truncate">🧮 คำนวณหม้อแปลงหาฟิวส์เมนไลน์ 22kV ประจำจุด</h3>
+                        <p id="peaPinMainlineFusePinSubtitle" class="text-[11px] text-amber-200 truncate mt-0.5">-</p>
+                    </div>
+                    <button type="button" aria-label="ปิดหน้าต่างคำนวณฟิวส์" onclick="closePinMainlineFuseCalcModal()" class="text-white/80 hover:text-white text-xl font-bold leading-none px-1.5">&times;</button>
+                </div>
+                <div class="p-4 space-y-3.5 overflow-y-auto flex-1">
+                    <div id="peaPinFuseTopoSection" class="p-3 rounded-xl bg-teal-50/80 border border-teal-200 space-y-1.5">
+                        <div class="flex items-center justify-between gap-2">
+                            <span class="font-extrabold text-teal-950">หม้อแปลงปลายทางในผัง SCADA ใต้จุดนี้</span>
+                            <span id="peaPinFuseTopoCountBadge" class="font-extrabold text-teal-800 pea-ops-num">0 ลูก</span>
+                        </div>
+                        <div id="peaPinFuseTopoList" class="text-[11px] text-teal-900 space-y-1"></div>
+                    </div>
+
+                    <div class="space-y-2">
+                        <div class="flex items-center justify-between gap-2">
+                            <span class="font-extrabold text-slate-800">รายการหม้อแปลงที่จ่ายผ่านจุดนี้ (เพิ่ม/ปรับขนาดได้ทันที)</span>
+                            <button type="button" id="btnAddPinFuseTxRow" onclick="addPinFuseCalcTxRow(100, 1)" class="px-2.5 py-1 rounded-lg bg-amber-600 hover:bg-amber-700 text-white font-extrabold text-[11px] whitespace-nowrap shrink-0 transition">+ เพิ่มหม้อแปลง</button>
+                        </div>
+                        <div id="peaPinFuseManualRowsWrap" class="space-y-2"></div>
+                    </div>
+
+                    <div class="grid grid-cols-1 sm:grid-cols-2 gap-2.5 items-center p-2.5 rounded-xl bg-slate-50 border border-slate-200">
+                        <div>
+                            <label for="peaPinFuseMultInput" class="block font-bold text-slate-700 mb-1">ตัวคูณเผื่อกระแส (Inrush Multiplier)</label>
+                            <input type="number" id="peaPinFuseMultInput" step="0.1" min="1.0" max="4.0" value="1.5" oninput="onPinFuseMultiplierChange(this.value)" class="w-full px-3 py-1.5 rounded-lg border border-slate-300 bg-white font-bold text-slate-900 pea-ops-num">
+                        </div>
+                        <label class="flex items-start gap-2 cursor-pointer select-none pt-1 sm:pt-4">
+                            <input type="checkbox" id="peaPinFuseAutoTopoChk" checked onchange="onPinFuseAutoTopoToggle(this.checked)" class="mt-0.5 w-4 h-4 accent-teal-600 rounded">
+                            <span class="text-[11px] font-bold text-slate-800 leading-snug">ขยับขนาดฟิวส์อัตโนมัติเมื่อมีหม้อแปลงเพิ่มในผัง</span>
+                        </label>
+                    </div>
+
+                    <div class="p-3.5 rounded-xl bg-amber-50 border border-amber-300 space-y-2 pea-ops-num">
+                        <div class="flex items-center justify-between gap-2">
+                            <div>
+                                <div class="text-[11px] font-bold text-amber-900">ขนาดฟิวส์เมนไลน์ 22kV ที่คำนวณได้ (Type K)</div>
+                                <div id="peaPinFuseSummaryLine" class="text-[11px] text-slate-600 mt-0.5">รวม 0 ลูก (0 kVA) · กระแสรวม 0.00 A</div>
+                            </div>
+                            <div id="peaPinFuseCalculatedBadge" class="text-2xl font-extrabold text-rose-700 tracking-tight">-</div>
+                        </div>
+                    </div>
+                </div>
+                <div class="p-3 bg-slate-50 border-t border-slate-200 flex items-center justify-end gap-2">
+                    <button type="button" onclick="closePinMainlineFuseCalcModal()" class="px-3.5 py-2 rounded-xl bg-slate-200 hover:bg-slate-300 text-slate-700 font-bold">ปิด</button>
+                    <button type="button" id="btnApplyPinMainlineFuse" onclick="applyCalculatedMainlineFuseToPin()" class="px-4 py-2 rounded-xl bg-teal-600 hover:bg-teal-700 text-white font-extrabold shadow whitespace-nowrap">✅ ใส่ช่องพิกัดฟิวส์ลิ้งประจำจุด</button>
+                </div>
+            </div>
+        `;
+        document.body.appendChild(modal);
+    }
+
+    function renderPinFuseManualRowsDom() {
+        const wrap = document.getElementById('peaPinFuseManualRowsWrap');
+        if (!wrap) return;
+        if (fuseCalcState.manualRows.length === 0) {
+            wrap.innerHTML = `<div class="p-2.5 rounded-xl border border-dashed border-slate-300 text-center text-slate-500 text-[11px]">ยังไม่มีหม้อแปลงที่ระบุเพิ่ม กดปุ่ม "+ เพิ่มหม้อแปลง" ด้านบนเพื่อคำนวณและขยับขนาดฟิวส์อัตโนมัติ</div>`;
+            return;
+        }
+        wrap.innerHTML = fuseCalcState.manualRows.map((row, idx) => {
+            const opts = TX_KVA_PRESET_OPTIONS.map((opt) =>
+                `<option value="${opt.kva}:${opt.phase}" ${(Number(row.kva) === opt.kva && Number(row.phase || (opt.kva === 30 ? 1 : 3)) === opt.phase) ? 'selected' : ''}>${opt.label}</option>`
+            ).join('');
+            return `
+                <div class="flex items-center gap-2 p-2 rounded-xl bg-white border border-slate-200">
+                    <select aria-label="เลือกขนาดหม้อแปลงแถวที่ ${idx + 1}" onchange="updatePinFuseCalcTxRow(${idx}, 'kvaPhase', this.value)" class="flex-1 px-2.5 py-1.5 rounded-lg border border-slate-300 bg-white font-bold text-slate-800">
+                        ${opts}
+                    </select>
+                    <div class="flex items-center gap-1 shrink-0">
+                        <span class="text-[11px] text-slate-500 font-semibold">จำนวน</span>
+                        <input type="number" aria-label="จำนวนหม้อแปลงแถวที่ ${idx + 1}" min="1" max="50" value="${Math.max(1, Number(row.qty) || 1)}" oninput="updatePinFuseCalcTxRow(${idx}, 'qty', this.value)" class="w-16 px-2 py-1.5 rounded-lg border border-slate-300 text-center font-extrabold text-slate-900 pea-ops-num">
+                        <span class="text-[11px] text-slate-500">ลูก</span>
+                    </div>
+                    <button type="button" aria-label="ลบหม้อแปลงแถวที่ ${idx + 1}" onclick="removePinFuseCalcTxRow(${idx})" class="w-8 h-8 rounded-lg bg-rose-50 hover:bg-rose-100 text-rose-600 border border-rose-200 font-extrabold shrink-0">✕</button>
+                </div>
+            `;
+        }).join('');
+    }
+
+    function computeCurrentModalFuseResult() {
+        const Core = getCore();
+        const combined = [
+            ...fuseCalcState.topoItems,
+            ...fuseCalcState.manualRows
+        ];
+        if (Core?.calculateMainlineFuse22kV) {
+            return Core.calculateMainlineFuse22kV(combined, fuseCalcState.multiplier, 'K');
+        }
+        return { totalKva: 0, totalUnits: 0, fullLoadAmps: 0, inrushAmps: 0, multiplier: fuseCalcState.multiplier || 1.5, fuseCode: '', exceededMax: false };
+    }
+
+    function syncCalculatedFuseIntoOpenNodeModal(calcRes) {
+        if (!fuseCalcState.fromNodeModal) return;
+        const activeModalPinId = document.getElementById('scadaModalPinId')?.value || '';
+        if (fuseCalcState.pinId && activeModalPinId && activeModalPinId !== fuseCalcState.pinId) return;
+        const fuseInp = document.getElementById('scadaModalFuseInput');
+        const hintEl = document.getElementById('scadaModalAutoFuseHint');
+        if (fuseInp && calcRes?.fuseCode && !calcRes.exceededMax) {
+            fuseInp.value = calcRes.fuseCode;
+        }
+        if (hintEl) {
+            if (calcRes?.fuseCode && !calcRes.exceededMax) {
+                const summary = `หม้อแปลง ${calcRes.totalUnits} ลูก (${calcRes.totalKva} kVA, x${calcRes.multiplier}) ➔ ${calcRes.fuseCode}`;
+                hintEl.textContent = `⚡ ปรับฟิวส์อัตโนมัติตามหม้อแปลง: ${summary}`;
+                hintEl.classList.remove('hidden');
+            } else {
+                hintEl.classList.add('hidden');
+            }
+        }
+    }
+
+    function recalculatePinMainlineFuseLive() {
+        const res = computeCurrentModalFuseResult();
+        const badgeEl = document.getElementById('peaPinFuseCalculatedBadge');
+        const sumEl = document.getElementById('peaPinFuseSummaryLine');
+        const applyBtn = document.getElementById('btnApplyPinMainlineFuse');
+        if (badgeEl) {
+            badgeEl.textContent = res.totalKva > 0 ? (res.exceededMax ? '> 200K' : res.fuseCode) : '-';
+        }
+        if (sumEl) {
+            const fla = Number(res.fullLoadAmps ?? res.totalCurrentAmp ?? 0);
+            const inrush = Number(res.inrushAmps ?? res.inrushCurrentAmp ?? 0);
+            sumEl.textContent = res.totalKva > 0
+                ? `รวม ${res.totalUnits} ลูก (${res.totalKva.toLocaleString()} kVA) · กระแส ${fla.toFixed(2)} A · เผื่อ x${res.multiplier} = ${inrush.toFixed(2)} A`
+                : 'รวม 0 ลูก (0 kVA) · เลือกหรือเพิ่มหม้อแปลงเพื่อคำนวณพิกัดฟิวส์อัตโนมัติ';
+        }
+        if (applyBtn) {
+            applyBtn.disabled = !(res.totalKva > 0 && !res.exceededMax);
+            applyBtn.classList.toggle('opacity-50', !(res.totalKva > 0 && !res.exceededMax));
+        }
+        if (res.totalKva > 0 && !res.exceededMax) {
+            syncCalculatedFuseIntoOpenNodeModal(res);
+        }
+        return res;
+    }
+
+    function openPinMainlineFuseCalcModal(pinId, fromNodeModal = false) {
+        ensurePinMainlineFuseModalDom();
+        const Core = getCore();
+        const pins = getAllStoredPinsRaw();
+        const effPinId = String(pinId || document.getElementById('scadaModalPinId')?.value || '').trim();
+        const targetPin = pins.find((p) => p && String(p.id) === effPinId) || null;
+        const nd = targetPin?.scadaNode || {};
+
+        fuseCalcState.pinId = effPinId;
+        fuseCalcState.fromNodeModal = Boolean(fromNodeModal);
+        fuseCalcState.multiplier = (Number(nd.txCalcMult) >= 1 && Number(nd.txCalcMult) <= 4)
+            ? Number(nd.txCalcMult)
+            : (parseFloat(localStorage.getItem('fuse_multiplier') || '1.5') || 1.5);
+        fuseCalcState.autoUpgradeOnTopoAdd = nd.autoMainlineFuse !== false;
+
+        const topoFound = (effPinId && Core?.collectDownstreamTransformersForPin)
+            ? Core.collectDownstreamTransformersForPin(pins, effPinId)
+            : [];
+        fuseCalcState.topoItems = topoFound;
+
+        if (Array.isArray(nd.txCalcItems) && nd.txCalcItems.length > 0) {
+            fuseCalcState.manualRows = nd.txCalcItems.map((it) => ({
+                kva: Number(it.kva) || 100,
+                phase: Number(it.phase) === 1 ? 1 : (Number(it.kva) === 30 ? 1 : 3),
+                qty: Math.max(1, parseInt(it.qty, 10) || 1)
+            }));
+        } else if (topoFound.length === 0) {
+            const modalKva = parseInt(document.getElementById('scadaModalKvaSelect')?.value || '0', 10) || Number(nd.kva) || 100;
+            fuseCalcState.manualRows = [{
+                kva: modalKva > 0 ? modalKva : 100,
+                phase: modalKva === 30 ? 1 : 3,
+                qty: 1
+            }];
+        } else {
+            fuseCalcState.manualRows = [];
+        }
+
+        const subEl = document.getElementById('peaPinMainlineFusePinSubtitle');
+        if (subEl) {
+            subEl.textContent = targetPin
+                ? `จุดติดตั้ง: ${targetPin.name || targetPin.id} (${nd.fd || 'ไม่ระบุวงจร'})`
+                : 'คำนวณขนาดฟิวส์เมนไลน์ 22kV จากโหลดหม้อแปลงรวม';
+        }
+        const topoBadge = document.getElementById('peaPinFuseTopoCountBadge');
+        const topoList = document.getElementById('peaPinFuseTopoList');
+        if (topoBadge) topoBadge.textContent = `${topoFound.length} ลูก`;
+        if (topoList) {
+            topoList.innerHTML = topoFound.length > 0
+                ? topoFound.map((t) => `<div class="flex items-center justify-between gap-2 bg-white/80 px-2.5 py-1 rounded-lg border border-teal-200/80"><span class="font-semibold truncate">☋ ${escHtml(t.name)}</span><span class="font-extrabold pea-ops-num shrink-0">${t.kva} kVA (${t.phase} เฟส)</span></div>`).join('')
+                : `<div class="text-teal-700/80">ไม่พบหมุด TR ปลายทางที่ลากสายต่อใต้จุดนี้ (สามารถกด "+ เพิ่มหม้อแปลง" ด้านล่างเพื่อคำนวณได้เลย)</div>`;
+        }
+
+        const multInp = document.getElementById('peaPinFuseMultInput');
+        if (multInp) multInp.value = String(fuseCalcState.multiplier);
+        const autoChk = document.getElementById('peaPinFuseAutoTopoChk');
+        if (autoChk) autoChk.checked = fuseCalcState.autoUpgradeOnTopoAdd;
+
+        renderPinFuseManualRowsDom();
+        recalculatePinMainlineFuseLive();
+        document.getElementById('peaPinMainlineFuseModal')?.classList.remove('hidden');
+    }
+
+    function closePinMainlineFuseCalcModal() {
+        document.getElementById('peaPinMainlineFuseModal')?.classList.add('hidden');
+    }
+
+    function addPinFuseCalcTxRow(defaultKva = 100, defaultQty = 1) {
+        const kva = Number(defaultKva) || 100;
+        fuseCalcState.manualRows.push({
+            kva,
+            phase: kva === 30 ? 1 : 3,
+            qty: Math.max(1, parseInt(defaultQty, 10) || 1)
+        });
+        renderPinFuseManualRowsDom();
+        recalculatePinMainlineFuseLive();
+    }
+
+    function removePinFuseCalcTxRow(idx) {
+        if (idx >= 0 && idx < fuseCalcState.manualRows.length) {
+            fuseCalcState.manualRows.splice(idx, 1);
+            renderPinFuseManualRowsDom();
+            recalculatePinMainlineFuseLive();
+        }
+    }
+
+    function updatePinFuseCalcTxRow(idx, field, val) {
+        const row = fuseCalcState.manualRows[idx];
+        if (!row) return;
+        if (field === 'kvaPhase') {
+            const [kStr, pStr] = String(val || '100:3').split(':');
+            row.kva = Number(kStr) || 100;
+            row.phase = Number(pStr) === 1 ? 1 : 3;
+        } else if (field === 'qty') {
+            row.qty = Math.max(1, Math.min(50, parseInt(val, 10) || 1));
+        }
+        recalculatePinMainlineFuseLive();
+    }
+
+    function onPinFuseMultiplierChange(val) {
+        const m = parseFloat(val);
+        if (!isNaN(m) && m >= 1.0 && m <= 4.0) {
+            fuseCalcState.multiplier = Number(m.toFixed(2));
+            recalculatePinMainlineFuseLive();
+        }
+    }
+
+    function onPinFuseAutoTopoToggle(checked) {
+        fuseCalcState.autoUpgradeOnTopoAdd = Boolean(checked);
+    }
+
+    async function applyCalculatedMainlineFuseToPin() {
+        const res = recalculatePinMainlineFuseLive();
+        if (!res || res.totalKva <= 0) {
+            showToastSafe('กรุณาเพิ่มหม้อแปลงอย่างน้อย 1 ลูกก่อนนำไปใช้');
+            return;
+        }
+        if (res.exceededMax || !res.fuseCode) {
+            showToastSafe('กระแสเกินพิกัดฟิวส์ลิ้ง 200K กรุณาพิจารณาใช้เบรกเกอร์/รีคลอสเซอร์');
+            return;
+        }
+
+        const summary = `หม้อแปลง ${res.totalUnits} ลูก (${res.totalKva} kVA, x${res.multiplier}) ➔ ${res.fuseCode}`;
+        syncCalculatedFuseIntoOpenNodeModal(res);
+
+        const cleanManual = fuseCalcState.manualRows.map((r) => ({
+            kva: Number(r.kva) || 100,
+            phase: Number(r.phase) === 1 ? 1 : 3,
+            qty: Math.max(1, parseInt(r.qty, 10) || 1)
+        }));
+
+        if (fuseCalcState.pinId && canEditScadaSafe()) {
+            const hooks = getScadaHooks();
+            const mutatePin = (pins) => {
+                const tg = pins.find((p) => p && String(p.id) === fuseCalcState.pinId);
+                if (!tg) return false;
+                if (!tg.scadaNode) tg.scadaNode = { t: 'DF', st: 'C', col: '#10b981' };
+                tg.scadaNode.fuse = res.fuseCode;
+                tg.scadaNode.autoMainlineFuse = Boolean(fuseCalcState.autoUpgradeOnTopoAdd);
+                tg.scadaNode.txCalcItems = cleanManual;
+                tg.scadaNode.txCalcMult = fuseCalcState.multiplier;
+                tg.scadaNode.autoFuseSummary = summary;
+                tg.updatedAt = bumpPinUpdatedIso(tg);
+                return true;
+            };
+            if (typeof hooks?.commitPinsUpdate === 'function') {
+                await hooks.commitPinsUpdate(mutatePin, `ตั้งค่าพิกัดฟิวส์ลิ้งประจำจุดเป็น ${res.fuseCode} เรียบร้อยแล้ว`);
+            } else {
+                const pins = getAllStoredPinsRaw();
+                if (mutatePin(pins)) {
+                    localStorage.setItem('elec_labeled_places_list', JSON.stringify(pins));
+                    showToastSafe(`ตั้งค่าพิกัดฟิวส์ลิ้งประจำจุดเป็น ${res.fuseCode} เรียบร้อยแล้ว`);
+                }
+            }
+            renderScadaEngAuditModalBody();
+            updateLiveOpsBadges();
+        } else {
+            showToastSafe(`ใส่ค่าฟิวส์ ${res.fuseCode} ในช่องพิกัดฟิวส์ลิ้งประจำจุดแล้ว`);
+        }
+        closePinMainlineFuseCalcModal();
     }
 
     Object.assign(window, {
@@ -2874,6 +3272,14 @@
         submitShiftHandoverLog,
         acknowledgeShiftHandover,
         copyShiftHandoverToLine,
+        openPinMainlineFuseCalcModal,
+        closePinMainlineFuseCalcModal,
+        addPinFuseCalcTxRow,
+        removePinFuseCalcTxRow,
+        updatePinFuseCalcTxRow,
+        onPinFuseMultiplierChange,
+        onPinFuseAutoTopoToggle,
+        applyCalculatedMainlineFuseToPin,
         __peaOpsEnhancePinPopup: enhanceScadaPinPopupWithOps,
         __peaOpsRefreshAll: scheduleLiveOpsBadgesRefresh
     });

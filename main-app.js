@@ -5097,30 +5097,58 @@
     // ========================================================================
     // 10. คำนวณฟิวส์ 22kV (แท็บ 3), กราฟสถิติ GMT+7 (แท็บ 4) & ส่งออกไฟล์ Excel
     // ========================================================================
-    function saveMultiplierSetting(val) { localStorage.setItem('fuse_multiplier', val); if (typeof performAutoBackupSnapshot === 'function') performAutoBackupSnapshot(); }
+    function saveMultiplierSetting(val) {
+        localStorage.setItem('fuse_multiplier', val);
+        calculateFuseCalc(true);
+        if (typeof performAutoBackupSnapshot === 'function') performAutoBackupSnapshot();
+    }
+    function bindTab3FuseLiveListeners() {
+        const listEl = document.getElementById('transformer-list');
+        if (listEl && !listEl.__liveFuseBound) {
+            listEl.__liveFuseBound = true;
+            listEl.addEventListener('change', () => calculateFuseCalc(true));
+            listEl.addEventListener('input', () => calculateFuseCalc(true));
+        }
+        const multEl = document.getElementById('multiplier-input');
+        if (multEl && !multEl.__liveFuseBound) {
+            multEl.__liveFuseBound = true;
+            multEl.addEventListener('input', () => calculateFuseCalc(true));
+        }
+    }
     function addTxRow() {
+        bindTab3FuseLiveListeners();
         const firstSel = document.querySelector('#transformer-list select.tx-input');
         const div = document.createElement('div'); div.className = 'flex gap-2 items-center';
-        div.innerHTML = `<select class="tx-input w-2/3 p-2 border rounded text-sm bg-white focus:outline-none">${firstSel ? firstSel.innerHTML : ''}</select><input type="number" class="tx-qty w-1/4 p-2 border rounded text-sm text-center" min="1" value="1"><button type="button" class="btn-del bg-rose-100 text-rose-600 p-2 rounded text-xs" onclick="this.parentElement.remove()">✕</button>`;
-        div.querySelector('select').value = '';
+        div.innerHTML = `<select class="tx-input w-2/3 p-2 border rounded text-sm bg-white focus:outline-none" onchange="calculateFuseCalc(true)">${firstSel ? firstSel.innerHTML : ''}</select><input type="number" class="tx-qty w-1/4 p-2 border rounded text-sm text-center" min="1" value="1" oninput="calculateFuseCalc(true)"><button type="button" class="btn-del bg-rose-100 text-rose-600 p-2 rounded text-xs" onclick="this.parentElement.remove(); calculateFuseCalc(true)">✕</button>`;
+        const sel = div.querySelector('select');
+        if (sel) sel.value = '100';
         document.getElementById('transformer-list')?.appendChild(div);
+        calculateFuseCalc(true);
     }
 
-    function calculateFuseCalc() {
+    function calculateFuseCalc(silentEmpty = false) {
+        bindTab3FuseLiveListeners();
         let kva1 = 0, kva3 = 0, mult = parseFloat(document.getElementById('multiplier-input')?.value);
-        if (isNaN(mult) || mult < 1) { mult = 1.5; document.getElementById('multiplier-input').value = 1.5; }
+        if (isNaN(mult) || mult < 1) { mult = 1.5; if (!silentEmpty && document.getElementById('multiplier-input')) document.getElementById('multiplier-input').value = 1.5; }
         document.querySelectorAll('#transformer-list .flex').forEach(g => {
             const sel = g.querySelector('.tx-input'), kva = parseFloat(sel?.value), qty = Math.max(1, parseInt(g.querySelector('.tx-qty')?.value, 10) || 1);
             if (!isNaN(kva) && kva > 0) { if (kva === 30 || sel.options[sel.selectedIndex]?.parentElement?.label?.includes('1 เฟส')) kva1 += kva * qty; else kva3 += kva * qty; }
         });
-        if (kva1 + kva3 === 0) return showCustomAlert('กรุณาเลือกขนาดหม้อแปลงอย่างน้อย 1 ลูก', '🧮 คำนวณขนาดฟิวส์ 22kV');
+        if (kva1 + kva3 === 0) {
+            if (silentEmpty) {
+                const box = document.getElementById('result-box-fuse');
+                if (box) box.style.display = 'none';
+                return;
+            }
+            return showCustomAlert('กรุณาเลือกขนาดหม้อแปลงอย่างน้อย 1 ลูก', '🧮 คำนวณขนาดฟิวส์ 22kV');
+        }
         const cur1 = kva1 / 22, cur3 = kva3 / (1.73205 * 22), totCur = cur1 + cur3, inrush = totCur * mult;
         const fuse = [2, 3, 5, 6, 8, 10, 12, 15, 20, 25, 30, 40, 50, 65, 80, 100, 140, 200].find(f => f >= inrush);
         const fmt = n => new Intl.NumberFormat('en-US').format(n);
         document.getElementById('res-kva').innerHTML = `${fmt(kva1 + kva3)} kVA`;
         document.getElementById('res-amp').innerHTML = `${totCur.toFixed(2)} A`;
         document.getElementById('res-inrush-label').innerHTML = `เผื่อกระแส (x${mult}): <span class="font-bold text-slate-800">${inrush.toFixed(2)} A</span>`;
-        document.getElementById('res-fuse').innerHTML = `${fuse || 'มากกว่า 200'} <span class="text-sm text-slate-500">A</span>`;
+        document.getElementById('res-fuse').innerHTML = `${fuse ? `${fuse}K` : 'มากกว่า 200K'} <span class="text-sm text-slate-500">(${fuse || '>200'} A)</span>`;
         document.getElementById('result-box-fuse').style.display = 'block';
     }
 
@@ -5257,6 +5285,17 @@
 
             const counts = {}; currentFilteredOutages.forEach(i => { const k = i.issueType || 'อื่นๆ'; counts[k] = (counts[k] || 0) + 1; });
             const top5 = Object.entries(counts).sort((a, b) => b[1] - a[1]).slice(0, 5);
+            window.__peaLastAnalyticsSnapshot = {
+                faultCount: currentFilteredFaults.length,
+                outageCount: currentFilteredOutages.length,
+                topRealCauses: [...lastAnalyticsTopRealCauses],
+                topHotspotAreas: [...lastAnalyticsTopHotspotAreas],
+                topIssueTypes: [...top5],
+                dateFilter: dF,
+                systemFilter: sysF,
+                shiftFilter: shF,
+                groupLabel: Core.getEffectiveViewGroupFilter?.() || localStorage.getItem('elec_app_current_group') || 'ทุกสาขา'
+            };
             if (typeof Chart !== 'undefined') {
                 const bCtx = document.getElementById('issueBarChart')?.getContext('2d');
                 if (bCtx) { if (issueBarChartInstance) issueBarChartInstance.destroy(); issueBarChartInstance = new Chart(bCtx, { type: 'bar', data: { labels: top5.length ? top5.map(x => x[0]) : ['ยังไม่มีข้อมูล'], datasets: [{ label: 'จำนวนครั้ง', data: top5.length ? top5.map(x => x[1]) : [0], backgroundColor: 'rgba(37,99,235,0.8)', borderRadius: 6 }] }, options: { responsive: true, maintainAspectRatio: false, plugins: { legend: { display: false } } } }); }

@@ -3266,7 +3266,7 @@
                         </div>
                     </div>
                     <div class="lg:col-span-6 space-y-2.5 min-w-0">
-                        <div class="space-y-1.5"><div class="flex flex-wrap items-center justify-between gap-1"><label class="font-bold text-slate-700">📍 พิกัดหมุดแผนงาน &amp; แผนที่เลือกหมุดอุปกรณ์ SCADA / เรดาร์</label><div class="flex flex-wrap gap-1"><button type="button" onclick="togglePmFormMiniMap()" class="text-[10px] bg-indigo-50 hover:bg-indigo-100 text-indigo-700 border border-indigo-200 px-2 py-0.5 rounded-lg font-bold">🗺️ จิ้มเลือกบนแมพ</button><button type="button" onclick="fillPmCurrentMobileGps()" class="text-[10px] bg-blue-50 hover:bg-blue-100 text-blue-700 border border-blue-200 px-2 py-0.5 rounded-lg font-bold">📍 พิกัดฉัน</button><button type="button" onclick="openPmPlanInScadaSimulation('__FORM_DRAFT__')" class="text-[10px] bg-amber-50 hover:bg-amber-100 text-amber-900 border border-amber-300 px-2 py-0.5 rounded-lg font-extrabold">🧪 ดูผังสกาด้าจำลอง</button></div></div><input type="text" id="pmCoordInput" oninput="onPmCoordTextManualInput(this.value)" placeholder="วางพิกัด เช่น 13.1361, 101.0322 หรือลิงก์ Google Maps" class="w-full px-3 py-2 bg-white font-mono"><div id="pmFormMiniMapWrap" class="hidden rounded-xl overflow-hidden border-2 border-indigo-300"><div class="bg-indigo-900 text-white text-[10px] font-bold px-2.5 py-1 flex justify-between"><span>👆 แตะหมุดอุปกรณ์ SCADA บนแมพเพื่อเพิ่มรหัส หรือแตะพื้นแมพเลือกพิกัด</span><button type="button" onclick="togglePmFormMiniMap('close_btn')">✕ ซ่อนแมพ</button></div><div id="pmMiniMapScadaPickBar" class="bg-slate-800 text-white px-2.5 py-1.5 flex flex-wrap items-center justify-between gap-1.5 border-b border-slate-700 text-[10.5px]"><div class="flex items-center gap-1 flex-wrap"><span class="text-slate-300 font-semibold">🎯 คลิกหมุดอุปกรณ์เข้า:</span><button type="button" id="pmMiniBarTargetBtn-22kV" onclick="setFormMiniMapPickTarget('22kV')" class="px-2 py-0.5 rounded bg-teal-500 text-slate-950 font-extrabold text-[10px] whitespace-nowrap">⚡ ระบบ 22kV</button><button type="button" id="pmMiniBarTargetBtn-115kV" onclick="setFormMiniMapPickTarget('115kV')" class="px-2 py-0.5 rounded bg-slate-700 text-slate-200 hover:bg-slate-600 font-bold text-[10px] whitespace-nowrap">⚡ ระบบ 115kV</button></div><span id="pmMiniMapScadaCountBadge" class="text-[10px] text-amber-300 font-semibold">หมุด SCADA 0 จุด</span></div><div id="pmFormMiniLeafletMap" class="w-full h-44 lg:h-[420px] bg-slate-100"></div></div></div>
+                        <div class="space-y-1.5"><div class="flex flex-wrap items-center justify-between gap-1"><label class="font-bold text-slate-700">📍 พิกัดหมุดแผนงาน &amp; แผนที่เลือกหมุดอุปกรณ์ SCADA / เรดาร์</label><div class="flex flex-wrap gap-1"><button type="button" id="btnTogglePmFormMiniMap" onclick="togglePmFormMiniMap()" class="text-[10px] bg-indigo-50 hover:bg-indigo-100 text-indigo-700 border border-indigo-200 px-2 py-0.5 rounded-lg font-bold">🗺️ จิ้มเลือกบนแมพ</button><button type="button" onclick="fillPmCurrentMobileGps()" class="text-[10px] bg-blue-50 hover:bg-blue-100 text-blue-700 border border-blue-200 px-2 py-0.5 rounded-lg font-bold">📍 พิกัดฉัน</button><button type="button" onclick="openPmPlanInScadaSimulation('__FORM_DRAFT__')" class="text-[10px] bg-amber-50 hover:bg-amber-100 text-amber-900 border border-amber-300 px-2 py-0.5 rounded-lg font-extrabold">🧪 ดูผังสกาด้าจำลอง</button></div></div><input type="text" id="pmCoordInput" oninput="onPmCoordTextManualInput(this.value)" placeholder="วางพิกัด เช่น 13.1361, 101.0322 หรือลิงก์ Google Maps" class="w-full px-3 py-2 bg-white font-mono"><div id="pmFormMiniMapWrap" class="hidden rounded-xl overflow-hidden border-2 border-indigo-300"><div class="bg-indigo-900 text-white text-[10px] font-bold px-2.5 py-1.5 flex flex-wrap items-center justify-between gap-1.5"><span class="truncate">👆 แตะหมุด SCADA เพิ่มรหัส หรือแตะพื้นแมพเลือกพิกัด</span><div class="flex items-center gap-1 shrink-0"><button type="button" id="pmMiniMapAutoCollapseBtn" onclick="togglePmMiniMapAutoCollapse()" class="md:hidden px-2 py-0.5 rounded bg-teal-400 text-slate-950 font-extrabold text-[10px] whitespace-nowrap">⚡ แตะจุดแล้วย่อ: เปิด</button><button type="button" id="pmMiniMapFsBtn" onclick="togglePmMiniMapFullscreen()" class="px-2 py-0.5 rounded bg-emerald-400 hover:bg-emerald-300 text-slate-950 font-extrabold text-[10px] whitespace-nowrap">⛶ ขยายเต็มจอ</button><button type="button" onclick="togglePmFormMiniMap('close_btn')" class="px-2 py-0.5 rounded bg-rose-600 hover:bg-rose-500 text-white font-extrabold text-[10px] whitespace-nowrap">✕ ซ่อนแมพ</button></div></div><div id="pmMiniMapScadaPickBar" class="bg-slate-800 text-white px-2.5 py-1.5 flex flex-wrap items-center justify-between gap-1.5 border-b border-slate-700 text-[10.5px]"><div class="flex items-center gap-1 flex-wrap"><span class="text-slate-300 font-semibold">🎯 คลิกหมุดอุปกรณ์เข้า:</span><button type="button" id="pmMiniBarTargetBtn-22kV" onclick="setFormMiniMapPickTarget('22kV')" class="px-2 py-0.5 rounded bg-teal-500 text-slate-950 font-extrabold text-[10px] whitespace-nowrap">⚡ ระบบ 22kV</button><button type="button" id="pmMiniBarTargetBtn-115kV" onclick="setFormMiniMapPickTarget('115kV')" class="px-2 py-0.5 rounded bg-slate-700 text-slate-200 hover:bg-slate-600 font-bold text-[10px] whitespace-nowrap">⚡ ระบบ 115kV</button></div><span id="pmMiniMapScadaCountBadge" class="text-[10px] text-amber-300 font-semibold">หมุด SCADA 0 จุด</span></div><div id="pmFormMiniLeafletMap" class="w-full h-44 lg:h-[420px] bg-slate-100"></div></div></div>
                     </div>
                 </div></div>
                 <div class="p-3 bg-slate-50 border-t flex items-center justify-between gap-2 shrink-0"><button type="button" id="pmDeleteBtnInModal" onclick="deletePmPlanFromModal()" class="hidden px-3 py-2 bg-rose-600 hover:bg-rose-700 text-white font-bold rounded-xl text-xs">🗑️ ลบหมุดแผน</button><div class="flex gap-2 ml-auto"><button type="button" onclick="closePmPlanFormModal()" class="px-4 py-2 bg-slate-200 hover:bg-slate-300 text-slate-700 font-bold rounded-xl text-xs">ยกเลิก</button><button type="button" id="pmSaveSubmitBtn" onclick="savePmPlanFromModal()" class="px-5 py-2 bg-blue-600 hover:bg-blue-700 text-white font-extrabold rounded-xl text-xs shadow">💾 บันทึกหมุดแผนงาน</button></div></div>
@@ -3598,7 +3598,7 @@
             <div class="relative flex items-center gap-1.5"><div class="relative flex-1"><input type="text" id="pmQuickTitleInput" onkeydown="if(event.key==='Enter'){ event.preventDefault(); submitQuickInlinePmPlan(); }" placeholder="🏷️ พิมพ์ชื่อแผนงาน..." class="w-full px-3 py-2 pr-9 text-xs font-semibold text-slate-800 bg-white border border-indigo-300 rounded-xl focus:outline-none"><button type="button" onclick="startPmQuickVoiceInput()" title="พูดเพื่อพิมพ์แผนงาน" class="absolute right-1.5 top-1/2 -translate-y-1/2 text-slate-400 hover:text-rose-600 p-1 text-sm leading-none">🎙️</button></div><button type="button" id="pmQuickSubmitBtn" onclick="submitQuickInlinePmPlan()" class="shrink-0 bg-indigo-600 hover:bg-indigo-700 text-white font-extrabold px-3 py-2 rounded-xl text-xs shadow-sm transition">💾 บันทึก</button></div>
             <div class="grid grid-cols-12 gap-2 items-end"><div class="col-span-7"><label for="pmQuickCategorySelect" class="block text-[10px] font-bold text-slate-600 mb-0.5 pl-0.5">📂 ประเภทงาน</label><select id="pmQuickCategorySelect" class="w-full px-2 py-1.5 text-[11px] font-bold text-slate-700 bg-white border border-slate-300 rounded-lg">${catOptions}</select></div><div class="col-span-5"><label for="pmQuickTimeInput" class="block text-[10px] font-bold text-slate-600 mb-0.5 pl-0.5">🕒 ช่วงเวลาทำงาน</label><input type="text" id="pmQuickTimeInput" value="09.00-12.00" placeholder="09.00-12.00" class="w-full px-2 py-1.5 text-[11px] font-semibold text-center text-slate-700 bg-white border border-slate-300 rounded-lg"></div></div>
             <div class="bg-amber-50/95 border border-amber-300 rounded-xl px-2.5 py-1.5 flex items-center justify-between gap-2"><label for="pmQuickAlertTimeInput" class="text-[11px] font-extrabold text-amber-900 flex items-center gap-1 shrink-0 cursor-pointer"><span>🔔 เวลาเตือนพิเศษ:</span></label><div class="flex items-center gap-1 flex-1 justify-end min-w-0"><div class="relative flex-1 max-w-[155px]"><input type="time" id="pmQuickAlertTimeInput" onclick="if(this.showPicker){try{this.showPicker();}catch(e){}}" onchange="syncQuickAlertTimeLabel()" oninput="syncQuickAlertTimeLabel()" title="ตั้งเวลาเตือนพิเศษเฉพาะงานนี้ (เว้นว่าง = เตือนรอบ 00:00 และ 07:00 น.)" class="w-full px-2.5 py-1 text-[11px] font-mono font-extrabold text-indigo-900 bg-white border border-amber-400 rounded-lg focus:outline-none cursor-pointer"><span id="pmQuickAlertTimePlaceholder" class="pointer-events-none absolute inset-y-[2px] left-2 right-6 flex items-center gap-1 bg-white text-[10.5px] font-bold text-amber-700 truncate">⏰ แตะตั้งเวลา</span></div><button type="button" id="pmQuickAlertTimeClearBtn" onclick="clearQuickAlertTimeInput()" title="ล้างเวลาเตือนพิเศษ" class="hidden shrink-0 w-6 h-6 rounded-lg bg-rose-100 hover:bg-rose-200 text-rose-600 border border-rose-200 font-extrabold text-xs items-center justify-center">&times;</button></div></div>
-            <div><label for="pmQuickCoordInput" class="block text-[10px] font-bold text-slate-600 mb-0.5 pl-0.5">📍 พิกัดหมุดแผนงาน (ถ้ามี)</label><input type="text" id="pmQuickCoordInput" onkeydown="if(event.key==='Enter'){ event.preventDefault(); submitQuickInlinePmPlan(); }" placeholder="วางพิกัด Lat, Lon หรือลิงก์ Google Maps" class="w-full px-2.5 py-1.5 text-[10.5px] font-mono text-slate-700 bg-white border border-slate-300 rounded-lg"></div>
+            <div><div class="flex items-center justify-between gap-1 mb-0.5"><label for="pmQuickCoordInput" class="block text-[10px] font-bold text-slate-600 pl-0.5">📍 พิกัดหมุดแผนงาน (ถ้ามี)</label><button type="button" onclick="if(window.openUniversalPeaGpsPicker) window.openUniversalPeaGpsPicker({ inputId: 'pmQuickCoordInput', title: 'เลือกพิกัดหมุดแผน PM ด่วน' })" class="px-2 py-0.5 rounded-lg bg-teal-600 hover:bg-teal-700 text-white text-[10px] font-bold whitespace-nowrap shrink-0">🗺️ เลือกพิกัดในแมป</button></div><input type="text" id="pmQuickCoordInput" onkeydown="if(event.key==='Enter'){ event.preventDefault(); submitQuickInlinePmPlan(); }" placeholder="วางพิกัด Lat, Lon หรือลิงก์ Google Maps" class="w-full px-2.5 py-1.5 text-[10.5px] font-mono text-slate-700 bg-white border border-slate-300 rounded-lg"></div>
             <div class="bg-violet-50/90 border border-violet-200 rounded-xl px-2.5 py-1.5 space-y-1.5">
                 <div class="flex items-center justify-between gap-1.5">
                     <span class="text-[10.5px] font-extrabold text-violet-900">📷 รูปประกอบ (<span id="pmQuickPhotoCountTxt">0/${MAX_PM_PHOTOS}</span>)</span>
@@ -8215,13 +8215,26 @@
     }
     // ===== จบพาทที่ 5 / 6 ของไฟล์ pm-calendar.js (v7.8) =====
         // ===== เริ่มพาทที่ 6 / 6 ของไฟล์ pm-calendar.js (v7.8 — วางต่อจากพาทที่ 5 / 6 จนจบไฟล์) =====
+    let isPmMiniMapAutoCollapseOnMobile = true;
+    function togglePmMiniMapAutoCollapse() {
+        isPmMiniMapAutoCollapseOnMobile = !isPmMiniMapAutoCollapseOnMobile;
+        const btn = document.getElementById('pmMiniMapAutoCollapseBtn');
+        if (btn) {
+            btn.textContent = isPmMiniMapAutoCollapseOnMobile ? '⚡ แตะจุดแล้วย่อ: เปิด' : '⚡ แตะจุดแล้วย่อ: ปิด';
+            btn.className = isPmMiniMapAutoCollapseOnMobile
+                ? 'md:hidden px-2 py-0.5 rounded bg-teal-400 text-slate-950 font-extrabold text-[10px] whitespace-nowrap'
+                : 'md:hidden px-2 py-0.5 rounded bg-slate-700 text-slate-200 font-bold text-[10px] whitespace-nowrap';
+        }
+    }
+    window.togglePmMiniMapAutoCollapse = togglePmMiniMapAutoCollapse;
+
     function togglePmMiniMapFullscreen(forceState) {
         addManualTempPubPlace();
         const wrap = document.getElementById('pmFormMiniMapWrap'), mapCanvas = document.getElementById('pmFormMiniLeafletMap'), fsBtn = document.getElementById('pmMiniMapFsBtn');
         if (!wrap || !mapCanvas) return;
         isMiniMapFullscreen = typeof forceState === 'boolean' ? forceState : !isMiniMapFullscreen;
         if (isMiniMapFullscreen) {
-            wrap.className = 'fixed inset-0 z-[1460] bg-slate-950 flex flex-col pt-[env(safe-area-inset-top)] pb-[env(safe-area-inset-bottom)]';
+            wrap.className = 'fixed inset-0 z-[10065] bg-slate-950 flex flex-col pt-[env(safe-area-inset-top)] pb-[env(safe-area-inset-bottom)]';
             mapCanvas.style.height = 'auto';
             mapCanvas.style.flex = '1 1 0%';
             if (fsBtn) fsBtn.textContent = '✅ เสร็จ / ย่อกลับ';
@@ -8237,6 +8250,7 @@
         setTimeout(() => formMiniMap?.invalidateSize(), 60);
         setTimeout(() => formMiniMap?.invalidateSize(), 220);
     }
+    window.togglePmMiniMapFullscreen = togglePmMiniMapFullscreen;
 
     function updatePmZoneDrawToolbarUI() {
         ensurePmOutageZoneUiInjected();
@@ -8526,6 +8540,9 @@
         if (!isFormMiniMapOpen && isMiniMapFullscreen) togglePmMiniMapFullscreen(false);
         wrap.classList.toggle('hidden', !isFormMiniMapOpen);
         if (!isFormMiniMapOpen) { resetMiniMapLassoStatePm(); syncFormMiniMapMarker(NaN, NaN, false); return; }
+        if (window.innerWidth < 768 && forceOpen !== 'inline_only') {
+            togglePmMiniMapFullscreen(true);
+        }
         updatePmZoneDrawToolbarUI();
         if (!(await ensureLeafletReady()) || typeof L === 'undefined' || !isFormMiniMapOpen || reqSeq !== miniMapSyncSeq) return;
         if (!formMiniMap) {
@@ -8575,6 +8592,8 @@
                 if (tempPubEnabled && tempZoneType === 'c') {
                     tempCircleCenter = [Number(la.toFixed(5)), Number(lo.toFixed(5))];
                     renderFormZoneOverlay();
+                } else if (isMiniMapFullscreen && window.innerWidth < 768 && isPmMiniMapAutoCollapseOnMobile && !tempPubEnabled) {
+                    setTimeout(() => togglePmMiniMapFullscreen(false), 180);
                 }
             });
         }

@@ -12,7 +12,7 @@
 //   8) Legacy Opaque Poison Filter During Version-Upgrade Install Fallback
 //   9) Full FCM snake_case (fcm_options.link) Support & Sanitized Non-Empty Push Tag
 // ============================================================================
-const CACHE_NAME = 'pea-smart-tools-v281';
+const CACHE_NAME = 'pea-smart-tools-v282';
 const TILE_CACHE_NAME = 'pea-map-tiles-v2';
 const FONT_CACHE_NAME = 'pea-fonts-v1';
 
@@ -66,6 +66,7 @@ const DEFERRED_FIELD_ASSETS = [
     './scada-safety-guard.js',
     './scada-kyt-guard.js',
     './scada-ops-suite.js',
+    './pea-v282-enhancements.js',
     './meter-form.html',
     './tx-load-form.html',
     './tx-circuit-1.jpg',

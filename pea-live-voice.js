@@ -9468,6 +9468,11 @@
 
     const MODAL_CLEARANCE_SELECTORS = [
         '#peaGpsMapPickerModal',
+        '#peaUniversalGpsPickerModal',
+        '#peaBarcodeScannerModal.pea-scan-open',
+        '#peaPinMainlineFuseModal',
+        '#peaSystemManageDrawer',
+        '#pmFormMiniMapWrap.fixed',
         '#peaGlobalOmniboxModal',
         '#pmPlanFormModal',
         '#inspectModal',

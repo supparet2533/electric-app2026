@@ -775,6 +775,35 @@
         ]
     };
 
+    const TURN_CONFIG_STORAGE_KEY = 'pea_group_call_turn_config_v1';
+
+    function readCustomTurnConfig() {
+        try {
+            const raw = localStorage.getItem(TURN_CONFIG_STORAGE_KEY);
+            if (!raw) return null;
+            const parsed = JSON.parse(raw);
+            const urlsRaw = String(parsed?.urls || '').trim();
+            if (!urlsRaw || !/^turns?:/i.test(urlsRaw)) return null;
+            const urls = urlsRaw.split(/[\s,;]+/).map((u) => u.trim()).filter((u) => /^turns?:|^stuns?:/i.test(u));
+            if (!urls.length) return null;
+            const entry = { urls: urls.length === 1 ? urls[0] : urls };
+            if (parsed.username) entry.username = String(parsed.username).trim();
+            if (parsed.credential) entry.credential = String(parsed.credential).trim();
+            return entry;
+        } catch (e) {
+            return null;
+        }
+    }
+
+    function getEffectiveRtcConfig() {
+        const customTurn = readCustomTurnConfig();
+        if (!customTurn) return RTC_CONFIG;
+        return {
+            ...RTC_CONFIG,
+            iceServers: [...RTC_CONFIG.iceServers, customTurn]
+        };
+    }
+
     const HEARTBEAT_INTERVAL_MS = 4000;
     const STALE_TIMEOUT_MS = 14000;
     const DISCONNECT_GRACE_MS = 5500;
@@ -2156,6 +2185,11 @@
             return;
         }
 
+        if (t === 'ptt-clip') {
+            handleIncomingPttClipChunk(data);
+            return;
+        }
+
         if (t === 'offer' || t === 'answer' || t === 'ice') {
             await handleWebRtcDirectSignal(data);
         }
@@ -2379,7 +2413,7 @@
             return existing;
         }
 
-        const pc = new RTCPeerConnection(RTC_CONFIG);
+        const pc = new RTCPeerConnection(getEffectiveRtcConfig());
         const session = {
             pc,
             makingOffer: false,
@@ -3811,14 +3845,61 @@
                                 <button type="button" onclick="leavePeaGroupCall(false)" class="min-h-[46px] px-3 py-2.5 rounded-xl text-xs sm:text-sm font-extrabold bg-rose-600 hover:bg-rose-500 text-white shadow transition">📴 วางสาย</button>
                             </div>
 
+                            <div class="p-2.5 rounded-xl bg-slate-900/90 border border-slate-800 space-y-2">
+                                <div class="flex items-center justify-between gap-2 text-[11px]">
+                                    <span class="font-bold text-teal-300">📻 วอเสียงสั้น Push-to-Talk (ทะลุ 4G/5G ทุกค่าย)</span>
+                                    <span id="peaGcPttStatusLabel" class="text-[10.5px] text-slate-400 tabular-nums">พร้อมส่ง</span>
+                                </div>
+                                <button type="button" id="peaGcPttHoldBtn"
+                                    onmousedown="startPeaGroupCallPtt(event)"
+                                    onmouseup="stopPeaGroupCallPtt(event)"
+                                    onmouseleave="stopPeaGroupCallPtt(event)"
+                                    ontouchstart="startPeaGroupCallPtt(event)"
+                                    ontouchend="stopPeaGroupCallPtt(event)"
+                                    ontouchcancel="stopPeaGroupCallPtt(event)"
+                                    class="w-full min-h-[44px] px-3 py-2.5 rounded-xl text-xs sm:text-sm font-extrabold bg-teal-600 hover:bg-teal-500 active:bg-amber-500 active:text-slate-950 text-white select-none transition">
+                                    📻 กดค้างเพื่อพูดวอเสียงสั้น (ปล่อยเพื่อส่ง)
+                                </button>
+                            </div>
+
                             <p class="text-[11px] text-slate-400 leading-relaxed text-center">
                                 ย่อหน้าต่างนี้เพื่อเปิดดูแผนที่ SCADA หรือใบงานซ่อมไปพร้อมกับคุยสายได้ทันที · กดวางสายเพื่อปิดไมค์แต่ยังคงออนไลน์รอรับสายรอบถัดไป
                             </p>
+                        </div>
+
+                        <div class="pt-2 border-t border-slate-800/80">
+                            <div class="flex items-center justify-between gap-2">
+                                <button type="button" id="peaGcTurnToggleBtn" onclick="togglePeaGcTurnConfigBox()" class="text-[11px] font-bold text-slate-400 hover:text-sky-300 transition">
+                                    🌐 ตั้งค่า TURN Relay ทะลุเครือข่ายมือถือ 4G/5G ▾
+                                </button>
+                                <span id="peaGcTurnActiveBadge" class="text-[10px] font-semibold text-slate-500">ใช้ STUN+WSS มาตรฐาน</span>
+                            </div>
+                            <div id="peaGcTurnConfigBox" class="hidden mt-2 p-3 rounded-xl bg-slate-950 border border-slate-800 space-y-2 text-xs">
+                                <div>
+                                    <label for="peaGcTurnUrlInput" class="block text-[10.5px] font-semibold text-slate-400 mb-0.5">TURN / TURNS URL</label>
+                                    <input type="text" id="peaGcTurnUrlInput" placeholder="เช่น turn:turn.example.com:3478 หรือ turns:turn.example.com:443" class="w-full px-2.5 py-1.5 rounded-lg !bg-slate-900 !text-slate-100 !border-slate-700 font-mono text-[11px]">
+                                </div>
+                                <div class="grid grid-cols-2 gap-2">
+                                    <div>
+                                        <label for="peaGcTurnUserInput" class="block text-[10.5px] font-semibold text-slate-400 mb-0.5">Username</label>
+                                        <input type="text" id="peaGcTurnUserInput" placeholder="username" class="w-full px-2.5 py-1.5 rounded-lg !bg-slate-900 !text-slate-100 !border-slate-700 text-[11px]">
+                                    </div>
+                                    <div>
+                                        <label for="peaGcTurnPassInput" class="block text-[10.5px] font-semibold text-slate-400 mb-0.5">Credential</label>
+                                        <input type="password" id="peaGcTurnPassInput" placeholder="password / token" class="w-full px-2.5 py-1.5 rounded-lg !bg-slate-900 !text-slate-100 !border-slate-700 text-[11px]">
+                                    </div>
+                                </div>
+                                <div class="flex items-center justify-end gap-1.5 pt-1">
+                                    <button type="button" onclick="clearPeaGcTurnConfig()" class="px-2.5 py-1 rounded-lg bg-slate-800 hover:bg-slate-700 text-slate-300 font-bold text-[11px]">ล้างค่า</button>
+                                    <button type="button" onclick="savePeaGcTurnConfig()" class="px-3 py-1 rounded-lg bg-sky-500 hover:bg-sky-400 text-slate-950 font-extrabold text-[11px]">บันทึก TURN</button>
+                                </div>
+                            </div>
                         </div>
                     </div>
                 </div>
             `;
             document.body.appendChild(modal);
+            refreshPeaGcTurnUiBadge();
         }
     }
 
@@ -4050,6 +4131,219 @@
             if (isOnline || inCall || isJoiningCall) goOfflinePeaGroupCall(true, true);
         });
     }
+
+    // ========================================================================
+    // TURN Relay Configuration & Encrypted Walkie-Talkie PTT over MQTT WSS
+    // ========================================================================
+    const inboundPttClips = new Map();
+    let activePttRecorder = null;
+    let activePttStream = null;
+    let activePttChunks = [];
+    let activePttMaxTimer = null;
+    let isPttHolding = false;
+
+    function refreshPeaGcTurnUiBadge() {
+        const badge = document.getElementById('peaGcTurnActiveBadge');
+        const cfg = readCustomTurnConfig();
+        if (badge) {
+            badge.textContent = cfg ? '🟢 เปิดใช้ TURN Relay แล้ว' : 'ใช้ STUN+WSS มาตรฐาน';
+            badge.className = cfg
+                ? 'text-[10px] font-bold text-emerald-400'
+                : 'text-[10px] font-semibold text-slate-500';
+        }
+        if (cfg) {
+            const uEl = document.getElementById('peaGcTurnUrlInput');
+            const usrEl = document.getElementById('peaGcTurnUserInput');
+            if (uEl && !uEl.value) uEl.value = Array.isArray(cfg.urls) ? cfg.urls.join(', ') : String(cfg.urls || '');
+            if (usrEl && !usrEl.value && cfg.username) usrEl.value = cfg.username;
+        }
+    }
+
+    function togglePeaGcTurnConfigBox() {
+        const box = document.getElementById('peaGcTurnConfigBox');
+        if (!box) return;
+        box.classList.toggle('hidden');
+        refreshPeaGcTurnUiBadge();
+    }
+
+    function savePeaGcTurnConfig() {
+        const urls = String(document.getElementById('peaGcTurnUrlInput')?.value || '').trim();
+        const username = String(document.getElementById('peaGcTurnUserInput')?.value || '').trim();
+        const credential = String(document.getElementById('peaGcTurnPassInput')?.value || '').trim();
+        if (!urls || !/^turns?:/i.test(urls)) {
+            notifyToast('⚠️ กรุณาระบุ TURN URL ที่ขึ้นต้นด้วย turn: หรือ turns:');
+            return;
+        }
+        try {
+            localStorage.setItem(TURN_CONFIG_STORAGE_KEY, JSON.stringify({ urls, username, credential }));
+            refreshPeaGcTurnUiBadge();
+            document.getElementById('peaGcTurnConfigBox')?.classList.add('hidden');
+            notifyToast('✅ บันทึกเซิร์ฟเวอร์ TURN Relay เรียบร้อยแล้ว');
+        } catch (e) {}
+    }
+
+    function clearPeaGcTurnConfig() {
+        try { localStorage.removeItem(TURN_CONFIG_STORAGE_KEY); } catch (e) {}
+        const uEl = document.getElementById('peaGcTurnUrlInput');
+        const usrEl = document.getElementById('peaGcTurnUserInput');
+        const pEl = document.getElementById('peaGcTurnPassInput');
+        if (uEl) uEl.value = '';
+        if (usrEl) usrEl.value = '';
+        if (pEl) pEl.value = '';
+        refreshPeaGcTurnUiBadge();
+        notifyToast('🧹 ล้างค่า TURN Relay กลับเป็นค่าเริ่มต้นแล้ว');
+    }
+
+    async function startPeaGroupCallPtt(ev) {
+        if (ev && ev.cancelable && ev.type === 'touchstart') ev.preventDefault();
+        if (isPttHolding) return;
+        if (!isOnline || !activeRoomKey || !activeCryptoBundle) {
+            notifyToast('🟢 กรุณากดออนไลน์เข้าห้องก่อนส่งวอเสียงสั้น');
+            return;
+        }
+        if (!navigator.mediaDevices?.getUserMedia || typeof MediaRecorder === 'undefined') {
+            notifyToast('⚠️ เบราว์เซอร์นี้ไม่รองรับการอัดเสียง PTT');
+            return;
+        }
+        isPttHolding = true;
+        const lbl = document.getElementById('peaGcPttStatusLabel');
+        const btn = document.getElementById('peaGcPttHoldBtn');
+        try {
+            ensureAudioContextUnlocked(true);
+            const stream = await navigator.mediaDevices.getUserMedia({
+                audio: { echoCancellation: true, noiseSuppression: true, channelCount: 1 }
+            });
+            if (!isPttHolding) {
+                stream.getTracks().forEach((t) => t.stop());
+                return;
+            }
+            activePttStream = stream;
+            activePttChunks = [];
+            const mimeCandidates = ['audio/webm;codecs=opus', 'audio/webm', 'audio/mp4', 'audio/ogg;codecs=opus'];
+            const chosenMime = mimeCandidates.find((m) => MediaRecorder.isTypeSupported?.(m)) || '';
+            const rec = chosenMime
+                ? new MediaRecorder(stream, { mimeType: chosenMime, audioBitsPerSecond: 16000 })
+                : new MediaRecorder(stream, { audioBitsPerSecond: 16000 });
+            activePttRecorder = rec;
+            rec.ondataavailable = (e) => {
+                if (e.data && e.data.size > 0) activePttChunks.push(e.data);
+            };
+            rec.onstop = async () => {
+                const chunks = activePttChunks.slice();
+                activePttChunks = [];
+                if (activePttStream) {
+                    activePttStream.getTracks().forEach((t) => t.stop());
+                    activePttStream = null;
+                }
+                if (!chunks.length || !isOnline) return;
+                const blob = new Blob(chunks, { type: rec.mimeType || chosenMime || 'audio/webm' });
+                if (blob.size < 250) return;
+                const ab = await blob.arrayBuffer();
+                const b64All = uint8ToBase64(new Uint8Array(ab));
+                const sliceLen = 22000;
+                const total = Math.ceil(b64All.length / sliceLen);
+                if (total > 12) {
+                    notifyToast('⚠️ คลิปเสียงยาวเกินกำหนด (สูงสุด 12 วินาที)');
+                    return;
+                }
+                const clipId = generateSecureRandomId('ptt_', 8);
+                const senderName = getCurrentDisplayName();
+                for (let idx = 0; idx < total; idx++) {
+                    publishRoomSignal('ptt-clip', {
+                        clipId,
+                        idx,
+                        total,
+                        mime: blob.type || 'audio/webm',
+                        b64: b64All.slice(idx * sliceLen, (idx + 1) * sliceLen),
+                        senderName
+                    });
+                }
+                if (lbl) lbl.textContent = `ส่งวอแล้ว (${total} ท่อน)`;
+            };
+            rec.start(200);
+            if (lbl) lbl.textContent = '🔴 กำลังบันทึกเสียง...';
+            if (btn) btn.textContent = '🔴 กำลังพูด... (ปล่อยปุ่มเพื่อส่งเสียง)';
+            activePttMaxTimer = setTimeout(() => stopPeaGroupCallPtt(), 11000);
+        } catch (err) {
+            isPttHolding = false;
+            if (lbl) lbl.textContent = 'ไมค์ไม่พร้อม';
+            notifyToast('⚠️ ไม่สามารถเปิดไมโครโฟนสำหรับส่งวอได้');
+        }
+    }
+
+    function stopPeaGroupCallPtt(ev) {
+        if (ev && ev.cancelable && ev.type === 'touchend') ev.preventDefault();
+        if (!isPttHolding) return;
+        isPttHolding = false;
+        if (activePttMaxTimer) {
+            clearTimeout(activePttMaxTimer);
+            activePttMaxTimer = null;
+        }
+        const btn = document.getElementById('peaGcPttHoldBtn');
+        if (btn) btn.textContent = '📻 กดค้างเพื่อพูดวอเสียงสั้น (ปล่อยเพื่อส่ง)';
+        if (activePttRecorder && activePttRecorder.state !== 'inactive') {
+            try { activePttRecorder.stop(); } catch (e) {}
+        } else if (activePttStream) {
+            activePttStream.getTracks().forEach((t) => t.stop());
+            activePttStream = null;
+        }
+        activePttRecorder = null;
+    }
+
+    function handleIncomingPttClipChunk(data) {
+        if (!data || data.from === myId || !data.clipId) return;
+        const total = Math.max(1, Math.min(16, parseInt(data.total, 10) || 1));
+        const idx = Math.max(0, parseInt(data.idx, 10) || 0);
+        if (idx >= total || typeof data.b64 !== 'string') return;
+        let entry = inboundPttClips.get(data.clipId);
+        if (!entry) {
+            entry = {
+                parts: new Array(total).fill(''),
+                got: 0,
+                total,
+                mime: String(data.mime || 'audio/webm'),
+                senderName: String(data.senderName || data.name || 'ทีมงาน'),
+                ts: Date.now()
+            };
+            inboundPttClips.set(data.clipId, entry);
+        }
+        if (!entry.parts[idx]) {
+            entry.parts[idx] = data.b64;
+            entry.got++;
+        }
+        if (entry.got >= entry.total) {
+            inboundPttClips.delete(data.clipId);
+            const u8 = base64ToUint8(entry.parts.join(''));
+            if (u8.length > 100) {
+                const blob = new Blob([u8], { type: entry.mime });
+                const url = URL.createObjectURL(blob);
+                const audio = new Audio(url);
+                const lbl = document.getElementById('peaGcPttStatusLabel');
+                if (lbl) lbl.textContent = `🔊 ${entry.senderName}`;
+                notifyToast(`📻 เสียงวอเข้าจาก ${entry.senderName}`);
+                audio.onended = () => {
+                    URL.revokeObjectURL(url);
+                    if (lbl) lbl.textContent = 'พร้อมส่ง';
+                };
+                audio.onerror = () => URL.revokeObjectURL(url);
+                audio.play().catch(() => URL.revokeObjectURL(url));
+            }
+        }
+        // ล้างคลิปค้างเกิน 30 วินาที
+        const now = Date.now();
+        for (const [k, v] of inboundPttClips.entries()) {
+            if (now - v.ts > 30000) inboundPttClips.delete(k);
+        }
+    }
+
+    Object.assign(globalThis, {
+        togglePeaGcTurnConfigBox,
+        savePeaGcTurnConfig,
+        clearPeaGcTurnConfig,
+        startPeaGroupCallPtt,
+        stopPeaGroupCallPtt,
+        getPeaGroupCallEffectiveRtcConfig: getEffectiveRtcConfig
+    });
 
     if (document.readyState === 'loading') {
         window.addEventListener('DOMContentLoaded', bootstrapPeaGroupCall);

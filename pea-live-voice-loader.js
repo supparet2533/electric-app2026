@@ -39,7 +39,7 @@
 
     if (shouldSuppressNestedVoiceDock()) return;
 
-    const FULL_VOICE_SCRIPT_URL = 'pea-live-voice.js?v=281';
+    const FULL_VOICE_SCRIPT_URL = 'pea-live-voice.js?v=282';
     const VOICE_DOCK_POS_STORAGE_KEY = 'elec_pea_voice_dock_pos_v1';
     let fullModuleLoadPromise = null;
     let isFullModuleLoaded = false;
@@ -47,7 +47,8 @@
     const inFlightActionPromises = new Map();
 
     const STUB_MODAL_CLEARANCE_SELECTORS = [
-        '#peaGpsMapPickerModal', '#peaGlobalOmniboxModal',
+        '#peaGpsMapPickerModal', '#peaUniversalGpsPickerModal', '#peaBarcodeScannerModal.pea-scan-open',
+        '#peaPinMainlineFuseModal', '#peaSystemManageDrawer', '#pmFormMiniMapWrap.fixed', '#peaGlobalOmniboxModal',
         '#pmPlanFormModal', '#inspectModal', '#pmAlertPopupModal', '#pmLineSummaryModal',
         '#pmPublicAnnounceModal', '#pmLiveRadarStatusModal', '#pmLineShareReadyModal',
         '#pmAiKeyConfigModal', '#pmPhotoLightboxModal', '#equipPinModal', '#scadaNodeConfigModal',
@@ -501,7 +502,7 @@
                 body:has(#loginScreen:not(.hidden)) #peaLiveVoiceDock,
                 body:has(#techLoginScreen:not(.hidden)) #peaLiveVoiceDock,
                 body:has(#peaBootSplash:not(.splash-hide)) #peaLiveVoiceDock,
-                body:has(#peaGasStudioModal:not(.hidden), #peaGasConfirmModal:not(.hidden), #peaDutyRosterModal:not(.hidden), #inspectModal:not(.hidden), #techMaterialSummaryModal:not(.hidden), #techMaterialCatalogModal:not(.hidden), #pmPlanFormModal:not(.hidden)) #peaLiveVoiceDock:not([data-pea-voice-session-active="1"]) {
+                body:has(#peaGasStudioModal:not(.hidden), #peaGasConfirmModal:not(.hidden), #peaDutyRosterModal:not(.hidden), #inspectModal:not(.hidden), #techMaterialSummaryModal:not(.hidden), #techMaterialCatalogModal:not(.hidden), #pmPlanFormModal:not(.hidden), #peaUniversalGpsPickerModal:not(.hidden), #peaPinMainlineFuseModal:not(.hidden), #peaSystemManageDrawer:not(.hidden), #pmFormMiniMapWrap.fixed) #peaLiveVoiceDock:not([data-pea-voice-session-active="1"]) {
                     display: none !important;
                 }
             `;

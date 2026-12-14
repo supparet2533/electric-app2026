@@ -318,11 +318,12 @@
     // 2. ฐานข้อมูลพิกัดฟิวส์ลิ้งค์ 22kV (K / T / PF) & ตารางมาตรฐานหม้อแปลง กฟภ.
     // ------------------------------------------------------------------------
     const FUSE_LINK_PRESETS = [
-        '2K', '3K', '5K', '6K', '8K', '10K', '12K', '15K', '20K', '25K', '30K', '40K', '50K', '65K', '80K', '100K',
+        '2K', '3K', '5K', '6K', '8K', '10K', '12K', '15K', '20K', '25K', '30K', '40K', '50K', '65K', '80K', '100K', '140K', '200K',
         '6T', '8T', '10T', '12T', '15T', '20T', '25T', '30T', '40T', '50T', '65T', '80T', '100T'
     ];
 
     const STANDARD_FUSE_AMPS = [2, 3, 5, 6, 8, 10, 12, 15, 20, 25, 30, 40, 50, 65, 80, 100];
+    const MAINLINE_TYPE_K_FUSE_AMPS = [2, 3, 5, 6, 8, 10, 12, 15, 20, 25, 30, 40, 50, 65, 80, 100, 140, 200];
 
     function pickCoordinatedStandardFuseAmps(upstreamAmps, minFloorAmps = 2) {
         const up = Number(upstreamAmps) || 0;
@@ -1489,10 +1490,218 @@
         };
     }
 
+    // ------------------------------------------------------------------------
+    // 7. คำนวณพิกัดฟิวส์เมนไลน์ 22kV จากรายการหม้อแปลง & ปรับขนาดฟิวส์ประจำจุดอัตโนมัติเมื่อมีหม้อแปลงเพิ่ม
+    // ------------------------------------------------------------------------
+    function calculateMainlineFuse22kV(txItems, multiplierOpt = 1.5, curveOpt = 'K') {
+        const list = Array.isArray(txItems) ? txItems : [];
+        let mult = Number(multiplierOpt);
+        if (!Number.isFinite(mult) || mult < 1) mult = 1.5;
+        mult = Math.round(mult * 100) / 100;
+        const curveRaw = String(curveOpt || 'K').trim().toUpperCase();
+        const curve = ['K', 'T', 'PF', 'HH', 'E'].includes(curveRaw) ? curveRaw : 'K';
+
+        let kva1Phase = 0;
+        let kva3Phase = 0;
+        let totalUnits = 0;
+        const normalizedItems = [];
+
+        list.forEach((it) => {
+            if (!it) return;
+            const kva = parseTransformerKva(it.kva);
+            if (!(kva > 0)) return;
+            const qty = Math.max(1, Math.min(200, parseInt(it.qty, 10) || 1));
+            const is1Ph = Number(it.phase) === 1 || (kva <= 30 && Number(it.phase) !== 3);
+            if (is1Ph) kva1Phase += kva * qty;
+            else kva3Phase += kva * qty;
+            totalUnits += qty;
+            normalizedItems.push({
+                kva,
+                qty,
+                phase: is1Ph ? 1 : 3,
+                source: it.source || 'manual',
+                pinId: it.pinId || '',
+                name: it.name || ''
+            });
+        });
+
+        const totalKva = kva1Phase + kva3Phase;
+        if (!(totalKva > 0)) {
+            return {
+                totalKva: 0,
+                kva1Phase: 0,
+                kva3Phase: 0,
+                totalUnits: 0,
+                fullLoadAmps: 0,
+                inrushAmps: 0,
+                multiplier: mult,
+                fuseAmps: 0,
+                fuseCode: '',
+                curve,
+                exceededMax: false,
+                items: []
+            };
+        }
+
+        const cur1 = kva1Phase / 22;
+        const cur3 = kva3Phase / (1.7320508 * 22);
+        const fullLoadAmps = cur1 + cur3;
+        const inrushAmps = fullLoadAmps * mult;
+        const matchedFuse = MAINLINE_TYPE_K_FUSE_AMPS.find((f) => f >= inrushAmps - 1e-9);
+        const exceededMax = !matchedFuse;
+        const fuseAmps = matchedFuse || MAINLINE_TYPE_K_FUSE_AMPS[MAINLINE_TYPE_K_FUSE_AMPS.length - 1];
+
+        return {
+            totalKva,
+            kva1Phase,
+            kva3Phase,
+            totalUnits,
+            fullLoadAmps: Math.round(fullLoadAmps * 100) / 100,
+            inrushAmps: Math.round(inrushAmps * 100) / 100,
+            multiplier: mult,
+            fuseAmps,
+            fuseCode: `${fuseAmps}${curve}`,
+            curve,
+            exceededMax,
+            items: normalizedItems
+        };
+    }
+
+    function collectDownstreamTransformersForPin(pins, targetPinId) {
+        const allPins = Array.isArray(pins) ? pins : [];
+        const cleanId = String(targetPinId || '').trim();
+        if (!cleanId || allPins.length === 0) return [];
+        const graph = buildRadialSupplyGraph(allPins);
+        const { pinMap, childrenByNode } = graph;
+        const startPin = pinMap.get(cleanId);
+        if (!startPin) return [];
+
+        const found = [];
+        const seen = new Set();
+        const queue = [cleanId];
+
+        while (queue.length > 0) {
+            const currId = queue.shift();
+            if (seen.has(currId)) continue;
+            seen.add(currId);
+            const p = pinMap.get(currId);
+            if (!p) continue;
+            const eqT = getNodeType(p);
+            const st = getNodeState(p);
+            if (currId !== cleanId && SWITCHABLE_TYPES.has(eqT) && st === 'O') continue;
+
+            if (eqT === 'TR' || (currId === cleanId && p?.scadaNode?.kva)) {
+                const kva = extractPinTransformerKva(p);
+                if (kva > 0) {
+                    const phCode = getNormPhaseCode(p?.scadaNode?.ph);
+                    const is1Ph = phCode.length === 1 || kva <= 30;
+                    found.push({
+                        pinId: p.id,
+                        name: p.name || p.id,
+                        kva,
+                        qty: 1,
+                        phase: is1Ph ? 1 : 3,
+                        source: 'topology'
+                    });
+                }
+            }
+
+            const kids = childrenByNode.get(currId) || [];
+            for (let i = 0; i < kids.length; i++) {
+                const childId = kids[i]?.childId || kids[i]?.toId;
+                if (childId && !seen.has(childId)) queue.push(childId);
+            }
+        }
+        return found;
+    }
+
+    function computeEffectivePinMainlineFuse(pins, targetPinId, overrideExtraItems = null, overrideMultiplier = null) {
+        const allPins = Array.isArray(pins) ? pins : [];
+        const pin = allPins.find((p) => p && String(p.id) === String(targetPinId || '').trim());
+        const nd = pin?.scadaNode || {};
+        const downstreamTrPins = collectDownstreamTransformersForPin(allPins, targetPinId);
+        const savedManual = Array.isArray(overrideExtraItems)
+            ? overrideExtraItems
+            : (Array.isArray(nd.txCalcItems) ? nd.txCalcItems : []);
+        const mult = overrideMultiplier != null
+            ? Number(overrideMultiplier)
+            : (Number(nd.txCalcMult) >= 1 ? Number(nd.txCalcMult) : 1.5);
+        const existingParsed = parseFuseRating(nd.fuse || '');
+        const curve = existingParsed?.curve || 'K';
+
+        const combined = [
+            ...downstreamTrPins,
+            ...savedManual.filter((m) => m && parseTransformerKva(m.kva) > 0).map((m) => ({
+                kva: parseTransformerKva(m.kva),
+                qty: Math.max(1, parseInt(m.qty, 10) || 1),
+                phase: Number(m.phase) === 1 ? 1 : (parseTransformerKva(m.kva) <= 30 ? 1 : 3),
+                source: 'manual',
+                name: m.name || ''
+            }))
+        ];
+
+        const calc = calculateMainlineFuse22kV(combined, mult, curve);
+        return {
+            pinId: pin?.id || String(targetPinId || ''),
+            downstreamTrPins,
+            manualItems: savedManual,
+            combinedItems: combined,
+            calc
+        };
+    }
+
+    function syncAutoMainlineFusesForPins(pins) {
+        const allPins = Array.isArray(pins) ? pins : [];
+        const updates = [];
+        if (allPins.length === 0) return { changedCount: 0, updates };
+
+        allPins.forEach((p) => {
+            if (!p || !p.scadaNode) return;
+            const nd = p.scadaNode;
+            const eqT = getNodeType(p);
+            // ปรับขนาดฟิวส์อัตโนมัติเมื่อโหนดเปิดโหมด autoMainlineFuse หรือเป็น DF ที่มีหม้อแปลงลูกข่ายในผังและไม่ได้ล็อกค่ามือ (autoMainlineFuse !== false)
+            const hasManualTxCalc = Array.isArray(nd.txCalcItems) && nd.txCalcItems.length > 0;
+            const eligibleForAuto = nd.autoMainlineFuse === true ||
+                (nd.autoMainlineFuse !== false && (hasManualTxCalc || eqT === 'DF'));
+            if (!eligibleForAuto) return;
+
+            const eff = computeEffectivePinMainlineFuse(allPins, p.id);
+            // สำหรับ DF ที่ยังไม่ได้กดเปิดคำนวณเอง จะขยับอัตโนมัติเมื่อตรวจพบหม้อแปลงใต้สาย >= 1 ลูก (และถ้าเดิมมีฟิวส์อยู่แล้ว จะขยับขึ้นอัตโนมัติเมื่อพิกัดคำนวณใหม่สูงกว่าฟิวส์เดิม หรือขยับตามจริงเมื่อ autoMainlineFuse === true)
+            if (!(eff.calc.totalKva > 0) || !eff.calc.fuseCode) return;
+
+            const curParsed = parseFuseRating(nd.fuse || '');
+            const shouldApply = nd.autoMainlineFuse === true
+                ? (nd.fuse !== eff.calc.fuseCode)
+                : (!curParsed || eff.calc.fuseAmps > curParsed.amps);
+
+            if (shouldApply && nd.fuse !== eff.calc.fuseCode) {
+                const prevFuse = nd.fuse || '';
+                nd.fuse = eff.calc.fuseCode;
+                nd.autoFuseSummary = `${eff.calc.totalUnits} ลูก (${eff.calc.totalKva} kVA)`;
+                updates.push({
+                    pinId: p.id,
+                    name: p.name || p.id,
+                    prevFuse,
+                    nextFuse: eff.calc.fuseCode,
+                    totalKva: eff.calc.totalKva,
+                    totalUnits: eff.calc.totalUnits
+                });
+            } else if (eff.calc.totalUnits > 0) {
+                nd.autoFuseSummary = `${eff.calc.totalUnits} ลูก (${eff.calc.totalKva} kVA)`;
+            }
+        });
+
+        return {
+            changedCount: updates.length,
+            updates
+        };
+    }
+
     return {
         PEA_CONDUCTOR_CATALOG,
         ORDERED_CONDUCTOR_CODES,
         FUSE_LINK_PRESETS,
+        MAINLINE_TYPE_K_FUSE_AMPS,
         TR_KVA_FUSE_TABLE,
         PATROL_DEFECT_TYPES,
         PATROL_URGENCY_META,
@@ -1503,6 +1712,10 @@
         parseFuseRating,
         parseTransformerKva,
         recommendFuseForTransformerKva,
+        calculateMainlineFuse22kV,
+        collectDownstreamTransformersForPin,
+        computeEffectivePinMainlineFuse,
+        syncAutoMainlineFusesForPins,
         extractPinFuseRaw,
         extractPinTransformerKva,
         buildRadialSupplyGraph,

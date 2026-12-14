@@ -4,9 +4,18 @@
 <meta charset="UTF-8">
 <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=5.0, user-scalable=yes">
 <title>รายงานเหตุการณ์มิเตอร์ชำรุด - กฟส.บึง</title>
-<link rel="icon" type="image/png" sizes="192x192" href="./icon-main-192.png?v=281">
+<link rel="icon" type="image/png" sizes="192x192" href="./icon-main-192.png?v=282">
 <link href="https://fonts.googleapis.com/css2?family=Sarabun:wght@400;700&display=swap" rel="stylesheet">
 <style>
+  .pea-inline-scan-btn {
+    background: #eff6ff; color: #1d4ed8; border: 1px solid #93c5fd;
+    border-radius: 5px; padding: 1px 6px; font-size: 11px; font-weight: bold;
+    font-family: 'Sarabun', sans-serif; cursor: pointer; white-space: nowrap; flex-shrink: 0;
+  }
+  .pea-inline-scan-btn:hover { background: #dbeafe; }
+  @media print {
+    .pea-inline-scan-btn, .no-print, #peaBarcodeScannerModal { display: none !important; }
+  }
   @page {
     size: A4 portrait;
     margin: 10mm 14mm 10mm 16mm;
@@ -986,6 +995,7 @@
     <div class="flex-row" style="margin-top: 4px;">
       <span class="nowrap">หมายเลข PEA มิเตอร์เก่า</span>
       <input type="text" id="oldPeaInput" class="line-input" style="flex: 0 0 21%;">
+      <button type="button" class="pea-inline-scan-btn no-print photo-edit-action" onclick="if(typeof window.openPeaBarcodeScanner==='function') window.openPeaBarcodeScanner({ targetInputId: 'oldPeaInput', label: 'สแกนบาร์โค้ด/QR มิเตอร์เก่า' })">📷 สแกน</button>
       <span class="nowrap">ที่อยู่</span>
       <input type="text" id="addrLine1Input" class="line-input">
     </div>
@@ -1025,6 +1035,7 @@
     <div class="flex-row indent-row">
       <span class="nowrap">ระบุรายละเอียด PEA มิเตอร์ใหม่</span>
       <input type="text" id="newPeaInput" class="line-input" style="flex: 1.3;">
+      <button type="button" class="pea-inline-scan-btn no-print photo-edit-action" onclick="if(typeof window.openPeaBarcodeScanner==='function') window.openPeaBarcodeScanner({ targetInputId: 'newPeaInput', label: 'สแกนบาร์โค้ด/QR มิเตอร์ใหม่' })">📷 สแกน</button>
       <span class="nowrap">หน่วยเริ่มต้น</span>
       <input type="text" id="startUnitInput" class="line-input" style="flex: 0.7;">
     </div>
@@ -1158,8 +1169,8 @@
 </div>
 
 <!-- โหลดค่าคงที่กลาง & IndexedDB Engine รองรับข้อมูลใบงานออฟไลน์ (เข้ากันได้กับ sw.js v180+) -->
-<script src="pea-config.js?v=281"></script>
-<script src="pea-idb-store.js?v=281"></script>
+<script src="pea-config.js?v=282"></script>
+<script src="pea-idb-store.js?v=282"></script>
 <!-- sw-integrity-marker: shared-core.js -->
 <script>
   const THAI_MONTHS_SHORT = ['ม.ค.', 'ก.พ.', 'มี.ค.', 'เม.ย.', 'พ.ค.', 'มิ.ย.', 'ก.ค.', 'ส.ค.', 'ก.ย.', 'ต.ค.', 'พ.ย.', 'ธ.ค.'];
@@ -3890,5 +3901,6 @@
     });
   }
 </script>
+<script src="pea-v282-enhancements.js?v=282"></script>
 </body>
 </html>
