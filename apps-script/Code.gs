@@ -28,10 +28,12 @@ const SHEET_TECH_STATE = 'TechState';
 const SHEET_PINS = 'Pins';
 const SHEET_BACKUPS = 'Backups';
 const SHEET_TX_LOAD = 'TxLoad';
+const SHEET_PHOTO_VAULT = 'PhotoVault';
 const SHEET_SYSTEM_LOGS = 'SystemLogs';
 
 
 const MAX_TX_LOAD_PER_GROUP = 400;
+const MAX_PHOTO_VAULT_PER_GROUP = 120;
 const MAX_SYSTEM_LOGS = 500;          // เก็บประวัติสุขภาพระบบล่าสุด 500 รายการ ตัดแถวเก่าอัตโนมัติ
 const SCRIPT_LOCK_WAIT_MS = 12000;    // รอคิวสูงสุด 12 วินาที ป้องกันเธรดค้างเต็มโควตา Google
 
@@ -574,23 +576,71 @@ function handleUploadJobPhoto_(payload, groupName) {
     const fileName = 'PEA_' + cleanGrp + '_' + safeLabel + '_' + tsStr + (isPdf ? '.pdf' : '.jpg');
 
 
-    const targetFolder = getOrCreateBranchMonthPhotoFolder_(cleanGrp);
-    const blob = Utilities.newBlob(Utilities.base64Decode(rawB64), mimeType, fileName);
-    const file = targetFolder.createFile(blob);
-    try { file.setSharing(DriveApp.Access.ANYONE_WITH_LINK, DriveApp.Permission.VIEW); } catch (e) {}
+    try {
+      const targetFolder = getOrCreateBranchMonthPhotoFolder_(cleanGrp);
+      const blob = Utilities.newBlob(Utilities.base64Decode(rawB64), mimeType, fileName);
+      const file = targetFolder.createFile(blob);
+      try { file.setSharing(DriveApp.Access.ANYONE_WITH_LINK, DriveApp.Permission.VIEW); } catch (e) {}
 
 
-    const fileId = file.getId();
-    return {
-      status: 'ok',
-      ok: true,
-      fileId: fileId,
-      fileName: fileName,
-      viewUrl: 'https://drive.google.com/file/d/' + fileId + '/view',
-      downloadUrl: 'https://drive.google.com/uc?export=download&id=' + fileId,
-      thumbUrl: isPdf ? '' : ('https://drive.google.com/thumbnail?id=' + fileId + '&sz=w1000'),
-      directUrl: isPdf ? ('https://drive.google.com/file/d/' + fileId + '/view') : ('https://lh3.googleusercontent.com/d/' + fileId + '=w1000')
-    };
+      const fileId = file.getId();
+      return {
+        status: 'ok',
+        ok: true,
+        storageMode: 'drive',
+        fileId: fileId,
+        fileName: fileName,
+        viewUrl: 'https://drive.google.com/file/d/' + fileId + '/view',
+        downloadUrl: 'https://drive.google.com/uc?export=download&id=' + fileId,
+        thumbUrl: isPdf ? '' : ('https://drive.google.com/thumbnail?id=' + fileId + '&sz=w1000'),
+        directUrl: isPdf ? ('https://drive.google.com/file/d/' + fileId + '/view') : ('https://lh3.googleusercontent.com/d/' + fileId + '=w1000')
+      };
+    } catch (driveErr) {
+      if (isPdf || rawB64.length > 2200000) throw driveErr;
+      // Fallback อัตโนมัติลงแท็บ PhotoVault ใน Google Sheets เมื่อโปรเจ็กต์ GCP ปิดสิทธิ์ Google Drive API (API: drive)
+      const vLock = LockService.getScriptLock();
+      const alreadyHasLock = vLock.hasLock();
+      const gotVLock = alreadyHasLock ? false : vLock.tryLock(8000);
+      try {
+        const ss = openGroupSpreadsheet_(cleanGrp);
+        const existing = readKeyedSheetRecords_(ss, SHEET_PHOTO_VAULT, true);
+        const randHex = computeMd5Hex_(cleanGrp + '_' + fileName + '_' + Math.random()).substring(0, 8);
+        const vaultId = 'shph_' + tsStr + '_' + randHex;
+        const nowIso = new Date().toISOString();
+        const recObj = {
+          fileId: vaultId,
+          fileName: fileName,
+          mimeType: mimeType,
+          group: cleanGrp,
+          createdAt: nowIso,
+          base64Data: rawB64
+        };
+        const nextRecords = [{ key: vaultId, data: recObj }];
+        for (let i = 0; i < existing.length && nextRecords.length < MAX_PHOTO_VAULT_PER_GROUP; i++) {
+          if (existing[i] && existing[i].key && existing[i].key !== vaultId && existing[i].data) {
+            nextRecords.push(existing[i]);
+          }
+        }
+        writeKeyedSheetRecords_(ss, SHEET_PHOTO_VAULT, nextRecords);
+        logSystemEvent_('WARN', reqAct, cleanGrp, payload && payload.authUser, 'Drive API ถูกจำกัดสิทธิ์ ระบบสลับเก็บรูปลงแท็บ PhotoVault ใน Google Sheets อัตโนมัติ', { vaultId: vaultId, reason: String(driveErr) });
+        const dataUri = 'data:' + mimeType + ';base64,' + rawB64;
+        return {
+          status: 'ok',
+          ok: true,
+          storageMode: 'sheet_vault',
+          fileId: vaultId,
+          fileName: fileName,
+          mimeType: mimeType,
+          base64Data: rawB64,
+          viewUrl: dataUri,
+          downloadUrl: dataUri,
+          thumbUrl: dataUri,
+          directUrl: dataUri
+        };
+      } finally {
+        if (gotVLock) { try { vLock.releaseLock(); } catch (e) {} }
+      }
+    }
   } catch (err) {
     logSystemEvent_('ERROR', reqAct, groupName, payload && payload.authUser, 'อัปโหลดไฟล์ขึ้น Google Drive ล้มเหลว', err);
     return { status: 'error', ok: false, message: String(err) };
@@ -601,6 +651,7 @@ function handleUploadJobPhoto_(payload, groupName) {
 function extractDriveFileIdServer_(idOrUrl) {
   const s = String(idOrUrl || '').trim();
   if (!s || s.indexOf('pdfview=1') !== -1) return '';
+  if (/^shph_[a-zA-Z0-9_-]{8,58}$/.test(s)) return s;
   if (/^[a-zA-Z0-9_-]{25,60}$/.test(s)) return s;
   const m = s.match(/\/file\/d\/([a-zA-Z0-9_-]{25,60})/i) ||
             s.match(/[?&]id=([a-zA-Z0-9_-]{25,60})/i) ||
@@ -611,7 +662,7 @@ function extractDriveFileIdServer_(idOrUrl) {
 
 function trashTxPdfFileSafe_(fileIdOrUrl, groupName, auth) {
   const fileId = extractDriveFileIdServer_(fileIdOrUrl);
-  if (!fileId) return { trashed: false, reason: 'NO_FILE_ID' };
+  if (!fileId || fileId.indexOf('shph_') === 0) return { trashed: false, reason: 'NO_FILE_ID' };
   try {
     const file = DriveApp.getFileById(fileId);
     const mime = String(file.getMimeType() || '').toLowerCase();
@@ -644,8 +695,36 @@ function handleGetJobPhotoBase64_(payload, groupName, auth) {
 
 
   const outFiles = [];
+  const cleanGrp = normalizePeaGroupNameServer_(groupName) || 'กฟส.บึง';
+  let vaultMap = null;
   for (let i = 0; i < cleanIds.length; i++) {
     const fid = cleanIds[i];
+    if (fid.indexOf('shph_') === 0) {
+      try {
+        if (!vaultMap) {
+          vaultMap = {};
+          const ss = openGroupSpreadsheet_(cleanGrp);
+          const vRecs = readKeyedSheetRecords_(ss, SHEET_PHOTO_VAULT, true);
+          for (let v = 0; v < vRecs.length; v++) {
+            if (vRecs[v] && vRecs[v].key && vRecs[v].data) vaultMap[vRecs[v].key] = vRecs[v].data;
+          }
+        }
+        const hit = vaultMap[fid];
+        if (hit && hit.base64Data) {
+          if (auth && auth.role !== 'admin') {
+            const userGrp = normalizePeaGroupNameServer_(auth.group) || 'กฟส.บึง';
+            if (hit.group && normalizePeaGroupNameServer_(hit.group) !== userGrp) continue;
+          }
+          outFiles.push({
+            fileId: fid,
+            fileName: String(hit.fileName || (fid + '.jpg')),
+            mimeType: String(hit.mimeType || 'image/jpeg'),
+            base64Data: String(hit.base64Data)
+          });
+        }
+      } catch (ve) {}
+      continue;
+    }
     try {
       const file = DriveApp.getFileById(fid);
       if (file.isTrashed()) continue;
@@ -677,8 +756,50 @@ function handleDeleteJobPhotos_(payload, groupName, auth) {
   const cleanIds = rawIds.map(extractDriveFileIdServer_).filter(Boolean).slice(0, 6);
   let trashedCount = 0;
   const trashedIds = [];
+  const cleanGrp = normalizePeaGroupNameServer_(groupName) || 'กฟส.บึง';
+  const vaultDeleteSet = {};
+  let hasVaultTarget = false;
+  for (let i = 0; i < cleanIds.length; i++) {
+    if (cleanIds[i].indexOf('shph_') === 0) {
+      vaultDeleteSet[cleanIds[i]] = true;
+      hasVaultTarget = true;
+    }
+  }
+  if (hasVaultTarget) {
+    const vLock = LockService.getScriptLock();
+    const alreadyHasLock = vLock.hasLock();
+    const gotVLock = alreadyHasLock ? false : vLock.tryLock(8000);
+    try {
+      const ss = openGroupSpreadsheet_(cleanGrp);
+      const vRecs = readKeyedSheetRecords_(ss, SHEET_PHOTO_VAULT, true);
+      const kept = [];
+      const userGrp = (auth && auth.role !== 'admin') ? (normalizePeaGroupNameServer_(auth.group) || 'กฟส.บึง') : '';
+      for (let v = 0; v < vRecs.length; v++) {
+        const rec = vRecs[v];
+        if (!rec || !rec.key) continue;
+        if (vaultDeleteSet[rec.key]) {
+          const recGrp = normalizePeaGroupNameServer_(rec.data && rec.data.group) || cleanGrp;
+          if (userGrp && recGrp !== userGrp) {
+            kept.push(rec);
+            continue;
+          }
+          trashedCount++;
+          trashedIds.push(rec.key);
+        } else {
+          kept.push(rec);
+        }
+      }
+      if (kept.length !== vRecs.length) {
+        writeKeyedSheetRecords_(ss, SHEET_PHOTO_VAULT, kept);
+      }
+    } catch (ve) {}
+    finally {
+      if (gotVLock) { try { vLock.releaseLock(); } catch (e) {} }
+    }
+  }
   for (let i = 0; i < cleanIds.length; i++) {
     const fid = cleanIds[i];
+    if (fid.indexOf('shph_') === 0) continue;
     try {
       const file = DriveApp.getFileById(fid);
       const mime = String(file.getMimeType() || '').toLowerCase();
