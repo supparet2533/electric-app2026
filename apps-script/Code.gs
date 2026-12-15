@@ -2782,25 +2782,58 @@ function doGet(e) {
     // ⚡ Fast-Exit ตรวจสุขภาพโหนดและความพร้อมระบบ Web Push (Cluster Health Check) โดยไม่เปิดเผยคีย์ลับ
     if (reqAction === 'verifyPushReady') {
       let pushReady = false;
+      let serviceAccountValid = false;
+      let pushModuleLoaded = (typeof tryHandlePmPushPost === 'function' && typeof runScheduledPmPushAlerts === 'function' && typeof getFcmAccessToken_ === 'function');
+      let cronTriggerReady = true;
       try {
         const cache = CacheService.getScriptCache();
-        const cachedFlag = cache.get('PEA_PUSH_READY_FLAG_V1');
-        if (cachedFlag !== null) {
-          pushReady = (cachedFlag === '1');
-        } else if (typeof getFcmAccessToken_ === 'function') {
-          const rawSa = String(PropertiesService.getScriptProperties().getProperty('FIREBASE_SERVICE_ACCOUNT_JSON') || '').trim();
-          if (rawSa && rawSa.indexOf('"project_id"') !== -1 && rawSa.indexOf('"private_key"') !== -1 && rawSa.indexOf('"client_email"') !== -1) {
-            pushReady = true;
+        const cachedJson = cache.get('PEA_PUSH_READY_DETAIL_V2');
+        if (cachedJson) {
+          const parsedSnap = JSON.parse(cachedJson);
+          pushReady = Boolean(parsedSnap && parsedSnap.pushReady);
+          serviceAccountValid = Boolean(parsedSnap && parsedSnap.serviceAccountValid);
+          cronTriggerReady = parsedSnap && typeof parsedSnap.cronTriggerReady === 'boolean' ? parsedSnap.cronTriggerReady : true;
+        } else {
+          if (pushModuleLoaded) {
+            let rawSa = String(PropertiesService.getScriptProperties().getProperty('FIREBASE_SERVICE_ACCOUNT_JSON') || '').trim();
+            if (rawSa) {
+              if (rawSa.charAt(0) === '"' && rawSa.charAt(rawSa.length - 1) === '"') {
+                rawSa = JSON.parse(rawSa);
+              }
+              const sa = typeof rawSa === 'string' ? JSON.parse(rawSa) : rawSa;
+              const privKey = String((sa && sa.private_key) || '').replace(/\\r\\n/g, '\n').replace(/\\n/g, '\n').trim();
+              const clientEmail = String((sa && sa.client_email) || '').trim();
+              const projectId = String((sa && sa.project_id) || '').trim();
+              serviceAccountValid = Boolean(projectId && clientEmail && privKey.indexOf('PRIVATE KEY') !== -1);
+            }
+            try {
+              const triggers = ScriptApp.getProjectTriggers();
+              cronTriggerReady = triggers.some(function(t) {
+                return t && t.getHandlerFunction && t.getHandlerFunction() === 'runScheduledPmPushAlerts';
+              });
+            } catch (eTrig) {
+              cronTriggerReady = true;
+            }
+            pushReady = Boolean(serviceAccountValid && pushModuleLoaded && cronTriggerReady);
           }
-          cache.put('PEA_PUSH_READY_FLAG_V1', pushReady ? '1' : '0', 120);
+          cache.put('PEA_PUSH_READY_DETAIL_V2', JSON.stringify({
+            pushReady: pushReady,
+            serviceAccountValid: serviceAccountValid,
+            cronTriggerReady: cronTriggerReady
+          }), 120);
         }
-      } catch (ePushChk) {}
+      } catch (ePushChk) {
+        pushReady = false;
+      }
       return buildJsonResponse_({
         status: 'success',
         ok: true,
         pushReady: pushReady,
+        serviceAccountValid: serviceAccountValid,
+        pushModuleLoaded: pushModuleLoaded,
+        cronTriggerReady: cronTriggerReady,
         nodeMode: isWorkerNode_() ? 'worker' : 'master',
-        version: 'v279',
+        version: 'v290',
         serverTime: new Date().toISOString()
       });
     }
@@ -2821,8 +2854,8 @@ function doGet(e) {
     const reqMeterKey = String((e && e.parameter && e.parameter.k) || '').trim();
     const rawGroup = cleanGroupParam_(e && e.parameter ? e.parameter.group : '');
     const reqGroup = normalizePeaGroupNameServer_(rawGroup);
-    const authUser = String((e && e.parameter && e.parameter.authUser) || '').trim();
-    const authToken = String((e && e.parameter && e.parameter.authToken) || '').trim();
+    const authUser = String((e && e.parameter && (e.parameter.authUser || e.parameter.adminUser)) || '').trim();
+    const authToken = String((e && e.parameter && (e.parameter.authToken || e.parameter.sessionToken || e.parameter.adminToken)) || '').trim();
 
 
     if (reqAction === 'getJob' && reqShortId) {
@@ -3966,7 +3999,11 @@ function getAllActiveSystemGroups_(optionalJobsArray) {
         if (pg && !getRemoteWorkerUrlForGroup_(pg)) groups[pg] = true;
       });
       Object.keys(j.techLocations || {}).forEach(function(tk) {
-        const sysPrefixes = [PM_LOC_PREFIX, CALIB_LOC_PREFIX, JOB_RESET_META_PREFIX, DUTY_ROSTER_LOC_PREFIX, GRID_SAFETY_LOC_PREFIX, KYT_LOC_PREFIX];
+        const sysPrefixes = [
+          PM_LOC_PREFIX, CALIB_LOC_PREFIX, JOB_RESET_META_PREFIX,
+          DUTY_ROSTER_LOC_PREFIX, GRID_SAFETY_LOC_PREFIX, KYT_LOC_PREFIX,
+          LINE_PATROL_LOC_PREFIX, SHIFT_HANDOVER_LOC_PREFIX, MAT_CATALOG_LOC_PREFIX, BRANCH_PREFS_LOC_PREFIX
+        ];
         for (let sp = 0; sp < sysPrefixes.length; sp++) {
           const pfx = sysPrefixes[sp];
           if (String(tk).indexOf(pfx) === 0) {
@@ -4070,7 +4107,10 @@ function detectAllTargetGroupsForAdminDelta_(deltaPayload) {
       targetMap[rg] = true;
       return;
     }
-    const extraAdminPrefixes = [DUTY_ROSTER_LOC_PREFIX, GRID_SAFETY_LOC_PREFIX, KYT_LOC_PREFIX];
+    const extraAdminPrefixes = [
+      DUTY_ROSTER_LOC_PREFIX, GRID_SAFETY_LOC_PREFIX, KYT_LOC_PREFIX,
+      LINE_PATROL_LOC_PREFIX, SHIFT_HANDOVER_LOC_PREFIX, MAT_CATALOG_LOC_PREFIX, BRANCH_PREFS_LOC_PREFIX
+    ];
     for (let ep = 0; ep < extraAdminPrefixes.length; ep++) {
       const pfx = extraAdminPrefixes[ep];
       if (String(k).indexOf(pfx) === 0) {
@@ -9039,7 +9079,7 @@ function buildPublicEmergencyOutageZonesServer_(targetGrp, stateObj, todayIso) {
 
 
 // ============================================================================
-// 📦 ระบบสำรองข้อมูลทุกสาขาลง Google Drive อัตโนมัติรายสัปดาห์ (Weekly Auto-Backup v289)
+// 📦 ระบบสำรองข้อมูลทุกสาขาลง Google Drive อัตโนมัติรายสัปดาห์ (Weekly Auto-Backup v290)
 // ============================================================================
 const DRIVE_AUTO_BACKUP_FOLDER_NAME = '📦 PEA_SmartGrid_Weekly_Backups';
 const MAX_DRIVE_WEEKLY_SNAPSHOTS = 8;
@@ -9129,9 +9169,20 @@ function runWeeklyDriveSnapshotBackup(ctxOpt) {
     const rawUsers = getUsersData_();
     const safeUsers = sanitizeUsersForClient_(rawUsers);
     const nodesMap = isWorkerNode_() ? getMasterGroupNodesRoutingMap_() : getGroupNodesMap_();
-    const remoteAuthCtx = (ctxOpt && ctxOpt.authUser && ctxOpt.authToken)
+    let remoteAuthCtx = (ctxOpt && ctxOpt.authUser && ctxOpt.authToken)
       ? { authUser: ctxOpt.authUser, authToken: ctxOpt.authToken }
       : null;
+    if (!remoteAuthCtx && !isWorkerNode_()) {
+      const adminAcc = (rawUsers || []).find(function(u) {
+        return u && u.username && parseRoleString_(u.role).role === 'admin';
+      });
+      if (adminAcc) {
+        remoteAuthCtx = {
+          authUser: adminAcc.username,
+          authToken: createServerAuthToken_(adminAcc)
+        };
+      }
+    }
     const allJobs = isWorkerNode_()
       ? assembleAllLocalHostedJobs_()
       : assembleAllGroupsJobsForAdmin_(nodesMap, rawUsers, remoteAuthCtx);
@@ -9139,8 +9190,8 @@ function runWeeklyDriveSnapshotBackup(ctxOpt) {
     const bkkNow = Utilities.formatDate(new Date(), 'Asia/Bangkok', 'yyyy-MM-dd_HHmm');
     const fileName = 'PEA_AllBranches_Backup_' + bkkNow + '.json';
     const snapshotObj = {
-      schema: 'pea-smartgrid-weekly-drive-backup-v289',
-      version: 'v289',
+      schema: 'pea-smartgrid-weekly-drive-backup-v290',
+      version: 'v290',
       createdAt: new Date().toISOString(),
       createdAtTh: Utilities.formatDate(new Date(), 'Asia/Bangkok', 'dd/MM/yyyy HH:mm:ss'),
       nodeRole: isWorkerNode_() ? 'WORKER' : 'MASTER',
@@ -9188,4 +9239,4 @@ function runWeeklyDriveSnapshotBackup(ctxOpt) {
     try { lock.releaseLock(); } catch (eRel) {}
   }
 }
-// ==================== จบไฟล์ Code.gs (v6.9.8 Multi-Node 40 Offices + Drive Auto-Backup + v289) ====================
+// ==================== จบไฟล์ Code.gs (v6.9.9 Multi-Node 40 Offices + Drive Auto-Backup + v290) ====================
