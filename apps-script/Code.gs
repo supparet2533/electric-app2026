@@ -8516,7 +8516,7 @@ const PUBLIC_OUTAGE_CACHE_SEC_ = 900;
 function getPublicOutageCacheKey_(groupName) {
   const cleanGrp = normalizePeaGroupNameServer_(groupName) || 'กฟส.บึง';
   const todayStr = Utilities.formatDate(new Date(), 'GMT+7', 'yyyyMMdd');
-  return 'PEA_PUB_OUT_V2_' + todayStr + '_' + computeMd5Hex_(cleanGrp).substring(0, 12);
+  return 'PEA_PUB_OUT_V3_' + todayStr + '_' + computeMd5Hex_(cleanGrp).substring(0, 12);
 }
 
 
@@ -8586,6 +8586,10 @@ function handleGetPublicOutagesFast_(e) {
     const p = plansMap[pid];
     if (!p || p.pmDeleted) return;
     if (!(p.pub === 1 || p.pub === true)) return;
+    if (p.isEmergency === true || p.isEmergency === 1 || String(p.category || '').trim().toLowerCase() === 'emergency') return;
+    if (String(p.id || pid || '').trim().toLowerCase().indexOf('emg_') === 0) return;
+    const rawTimeSlot = String(p.timeSlot || '').trim();
+    if (/เหตุฉุกเฉิน|ไฟดับฉุกเฉิน/.test(rawTimeSlot)) return;
     const dateStr = String(p.date || '').trim();
     if (!/^\d{4}-\d{2}-\d{2}$/.test(dateStr) || dateStr < todayIso) return;
     const isDonePlan = String(p.status || '').toLowerCase() === 'done';
@@ -8595,6 +8599,9 @@ function handleGetPublicOutagesFast_(e) {
 
 
     const publicCauseTitle = String(p.pbn || p.pubNote || p.title || 'แผนดับไฟปฏิบัติงานปรับปรุงระบบจำหน่าย').trim();
+    const cleanChkPub = publicCauseTitle.replace(/^\[\[PLS:[^\]]*\]\]\s*/i, '');
+    const cleanChkTitle = String(p.title || '').replace(/^\[\[PLS:[^\]]*\]\]\s*/i, '');
+    if (/เหตุฉุกเฉิน|ไฟดับฉุกเฉิน/.test(cleanChkPub) || /เหตุฉุกเฉิน|ไฟดับฉุกเฉิน/.test(cleanChkTitle)) return;
     const publicPlacesDetail = String(p.pbp || p.pubPlaces || p.detail || '').trim();
     const rawRt = String(p.rt || p.restoredTime || '').trim();
     const mRt = rawRt.match(/^([01]?\d|2[0-3])[:.](\d{2})$/);
@@ -8621,19 +8628,8 @@ function handleGetPublicOutagesFast_(e) {
   });
 
 
-  // รวมจุดไฟดับฉุกเฉินนอกแผน (PDPA-Safe 100%: ไม่มีชื่อ/เบอร์โทร/เลข CA/บ้านเลขที่)
-  try {
-    const emergencyZones = buildPublicEmergencyOutageZonesServer_(targetGrp, stateObj, todayIso);
-    for (let ez = 0; ez < emergencyZones.length; ez++) {
-      publicPlans.push(emergencyZones[ez]);
-    }
-  } catch (emgErr) {}
-
-
+  // ซ่อนรายการเหตุฉุกเฉินทั้งหมดออกจากเรดาร์ตรวจสอบพื้นที่แผนดับไฟล่วงหน้าประชาชน (แสดงเฉพาะแผนดับไฟตามกำหนดการล่วงหน้าเท่านั้น)
   publicPlans.sort(function(a, b) {
-    const aEmg = (a && a.isEmergency && a.status !== 'done') ? 0 : 1;
-    const bEmg = (b && b.isEmergency && b.status !== 'done') ? 0 : 1;
-    if (aEmg !== bEmg) return aEmg - bEmg;
     return String(a.date).localeCompare(String(b.date)) || String(a.timeSlot).localeCompare(String(b.timeSlot));
   });
 
