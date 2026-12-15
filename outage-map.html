@@ -103,12 +103,6 @@
             <button type="button" onclick="loadOutagePlans(true)" class="bg-amber-500 hover:bg-amber-600 text-slate-950 px-2.5 py-1 rounded-lg text-[11px] font-extrabold shrink-0">🔄 ลองเชื่อมต่อใหม่</button>
         </div>
 
-        <!-- แถบแจ้งเตือนกรณีใช้งานจากแคชออฟไลน์ยามเสาสัญญาณล่มช่วงไฟดับจริง -->
-        <div id="citizenOfflineCacheNotice" class="hidden rounded-2xl bg-amber-50 border-2 border-amber-400 px-3.5 py-2.5 text-xs text-amber-950 font-bold shadow-sm flex flex-wrap items-center justify-between gap-2">
-            <span id="citizenOfflineCacheNoticeText">📡 ขณะนี้สัญญาณอินเทอร์เน็ตขัดข้อง — กำลังแสดงแผนดับไฟจากแคชล่าสุดในเครื่อง คุณยังตรวจพิกัด GPS บ้านได้ตามปกติ</span>
-            <button type="button" onclick="loadOutagePlans(true)" class="bg-amber-500 hover:bg-amber-600 text-slate-950 px-2.5 py-1 rounded-lg text-[11px] font-extrabold shrink-0">🔄 ลองเชื่อมต่อใหม่</button>
-        </div>
-
         <!-- ตัวกรองช่วงวัน & คำอธิบายสีเรดาร์ -->
         <div class="flex flex-wrap items-center justify-between gap-2 px-1">
             <div class="inline-flex bg-white p-1 rounded-xl border border-slate-200 shadow-sm text-[11px] font-extrabold gap-1 flex-wrap">
@@ -613,13 +607,38 @@
             return ('oz' in p) || ('pbn' in p) || ('pbp' in p) || ('ownerGroup' in p) || ('notifyDaysBefore' in p) || ('alertMode' in p) || ('eqg22' in p) || ('eqg115' in p);
         }
 
-        // สกัดเฉพาะข้อมูลสำหรับประชาชน (ไม่ดึง p.note ที่เป็นโน้ตภายในของช่าง และคงแผนที่เสร็จแล้วของ "วันนี้" ให้ขึ้นป้ายสีเขียวจ่ายไฟคืนเรียบร้อยแล้วจนหมดวัน)
+        function isEmergencyOutageRecord(p, cleanPublicTitle = '') {
+            if (!p || typeof p !== 'object') return false;
+            if (p.isEmergency === true || p.isEmergency === 1 || p.isEmergency === '1' || p.isEmergency === 'true') return true;
+            const cat = String(p.category || p.planCategory || '').trim().toLowerCase();
+            if (cat === 'emergency' || /เหตุฉุกเฉิน|ไฟดับฉุกเฉิน/.test(cat)) return true;
+            const pid = String(p.id || '').trim().toLowerCase();
+            if (pid.startsWith('emg_')) return true;
+            const ts = String(p.timeSlot || p.timeRange || '').trim();
+            if (/เหตุฉุกเฉิน|ไฟดับฉุกเฉิน/.test(ts)) return true;
+            const rawInternalTitle = parsePublicLiveStatusFromTitle(String(p.title || '')).cleanTitle;
+            const rawPubNote = parsePublicLiveStatusFromTitle(String(p.pubNote || p.pbn || '')).cleanTitle;
+            const candidates = [cleanPublicTitle, rawInternalTitle, rawPubNote];
+            for (let i = 0; i < candidates.length; i++) {
+                const t = String(candidates[i] || '').trim();
+                if (t && t !== 'แผนดับไฟปฏิบัติงานปรับปรุงระบบจำหน่าย' && /เหตุฉุกเฉิน|ไฟดับฉุกเฉิน/.test(t)) {
+                    return true;
+                }
+            }
+            return false;
+        }
+
+        // สกัดเฉพาะข้อมูลแผนดับไฟล่วงหน้าสำหรับประชาชน (ซ่อนรายการเหตุฉุกเฉินทั้งหมด ไม่ดึง p.note ที่เป็นโน้ตภายในของช่าง และคงแผนที่เสร็จแล้วของ "วันนี้" ให้ขึ้นป้ายสีเขียวจ่ายไฟคืนเรียบร้อยแล้วจนหมดวัน)
         function sanitizePlanList(rawPlans) {
             if (!Array.isArray(rawPlans)) return [];
             return rawPlans.map((p, idx) => {
                 if (!p || typeof p !== 'object') return null;
                 if (p.pmDeleted === true) return null;
                 if (p.pub === false || p.pub === 0 || p.pub === '0' || p.pub === 'false') return null;
+                const rawPublicTitle = String(p.pubNote || p.pbn || p.title || 'แผนดับไฟปฏิบัติงานปรับปรุงระบบจำหน่าย').trim();
+                const explicitPls = p.pls || p.liveStatus || (p.pubLiveState ? { s: p.pubLiveState, e: p.pubLiveEta, a: p.pubLiveAt, n: p.pubLiveNote } : null);
+                const parsedLive = parsePublicLiveStatusFromTitle(rawPublicTitle, explicitPls);
+                if (isEmergencyOutageRecord(p, parsedLive.cleanTitle)) return null;
                 const isRawShard = isRawPmShardRecord(p);
                 const isPubExplicitTrue = (p.pub === true || p.pub === 1 || p.pub === '1' || p.pub === 'true');
                 if (isRawShard && !isPubExplicitTrue) return null;
@@ -635,9 +654,6 @@
                     p.outageRadius
                 );
                 if (!zone) return null;
-                const rawPublicTitle = String(p.pubNote || p.pbn || p.title || 'แผนดับไฟปฏิบัติงานปรับปรุงระบบจำหน่าย').trim();
-                const explicitPls = p.pls || p.liveStatus || (p.pubLiveState ? { s: p.pubLiveState, e: p.pubLiveEta, a: p.pubLiveAt, n: p.pubLiveNote } : null);
-                const parsedLive = parsePublicLiveStatusFromTitle(rawPublicTitle, explicitPls);
                 const cleanRestoredAt = normalizeEtaTimeText(p.restoredTime ?? p.rt) || '';
                 let finalLiveStatus = parsedLive.liveStatus;
                 if (isDonePlan && calcDaysFromToday(cleanDate) === 0) {
@@ -651,24 +667,20 @@
                     finalLiveStatus = { ...finalLiveStatus, at: cleanRestoredAt };
                 }
                 const publicPlaces = String(p.pubPlaces || p.pbp || p.detail || p.publicAreaNote || '').trim();
-                const isEmergency = Boolean(p.isEmergency || String(p.category || '').toLowerCase() === 'emergency');
                 return {
                     id: String(p.id || `plan_${idx}`),
                     title: parsedLive.cleanTitle,
                     date: cleanDate,
-                    timeSlot: String(p.timeSlot || p.timeRange || (isEmergency ? 'เหตุฉุกเฉินนอกแผน' : '09.00-16.00')),
+                    timeSlot: String(p.timeSlot || p.timeRange || '09.00-16.00'),
                     detail: publicPlaces,
                     category: String(p.category || ''),
-                    isEmergency,
+                    isEmergency: false,
                     status: isDonePlan ? 'done' : 'pending',
                     restoredTime: cleanRestoredAt,
                     zone,
                     liveStatus: finalLiveStatus
                 };
             }).filter(Boolean).sort((a, b) => {
-                const aEmgAct = (a.isEmergency && a.status !== 'done') ? 0 : 1;
-                const bEmgAct = (b.isEmergency && b.status !== 'done') ? 0 : 1;
-                if (aEmgAct !== bEmgAct) return aEmgAct - bEmgAct;
                 const da = calcDaysFromToday(a.date), db = calcDaysFromToday(b.date);
                 if (da !== db) return da - db;
                 return a.timeSlot.localeCompare(b.timeSlot);
@@ -742,12 +754,14 @@
                 });
                 const matched = localAll.filter(p =>
                     p && !p.pmDeleted &&
+                    !isEmergencyOutageRecord(p) &&
                     (p.pub === true || p.pub === 1 || p.pub === '1' || p.pub === 'true') && p.oz &&
                     p.status !== 'done' &&
                     normalizeBranchName(p.ownerGroup || 'กฟส.บึง') === normTarget
                 ).map(p => ({
                     id: p.id,
                     pub: 1,
+                    category: p.category || '',
                     title: p.pubNote || p.pbn || p.title,
                     date: p.date,
                     timeSlot: p.timeSlot,
@@ -755,54 +769,6 @@
                     zone: p.oz,
                     pls: p.pls || (p.pubLiveState ? { s: p.pubLiveState, e: p.pubLiveEta || '', a: p.pubLiveAt || '', n: p.pubLiveNote || '' } : null)
                 }));
-                // เสริมจุดไฟดับฉุกเฉินนอกแผนในโหมด Fallback ท้องถิ่นแบบคัดกรอง PDPA 100% (ไม่มีชื่อ/เบอร์โทร/เลข CA/บ้านเลขที่)
-                try {
-                    const localOutages = JSON.parse(localStorage.getItem('elecReportsComplete_all') || '[]');
-                    const closedReg = JSON.parse(localStorage.getItem('elec_closed_jobs_registry') || '{}');
-                    const delReg = JSON.parse(localStorage.getItem('elec_deleted_jobs_registry') || '{}');
-                    const todayIso = getTodayIsoBkk();
-                    localOutages.forEach((job, jIdx) => {
-                        if (!job || typeof job !== 'object' || job.jobType === 'tech_loc') return;
-                        const rk = job.dateTimeSaved;
-                        if (rk && delReg[rk]) return;
-                        if (normalizeBranchName(job.ownerGroup || 'กฟส.บึง') !== normTarget) return;
-                        const rawIssue = String(job.issueType || '');
-                        if (/(?:มิเตอร์|จดหน่วย|ขอติดตั้ง|ขอตัด|ขอต่อ)/i.test(rawIssue)) return;
-                        const rep = job.techReport || (rk ? closedReg[rk] : null);
-                        const isDone = Boolean(rep && String(rep.status || '').includes('เสร็จสิ้น'));
-                        if (isDone) return;
-                        const rawGps = String(rep?.fieldGps || job.gps || job.mapsUrl || '');
-                        const cm = rawGps.match(/(-?\d{1,2}\.\d{3,})\s*,\s*\+?(-?\d{2,3}\.\d{3,})/);
-                        if (!cm) return;
-                        const safeLat = Number(parseFloat(cm[1]).toFixed(3));
-                        const safeLon = Number(parseFloat(cm[2]).toFixed(3));
-                        if (!Number.isFinite(safeLat) || !Number.isFinite(safeLon)) return;
-                        const safeArea = String(job.area || '')
-                            .replace(/https?:\/\/\S+/gi, ' ')
-                            .replace(/0\d[\d\-\s]{7,12}/g, ' ')
-                            .replace(/\b\d{6,}\b/g, ' ')
-                            .replace(/(?:บ้านเลขที่|เลขที่)\s*[\d\/\-ก-ฮA-Za-z]+/gi, ' ')
-                            .replace(/\b\d{1,4}\s*\/\s*\d{1,4}\b/g, ' ')
-                            .replace(/(?:คุณ|นาย|นางสาว|นาง|น\.ส\.)\s*\S+/g, ' ')
-                            .replace(/\s+/g, ' ')
-                            .trim() || `พื้นที่บริการ ${normTarget}`;
-                        const navNote = job.techNav?.arrivedAt
-                            ? 'ทีมช่างถึงพื้นที่แล้ว กำลังดำเนินการแก้ไขระบบจำหน่าย'
-                            : (job.techNav ? 'ทีมช่างกำลังเดินทางเข้าตรวจสอบและแก้ไขในพื้นที่' : 'รับแจ้งเหตุแล้ว อยู่ระหว่างจัดชุดปฏิบัติการเข้าแก้ไข');
-                        matched.push({
-                            id: `emg_loc_${jIdx}`,
-                            pub: 1,
-                            category: 'emergency',
-                            isEmergency: true,
-                            title: /หม้อแปลง/i.test(rawIssue) ? 'เหตุฉุกเฉินหม้อแปลงจำหน่ายขัดข้องนอกแผน' : 'เหตุฉุกเฉินกระแสไฟฟ้าขัดข้องนอกแผน',
-                            date: todayIso,
-                            timeSlot: 'เหตุฉุกเฉินนอกแผน',
-                            detail: `บริเวณ: ${safeArea.slice(0, 80)} • สถานะ: ${navNote}`,
-                            zone: { t: 'c', c: [safeLat, safeLon], r: 350 },
-                            pls: { s: 'working', e: '', a: '', n: navNote }
-                        });
-                    });
-                } catch (e) {}
                 const sanitized = sanitizePlanList(matched);
                 const activeUpcoming = sanitized.filter(p => calcDaysFromToday(p.date) >= 0 && p.zone);
                 // ป้องกันแคชเก่าที่ไม่มีโซนไฟดับปัจจุบันไปทับการแจ้งเตือนเมื่อออนไลน์แล้วเชื่อมต่อคลาวด์ไม่สำเร็จ
@@ -904,7 +870,11 @@
                 data.groups.forEach(g => { if (g) groupsSet.add(normalizeBranchName(g)); });
             }
             if (Array.isArray(data.plans)) {
-                return { group: normTarget, groups: Array.from(groupsSet), plans: data.plans };
+                return {
+                    group: normTarget,
+                    groups: Array.from(groupsSet),
+                    plans: data.plans.filter(p => !isEmergencyOutageRecord(p))
+                };
             }
             // รองรับกรณีโหนด GAS รุ่นที่คืนค่าผ่าน TECH_LOC_REGISTRY -> pmPlansMap
             if (Array.isArray(data.jobs)) {
@@ -921,7 +891,7 @@
                         const mapObj = techLocs[k]?.pmPlansMap;
                         if (mapObj && typeof mapObj === 'object') {
                             Object.values(mapObj).forEach(p => {
-                                if (!p || p.pmDeleted) return;
+                                if (!p || p.pmDeleted || isEmergencyOutageRecord(p)) return;
                                 const isPub = (p.pub === true || p.pub === 1 || p.pub === '1' || p.pub === 'true');
                                 if (isPub && p.oz && String(p.status || '').toLowerCase() !== 'done') {
                                     extracted.push(p);
@@ -1843,7 +1813,7 @@
             loadOutagePlans(true, false);
         }
 
-        const CITIZEN_OFFLINE_CACHE_PREFIX = 'pea_pub_radar_offline_v1_';
+        const CITIZEN_OFFLINE_CACHE_PREFIX = 'pea_pub_radar_offline_v2_';
         const CITIZEN_OFFLINE_MAX_AGE_MS = 7 * 24 * 60 * 60 * 1000;
 
         function formatBangkokShortDateTimeStr(tsMs = Date.now()) {
@@ -1866,6 +1836,9 @@
             try {
                 const grp = normalizeBranchName(branchName || payloadData.group || activeGroup);
                 const nowMs = Date.now();
+                const nonEmergencyPlans = Array.isArray(payloadData.plans)
+                    ? payloadData.plans.filter(p => !isEmergencyOutageRecord(p))
+                    : [];
                 const entry = {
                     ts: nowMs,
                     savedAtStr: formatBangkokShortDateTimeStr(nowMs),
@@ -1873,7 +1846,7 @@
                         status: 'ok',
                         group: grp,
                         groups: Array.isArray(payloadData.groups) ? payloadData.groups : [grp],
-                        plans: Array.isArray(payloadData.plans) ? payloadData.plans : []
+                        plans: nonEmergencyPlans
                     }
                 };
                 localStorage.setItem(CITIZEN_OFFLINE_CACHE_PREFIX + grp, JSON.stringify(entry));
@@ -1889,6 +1862,7 @@
                 if (!parsed || !parsed.data || !Array.isArray(parsed.data.plans)) return null;
                 if (parsed.ts && (Date.now() - Number(parsed.ts) > CITIZEN_OFFLINE_MAX_AGE_MS)) return null;
                 return Object.assign({}, parsed.data, {
+                    plans: parsed.data.plans.filter(p => !isEmergencyOutageRecord(p)),
                     isCitizenOfflineCache: true,
                     cachedAtStr: parsed.savedAtStr || formatBangkokShortDateTimeStr(parsed.ts || Date.now())
                 });
@@ -1898,6 +1872,12 @@
         }
         window.saveCitizenOfflineRadarCache = saveCitizenOfflineRadarCache;
         window.readCitizenOfflineRadarCache = readCitizenOfflineRadarCache;
+        window.__peaOutageRadarTestHooks = {
+            isEmergencyOutageRecord,
+            sanitizePlanList,
+            extractCloudPayloadPlans,
+            evaluatePlanTimeStatus
+        };
 
         async function loadOutagePlans(forceFresh = false, silentBackground = false) {
             const seq = ++currentLoadSeq;
@@ -1923,7 +1903,7 @@
             try {
                 const reqGroup = activeGroup;
                 const navType = performance.getEntriesByType?.('navigation')?.[0]?.type;
-                const cacheKey = `pea_pub_plans_${getTodayIsoBkk()}_${reqGroup}`;
+                const cacheKey = `pea_pub_plans_v2_${getTodayIsoBkk()}_${reqGroup}`;
                 const isPreviewNoCache = new URLSearchParams(window.location.search).get('_pv') === '1';
                 if (forceFresh || isPreviewNoCache) {
                     try { sessionStorage.removeItem(cacheKey); } catch (e) {}
@@ -2142,6 +2122,7 @@
         }
 
         (async function bootstrapRadarApp() {
+            if (window.__PEA_OUTAGE_RADAR_SKIP_AUTO_BOOT__) return;
             try { localStorage.removeItem('pea_pub_outage_api_v1'); } catch (e) {}
             if (IS_LINE_IN_APP_BROWSER) {
                 document.getElementById('btnOpenExternalBrowserHdr')?.classList.remove('hidden');
