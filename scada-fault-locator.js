@@ -1349,6 +1349,7 @@
             }
             return true;
         }
+        if (eqT === 'DDE') return !isBypassed;
         if (isBypassed) return false;
         return Boolean(stopAtOpenSwitch && SWITCHABLE_TYPES.has(eqT) && st === 'O');
     }
@@ -1551,13 +1552,13 @@
                 if (u !== startId) {
                     const uP = pinMap.get(u), eqT = String(uP?.scadaNode?.t || 'PIN').toUpperCase(), st = String(uP?.scadaNode?.st || 'C').toUpperCase();
                     if (isRootStopNode(u, uP)) continue;
-                    if (!ignoreOpenSw && SWITCHABLE_TYPES.has(eqT) && st === 'O') continue;
+                    if (eqT === 'DDE' || (!ignoreOpenSw && SWITCHABLE_TYPES.has(eqT) && st === 'O')) continue;
                 }
                 const uVec = vMap.get(u) || zeroVec;
                 (adjGraph.get(u) || []).forEach((nb) => {
                     if (nb.toId === skipNodeId) return;
                     const nbP = pinMap.get(nb.toId), nbT = String(nbP?.scadaNode?.t || 'PIN').toUpperCase(), nbSt = String(nbP?.scadaNode?.st || 'C').toUpperCase();
-                    if (!ignoreOpenSw && !isRootStopNode(nb.toId, nbP) && SWITCHABLE_TYPES.has(nbT) && nbSt === 'O') return;
+                    if (nbT === 'DDE' || (!ignoreOpenSw && !isRootStopNode(nb.toId, nbP) && SWITCHABLE_TYPES.has(nbT) && nbSt === 'O')) return;
                     const nd = du + nb.lenKm;
                     if (nd < (dMap.get(nb.toId) ?? Infinity)) {
                         dMap.set(nb.toId, nd);
@@ -3746,7 +3747,8 @@
         addFaultExcludedNotPassPin, removeFaultExcludedNotPassPin, clearAllFaultExcludedPins,
         openFaultCalibrateModal, saveFaultFeederCalibration, clearFaultFeederCalibration,
         syncMainFormFaultCurrentsToQuickBar,
-        __peaGetFaultLocatorTarget: getFaultLocatorTargetForTie
+        __peaGetFaultLocatorTarget: getFaultLocatorTargetForTie,
+        __peaFaultLocatorTestHooks: { traceFaultLocations }
     });
 
     function initFaultLocatorModule() {

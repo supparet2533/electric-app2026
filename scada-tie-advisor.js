@@ -52,7 +52,8 @@
             #labeledInteractiveMap.pea-tie-pick-cursor { cursor: crosshair !important; }
             #labeledInteractiveMap.scada-draw-cursor .leaflet-scadaTieAdvisorPane-pane *,
             #labeledInteractiveMap.scada-move-wire-active .leaflet-scadaTieAdvisorPane-pane *,
-            #labeledInteractiveMap.scada-move-pin-active .leaflet-scadaTieAdvisorPane-pane * { pointer-events: none !important; }
+            #labeledInteractiveMap.scada-move-pin-active .leaflet-scadaTieAdvisorPane-pane *,
+            #labeledInteractiveMap.scada-cut-dde-active .leaflet-scadaTieAdvisorPane-pane * { pointer-events: none !important; }
             .pea-tie-sim-float-badge { position: absolute; top: 10px; left: 50%; transform: translateX(-50%); z-index: 445; background: linear-gradient(135deg,rgba(19,78,74,0.96),rgba(15,23,42,0.96)); color: #f0fdfa; border: 1.5px solid #5eead4; padding: 4px 10px 4px 12px; border-radius: 9999px; font-size: 11px; font-weight: 800; box-shadow: 0 4px 14px rgba(15,23,42,0.6); display: flex; align-items: center; gap: 8px; white-space: nowrap; }
         `;
         document.head.appendChild(st);
@@ -305,6 +306,7 @@
 
     function getPinSwitchState(pin) {
         const t = getPinEquipType(pin);
+        if (t === 'DDE') return 'O';
         if (!ISOLATING_SW_TYPES.has(t) && t !== 'GEN') return 'C';
         const st = String(pin?.scadaNode?.st || 'C').toUpperCase();
         return (st === 'O' || st === 'F') ? st : 'C';
@@ -315,7 +317,7 @@
     }
 
     function isPinOpenNO(pin) {
-        return getPinSwitchState(pin) === 'O';
+        return getPinEquipType(pin) !== 'DDE' && getPinSwitchState(pin) === 'O';
     }
 
     function isPinTrippedOrFaulted(pin) {
@@ -573,7 +575,7 @@
                 });
             }
             if (!comp.some((id) => rootIds.has(id) && getPinEquipType(pinMap.get(id)) !== 'GEN')) {
-                const rcs = comp.filter((id) => getPinEquipType(pinMap.get(id)) === 'RC').sort((a, b) => {
+                const rcs = comp.filter((id) => ['CB', 'RC'].includes(getPinEquipType(pinMap.get(id)))).sort((a, b) => {
                     const degA = (adj.get(a) || []).filter((nb) => !edgesMap.get(nb.edgeKey)?.isOpenEdge).length;
                     const degB = (adj.get(b) || []).filter((nb) => !edgesMap.get(nb.edgeKey)?.isOpenEdge).length;
                     return (degA <= 1 ? 0 : 1) - (degB <= 1 ? 0 : 1);
@@ -1795,7 +1797,7 @@
             liveLotoMap.forEach((meta, pid) => {
                 const p = pinById.get(pid);
                 if (p) {
-                    const fallbackT = getPinEquipType(p) === 'CB' ? 'RC' : (getPinEquipType(p) === 'PIN' ? 'VS' : getPinEquipType(p));
+                    const fallbackT = getPinEquipType(p) === 'PIN' ? 'VS' : getPinEquipType(p);
                     p.scadaNode = Object.assign({}, p.scadaNode || { t: fallbackT }, { loto: meta.loto, lotoBy: meta.lotoBy });
                 }
             });
@@ -1809,7 +1811,7 @@
                 }
                 const curSt = getPinSwitchState(p);
                 if (curSt === stateCode && p.scadaNode) return;
-                const fallbackT = getPinEquipType(p) === 'CB' ? 'RC' : (getPinEquipType(p) === 'PIN' ? 'VS' : getPinEquipType(p));
+                const fallbackT = getPinEquipType(p) === 'PIN' ? 'VS' : getPinEquipType(p);
                 p.scadaNode = Object.assign({}, p.scadaNode || { t: fallbackT }, { st: stateCode });
                 p.updatedAt = new Date().toISOString();
             };

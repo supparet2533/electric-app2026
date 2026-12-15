@@ -612,16 +612,18 @@
 
     function isSwitchableTypePure(eqType) {
         const t = String(eqType || '').toUpperCase();
-        return ['CB', 'RC', 'LB', 'ABS', 'VS', 'DF', 'SW', 'FUSE'].includes(t);
+        return ['CB', 'RC', 'VB', 'VSC', 'S', 'LB', 'ABS', 'VS', 'DF', 'SW', 'FUSE'].includes(t);
     }
 
     function isBreakerTypePure(eqType) {
-        return String(eqType || '').toUpperCase() === 'CB';
+        return ['CB', 'RC'].includes(String(eqType || '').toUpperCase());
     }
 
     function isNodeOpenPure(pin) {
+        const t = String(pin?.scadaNode?.t || '').toUpperCase();
+        if (t === 'DDE') return true;
         const st = String(pin?.scadaNode?.st || 'C').toUpperCase();
-        return isSwitchableTypePure(pin?.scadaNode?.t) && (st === 'O' || st === 'F');
+        return isSwitchableTypePure(t) && (st === 'O' || st === 'F');
     }
 
     // Fallback downstream graph analysis (handles branches both with and without CB pins)

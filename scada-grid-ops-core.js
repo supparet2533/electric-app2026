@@ -433,12 +433,12 @@
     const SWITCHABLE_TYPES = new Set(['CB', 'RC', 'VB', 'VS', 'VSC', 'S', 'DF', 'GEN']);
 
     function getNodeType(pin) {
-        const raw = String(pin?.scadaNode?.t || (pin?.isTTap ? 'TAP' : 'PIN')).trim().toUpperCase();
-        return raw === 'CB' ? 'RC' : raw;
+        return String(pin?.scadaNode?.t || (pin?.isTTap ? 'TAP' : 'PIN')).trim().toUpperCase();
     }
 
     function getNodeState(pin) {
         const t = getNodeType(pin);
+        if (t === 'DDE') return 'O';
         if (!SWITCHABLE_TYPES.has(t)) return 'C';
         const st = String(pin?.scadaNode?.st || 'C').trim().toUpperCase();
         return (st === 'O' || st === 'F') ? st : 'C';
@@ -586,14 +586,14 @@
             });
         }
 
-        // Pass 2: เดินทะลุเฉพาะกิ่งหลังฟิวส์ DF ที่ปลด/ขาดชั่วคราว (ไม่ข้ามสายที่ปลด off และไม่ข้ามสวิตช์ปลดแบ่งเขต N.O. Tie Switch)
+        // Pass 2: เดินทะลุเฉพาะกิ่งหลังฟิวส์ DF ที่ปลด/ขาดชั่วคราว (ไม่ข้ามจุดปลายสายชนกัน DDE, สายที่ปลด off และไม่ข้ามสวิตช์ปลดแบ่งเขต N.O. Tie Switch)
         const physQueue = Array.from(hopDist.keys());
         while (physQueue.length > 0) {
             const u = physQueue.shift();
             const uPin = pinMap.get(u);
             const uType = getNodeType(uPin);
             const uSt = getNodeState(uPin);
-            if (SWITCHABLE_TYPES.has(uType) && uType !== 'DF' && (uSt !== 'C' || uPin?.scadaNode?.normSt === 'O')) continue;
+            if (uType === 'DDE' || (SWITCHABLE_TYPES.has(uType) && uType !== 'DF' && (uSt !== 'C' || uPin?.scadaNode?.normSt === 'O'))) continue;
             const d = hopDist.get(u) || 0;
             const uFd = rootFeederByNode.get(u) || '';
             (adj.get(u) || []).forEach(({ neighborId, edgeRef }) => {
@@ -608,9 +608,9 @@
             });
         }
 
-        // Pass 3: กรณีผังย่อยยังไม่มี CB/RC เลย ให้เลือกโหนดที่มี outgoing scadaLines ต้นทางเป็น seed ชั่วคราว
+        // Pass 3: กรณีผังย่อยยังไม่มี CB/RC เลย ให้เลือกโหนดที่มี outgoing scadaLines ต้นทางเป็น seed ชั่วคราว (ไม่ทะลุจุด DDE)
         pins.forEach((p) => {
-            if (hopDist.has(p.id)) return;
+            if (hopDist.has(p.id) || getNodeType(p) === 'DDE') return;
             const pLines = getPinLines(p);
             if (pLines.length === 0) return;
             hopDist.set(p.id, 0);
@@ -618,9 +618,11 @@
             const subQ = [p.id];
             while (subQ.length > 0) {
                 const u = subQ.shift();
+                if (u !== p.id && getNodeType(pinMap.get(u)) === 'DDE') continue;
                 const d = hopDist.get(u) || 0;
                 const uFd = rootFeederByNode.get(u) || '';
                 (adj.get(u) || []).forEach(({ neighborId, edgeRef }) => {
+                    if (edgeRef.off) return;
                     if (!hopDist.has(neighborId)) {
                         hopDist.set(neighborId, d + 1);
                         rootFeederByNode.set(neighborId, uFd || String(edgeRef.edge?.fd || '').trim().toUpperCase());
@@ -687,10 +689,10 @@
                 const fd = String(edgeRef.edge?.fd || rootFeederByNode.get(nodeId) || uPin?.scadaNode?.fd || vPin?.scadaNode?.fd || '-').trim().toUpperCase();
                 if (feederFilter && feederFilter !== 'ALL' && fd !== feederFilter) return;
 
-                // ข้ามจุดสวิตช์ปลดแบ่งเขต (N.O. Tie Switch) ที่ชนกันระหว่าง 2 ฟีดเดอร์
+                // ข้ามจุดปลายสายชนกัน (DDE) และจุดสวิตช์ปลดแบ่งเขต (N.O. Tie Switch) ที่ชนกันระหว่าง 2 ฟีดเดอร์
                 const vType = getNodeType(vPin);
                 const vState = getNodeState(vPin);
-                if (SWITCHABLE_TYPES.has(vType) && vType !== 'DF' && vState === 'O') {
+                if (vType === 'DDE' || (SWITCHABLE_TYPES.has(vType) && vType !== 'DF' && vState === 'O')) {
                     return;
                 }
 
@@ -1041,8 +1043,8 @@
                 const cPin = pinMap.get(childId);
                 const cType = getNodeType(cPin);
                 const cSt = getNodeState(cPin);
-                // หยุดที่สวิตช์ Tie ปลด (N.O.) หรือจุดแบ่งเขต N.O. ที่สับพ่วงย้อนข้ามวงจรชั่วคราว เพื่อไม่ให้เกิดบั๊กลวงฟิวส์ย้อนทิศ
-                if (SWITCHABLE_TYPES.has(cType) && cType !== 'DF' && (cSt === 'O' || cPin?.scadaNode?.normSt === 'O')) return;
+                // หยุดที่จุดปลายสายชนกัน (DDE), สวิตช์ Tie ปลด (N.O.) หรือจุดแบ่งเขต N.O. ที่สับพ่วงย้อนข้ามวงจรชั่วคราว
+                if (cType === 'DDE' || (SWITCHABLE_TYPES.has(cType) && cType !== 'DF' && (cSt === 'O' || cPin?.scadaNode?.normSt === 'O'))) return;
                 dfsFuseWalk(childId, nextUpstreamDf);
             });
         }
@@ -1588,7 +1590,7 @@
             if (!p) continue;
             const eqT = getNodeType(p);
             const st = getNodeState(p);
-            if (currId !== cleanId && SWITCHABLE_TYPES.has(eqT) && st === 'O') continue;
+            if (currId !== cleanId && (eqT === 'DDE' || (SWITCHABLE_TYPES.has(eqT) && st === 'O'))) continue;
 
             if (eqT === 'TR' || (currId === cleanId && p?.scadaNode?.kva)) {
                 const kva = extractPinTransformerKva(p);
@@ -1653,7 +1655,7 @@
     function syncAutoMainlineFusesForPins(pins) {
         const allPins = Array.isArray(pins) ? pins : [];
         const updates = [];
-        if (allPins.length === 0) return { changedCount: 0, updates };
+        if (allPins.length === 0) return { changedCount: 0, updatedPinIds: [], updates };
 
         allPins.forEach((p) => {
             if (!p || !p.scadaNode) return;
@@ -1661,23 +1663,39 @@
             const eqT = getNodeType(p);
             // ปรับขนาดฟิวส์อัตโนมัติเมื่อโหนดเปิดโหมด autoMainlineFuse หรือเป็น DF ที่มีหม้อแปลงลูกข่ายในผังและไม่ได้ล็อกค่ามือ (autoMainlineFuse !== false)
             const hasManualTxCalc = Array.isArray(nd.txCalcItems) && nd.txCalcItems.length > 0;
-            const eligibleForAuto = nd.autoMainlineFuse === true ||
+            const wasAutoManaged = nd.autoMainlineFuse === true || (nd.autoMainlineFuse !== false && Boolean(nd.autoFuseSummary));
+            const eligibleForAuto = wasAutoManaged ||
                 (nd.autoMainlineFuse !== false && (hasManualTxCalc || eqT === 'DF'));
             if (!eligibleForAuto) return;
 
             const eff = computeEffectivePinMainlineFuse(allPins, p.id);
-            // สำหรับ DF ที่ยังไม่ได้กดเปิดคำนวณเอง จะขยับอัตโนมัติเมื่อตรวจพบหม้อแปลงใต้สาย >= 1 ลูก (และถ้าเดิมมีฟิวส์อยู่แล้ว จะขยับขึ้นอัตโนมัติเมื่อพิกัดคำนวณใหม่สูงกว่าฟิวส์เดิม หรือขยับตามจริงเมื่อ autoMainlineFuse === true)
-            if (!(eff.calc.totalKva > 0) || !eff.calc.fuseCode) return;
+            if (!(eff.calc.totalKva > 0) || !eff.calc.fuseCode) {
+                if (nd.autoFuseSummary) {
+                    const prevSummary = nd.autoFuseSummary;
+                    delete nd.autoFuseSummary;
+                    updates.push({
+                        pinId: p.id,
+                        name: p.name || p.id,
+                        prevFuse: nd.fuse || '',
+                        nextFuse: nd.fuse || '',
+                        prevSummary,
+                        totalKva: 0,
+                        totalUnits: 0
+                    });
+                }
+                return;
+            }
 
             const curParsed = parseFuseRating(nd.fuse || '');
-            const shouldApply = nd.autoMainlineFuse === true
+            const nextSummary = `${eff.calc.totalUnits} ลูก (${eff.calc.totalKva} kVA)`;
+            const shouldApply = wasAutoManaged
                 ? (nd.fuse !== eff.calc.fuseCode)
                 : (!curParsed || eff.calc.fuseAmps > curParsed.amps);
 
             if (shouldApply && nd.fuse !== eff.calc.fuseCode) {
                 const prevFuse = nd.fuse || '';
                 nd.fuse = eff.calc.fuseCode;
-                nd.autoFuseSummary = `${eff.calc.totalUnits} ลูก (${eff.calc.totalKva} kVA)`;
+                nd.autoFuseSummary = nextSummary;
                 updates.push({
                     pinId: p.id,
                     name: p.name || p.id,
@@ -1686,13 +1704,25 @@
                     totalKva: eff.calc.totalKva,
                     totalUnits: eff.calc.totalUnits
                 });
-            } else if (eff.calc.totalUnits > 0) {
-                nd.autoFuseSummary = `${eff.calc.totalUnits} ลูก (${eff.calc.totalKva} kVA)`;
+            } else if (eff.calc.totalUnits > 0 && nd.autoFuseSummary !== nextSummary && (wasAutoManaged || Boolean(nd.fuse))) {
+                const prevSummary = nd.autoFuseSummary || '';
+                nd.autoFuseSummary = nextSummary;
+                if (prevSummary) {
+                    updates.push({
+                        pinId: p.id,
+                        name: p.name || p.id,
+                        prevFuse: nd.fuse || '',
+                        nextFuse: nd.fuse || '',
+                        totalKva: eff.calc.totalKva,
+                        totalUnits: eff.calc.totalUnits
+                    });
+                }
             }
         });
 
         return {
             changedCount: updates.length,
+            updatedPinIds: updates.map((u) => String(u.pinId)),
             updates
         };
     }

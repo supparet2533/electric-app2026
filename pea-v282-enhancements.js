@@ -1894,7 +1894,7 @@
 
             ctx.fillStyle = '#64748b';
             ctx.font = '17px Prompt, Sarabun, sans-serif';
-            ctx.fillText('สร้างโดยระบบ PEA Smart Grid Tools v282 — พร้อมแชร์เข้ากลุ่ม LINE ผู้บริหารและหัวหน้าแผนกได้ทันที', 56, 1484);
+            ctx.fillText('สร้างโดยระบบ PEA Smart Grid Tools v289 — พร้อมแชร์เข้ากลุ่ม LINE ผู้บริหารและหัวหน้าแผนกได้ทันที', 56, 1484);
 
             return canvas;
         };
@@ -1954,7 +1954,7 @@
                     statusBox.textContent = `⚠️ ${data?.message || 'ไม่สามารถสำรองข้อมูลลง Google Drive ได้ (ต้องใช้สิทธิ์ Admin และอัปเดต Code.gs ล่าสุด)'}`;
                 }
             } catch (err) {
-                if (statusBox) statusBox.textContent = '⚠️ เชื่อมต่อ Google Apps Script ไม่สำเร็จ กรุณาตรวจสอบอินเทอร์เน็ตหรืออัปเดต Code.gs v282';
+                if (statusBox) statusBox.textContent = '⚠️ เชื่อมต่อ Google Apps Script ไม่สำเร็จ กรุณาตรวจสอบอินเทอร์เน็ตหรืออัปเดต Code.gs v289';
             }
         };
 

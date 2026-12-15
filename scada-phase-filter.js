@@ -592,6 +592,7 @@
         const isMainBackboneEquip = (p) => ['CB', 'RC', 'VB', 'VS', 'VSC', 'GEN'].includes(String(p?.scadaNode?.t || '').toUpperCase());
         const isOpenNode = (p) => {
             const t = String(p?.scadaNode?.t || '').toUpperCase();
+            if (t === 'DDE') return true;
             const st = String(p?.scadaNode?.st || 'C').toUpperCase();
             return ['CB', 'RC', 'VB', 'VS', 'VSC', 'S', 'DF'].includes(t) && (st === 'O' || st === 'F');
         };

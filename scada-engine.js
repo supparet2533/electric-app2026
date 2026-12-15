@@ -9,6 +9,9 @@
     'use strict';
 
     const Core = window.PeaCore;
+    const showToast = (msg) => { if (typeof window.showToast === 'function') window.showToast(msg); };
+    const formatTechDisplayName = (u) => (typeof window.formatTechDisplayName === 'function' ? window.formatTechDisplayName(u) : (typeof Core?.formatTechDisplayName === 'function' ? Core.formatTechDisplayName(u) : String(u || '-')));
+    const escapeHtmlStr = (s) => (typeof window.escapeHtmlStr === 'function' ? window.escapeHtmlStr(s) : (typeof Core?.escapeHtml === 'function' ? Core.escapeHtml(s) : String(s ?? '').replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]))));
     const STORAGE_KEY_LABELS = 'elec_labeled_places_list';
     const STORAGE_KEY_DELETED_LABELS = 'elec_deleted_labeled_places_map';
     const STORAGE_KEY_DELETED_LABEL_GROUPS = 'elec_deleted_labeled_groups_map';
@@ -31,7 +34,7 @@
 
     const ALL_PIN_COLOR_KEYS = ['green', 'yellow', 'orange', 'red', 'blue', 'purple', 'brown'];
     const SWITCHABLE_SCADA_TYPES = new Set(['RC', 'CB', 'VB', 'VS', 'VSC', 'S', 'DF', 'GEN']);
-    const VALID_SCADA_NODE_TYPES = new Set(['PIN', 'TAP', 'TR', 'VS', 'VSC', 'S', 'DF', 'RC', 'CB', 'VB', 'GEN']);
+    const VALID_SCADA_NODE_TYPES = new Set(['PIN', 'TAP', 'DDE', 'TR', 'VS', 'VSC', 'S', 'DF', 'RC', 'CB', 'VB', 'GEN']);
     const PIN_KEY_TO_HEX = {
         green: '#10b981', yellow: '#eab308', orange: '#f97316',
         red: '#ef4444', blue: '#0ea5e9', purple: '#8b5cf6', brown: '#a16207'
@@ -104,6 +107,8 @@
     let pinSelectionLayer = null;
     let techSelfMarker = null;
     let tempLongPressMarker = null;
+    let scadaCoordSearchMarker = null;
+    let scadaCoordSearchReqSeq = 0;
 
     const lodPinPool = new Map();
     let markerMapById = {};
@@ -288,6 +293,7 @@
     const drawTracker = { undoStack: [], redoStack: [] };
     const moveState = { active: false, subMode: 'grip', orthoSnap: false, selectedRef: null, undoStack: [] };
     const pinMoveState = { active: false, snapToWire: true, tapToPlace: false, selectedPinId: null, undoStack: [] };
+    const cutDdeState = { active: false };
     const simState = { active: false, initialRealPins: [], basePins: [], seededDemoBasePins: null, workingPins: [], cloudSyncedRealPins: null, cloudDeletedMap: null, steps: [], baseTopo: null, curTopo: null, lastDiff: null, expandedImpactTab: null };
 
     function escScadaJsAttr(s) {
@@ -417,6 +423,13 @@
     }
     function isBreakerType(eqType) { return eqType === 'RC' || eqType === 'CB'; }
     function isSwitchableScadaType(eqType) { return SWITCHABLE_SCADA_TYPES.has(String(eqType || '').toUpperCase()); }
+    function isAlwaysOpenScadaBoundaryType(eqType) { return String(eqType || '').toUpperCase() === 'DDE'; }
+    function resolveScadaNodeConductingState(eqType, rawSt) {
+        const t = String(eqType || '').toUpperCase();
+        if (isAlwaysOpenScadaBoundaryType(t)) return 'O';
+        if (isSwitchableScadaType(t)) return (rawSt === 'O' || rawSt === 'F') ? rawSt : 'C';
+        return 'C';
+    }
     function isPinLotoLocked(pin) { return Boolean(pin?.scadaNode?.loto && String(pin.scadaNode.loto).trim()); }
     function getPinColorTheme(colorKey) { return PIN_COLOR_THEMES[colorKey] || PIN_COLOR_THEMES.green; }
 
@@ -743,7 +756,7 @@
         pool.forEach(p => {
             const eqT = String(p.scadaNode?.t || (isPinTTap(p, pool) ? 'TAP' : 'PIN')).toUpperCase();
             const isBrk = eqT === 'RC' || eqT === 'CB';
-            const st = isSwitchableScadaType(eqT) && (p.scadaNode?.st === 'O' || p.scadaNode?.st === 'F') ? p.scadaNode.st : 'C';
+            const st = resolveScadaNodeConductingState(eqT, p.scadaNode?.st);
             meta.set(p.id, { eqT, st, isBrk });
             if (isBrk) {
                 const actOut = (p.scadaLines || []).find(l => l && !l.off && cleanTapFeederScada(l.fd));
@@ -898,6 +911,7 @@
         }
         if (pin.ownerUser) out.ownerUser = String(pin.ownerUser).trim();
         if (pin.updatedBy) out.updatedBy = String(pin.updatedBy).trim();
+        if (pin._healedFromPinId) out._healedFromPinId = sanitizeEquipPinId(pin._healedFromPinId);
         const rawExplicitType = String(pin.scadaNode?.t || '').trim().toUpperCase();
         const inferredTap = (!rawExplicitType || rawExplicitType === 'TAP' || rawExplicitType === 'PIN') && (
             pin.isTTap === true
@@ -908,11 +922,10 @@
         if (inferredTap) out.isTTap = true;
         if (pin.scadaNode && typeof pin.scadaNode === 'object') {
             const rawT = String(pin.scadaNode.t || (inferredTap ? 'TAP' : 'VS')).toUpperCase();
-            const normT = rawT === 'CB' ? 'RC' : (VALID_SCADA_NODE_TYPES.has(rawT) ? rawT : (inferredTap ? 'TAP' : 'VS'));
-            const normSt = isSwitchableScadaType(normT)
-                ? ((pin.scadaNode.st === 'O' || pin.scadaNode.st === 'F') ? pin.scadaNode.st : 'C')
-                : 'C';
+            const normT = VALID_SCADA_NODE_TYPES.has(rawT) ? rawT : (inferredTap ? 'TAP' : 'VS');
+            const normSt = resolveScadaNodeConductingState(normT, pin.scadaNode.st);
             const sn = { t: normT, st: normSt, col: normHex(pin.scadaNode.col) || PIN_KEY_TO_HEX[out.pinColor] || '#10b981' };
+            if (normT === 'DDE') sn.normSt = 'O';
             if (pin.scadaNode.id) sn.id = String(pin.scadaNode.id).trim();
             if (pin.scadaNode.fd) sn.fd = String(pin.scadaNode.fd).trim().toUpperCase();
             if (pin.scadaNode.ph) {
@@ -991,6 +1004,7 @@
                 if (l._ttapFromId) cl._ttapFromId = l._ttapFromId;
                 if (l._ttapTrunk) cl._ttapTrunk = true;
                 if (l._ttapTap) cl._ttapTap = 1;
+                if (l._healedVia) cl._healedVia = sanitizeEquipPinId(l._healedVia);
                 if (Array.isArray(l.w) && l.w.length > 0) {
                     const cw = l.w.filter(pt => Array.isArray(pt) && pt.length >= 2 && !isNaN(parseFloat(pt[0])) && !isNaN(parseFloat(pt[1])))
                         .slice(0, MAX_WIRE_WAYPOINTS).map(pt => [Number(parseFloat(pt[0]).toFixed(6)), Number(parseFloat(pt[1]).toFixed(6))]);
@@ -1051,6 +1065,8 @@
             .scada-sym-fuse { width: 20px; height: 20px; border-radius: 6px; box-shadow: 0 2px 6px rgba(0,0,0,0.45); display: flex; align-items: center; justify-content: center; font-size: 13px; font-weight: 900; line-height: 1; }
             .scada-sym-knife-wrap { position: relative; width: 32px; height: 22px; display: flex; align-items: center; justify-content: center; }
             .scada-sym-knife { width: 30px; height: 19px; border-radius: 5px; box-shadow: 0 2px 6px rgba(0,0,0,0.45); display: flex; align-items: center; justify-content: center; }
+            .scada-sym-dde-wrap { position: relative; width: 36px; height: 26px; display: flex; align-items: center; justify-content: center; }
+            .scada-sym-dde { width: 34px; height: 20px; border-radius: 6px; background: #0f172a; box-shadow: 0 2px 7px rgba(0,0,0,0.55); display: flex; align-items: center; justify-content: center; }
             .scada-sym-tap-wrap { position: relative; width: 24px; height: 24px; display: flex; align-items: center; justify-content: center; }
             .scada-sym-tap-dot { width: 11px; height: 11px; border-radius: 9999px; box-shadow: 0 0 0 1px rgba(15,23,42,0.45), 0 1px 4px rgba(0,0,0,0.45); transition: transform 0.12s ease; }
             .scada-sym-tap-wrap:hover .scada-sym-tap-dot { transform: scale(1.25); }
@@ -1058,7 +1074,8 @@
             .scada-loto-badge { position: absolute; top: -6px; left: -6px; min-width: 15px; height: 15px; padding: 0 2px; border-radius: 9999px; background: #dc2626; color: #fff; border: 1.5px solid #fef08a; font-size: 8.5px; font-weight: 900; display: flex; align-items: center; justify-content: center; z-index: 8; box-shadow: 0 2px 6px rgba(220,38,38,0.75); }
             .scada-tie-badge { position: absolute; bottom: -5px; left: -6px; padding: 0 3px; height: 13px; border-radius: 9999px; background: #0f172a; color: #fde047; border: 1.5px solid #fff; font-size: 8px; font-weight: 900; display: flex; align-items: center; justify-content: center; z-index: 6; }
             .scada-deenergized-pin { opacity: 0.94; }
-            #labeledInteractiveMap.scada-draw-cursor, #labeledInteractiveMap.scada-move-pin-selected { cursor: crosshair !important; }
+            #labeledInteractiveMap.scada-draw-cursor, #labeledInteractiveMap.scada-move-pin-selected, #labeledInteractiveMap.scada-cut-dde-active { cursor: crosshair !important; }
+            #labeledInteractiveMap.scada-cut-dde-active .leaflet-scadaUnifiedLinesPane-pane * { cursor: crosshair !important; pointer-events: stroke !important; }
             #labeledInteractiveMap.scada-move-wire-active, #labeledInteractiveMap.scada-move-pin-active .leaflet-marker-icon { cursor: grab !important; touch-action: none !important; }
             #labeledInteractiveMap.scada-move-wire-dragging, #labeledInteractiveMap.scada-move-pin-dragging, #labeledInteractiveMap.scada-move-pin-dragging .leaflet-marker-icon { cursor: grabbing !important; touch-action: none !important; }
             #labeledInteractiveMap .scada-wire-grab-handle { pointer-events: stroke !important; cursor: grab !important; touch-action: none !important; }
@@ -1073,9 +1090,9 @@
             .scada-sim-live-pill { animation: scadaSimPulseGlow 1.8s infinite ease-in-out; }
             .scada-sim-float-badge { pointer-events: none; position: absolute; top: 10px; left: 50%; transform: translateX(-50%); z-index: 440; background: linear-gradient(135deg,rgba(88,28,135,0.94),rgba(126,34,206,0.94)); color: #fff; border: 1.5px solid #e9d5ff; padding: 4px 12px; border-radius: 9999px; font-size: 11px; font-weight: 800; box-shadow: 0 4px 14px rgba(88,28,135,0.55); white-space: nowrap; }
             body.role-viewer-readonly .scada-edit-only, body.role-scada-readonly .scada-edit-only, body.scada-sim-active .scada-edit-only,
-            body.role-viewer-readonly #btnTogglePinMoveMode, body.role-viewer-readonly #btnToggleWireMoveMode, body.role-viewer-readonly #btnToggleScadaDrawMode,
-            body.role-scada-readonly #btnTogglePinMoveMode, body.role-scada-readonly #btnToggleWireMoveMode, body.role-scada-readonly #btnToggleScadaDrawMode,
-            body.scada-sim-active #btnTogglePinMoveMode, body.scada-sim-active #btnToggleWireMoveMode, body.scada-sim-active #btnToggleScadaDrawMode,
+            body.role-viewer-readonly #btnTogglePinMoveMode, body.role-viewer-readonly #btnToggleWireMoveMode, body.role-viewer-readonly #btnToggleScadaDrawMode, body.role-viewer-readonly #btnToggleScadaCutDdeMode,
+            body.role-scada-readonly #btnTogglePinMoveMode, body.role-scada-readonly #btnToggleWireMoveMode, body.role-scada-readonly #btnToggleScadaDrawMode, body.role-scada-readonly #btnToggleScadaCutDdeMode,
+            body.scada-sim-active #btnTogglePinMoveMode, body.scada-sim-active #btnToggleWireMoveMode, body.scada-sim-active #btnToggleScadaDrawMode, body.scada-sim-active #btnToggleScadaCutDdeMode,
             body.role-viewer-readonly #mapLongPressHintBadge, body.role-scada-readonly #mapLongPressHintBadge, body.scada-sim-active #mapLongPressHintBadge,
             body.role-viewer-readonly #adminBulkPinColorBar, body.role-scada-readonly #adminBulkPinColorBar, body.scada-sim-active #adminBulkPinColorBar,
             body.role-viewer-readonly .equip-real-edit-btn, body.role-scada-readonly .equip-real-edit-btn, body.scada-sim-active .equip-real-edit-btn,
@@ -1153,7 +1170,7 @@
             ['equipPinModal', `<div id="equipPinModal" class="fixed inset-0 bg-slate-900/65 hidden z-[1150] flex items-center justify-center p-3 backdrop-blur-sm"><div class="bg-white rounded-2xl shadow-2xl w-full max-w-md max-h-[90dvh] overflow-hidden flex flex-col"><div class="px-4 py-3 bg-gradient-to-r from-teal-700 to-emerald-600 text-white flex justify-between items-center"><h3 id="equipPinModalTitle" class="font-bold text-sm">⚡ เพิ่มข้อมูลอุปกรณ์ไฟฟ้า</h3><button type="button" onclick="closeEquipPinModal()" class="text-white/80 hover:text-white text-xl font-bold leading-none">&times;</button></div><div class="p-4 space-y-3.5 text-xs overflow-y-auto flex-1"><div class="p-2.5 bg-teal-50 border border-teal-200 rounded-xl text-teal-900 flex items-center justify-between"><span class="font-bold">🏢 กลุ่มผู้ใช้งานที่มีสิทธิ์เห็นข้อมูลนี้:</span><span id="equipModalGroupBadge" class="bg-teal-700 text-white font-extrabold px-2.5 py-0.5 rounded-lg text-[11px]">-</span></div><div><label class="block font-bold text-slate-700 mb-1">🏷️ ชื่อรหัส / ชื่ออุปกรณ์ไฟฟ้า <span class="text-rose-500">*</span></label><input type="text" id="equipCodeNameInput" placeholder="เช่น BNF05VS-107, TR-0125..." class="w-full px-3.5 py-2 text-sm font-semibold text-slate-800"></div><div><div class="flex flex-wrap items-center justify-between gap-1 mb-1"><label class="block font-bold text-slate-700">📍 พิกัด หรือ ลิงก์ GPS <span class="text-rose-500">*</span></label><div class="flex items-center gap-1"><button type="button" onclick="if(window.openUniversalPeaGpsPicker) window.openUniversalPeaGpsPicker({ inputId: 'equipCoordInput', title: 'เลือกพิกัดหมุดอุปกรณ์ไฟฟ้า' })" class="text-[11px] bg-teal-50 hover:bg-teal-100 text-teal-800 border border-teal-300 px-2 py-1 rounded-lg font-bold whitespace-nowrap shrink-0">🗺️ เลือกพิกัดในแมป</button><button type="button" onclick="fillEquipCurrentGps()" class="text-[11px] bg-blue-50 hover:bg-blue-100 text-blue-700 border border-blue-200 px-2 py-1 rounded-lg font-bold whitespace-nowrap shrink-0">📍 พิกัดฉัน</button></div></div><input type="text" id="equipCoordInput" placeholder="วางพิกัด เช่น 13.1361, 101.0322 หรือลิงก์ maps.app.goo.gl..." class="w-full px-3.5 py-2 text-xs font-medium text-slate-800"><p id="equipShortLinkStatus" class="text-[10px] text-slate-400 mt-1">รองรับทั้งพิกัดตัวเลข ลิงก์เต็ม ลิงก์สั้น และจิ้มเลือกจากแผนที่</p></div><div><label class="block font-bold text-slate-700 mb-1.5">🎨 เลือกสีหมุดสายฟ้า (7 สี • แยกจากสีสายไฟ)</label><input type="hidden" id="equipPinColorInput" value="green"><div class="grid grid-cols-4 sm:grid-cols-7 gap-1.5">${modalColorBtns}</div></div><div><label class="block font-bold text-slate-700 mb-1">📝 รายละเอียดเพิ่มเติม / บริเวณ</label><input type="text" id="equipNoteInput" placeholder="เช่น ขนาด 160 kVA, เสาต้นที่ 12..." class="w-full px-3.5 py-2 text-xs text-slate-700"></div><div class="p-3 bg-amber-50/90 border border-amber-200 rounded-xl space-y-2"><div class="flex items-center justify-between"><label class="font-bold text-amber-900 text-xs">⏰ ตั้งวันที่เปลี่ยนสีหมุดอัตโนมัติ (ถ้ามี)</label><button type="button" onclick="document.getElementById('equipDueDateInput').value='';" class="text-[10px] text-rose-600 hover:underline font-bold">✖ ล้างวันที่กำหนด</button></div><div class="grid grid-cols-2 gap-2"><div><label class="block text-[10px] font-semibold text-slate-600 mb-0.5">📅 เมื่อถึงวันที่</label><input type="date" id="equipDueDateInput" class="w-full px-2.5 py-1.5 text-xs bg-white font-semibold text-slate-800"></div><div><label class="block text-[10px] font-semibold text-slate-600 mb-0.5">🎨 ให้เปลี่ยนเป็น</label><select id="equipDueColorInput" class="w-full px-2.5 py-1.5 text-xs bg-white font-bold text-slate-800"><option value="red">🔴 สีแดง</option><option value="orange">🟠 สีส้ม</option><option value="yellow">🟡 สีเหลือง</option><option value="blue">🔵 สีฟ้า</option><option value="purple">🟣 สีม่วง</option><option value="brown">🟤 สีน้ำตาล</option><option value="green">🟢 สีเขียว</option></select></div></div></div></div><div class="p-3 bg-slate-50 border-t flex items-center gap-2"><button type="button" id="deleteEquipPinInModalBtn" onclick="deleteEquipPinFromModal()" class="hidden px-3.5 py-2.5 bg-rose-600 hover:bg-rose-700 text-white font-bold rounded-xl text-xs shadow">🗑️ ลบหมุด</button><button type="button" onclick="closeEquipPinModal()" class="px-3.5 py-2.5 bg-slate-200 hover:bg-slate-300 text-slate-700 font-bold rounded-xl text-xs">ยกเลิก</button><button type="button" id="saveEquipPinSubmitBtn" onclick="saveEquipPinModal()" class="flex-1 bg-teal-600 hover:bg-teal-700 text-white font-bold py-2.5 rounded-xl shadow text-xs sm:text-sm">💾 บันทึกข้อมูล</button></div></div></div>`],
             ['deletedEquipAuditModal', `<div id="deletedEquipAuditModal" class="fixed inset-0 bg-slate-900/65 hidden z-[1150] flex items-center justify-center p-3 backdrop-blur-sm"><div class="bg-white rounded-2xl shadow-2xl w-full max-w-lg max-h-[88dvh] overflow-hidden flex flex-col"><div class="px-4 py-3 bg-gradient-to-r from-rose-700 to-slate-900 text-white flex justify-between items-center"><h3 class="font-bold text-sm">📜 ประวัติการลบหมุดอุปกรณ์ไฟฟ้า (เฉพาะ Admin)</h3><button type="button" onclick="closeDeletedEquipAuditModal()" class="text-white/80 hover:text-white text-xl font-bold leading-none">&times;</button></div><div class="px-4 py-2 bg-rose-50 border-b border-rose-200 flex justify-between items-center text-[11px] text-rose-900 font-semibold"><span id="deletedEquipAuditSummaryText">รายการที่ถูกลบทั้งหมด 0 รายการ</span><button type="button" onclick="clearDeletedEquipAuditLogs()" class="text-rose-700 hover:underline font-bold">🗑️ ล้างประวัติการลบ</button></div><div id="deletedEquipAuditListContainer" class="p-3.5 overflow-y-auto space-y-2 flex-1 bg-slate-50 text-xs"></div><div class="p-3 bg-white border-t flex justify-end"><button type="button" onclick="closeDeletedEquipAuditModal()" class="px-4 py-2 bg-slate-200 hover:bg-slate-300 text-slate-700 rounded-xl text-xs font-bold">ปิดหน้าต่าง</button></div></div></div>`],
             ['clearEquipPasswordModal', `<div id="clearEquipPasswordModal" class="fixed inset-0 bg-slate-900/65 hidden z-[1150] flex items-center justify-center p-3 backdrop-blur-sm"><div class="bg-white rounded-2xl shadow-2xl w-full max-w-sm overflow-hidden flex flex-col"><div class="px-4 py-3 bg-gradient-to-r from-rose-600 to-red-700 text-white flex justify-between items-center"><h3 class="font-bold text-sm">🗑️ ยืนยันการล้างข้อมูลอุปกรณ์ไฟฟ้า</h3><button type="button" onclick="closeClearEquipModal()" class="text-white/80 hover:text-white text-xl font-bold leading-none">&times;</button></div><div class="p-4 space-y-3 text-xs"><p id="clearEquipWarningText" class="text-slate-600 leading-relaxed font-medium"></p><div><label class="block font-bold text-slate-700 mb-1">🔑 รหัสผ่านเข้าใช้งานของคุณ</label><input type="password" id="clearEquipPasswordInput" placeholder="กรอกรหัสผ่าน..." class="w-full px-3.5 py-2 text-center text-base font-extrabold tracking-widest text-rose-700" onkeydown="if(event.key==='Enter' && !event.isComposing){ event.preventDefault(); confirmClearAllEquipPins(); }"></div></div><div class="p-3 bg-slate-50 border-t flex gap-2"><button type="button" onclick="closeClearEquipModal()" class="flex-1 py-2 bg-slate-200 hover:bg-slate-300 text-slate-700 font-bold rounded-xl text-xs">ยกเลิก</button><button type="button" id="confirmClearEquipSubmitBtn" onclick="confirmClearAllEquipPins()" class="flex-1 bg-rose-600 hover:bg-rose-700 text-white font-bold py-2 rounded-xl shadow text-xs">🗑️ ยืนยันล้างข้อมูล</button></div></div></div>`],
-            ['scadaNodeConfigModal', `<div id="scadaNodeConfigModal" class="fixed inset-0 bg-slate-900/70 hidden z-[1250] flex items-center justify-center p-3 backdrop-blur-sm"><div class="bg-white rounded-2xl shadow-2xl w-full max-w-md overflow-hidden flex flex-col max-h-[90dvh]"><div class="px-4 py-3 bg-gradient-to-r from-slate-900 to-teal-800 text-white flex justify-between items-center"><h3 class="font-bold text-sm">⚡ ตั้งค่าสัญลักษณ์และข้อมูล SCADA</h3><button type="button" onclick="closeScadaNodeModal()" class="text-white/80 hover:text-white text-xl font-bold leading-none">&times;</button></div><div class="p-4 space-y-3 text-xs overflow-y-auto flex-1"><div class="flex items-center justify-between gap-2 p-2.5 bg-slate-100 rounded-xl border border-slate-200"><div id="scadaModalPinTitle" class="font-bold text-slate-800 text-sm truncate"></div><button type="button" onclick="autoDetectScadaFieldsFromTitle()" class="shrink-0 bg-teal-600 hover:bg-teal-700 text-white px-2.5 py-1 rounded-lg text-[10px] font-bold">✨ ดึงค่าจากชื่อรหัส</button></div><input type="hidden" id="scadaModalPinId" value=""><div class="grid grid-cols-2 gap-2.5"><div><label class="block font-bold text-slate-700 mb-1">🔣 ประเภทสัญลักษณ์ผัง</label><select id="scadaModalEquipType" class="w-full px-3 py-2 font-bold text-slate-800 bg-white"><option value="PIN">⚡ หมุดสายฟ้า (ทั่วไป)</option><option value="TAP">• หมุดแทปกลมเล็ก (T-Tap)</option><option value="TR">☋ หม้อแปลงจำหน่าย (TR)</option><option value="VS">◆ สวิตช์ SCADA (VS / LBS)</option><option value="VSC">● สวิตช์ SCADA กลม (VSC)</option><option value="S">_/  _ สวิตช์ใบมีด Manual (S)</option><option value="DF">&amp; ดร็อปเอาต์ฟิวส์ (DF / FCO)</option><option value="RC">■ เบรกเกอร์ต้นทาง (CB / RC)</option><option value="VB">▣ เบรกเกอร์กลางสาย (VB)</option><option value="GEN">Ⓖ ผู้ผลิตไฟฟ้ารายเล็ก (GEN)</option></select></div><div><label class="block font-bold text-slate-700 mb-1">📟 เลข SCADA ID</label><input type="text" id="scadaModalIdInput" placeholder="เช่น 3419, 513" class="w-full px-3 py-2 font-mono font-bold text-slate-800 bg-white"></div></div><div class="grid grid-cols-2 gap-2.5"><div><label class="block font-bold text-slate-700 mb-1">🚦 สถานะสวิตช์ปัจจุบัน</label><select id="scadaModalStateSelect" class="w-full px-3 py-2 font-bold text-slate-800 bg-white"><option value="C">🟢 สับจ่ายไฟปกติ (NC)</option><option value="O">⚪ ปลด / จุดแบ่งเขต (N.O.)</option><option value="F">🔴 ทริป / ชำรุดห้ามสับ</option></select></div><div><label class="block font-bold text-slate-700 mb-1">🔌 รหัสวงจร / ฟีดเดอร์</label><input type="text" id="scadaModalFeederInput" placeholder="เช่น BNG6, BNF06" class="w-full px-3 py-2 font-bold text-slate-800 bg-white uppercase"></div></div><div class="p-2.5 rounded-xl bg-amber-50/70 border border-amber-200 space-y-2"><div class="flex flex-wrap items-center justify-between gap-1.5"><label for="scadaModalFuseInput" class="font-bold text-amber-950">🧨 พิกัดฟิวส์ลิ้งประจำจุด</label><button type="button" id="btnOpenScadaModalFuseCalc" onclick="if(window.openPinMainlineFuseCalcModal) window.openPinMainlineFuseCalcModal(document.getElementById('scadaModalPinId')?.value, true)" class="px-2.5 py-1 rounded-lg bg-amber-600 hover:bg-amber-700 text-white font-extrabold text-[10.5px] shadow-sm whitespace-nowrap shrink-0 transition">🧮 คำนวณหม้อแปลง</button></div><div class="grid grid-cols-3 gap-2"><div><input type="text" id="scadaModalFuseInput" placeholder="เช่น 15K, 25K" class="w-full px-2.5 py-1.5 font-bold text-slate-900 bg-white border border-amber-300 rounded-lg uppercase tabular-nums"></div><div><select id="scadaModalKvaSelect" aria-label="ขนาดหม้อแปลง kVA" class="w-full px-2 py-1.5 font-bold text-slate-800 bg-white border border-amber-300 rounded-lg"><option value="">☋ หม้อแปลง (kVA)</option><option value="30">30 kVA (2K)</option><option value="50">50 kVA (3K)</option><option value="100">100 kVA (5K)</option><option value="160">160 kVA (6K)</option><option value="250">250 kVA (10K)</option><option value="315">315 kVA (12K)</option><option value="400">400 kVA (15K)</option><option value="500">500 kVA (20K)</option><option value="630">630 kVA (25K)</option><option value="800">800 kVA (30K)</option><option value="1000">1000 kVA (40K)</option><option value="1250">1250 kVA (50K)</option><option value="1500">1500 kVA (65K)</option><option value="2000">2000 kVA (80K)</option></select></div><div><select id="scadaModalNormalStateSelect" aria-label="สถานะผังปกติ" class="w-full px-2 py-1.5 font-bold text-slate-800 bg-white border border-amber-300 rounded-lg"><option value="">📌 ผังปกติ: อัตโนมัติ</option><option value="C">ปกติสับ (N.C.)</option><option value="O">ปกติปลด (N.O. Tie)</option></select></div></div><div id="scadaModalAutoFuseHint" class="hidden text-[10.5px] font-semibold text-teal-800 bg-teal-50 border border-teal-200 rounded-lg px-2 py-1 tabular-nums"></div></div><div><label class="block font-bold text-indigo-800 mb-1">🌿 เฟสประจำจุด / กิ่งสายแยกย่อย (ใช้ตัดซอยคนละเฟสตอนฟอลต์ลงดิน)</label><select id="scadaModalPhaseSelect" class="w-full px-3 py-2 font-bold text-slate-800 bg-indigo-50 border-indigo-200"><option value="ABC">⚡ ครบ 3 เฟส (A-B-C • สายหลัก/ค่าเริ่มต้น)</option><option value="A">🔴 สายแยก 1 เฟส — เฉพาะเฟส A</option><option value="B">🟡 สายแยก 1 เฟส — เฉพาะเฟส B</option><option value="C">🔵 สายแยก 1 เฟส — เฉพาะเฟส C</option><option value="AB">🟠 สายแยก 2 เฟส — คู่เฟส A-B</option><option value="BC">🟢 สายแยก 2 เฟส — คู่เฟส B-C</option><option value="AC">🟣 สายแยก 2 เฟส — คู่เฟส A-C</option></select></div><div><label class="block font-bold text-slate-700 mb-1.5">🎨 สีประจำหมุด / สัญลักษณ์ (แยกจากสีสายไฟ)</label><div class="flex flex-wrap items-center gap-2" id="scadaModalColorSwatches"></div><input type="hidden" id="scadaModalColorInput" value="#10b981"></div><div><label class="block font-bold text-amber-800 mb-1">⚠️ คำเตือน Interlock / สภาพชำรุดหน้างาน</label><input type="text" id="scadaModalWarnInput" placeholder="เช่น OFF 87L ก่อนสับขนาน, ใบมีดชำรุดเฟส A" class="w-full px-3 py-2 text-amber-950 font-semibold bg-amber-50/60 border-amber-200"></div><div><label class="block font-bold text-red-700 mb-1">🔒 ป้ายล็อกห้ามสับไฟ (LOTO • เว้นว่างถ้าไม่ได้ล็อก)</label><input type="text" id="scadaModalLotoInput" placeholder="เช่น ทีมช่างกำลังซ่อมสายแรงสูง ห้ามสับเด็ดขาด" class="w-full px-3 py-2 text-red-800 font-bold bg-red-50/70 border-red-300"></div></div><div class="p-3 bg-slate-50 border-t flex items-center justify-between gap-2"><button type="button" onclick="resetScadaNodeToDefaultPin()" class="px-3 py-2 bg-rose-50 hover:bg-rose-100 text-rose-600 border border-rose-200 font-bold rounded-xl text-xs">รีเซ็ตเป็นหมุดปกติ</button><div class="flex gap-2"><button type="button" onclick="closeScadaNodeModal()" class="px-4 py-2 bg-slate-200 hover:bg-slate-300 text-slate-700 font-bold rounded-xl text-xs">ยกเลิก</button><button type="button" onclick="saveScadaNodeModal()" class="px-5 py-2 bg-teal-600 hover:bg-teal-700 text-white font-bold rounded-xl text-xs shadow">💾 บันทึก</button></div></div></div></div>`],
+            ['scadaNodeConfigModal', `<div id="scadaNodeConfigModal" class="fixed inset-0 bg-slate-900/70 hidden z-[1250] flex items-center justify-center p-3 backdrop-blur-sm"><div class="bg-white rounded-2xl shadow-2xl w-full max-w-md overflow-hidden flex flex-col max-h-[90dvh]"><div class="px-4 py-3 bg-gradient-to-r from-slate-900 to-teal-800 text-white flex justify-between items-center"><h3 class="font-bold text-sm">⚡ ตั้งค่าสัญลักษณ์และข้อมูล SCADA</h3><button type="button" onclick="closeScadaNodeModal()" class="text-white/80 hover:text-white text-xl font-bold leading-none">&times;</button></div><div class="p-4 space-y-3 text-xs overflow-y-auto flex-1"><div class="flex items-center justify-between gap-2 p-2.5 bg-slate-100 rounded-xl border border-slate-200"><div id="scadaModalPinTitle" class="font-bold text-slate-800 text-sm truncate"></div><button type="button" onclick="autoDetectScadaFieldsFromTitle()" class="shrink-0 bg-teal-600 hover:bg-teal-700 text-white px-2.5 py-1 rounded-lg text-[10px] font-bold">✨ ดึงค่าจากชื่อรหัส</button></div><input type="hidden" id="scadaModalPinId" value=""><div class="grid grid-cols-2 gap-2.5"><div><label class="block font-bold text-slate-700 mb-1">🔣 ประเภทสัญลักษณ์ผัง</label><select id="scadaModalEquipType" class="w-full px-3 py-2 font-bold text-slate-800 bg-white"><option value="PIN">⚡ หมุดสายฟ้า (ทั่วไป)</option><option value="TAP">• หมุดแทปกลมเล็ก (T-Tap)</option><option value="DDE">╣╠ จุดปลายสายชนกันไม่ต่อกัน (DDE)</option><option value="TR">☋ หม้อแปลงจำหน่าย (TR)</option><option value="VS">◆ สวิตช์ SCADA (VS / LBS)</option><option value="VSC">● สวิตช์ SCADA กลม (VSC)</option><option value="S">_/  _ สวิตช์ใบมีด Manual (S)</option><option value="DF">&amp; ดร็อปเอาต์ฟิวส์ (DF / FCO)</option><option value="CB">■ เบรกเกอร์สถานีต้นทาง (CB)</option><option value="RC">■ รีคลอสเซอร์ต้นทาง/กลางสาย (RC)</option><option value="VB">▣ เบรกเกอร์กลางสาย (VB)</option><option value="GEN">Ⓖ ผู้ผลิตไฟฟ้ารายเล็ก (GEN)</option></select></div><div><label class="block font-bold text-slate-700 mb-1">📟 เลข SCADA ID</label><input type="text" id="scadaModalIdInput" placeholder="เช่น 3419, 513" class="w-full px-3 py-2 font-mono font-bold text-slate-800 bg-white"></div></div><div class="grid grid-cols-2 gap-2.5"><div><label class="block font-bold text-slate-700 mb-1">🚦 สถานะสวิตช์ปัจจุบัน</label><select id="scadaModalStateSelect" class="w-full px-3 py-2 font-bold text-slate-800 bg-white"><option value="C">🟢 สับจ่ายไฟปกติ (NC)</option><option value="O">⚪ ปลด / จุดแบ่งเขต (N.O.)</option><option value="F">🔴 ทริป / ชำรุดห้ามสับ</option></select></div><div><label class="block font-bold text-slate-700 mb-1">🔌 รหัสวงจร / ฟีดเดอร์</label><input type="text" id="scadaModalFeederInput" placeholder="เช่น BNG6, BNF06" class="w-full px-3 py-2 font-bold text-slate-800 bg-white uppercase"></div></div><div class="p-2.5 rounded-xl bg-amber-50/70 border border-amber-200 space-y-2"><div class="flex flex-wrap items-center justify-between gap-1.5"><label for="scadaModalFuseInput" class="font-bold text-amber-950">🧨 พิกัดฟิวส์ลิ้งประจำจุด</label><button type="button" id="btnOpenScadaModalFuseCalc" onclick="if(window.openPinMainlineFuseCalcModal) window.openPinMainlineFuseCalcModal(document.getElementById('scadaModalPinId')?.value, true)" class="px-2.5 py-1 rounded-lg bg-amber-600 hover:bg-amber-700 text-white font-extrabold text-[10.5px] shadow-sm whitespace-nowrap shrink-0 transition">🧮 คำนวณหม้อแปลง</button></div><div class="grid grid-cols-3 gap-2"><div><input type="text" id="scadaModalFuseInput" placeholder="เช่น 15K, 25K" class="w-full px-2.5 py-1.5 font-bold text-slate-900 bg-white border border-amber-300 rounded-lg uppercase tabular-nums"></div><div><select id="scadaModalKvaSelect" aria-label="ขนาดหม้อแปลง kVA" class="w-full px-2 py-1.5 font-bold text-slate-800 bg-white border border-amber-300 rounded-lg"><option value="">☋ หม้อแปลง (kVA)</option><option value="30">30 kVA (2K)</option><option value="50">50 kVA (3K)</option><option value="100">100 kVA (5K)</option><option value="160">160 kVA (6K)</option><option value="250">250 kVA (10K)</option><option value="315">315 kVA (12K)</option><option value="400">400 kVA (15K)</option><option value="500">500 kVA (20K)</option><option value="630">630 kVA (25K)</option><option value="800">800 kVA (30K)</option><option value="1000">1000 kVA (40K)</option><option value="1250">1250 kVA (50K)</option><option value="1500">1500 kVA (65K)</option><option value="2000">2000 kVA (80K)</option></select></div><div><select id="scadaModalNormalStateSelect" aria-label="สถานะผังปกติ" class="w-full px-2 py-1.5 font-bold text-slate-800 bg-white border border-amber-300 rounded-lg"><option value="">📌 ผังปกติ: อัตโนมัติ</option><option value="C">ปกติสับ (N.C.)</option><option value="O">ปกติปลด (N.O. Tie)</option></select></div></div><div id="scadaModalAutoFuseHint" class="hidden text-[10.5px] font-semibold text-teal-800 bg-teal-50 border border-teal-200 rounded-lg px-2 py-1 tabular-nums"></div></div><div><label class="block font-bold text-indigo-800 mb-1">🌿 เฟสประจำจุด / กิ่งสายแยกย่อย (ใช้ตัดซอยคนละเฟสตอนฟอลต์ลงดิน)</label><select id="scadaModalPhaseSelect" class="w-full px-3 py-2 font-bold text-slate-800 bg-indigo-50 border-indigo-200"><option value="ABC">⚡ ครบ 3 เฟส (A-B-C • สายหลัก/ค่าเริ่มต้น)</option><option value="A">🔴 สายแยก 1 เฟส — เฉพาะเฟส A</option><option value="B">🟡 สายแยก 1 เฟส — เฉพาะเฟส B</option><option value="C">🔵 สายแยก 1 เฟส — เฉพาะเฟส C</option><option value="AB">🟠 สายแยก 2 เฟส — คู่เฟส A-B</option><option value="BC">🟢 สายแยก 2 เฟส — คู่เฟส B-C</option><option value="AC">🟣 สายแยก 2 เฟส — คู่เฟส A-C</option></select></div><div><label class="block font-bold text-slate-700 mb-1.5">🎨 สีประจำหมุด / สัญลักษณ์ (แยกจากสีสายไฟ)</label><div class="flex flex-wrap items-center gap-2" id="scadaModalColorSwatches"></div><input type="hidden" id="scadaModalColorInput" value="#10b981"></div><div><label class="block font-bold text-amber-800 mb-1">⚠️ คำเตือน Interlock / สภาพชำรุดหน้างาน</label><input type="text" id="scadaModalWarnInput" placeholder="เช่น OFF 87L ก่อนสับขนาน, ใบมีดชำรุดเฟส A" class="w-full px-3 py-2 text-amber-950 font-semibold bg-amber-50/60 border-amber-200"></div><div><label class="block font-bold text-red-700 mb-1">🔒 ป้ายล็อกห้ามสับไฟ (LOTO • เว้นว่างถ้าไม่ได้ล็อก)</label><input type="text" id="scadaModalLotoInput" placeholder="เช่น ทีมช่างกำลังซ่อมสายแรงสูง ห้ามสับเด็ดขาด" class="w-full px-3 py-2 text-red-800 font-bold bg-red-50/70 border-red-300"></div></div><div class="p-3 bg-slate-50 border-t flex items-center justify-between gap-2"><button type="button" onclick="resetScadaNodeToDefaultPin()" class="px-3 py-2 bg-rose-50 hover:bg-rose-100 text-rose-600 border border-rose-200 font-bold rounded-xl text-xs">รีเซ็ตเป็นหมุดปกติ</button><div class="flex gap-2"><button type="button" onclick="closeScadaNodeModal()" class="px-4 py-2 bg-slate-200 hover:bg-slate-300 text-slate-700 font-bold rounded-xl text-xs">ยกเลิก</button><button type="button" onclick="saveScadaNodeModal()" class="px-5 py-2 bg-teal-600 hover:bg-teal-700 text-white font-bold rounded-xl text-xs shadow">💾 บันทึก</button></div></div></div></div>`],
             ['scadaColorPaletteModal', `<div id="scadaColorPaletteModal" class="fixed inset-0 bg-slate-950/75 hidden z-[1350] flex items-center justify-center p-3 backdrop-blur-sm"><div class="bg-slate-900 text-white rounded-2xl shadow-2xl w-full max-w-md overflow-hidden border border-slate-700 flex flex-col max-h-[90dvh]"><div class="px-4 py-3 bg-gradient-to-r from-slate-800 to-teal-900 border-b border-slate-700 flex justify-between items-center"><h3 id="scadaColorPaletteModalTitle" class="font-bold text-sm">🎨 เลือกสีเส้นสายไฟ</h3><button type="button" onclick="closeScadaColorPaletteModal()" class="text-slate-300 hover:text-white text-xl font-bold leading-none">&times;</button></div><div class="p-4 space-y-4 text-xs overflow-y-auto flex-1"><div id="scadaV3ScopeSelectorBox" class="hidden p-3 bg-slate-800/95 rounded-xl border border-teal-500/40 space-y-1.5"><div class="text-[11px] font-extrabold text-teal-300">🔗 เลือกขอบเขตการเปลี่ยนสีสายไฟ (ไม่กระทบสีหมุด):</div><div class="grid grid-cols-3 gap-1.5"><button type="button" id="scadaV3ScopeBtn-connected" onclick="setScadaEdgeRecolorScopeV3('connected')">🔗 ทั้งระบบที่เชื่อมต่อ</button><button type="button" id="scadaV3ScopeBtn-all_thru" onclick="setScadaEdgeRecolorScopeV3('all_thru')">🌐 ทะลุจุดปลด N.O.</button><button type="button" id="scadaV3ScopeBtn-single" onclick="setScadaEdgeRecolorScopeV3('single')">📍 เฉพาะท่อนนี้</button></div></div><div class="p-3 bg-slate-800/90 rounded-xl border border-slate-700 space-y-2.5"><div class="flex items-center justify-between gap-2"><span class="font-bold text-slate-300">🌈 ผสมสีเองอิสระ:</span><div class="flex items-center gap-2"><input type="color" id="scadaCustomColorWheel" value="#10b981" oninput="onScadaWheelColorInput(this.value)" class="w-9 h-8 rounded cursor-pointer bg-transparent border-0 p-0"><input type="text" id="scadaCustomHexInput" value="#10B981" maxlength="7" oninput="onScadaHexTextInput(this.value)" class="w-24 px-2.5 py-1.5 rounded-lg bg-slate-950 text-amber-300 border border-slate-600 font-mono font-bold text-xs uppercase text-center"></div></div><div class="flex items-center gap-2.5 pt-1"><span class="text-[11px] text-slate-400 shrink-0">ตัวอย่างสี:</span><div class="flex-1 h-6 bg-slate-950 rounded-lg border border-slate-700 flex items-center px-3"><div id="scadaPalettePreviewLine" class="w-full rounded-full" style="height:3px;background:#10b981;"></div></div></div></div><div><div class="font-bold text-slate-300 mb-2 flex items-center justify-between"><span>⚡ สีมาตรฐานผังวงจร &amp; AutoCAD (28 เฉดสี)</span><span id="scadaSelectedColorNameLabel" class="text-[11px] text-teal-300 font-semibold"></span></div><div id="scadaPresetColorsGrid" class="grid grid-cols-7 gap-2"></div></div><div id="scadaRecentColorsSection" class="hidden"><div class="font-bold text-slate-400 mb-1.5 flex items-center justify-between text-[11px]"><span>🕒 สีที่ผสมเอง / ใช้ล่าสุด</span><button type="button" onclick="clearScadaRecentColors()" class="text-rose-400 hover:underline">ล้างถาดสีล่าสุด</button></div><div id="scadaRecentColorsGrid" class="flex flex-wrap gap-2"></div></div></div><div class="p-3 bg-slate-800 border-t border-slate-700 flex justify-end gap-2"><button type="button" onclick="closeScadaColorPaletteModal()" class="px-4 py-2 bg-slate-700 hover:bg-slate-600 text-slate-200 font-bold rounded-xl text-xs">ยกเลิก</button><button type="button" onclick="confirmScadaPaletteSelection()" class="px-5 py-2 bg-teal-500 hover:bg-teal-400 text-slate-950 font-extrabold rounded-xl text-xs shadow">✅ ใช้สีนี้</button></div></div></div>`],
             ['scadaSimPlanModal', `<div id="scadaSimPlanModal" class="fixed inset-0 bg-slate-950/75 hidden z-[1380] flex items-center justify-center p-3 backdrop-blur-sm"><div class="bg-white rounded-2xl shadow-2xl w-full max-w-lg overflow-hidden flex flex-col max-h-[90dvh] border border-purple-300"><div class="px-4 py-3 bg-gradient-to-r from-purple-900 via-fuchsia-900 to-indigo-900 text-white flex justify-between items-center"><h3 class="font-bold text-sm">📋 แผนลำดับการสับ-ปลดสวิตช์ (Switching Order)</h3><button type="button" onclick="closeScadaSimPlanModal()" class="text-purple-200 hover:text-white text-xl font-bold leading-none">&times;</button></div><div class="p-4 space-y-3 text-xs overflow-y-auto flex-1 bg-slate-50"><div><label class="block font-bold text-slate-700 mb-1">🏷️ หัวข้อแผนปฏิบัติงาน / วงจร</label><input type="text" id="scadaSimPlanTitleInput" oninput="rebuildScadaSimPlanText()" placeholder="เช่น แผนสับเปลี่ยนภาระไฟ วงจร BNF06" class="w-full px-3 py-2 text-xs font-bold text-slate-800 bg-white border border-slate-300 rounded-xl"></div><div class="grid grid-cols-1 sm:grid-cols-2 gap-2 p-2.5 bg-purple-50 border border-purple-200 rounded-xl text-[11px] font-semibold text-purple-950"><label class="flex items-center gap-2 cursor-pointer select-none"><input type="checkbox" id="scadaSimIncludeGpsChk" onchange="rebuildScadaSimPlanText()" class="w-4 h-4 accent-purple-600 rounded"><span>📍 แนบลิงก์ GPS รายจุดสวิตช์</span></label><label class="flex items-center gap-2 cursor-pointer select-none"><input type="checkbox" id="scadaSimIncludeImpactChk" checked onchange="rebuildScadaSimPlanText()" class="w-4 h-4 accent-purple-600 rounded"><span>⚡ แนบสรุปผลกระทบผังไฟหลังซ้อม</span></label></div><div><div class="flex items-center justify-between mb-1"><label class="font-bold text-slate-700">📝 ข้อความสำหรับส่ง LINE (พิมพ์แก้ไขเพิ่มเติมได้)</label><button type="button" onclick="rebuildScadaSimPlanText()" class="text-[11px] text-purple-700 hover:underline font-bold">🔄 รีเซ็ตข้อความ</button></div><textarea id="scadaSimPlanPreviewText" rows="10" class="w-full p-3 text-xs font-mono bg-white border border-slate-300 rounded-xl text-slate-800 leading-relaxed focus:outline-none"></textarea></div></div><div class="p-3 bg-white border-t flex flex-wrap items-center justify-between gap-2"><button type="button" onclick="closeScadaSimPlanModal()" class="px-3.5 py-2 bg-slate-100 hover:bg-slate-200 text-slate-700 font-bold rounded-xl text-xs">ปิดหน้าต่าง</button><div class="flex items-center gap-2"><button type="button" onclick="copyScadaSimPlanToClipboard()" class="px-4 py-2 bg-indigo-600 hover:bg-indigo-700 text-white font-extrabold rounded-xl text-xs shadow">📋 คัดลอกแผน</button><button type="button" onclick="shareScadaSimPlanToLine()" class="px-4 py-2 bg-[#00B900] hover:bg-[#009900] text-white font-extrabold rounded-xl text-xs shadow">💬 ส่งเข้า LINE</button></div></div></div></div>`]
         ];
@@ -1287,6 +1304,7 @@
         if (scadaSettings.drawActive) toggleScadaDrawMode(false);
         if (moveState.active) toggleScadaWireMoveMode(false);
         if (pinMoveState.active) toggleScadaPinMoveMode(false);
+        if (cutDdeState.active) toggleScadaCutDdeMode(false);
         currentlyOpenPopupPinId = null;
         currentlyOpenEdgePopup = null;
         leafletMap?.closePopup();
@@ -1348,18 +1366,21 @@
         if (!pinId) return true;
         const localDelIso = deletedLabeledMap[pinId];
         const ramDelIso = Core?.ramIndex?.delPinsObj?.[pinId];
+        const simDelIso = simState.active ? simState.cloudDeletedMap?.[pinId] : undefined;
         const localDelMs = parseScadaDateMs(localDelIso);
         const ramDelMs = parseScadaDateMs(ramDelIso);
-        const delMs = Math.max(localDelMs, ramDelMs);
-        if (delMs <= 0 && !localDelIso && !ramDelIso) return false;
+        const simDelMs = parseScadaDateMs(simDelIso);
+        const delMs = Math.max(localDelMs, ramDelMs, simDelMs);
+        if (delMs <= 0 && !localDelIso && !ramDelIso && !simDelIso) return false;
         const pinMs = parseScadaDateMs(pinUpdatedAt);
         if (pinMs > 0 && delMs > 0 && pinMs > delMs) {
             delete deletedLabeledMap[pinId];
             delete deletedLabeledGroupMap[pinId];
             if (Core?.ramIndex?.delPinsObj) delete Core.ramIndex.delPinsObj[pinId];
+            if (simState.cloudDeletedMap) delete simState.cloudDeletedMap[pinId];
             return false;
         }
-        return Boolean(localDelIso || ramDelIso);
+        return Boolean(localDelIso || ramDelIso || simDelIso);
     }
 
     function canCurrentUserSeeEquipPin(pin) {
@@ -1451,7 +1472,7 @@
     function getScadaPinTxLoadInsight(pin, eqTypeOpt = '') {
         if (!pin) return null;
         const upperT = String(eqTypeOpt || pin?.scadaNode?.t || 'PIN').toUpperCase();
-        if (['CB', 'RC', 'VB', 'VS', 'VSC', 'S', 'GEN', 'TAP'].includes(upperT)) return null;
+        if (['CB', 'RC', 'VB', 'VS', 'VSC', 'S', 'DDE', 'GEN', 'TAP'].includes(upperT)) return null;
         const blob = `${pin.name || ''} ${pin.note || ''} ${pin?.scadaNode?.id || ''}`;
         const mPea = blob.match(/\b(\d{2}-\d{5,7})\b/);
         const mKva = blob.match(/\b(30|50|75|100|125|160|200|250|315|400|500|630|800|1000|1250|1600|2000)\s*(?:kva|k\b)/i);
@@ -2123,19 +2144,35 @@
     }
 
     function recordPinDeletionAuditLog(pinObj, actionNote = 'ลบรายจุด') {
-        if (!pinObj || simState.active || isExternalSandboxActive()) return;
+        if (!pinObj || simState.active || isExternalSandboxActive()) return null;
         const curUser = (localStorage.getItem('elec_app_current_user') || 'ไม่ระบุชื่อ').trim();
         const isTap = isPinTTap(pinObj, labeledPlaces), cleanPid = sanitizeEquipPinId(pinObj.id);
         const incomingLines = [];
+        const neighborIdsSet = new Set();
         if (!isTap && Array.isArray(labeledPlaces)) {
             labeledPlaces.forEach(srcP => {
                 if (!srcP || srcP.id === pinObj.id || !Array.isArray(srcP.scadaLines)) return;
                 srcP.scadaLines.forEach(l => {
                     if (l && l.to === pinObj.id && incomingLines.length < 12) {
-                        incomingLines.push({ fromId: sanitizeEquipPinId(srcP.id), edge: JSON.parse(JSON.stringify(l)) });
+                        const cleanFromId = sanitizeEquipPinId(srcP.id);
+                        neighborIdsSet.add(cleanFromId);
+                        incomingLines.push({ fromId: cleanFromId, edge: JSON.parse(JSON.stringify(l)) });
                     }
                 });
             });
+            (Array.isArray(pinObj.scadaLines) ? pinObj.scadaLines : []).forEach(l => {
+                if (l && l.to && l.to !== pinObj.id) neighborIdsSet.add(sanitizeEquipPinId(l.to));
+            });
+        }
+        let hadPreExistingBypass = false;
+        if (neighborIdsSet.size === 2 && Array.isArray(labeledPlaces)) {
+            const [nA, nB] = Array.from(neighborIdsSet);
+            const pA = labeledPlaces.find(x => x && sanitizeEquipPinId(x.id) === nA);
+            const pB = labeledPlaces.find(x => x && sanitizeEquipPinId(x.id) === nB);
+            hadPreExistingBypass = Boolean(
+                (pA?.scadaLines || []).some(l => l && sanitizeEquipPinId(l.to) === nB) ||
+                (pB?.scadaLines || []).some(l => l && sanitizeEquipPinId(l.to) === nA)
+            );
         }
         const logEntry = {
             logId: 'del_' + cleanPid + '_' + Date.now(),
@@ -2152,6 +2189,7 @@
             deletedByDisplay: formatTechDisplayName(curUser),
             actionType: actionNote,
             deletedAt: nextPinUpdatedIso(pinObj, 1500),
+            ...(hadPreExistingBypass ? { hadPreExistingBypass: true } : {}),
             ...(pinObj.scadaNode ? { scadaNode: JSON.parse(JSON.stringify(pinObj.scadaNode)) } : {}),
             ...(!isTap && Array.isArray(pinObj.scadaLines) && pinObj.scadaLines.length ? { scadaLines: JSON.parse(JSON.stringify(pinObj.scadaLines)) } : {}),
             ...(incomingLines.length ? { incomingLines } : {})
@@ -2159,6 +2197,7 @@
         deletedEquipAuditLogs = deduplicateAuditLogs([logEntry, ...deletedEquipAuditLogs], labeledPlaces.filter(p => p.id !== cleanPid));
         safeLocalStorageSet(STORAGE_KEY_DELETED_AUDIT_LOGS, JSON.stringify(deletedEquipAuditLogs));
         updateAdminAuditCountBadge();
+        return deletedEquipAuditLogs.find(l => l.logId === logEntry.logId) || logEntry;
     }
 
     function appendHealedEdgeParallelSafe(linesArr, rep, srcPinId, allPins) {
@@ -2202,141 +2241,204 @@
         return true;
     }
 
-    // สมานสายจุด T-Tap อัตโนมัติรองรับครบทุกทิศทาง (A➔TAP➔B, A➔TAP←B และ A←TAP➔B) พร้อมตัดสายกิ่งตั้งฉากออกสะอาด
+    // สมานเส้นสายไฟอัตโนมัติเมื่อลบหมุดอุปกรณ์หรือจุด T-Tap (รองรับครบทุกทิศทาง + รักษามุมหักเสา + รักษาสามแยก T-Junction ไม่ให้สายหาย)
     function healTTapConnectionsInList(pins, deletedPinId) {
         const targetPin = pins.find(p => p && p.id === deletedPinId);
         if (!targetPin) return 0;
         const pinById = new Map(pins.filter(p => p && p.id && p.id !== deletedPinId && !isPinDeletedRecordActive(p.id, p.updatedAt)).map(p => [p.id, p]));
-        const shouldHeal = isPinTTap(targetPin, pins);
+        const isTap = isPinTTap(targetPin, pins);
         let reconnectedCount = 0;
 
-        if (shouldHeal) {
-            const halfEdges = [];
-            pins.forEach(srcPin => {
-                if (!srcPin || srcPin.id === deletedPinId || !pinById.has(srcPin.id) || !Array.isArray(srcPin.scadaLines)) return;
-                srcPin.scadaLines.forEach((inEdge, inIdx) => {
-                    if (!inEdge || inEdge.to !== deletedPinId) return;
-                    const w = Array.isArray(inEdge.w) ? inEdge.w : [];
-                    const nearPt = w.length > 0 ? w[w.length - 1] : [srcPin.lat, srcPin.lon];
-                    halfEdges.push({ hKey: `in_${srcPin.id}__${inIdx}`, dir: 'in', nbPin: srcPin, edgeIdx: inIdx, edge: inEdge, nearPt });
-                });
+        const halfEdges = [];
+        pins.forEach(srcPin => {
+            if (!srcPin || srcPin.id === deletedPinId || !pinById.has(srcPin.id) || !Array.isArray(srcPin.scadaLines)) return;
+            srcPin.scadaLines.forEach((inEdge, inIdx) => {
+                if (!inEdge || inEdge.to !== deletedPinId) return;
+                const w = Array.isArray(inEdge.w) ? inEdge.w : [];
+                const nearPt = w.length > 0 ? w[w.length - 1] : [srcPin.lat, srcPin.lon];
+                halfEdges.push({ hKey: `in_${srcPin.id}__${inIdx}`, dir: 'in', nbPin: srcPin, edgeIdx: inIdx, edge: inEdge, nearPt });
             });
-            (Array.isArray(targetPin.scadaLines) ? targetPin.scadaLines : []).forEach((outEdge, outIdx) => {
-                if (!outEdge?.to || outEdge.to === deletedPinId) return;
-                const dstPin = pinById.get(outEdge.to);
-                if (!dstPin) return;
-                const w = Array.isArray(outEdge.w) ? outEdge.w : [];
-                const nearPt = w.length > 0 ? w[0] : [dstPin.lat, dstPin.lon];
-                halfEdges.push({ hKey: `out_${outIdx}`, dir: 'out', nbPin: dstPin, edgeIdx: outIdx, edge: outEdge, nearPt });
-            });
+        });
+        (Array.isArray(targetPin.scadaLines) ? targetPin.scadaLines : []).forEach((outEdge, outIdx) => {
+            if (!outEdge?.to || outEdge.to === deletedPinId) return;
+            const dstPin = pinById.get(outEdge.to);
+            if (!dstPin) return;
+            const w = Array.isArray(outEdge.w) ? outEdge.w : [];
+            const nearPt = w.length > 0 ? w[0] : [dstPin.lat, dstPin.lon];
+            halfEdges.push({ hKey: `out_${outIdx}`, dir: 'out', nbPin: dstPin, edgeIdx: outIdx, edge: outEdge, nearPt });
+        });
 
-            const candidatePairs = [];
-            for (let i = 0; i < halfEdges.length; i++) {
-                for (let j = i + 1; j < halfEdges.length; j++) {
-                    const hA = halfEdges[i], hB = halfEdges[j];
-                    if (hA.nbPin.id === hB.nbPin.id) continue;
-                    const inH = hA.dir === 'in' ? hA : (hB.dir === 'in' ? hB : null);
-                    const outH = hA.dir === 'out' ? hA : (hB.dir === 'out' ? hB : null);
-                    const isMixedDir = Boolean(inH && outH);
-                    const isExactChain = Boolean(isMixedDir && inH.edge._ttapId && outH.edge._ttapFromId && inH.edge._ttapId === outH.edge._ttapFromId);
-                    const hasTrunkFlag = Boolean(hA.edge._ttapTrunk || hB.edge._ttapTrunk);
-
-                    const cosLat = Math.cos((Number(targetPin.lat) * Math.PI) / 180) || 1;
-                    const rAx = Number(hA.nearPt[0]) - Number(targetPin.lat), rAy = (Number(hA.nearPt[1]) - Number(targetPin.lon)) * cosLat;
-                    const rBx = Number(hB.nearPt[0]) - Number(targetPin.lat), rBy = (Number(hB.nearPt[1]) - Number(targetPin.lon)) * cosLat;
-                    const lA = Math.hypot(rAx, rAy), lB = Math.hypot(rBx, rBy);
-                    const opposition = (lA > 1e-9 && lB > 1e-9) ? -((rAx * rBx + rAy * rBy) / (lA * lB)) : 0;
-
-                    if (!isExactChain && !hasTrunkFlag && opposition < 0.35) continue;
-                    const sameFdBonus = normFd(hA.edge.fd) === normFd(hB.edge.fd) ? 200 : 0;
-                    const dirBonus = isMixedDir ? 60 : 0;
-                    const outZeroBonus = (outH && outH.edgeIdx === 0) ? 120 : 0;
-                    const score = (isExactChain ? 100000 : 0) + (hasTrunkFlag ? 1000 : 0) + sameFdBonus + dirBonus + outZeroBonus + (opposition * 100);
-                    candidatePairs.push({ hA, hB, opposition, score });
-                }
-            }
-
-            candidatePairs.sort((a, b) => b.score - a.score);
-            const usedHKeys = new Set();
-            const inEdgeReplacements = new Map();
-            const newEdgesByOwnerId = new Map();
-
-            candidatePairs.forEach(({ hA, hB, opposition }) => {
-                if (usedHKeys.has(hA.hKey) || usedHKeys.has(hB.hKey)) return;
-                usedHKeys.add(hA.hKey);
-                usedHKeys.add(hB.hKey);
-
-                let startH = hA, endH = hB;
-                if (hA.dir === 'out' && hB.dir === 'in') { startH = hB; endH = hA; }
-
-                const wStartRaw = Array.isArray(startH.edge.w) ? startH.edge.w : [];
-                const wEndRaw = Array.isArray(endH.edge.w) ? endH.edge.w : [];
-                const w1 = startH.dir === 'in' ? wStartRaw : [...wStartRaw].reverse();
-                const w2 = endH.dir === 'out' ? wEndRaw : [...wEndRaw].reverse();
-                const needCorner = (!startH.edge._ttapId && !endH.edge._ttapId && !w1.length && !w2.length && opposition < 0.978);
-                const mergedW = [
-                    ...w1,
-                    ...(needCorner ? [[Number(Number(targetPin.lat).toFixed(6)), Number(Number(targetPin.lon).toFixed(6))]] : []),
-                    ...w2
-                ];
-
-                const baseEdge = startH.edge;
-                const effSide = startH.dir === 'in' ? (baseEdge.side || 0) : -(baseEdge.side || 0);
-                const healed = { ...baseEdge, to: endH.nbPin.id };
-                delete healed._ttapTrunk;
-                delete healed._ttapFromId;
-                if (effSide) healed.side = effSide; else delete healed.side;
-                if (startH.edge.off || endH.edge.off) healed.off = 1; else delete healed.off;
-                if (mergedW.length > 0) healed.w = mergedW.slice(0, MAX_WIRE_WAYPOINTS); else delete healed.w;
-                if (endH.dir === 'out' && endH.edge._ttapId) healed._ttapId = endH.edge._ttapId; else delete healed._ttapId;
-
-                if (startH.dir === 'in') {
-                    inEdgeReplacements.set(startH.hKey, healed);
-                } else {
-                    if (!newEdgesByOwnerId.has(startH.nbPin.id)) newEdgesByOwnerId.set(startH.nbPin.id, []);
-                    newEdgesByOwnerId.get(startH.nbPin.id).push(healed);
-                }
-                if (endH.dir === 'in') {
-                    inEdgeReplacements.set(endH.hKey, null);
-                }
-                reconnectedCount++;
-            });
-
-            pins.forEach(srcPin => {
-                if (!srcPin || srcPin.id === deletedPinId || !Array.isArray(srcPin.scadaLines)) return;
-                const nextLines = [];
-                let touched = false;
-                srcPin.scadaLines.forEach((inEdge, inIdx) => {
-                    if (!inEdge || inEdge.to !== deletedPinId) { nextLines.push(inEdge); return; }
-                    touched = true;
-                    const rep = inEdgeReplacements.get(`in_${srcPin.id}__${inIdx}`);
-                    if (rep) appendHealedEdgeParallelSafe(nextLines, rep, srcPin.id, pins);
-                });
-                if (touched) { srcPin.scadaLines = nextLines; srcPin.updatedAt = nextPinUpdatedIso(srcPin, 50); }
-            });
-
-            newEdgesByOwnerId.forEach((healedArr, ownerId) => {
-                const ownerPin = pinById.get(ownerId);
-                if (!ownerPin) return;
-                const lines = Array.isArray(ownerPin.scadaLines) ? ownerPin.scadaLines : [];
-                let added = false;
-                healedArr.forEach(rep => {
-                    if (appendHealedEdgeParallelSafe(lines, rep, ownerPin.id, pins)) {
-                        added = true;
-                    }
-                });
-                if (added) { ownerPin.scadaLines = lines; ownerPin.updatedAt = nextPinUpdatedIso(ownerPin, 50); }
-            });
-
-            targetPin.scadaLines = [];
-        } else {
+        // กรณีหมุดปลายสายเดี่ยวหรือไม่มีสายไฟต่อ (0-1 เส้น): ตัดเฉพาะปลายสายที่ชี้มาหาหมุดที่ลบ
+        if (halfEdges.length < 2) {
             pins.forEach(srcPin => {
                 if (!srcPin || srcPin.id === deletedPinId || !Array.isArray(srcPin.scadaLines)) return;
                 const before = srcPin.scadaLines.length;
                 srcPin.scadaLines = srcPin.scadaLines.filter(l => l && l.to !== deletedPinId);
                 if (srcPin.scadaLines.length !== before) srcPin.updatedAt = nextPinUpdatedIso(srcPin, 50);
             });
+            targetPin.scadaLines = [];
+            return 0;
         }
+
+        // กรณีลบหมุดอุปกรณ์จริง (ไม่ใช่ T-Tap) ที่อยู่ตรงจุดแยก 3+ ทาง (รวมทั้งสามแยกและสี่แยก 4-Way Crossroad):
+        // แปลงจุดร่วมสายให้เป็นหมุด T-Tap เสมือนขนาดเล็กแทน เพื่อให้สายหลักและสายกิ่งแยกทั้ง 3+ ทิศทางยังคงเชื่อมต่อครบไม่ถูกตัดขาดออกจากกัน
+        const distinctNeighborIds = new Set(halfEdges.map(h => h.nbPin.id));
+        if (!isTap && distinctNeighborIds.size >= 3) {
+            const ownerGrp = getPinOwnerGroup(targetPin);
+            const firstEdge = halfEdges[0].edge || {};
+            const tapFd = cleanTapFeederScada(targetPin.scadaNode?.fd || firstEdge.fd || '');
+            const initCol = normHex(firstEdge.col) || normHex(targetPin.scadaNode?.col) || '#10b981';
+            const newTapId = sanitizeEquipPinId('');
+            const updIso = nextPinUpdatedIso(targetPin, 80);
+            const tapOutLines = (Array.isArray(targetPin.scadaLines) ? targetPin.scadaLines : [])
+                .filter(l => l && l.to && l.to !== deletedPinId && pinById.has(l.to))
+                .map(l => ({ ...l }));
+            const tapNodeId = buildDefaultTTapNodeIdScada(
+                { id: newTapId, name: `T-Tap (${tapFd || 'Line'})`, scadaNode: { fd: tapFd } },
+                pins,
+                tapFd ? new Map([[newTapId, tapFd]]) : null
+            );
+            const replacementTapPin = {
+                id: newTapId,
+                name: `T-Tap (${tapFd || 'Line'})`,
+                note: 'จุดแทปกลางสาย',
+                isTTap: true,
+                _healedFromPinId: sanitizeEquipPinId(deletedPinId),
+                lat: Number(Number(targetPin.lat).toFixed(6)),
+                lon: Number(Number(targetPin.lon).toFixed(6)),
+                pinColor: safeHexToPinKey(initCol),
+                ownerGroup: ownerGrp,
+                ownerUser: targetPin.ownerUser || localStorage.getItem('elec_app_current_user') || 'admin',
+                scadaNode: { t: 'TAP', id: tapNodeId, st: 'C', col: initCol, ...(tapFd ? { fd: tapFd } : {}) },
+                ...(tapOutLines.length > 0 ? { scadaLines: tapOutLines } : {}),
+                updatedAt: updIso
+            };
+            pins.forEach(srcPin => {
+                if (!srcPin || srcPin.id === deletedPinId || !Array.isArray(srcPin.scadaLines)) return;
+                let touched = false;
+                srcPin.scadaLines.forEach(inEdge => {
+                    if (inEdge && inEdge.to === deletedPinId) {
+                        inEdge.to = newTapId;
+                        touched = true;
+                    }
+                });
+                if (touched) srcPin.updatedAt = nextPinUpdatedIso(srcPin, 50);
+            });
+            targetPin.scadaLines = [];
+            pins.unshift(replacementTapPin);
+            return halfEdges.length;
+        }
+
+        const candidatePairs = [];
+        for (let i = 0; i < halfEdges.length; i++) {
+            for (let j = i + 1; j < halfEdges.length; j++) {
+                const hA = halfEdges[i], hB = halfEdges[j];
+                if (hA.nbPin.id === hB.nbPin.id) continue;
+                const inH = hA.dir === 'in' ? hA : (hB.dir === 'in' ? hB : null);
+                const outH = hA.dir === 'out' ? hA : (hB.dir === 'out' ? hB : null);
+                const isMixedDir = Boolean(inH && outH);
+                const isExactChain = Boolean(isMixedDir && inH.edge._ttapId && outH.edge._ttapFromId && inH.edge._ttapId === outH.edge._ttapFromId);
+                const hasTrunkFlag = Boolean(hA.edge._ttapTrunk || hB.edge._ttapTrunk);
+
+                const cosLat = Math.cos((Number(targetPin.lat) * Math.PI) / 180) || 1;
+                const rAx = Number(hA.nearPt[0]) - Number(targetPin.lat), rAy = (Number(hA.nearPt[1]) - Number(targetPin.lon)) * cosLat;
+                const rBx = Number(hB.nearPt[0]) - Number(targetPin.lat), rBy = (Number(hB.nearPt[1]) - Number(targetPin.lon)) * cosLat;
+                const lA = Math.hypot(rAx, rAy), lB = Math.hypot(rBx, rBy);
+                const opposition = (lA > 1e-9 && lB > 1e-9) ? -((rAx * rBx + rAy * rBy) / (lA * lB)) : 0;
+
+                // สำหรับ T-Tap ที่มี 3+ เส้น (สายหลัก + สายกิ่งตั้งฉาก) ให้จับคู่เฉพาะสายหลักแล้วตัดกิ่งออกตามเดิม แต่ถ้าเหลือแค่ 2 เส้นหรือเป็นหมุดอุปกรณ์ปกติให้สมานต่อกันทุกมุมเลี้ยว
+                if (isTap && halfEdges.length >= 3 && !isExactChain && !hasTrunkFlag && opposition < 0.35) continue;
+
+                const sameFdBonus = normFd(hA.edge.fd) === normFd(hB.edge.fd) ? 260 : 0;
+                const sameColBonus = (normHex(hA.edge.col) || '#10b981') === (normHex(hB.edge.col) || '#10b981') ? 110 : 0;
+                const samePhBonus = normPhaseCodeScada(hA.edge.ph) === normPhaseCodeScada(hB.edge.ph) ? 50 : 0;
+                const dirBonus = isMixedDir ? 60 : 0;
+                const outZeroBonus = (outH && outH.edgeIdx === 0) ? 100 : 0;
+                const angleScore = (opposition + 1) * 100;
+                const score = (isExactChain ? 100000 : 0) + (hasTrunkFlag ? 1000 : 0) + sameFdBonus + sameColBonus + samePhBonus + dirBonus + outZeroBonus + angleScore;
+                candidatePairs.push({ hA, hB, opposition, score });
+            }
+        }
+
+        candidatePairs.sort((a, b) => b.score - a.score);
+        const usedHKeys = new Set();
+        const inEdgeReplacements = new Map();
+        const newEdgesByOwnerId = new Map();
+        const targetCornerPt = [Number(Number(targetPin.lat).toFixed(6)), Number(Number(targetPin.lon).toFixed(6))];
+
+        candidatePairs.forEach(({ hA, hB, opposition }) => {
+            if (usedHKeys.has(hA.hKey) || usedHKeys.has(hB.hKey)) return;
+            usedHKeys.add(hA.hKey);
+            usedHKeys.add(hB.hKey);
+
+            let startH = hA, endH = hB;
+            if (hA.dir === 'out' && hB.dir === 'in') { startH = hB; endH = hA; }
+
+            const wStartRaw = Array.isArray(startH.edge.w) ? startH.edge.w : [];
+            const wEndRaw = Array.isArray(endH.edge.w) ? endH.edge.w : [];
+            const w1 = startH.dir === 'in' ? wStartRaw : [...wStartRaw].reverse();
+            const w2 = endH.dir === 'out' ? wEndRaw : [...wEndRaw].reverse();
+            const isTtapStraightSplit = Boolean(isTap && (startH.edge._ttapId || endH.edge._ttapId || startH.edge._ttapFromId || endH.edge._ttapFromId) && opposition >= 0.978);
+            const needCorner = !isTtapStraightSplit && opposition < 0.985;
+            const prevLast = w1.length > 0 ? w1[w1.length - 1] : null;
+            const nextFirst = w2.length > 0 ? w2[0] : null;
+            const dupPrev = prevLast && Math.hypot(Number(prevLast[0]) - targetCornerPt[0], Number(prevLast[1]) - targetCornerPt[1]) < 1e-6;
+            const dupNext = nextFirst && Math.hypot(Number(nextFirst[0]) - targetCornerPt[0], Number(nextFirst[1]) - targetCornerPt[1]) < 1e-6;
+            const mergedW = [
+                ...w1,
+                ...((needCorner && !dupPrev && !dupNext) ? [targetCornerPt] : []),
+                ...w2
+            ];
+
+            const baseEdge = startH.edge;
+            const effSide = startH.dir === 'in' ? (baseEdge.side || 0) : -(baseEdge.side || 0);
+            const healed = { ...baseEdge, to: endH.nbPin.id, _healedVia: sanitizeEquipPinId(deletedPinId) };
+            delete healed._ttapTrunk;
+            delete healed._ttapFromId;
+            if (effSide) healed.side = effSide; else delete healed.side;
+            if (startH.edge.off || endH.edge.off) healed.off = 1; else delete healed.off;
+            if (mergedW.length > 0) healed.w = mergedW.slice(0, MAX_WIRE_WAYPOINTS); else delete healed.w;
+            if (endH.dir === 'out' && endH.edge._ttapId) healed._ttapId = endH.edge._ttapId; else delete healed._ttapId;
+
+            if (startH.dir === 'in') {
+                inEdgeReplacements.set(startH.hKey, healed);
+            } else {
+                if (!newEdgesByOwnerId.has(startH.nbPin.id)) newEdgesByOwnerId.set(startH.nbPin.id, []);
+                newEdgesByOwnerId.get(startH.nbPin.id).push(healed);
+            }
+            if (endH.dir === 'in') {
+                inEdgeReplacements.set(endH.hKey, null);
+            }
+            reconnectedCount++;
+        });
+
+        pins.forEach(srcPin => {
+            if (!srcPin || srcPin.id === deletedPinId || !Array.isArray(srcPin.scadaLines)) return;
+            const nextLines = [];
+            let touched = false;
+            srcPin.scadaLines.forEach((inEdge, inIdx) => {
+                if (!inEdge || inEdge.to !== deletedPinId) { nextLines.push(inEdge); return; }
+                touched = true;
+                const rep = inEdgeReplacements.get(`in_${srcPin.id}__${inIdx}`);
+                if (rep) appendHealedEdgeParallelSafe(nextLines, rep, srcPin.id, pins);
+            });
+            if (touched) { srcPin.scadaLines = nextLines; srcPin.updatedAt = nextPinUpdatedIso(srcPin, 50); }
+        });
+
+        newEdgesByOwnerId.forEach((healedArr, ownerId) => {
+            const ownerPin = pinById.get(ownerId);
+            if (!ownerPin) return;
+            const lines = Array.isArray(ownerPin.scadaLines) ? ownerPin.scadaLines : [];
+            let added = false;
+            healedArr.forEach(rep => {
+                if (appendHealedEdgeParallelSafe(lines, rep, ownerPin.id, pins)) {
+                    added = true;
+                }
+            });
+            if (added) { ownerPin.scadaLines = lines; ownerPin.updatedAt = nextPinUpdatedIso(ownerPin, 50); }
+        });
+
+        targetPin.scadaLines = [];
         return reconnectedCount;
     }
 
@@ -2499,15 +2601,110 @@
         if (!restoredPin) return;
 
         const touchedGroups = new Set([targetGrp]);
+        const recordedIncomingFromSet = new Set(
+            (Array.isArray(logItem.incomingLines) ? logItem.incomingLines : [])
+                .map(inc => inc?.fromId ? sanitizeEquipPinId(inc.fromId) : '')
+                .filter(Boolean)
+        );
+        const restoredOutKeys = new Set(
+            (Array.isArray(restoredPin.scadaLines) ? restoredPin.scadaLines : [])
+                .map(l => `${sanitizeEquipPinId(l.to)}__${normFd(l.fd)}__${l.side || 0}`)
+        );
+
+        // 1) กรณีตอนลบหมุด 3-ทาง/4-ทาง ระบบสร้างหมุด T-Tap เสมือนชั่วคราวไว้: ถอดหมุด T-Tap ชั่วคราวออกและโอนสายกลับเข้าหมุดจริงที่กู้คืน
+        const repTapIdHint = logItem.healedReplacementTapId ? sanitizeEquipPinId(logItem.healedReplacementTapId) : '';
+        const repTaps = labeledPlaces.filter(p =>
+            p && p.id !== cleanPid && (
+                (p._healedFromPinId && sanitizeEquipPinId(p._healedFromPinId) === cleanPid) ||
+                (repTapIdHint && sanitizeEquipPinId(p.id) === repTapIdHint)
+            )
+        );
+        if (repTaps.length > 0) {
+            const repTapIds = new Set(repTaps.map(t => t.id));
+            repTaps.forEach(repTap => {
+                const rGrp = getPinOwnerGroup(repTap);
+                touchedGroups.add(rGrp);
+                deletedLabeledMap[repTap.id] = restoredIso;
+                deletedLabeledGroupMap[repTap.id] = rGrp;
+                if (Core?.ramIndex?.delPinsObj) Core.ramIndex.delPinsObj[repTap.id] = restoredIso;
+                (Array.isArray(repTap.scadaLines) ? repTap.scadaLines : []).forEach(extraOut => {
+                    if (!extraOut?.to || extraOut.to === cleanPid || repTapIds.has(extraOut.to)) return;
+                    const oKey = `${sanitizeEquipPinId(extraOut.to)}__${normFd(extraOut.fd)}__${extraOut.side || 0}`;
+                    if (!restoredOutKeys.has(oKey)) {
+                        restoredOutKeys.add(oKey);
+                        if (!Array.isArray(restoredPin.scadaLines)) restoredPin.scadaLines = [];
+                        restoredPin.scadaLines.push({ ...extraOut, to: sanitizeEquipPinId(extraOut.to) });
+                    }
+                });
+            });
+            labeledPlaces = labeledPlaces.filter(p => p && !repTapIds.has(p.id));
+            labeledPlaces.forEach(p => {
+                if (!p || !Array.isArray(p.scadaLines)) return;
+                let changed = false;
+                const nextLines = [];
+                p.scadaLines.forEach(l => {
+                    if (!l || !repTapIds.has(l.to)) {
+                        nextLines.push(l);
+                        return;
+                    }
+                    changed = true;
+                    if (!recordedIncomingFromSet.has(sanitizeEquipPinId(p.id))) {
+                        nextLines.push({ ...l, to: cleanPid });
+                    }
+                });
+                if (changed) {
+                    p.scadaLines = nextLines;
+                    p.updatedAt = nextPinUpdatedIso(p, 500);
+                    touchedGroups.add(getPinOwnerGroup(p));
+                }
+            });
+        }
+
+        // 2) ถอดเส้นสายสมานชั่วคราว (Phantom Bypass Wire) ที่ถูกเชื่อมข้ามหมุดนี้ตอนลบออกก่อนต่อสายเข้า-ออกเดิมกลับ
+        let removedTaggedBypassCount = 0;
+        labeledPlaces.forEach(p => {
+            if (!p || p.id === cleanPid || !Array.isArray(p.scadaLines)) return;
+            const beforeLen = p.scadaLines.length;
+            p.scadaLines = p.scadaLines.filter(l => !(l && l._healedVia && sanitizeEquipPinId(l._healedVia) === cleanPid));
+            if (p.scadaLines.length !== beforeLen) {
+                removedTaggedBypassCount += (beforeLen - p.scadaLines.length);
+                p.updatedAt = nextPinUpdatedIso(p, 500);
+                touchedGroups.add(getPinOwnerGroup(p));
+            }
+        });
+        if (removedTaggedBypassCount === 0 && repTaps.length === 0 && !logItem.hadPreExistingBypass) {
+            const adjNeighborIds = new Set([
+                ...Array.from(recordedIncomingFromSet),
+                ...(Array.isArray(restoredPin.scadaLines) ? restoredPin.scadaLines.map(l => sanitizeEquipPinId(l?.to)).filter(Boolean) : [])
+            ]);
+            if (adjNeighborIds.size === 2) {
+                const [nbA, nbB] = Array.from(adjNeighborIds);
+                [nbA, nbB].forEach(ownerId => {
+                    const otherId = ownerId === nbA ? nbB : nbA;
+                    const ownerPin = labeledPlaces.find(p => p && sanitizeEquipPinId(p.id) === ownerId);
+                    if (!ownerPin || !Array.isArray(ownerPin.scadaLines)) return;
+                    const beforeLen = ownerPin.scadaLines.length;
+                    ownerPin.scadaLines = ownerPin.scadaLines.filter(l => !(l && sanitizeEquipPinId(l.to) === otherId));
+                    if (ownerPin.scadaLines.length !== beforeLen) {
+                        ownerPin.updatedAt = nextPinUpdatedIso(ownerPin, 500);
+                        touchedGroups.add(getPinOwnerGroup(ownerPin));
+                    }
+                });
+            }
+        }
+
+        // 3) นำหมุดที่กู้คืนและสายขาเข้า-ขาออกดั้งเดิมกลับคืนสู่ผัง
         labeledPlaces = [restoredPin, ...labeledPlaces.filter(p => p.id !== cleanPid)];
         if (Array.isArray(logItem.incomingLines)) {
             logItem.incomingLines.forEach(inc => {
                 if (!inc?.fromId || !inc?.edge) return;
-                const srcPin = labeledPlaces.find(p => p && p.id === inc.fromId);
+                const cleanFromId = sanitizeEquipPinId(inc.fromId);
+                const srcPin = labeledPlaces.find(p => p && sanitizeEquipPinId(p.id) === cleanFromId);
                 if (!srcPin) return;
                 const lines = Array.isArray(srcPin.scadaLines) ? [...srcPin.scadaLines] : [];
                 const restoredEdge = { ...inc.edge, to: cleanPid };
-                if (!lines.some(l => l && l.to === cleanPid && normFd(l.fd) === normFd(restoredEdge.fd))) {
+                delete restoredEdge._healedVia;
+                if (!lines.some(l => l && l.to === cleanPid && normFd(l.fd) === normFd(restoredEdge.fd) && (l.side || 0) === (restoredEdge.side || 0))) {
                     lines.push(restoredEdge);
                     srcPin.scadaLines = lines;
                     srcPin.updatedAt = nextPinUpdatedIso(srcPin, 500);
@@ -2515,6 +2712,19 @@
                 }
             });
         }
+
+        // 4) คำนวณพิกัดฟิวส์เมนไลน์อัตโนมัติใหม่หลังกู้คืนหม้อแปลง/สวิตช์/ฟิวส์กลับเข้าผัง
+        const autoFuseRes = window.PeaGridOpsCore?.syncAutoMainlineFusesForPins?.(labeledPlaces);
+        if (autoFuseRes?.updatedPinIds?.length) {
+            const shiftedIds = new Set(autoFuseRes.updatedPinIds.map(String));
+            labeledPlaces.forEach(p => {
+                if (p?.id && shiftedIds.has(String(p.id))) {
+                    p.updatedAt = nextPinUpdatedIso(p, 520);
+                    touchedGroups.add(getPinOwnerGroup(p));
+                }
+            });
+        }
+        scadaDataRevision++;
         deletedEquipAuditLogs = deletedEquipAuditLogs.filter(l => l.logId !== logId);
         await saveLabeledPlaces(true, touchedGroups);
         renderDeletedEquipAuditModalList();
@@ -2889,14 +3099,246 @@
 
     function parseCoordsFromEquipString(rawStr) {
         if (!rawStr || isCorruptedBinaryOrPdfPinText(rawStr)) return null;
-        const dp = deepParseCoords(rawStr, false);
+        const dp = typeof deepParseCoords === 'function'
+            ? deepParseCoords(rawStr, false)
+            : (typeof Core?.deepParseCoords === 'function' ? Core.deepParseCoords(rawStr, false) : null);
         if (dp) return normalizeThaiLatLon(dp.lat, dp.lon);
         const nums = String(rawStr).match(/-?\d+\.\d+/g);
         return (nums && nums.length >= 2) ? normalizeThaiLatLon(nums[0], nums[1]) : null;
     }
 
+    function parseScadaMapCoordDirect(rawStr) {
+        if (!rawStr || isCorruptedBinaryOrPdfPinText(rawStr)) return null;
+        let s = String(rawStr).trim();
+        if (!s) return null;
+        try { s = decodeURIComponent(s); } catch (e) {}
+
+        const dms = s.match(/(\d{1,2})\s*(?:°|deg|\s)\s*(\d{1,2})\s*(?:['′’]|\s)\s*(\d{1,2}(?:\.\d+)?)\s*(?:["″”]?\s*)([NSns])\s*[,;/\s]+\s*(\d{1,3})\s*(?:°|deg|\s)\s*(\d{1,2})\s*(?:['′’]|\s)\s*(\d{1,2}(?:\.\d+)?)\s*(?:["″”]?\s*)([EWew])/);
+        if (dms) {
+            const la = (Number(dms[1]) + Number(dms[2]) / 60 + Number(dms[3]) / 3600) * (/s/i.test(dms[4]) ? -1 : 1);
+            const lo = (Number(dms[5]) + Number(dms[6]) / 60 + Number(dms[7]) / 3600) * (/w/i.test(dms[8]) ? -1 : 1);
+            const normDms = normalizeThaiLatLon(Number(la.toFixed(6)), Number(lo.toFixed(6)))
+                || ((Math.abs(la) <= 90 && Math.abs(lo) <= 180) ? { lat: Number(la.toFixed(6)), lon: Number(lo.toFixed(6)) } : null);
+            return normDms ? { lat: normDms.lat, lon: normDms.lon, source: 'dms' } : null;
+        }
+
+        const urlMatch = s.match(/!3d(-?\d+\.\d+)!4d(-?\d+\.\d+)/i)
+            || s.match(/!2d(-?\d+\.\d+)!3d(-?\d+\.\d+)/i)
+            || s.match(/[?&](?:q|ll|destination|query|center|daddr|sll)=(-?\d+\.\d+)\s*[,+\s]\s*\+?(-?\d+\.\d+)/i)
+            || s.match(/\/(?:place|dir|search)\/(?:[^/]*\/)?(-?\d{1,3}\.\d{3,})\s*,\s*\+?(-?\d{1,3}\.\d{3,})/i)
+            || s.match(/@(-?\d+\.\d+)\s*,\s*(-?\d+\.\d+)/)
+            || s.match(/geo:\s*(-?\d+\.\d+)\s*,\s*(-?\d+\.\d+)/i);
+        if (urlMatch) {
+            const isLonFirst = /!2d/i.test(urlMatch[0]) && !/!3d(-?\d+\.\d+)!4d/i.test(urlMatch[0]);
+            const rawA = isLonFirst ? parseFloat(urlMatch[2]) : parseFloat(urlMatch[1]);
+            const rawB = isLonFirst ? parseFloat(urlMatch[1]) : parseFloat(urlMatch[2]);
+            const th = normalizeThaiLatLon(rawA, rawB);
+            if (th) return { lat: Number(th.lat.toFixed(6)), lon: Number(th.lon.toFixed(6)), source: 'url' };
+            if (Math.abs(rawA) <= 90 && Math.abs(rawB) <= 180) return { lat: Number(rawA.toFixed(6)), lon: Number(rawB.toFixed(6)), source: 'url' };
+        }
+
+        const fromEquip = parseCoordsFromEquipString(s);
+        if (fromEquip) return { lat: Number(fromEquip.lat.toFixed(6)), lon: Number(fromEquip.lon.toFixed(6)), source: 'coord' };
+
+        const spacePair = s.match(/(?:^|[^\d.])(-?\d{1,3}\.\d{3,})\s*(?:[,;/|\s]+)\s*\+?(-?\d{1,3}\.\d{3,})(?:$|[^\d.])/);
+        if (spacePair) {
+            const rawA = parseFloat(spacePair[1]), rawB = parseFloat(spacePair[2]);
+            const th = normalizeThaiLatLon(rawA, rawB);
+            if (th) return { lat: Number(th.lat.toFixed(6)), lon: Number(th.lon.toFixed(6)), source: 'coord' };
+            if (Math.abs(rawA) <= 90 && Math.abs(rawB) <= 180) return { lat: Number(rawA.toFixed(6)), lon: Number(rawB.toFixed(6)), source: 'coord' };
+        }
+        return null;
+    }
+
+    async function parseOrResolveScadaMapCoordInput(rawInput, customResolverFn = null) {
+        const raw = String(rawInput || '').trim();
+        if (!raw) return null;
+        const direct = parseScadaMapCoordDirect(raw);
+        if (direct) return { ok: true, ...direct, convertedFromLink: /^https?:\/\/|maps\.|goo\.gl/i.test(raw) || direct.source === 'url' };
+
+        const shortM = raw.match(/(?:https?:\/\/)?(?:maps\.app\.goo\.gl|goo\.gl\/maps|g\.co\/kgs)\/[A-Za-z0-9_-]+(?:\?[^\s"']*)?/i)
+            || raw.match(/https?:\/\/(?:www\.)?google\.[a-z.]+\/maps[^\s"']*/i);
+        if (!shortM) return null;
+        const linkUrl = /^https?:\/\//i.test(shortM[0]) ? shortM[0] : `https://${shortM[0]}`;
+
+        if (typeof customResolverFn === 'function') {
+            const customRes = await customResolverFn(linkUrl);
+            if (customRes?.lat != null && customRes?.lon != null) {
+                return { ok: true, lat: Number(Number(customRes.lat).toFixed(6)), lon: Number(Number(customRes.lon).toFixed(6)), source: 'resolved', convertedFromLink: true };
+            }
+            const parsedCustom = typeof customRes === 'string' ? parseScadaMapCoordDirect(customRes) : null;
+            if (parsedCustom) return { ok: true, ...parsedCustom, convertedFromLink: true };
+        }
+
+        if (typeof fetch === 'function') {
+            try {
+                const apiRes = await fetch(`/api/resolve-map-url?url=${encodeURIComponent(linkUrl)}`);
+                if (apiRes.ok) {
+                    const data = await apiRes.json();
+                    const fromResolved = parseScadaMapCoordDirect(data?.resolvedUrl || data?.finalUrl || '') || parseScadaMapCoordDirect(data?.html || '');
+                    if (fromResolved) return { ok: true, ...fromResolved, convertedFromLink: true };
+                }
+            } catch (e) {}
+        }
+
+        if (typeof Core?.resolveGoogleShortLinkUniversal === 'function') {
+            try {
+                const uni = await Core.resolveGoogleShortLinkUniversal(linkUrl);
+                if (uni?.lat != null && uni?.lon != null) {
+                    const norm = normalizeThaiLatLon(uni.lat, uni.lon) || { lat: Number(uni.lat), lon: Number(uni.lon) };
+                    return { ok: true, lat: Number(norm.lat.toFixed(6)), lon: Number(norm.lon.toFixed(6)), source: 'resolved', convertedFromLink: true };
+                }
+            } catch (e) {}
+        }
+        return null;
+    }
+
+    function setScadaCoordSearchStatusUI(text, tone = 'ok') {
+        const el = document.getElementById('scadaCoordSearchStatus');
+        if (!el) return;
+        if (!text) {
+            el.textContent = '';
+            el.classList.add('hidden');
+            return;
+        }
+        el.textContent = text;
+        el.classList.remove('hidden');
+        el.className = tone === 'err'
+            ? 'text-[10.5px] font-bold px-2 py-0.5 rounded-lg bg-rose-950/90 border border-rose-400/60 text-rose-200 tabular-nums'
+            : (tone === 'wait'
+                ? 'text-[10.5px] font-bold px-2 py-0.5 rounded-lg bg-amber-950/90 border border-amber-400/60 text-amber-200 tabular-nums'
+                : 'text-[10.5px] font-bold px-2 py-0.5 rounded-lg bg-emerald-950/90 border border-emerald-400/60 text-emerald-200 tabular-nums');
+    }
+
+    function clearScadaMapCoordSearch(keepInputText = false) {
+        if (!keepInputText) scadaCoordSearchReqSeq++;
+        if (scadaCoordSearchMarker && leafletMap) {
+            try { leafletMap.removeLayer(scadaCoordSearchMarker); } catch (e) {}
+        }
+        scadaCoordSearchMarker = null;
+        if (!keepInputText) {
+            const inp = document.getElementById('scadaMapCoordSearchInput');
+            if (inp) inp.value = '';
+            document.getElementById('btnScadaCoordSearchClear')?.classList.add('hidden');
+            setScadaCoordSearchStatusUI('');
+        }
+    }
+
+    async function copyScadaSearchedCoord(lat, lon) {
+        const coordTxt = `${Number(lat).toFixed(6)}, ${Number(lon).toFixed(6)}`;
+        try {
+            if (navigator.clipboard?.writeText) await navigator.clipboard.writeText(coordTxt);
+            showToast(`📋 คัดลอกพิกัด ${coordTxt} แล้ว`);
+        } catch (e) {
+            showToast(`📍 พิกัด: ${coordTxt}`);
+        }
+    }
+
+    function openEquipPinModalFromCoordSearch(lat, lon) {
+        if (isAnyEditModeActive()) {
+            if (scadaSettings.drawActive) toggleScadaDrawMode(false);
+            if (moveState.active) toggleScadaWireMoveMode(false);
+            if (pinMoveState.active) toggleScadaPinMoveMode(false);
+            if (cutDdeState.active) toggleScadaCutDdeMode(false);
+        }
+        leafletMap?.closePopup();
+        openEquipPinModal(null, Number(lat), Number(lon));
+    }
+
+    async function searchCoordOnScadaMap(rawOverride = null, customResolverFn = null) {
+        const reqSeq = ++scadaCoordSearchReqSeq;
+        const inp = document.getElementById('scadaMapCoordSearchInput');
+        const raw = String(rawOverride != null ? rawOverride : (inp?.value || '')).trim();
+        document.getElementById('btnScadaCoordSearchClear')?.classList.toggle('hidden', !raw);
+        if (!raw) {
+            setScadaCoordSearchStatusUI('⚠️ กรุณาวางพิกัด หรือลิงก์ Google Maps', 'err');
+            inp?.focus();
+            return null;
+        }
+        const looksLikeShortLink = (typeof customResolverFn === 'function' || /(?:maps\.app\.goo\.gl|goo\.gl\/maps|g\.co\/kgs)/i.test(raw)) && !parseScadaMapCoordDirect(raw);
+        const goBtn = document.getElementById('btnScadaCoordSearchGo');
+        if (looksLikeShortLink) {
+            setScadaCoordSearchStatusUI('⏳ กำลังแปลงลิงก์แผนที่เป็นพิกัด...', 'wait');
+            if (goBtn) { goBtn.disabled = true; goBtn.textContent = '⏳ แปลงลิงก์...'; }
+        }
+        let parsed = null;
+        try {
+            parsed = await parseOrResolveScadaMapCoordInput(raw, customResolverFn);
+        } finally {
+            if (reqSeq === scadaCoordSearchReqSeq && goBtn) {
+                goBtn.disabled = false;
+                goBtn.textContent = '🔍 ไปที่พิกัด / แปลงลิงก์';
+            }
+        }
+        if (reqSeq !== scadaCoordSearchReqSeq) return null;
+        if (!parsed || !Number.isFinite(parsed.lat) || !Number.isFinite(parsed.lon)) {
+            setScadaCoordSearchStatusUI('❌ ไม่พบพิกัดในข้อความ/ลิงก์นี้', 'err');
+            showToast('⚠️ ไม่สามารถแปลงพิกัดได้ กรุณาตรวจสอบรูปแบบพิกัดหรือลิงก์แผนที่');
+            return null;
+        }
+
+        const formatted = `${parsed.lat.toFixed(6)}, ${parsed.lon.toFixed(6)}`;
+        if (inp) {
+            inp.title = parsed.convertedFromLink ? `แปลงจากลิงก์: ${raw}` : formatted;
+            inp.value = formatted;
+        }
+        document.getElementById('btnScadaCoordSearchClear')?.classList.remove('hidden');
+        setScadaCoordSearchStatusUI(parsed.convertedFromLink ? `✅ แปลงลิงก์: ${formatted}` : `📍 พิกัด: ${formatted}`, 'ok');
+
+        if (!leafletMap) initLabeledLeafletMap();
+        if (leafletMap && typeof L !== 'undefined') {
+            clearScadaMapCoordSearch(true);
+            const targetZoom = Math.max(leafletMap.getZoom?.() || 15, 17);
+            leafletMap.invalidateSize?.({ pan: false, animate: false });
+            leafletMap.setView([parsed.lat, parsed.lon], targetZoom, { animate: true });
+            const canAddPin = canCurrentUserEditScada() && !simState.active;
+            const popHtml = `<div style="font-family:'Prompt',sans-serif;min-width:215px;" class="space-y-1.5 text-xs">` +
+                `<div class="font-extrabold text-emerald-800 flex items-center justify-between gap-1"><span>🎯 พิกัดที่ค้นหา${parsed.convertedFromLink ? ' (แปลงจากลิงก์)' : ''}</span></div>` +
+                `<div class="px-2 py-1.5 rounded-lg bg-slate-900 text-emerald-300 font-mono font-extrabold text-[11.5px] text-center select-all">${escapeHtmlStr(formatted)}</div>` +
+                `<div class="grid grid-cols-2 gap-1 pt-0.5">` +
+                (canAddPin ? `<button type="button" onclick="openEquipPinModalFromCoordSearch(${parsed.lat}, ${parsed.lon})" class="col-span-2 bg-teal-600 hover:bg-teal-700 text-white py-1.5 px-2 rounded-lg font-extrabold text-[10.5px] shadow-sm">➕ ปักหมุดอุปกรณ์จุดนี้</button>` : '') +
+                `<button type="button" onclick="copyScadaSearchedCoord(${parsed.lat}, ${parsed.lon})" class="bg-indigo-50 hover:bg-indigo-100 text-indigo-800 border border-indigo-200 py-1 px-2 rounded-lg font-bold text-[10px]">📋 คัดลอกพิกัด</button>` +
+                `<button type="button" onclick="clearScadaMapCoordSearch(false)" class="bg-rose-50 hover:bg-rose-100 text-rose-700 border border-rose-200 py-1 px-2 rounded-lg font-bold text-[10px]">✖ ล้างหมุดค้นหา</button>` +
+                `</div></div>`;
+            const targetIcon = L.divIcon({
+                className: '',
+                html: `<div style="position:relative;width:32px;height:32px;display:flex;align-items:center;justify-content:center;"><div style="position:absolute;inset:0;border-radius:9999px;border:2.5px dashed #10b981;background:rgba(16,185,129,0.18);animation:scadaPinSelectPulse 1.3s infinite ease-in-out;"></div><div style="width:16px;height:16px;border-radius:9999px;background:#e11d48;border:2.5px solid #ffffff;box-shadow:0 2px 8px rgba(0,0,0,0.5);"></div></div>`,
+                iconSize: [32, 32],
+                iconAnchor: [16, 16],
+                popupAnchor: [0, -14]
+            });
+            scadaCoordSearchMarker = L.marker([parsed.lat, parsed.lon], { icon: targetIcon, zIndexOffset: 1200 })
+                .addTo(leafletMap)
+                .bindPopup(popHtml, { maxWidth: 280, autoPanPaddingTopLeft: [16, 65] });
+            scadaCoordSearchMarker.openPopup();
+        }
+        return parsed;
+    }
+
+    function onScadaMapCoordSearchKeyDown(ev) {
+        if (!ev) return;
+        if (ev.key === 'Enter' && !ev.isComposing) {
+            ev.preventDefault();
+            searchCoordOnScadaMap();
+        } else if (ev.key === 'Escape') {
+            ev.preventDefault();
+            clearScadaMapCoordSearch(false);
+        }
+    }
+
+    function onScadaMapCoordSearchPaste() {
+        setTimeout(() => {
+            const val = String(document.getElementById('scadaMapCoordSearchInput')?.value || '').trim();
+            document.getElementById('btnScadaCoordSearchClear')?.classList.toggle('hidden', !val);
+            if (!val) return;
+            if (/^https?:\/\/|maps\.app\.goo\.gl|goo\.gl\/maps|google\.[a-z.]+\/maps/i.test(val) || parseScadaMapCoordDirect(val)) {
+                searchCoordOnScadaMap(val);
+            }
+        }, 45);
+    }
+
     function openEquipPinModal(pinId = null, presetLat = null, presetLon = null) {
-        if ((scadaSettings.drawActive || moveState.active || pinMoveState.active) && !pinId && presetLat != null) {
+        if ((scadaSettings.drawActive || moveState.active || pinMoveState.active || cutDdeState.active) && !pinId && presetLat != null) {
             clearTempLongPressMarker();
             return showToast('⚠️ กรุณากดปุ่ม "✅ เสร็จสิ้น" ออกจากโหมดแก้ไขผังก่อนปักหมุดใหม่');
         }
@@ -3090,18 +3532,25 @@
         const isTap = isPinTTap(target, labeledPlaces);
         const msg = isTap
             ? `ต้องการลบหมุดแทปสาย "${target.name}" (${targetGrp}) ใช่หรือไม่?\n(ระบบจะเชื่อมเส้นสายไฟหลักเข้าหากันคืนให้อัตโนมัติ)`
-            : `ต้องการลบอุปกรณ์ "${target.name}" (${targetGrp}) ออกจากแผนที่ใช่หรือไม่?`;
+            : `ต้องการลบอุปกรณ์ "${target.name}" (${targetGrp}) ออกจากแผนที่ใช่หรือไม่?\n(เส้นสายไฟที่เชื่อมต่ออยู่จะถูกต่อกลับเข้าหากันอัตโนมัติ สายไม่หาย)`;
 
         showCustomConfirm(msg, async function () {
             if (scadaSettings.drawActive) toggleScadaDrawMode(false);
+            if (cutDdeState.active) toggleScadaCutDdeMode(false);
             moveState.selectedRef = null;
             currentlyOpenEdgePopup = null;
             if (pinMoveState.selectedPinId === placeId) { pinMoveState.selectedPinId = null; renderSelectedPinRing(); updatePinMoveToolbarUI(); }
             if (currentlyOpenPopupPinId === placeId) currentlyOpenPopupPinId = null;
             leafletMap?.closePopup();
-            recordPinDeletionAuditLog(target, actionSourceNote);
+            const auditEntry = recordPinDeletionAuditLog(target, actionSourceNote);
             const prevUpdById = new Map(labeledPlaces.filter(Boolean).map(p => [p.id, p.updatedAt || '']));
             const healedCount = healTTapConnectionsInList(labeledPlaces, placeId);
+            const cleanPlaceId = sanitizeEquipPinId(placeId);
+            const createdRepTap = labeledPlaces.find(p => p && p._healedFromPinId && sanitizeEquipPinId(p._healedFromPinId) === cleanPlaceId);
+            if (auditEntry && createdRepTap) {
+                auditEntry.healedReplacementTapId = createdRepTap.id;
+                safeLocalStorageSet(STORAGE_KEY_DELETED_AUDIT_LOGS, JSON.stringify(deletedEquipAuditLogs));
+            }
             const touchedGroups = new Set([targetGrp]);
             labeledPlaces.forEach(p => {
                 if (p && p.id !== placeId && prevUpdById.get(p.id) !== (p.updatedAt || '')) {
@@ -3113,6 +3562,17 @@
             deletedLabeledGroupMap[placeId] = targetGrp;
             if (Core?.ramIndex?.delPinsObj) Core.ramIndex.delPinsObj[placeId] = delIso;
             labeledPlaces = labeledPlaces.filter(p => p.id !== placeId);
+            const autoFuseRes = window.PeaGridOpsCore?.syncAutoMainlineFusesForPins?.(labeledPlaces);
+            if (autoFuseRes?.updatedPinIds?.length) {
+                const shiftedIds = new Set(autoFuseRes.updatedPinIds.map(String));
+                labeledPlaces.forEach(p => {
+                    if (p?.id && shiftedIds.has(String(p.id))) {
+                        p.updatedAt = nextPinUpdatedIso(p, 120);
+                        touchedGroups.add(getPinOwnerGroup(p));
+                    }
+                });
+            }
+            scadaDataRevision++;
             if (activeMapNav?.placeId === placeId) stopLabeledPlaceNavigation(true);
             if (closeEditModalAfter) closeEquipPinModal();
 
@@ -3120,7 +3580,7 @@
             renderLabeledPlacesList(true);
             scheduleUnifiedScadaRefresh();
             restoreMapFloatingUiIfNoPopup();
-            showToast(healedCount > 0 ? '🔗 ลบจุด T-Tap และเชื่อมเส้นสายไฟหลักคืนเรียบร้อยแล้ว!' : `🗑️ ลบหมุด "${target.name}" เรียบร้อยแล้ว`);
+            showToast(healedCount > 0 ? (isTap ? '🔗 ลบจุด T-Tap และเชื่อมเส้นสายไฟหลักคืนเรียบร้อยแล้ว!' : `🔗 ลบหมุด "${target.name}" และต่อสายไฟกลับเข้าหากันเรียบร้อยแล้ว!`) : `🗑️ ลบหมุด "${target.name}" เรียบร้อยแล้ว`);
         }, '🗑️ ยืนยันการลบหมุดอุปกรณ์ไฟฟ้า');
     }
 
@@ -3300,7 +3760,7 @@
         const cSt = findCol(/สถานะสวิตช์|\bswitch[_\s]*state\b/i), cLoto = findCol(/ป้ายล็อก|\bloto\b/i);
         const cDue = findCol(/วันที่กำหนด|due\s*date/i), cDueColor = findCol(/สีเมื่อครบกำหนด|สีแจ้งเตือน|due\s*color/i);
         const cGrp = findCol(/กลุ่มสังกัด|สังกัด|owner\s*group|^group$/i);
-        const explicitScadaTypes = ['TAP', 'TR', 'VS', 'VSC', 'S', 'DF', 'RC', 'VB', 'GEN'];
+        const explicitScadaTypes = ['TAP', 'TR', 'VS', 'VSC', 'S', 'DDE', 'DF', 'CB', 'RC', 'VB', 'GEN'];
         const out = [];
 
         for (let i = hasHdr ? 1 : 0; i < rows2D.length; i++) {
@@ -3314,7 +3774,7 @@
             if (!pair) pair = parseCoordsFromEquipString(joinedLine);
             if (!pair) continue;
 
-            const pinColor = parseImportedColorKey(cColor !== -1 ? cols[cColor] : '');
+            const rawColorCell = cColor !== -1 ? String(cols[cColor] || '').trim() : '';
             const dueDate = parseImportedDueDate(cDue !== -1 ? cols[cDue] : '');
             const dueColor = dueDate
                 ? ((cDueColor !== -1 && cols[cDueColor] && cols[cDueColor] !== '-') ? parseImportedColorKey(cols[cDueColor]) : 'red')
@@ -3328,7 +3788,8 @@
             }
             if (isCorruptedBinaryOrPdfPinText(name) || isCorruptedBinaryOrPdfPinText(note) || name.length > 260) continue;
             const rawT = cType !== -1 ? String(cols[cType] || '').trim().toUpperCase() : '';
-            const normT = rawT === 'CB' ? 'RC' : rawT;
+            const inferredDde = (!rawT && inferScadaEquipTypeFromText(`${name} ${note}`, false, '') === 'DDE') ? 'DDE' : '';
+            const normT = rawT || inferredDde;
             const scIdVal = (cScadaId !== -1 && cols[cScadaId] !== '-') ? cols[cScadaId] : '';
             const fdVal = (cFd !== -1 && cols[cFd] !== '-') ? cols[cFd].toUpperCase() : '';
             const phVal = (cPh !== -1 && cols[cPh] && cols[cPh] !== '-') ? normPhaseCodeScada(cols[cPh]) : 'ABC';
@@ -3338,10 +3799,12 @@
             const isExplicitPin = normT === 'PIN';
             const hasScadaT = explicitScadaTypes.includes(normT) || Boolean(scIdVal || fdVal || lotoVal || phVal !== 'ABC');
             const effT = explicitScadaTypes.includes(normT) ? normT : (isExplicitPin ? 'PIN' : 'VS');
+            const pinColor = (rawColorCell && rawColorCell !== '-') ? parseImportedColorKey(rawColorCell) : (effT === 'DDE' ? 'red' : 'green');
+            const effSt = resolveScadaNodeConductingState(effT, stVal);
             out.push({
                 rawId: '', name, note, pinColor, dueDate, dueColor, lat: pair.lat, lon: pair.lon,
                 ownerGroup: (cGrp !== -1 && normScadaGrpRaw(cols[cGrp])) ? normScadaGrp(cols[cGrp]) : undefined,
-                ...(hasScadaT ? { scadaNode: { t: effT, st: isSwitchableScadaType(effT) ? stVal : 'C', col: PIN_KEY_TO_HEX[pinColor] || '#10b981', ...(scIdVal ? { id: scIdVal } : {}), ...(fdVal ? { fd: fdVal } : {}), ...(phVal !== 'ABC' ? { ph: phVal } : {}), ...(lotoVal ? { loto: lotoVal } : {}) }, ...(effT === 'TAP' ? { isTTap: true } : {}) } : {})
+                ...(hasScadaT ? { scadaNode: { t: effT, st: effSt, col: PIN_KEY_TO_HEX[pinColor] || '#10b981', ...(effT === 'DDE' ? { normSt: 'O' } : {}), ...(scIdVal ? { id: scIdVal } : {}), ...(fdVal ? { fd: fdVal } : {}), ...(phVal !== 'ABC' ? { ph: phVal } : {}), ...(lotoVal ? { loto: lotoVal } : {}) }, ...(effT === 'TAP' ? { isTTap: true } : {}) } : {})
             });
         }
         return out;
@@ -3824,7 +4287,7 @@
     // ========================================================================
     // 8. แผนที่ Leaflet, อัปเดตหมุดเฉพาะจุดไม่รื้อ DOM, คงตำแหน่งเลื่อน Popup & Smart LOD รายสาขา
     // ========================================================================
-    function isAnyEditModeActive() { return Boolean(scadaSettings.drawActive || moveState.active || pinMoveState.active); }
+    function isAnyEditModeActive() { return Boolean(scadaSettings.drawActive || moveState.active || pinMoveState.active || cutDdeState.active); }
     let isPreservingMapAnchor = false;
 
     function preserveMapScreenAnchorAcrossLayout(anchorPinId, layoutMutatorFn) {
@@ -4005,8 +4468,8 @@
             return { mount: true, hiddenByLod: false };
         }
         const isTap = isPinTTap(pin, labeledPlaces);
-        const eqType = pin.scadaNode?.t || (isTap ? 'TAP' : 'PIN'), st = pin.scadaNode?.st || 'C';
-        if (['RC', 'CB', 'VB', 'VS', 'VSC', 'S', 'GEN'].includes(eqType) || st === 'F') return { mount: true, hiddenByLod: false };
+        const eqType = pin.scadaNode?.t || (isTap ? 'TAP' : 'PIN'), st = resolveScadaNodeConductingState(eqType, pin.scadaNode?.st);
+        if (['RC', 'CB', 'VB', 'VS', 'VSC', 'S', 'DDE', 'GEN'].includes(eqType) || st === 'F') return { mount: true, hiddenByLod: false };
         const hasBranchBackbone = cachedTopology?.backboneCountByBranch
             ? (cachedTopology.backboneCountByBranch.get(getPinOwnerGroup(pin)) || 0) > 0
             : Boolean(Core?.ramIndex?.hasBackboneSwitches);
@@ -4093,7 +4556,7 @@
                     applyMountDecision(entry, true);
                     return;
                 }
-                if (['VB', 'VS', 'VSC', 'S'].includes(eqType)) {
+                if (['VB', 'VS', 'VSC', 'S', 'DDE'].includes(eqType)) {
                     pendingSwitchCandidates.push(entry);
                     return;
                 }
@@ -4102,10 +4565,10 @@
         });
 
         if (useHighAltSwitchGrid && pendingSwitchCandidates.length > 0) {
-            // ให้สวิตช์ปลดแบ่งเขต (N.O. / st === 'O') ได้สิทธิ์แสดงในช่องกริดมุมสูงก่อนสวิตช์สับปกติ
+            // ให้สวิตช์ปลดแบ่งเขต (N.O. / DDE / st === 'O') ได้สิทธิ์แสดงในช่องกริดมุมสูงก่อนสวิตช์สับปกติ
             pendingSwitchCandidates.sort((a, b) => {
-                const aOpen = (a.place?.scadaNode?.st === 'O') ? 1 : 0;
-                const bOpen = (b.place?.scadaNode?.st === 'O') ? 1 : 0;
+                const aOpen = (resolveScadaNodeConductingState(a.place?.scadaNode?.t, a.place?.scadaNode?.st) === 'O') ? 1 : 0;
+                const bOpen = (resolveScadaNodeConductingState(b.place?.scadaNode?.t, b.place?.scadaNode?.st) === 'O') ? 1 : 0;
                 return bOpen - aOpen;
             });
             for (let i = 0; i < pendingSwitchCandidates.length; i++) {
@@ -4773,17 +5236,21 @@
             validStarts.forEach(id => {
                 const p = pinById.get(id); if (!p) return;
                 const eqT = p.scadaNode?.t || 'PIN';
-                const st = isSwitchableScadaType(eqT) && (p.scadaNode?.st === 'O' || p.scadaNode?.st === 'F') ? p.scadaNode.st : 'C';
+                if (isAlwaysOpenScadaBoundaryType(eqT)) return;
+                const st = resolveScadaNodeConductingState(eqT, p.scadaNode?.st);
                 if (!crossOpen && !isBreakerType(eqT) && st !== 'C') return;
                 bVis.add(id); bQ.push({ id, dist: 0 });
             });
             for (let h = 0; h < bQ.length; h++) {
                 const { id, dist } = bQ[h], p = pinById.get(id); if (!p) continue;
                 const eqT = p.scadaNode?.t || 'PIN';
-                const st = isSwitchableScadaType(eqT) && (p.scadaNode?.st === 'O' || p.scadaNode?.st === 'F') ? p.scadaNode.st : 'C';
+                if (isAlwaysOpenScadaBoundaryType(eqT)) continue;
+                const st = resolveScadaNodeConductingState(eqT, p.scadaNode?.st);
                 if (isBreakerType(eqT)) { foundBrks.push({ id, st, fd: normFd(p.scadaNode?.fd), dist }); continue; }
                 if (!crossOpen && st !== 'C') continue;
                 (undirAdj.get(id) || []).forEach(({ neighborId, lineObj }) => {
+                    const nbPin = pinById.get(neighborId);
+                    if (isAlwaysOpenScadaBoundaryType(nbPin?.scadaNode?.t)) return;
                     if (!lineObj.off && !bVis.has(neighborId)) { bVis.add(neighborId); bQ.push({ id: neighborId, dist: dist + 1 }); }
                 });
             }
@@ -4814,7 +5281,8 @@
         for (let head = 0; head < queue.length; head++) {
             const curId = queue[head], curPin = pinById.get(curId); if (!curPin) continue;
             const eqT = curPin.scadaNode?.t || 'PIN';
-            const st = isSwitchableScadaType(eqT) && (curPin.scadaNode?.st === 'O' || curPin.scadaNode?.st === 'F') ? curPin.scadaNode.st : 'C';
+            if (isAlwaysOpenScadaBoundaryType(eqT)) continue;
+            const st = resolveScadaNodeConductingState(eqT, curPin.scadaNode?.st);
             const isBrk = isBreakerType(eqT);
             if (isBrk && curId !== allowedBrkId && !startSet.has(curId)) continue;
             if (!crossOpen && st !== 'C' && !(isSingleDirectEdit && isBrk && startSet.has(curId))) continue;
@@ -4833,6 +5301,7 @@
                     }
                     touchedEdges++;
                 }
+                if (isAlwaysOpenScadaBoundaryType(nb.scadaNode?.t)) return;
                 if (isBreakerType(nb.scadaNode?.t) && neighborId !== allowedBrkId && !startSet.has(neighborId)) return;
                 if (!visited.has(neighborId)) { visited.add(neighborId); queue.push(neighborId); }
             });
@@ -4911,9 +5380,6 @@
             return lastFastTopoResult;
         }
         const pins = isDefaultScope ? labeledPlaces.filter(canCurrentUserSeeEquipPin) : pinsInput;
-        if (!isDefaultScope && lastFastTopoResult && lastFastTopoPinsRef === pins && lastFastTopoRev === scadaDataRevision && lastFastTopoDateIso === todayIso) {
-            return lastFastTopoResult;
-        }
         const memoSig = buildTopologyMemoSig(pins);
         if (topoMemoMap.has(memoSig)) {
             const hit = topoMemoMap.get(memoSig);
@@ -4983,8 +5449,8 @@
         pins.forEach(p => {
             const pGrp = getPinOwnerGroup(p);
             const eqType = p?.scadaNode?.t || (isPinTTap(p, pins) ? 'TAP' : 'PIN');
-            const st = isSwitchableScadaType(eqType) ? ((p?.scadaNode?.st === 'O' || p?.scadaNode?.st === 'F') ? p.scadaNode.st : 'C') : 'C';
-            if (['RC', 'CB', 'VB', 'VS', 'VSC', 'S', 'GEN'].includes(eqType)) {
+            const st = resolveScadaNodeConductingState(eqType, p?.scadaNode?.st);
+            if (['RC', 'CB', 'VB', 'VS', 'VSC', 'S', 'DDE', 'GEN'].includes(eqType)) {
                 backboneCountByBranch.set(pGrp, (backboneCountByBranch.get(pGrp) || 0) + 1);
             }
             rawNodes.set(p.id, { pin: p, ownerGroup: pGrp, eqType, st, conductingMap: new Map(), terminalMap: new Map(), genConductingMap: new Map(), physMap: new Map() });
@@ -5210,7 +5676,7 @@
 
     function buildUnifiedNodeIcon(pin, nState) {
         const nd = pin?.scadaNode || {}, eqType = nState?.eqType || nd.t || (isPinTTap(pin, labeledPlaces) ? 'TAP' : 'PIN');
-        const st = nState?.st || (isSwitchableScadaType(eqType) && (nd.st === 'O' || nd.st === 'F') ? nd.st : 'C');
+        const st = nState?.st || resolveScadaNodeConductingState(eqType, nd.st);
         const ownCol = getPinEffectiveDisplayHex(pin);
         const lotoBadge = isPinLotoLocked(pin) ? `<div class="scada-loto-badge" title="🔒 ป้ายล็อกห้ามสับ: ${escapeHtmlStr(nd.loto)}">🔒</div>` : '';
         const warnDot = nd.lk ? `<div class="scada-warn-dot" title="${escapeHtmlStr(nd.lk)}">!</div>` : '';
@@ -5239,8 +5705,21 @@
         const brd = isEn ? '2px solid #ffffff' : (isFaultSt ? '2.5px solid #ef4444' : (hasSb ? `3px solid ${pCol}` : '2.5px solid #334155'));
         const fg = isEn ? '#ffffff' : (isFaultSt ? '#dc2626' : (hasSb ? '#0f172a' : '#334155'));
         const shd = txRingCss || (sCol && (isEn || hasSb) ? `box-shadow:0 0 0 2.5px ${sCol},0 2px 6px rgba(0,0,0,0.45);` : '');
-        const wCls = (isEn || hasSb || isFaultSt) ? '' : 'scada-deenergized-pin';
+        const wCls = (isEn || hasSb || isFaultSt || eqType === 'DDE') ? '' : 'scada-deenergized-pin';
 
+        if (eqType === 'DDE') {
+            const leftStroke = hasSb ? (normHex(nState?.terminalSources?.[0]?.wireColor) || pCol) : '#64748b';
+            const rightStroke = nState?.isTieTwoSources ? (normHex(sCol) || '#f59e0b') : '#94a3b8';
+            const ddeBorder = nState?.isTieTwoSources ? '2.5px solid #e11d48' : (hasSb ? `2.5px solid ${leftStroke}` : '2.5px solid #475569');
+            const ddeTag = `<div style="position:absolute;bottom:-9px;left:50%;transform:translateX(-50%);background:#e11d48;color:#fff;font-size:7.5px;font-weight:900;line-height:1;padding:1px 4px;border-radius:4px;border:1px solid #fff;letter-spacing:0.03em;box-shadow:0 1px 4px rgba(0,0,0,0.45);pointer-events:none;">DDE</div>`;
+            return L.divIcon({
+                className: wCls,
+                html: `<div class="scada-sym-dde-wrap"><div class="scada-sym-dde" style="background:#ffffff;border:${ddeBorder};${shd}"><svg width="26" height="14" viewBox="0 0 30 16"><path d="M1.5 8 H10.5 M10.5 2.5 V13.5" fill="none" stroke="${leftStroke}" stroke-width="2.8" stroke-linecap="round"/><line x1="15" y1="2" x2="15" y2="14" stroke="#e11d48" stroke-width="1.3" stroke-dasharray="2,2"/><path d="M19.5 2.5 V13.5 M19.5 8 H28.5" fill="none" stroke="${rightStroke}" stroke-width="2.8" stroke-linecap="round"/></svg></div>${ddeTag}${lotoBadge}${warnDot}${tieBadge}</div>`,
+                iconSize: [34, 24],
+                iconAnchor: [17, 12],
+                popupAnchor: [0, -14]
+            });
+        }
         if (eqType === 'TAP') return L.divIcon({ className: wCls, html: `<div class="scada-sym-tap-wrap"><div class="scada-sym-tap-dot" style="background:${bg};border:${isEn ? '2px solid #fff' : (isFaultSt ? '2px solid #ef4444' : (hasSb ? `2px solid ${pCol}` : '2px solid #334155'))};${shd}"></div>${lotoBadge}${warnDot}${tieBadge}</div>`, iconSize: [24, 24], iconAnchor: [12, 12], popupAnchor: [0, -10] });
         if (eqType === 'S') return L.divIcon({ className: wCls, html: `<div class="scada-sym-knife-wrap"><div class="scada-sym-knife" style="background:${bg};border:${brd};${shd}"><svg width="24" height="13" viewBox="0 0 28 16"><path d="${st === 'C' ? 'M2 10 H26' : 'M2 12 H9.5 L16.5 3.5 M19 12 H26'}" fill="none" stroke="${fg}" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round"/><circle cx="9.5" cy="${st === 'C' ? 10 : 12}" r="1.7" fill="${fg}"/><circle cx="18.5" cy="${st === 'C' ? 10 : 12}" r="1.7" fill="${fg}"/></svg></div>${lotoBadge}${warnDot}${tieBadge}</div>`, iconSize: [32, 22], iconAnchor: [16, 11], popupAnchor: [0, -13] });
 
@@ -5254,12 +5733,20 @@
     }
 
     function buildUnifiedTooltipHtml(pin, nState) {
-        const nd = pin?.scadaNode || {}, eqType = nState?.eqType || nd.t || 'PIN', st = nState?.st || nd.st || 'C';
+        const nd = pin?.scadaNode || {}, eqType = nState?.eqType || nd.t || 'PIN', st = nState?.st || resolveScadaNodeConductingState(eqType, nd.st);
         const pubNodeId = getPublicEquipNodeIdScada(pin, labeledPlaces);
         const nodePh = normPhaseCodeScada(nd.ph);
         const phSuffix = nodePh !== 'ABC' ? ` [${getScadaPhaseMeta(nodePh).pillText}]` : '';
-        const sym = { CB: '■', RC: '■', VB: '▣', VS: '◆', VSC: st === 'O' ? '○' : '●', S: '_/&nbsp;&nbsp;_', DF: '&amp;', TR: '☋', GEN: 'Ⓖ', PIN: '⚡' }[eqType] || '⚡';
+        const sym = { CB: '■', RC: '■', VB: '▣', VS: '◆', VSC: st === 'O' ? '○' : '●', S: '_/&nbsp;&nbsp;_', DDE: '╣╠', DF: '&amp;', TR: '☋', GEN: 'Ⓖ', PIN: '⚡' }[eqType] || '⚡';
         const lotoPrefix = isPinLotoLocked(pin) ? '🔒[ห้ามสับ] ' : '';
+        if (eqType === 'DDE') {
+            const hasIdInName = pubNodeId && String(pin.name || '').toUpperCase().includes(String(pubNodeId).toUpperCase());
+            const idPart = (pubNodeId && !hasIdInName) ? ` [ID ${escapeHtmlStr(pubNodeId)}]` : '';
+            const ddeTail = nState?.isTieTwoSources
+                ? ' (ปลายสายชน 2 แหล่ง)'
+                : (nState?.hasStandbyPower ? ' (ปลายสายชนกัน)' : ' (ปลายสายชน • ไม่มีไฟ)');
+            return `${lotoPrefix}${sym} ${escapeHtmlStr(pin.name)}${idPart}${phSuffix}${ddeTail}`;
+        }
         if (nState?.isStandalonePin || (nState?.isUnmonitored && (eqType === 'PIN' || eqType === 'TR'))) return `${lotoPrefix}${sym} ${escapeHtmlStr(pin.name)}${pubNodeId ? ` [ID ${escapeHtmlStr(pubNodeId)}]` : ''}${phSuffix}`;
         if (nState?.isUnmonitored) return `${lotoPrefix}${sym} ${escapeHtmlStr(pin.name)}${pubNodeId ? ` [ID ${escapeHtmlStr(pubNodeId)}]` : ''}${phSuffix}${st === 'O' ? ' (ปลด)' : (st === 'F' ? (eqType === 'DF' ? ' (ฟิวส์ขาด)' : ' (ทริป/ชำรุด)') : '')}`;
         const genWarn = (!nState?.energized && nState?.genSources?.length) ? ` (⚠️ ระวังไฟย้อน GEN: ${escapeHtmlStr(nState.genSources[0].name)})` : '';
@@ -5889,24 +6376,36 @@
                     ? `R1=${edgeCbProf.r1} · X1=${edgeCbProf.x1} Ω/กม.`
                     : 'ยังไม่ได้ระบุ (ใช้ค่าประเมินอัตโนมัติ)';
                 const cableEditorHtml = `<div class="scada-edit-only p-1.5 rounded-xl bg-teal-50/70 border border-teal-200 space-y-1"><div class="flex items-center justify-between gap-1 text-[10px]"><span class="font-extrabold text-teal-950">📏 ขนาดสายไฟ 22kV / 115kV (Ω/กม.)</span><span class="font-mono font-bold text-teal-800 text-[9.5px]">${escapeHtmlStr(impSubText)}</span></div><div class="grid grid-cols-4 gap-1">${cable22BtnsHtml}</div><div class="pt-0.5 border-t border-teal-200/70"><div class="text-[9.5px] font-extrabold text-violet-900 mb-0.5">🗼 สายส่ง 115 kV (400 ตร.มม. / 380 ACSR / MCM)</div><div class="grid grid-cols-4 gap-1">${cable115BtnsHtml}</div></div>${cablePropagateBtn}</div>`;
-                return `<div style="font-family:'Prompt',sans-serif;min-width:265px;" class="space-y-1.5 text-xs"><div class="flex justify-between items-center gap-1"><span class="px-2 py-0.5 rounded font-extrabold text-white text-[10px]" style="background:${escapeHtmlStr(eState.energized ? eState.color : eState.savedColor)}">${escapeHtmlStr(headerCircuitTitle)}</span>${stBdg}</div><div class="font-bold text-slate-800">${escapeHtmlStr(fromPin.name)} ➔ ${escapeHtmlStr(toPin.name)}</div>${srcTxt}${genAlertHtml}<div class="text-[11px] text-slate-600 flex flex-wrap items-center justify-between gap-1 bg-slate-50 px-2 py-1 rounded-lg border border-slate-200"><span class="inline-flex items-center gap-1">${isUg ? '╍ UG.' : '⎯ OH'} ${edgeDisplaySpec ? `• <b>${escapeHtmlStr(edgeDisplaySpec)}</b>` : ''} ${buildScadaPhaseBadgeHtml(edgePhCode, true)}</span><span class="font-bold text-teal-800">📏 ท่อนนี้: ${escapeHtmlStr(distLabel)}</span></div>${buildEdgeRelayDistanceHtml(entry, eState, clickLLOpt)}${phaseEditorHtml}${cableEditorHtml}${flisrBtnHtml}${simEdgeHtml}<div class="scada-edit-only pt-1.5 border-t border-slate-200 grid grid-cols-2 gap-1"><button type="button" onclick="startInteractiveWireMove('${sFromId}', ${edgeIdx})" class="col-span-2 bg-gradient-to-r from-sky-600 to-cyan-600 text-white py-1.5 px-2 rounded-lg font-extrabold text-[10px]">✋ จับขยับ / ดัดแนวสายไฟเส้นนี้</button><button type="button" onclick="openScadaColorPaletteModal('edge', '${sFromId}', ${edgeIdx})" class="col-span-2 bg-gradient-to-r from-indigo-600 to-purple-600 text-white py-1.5 px-2 rounded-lg font-extrabold text-[10px]">🎨 เปลี่ยนสีสายไฟ (แยกจากสีหมุด)</button><button type="button" onclick="cycleScadaEdgeJumpLayer('${sFromId}', ${edgeIdx})" class="bg-teal-50 text-teal-800 border border-teal-200 py-1 px-2 rounded-lg font-bold text-[10px]">⌒ ชั้น: ${lMode}</button><button type="button" onclick="flipScadaEdgeJumpDir('${sFromId}', ${edgeIdx})" class="bg-teal-50 text-teal-800 border border-teal-200 py-1 px-2 rounded-lg font-bold text-[10px]">🔄 กลับโค้ง</button><button type="button" onclick="createTTapOnScadaEdge('${sFromId}', ${edgeIdx})" class="col-span-2 bg-indigo-50 text-indigo-700 border border-indigo-200 py-1 px-2 rounded-lg font-bold text-[10px]">✂️ แทปสาย (T-Tap) / แยกวงจรตรงนี้</button><button type="button" onclick="toggleScadaEdgePower('${sFromId}', ${edgeIdx})" class="bg-slate-100 text-slate-800 py-1 px-2 rounded-lg font-bold text-[10px]">${entry.off ? '⚡ ต่อสายคืน' : '🔌 จำลองปลดสาย'}</button><button type="button" onclick="toggleScadaEdgeUgStyle('${sFromId}', ${edgeIdx})" class="bg-sky-50 text-sky-800 py-1 px-2 rounded-lg font-bold text-[10px]">🔄 OH / UG.</button><button type="button" onclick="cycleScadaEdgeSide('${sFromId}', ${edgeIdx})" class="bg-emerald-50 text-emerald-800 py-1 px-2 rounded-lg font-bold text-[10px]">↔️ สลับฝั่งขนาน (${Math.abs(laneOffset) > 0.3 ? `${laneOffset.toFixed(1)}px` : 'กลาง'})</button><button type="button" onclick="straightenScadaEdge('${sFromId}', ${edgeIdx})" class="bg-amber-50 text-amber-800 py-1 px-2 rounded-lg font-bold text-[10px]">📐 เส้นตรง</button><button type="button" onclick="deleteScadaEdge('${sFromId}', ${edgeIdx})" class="col-span-2 bg-rose-50 text-rose-600 py-1 px-2 rounded-lg font-bold text-[10px]">🗑️ ลบเส้นสายไฟช่วงนี้</button></div></div>`;
+                return `<div style="font-family:'Prompt',sans-serif;min-width:265px;" class="space-y-1.5 text-xs"><div class="flex justify-between items-center gap-1"><span class="px-2 py-0.5 rounded font-extrabold text-white text-[10px]" style="background:${escapeHtmlStr(eState.energized ? eState.color : eState.savedColor)}">${escapeHtmlStr(headerCircuitTitle)}</span>${stBdg}</div><div class="font-bold text-slate-800">${escapeHtmlStr(fromPin.name)} ➔ ${escapeHtmlStr(toPin.name)}</div>${srcTxt}${genAlertHtml}<div class="text-[11px] text-slate-600 flex flex-wrap items-center justify-between gap-1 bg-slate-50 px-2 py-1 rounded-lg border border-slate-200"><span class="inline-flex items-center gap-1">${isUg ? '╍ UG.' : '⎯ OH'} ${edgeDisplaySpec ? `• <b>${escapeHtmlStr(edgeDisplaySpec)}</b>` : ''} ${buildScadaPhaseBadgeHtml(edgePhCode, true)}</span><span class="font-bold text-teal-800">📏 ท่อนนี้: ${escapeHtmlStr(distLabel)}</span></div>${buildEdgeRelayDistanceHtml(entry, eState, clickLLOpt)}${phaseEditorHtml}${cableEditorHtml}${flisrBtnHtml}${simEdgeHtml}<div class="scada-edit-only pt-1.5 border-t border-slate-200 grid grid-cols-2 gap-1"><button type="button" onclick="startInteractiveWireMove('${sFromId}', ${edgeIdx})" class="col-span-2 bg-gradient-to-r from-sky-600 to-cyan-600 text-white py-1.5 px-2 rounded-lg font-extrabold text-[10px]">✋ จับขยับ / ดัดแนวสายไฟเส้นนี้</button><button type="button" onclick="openScadaColorPaletteModal('edge', '${sFromId}', ${edgeIdx})" class="col-span-2 bg-gradient-to-r from-indigo-600 to-purple-600 text-white py-1.5 px-2 rounded-lg font-extrabold text-[10px]">🎨 เปลี่ยนสีสายไฟ (แยกจากสีหมุด)</button><button type="button" onclick="cycleScadaEdgeJumpLayer('${sFromId}', ${edgeIdx})" class="bg-teal-50 text-teal-800 border border-teal-200 py-1 px-2 rounded-lg font-bold text-[10px]">⌒ ชั้น: ${lMode}</button><button type="button" onclick="flipScadaEdgeJumpDir('${sFromId}', ${edgeIdx})" class="bg-teal-50 text-teal-800 border border-teal-200 py-1 px-2 rounded-lg font-bold text-[10px]">🔄 กลับโค้ง</button><button type="button" onclick="createTTapOnScadaEdge('${sFromId}', ${edgeIdx})" class="col-span-2 bg-indigo-50 text-indigo-700 border border-indigo-200 py-1 px-2 rounded-lg font-bold text-[10px]">✂️ แทปสาย (T-Tap) / แยกวงจรตรงนี้</button><button type="button" onclick="createDdeCutOnScadaEdge('${sFromId}', ${edgeIdx})" class="col-span-2 bg-rose-50 hover:bg-rose-100 text-rose-700 border border-rose-300 py-1.5 px-2 rounded-lg font-extrabold text-[10px]">✂️ ตัดกลางสายตรงนี้ (หมุด DDE ปลายสายชนกันไม่ต่อกัน)</button><button type="button" onclick="toggleScadaEdgePower('${sFromId}', ${edgeIdx})" class="bg-slate-100 text-slate-800 py-1 px-2 rounded-lg font-bold text-[10px]">${entry.off ? '⚡ ต่อสายคืน' : '🔌 จำลองปลดสาย'}</button><button type="button" onclick="toggleScadaEdgeUgStyle('${sFromId}', ${edgeIdx})" class="bg-sky-50 text-sky-800 py-1 px-2 rounded-lg font-bold text-[10px]">🔄 OH / UG.</button><button type="button" onclick="cycleScadaEdgeSide('${sFromId}', ${edgeIdx})" class="bg-emerald-50 text-emerald-800 py-1 px-2 rounded-lg font-bold text-[10px]">↔️ สลับฝั่งขนาน (${Math.abs(laneOffset) > 0.3 ? `${laneOffset.toFixed(1)}px` : 'กลาง'})</button><button type="button" onclick="straightenScadaEdge('${sFromId}', ${edgeIdx})" class="bg-amber-50 text-amber-800 py-1 px-2 rounded-lg font-bold text-[10px]">📐 เส้นตรง</button><button type="button" onclick="deleteScadaEdge('${sFromId}', ${edgeIdx})" class="col-span-2 bg-rose-50 text-rose-600 py-1 px-2 rounded-lg font-bold text-[10px]">🗑️ ลบเส้นสายไฟช่วงนี้</button></div></div>`;
             };
 
             const hit = L.polyline(finalLL, { ...rOpt, pane: 'scadaUnifiedLinesPane', color: '#000', weight: 18, opacity: 0, interactive: true }).addTo(unifiedLinesLayer);
             if (enableDesktopHover) {
                 hit.on('mouseover mousemove', ev => {
                     const srcEv = ev?.originalEvent;
-                    if (currentlyOpenEdgePopup || currentlyOpenPopupPinId || isAnyEditModeActive() || (srcEv && srcEv.pointerType === 'touch')) {
+                    if (currentlyOpenEdgePopup || currentlyOpenPopupPinId || (isAnyEditModeActive() && !cutDdeState.active) || (srcEv && srcEv.pointerType === 'touch')) {
                         hit.closeTooltip?.();
                         return;
                     }
+                    const tipHtml = cutDdeState.active
+                        ? `<div style="color:#fecdd3;font-weight:900;">✂️ คลิกเพื่อตัดสายตรงจุดนี้ (สร้างหมุด ╣╠ DDE ปลายสายชนกัน)</div>${buildWireHoverTooltipHtml(entry, eState, getDistKmLazy())}`
+                        : buildWireHoverTooltipHtml(entry, eState, getDistKmLazy());
                     if (!hit.getTooltip?.()) {
-                        hit.bindTooltip(buildWireHoverTooltipHtml(entry, eState, getDistKmLazy()), { sticky: true, direction: 'top', offset: [0, -10], opacity: 0.97, className: 'scada-wire-hover-tooltip' });
+                        hit.bindTooltip(tipHtml, { sticky: true, direction: 'top', offset: [0, -10], opacity: 0.97, className: 'scada-wire-hover-tooltip' });
                         hit.openTooltip?.(ev?.latlng);
+                    } else {
+                        hit.setTooltipContent?.(tipHtml);
                     }
                 });
             }
             hit.on('click', ev => {
+                if (cutDdeState.active) {
+                    hit.closeTooltip?.();
+                    if (ev) L.DomEvent.stop(ev);
+                    const cutLL = ev?.latlng || L.latLng(Number(fromPin.lat), Number(fromPin.lon));
+                    createDdeCutOnScadaEdge(fromPin.id, edgeIdx, { lat: cutLL.lat, lon: cutLL.lng });
+                    return;
+                }
                 if (isAnyEditModeActive()) return;
                 hit.closeTooltip?.();
                 if (ev) L.DomEvent.stop(ev);
@@ -5998,7 +6497,7 @@
     const SCADA_TOOLBAR_SLOT_ROUTES = [
         { slotId: 'scadaCatOpsSlot', ids: ['btnToggleFaultLocator', 'btnToggleTieAdvisor', 'btnToggleScadaSimMode', 'btnOpenScadaPhaseFuseAudit', 'btnOpenLinePatrolModal', 'btnTogglePmMapPins', 'btnDropNewPmPinOnScada'] },
         { slotId: 'scadaCatSafetySlot', ids: ['btnOpenShiftHandoverModal', 'btnOpenPeaKytScadaToolbar', 'btnOpenPeaGridSafetyScada', 'btnScadaToolbarGroupCall'] },
-        { slotId: 'scadaCatEditSlot', ids: ['btnToggleScadaDrawMode', 'btnToggleWireMoveMode', 'btnTogglePinMoveMode', 'scadaRoleReadOnlyBadge'] },
+        { slotId: 'scadaCatEditSlot', ids: ['btnToggleScadaDrawMode', 'btnToggleScadaCutDdeMode', 'btnToggleWireMoveMode', 'btnTogglePinMoveMode', 'scadaRoleReadOnlyBadge'] },
         { slotId: 'scadaCatDisplaySlot', ids: ['scadaLineWeightSelect', 'btnToggleWeatherRadarLayer', 'btnToggleScadaLines', 'btnToggleAutoJumper', 'btnToggleAntiOverlap', 'btnToggleScadaSmartLod'] }
     ];
     let isOrganizingScadaToolbar = false;
@@ -6132,6 +6631,15 @@
                         `</div>` +
                         `<button type="button" id="btnToggleScadaToolbarCollapse" class="scada-tb-collapse-btn self-start" aria-controls="scadaToolbarCollapsibleBody" aria-expanded="${initCollapsed ? 'false' : 'true'}" onclick="toggleScadaToolbarCollapsed()">${initCollapsed ? 'แสดงเครื่องมือ ▼' : 'ย่อเครื่องมือ ▲'}</button>` +
                     `</div>` +
+                    `<div id="scadaCoordSearchBar" class="mt-1.5 flex flex-wrap items-center gap-1.5 bg-slate-800/90 px-2 py-1.5 rounded-xl border border-slate-700">` +
+                        `<label for="scadaMapCoordSearchInput" class="text-[10.5px] font-extrabold text-cyan-300 whitespace-nowrap shrink-0">📍 ค้นหาพิกัด:</label>` +
+                        `<div class="relative flex-1 min-w-[185px]">` +
+                            `<input type="text" id="scadaMapCoordSearchInput" aria-label="ค้นหาพิกัดหรือวางลิงก์แผนที่บนแผนที่ SCADA" onkeydown="onScadaMapCoordSearchKeyDown(event)" onpaste="onScadaMapCoordSearchPaste()" oninput="document.getElementById('btnScadaCoordSearchClear')?.classList.toggle('hidden', !this.value.trim())" placeholder="วางพิกัด 13.1361, 101.0322 หรือลิงก์ Google Maps / maps.app.goo.gl..." class="w-full pl-2.5 pr-7 py-1 rounded-lg bg-slate-950/90 text-white placeholder-slate-400 border border-slate-600 focus:border-cyan-400 focus:outline-none text-[11px] font-semibold">` +
+                            `<button type="button" id="btnScadaCoordSearchClear" aria-label="ล้างช่องค้นหาพิกัด" onclick="clearScadaMapCoordSearch(false)" class="hidden absolute right-1.5 top-1/2 -translate-y-1/2 text-slate-400 hover:text-white text-xs font-extrabold px-1">✖</button>` +
+                        `</div>` +
+                        `<button type="button" id="btnScadaCoordSearchGo" onclick="searchCoordOnScadaMap()" class="bg-cyan-600 hover:bg-cyan-500 text-white px-2.5 py-1 rounded-lg text-[11px] font-extrabold shadow shrink-0 transition">🔍 ไปที่พิกัด / แปลงลิงก์</button>` +
+                        `<span id="scadaCoordSearchStatus" class="hidden text-[10px] font-bold"></span>` +
+                    `</div>` +
                 `</div>` +
                 `<div id="scadaToolbarCollapsibleBody" class="scada-tb-body${initCollapsed ? ' is-collapsed' : ''}">` +
                     `<div id="scadaToolbarCategoryTabs" class="scada-tb-cat-tabs" role="tablist" aria-label="หมวดหมู่เครื่องมือผังวงจร SCADA">` +
@@ -6156,6 +6664,7 @@
                             `<div class="scada-tb-cat-head"><span class="scada-tb-cat-title">วาดสาย &amp; แก้ไขหมุดอุปกรณ์</span></div>` +
                             `<div id="scadaCatEditSlot" class="scada-tb-slot flex items-center gap-1.5 flex-wrap">` +
                                 `<button type="button" id="btnToggleScadaDrawMode" onclick="toggleScadaDrawMode()" class="scada-edit-only bg-amber-500 hover:bg-amber-400 text-slate-950 px-3 py-1 rounded-xl text-[11px] font-extrabold shadow">✏️ วาดเส้นสายไฟ</button>` +
+                                `<button type="button" id="btnToggleScadaCutDdeMode" onclick="toggleScadaCutDdeMode()" class="scada-edit-only bg-rose-600 hover:bg-rose-500 text-white px-2.5 py-1 rounded-xl text-[11px] font-extrabold shadow" title="แตะตัดกลางสายไฟเพื่อสร้างจุดหมุด DDE ปลายสายชนกันไม่ต่อกัน">✂️ ตัดสาย (DDE)</button>` +
                                 `<button type="button" id="btnToggleWireMoveMode" onclick="toggleScadaWireMoveMode()" class="scada-edit-only bg-sky-600 hover:bg-sky-500 text-white px-2.5 py-1 rounded-xl text-[11px] font-extrabold shadow">✋ ขยับสาย</button>` +
                                 `<button type="button" id="btnTogglePinMoveMode" onclick="toggleScadaPinMoveMode()" class="scada-edit-only bg-teal-700 hover:bg-teal-600 text-white border border-teal-400/50 px-2.5 py-1 rounded-xl text-[11px] font-extrabold shadow">📍 ขยับหมุด</button>` +
                                 `<span id="scadaRoleReadOnlyBadge" class="hidden bg-slate-800 text-amber-300 border border-amber-400/40 px-2.5 py-1 rounded-xl text-[10px] font-bold">🔒 ดูผังอย่างเดียว</span>` +
@@ -6173,7 +6682,7 @@
                         `</div>` +
                     `</div>` +
                 `</div>` +
-                `<div id="scadaDrawActivePanel" class="hidden pt-2 border-t border-slate-700 space-y-2"><div class="scada-draw-fields-grid"><input type="text" id="scadaActiveFeederInput" value="${escapeHtmlStr(scadaSettings.activeFeeder)}" oninput="onScadaActiveFeederInput(this.value)" placeholder="วงจร เช่น BNG6" class="px-2.5 py-1.5 rounded-lg bg-slate-800 text-amber-300 border border-slate-600 text-xs font-bold uppercase"><select id="scadaActiveCableKeySelect" aria-label="เลือกขนาดสายไฟ 22kV หรือ 115kV สำหรับวาดใหม่" onchange="onScadaActiveCableChange(this.value)" class="px-2 py-1.5 rounded-lg bg-slate-800 text-teal-300 border border-teal-500/50 text-[11px] font-extrabold"><optgroup label="⚡ ระบบจำหน่าย 22 kV (กฟภ.)">${SCADA_CONDUCTOR_QUICK_OPTIONS.filter(o => o.voltageKv !== 115).map(o => `<option value="${o.code}" ${!isCustomSpecActiveScada() && scadaSettings.activeCableKey === o.code ? 'selected' : ''}>${escapeHtmlStr(o.dropdownLabel)}</option>`).join('')}</optgroup><optgroup label="🗼 ระบบสายส่ง 115 kV (กฟภ.)">${SCADA_CONDUCTOR_QUICK_OPTIONS.filter(o => o.voltageKv === 115).map(o => `<option value="${o.code}" ${!isCustomSpecActiveScada() && scadaSettings.activeCableKey === o.code ? 'selected' : ''}>${escapeHtmlStr(o.dropdownLabel)}</option>`).join('')}</optgroup><optgroup label="✏️ กำหนดเอง"><option value="__CUSTOM__" ${isCustomSpecActiveScada() ? 'selected' : ''}>✏️ ระบุขนาด/ป้ายสายเอง...</option></optgroup></select><select id="scadaActivePhaseSelect" aria-label="ระบุเฟสสายไฟสำหรับวาดใหม่" onchange="onScadaActivePhaseChange(this.value)" class="px-2 py-1.5 rounded-lg bg-slate-800 text-indigo-200 border border-indigo-500/50 text-[11px] font-extrabold"><option value="ABC" ${scadaSettings.activePhases === 'ABC' ? 'selected' : ''}>⚡ 3 เฟส (ABC)</option><option value="A" ${scadaSettings.activePhases === 'A' ? 'selected' : ''}>🔴 1 เฟส (A)</option><option value="B" ${scadaSettings.activePhases === 'B' ? 'selected' : ''}>🟡 1 เฟส (B)</option><option value="C" ${scadaSettings.activePhases === 'C' ? 'selected' : ''}>🔵 1 เฟส (C)</option><option value="AB" ${scadaSettings.activePhases === 'AB' ? 'selected' : ''}>🟠 2 เฟส (AB)</option><option value="BC" ${scadaSettings.activePhases === 'BC' ? 'selected' : ''}>🟢 2 เฟส (BC)</option><option value="AC" ${scadaSettings.activePhases === 'AC' ? 'selected' : ''}>🟣 2 เฟส (AC)</option></select><select id="scadaActiveStyleSelect" onchange="onScadaActiveStyleChange(this.value)" class="px-2 py-1.5 rounded-lg bg-slate-800 text-white border border-slate-600 text-[11px] font-bold"><option value="oh" ${scadaSettings.lineStyle !== 'ug' ? 'selected' : ''}>⎯ สายอากาศ (OH)</option><option value="ug" ${scadaSettings.lineStyle === 'ug' ? 'selected' : ''}>╍ เคเบิลใต้ดิน (UG.)</option></select><select id="scadaActiveRouteModeSelect" onchange="onScadaRouteModeChange(this.value)" class="px-2 py-1.5 rounded-lg bg-slate-800 text-sky-300 border border-slate-600 text-[11px] font-bold"><option value="road" ${scadaSettings.routeMode === 'road' ? 'selected' : ''}>🛣️ เกาะถนน (สวนเลนได้)</option><option value="cad" ${scadaSettings.routeMode === 'cad' ? 'selected' : ''}>📐 เส้นตรง / ดัดมุม CAD</option></select><select id="scadaActiveSideSelect" onchange="onScadaSideOffsetChange(this.value)" class="px-2 py-1.5 rounded-lg bg-slate-800 text-emerald-300 border border-slate-600 text-[11px] font-bold"><option value="0" ${scadaSettings.sideOffset === 0 ? 'selected' : ''}>↕️ แนวกลางถนน</option><option value="-1" ${scadaSettings.sideOffset === -1 ? 'selected' : ''}>⬅️ ฝั่งซ้ายถนน</option><option value="1" ${scadaSettings.sideOffset === 1 ? 'selected' : ''}>➡️ ฝั่งขวาถนน</option></select></div><div id="scadaCustomSpecRow" class="${isCustomSpecActiveScada() ? '' : 'hidden '}flex items-center gap-2 bg-slate-800/90 px-2.5 py-1.5 rounded-lg border border-teal-500/40"><span class="text-[11px] font-bold text-teal-300 whitespace-nowrap shrink-0">✏️ ป้าย/ขนาดสายกำหนดเอง:</span><input type="text" id="scadaActiveSpecInput" value="${escapeHtmlStr(isCustomSpecActiveScada() ? scadaSettings.activeSpec : '')}" oninput="onScadaActiveSpecInput(this.value)" placeholder="เช่น 400 AAAC 115kV, 795 MCM หรือชื่อช่วงสาย..." class="flex-1 min-w-0 px-2.5 py-1 rounded bg-slate-900 text-white border border-slate-600 text-xs"></div><div class="bg-slate-800/90 px-2.5 py-2 rounded-xl border border-slate-700 space-y-2"><div id="scadaQuickColorRowWrap" class="flex items-center gap-1.5 flex-wrap w-full pb-1.5 border-b border-slate-700/80"></div><div class="flex flex-wrap items-center justify-between gap-2"><div id="scadaDrawStatusHint" class="text-[11px] font-bold text-amber-300 truncate">👆 จิ้มหมุดต้นทาง เพื่อเริ่มลากสายไฟ</div><div class="flex items-center gap-1"><button type="button" id="btnToolbarUndoOnePoint" onclick="undoScadaDrawOnePoint()">↩️ ย้อนกลับ (0)</button><button type="button" id="btnToolbarRedoOnePoint" onclick="redoScadaDrawOnePoint()" class="hidden bg-slate-700 text-white px-2 py-1 rounded-lg text-[10px] font-bold">↪️</button><button type="button" onclick="resetScadaDrawSource()" class="bg-sky-600 text-white px-2 py-1 rounded-lg text-[10px] font-bold">✂️ จุดแยกใหม่</button></div></div></div></div><div id="scadaMoveWirePanel" class="hidden pt-2 border-t border-slate-700 space-y-2"><div class="flex flex-wrap items-center justify-between gap-1.5"><div class="flex flex-wrap items-center gap-1"><button type="button" id="btnWireSubMode-grip" onclick="setScadaWireMoveSubMode('grip')">👆 ดึงดัดสาย</button><button type="button" id="btnWireSubMode-shift" onclick="setScadaWireMoveSubMode('shift')">↔️ เลื่อนทั้งเส้น</button><button type="button" id="btnWireSubMode-delete_vertex" onclick="setScadaWireMoveSubMode('delete_vertex')">🗑️ แตะลบมุม</button></div><div class="flex flex-wrap items-center gap-1"><button type="button" id="btnWireOrthoToggle" onclick="toggleScadaWireOrthoSnap()">📐 มุมฉาก: ปิด</button><button type="button" onclick="straightenSelectedWire()" class="px-2 py-1 rounded-lg text-[10px] font-bold bg-amber-500/20 text-amber-300 border border-amber-400/40">📏 ดึงตึง</button><button type="button" id="btnWireUndoMove" onclick="undoScadaWireMove()" class="px-2 py-1 rounded-lg text-[10px] font-bold bg-slate-700 text-white">↩️ ย้อนกลับ (0)</button></div></div><div id="scadaMoveWireHintText" class="text-[11px] font-bold text-cyan-300 bg-slate-800/90 px-2.5 py-1.5 rounded-xl border border-slate-700"></div></div><div id="scadaMovePinPanel" class="hidden pt-2 border-t border-slate-700 space-y-2"><div class="flex flex-wrap items-center justify-between gap-1.5"><div class="flex flex-wrap items-center gap-1"><button type="button" id="btnPinMoveSnapToggle" onclick="togglePinMoveWireSnap()">🧲 ดูดเข้าสายไฟ: เปิด</button><button type="button" id="btnPinMoveTapPlaceToggle" onclick="togglePinMoveTapToPlace()">🎯 แตะแมพเพื่อวาง: ปิด</button></div><div class="flex flex-wrap items-center gap-1"><button type="button" onclick="openSelectedPinModalFromMoveBar()" class="px-2 py-1 rounded-lg text-[10px] font-bold bg-amber-500/20 text-amber-300 border border-amber-400/40">⌨️ แก้พิกัดตัวเลข</button><button type="button" id="btnPinMoveUndo" onclick="undoScadaPinMove()" class="px-2 py-1 rounded-lg text-[10px] font-bold bg-slate-700 text-white">↩️ ย้อนกลับ (0)</button></div></div><div id="scadaMovePinHintText" class="text-[11px] font-bold text-teal-300 bg-slate-800/90 px-2.5 py-1.5 rounded-xl border border-slate-700"></div></div>`;
+                `<div id="scadaDrawActivePanel" class="hidden pt-2 border-t border-slate-700 space-y-2"><div class="scada-draw-fields-grid"><input type="text" id="scadaActiveFeederInput" value="${escapeHtmlStr(scadaSettings.activeFeeder)}" oninput="onScadaActiveFeederInput(this.value)" placeholder="วงจร เช่น BNG6" class="px-2.5 py-1.5 rounded-lg bg-slate-800 text-amber-300 border border-slate-600 text-xs font-bold uppercase"><select id="scadaActiveCableKeySelect" aria-label="เลือกขนาดสายไฟ 22kV หรือ 115kV สำหรับวาดใหม่" onchange="onScadaActiveCableChange(this.value)" class="px-2 py-1.5 rounded-lg bg-slate-800 text-teal-300 border border-teal-500/50 text-[11px] font-extrabold"><optgroup label="⚡ ระบบจำหน่าย 22 kV (กฟภ.)">${SCADA_CONDUCTOR_QUICK_OPTIONS.filter(o => o.voltageKv !== 115).map(o => `<option value="${o.code}" ${!isCustomSpecActiveScada() && scadaSettings.activeCableKey === o.code ? 'selected' : ''}>${escapeHtmlStr(o.dropdownLabel)}</option>`).join('')}</optgroup><optgroup label="🗼 ระบบสายส่ง 115 kV (กฟภ.)">${SCADA_CONDUCTOR_QUICK_OPTIONS.filter(o => o.voltageKv === 115).map(o => `<option value="${o.code}" ${!isCustomSpecActiveScada() && scadaSettings.activeCableKey === o.code ? 'selected' : ''}>${escapeHtmlStr(o.dropdownLabel)}</option>`).join('')}</optgroup><optgroup label="✏️ กำหนดเอง"><option value="__CUSTOM__" ${isCustomSpecActiveScada() ? 'selected' : ''}>✏️ ระบุขนาด/ป้ายสายเอง...</option></optgroup></select><select id="scadaActivePhaseSelect" aria-label="ระบุเฟสสายไฟสำหรับวาดใหม่" onchange="onScadaActivePhaseChange(this.value)" class="px-2 py-1.5 rounded-lg bg-slate-800 text-indigo-200 border border-indigo-500/50 text-[11px] font-extrabold"><option value="ABC" ${scadaSettings.activePhases === 'ABC' ? 'selected' : ''}>⚡ 3 เฟส (ABC)</option><option value="A" ${scadaSettings.activePhases === 'A' ? 'selected' : ''}>🔴 1 เฟส (A)</option><option value="B" ${scadaSettings.activePhases === 'B' ? 'selected' : ''}>🟡 1 เฟส (B)</option><option value="C" ${scadaSettings.activePhases === 'C' ? 'selected' : ''}>🔵 1 เฟส (C)</option><option value="AB" ${scadaSettings.activePhases === 'AB' ? 'selected' : ''}>🟠 2 เฟส (AB)</option><option value="BC" ${scadaSettings.activePhases === 'BC' ? 'selected' : ''}>🟢 2 เฟส (BC)</option><option value="AC" ${scadaSettings.activePhases === 'AC' ? 'selected' : ''}>🟣 2 เฟส (AC)</option></select><select id="scadaActiveStyleSelect" onchange="onScadaActiveStyleChange(this.value)" class="px-2 py-1.5 rounded-lg bg-slate-800 text-white border border-slate-600 text-[11px] font-bold"><option value="oh" ${scadaSettings.lineStyle !== 'ug' ? 'selected' : ''}>⎯ สายอากาศ (OH)</option><option value="ug" ${scadaSettings.lineStyle === 'ug' ? 'selected' : ''}>╍ เคเบิลใต้ดิน (UG.)</option></select><select id="scadaActiveRouteModeSelect" onchange="onScadaRouteModeChange(this.value)" class="px-2 py-1.5 rounded-lg bg-slate-800 text-sky-300 border border-slate-600 text-[11px] font-bold"><option value="road" ${scadaSettings.routeMode === 'road' ? 'selected' : ''}>🛣️ เกาะถนน (สวนเลนได้)</option><option value="cad" ${scadaSettings.routeMode === 'cad' ? 'selected' : ''}>📐 เส้นตรง / ดัดมุม CAD</option></select><select id="scadaActiveSideSelect" onchange="onScadaSideOffsetChange(this.value)" class="px-2 py-1.5 rounded-lg bg-slate-800 text-emerald-300 border border-slate-600 text-[11px] font-bold"><option value="0" ${scadaSettings.sideOffset === 0 ? 'selected' : ''}>↕️ แนวกลางถนน</option><option value="-1" ${scadaSettings.sideOffset === -1 ? 'selected' : ''}>⬅️ ฝั่งซ้ายถนน</option><option value="1" ${scadaSettings.sideOffset === 1 ? 'selected' : ''}>➡️ ฝั่งขวาถนน</option></select></div><div id="scadaCustomSpecRow" class="${isCustomSpecActiveScada() ? '' : 'hidden '}flex items-center gap-2 bg-slate-800/90 px-2.5 py-1.5 rounded-lg border border-teal-500/40"><span class="text-[11px] font-bold text-teal-300 whitespace-nowrap shrink-0">✏️ ป้าย/ขนาดสายกำหนดเอง:</span><input type="text" id="scadaActiveSpecInput" value="${escapeHtmlStr(isCustomSpecActiveScada() ? scadaSettings.activeSpec : '')}" oninput="onScadaActiveSpecInput(this.value)" placeholder="เช่น 400 AAAC 115kV, 795 MCM หรือชื่อช่วงสาย..." class="flex-1 min-w-0 px-2.5 py-1 rounded bg-slate-900 text-white border border-slate-600 text-xs"></div><div class="bg-slate-800/90 px-2.5 py-2 rounded-xl border border-slate-700 space-y-2"><div id="scadaQuickColorRowWrap" class="flex items-center gap-1.5 flex-wrap w-full pb-1.5 border-b border-slate-700/80"></div><div class="flex flex-wrap items-center justify-between gap-2"><div id="scadaDrawStatusHint" class="text-[11px] font-bold text-amber-300 truncate">👆 จิ้มหมุดต้นทาง เพื่อเริ่มลากสายไฟ</div><div class="flex items-center gap-1"><button type="button" id="btnToolbarUndoOnePoint" onclick="undoScadaDrawOnePoint()">↩️ ย้อนกลับ (0)</button><button type="button" id="btnToolbarRedoOnePoint" onclick="redoScadaDrawOnePoint()" class="hidden bg-slate-700 text-white px-2 py-1 rounded-lg text-[10px] font-bold">↪️</button><button type="button" onclick="resetScadaDrawSource()" class="bg-sky-600 text-white px-2 py-1 rounded-lg text-[10px] font-bold">✂️ จุดแยกใหม่</button></div></div></div></div><div id="scadaMoveWirePanel" class="hidden pt-2 border-t border-slate-700 space-y-2"><div class="flex flex-wrap items-center justify-between gap-1.5"><div class="flex flex-wrap items-center gap-1"><button type="button" id="btnWireSubMode-grip" onclick="setScadaWireMoveSubMode('grip')">👆 ดึงดัดสาย</button><button type="button" id="btnWireSubMode-shift" onclick="setScadaWireMoveSubMode('shift')">↔️ เลื่อนทั้งเส้น</button><button type="button" id="btnWireSubMode-delete_vertex" onclick="setScadaWireMoveSubMode('delete_vertex')">🗑️ แตะลบมุม</button></div><div class="flex flex-wrap items-center gap-1"><button type="button" id="btnWireOrthoToggle" onclick="toggleScadaWireOrthoSnap()">📐 มุมฉาก: ปิด</button><button type="button" onclick="straightenSelectedWire()" class="px-2 py-1 rounded-lg text-[10px] font-bold bg-amber-500/20 text-amber-300 border border-amber-400/40">📏 ดึงตึง</button><button type="button" id="btnWireUndoMove" onclick="undoScadaWireMove()" class="px-2 py-1 rounded-lg text-[10px] font-bold bg-slate-700 text-white">↩️ ย้อนกลับ (0)</button></div></div><div id="scadaMoveWireHintText" class="text-[11px] font-bold text-cyan-300 bg-slate-800/90 px-2.5 py-1.5 rounded-xl border border-slate-700"></div></div><div id="scadaMovePinPanel" class="hidden pt-2 border-t border-slate-700 space-y-2"><div class="flex flex-wrap items-center justify-between gap-1.5"><div class="flex flex-wrap items-center gap-1"><button type="button" id="btnPinMoveSnapToggle" onclick="togglePinMoveWireSnap()">🧲 ดูดเข้าสายไฟ: เปิด</button><button type="button" id="btnPinMoveTapPlaceToggle" onclick="togglePinMoveTapToPlace()">🎯 แตะแมพเพื่อวาง: ปิด</button></div><div class="flex flex-wrap items-center gap-1"><button type="button" onclick="openSelectedPinModalFromMoveBar()" class="px-2 py-1 rounded-lg text-[10px] font-bold bg-amber-500/20 text-amber-300 border border-amber-400/40">⌨️ แก้พิกัดตัวเลข</button><button type="button" id="btnPinMoveUndo" onclick="undoScadaPinMove()" class="px-2 py-1 rounded-lg text-[10px] font-bold bg-slate-700 text-white">↩️ ย้อนกลับ (0)</button></div></div><div id="scadaMovePinHintText" class="text-[11px] font-bold text-teal-300 bg-slate-800/90 px-2.5 py-1.5 rounded-xl border border-slate-700"></div></div><div id="scadaCutDdePanel" class="hidden pt-2 border-t border-slate-700"><div class="flex flex-wrap items-center justify-between gap-2 bg-rose-950/90 border border-rose-400/60 px-3 py-2 rounded-xl"><div class="text-[11px] font-bold text-rose-100">✂️ <b>โหมดตัดกลางสายไฟ (DDE):</b> จิ้มบนเส้นสายไฟจุดที่ต้องการตัด ระบบจะสร้างหมุด <b>╣╠ DDE</b> ปลายสายชนกันไม่ต่อถึงกัน (หากลบหมุด DDE ออก สายจะสมานต่อกลับเหมือนเดิมอัตโนมัติ)</div><button type="button" onclick="toggleScadaCutDdeMode(false)" class="bg-emerald-500 hover:bg-emerald-400 text-slate-950 px-2.5 py-1 rounded-lg text-[10.5px] font-extrabold shrink-0 shadow">✅ เสร็จสิ้นโหมดตัดสาย</button></div></div>`;
             mapBox.insertBefore(bar, mapBox.firstChild);
             renderQuickToolbarColorButtons(scadaSettings.activeColor); updateToolbarToggleButtonsUI(); updateMovePanelButtonsUI(); updatePinMoveToolbarUI(); updateDrawUndoButtonsUI();
             organizeScadaToolbarCategories();
@@ -6460,7 +6969,7 @@
         currentlyOpenPopupPinId = null;
         leafletMap?.closePopup();
         preserveMapScreenAnchorAcrossLayout(anchorPinId, () => {
-            if (next) { if (moveState.active) toggleScadaWireMoveMode(false); if (pinMoveState.active) toggleScadaPinMoveMode(false); resetMapFiltersForScadaAction(); }
+            if (next) { if (cutDdeState.active) toggleScadaCutDdeMode(false); if (moveState.active) toggleScadaWireMoveMode(false); if (pinMoveState.active) toggleScadaPinMoveMode(false); resetMapFiltersForScadaAction(); }
             scadaSettings.drawActive = next; scadaSettings.fromPinId = null; scadaSettings.tempWaypoints = [];
             if (!next) { onScadaActivePhaseChange('ABC'); onScadaActiveCableChange('SAC185'); }
             drawTracker.undoStack = []; drawTracker.redoStack = [];
@@ -6745,6 +7254,207 @@
         }, '✂️ สร้างจุด T-Tap สำเร็จ! ลากสายแยกออกไปได้เลย');
         restoreMapFloatingUiIfNoPopup();
         if (ok && newId) setTimeout(() => startDrawFromPopupPin(newId), 180);
+    }
+
+    function toggleScadaCutDdeMode(forceState) {
+        const next = typeof forceState === 'boolean' ? forceState : !cutDdeState.active;
+        if (next && !guardRealScadaEdit()) return false;
+        const anchorPinId = currentlyOpenPopupPinId || scadaSettings.fromPinId || null;
+        cancelActiveScadaDrag();
+        currentlyOpenEdgePopup = null;
+        currentlyOpenPopupPinId = null;
+        leafletMap?.closePopup();
+        preserveMapScreenAnchorAcrossLayout(anchorPinId, () => {
+            if (next) {
+                if (scadaSettings.drawActive) toggleScadaDrawMode(false);
+                if (moveState.active) toggleScadaWireMoveMode(false);
+                if (pinMoveState.active) toggleScadaPinMoveMode(false);
+                if (!scadaSettings.showLines) {
+                    scadaSettings.showLines = true;
+                    localStorage.setItem('elec_scada_show_lines', 'true');
+                    updateToolbarToggleButtonsUI();
+                }
+                resetMapFiltersForScadaAction();
+            }
+            cutDdeState.active = next;
+            syncScadaToolbarCompactForEditMode(next);
+            document.getElementById('labeledInteractiveMap')?.classList.toggle('scada-cut-dde-active', next);
+            document.getElementById('scadaCutDdePanel')?.classList.toggle('hidden', !next);
+            const btn = document.getElementById('btnToggleScadaCutDdeMode');
+            if (btn) {
+                btn.innerHTML = next ? '✅ เสร็จสิ้นตัดสาย' : '✂️ ตัดสาย (DDE)';
+                btn.className = `scada-edit-only ${next ? 'bg-amber-400 text-slate-950' : 'bg-rose-600 hover:bg-rose-500 text-white'} px-2.5 py-1 rounded-xl text-[11px] font-extrabold shadow transition`;
+            }
+            restoreMapFloatingUiIfNoPopup();
+            syncLodAndViewportMarkersNow();
+            renderUnifiedScadaMap();
+        });
+        return next;
+    }
+
+    function buildNextDdeIdentifierForBranchScada(pins, ownerGrp, fdHint = '') {
+        const cleanFd = cleanTapFeederScada(fdHint);
+        const usedSeqs = new Set();
+        (Array.isArray(pins) ? pins : []).forEach(p => {
+            if (!p || getPinOwnerGroup(p) !== ownerGrp) return;
+            const hay = `${p.name || ''} ${p?.scadaNode?.id || ''}`;
+            const m = hay.match(/DDE[-\s]*0*(\d+)/i);
+            if (m) {
+                const n = parseInt(m[1], 10);
+                if (n > 0) usedSeqs.add(n);
+            }
+        });
+        let seq = 1;
+        while (usedSeqs.has(seq)) seq++;
+        const seqStr = String(seq).padStart(2, '0');
+        const ddeId = cleanFd ? `${cleanFd}-DDE-${seqStr}` : `DDE-${seqStr}`;
+        return { ddeId, ddeName: ddeId };
+    }
+
+    function cutEdgeWithDdeInPinsList(pins, fromPinId, edgeIdx, explicitCoordOpt = null, renderedPathOpt = null) {
+        if (!Array.isArray(pins)) return { ok: false };
+        const pF = pins.find(i => i?.id === fromPinId);
+        const e = pF?.scadaLines?.[edgeIdx];
+        const pT = e ? pins.find(i => i?.id === e.to) : null;
+        if (!pF || !e || !pT) return { ok: false };
+
+        const ownerGrp = getPinOwnerGroup(pF);
+        const oldToId = pT.id;
+        const raw = [[Number(pF.lat), Number(pF.lon)], ...(e.w || []), [Number(pT.lat), Number(pT.lon)]];
+        const vis = (Array.isArray(renderedPathOpt) && renderedPathOpt.length >= 2) ? renderedPathOpt : raw;
+        const fallbackMid = computePolylineMidpointLatLon(vis);
+        const hasExplicit = Boolean(explicitCoordOpt && isFinite(Number(explicitCoordOpt.lat)) && isFinite(Number(explicitCoordOpt.lon)));
+        const cLat = hasExplicit ? Number(explicitCoordOpt.lat) : fallbackMid.lat;
+        const cLon = hasExplicit ? Number(explicitCoordOpt.lon) : fallbackMid.lon;
+        const cos = Math.cos((cLat * Math.PI) / 180) || 1;
+
+        let bVisD = Infinity, bLat = cLat, bLon = cLon;
+        for (let i = 0; i < vis.length - 1; i++) {
+            const dx = (vis[i + 1][1] - vis[i][1]) * cos, dy = vis[i + 1][0] - vis[i][0], lSq = dx * dx + dy * dy;
+            const t = Math.max(0.03, Math.min(0.97, lSq > 1e-14 ? (((cLon - vis[i][1]) * cos * dx + (cLat - vis[i][0]) * dy) / lSq) : 0.5));
+            const la = vis[i][0] + t * dy, lo = vis[i][1] + t * (vis[i + 1][1] - vis[i][1]), d = ((cLon - lo) * cos) ** 2 + (cLat - la) ** 2;
+            if (d < bVisD) { bVisD = d; bLat = Number(la.toFixed(6)); bLon = Number(lo.toFixed(6)); }
+        }
+
+        let bRawD = Infinity, bSeg = 0, rawProjLa = bLat, rawProjLo = bLon;
+        for (let i = 0; i < raw.length - 1; i++) {
+            const dx = (raw[i + 1][1] - raw[i][1]) * cos, dy = raw[i + 1][0] - raw[i][0], lSq = dx * dx + dy * dy;
+            const t = Math.max(0.03, Math.min(0.97, lSq > 1e-14 ? (((bLon - raw[i][1]) * cos * dx + (bLat - raw[i][0]) * dy) / lSq) : 0.5));
+            const la = raw[i][0] + t * dy, lo = raw[i][1] + t * (raw[i + 1][1] - raw[i][1]), d = ((bLon - lo) * cos) ** 2 + (bLat - la) ** 2;
+            if (d < bRawD) { bRawD = d; bSeg = i; rawProjLa = la; rawProjLo = lo; }
+        }
+
+        let keepSide = e.side || 0;
+        const siblingRefs = [];
+        pins.forEach(sp => {
+            (sp?.scadaLines || []).forEach((sl, sIdx) => {
+                if (!sl || (sp.id === fromPinId && sIdx === edgeIdx)) return;
+                if ((sp.id === pF.id && sl.to === oldToId) || (sp.id === oldToId && sl.to === pF.id)) {
+                    siblingRefs.push({ owner: sp, line: sl, sameDir: sp.id === pF.id });
+                }
+            });
+        });
+        if (siblingRefs.length > 0 && !keepSide && leafletMap) {
+            const pRawA = leafletMap.latLngToLayerPoint([raw[bSeg][0], raw[bSeg][1]]), pRawB = leafletMap.latLngToLayerPoint([raw[bSeg + 1][0], raw[bSeg + 1][1]]);
+            const pTap = leafletMap.latLngToLayerPoint([bLat, bLon]), pBase = leafletMap.latLngToLayerPoint([rawProjLa, rawProjLo]);
+            const vx = pRawB.x - pRawA.x, vy = pRawB.y - pRawA.y;
+            keepSide = ((-vy) * (pTap.x - pBase.x) + vx * (pTap.y - pBase.y)) >= 0 ? 1 : -1;
+            if (siblingRefs.length === 1 && !siblingRefs[0].line.side) {
+                siblingRefs[0].line.side = siblingRefs[0].sameDir ? -keepSide : keepSide;
+                siblingRefs[0].owner.updatedAt = nextPinUpdatedIso(siblingRefs[0].owner, 50);
+            }
+        }
+
+        const w1 = raw.slice(1, bSeg + 1);
+        const w2 = raw.slice(bSeg + 1, -1);
+        const updIso = nextPinUpdatedIso(pF, 100);
+        const initCol = normHex(e.col) || '#10b981';
+        const newId = sanitizeEquipPinId('');
+        const origPh = normPhaseCodeScada(e.ph);
+        const origCb = normConductorCodeScada(e, e.st === 'ug');
+        const edgeStateLive = cachedTopology?.edgeStates?.get(`${fromPinId}__${edgeIdx}`);
+        const ddeFd = cleanTapFeederScada(edgeStateLive?.primarySource?.feeder || edgeStateLive?.physSource?.feeder || e.fd || pF?.scadaNode?.fd || pT?.scadaNode?.fd);
+        const { ddeId, ddeName } = buildNextDdeIdentifierForBranchScada(pins, ownerGrp, ddeFd);
+
+        const cont = {
+            to: oldToId,
+            fd: e.fd,
+            col: initCol,
+            st: e.st || 'oh',
+            ...(origPh !== 'ABC' ? { ph: origPh } : {}),
+            ...(origCb ? { cb: origCb } : {}),
+            ...(e.cat ? { cat: e.cat } : {}),
+            ...(e.lb ? { lb: e.lb } : {}),
+            ...(keepSide ? { side: keepSide } : {}),
+            ...(e.off ? { off: e.off } : {}),
+            ...(e.jp ? { jp: e.jp } : {}),
+            ...(e.jf ? { jf: e.jf } : {}),
+            ...(e.customSingleCol ? { customSingleCol: 1, ...(e.customOwnerBrk ? { customOwnerBrk: e.customOwnerBrk } : {}) } : {}),
+            ...(w2.length ? { w: w2 } : {}),
+            ...(e._ttapId ? { _ttapId: e._ttapId } : {})
+        };
+
+        const ddePin = {
+            id: newId,
+            name: ddeName,
+            note: `จุดตัดสายปลายสายชนกันไม่ต่อกัน (DDE) ช่วง ${pF.name || '-'} ↔ ${pT.name || '-'}`,
+            lat: bLat,
+            lon: bLon,
+            pinColor: 'red',
+            ownerGroup: ownerGrp,
+            ownerUser: localStorage.getItem('elec_app_current_user') || 'admin',
+            scadaNode: {
+                t: 'DDE',
+                id: ddeId,
+                st: 'O',
+                normSt: 'O',
+                col: '#e11d48',
+                ...(ddeFd ? { fd: ddeFd } : {}),
+                ...(origPh !== 'ABC' ? { ph: origPh } : {})
+            },
+            scadaLines: [cont],
+            updatedAt: updIso
+        };
+
+        pins.unshift(ddePin);
+        e.to = newId;
+        delete e._ttapId;
+        if (keepSide) e.side = keepSide;
+        if (w1.length) e.w = w1; else delete e.w;
+        pF.updatedAt = updIso;
+
+        return { ok: true, ddePinId: newId, ddeId, ddeName, lat: bLat, lon: bLon, fromName: pF.name || '', toName: pT.name || '' };
+    }
+
+    async function createDdeCutOnScadaEdge(fromPinId, edgeIdx, explicitCoordOpt = null) {
+        if (!guardRealScadaEdit()) return null;
+        const lastClk = window.__scadaLastLineClick;
+        const useCoord = (explicitCoordOpt && isFinite(Number(explicitCoordOpt.lat)) && isFinite(Number(explicitCoordOpt.lon)))
+            ? { lat: Number(explicitCoordOpt.lat), lon: Number(explicitCoordOpt.lon) }
+            : ((lastClk && lastClk.fromId === fromPinId && lastClk.edgeIdx === edgeIdx && !isNaN(parseFloat(lastClk.lat)) && !isNaN(parseFloat(lastClk.lon)))
+                ? { lat: parseFloat(lastClk.lat), lon: parseFloat(lastClk.lon) }
+                : null);
+        const renderedPath = renderedEdgePathsMap.get(`${fromPinId}__${edgeIdx}`);
+        window.__scadaLastLineClick = null;
+        currentlyOpenEdgePopup = null;
+        leafletMap?.closePopup();
+        resetMapFiltersForScadaAction();
+
+        let cutInfo = null;
+        const ok = await commitPinsUpdate(pins => {
+            const res = cutEdgeWithDdeInPinsList(pins, fromPinId, edgeIdx, useCoord, renderedPath);
+            if (!res.ok) return false;
+            cutInfo = res;
+            return true;
+        }, '✂️ ตัดกลางสายไฟและปักหมุด ╣╠ DDE (ปลายสายชนกันไม่ต่อกัน) เรียบร้อยแล้ว');
+        restoreMapFloatingUiIfNoPopup();
+        if (ok && cutInfo && !cutDdeState.active) {
+            setTimeout(() => {
+                const mk = markerMapById[cutInfo.ddePinId];
+                if (mk && leafletMap?.hasLayer(mk)) mk.openPopup?.();
+            }, 140);
+        }
+        return ok ? cutInfo : null;
     }
 
     function quickDeleteTTapFromPopup(pinId) { leafletMap?.closePopup(); deleteSingleLabeledPin(pinId); }
@@ -7087,7 +7797,7 @@
         cancelActiveScadaDrag(); currentlyOpenEdgePopup = null; currentlyOpenPopupPinId = null;
         leafletMap?.closePopup();
         preserveMapScreenAnchorAcrossLayout(anchorPinId, () => {
-            if (next) { if (scadaSettings.drawActive) toggleScadaDrawMode(false); if (pinMoveState.active) toggleScadaPinMoveMode(false); resetMapFiltersForScadaAction(); }
+            if (next) { if (scadaSettings.drawActive) toggleScadaDrawMode(false); if (cutDdeState.active) toggleScadaCutDdeMode(false); if (pinMoveState.active) toggleScadaPinMoveMode(false); resetMapFiltersForScadaAction(); }
             moveState.active = next; moveState.selectedRef = preRef || (next ? moveState.selectedRef : null);
             syncScadaToolbarCompactForEditMode(next);
             document.getElementById('labeledInteractiveMap')?.classList.toggle('scada-move-wire-active', next);
@@ -7225,7 +7935,7 @@
         cancelActiveScadaDrag(); currentlyOpenEdgePopup = null; currentlyOpenPopupPinId = null;
         leafletMap?.closePopup();
         preserveMapScreenAnchorAcrossLayout(anchorPinId, () => {
-            if (next) { if (scadaSettings.drawActive) toggleScadaDrawMode(false); if (moveState.active) toggleScadaWireMoveMode(false); resetMapFiltersForScadaAction(); }
+            if (next) { if (scadaSettings.drawActive) toggleScadaDrawMode(false); if (cutDdeState.active) toggleScadaCutDdeMode(false); if (moveState.active) toggleScadaWireMoveMode(false); resetMapFiltersForScadaAction(); }
             pinMoveState.active = next; pinMoveState.selectedPinId = next ? (prePinId || pinMoveState.selectedPinId) : null;
             if (!next) pinMoveState.tapToPlace = false;
             syncScadaToolbarCompactForEditMode(next);
@@ -7397,16 +8107,24 @@
             const pinId = pinM[1].replace(/\\'/g, "'"), sPinId = escScadaJsAttr(pinId), pin = labeledPlaces.find(p => p?.id === pinId);
             if (!pin) return;
             const nd = pin.scadaNode || {};
-            const nState = cachedTopology?.nodeStates?.get(pinId) || { eqType: nd.t || 'PIN', st: nd.st || 'C', energized: false, isStandalonePin: !nd.t, isUnmonitored: true, conductingSources: [], terminalSources: [], genSources: [] };
-            const eqT = nState.eqType, st = nState.st, isBrk = isBreakerType(eqT), isDf = eqT === 'DF', isSw = isSwitchableScadaType(eqT);
+            const nState = cachedTopology?.nodeStates?.get(pinId) || { eqType: nd.t || 'PIN', st: resolveScadaNodeConductingState(nd.t || 'PIN', nd.st), energized: false, isStandalonePin: !nd.t, isUnmonitored: true, conductingSources: [], terminalSources: [], genSources: [] };
+            const eqT = nState.eqType, st = nState.st, isBrk = isBreakerType(eqT), isDf = eqT === 'DF', isDde = eqT === 'DDE', isSw = isSwitchableScadaType(eqT);
             const lotoOn = isPinLotoLocked(pin);
             const branchBrkCnt = cachedTopology?.breakersCountByBranch ? (cachedTopology.breakersCountByBranch.get(getPinOwnerGroup(pin)) || 0) : (cachedTopology?.stats?.totalBreakers || 0);
-            const stBdg = !isSw ? `<span class="bg-slate-200 text-slate-800 px-1.5 py-0.5 rounded font-bold text-[10px]">${eqT === 'TR' ? '☋ หม้อแปลง' : '📍 จุดต่อ/หมุด'}</span>` : (st === 'C' ? `<span class="bg-emerald-100 text-emerald-800 px-1.5 py-0.5 rounded font-bold text-[10px]">🟢 ${isDf ? 'สับฟิวส์' : 'สับ (NC)'}</span>` : (st === 'O' ? `<span class="bg-amber-100 text-amber-800 px-1.5 py-0.5 rounded font-bold text-[10px]">⚪ ${isDf ? 'ปลดดร็อป' : 'ปลด (N.O.)'}</span>` : `<span class="bg-rose-100 text-rose-800 px-1.5 py-0.5 rounded font-bold text-[10px]">🔴 ${isDf ? 'ฟิวส์ขาด' : 'ทริป/ชำรุด'}</span>`));
-            const flowTxt = nState.isStandalonePin ? '📍 <b>หมุดอุปกรณ์ทั่วไป</b> (ยังไม่ได้เชื่อมเส้นสายไฟ SCADA)'
+            const stBdg = isDde
+                ? '<span class="bg-rose-100 text-rose-800 border border-rose-300 px-1.5 py-0.5 rounded font-extrabold text-[10px]">╣╠ ปลายสายชนกัน (ไม่ต่อกัน)</span>'
+                : (!isSw ? `<span class="bg-slate-200 text-slate-800 px-1.5 py-0.5 rounded font-bold text-[10px]">${eqT === 'TR' ? '☋ หม้อแปลง' : '📍 จุดต่อ/หมุด'}</span>` : (st === 'C' ? `<span class="bg-emerald-100 text-emerald-800 px-1.5 py-0.5 rounded font-bold text-[10px]">🟢 ${isDf ? 'สับฟิวส์' : 'สับ (NC)'}</span>` : (st === 'O' ? `<span class="bg-amber-100 text-amber-800 px-1.5 py-0.5 rounded font-bold text-[10px]">⚪ ${isDf ? 'ปลดดร็อป' : 'ปลด (N.O.)'}</span>` : `<span class="bg-rose-100 text-rose-800 px-1.5 py-0.5 rounded font-bold text-[10px]">🔴 ${isDf ? 'ฟิวส์ขาด' : 'ทริป/ชำรุด'}</span>`)));
+            const flowTxt = isDde
+                ? (nState.isTieTwoSources
+                    ? `╣╠ <b class="text-rose-700">จุดปลายสายชนกัน (DDE • ไม่ต่อถึงกัน):</b> ไฟทั้ง 2 ฝั่งหยุดที่ลูกถ้วย DDE (${escapeHtmlStr(nState.terminalSources.map(s => s.fullTitle).join(' ╣╠ '))})`
+                    : (nState.hasStandbyPower
+                        ? `╣╠ <b class="text-rose-700">จุดปลายสายชนกัน (DDE • ไม่ต่อถึงกัน):</b> ไฟจาก <b>${escapeHtmlStr(nState.terminalSources.map(s => s.fullTitle).join(', '))}</b> หยุดที่ปลายสายฝั่งนี้ (ไม่จ่ายข้ามไปอีกฝั่ง)`
+                        : '╣╠ <b>จุดปลายสายชนกัน (DDE • ไม่ต่อถึงกัน):</b> สายสองฝั่งแยกขาดจากกันถาวร (ขณะนี้ไม่มีไฟมารอทั้งสองฝั่ง)'))
+                : (nState.isStandalonePin ? '📍 <b>หมุดอุปกรณ์ทั่วไป</b> (ยังไม่ได้เชื่อมเส้นสายไฟ SCADA)'
                 : (nState.isUnmonitored ? (branchBrkCnt === 0 ? '⚡ <b>อุปกรณ์ในผัง</b> (สาขานี้ยังไม่ได้ตั้งหมุด ■ CB ต้นทาง)' : '📍 <b>อุปกรณ์เดี่ยว</b> (ยังไม่ได้เชื่อมเส้นสายไฟเข้าผัง)')
                 : (isBrk ? (st === 'C' ? (nState.isParallel ? `⚡ <b>ต้นทางจ่ายไฟขนาน (CB):</b> ${escapeHtmlStr(nState.conductingSources.map(s => s.fullTitle).join(' + '))}` : `■ <b>ต้นทางจ่ายไฟหลัก (CB):</b> กำลังจ่ายไฟวงจร ${escapeHtmlStr(nState.primarySource?.feeder || nd.fd || '-')}`) : (nState.terminalSources?.length ? `🚨 <b class="text-rose-700">เบรกเกอร์ปลดอยู่ แต่มีไฟย้อนมารอที่ขั้วจาก:</b> ${escapeHtmlStr(nState.terminalSources.map(s => s.fullTitle).join(' ↔ '))}` : '⚪ <b>เบรกเกอร์ปลดอยู่</b>'))
                 : (nState.energized ? (nState.isParallel ? `⚡ <b>ขนานไฟ:</b> ${escapeHtmlStr(nState.conductingSources.map(s => s.fullTitle).join(' + '))}` : `🟢 <b>${nState.isBackfeed ? 'รับไฟย้อนจาก' : 'รับไฟจาก'}:</b> ${escapeHtmlStr(nState.primarySource?.fullTitle || '-')}`)
-                : (nState.hasStandbyPower ? `🟡 <b>ไฟมารอหัวสวิตช์จาก:</b> ${escapeHtmlStr(nState.terminalSources.map(s => s.fullTitle).join(' ↔ '))}` : '⚪ <b>ไม่มีไฟ</b>'))));
+                : (nState.hasStandbyPower ? `🟡 <b>ไฟมารอหัวสวิตช์จาก:</b> ${escapeHtmlStr(nState.terminalSources.map(s => s.fullTitle).join(' ↔ '))}` : '⚪ <b>ไม่มีไฟ</b>')))));
             const relayDistBox = buildNodeRelayDistanceHtml(nState);
             const txLoadBox = buildScadaTransformerLoadPopupHtml(pin, eqT);
             const genAlertBox = (!nState.isUnmonitored && !nState.energized && nState.genSources?.length > 0)
@@ -7418,7 +8136,7 @@
             const swAuditBox = (nd.swBy || nd.swAt)
                 ? `<div class="text-[9.5px] text-slate-500 px-1 flex items-center justify-between"><span>🕒 สับ-ปลดล่าสุด: <b>${escapeHtmlStr(nd.swBy || '-')}</b></span><span>${escapeHtmlStr(nd.swAt || '')}</span></div>`
                 : '';
-            const simHtml = simState.active ? (isSw ? `<div class="p-2 rounded-xl bg-purple-950 text-white border border-purple-400 space-y-1.5"><div class="text-[10px] font-extrabold text-purple-200 flex justify-between"><span>🧪 โหมดซ้อมสับ-ปลด</span><span>ขั้นที่ ${simState.steps.length + 1}</span></div><div class="grid grid-cols-3 gap-1"><button type="button" onclick="simulateSwitchStateChange('${sPinId}','C')" class="${lotoOn ? 'bg-slate-600 text-slate-300' : 'bg-emerald-500 text-slate-950'} py-1.5 rounded-lg font-extrabold text-[10px]">${lotoOn ? '🔒 ห้ามสับ' : '🟢 ซ้อมสับ'}</button><button type="button" onclick="simulateSwitchStateChange('${sPinId}','O')" class="bg-amber-400 text-slate-950 py-1.5 rounded-lg font-extrabold text-[10px]">⚪ ซ้อมปลด</button><button type="button" onclick="simulateSwitchStateChange('${sPinId}','F')" class="bg-rose-500 text-white py-1.5 rounded-lg font-extrabold text-[10px]">🔴 ซ้อมทริป</button></div></div>` : '<div class="p-1.5 rounded-lg bg-purple-50 border border-purple-200 text-purple-800 text-[10px] font-bold">🧪 จุดนี้เป็นหมุดทั่วไป/หม้อแปลง (แตะที่เส้นไฟหากต้องการซ้อมปลดสาย)</div>') : '';
+            const simHtml = simState.active ? (isSw ? `<div class="p-2 rounded-xl bg-purple-950 text-white border border-purple-400 space-y-1.5"><div class="text-[10px] font-extrabold text-purple-200 flex justify-between"><span>🧪 โหมดซ้อมสับ-ปลด</span><span>ขั้นที่ ${simState.steps.length + 1}</span></div><div class="grid grid-cols-3 gap-1"><button type="button" onclick="simulateSwitchStateChange('${sPinId}','C')" class="${lotoOn ? 'bg-slate-600 text-slate-300' : 'bg-emerald-500 text-slate-950'} py-1.5 rounded-lg font-extrabold text-[10px]">${lotoOn ? '🔒 ห้ามสับ' : '🟢 ซ้อมสับ'}</button><button type="button" onclick="simulateSwitchStateChange('${sPinId}','O')" class="bg-amber-400 text-slate-950 py-1.5 rounded-lg font-extrabold text-[10px]">⚪ ซ้อมปลด</button><button type="button" onclick="simulateSwitchStateChange('${sPinId}','F')" class="bg-rose-500 text-white py-1.5 rounded-lg font-extrabold text-[10px]">🔴 ซ้อมทริป</button></div></div>` : `<div class="p-1.5 rounded-lg bg-purple-50 border border-purple-200 text-purple-800 text-[10px] font-bold">🧪 ${isDde ? 'จุดนี้เป็นเสา DDE ปลายสายชนกันไม่ต่อถึงกันถาวร' : 'จุดนี้เป็นหมุดทั่วไป/หม้อแปลง (แตะที่เส้นไฟหากต้องการซ้อมปลดสาย)'}</div>`) : '';
             const swRealBtns = isSw ? `<div class="scada-edit-only space-y-1"><div class="grid grid-cols-3 gap-1"><button type="button" onclick="quickSwitchScadaState('${sPinId}','C')" class="${lotoOn ? 'bg-slate-400 text-white' : 'bg-emerald-600 hover:bg-emerald-700 text-white'} py-1 rounded font-bold text-[10px]">${lotoOn ? '🔒 ห้ามสับ' : '🟢 สับ'}</button><button type="button" onclick="quickSwitchScadaState('${sPinId}','O')" class="bg-amber-500 hover:bg-amber-600 text-white py-1 rounded font-bold text-[10px]">⚪ ปลด</button><button type="button" onclick="quickSwitchScadaState('${sPinId}','F')" class="bg-rose-600 hover:bg-rose-700 text-white py-1 rounded font-bold text-[10px]">🔴 ทริป</button></div><button type="button" onclick="togglePinLotoLock('${sPinId}')" class="w-full py-1 px-2 rounded-lg font-extrabold text-[10px] border ${lotoOn ? 'bg-emerald-50 text-emerald-800 border-emerald-300' : 'bg-red-50 text-red-700 border-red-300'}">${lotoOn ? '🔓 ปลดป้ายล็อกห้ามสับ (LOTO)' : '🔒 แขวนป้ายห้ามสับ (มีช่างปฏิบัติงาน)'}</button></div>` : '';
 
             const isTapPin = eqT === 'TAP' || isPinTTap(pin, labeledPlaces);
@@ -7428,8 +8146,11 @@
                 ? ((nd.id && !isAutoGeneratedTapIdScada(nd.id)) ? nd.id : (liveTapFd ? `${liveTapFd}-TAP-${derivePinSelfShortCodeScada(pin.id, labeledPlaces)}` : buildDefaultTTapNodeIdScada(pin, labeledPlaces)))
                 : (nd.id || '');
             const nodePhBadge = buildScadaPhaseBadgeHtml(nd.ph, false);
+            const ddeReconnectBtn = isDde
+                ? `<button type="button" onclick="quickDeleteTTapFromPopup('${sPinId}')" class="scada-edit-only w-full bg-emerald-50 hover:bg-emerald-100 text-emerald-800 border border-emerald-300 py-1.5 px-2 rounded-lg font-extrabold text-[10px]">🔗 ลบหมุด DDE และต่อสายไฟกลับเข้าหากัน</button>`
+                : '';
             const pnl = document.createElement('div'); pnl.className = 'scada-popup-panel mt-2 pt-2 border-t border-slate-200 space-y-1.5 text-[11px]';
-            pnl.innerHTML = `${lotoBox}${simHtml}<button type="button" onclick="startSinglePinMoveFromPopup('${sPinId}')" class="scada-edit-only w-full bg-gradient-to-r from-teal-600 to-cyan-600 text-white py-1.5 px-2.5 rounded-lg font-extrabold text-[10px]">📍 ขยับ / ย้ายตำแหน่งหมุดนี้บนแผนที่</button><div class="flex items-center justify-between gap-1.5 bg-slate-900 text-white px-2 py-1.5 rounded-lg"><span class="font-bold text-[10.5px] leading-tight break-all">⚡ ${escapeHtmlStr(eqT)} ${dispBarId ? `• ID ${escapeHtmlStr(dispBarId)}` : ''} ${dispBarFd ? `(${escapeHtmlStr(dispBarFd)})` : ''}</span><span class="shrink-0 whitespace-nowrap inline-flex items-center gap-1">${nodePhBadge}${stBdg}</span></div><div class="p-2 rounded-lg border bg-slate-50 border-slate-300 text-slate-800 text-[10px]">${flowTxt}</div>${txLoadBox}${relayDistBox}${genAlertBox}${nd.lk ? `<div class="p-1.5 bg-amber-50 border border-amber-300 text-amber-900 rounded-lg font-bold text-[10px]">⚠️ ${escapeHtmlStr(nd.lk)}</div>` : ''}${swAuditBox}${swRealBtns}<div class="scada-edit-only grid grid-cols-2 gap-1"><button type="button" onclick="openScadaNodeModal('${sPinId}')" class="bg-slate-100 text-slate-800 border border-slate-300 py-1 px-1.5 rounded font-bold text-[10px]">⚙️ ตั้งค่า SCADA</button><button type="button" onclick="startDrawFromPopupPin('${sPinId}')" class="bg-amber-100 text-amber-900 border border-amber-300 py-1 px-1.5 rounded font-bold text-[10px]">✏️ ลากสายต่อ</button></div>${canCurrentUserEditScada() ? `<div class="grid grid-cols-3 gap-1"><button type="button" onclick="sendEquipToMainFaultForm('${sPinId}','device')" class="bg-indigo-50 text-indigo-700 border border-indigo-200 py-1 rounded font-bold text-[9px]">📟 เห็นฟอลต์</button><button type="button" onclick="sendEquipToMainFaultForm('${sPinId}','disconnect')" class="bg-indigo-50 text-indigo-700 border border-indigo-200 py-1 rounded font-bold text-[9px]">🔌 ปลดจุดนี้</button><button type="button" onclick="sendEquipToMainFaultForm('${sPinId}','powerup')" class="bg-indigo-50 text-indigo-700 border border-indigo-200 py-1 rounded font-bold text-[9px]">⚡ ชนจุดนี้</button></div><button type="button" onclick="window.openPeaKytForScadaPinById && window.openPeaKytForScadaPinById('${sPinId}')" class="w-full bg-teal-700 hover:bg-teal-800 text-white py-1.5 px-2.5 rounded-lg font-bold text-[10px] transition">เช็กลิสต์ KYT 30 วิ + AI ตรวจ PPE ก่อนขึ้นงาน</button>` : ''}${isPinTTap(pin, labeledPlaces) ? `<button type="button" onclick="quickDeleteTTapFromPopup('${sPinId}')" class="scada-edit-only w-full bg-rose-50 text-rose-700 border border-rose-300 py-1.5 px-2 rounded-lg font-extrabold text-[10px]">🗑️ ลบจุด T-Tap (สมานสายหลักคืนอัตโนมัติ)</button>` : ''}`;
+            pnl.innerHTML = `${lotoBox}${simHtml}<button type="button" onclick="startSinglePinMoveFromPopup('${sPinId}')" class="scada-edit-only w-full bg-gradient-to-r from-teal-600 to-cyan-600 text-white py-1.5 px-2.5 rounded-lg font-extrabold text-[10px]">📍 ขยับ / ย้ายตำแหน่งหมุดนี้บนแผนที่</button><div class="flex items-center justify-between gap-1.5 bg-slate-900 text-white px-2 py-1.5 rounded-lg"><span class="font-bold text-[10.5px] leading-tight break-all">${isDde ? '╣╠' : '⚡'} ${escapeHtmlStr(eqT)} ${dispBarId ? `• ID ${escapeHtmlStr(dispBarId)}` : ''} ${dispBarFd ? `(${escapeHtmlStr(dispBarFd)})` : ''}</span><span class="shrink-0 whitespace-nowrap inline-flex items-center gap-1">${nodePhBadge}${stBdg}</span></div><div class="p-2 rounded-lg border bg-slate-50 border-slate-300 text-slate-800 text-[10px]">${flowTxt}</div>${txLoadBox}${relayDistBox}${genAlertBox}${nd.lk ? `<div class="p-1.5 bg-amber-50 border border-amber-300 text-amber-900 rounded-lg font-bold text-[10px]">⚠️ ${escapeHtmlStr(nd.lk)}</div>` : ''}${swAuditBox}${swRealBtns}<div class="scada-edit-only grid grid-cols-2 gap-1"><button type="button" onclick="openScadaNodeModal('${sPinId}')" class="bg-slate-100 text-slate-800 border border-slate-300 py-1 px-1.5 rounded font-bold text-[10px]">⚙️ ตั้งค่า SCADA</button><button type="button" onclick="startDrawFromPopupPin('${sPinId}')" class="bg-amber-100 text-amber-900 border border-amber-300 py-1 px-1.5 rounded font-bold text-[10px]">✏️ ลากสายต่อ</button></div>${canCurrentUserEditScada() ? `<div class="grid grid-cols-3 gap-1"><button type="button" onclick="sendEquipToMainFaultForm('${sPinId}','device')" class="bg-indigo-50 text-indigo-700 border border-indigo-200 py-1 rounded font-bold text-[9px]">📟 เห็นฟอลต์</button><button type="button" onclick="sendEquipToMainFaultForm('${sPinId}','disconnect')" class="bg-indigo-50 text-indigo-700 border border-indigo-200 py-1 rounded font-bold text-[9px]">🔌 ปลดจุดนี้</button><button type="button" onclick="sendEquipToMainFaultForm('${sPinId}','powerup')" class="bg-indigo-50 text-indigo-700 border border-indigo-200 py-1 rounded font-bold text-[9px]">⚡ ชนจุดนี้</button></div><button type="button" onclick="window.openPeaKytForScadaPinById && window.openPeaKytForScadaPinById('${sPinId}')" class="w-full bg-teal-700 hover:bg-teal-800 text-white py-1.5 px-2.5 rounded-lg font-bold text-[10px] transition">เช็กลิสต์ KYT 30 วิ + AI ตรวจ PPE ก่อนขึ้นงาน</button>` : ''}${ddeReconnectBtn}${isPinTTap(pin, labeledPlaces) ? `<button type="button" onclick="quickDeleteTTapFromPopup('${sPinId}')" class="scada-edit-only w-full bg-rose-50 text-rose-700 border border-rose-300 py-1.5 px-2 rounded-lg font-extrabold text-[10px]">🗑️ ลบจุด T-Tap (สมานสายหลักคืนอัตโนมัติ)</button>` : ''}`;
             window.__peaGridSafetyEnhancePinPopup?.(pinId, pnl);
             window.__peaOpsEnhancePinPopup?.(pinId, pnl);
             (el.querySelector('.leaflet-popup-content > div') || el.querySelector('.leaflet-popup-content'))?.appendChild(pnl);
@@ -7651,12 +8372,14 @@
     function inferScadaEquipTypeFromText(rawTxt, isTap = false, fallbackType = 'PIN') {
         if (isTap) return 'TAP';
         const txt = String(rawTxt || '');
-        if (/(?:\bCB\b|BREAKER|\bRC\b)/i.test(txt)) return 'RC';
-        if (/(?:\bVB\b|\bYB\b|RECLOSER)/i.test(txt)) return 'VB';
+        if (/(?:\bCB(?:\s*-?\s*\d+)?\b|(?:[A-Z]{2,5}\d{0,2})[-_]?CB\s*-?\s*\d+\b|BREAKER|เบรกเกอร์)/i.test(txt)) return 'CB';
+        if (/(?:\bRC(?:\s*-?\s*\d+)?\b|(?:[A-Z]{2,5}\d{0,2})[-_]?RC\s*-?\s*\d+\b)/i.test(txt)) return 'RC';
+        if (/(?:\b(?:VB|YB)(?:\s*-?\s*\d+)?\b|(?:[A-Z]{2,5}\d{0,2})[-_]?VB\s*-?\s*\d+\b|RECLOSER)/i.test(txt)) return 'VB';
         if (/(?:\b(?:DF|FCO)\b|\b(?:[A-Z]{2,4}\d{1,2})?\s*DF\s*-?\s*\d+|(?:[A-Z0-9]\s*)?&\s*-?\s*\d+|ดร็อป|ดรอป|ฟิวส์)/i.test(txt)) return 'DF';
         if (/(?:\bTR\s*-?\s*\d+|\bTR\b|หม้อแปลง|\d+\s*kVA\b)/i.test(txt)) return 'TR';
         if (/(?:\bVSC\b|(?:[A-Z0-9])?VSC\s*-?\s*\d+)/i.test(txt)) return 'VSC';
         if (/(?:\bVS\b|(?:[A-Z0-9])?VS\s*-?\s*\d+)/i.test(txt)) return 'VS';
+        if (/(?:\bDDE(?:\s*-?\s*\d+)?\b|DOUBLE\s*DEAD[-\s]*END|ปลายสายชนกัน)/i.test(txt)) return 'DDE';
         if (/(?:\b(?:GEN|SPP|VSPP|SOLAR)\b|(?:^|[\s(])G\s*-\s*\d+\b|เครื่องกำเนิดไฟฟ้า)/i.test(txt)) return 'GEN';
         if (/(?:(?:^|[\s(]|[A-Z]{2,4}\d{1,2})S\s*-\s*\d+\b)/i.test(txt)) return 'S';
         return fallbackType;
@@ -7695,7 +8418,7 @@
         leafletMap?.closePopup(); restoreMapFloatingUiIfNoPopup();
         const nd = pin.scadaNode || {};
         const txt = `${pin.name || ''} ${pin.note || ''}`;
-        const normType = nd.t === 'CB' ? 'RC' : (nd.t || inferScadaEquipTypeFromText(txt, isPinTTap(pin, labeledPlaces), 'PIN'));
+        const normType = nd.t || inferScadaEquipTypeFromText(txt, isPinTTap(pin, labeledPlaces), 'PIN');
         const liveTapFd = normType === 'TAP' ? resolveLiveTapReceivingFeederScada(pin, cachedTopology?.nodeStates?.get(pin.id), labeledPlaces) : '';
         document.getElementById('scadaModalPinId').value = pin.id;
         document.getElementById('scadaModalPinTitle').textContent = `⚡ ${pin.name}`;
@@ -7723,7 +8446,7 @@
                 ? ((nd.id && !isAutoGeneratedTapIdScada(nd.id)) ? nd.id : buildDefaultTTapNodeIdScada(pin, labeledPlaces, liveTapFd ? new Map([[pin.id, liveTapFd]]) : null))
                 : (nd.id || '');
         }
-        document.getElementById('scadaModalStateSelect').value = isSwitchableScadaType(normType) ? (nd.st || 'C') : 'C';
+        document.getElementById('scadaModalStateSelect').value = resolveScadaNodeConductingState(normType, nd.st);
         document.getElementById('scadaModalFeederInput').value = (normType === 'TAP' ? (liveTapFd || nd.fd) : nd.fd) || scadaSettings.activeFeeder || '';
         const fuseInp = document.getElementById('scadaModalFuseInput');
         if (fuseInp) fuseInp.value = nd.fuse || '';
@@ -7790,9 +8513,9 @@
 
     async function saveScadaNodeModal() {
         const pinId = document.getElementById('scadaModalPinId')?.value; if (!pinId) return;
-        const rawT = document.getElementById('scadaModalEquipType').value, t = rawT === 'CB' ? 'RC' : (rawT || 'VS');
+        const rawT = document.getElementById('scadaModalEquipType').value, t = rawT || 'VS';
         const id = document.getElementById('scadaModalIdInput').value.trim();
-        const st = isSwitchableScadaType(t) ? document.getElementById('scadaModalStateSelect').value : 'C';
+        const st = resolveScadaNodeConductingState(t, document.getElementById('scadaModalStateSelect').value);
         const fd = document.getElementById('scadaModalFeederInput').value.trim().toUpperCase();
         const ph = normPhaseCodeScada(document.getElementById('scadaModalPhaseSelect')?.value || 'ABC');
         const rawFuseVal = (document.getElementById('scadaModalFuseInput')?.value || '').trim().toUpperCase();
@@ -7805,7 +8528,7 @@
         const fuse = parsedFuseObj?.normalized || '';
         const kva = parseInt(document.getElementById('scadaModalKvaSelect')?.value || '0', 10) || 0;
         const rawNormSt = document.getElementById('scadaModalNormalStateSelect')?.value || '';
-        const normSt = (isSwitchableScadaType(t) && (rawNormSt === 'O' || rawNormSt === 'C')) ? rawNormSt : '';
+        const normSt = isAlwaysOpenScadaBoundaryType(t) ? 'O' : ((isSwitchableScadaType(t) && (rawNormSt === 'O' || rawNormSt === 'C')) ? rawNormSt : '');
         const col = normHex(document.getElementById('scadaModalColorInput').value) || '#10b981';
         const lk = document.getElementById('scadaModalWarnInput').value.trim();
         const loto = (document.getElementById('scadaModalLotoInput')?.value || '').trim();
@@ -7869,7 +8592,7 @@
             if (t !== 'TAP') {
                 delete tg.isTTap;
                 if (tg.note === 'จุดแทปกลางสาย') tg.note = '';
-                if (/^T-Tap\s*\(/i.test(tg.name || '')) tg.name = tg.name.replace(/^T-Tap/i, t === 'RC' ? 'CB' : t);
+                if (/^T-Tap\s*\(/i.test(tg.name || '')) tg.name = tg.name.replace(/^T-Tap/i, t);
                 (tg.scadaLines || []).forEach(l => { if (l) { delete l._ttapTrunk; delete l._ttapFromId; } });
                 stripUpstreamTTapRefs(pins, pinId);
             }
@@ -8039,37 +8762,76 @@
         const newlyLockedNames = [];
         let changedWorking = false;
 
-        // 1. ลบหมุดจริงที่ถูกลบออกจาก Cloud/หน้างานออกจากชุดซ้อม (ไม่แตะต้องหมุดชุดสาธิต eqp_voicedemo_)
-        const removedIds = new Set();
-        simState.workingPins = simState.workingPins.filter(wPin => {
-            if (!wPin?.id) return false;
-            if (String(wPin.id).startsWith('eqp_voicedemo_')) return true;
-            if (isPinDeletedRecordActive(wPin.id, wPin.updatedAt)) {
-                removedIds.add(wPin.id);
-                changedWorking = true;
-                return false;
-            }
-            return true;
-        });
-        if (removedIds.size > 0) {
-            simState.workingPins.forEach(wPin => {
-                if (Array.isArray(wPin?.scadaLines)) {
-                    const beforeLen = wPin.scadaLines.length;
-                    wPin.scadaLines = wPin.scadaLines.filter(l => l && !removedIds.has(l.to));
-                    if (wPin.scadaLines.length !== beforeLen) changedWorking = true;
-                }
-            });
-        }
-
-        // 2. เพิ่มหมุดจริงที่เพิ่งสร้างใหม่จากหน้างานเข้าชุดซ้อม
+        // 1. เพิ่มหมุดจริงที่เพิ่งสร้างใหม่จากหน้างานเข้าชุดซ้อมก่อน (เช่น หมุด DDE ตัดสาย หรือ T-Tap เสมือนที่ระบบสร้างตอนลบหมุด 3-4 ทาง)
         const workingIds = new Set(simState.workingPins.map(p => p?.id).filter(Boolean));
         latestReal.forEach(rPin => {
-            if (rPin?.id && !workingIds.has(rPin.id)) {
+            if (rPin?.id && !workingIds.has(rPin.id) && !isPinDeletedRecordActive(rPin.id, rPin.updatedAt)) {
                 simState.workingPins.push(JSON.parse(JSON.stringify(rPin)));
                 workingIds.add(rPin.id);
                 changedWorking = true;
             }
         });
+
+        // 2. ลบหมุดจริงที่ถูกลบออกจาก Cloud/หน้างานออกจากชุดซ้อม พร้อมสมานสายไฟไม่ให้ขาดกลางอากาศ (ไม่แตะต้องหมุดชุดสาธิต eqp_voicedemo_)
+        const toRemoveIds = [];
+        simState.workingPins.forEach(wPin => {
+            if (!wPin?.id || String(wPin.id).startsWith('eqp_voicedemo_')) return;
+            if (isPinDeletedRecordActive(wPin.id, wPin.updatedAt)) {
+                toRemoveIds.push(wPin.id);
+            }
+        });
+        if (toRemoveIds.length > 0) {
+            const toRemoveSet = new Set(toRemoveIds);
+            const simOffLineTargetsByOwner = new Map();
+            simState.steps.forEach(s => {
+                if (s && s.eqType === 'LINE' && s.pinId && s.lineToId) {
+                    if (!simOffLineTargetsByOwner.has(s.pinId)) simOffLineTargetsByOwner.set(s.pinId, new Map());
+                    simOffLineTargetsByOwner.get(s.pinId).set(`${s.lineToId}__${normFd(s.feeder || '')}`, s.toSt === 'O');
+                }
+            });
+
+            toRemoveIds.forEach(delId => {
+                const wParents = simState.workingPins.filter(wPin =>
+                    wPin?.id && !toRemoveSet.has(wPin.id) &&
+                    Array.isArray(wPin.scadaLines) && wPin.scadaLines.some(l => l && l.to === delId)
+                );
+                const cloudAlreadyHealedAll = wParents.length > 0 && wParents.every(wPin => {
+                    const rPin = realById.get(wPin.id);
+                    if (!rPin || !Array.isArray(rPin.scadaLines)) return false;
+                    if (rPin.scadaLines.some(l => l && l.to === delId)) return false;
+                    const keptCount = wPin.scadaLines.filter(l => l && l.to !== delId).length;
+                    return rPin.scadaLines.length > keptCount;
+                });
+
+                if (cloudAlreadyHealedAll) {
+                    wParents.forEach(wPin => {
+                        const rPin = realById.get(wPin.id);
+                        const clonedLines = JSON.parse(JSON.stringify(rPin.scadaLines || []))
+                            .filter(l => l && l.to && !toRemoveSet.has(l.to));
+                        const simLineMap = simOffLineTargetsByOwner.get(wPin.id);
+                        if (simLineMap) {
+                            clonedLines.forEach(cl => {
+                                const k = `${cl.to}__${normFd(cl.fd)}`;
+                                if (simLineMap.has(k)) {
+                                    if (simLineMap.get(k)) cl.off = 1; else delete cl.off;
+                                }
+                            });
+                        }
+                        wPin.scadaLines = clonedLines;
+                    });
+                } else {
+                    healTTapConnectionsInList(simState.workingPins, delId);
+                }
+                simState.workingPins = simState.workingPins.filter(wPin => wPin?.id && wPin.id !== delId);
+                changedWorking = true;
+            });
+
+            simState.workingPins.forEach(wPin => {
+                if (Array.isArray(wPin?.scadaLines)) {
+                    wPin.scadaLines = wPin.scadaLines.filter(l => l && !toRemoveSet.has(l.to));
+                }
+            });
+        }
 
         // 3. ซิงค์ป้ายล็อก LOTO ทั้งขาแขวนป้ายใหม่และขาปลดป้ายล็อก (รวมกรณี Undo ย้อนสเต็ป)
         simState.workingPins.forEach(wPin => {
@@ -8109,6 +8871,7 @@
         simState.baseTopo = null;
         labeledPlaces = simState.workingPins;
         if (changedWorking) {
+            scadaDataRevision++;
             syncSimWorkingPinsToSandbox();
             computeSimDiff();
             renderSimToolbarPanel();
@@ -8148,6 +8911,7 @@
         cancelActiveScadaDrag(); currentlyOpenEdgePopup = null;
         if (next) {
             if (scadaSettings.drawActive) toggleScadaDrawMode(false);
+            if (cutDdeState.active) toggleScadaCutDdeMode(false);
             if (moveState.active) toggleScadaWireMoveMode(false);
             if (pinMoveState.active) toggleScadaPinMoveMode(false);
             simState.cloudSyncedRealPins = null;
@@ -8415,9 +9179,11 @@
             cancelActiveScadaDrag();
             if (simState.active) toggleScadaSimMode(false, true);
             if (scadaSettings.drawActive) toggleScadaDrawMode(false);
+            if (cutDdeState.active) toggleScadaCutDdeMode(false);
             if (moveState.active) toggleScadaWireMoveMode(false);
             if (pinMoveState.active) toggleScadaPinMoveMode(false);
             if (isMapFullscreen) toggleMapFullscreenMode();
+            clearScadaMapCoordSearch(false);
             clearLocalMapRouteOnly();
             invalidateLoadedStorageCache();
             labeledPlaces = [];
@@ -8458,6 +9224,7 @@
         }
         if (!canCurrentUserEditScada()) {
             if (scadaSettings.drawActive) toggleScadaDrawMode(false);
+            if (cutDdeState.active) toggleScadaCutDdeMode(false);
             if (moveState.active) toggleScadaWireMoveMode(false);
             if (pinMoveState.active) toggleScadaPinMoveMode(false);
         }
@@ -8545,6 +9312,7 @@
                 if (mEl && !mEl.classList.contains('hidden')) return fn();
             }
             if (scadaSettings.drawActive) return toggleScadaDrawMode(false);
+            if (cutDdeState.active) return toggleScadaCutDdeMode(false);
             if (moveState.active) return toggleScadaWireMoveMode(false);
             if (pinMoveState.active) return toggleScadaPinMoveMode(false);
             if (isMapFullscreen) return toggleMapFullscreenMode();
@@ -8562,6 +9330,7 @@
         computeUnifiedTopology, onScadaAdminBranchChange,
         openDeletedEquipAuditModal, closeDeletedEquipAuditModal, restoreDeletedPinFromAudit, clearDeletedEquipAuditLogs,
         selectEquipPinColorFilter, switchTechMainTab, onSearchEquipInputChange, onSearchEquipKeyDown, clearSearchEquipInput, selectSearchEquipSuggestion,
+        searchCoordOnScadaMap, clearScadaMapCoordSearch, onScadaMapCoordSearchKeyDown, onScadaMapCoordSearchPaste, copyScadaSearchedCoord, openEquipPinModalFromCoordSearch,
         copyEquipPinToClipboard, shareEquipPinToLine, copyActiveNavPinToClipboard, shareActiveNavPinToLine,
         selectModalPinColor, quickChangeSinglePinColor, bulkChangeAllPinsColor, openEquipPinModal, closeEquipPinModal, fillEquipCurrentGps, saveEquipPinModal,
         deleteEquipPinFromModal, deleteSingleLabeledPin, openClearEquipModal, closeClearEquipModal, confirmClearAllEquipPins,
@@ -8569,8 +9338,8 @@
         startLabeledPlaceNavigation, openExternalGoogleMapsForActiveNav, zoomToActiveNavRoute, stopLabeledPlaceNavigation,
         toggleShowAllPinNames, toggleMapFullscreenMode, toggleScadaSmartLodMode, centerMapOnMyGps, fitAllLabeledPinsOnMap, focusSinglePinOnMap, focusMapOnSearchMatch, appendNextEquipCardsBatch, renderLabeledPlacesList,
         onScadaActiveFeederInput, onScadaActiveCableChange, onScadaActiveSpecInput, onScadaActivePhaseChange, onScadaActiveStyleChange, onScadaRouteModeChange, onScadaSideOffsetChange, setScadaDrawColor, onScadaLineWeightChange, onScadaFeederFilterChange, toggleScadaLinesVisibility, toggleScadaAutoJumperMode, toggleScadaAntiOverlapMode,
-        toggleScadaDrawMode, resetScadaDrawSource, startDrawFromPopupPin, undoScadaDrawOnePoint, redoScadaDrawOnePoint,
-        createTTapOnScadaEdge, quickDeleteTTapFromPopup, toggleScadaEdgePower, toggleScadaEdgeUgStyle, cycleScadaEdgeSide, straightenScadaEdge, cycleScadaEdgeJumpLayer, flipScadaEdgeJumpDir, setScadaEdgePhase, applyScadaLateralBranchPhase, setScadaEdgeCable, applyScadaLateralBranchCable, deleteScadaEdge,
+        toggleScadaDrawMode, toggleScadaCutDdeMode, resetScadaDrawSource, startDrawFromPopupPin, undoScadaDrawOnePoint, redoScadaDrawOnePoint,
+        createTTapOnScadaEdge, createDdeCutOnScadaEdge, quickDeleteTTapFromPopup, toggleScadaEdgePower, toggleScadaEdgeUgStyle, cycleScadaEdgeSide, straightenScadaEdge, cycleScadaEdgeJumpLayer, flipScadaEdgeJumpDir, setScadaEdgePhase, applyScadaLateralBranchPhase, setScadaEdgeCable, applyScadaLateralBranchCable, deleteScadaEdge,
         toggleScadaWireMoveMode, setScadaWireMoveSubMode, toggleScadaWireOrthoSnap, startInteractiveWireMove, undoScadaWireMove, straightenSelectedWire,
         toggleScadaPinMoveMode, startSinglePinMoveFromPopup, togglePinMoveWireSnap, togglePinMoveTapToPlace, openSelectedPinModalFromMoveBar, undoScadaPinMove,
         togglePinLotoLock, quickSwitchScadaState, sendEquipToMainFaultForm, selectScadaModalSwatch, autoDetectScadaFieldsFromTitle, openScadaNodeModal, closeScadaNodeModal, saveScadaNodeModal, resetScadaNodeToDefaultPin,
@@ -8630,6 +9399,15 @@
         normalizeThaiLatLon,
         countRealBranchEquipPins,
         healTTapConnectionsInList,
+        cutEdgeWithDdeInPinsList,
+        parseScadaMapCoordDirect,
+        parseOrResolveScadaMapCoordInput,
+        searchCoordOnScadaMap,
+        resolveScadaNodeConductingState,
+        compactEquipPinForStorage,
+        propagateColorToConnectedSystem,
+        recordPinDeletionAuditLog,
+        restoreDeletedPinFromAudit,
         stripUpstreamTTapRefs,
         inferScadaEquipTypeFromText,
         filterSimImpactItems,
@@ -8663,6 +9441,7 @@
             deletedLabeledGroupMap,
             deletedEquipAuditLogs,
             scadaSettings,
+            cutDdeState,
             moveState,
             simState,
             cachedTopology,
