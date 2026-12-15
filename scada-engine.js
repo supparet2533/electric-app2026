@@ -849,10 +849,38 @@
         return nid;
     }
 
+    function isValidThaiGridLatLon(lat, lon) {
+        const la = Number(lat), lo = Number(lon);
+        return Number.isFinite(la) && Number.isFinite(lo) && la >= 4.5 && la <= 22.5 && lo >= 95.5 && lo <= 107.5;
+    }
+
+    function isCorruptedBinaryOrPdfPinText(rawStr) {
+        const s = String(rawStr || '');
+        if (!s) return false;
+        if (/[\x00-\x08\x0E-\x1F]/.test(s)) return true;
+        if (/%PDF-\d\./i.test(s)) return true;
+        if (/<<\s*\/(?:AP|BS|Type|Subtype|Font|Contents|Rect|Filter|Length|Parent|Resources)\b/.test(s)) return true;
+        if (/\b\d+\s+0\s+(?:obj|R)\b|\bendobj\b|\bendstream\b/.test(s)) return true;
+        if (/\/FreeTextTypewriter\b|\/Subj\(Typewriter\)|\/TH#20Sarabun|xmlns:xfa=/i.test(s)) return true;
+        if (/\uFFFD{2,}/.test(s) && /\/[A-Z][A-Za-z0-9#]+\b/.test(s)) return true;
+        return false;
+    }
+
+    function isCorruptedEquipPinRecord(pin) {
+        if (!pin || typeof pin !== 'object') return true;
+        const lat = parseFloat(pin.lat), lon = parseFloat(pin.lon);
+        if (!isValidThaiGridLatLon(lat, lon)) return true;
+        if (isCorruptedBinaryOrPdfPinText(pin.name) || isCorruptedBinaryOrPdfPinText(pin.note)) return true;
+        return false;
+    }
+
     function compactEquipPinForStorage(pin) {
         if (!pin || typeof pin !== 'object') return null;
-        const lat = Number(parseFloat(pin.lat).toFixed(6)), lon = Number(parseFloat(pin.lon).toFixed(6));
-        if (isNaN(lat) || isNaN(lon)) return null;
+        const rawLat = parseFloat(pin.lat), rawLon = parseFloat(pin.lon);
+        if (isNaN(rawLat) || isNaN(rawLon)) return null;
+        const lat = Number(rawLat.toFixed(6)), lon = Number(rawLon.toFixed(6));
+        if (!isValidThaiGridLatLon(lat, lon)) return null;
+        if (isCorruptedBinaryOrPdfPinText(pin.name) || isCorruptedBinaryOrPdfPinText(pin.note)) return null;
         const out = {
             id: sanitizeEquipPinId(pin.id),
             name: String(pin.name || '-').trim() || '-',
@@ -900,6 +928,10 @@
                     : { normalized: String(pin.scadaNode.fuse).trim().toUpperCase() };
                 if (parsedF?.normalized) sn.fuse = parsedF.normalized;
             }
+            if (pin.scadaNode.autoMainlineFuse !== undefined) sn.autoMainlineFuse = Boolean(pin.scadaNode.autoMainlineFuse);
+            if (Array.isArray(pin.scadaNode.txCalcItems) && pin.scadaNode.txCalcItems.length > 0) sn.txCalcItems = pin.scadaNode.txCalcItems;
+            if (Number(pin.scadaNode.txCalcMult) >= 1 && Number(pin.scadaNode.txCalcMult) <= 4) sn.txCalcMult = Number(pin.scadaNode.txCalcMult);
+            if (pin.scadaNode.autoFuseSummary) sn.autoFuseSummary = String(pin.scadaNode.autoFuseSummary).trim();
             if (pin.scadaNode.kva) {
                 const kv = parseInt(pin.scadaNode.kva, 10);
                 if (kv > 0 && kv <= 5000) sn.kva = kv;
@@ -1554,6 +1586,59 @@
         return Boolean(destSet && destSet.has(pin.id));
     }
 
+    function countRealBranchEquipPins(pinsOpt = null) {
+        const list = Array.isArray(pinsOpt) ? pinsOpt : labeledPlaces.filter(canCurrentUserSeeEquipPin);
+        let cnt = 0;
+        for (let i = 0; i < list.length; i++) {
+            const p = list[i];
+            if (p && !isPinTTap(p, list)) cnt++;
+        }
+        return cnt;
+    }
+
+    let autoPurgeCloudTimerId = null;
+    function collectAndTombstoneCorruptedPins(rawArr, fallbackGrp = '') {
+        const touchedGroups = new Set();
+        let purgedCount = 0;
+        if (!Array.isArray(rawArr) || rawArr.length === 0) return { purgedCount: 0, touchedGroups };
+        for (let i = 0; i < rawArr.length; i++) {
+            const rawPin = rawArr[i];
+            if (!rawPin || typeof rawPin !== 'object') continue;
+            if (!isCorruptedEquipPinRecord(rawPin)) continue;
+            purgedCount++;
+            if (rawPin.id) {
+                const cleanPid = sanitizeEquipPinId(rawPin.id);
+                const delIso = nextPinUpdatedIso(rawPin, 1000);
+                const pinGrp = normScadaGrp(rawPin.ownerGroup || fallbackGrp || getActiveEquipUserGroup());
+                deletedLabeledMap[cleanPid] = delIso;
+                deletedLabeledGroupMap[cleanPid] = pinGrp;
+                if (rawPin.id !== cleanPid) {
+                    deletedLabeledMap[rawPin.id] = delIso;
+                    deletedLabeledGroupMap[rawPin.id] = pinGrp;
+                }
+                if (Core?.ramIndex?.delPinsObj) {
+                    Core.ramIndex.delPinsObj[cleanPid] = delIso;
+                    if (rawPin.id !== cleanPid) Core.ramIndex.delPinsObj[rawPin.id] = delIso;
+                }
+                touchedGroups.add(pinGrp);
+            }
+        }
+        return { purgedCount, touchedGroups };
+    }
+
+    function scheduleCorruptedPinsCloudClean(touchedGroups) {
+        if (!touchedGroups || touchedGroups.size === 0) return;
+        if (simState.active || isExternalSandboxActive() || !canCurrentUserEditScada()) return;
+        const groupsArr = Array.from(touchedGroups);
+        if (autoPurgeCloudTimerId) clearTimeout(autoPurgeCloudTimerId);
+        autoPurgeCloudTimerId = setTimeout(() => {
+            autoPurgeCloudTimerId = null;
+            if (!simState.active && !isExternalSandboxActive() && canCurrentUserEditScada()) {
+                syncEquipChangesToCloud(groupsArr).catch(() => {});
+            }
+        }, 1200);
+    }
+
     function pruneDeletedLabeledMap(rawMap) {
         if (!rawMap || typeof rawMap !== 'object') return {};
         const now = Date.now();
@@ -1755,7 +1840,16 @@
         const rawDelGrp = safeJsonParse(delGrpRaw, {});
         if (rawDelGrp && typeof rawDelGrp === 'object' && !Array.isArray(rawDelGrp)) deletedLabeledGroupMap = rawDelGrp;
         deletedLabeledMap = pruneDeletedLabeledMap(safeJsonParse(delRaw, {}));
-        labeledPlaces = deduplicateEquipPins(safeJsonParse(labelsRaw, []));
+        const parsedLabels = safeJsonParse(labelsRaw, []);
+        const purgeRes = collectAndTombstoneCorruptedPins(parsedLabels);
+        labeledPlaces = deduplicateEquipPins(parsedLabels);
+        if (purgeRes.purgedCount > 0) {
+            deletedLabeledMap = pruneDeletedLabeledMap(deletedLabeledMap);
+            safeLocalStorageSet(STORAGE_KEY_DELETED_LABEL_GROUPS, JSON.stringify(deletedLabeledGroupMap));
+            safeLocalStorageSet(STORAGE_KEY_DELETED_LABELS, JSON.stringify(deletedLabeledMap));
+            safeLocalStorageSet(STORAGE_KEY_LABELS, JSON.stringify(labeledPlaces));
+            scheduleCorruptedPinsCloudClean(purgeRes.touchedGroups);
+        }
         deletedEquipAuditLogs = deduplicateAuditLogs(safeJsonParse(auditRaw, []), labeledPlaces);
         scadaDataRevision++;
         syncLoadedStorageCacheNow();
@@ -2301,10 +2395,16 @@
         let pinsChanged = false;
         if (Array.isArray(locReg.electricEquipmentPins)) {
             const beforeSig = JSON.stringify(labeledPlaces);
+            const purgeCloudRes = collectAndTombstoneCorruptedPins(locReg.electricEquipmentPins, incomingGrpHint);
+            if (purgeCloudRes.purgedCount > 0) {
+                deletedLabeledMap = pruneDeletedLabeledMap(deletedLabeledMap);
+                safeLocalStorageSet(STORAGE_KEY_DELETED_LABEL_GROUPS, JSON.stringify(deletedLabeledGroupMap));
+                scheduleCorruptedPinsCloudClean(purgeCloudRes.touchedGroups);
+            }
             labeledPlaces = deduplicateEquipPins([...labeledPlaces, ...locReg.electricEquipmentPins]);
             safeLocalStorageSet(STORAGE_KEY_LABELS, JSON.stringify(labeledPlaces));
             safeLocalStorageSet(STORAGE_KEY_DELETED_LABELS, JSON.stringify(deletedLabeledMap));
-            pinsChanged = JSON.stringify(labeledPlaces) !== beforeSig;
+            pinsChanged = JSON.stringify(labeledPlaces) !== beforeSig || purgeCloudRes.purgedCount > 0;
         }
         if (Array.isArray(locReg.deletedEquipAuditLogs) || pinsChanged) {
             const incomingLogs = Array.isArray(locReg.deletedEquipAuditLogs) ? locReg.deletedEquipAuditLogs : [];
@@ -2782,13 +2882,13 @@
     function normalizeThaiLatLon(valA, valB) {
         const a = parseFloat(valA), b = parseFloat(valB);
         if (isNaN(a) || isNaN(b)) return null;
-        if (a >= 95 && a <= 108 && b >= 4 && b <= 23) return { lat: b, lon: a };
-        if (a >= -90 && a <= 90 && b >= -180 && b <= 180) return { lat: a, lon: b };
+        if (a >= 95.5 && a <= 107.5 && b >= 4.5 && b <= 22.5) return { lat: b, lon: a };
+        if (a >= 4.5 && a <= 22.5 && b >= 95.5 && b <= 107.5) return { lat: a, lon: b };
         return null;
     }
 
     function parseCoordsFromEquipString(rawStr) {
-        if (!rawStr) return null;
+        if (!rawStr || isCorruptedBinaryOrPdfPinText(rawStr)) return null;
         const dp = deepParseCoords(rawStr, false);
         if (dp) return normalizeThaiLatLon(dp.lat, dp.lon);
         const nums = String(rawStr).match(/-?\d+\.\d+/g);
@@ -3206,10 +3306,12 @@
         for (let i = hasHdr ? 1 : 0; i < rows2D.length; i++) {
             const cols = (rows2D[i] || []).map(c => stripLeadingFormulaQuote(c));
             if (!cols.some(Boolean)) continue;
+            const joinedLine = cols.join(' ');
+            if (isCorruptedBinaryOrPdfPinText(joinedLine)) continue;
             let pair = (cLat !== -1 && cLon !== -1) ? normalizeThaiLatLon(cols[cLat], cols[cLon]) : null;
             const nIdx = cols.map((c, idx) => /^-?\d+\.\d+$/.test(c) ? idx : -1).filter(idx => idx !== -1);
             if (!pair && nIdx.length >= 2) pair = normalizeThaiLatLon(cols[nIdx[0]], cols[nIdx[1]]);
-            if (!pair) pair = parseCoordsFromEquipString(cols.join(' '));
+            if (!pair) pair = parseCoordsFromEquipString(joinedLine);
             if (!pair) continue;
 
             const pinColor = parseImportedColorKey(cColor !== -1 ? cols[cColor] : '');
@@ -3224,6 +3326,7 @@
                 name = txtCols[0] || `รหัสอุปกรณ์ #${i}`;
                 if (!note && cNote === -1) note = txtCols.slice(1).join(' ');
             }
+            if (isCorruptedBinaryOrPdfPinText(name) || isCorruptedBinaryOrPdfPinText(note) || name.length > 260) continue;
             const rawT = cType !== -1 ? String(cols[cType] || '').trim().toUpperCase() : '';
             const normT = rawT === 'CB' ? 'RC' : rawT;
             const scIdVal = (cScadaId !== -1 && cols[cScadaId] !== '-') ? cols[cScadaId] : '';
@@ -3251,6 +3354,10 @@
         if (!file) return;
 
         const fName = file.name.toLowerCase();
+        const fMime = String(file.type || '').toLowerCase();
+        if (/\.(?:pdf|doc|docx|ppt|pptx|png|jpe?g|webp|gif|bmp|zip|rar|7z|exe|apk)$/i.test(fName) || /application\/pdf|^image\/|^audio\/|^video\//i.test(fMime)) {
+            return showToast('❌ ไม่รองรับไฟล์ PDF หรือรูปภาพ กรุณาใช้เฉพาะไฟล์ .xlsx, .xls, .csv, .json หรือ .kml');
+        }
         let imported = [];
         try {
             if (fName.endsWith('.xlsx') || fName.endsWith('.xls')) {
@@ -3262,18 +3369,24 @@
                 imported = parseTabularRowsToImportedPins(XLSX.utils.sheet_to_json(ws, { header: 1, defval: '' }));
             } else {
                 const text = (await file.text()).replace(/^\uFEFF/, '');
+                if (/^\s*%PDF-/i.test(text) || /^PK\x03\x04/.test(text) || /[\x00-\x08]/.test(text.slice(0, 4096))) {
+                    return showToast('❌ ไฟล์ที่เลือกเป็นไฟล์ PDF หรือไบนารี กรุณาใช้ไฟล์ .xlsx, .csv, .json หรือ .kml');
+                }
                 if (fName.endsWith('.json') || fName.endsWith('.geojson') || text.trim().startsWith('{') || text.trim().startsWith('[')) {
                     const obj = JSON.parse(text), arr = Array.isArray(obj.features) ? obj.features : (Array.isArray(obj) ? obj : []);
                     arr.forEach((f, i) => {
                         const props = f?.properties || f || {}, coords = f?.geometry?.coordinates;
                         const pair = (Array.isArray(coords) && coords.length >= 2) ? normalizeThaiLatLon(coords[1], coords[0]) : normalizeThaiLatLon(props.lat, props.lon);
                         if (!pair) return;
+                        const cleanName = String(props.name || props.title || props.Name || props.label || `รหัสอุปกรณ์ #${i + 1}`).trim();
+                        const cleanNote = String(props.address || props.description || props.note || '').trim();
+                        if (isCorruptedBinaryOrPdfPinText(cleanName) || isCorruptedBinaryOrPdfPinText(cleanNote)) return;
                         const rawFeatId = props.id ?? f?.id;
                         const parsedDue = normalizeDueDateIso(props.dueDate);
                         imported.push({
                             rawId: rawFeatId != null ? String(rawFeatId).trim() : '',
-                            name: String(props.name || props.title || props.Name || props.label || `รหัสอุปกรณ์ #${i + 1}`).trim(),
-                            note: String(props.address || props.description || props.note || '').trim(),
+                            name: cleanName,
+                            note: cleanNote,
                             pinColor: PIN_COLOR_THEMES[props.pinColor] ? props.pinColor : 'green',
                             dueDate: parsedDue || undefined,
                             dueColor: parsedDue ? (PIN_COLOR_THEMES[props.dueColor] ? props.dueColor : 'red') : undefined,
@@ -3301,7 +3414,7 @@
             }
         } catch (err) { return showToast('❌ รูปแบบไฟล์ไม่ถูกต้อง กรุณาใช้ไฟล์ .xlsx, .csv, .json หรือ .kml'); }
 
-        if (imported.length === 0) return showToast('⚠️ ไม่พบข้อมูลหมุดพิกัดในไฟล์ที่เลือก');
+        if (imported.length === 0) return showToast('⚠️ ไม่พบข้อมูลหมุดพิกัดในประเทศไทยจากไฟล์ที่เลือก');
         if (imported.some(p => !p.ownerGroup) && !requireScadaTargetBranchForAdmin('นำเข้าไฟล์อุปกรณ์ที่ไม่ได้ระบุคอลัมน์กลุ่มสังกัด')) return;
 
         loadStoredLabeledPlaces();
@@ -4549,6 +4662,8 @@
         const scopeLabel = getActiveEquipScopeLabel(), grpBadge = document.getElementById('currentEquipGroupHeaderBadge');
         if (grpBadge) grpBadge.textContent = `🏢 ${scopeLabel}`;
         const allBranchPins = labeledPlaces.filter(canCurrentUserSeeEquipPin);
+        const realBranchPinsCount = countRealBranchEquipPins(allBranchPins);
+        const ttapBranchCount = Math.max(0, allBranchPins.length - realBranchPinsCount);
         cachedTopology = computeUnifiedTopology(allBranchPins);
         if (scadaSettings.feederFilter !== 'ALL') {
             const normFilter = normFd(scadaSettings.feederFilter);
@@ -4556,39 +4671,59 @@
         }
         const visiblePins = filterBranchPinsByActiveFeeder(allBranchPins, cachedTopology);
         const countBadge = document.getElementById('mapTabPinCountBadge');
-        if (countBadge) countBadge.textContent = String(allBranchPins.length);
+        if (countBadge) countBadge.textContent = String(realBranchPinsCount);
 
         const container = document.getElementById('labeledPlacesCardsContainer'), summaryEl = document.getElementById('labeledListSummaryText');
         if (!container) return;
 
         const searchInpEl = document.getElementById('searchLabeledPinInput');
         const kw = (searchInpEl?.value || '').trim().toLowerCase();
+        const includeTTapInCards = Boolean(kw && /\bt-?tap\b|จุดแทป|แทปสาย|หมุดแทป|^tap\b/i.test(kw));
         const selectedPinId = kw ? (searchInpEl?.dataset?.selectedPinId || '') : '';
         const sortBy = document.getElementById('sortLabeledPinsSelect')?.value || 'nearest';
-        const startCoord = (window.isGpsTrackingEnabled && window.lastKnownTechCoords) ? window.lastKnownTechCoords : null;
+        const hasValidLastCoords = Boolean(
+            window.lastKnownTechCoords &&
+            Number.isFinite(Number(window.lastKnownTechCoords.lat)) &&
+            Number.isFinite(Number(window.lastKnownTechCoords.lon))
+        );
+        const startCoord = hasValidLastCoords ? window.lastKnownTechCoords : null;
 
         const hasExactSelectedInPool = Boolean(selectedPinId && visiblePins.some(p => p.id === selectedPinId && matchesPinSearchKeyword(p, kw, visiblePins)));
-        const kwFiltered = visiblePins.map(p => {
+        const kwFilteredAll = visiblePins.map(p => {
             const roadKm = startCoord ? Math.max(0.1, calcHaversineKm(startCoord.lat, startCoord.lon, p.lat, p.lon) * 1.35) : null;
-            return { ...p, effectiveColor: getEffectivePinColorKey(p), roadKm, estMin: roadKm !== null ? Math.max(1, Math.round((roadKm / 45) * 60)) : null };
+            return {
+                ...p,
+                _isVirtualTap: isPinTTap(p, allBranchPins),
+                effectiveColor: getEffectivePinColorKey(p),
+                roadKm,
+                estMin: roadKm !== null ? Math.max(1, Math.round((roadKm / 45) * 60)) : null
+            };
         }).filter(p => hasExactSelectedInPool ? (p.id === selectedPinId) : matchesPinSearchKeyword(p, kw, visiblePins));
 
-        const counts = { all: kwFiltered.length, green: 0, yellow: 0, orange: 0, red: 0, blue: 0, purple: 0, brown: 0 };
-        kwFiltered.forEach(p => { if (counts[p.effectiveColor] !== undefined) counts[p.effectiveColor]++; });
+        const kwFilteredEquip = kwFilteredAll.filter(p => includeTTapInCards || hasExactSelectedInPool || !p._isVirtualTap);
+
+        const counts = { all: kwFilteredEquip.length, green: 0, yellow: 0, orange: 0, red: 0, blue: 0, purple: 0, brown: 0 };
+        kwFilteredEquip.forEach(p => { if (counts[p.effectiveColor] !== undefined) counts[p.effectiveColor]++; });
         ['all', ...ALL_PIN_COLOR_KEYS].forEach(k => { const el = document.getElementById('countPinColor-' + k); if (el) el.textContent = String(counts[k]); });
 
-        const filtered = kwFiltered.filter(p => currentPinColorFilter === 'all' || p.effectiveColor === currentPinColorFilter);
+        const mapFiltered = kwFilteredAll.filter(p => currentPinColorFilter === 'all' || p.effectiveColor === currentPinColorFilter);
+        const filtered = kwFilteredEquip.filter(p => currentPinColorFilter === 'all' || p.effectiveColor === currentPinColorFilter);
         if (sortBy === 'nearest' && startCoord) filtered.sort((a, b) => (a.roadKm ?? 99999) - (b.roadKm ?? 99999));
         else filtered.sort((a, b) => String(a.name || '').localeCompare(String(b.name || ''), 'th'));
 
         if (summaryEl) {
             const fdTag = scadaSettings.feederFilter === 'ALL' ? '' : ` • ⚡ วงจร ${scadaSettings.feederFilter}`;
             const cTag = currentPinColorFilter === 'all' ? '' : ` • เฉพาะ${getPinColorTheme(currentPinColorFilter).dot}${getPinColorTheme(currentPinColorFilter).name}`;
-            summaryEl.textContent = (kw || currentPinColorFilter !== 'all' || scadaSettings.feederFilter !== 'ALL')
-                ? `🔍 แสดง ${filtered.length} จุด${fdTag}${cTag} (จาก ${allBranchPins.length} จุด)`
-                : `⚡ อุปกรณ์ไฟฟ้าใน ${scopeLabel} (${allBranchPins.length} จุด)`;
+            const watchTag = scadaTxWatchOnlyFilter ? ' • ☋ เฝ้าระวังโหลด' : '';
+            const isFilteredView = Boolean(kw || currentPinColorFilter !== 'all' || scadaSettings.feederFilter !== 'ALL' || scadaTxWatchOnlyFilter);
+            summaryEl.textContent = isFilteredView
+                ? `🔍 แสดง ${filtered.length} จุด${fdTag}${cTag}${watchTag} (จาก ${realBranchPinsCount} จุด)`
+                : `⚡ อุปกรณ์ไฟฟ้าใน ${scopeLabel} (${realBranchPinsCount} จุด)`;
+            summaryEl.title = ttapBranchCount > 0
+                ? `อุปกรณ์ไฟฟ้าจริง ${realBranchPinsCount} จุด (ไม่นับรวมจุดเชื่อมสาย T-Tap ${ttapBranchCount} จุด)`
+                : `อุปกรณ์ไฟฟ้าจริง ${realBranchPinsCount} จุด`;
         }
-        if (updateMapMarkers) renderMarkersOnMap(filtered, false, false);
+        if (updateMapMarkers) renderMarkersOnMap(mapFiltered, false, false);
 
         const savedWinScrollX = window.scrollX;
         const savedWinScrollY = window.scrollY;
@@ -8489,6 +8624,11 @@
         parseCsvTextRowsSafe,
         sanitizeScadaSpreadsheetCell,
         parseTabularRowsToImportedPins,
+        isValidThaiGridLatLon,
+        isCorruptedBinaryOrPdfPinText,
+        isCorruptedEquipPinRecord,
+        normalizeThaiLatLon,
+        countRealBranchEquipPins,
         healTTapConnectionsInList,
         stripUpstreamTTapRefs,
         inferScadaEquipTypeFromText,
@@ -8547,13 +8687,19 @@
         const preIdbLabelsRaw = localStorage.getItem(STORAGE_KEY_LABELS) || '';
         const preIdbDelRaw = localStorage.getItem(STORAGE_KEY_DELETED_LABELS) || '';
         loadStoredLabeledPlaces();
+        window.__peascadaTestHooks.isValidThaiGridLatLon = isValidThaiGridLatLon;
+        window.__peascadaTestHooks.isCorruptedBinaryOrPdfPinText = isCorruptedBinaryOrPdfPinText;
+        window.__peascadaTestHooks.isCorruptedEquipPinRecord = isCorruptedEquipPinRecord;
+        window.__peascadaTestHooks.normalizeThaiLatLon = normalizeThaiLatLon;
+        window.__peascadaTestHooks.countRealBranchEquipPins = countRealBranchEquipPins;
+
         lastCheckedDateIsoForSchedule = getTodayLocalIso();
         if (startOnMapTab) {
             switchTechMainTab('map');
             if (initFocusPinId) setTimeout(() => focusScadaPinById(initFocusPinId), 320);
         } else {
             const countBadge = document.getElementById('mapTabPinCountBadge');
-            if (countBadge) countBadge.textContent = String(labeledPlaces.filter(canCurrentUserSeeEquipPin).length);
+            if (countBadge) countBadge.textContent = String(countRealBranchEquipPins());
             updateMainSwitcherButtonsStyle();
             updateAdminBulkColorBarVisibility();
             updateEquipColorFilterPillsUI();
@@ -8570,7 +8716,7 @@
                             scheduleUnifiedScadaRefresh();
                         } else {
                             const cb = document.getElementById('mapTabPinCountBadge');
-                            if (cb) cb.textContent = String(labeledPlaces.filter(canCurrentUserSeeEquipPin).length);
+                            if (cb) cb.textContent = String(countRealBranchEquipPins());
                         }
                     }
                 }

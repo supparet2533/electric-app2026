@@ -2096,8 +2096,25 @@
                 updatedAt: nowIso
             };
 
+            const isCleanScadaPinForSync = (p) => {
+                if (!p || typeof p !== 'object' || !p.id) return false;
+                const la = parseFloat(p.lat), lo = parseFloat(p.lon);
+                if (!Number.isFinite(la) || !Number.isFinite(lo) || la < 4.5 || la > 22.5 || lo < 95.5 || lo > 107.5) return false;
+                const txt = `${p.name || ''} ${p.note || ''}`;
+                if (/%PDF-\d\.|<<\s*\/(?:AP|BS|Type|Subtype|Font|Contents)\b|\b\d+\s+0\s+(?:obj|R)\b|\bendobj\b|\bendstream\b|\/FreeTextTypewriter\b|xmlns:xfa=/i.test(txt)) return false;
+                return true;
+            };
+            const resolvePinBranchForSync = (p) => {
+                const rawG = String(p?.ownerGroup || (p?.ownerUser ? getUserGroupName(p.ownerUser) : '') || 'กฟส.บึง').trim();
+                return (typeof normalizePeaGroupName === 'function' ? normalizePeaGroupName(rawG) : rawG) || 'กฟส.บึง';
+            };
+
             if (shouldSendPins) {
-                techLocDelta.electricEquipmentPins = JSON.parse(localStorage.getItem('elec_labeled_places_list') || '[]');
+                const allLocalPins = JSON.parse(localStorage.getItem('elec_labeled_places_list') || '[]');
+                const normTarget = (typeof normalizePeaGroupName === 'function' ? normalizePeaGroupName(targetGrp) : String(targetGrp || '').trim()) || 'กฟส.บึง';
+                techLocDelta.electricEquipmentPins = Array.isArray(allLocalPins)
+                    ? allLocalPins.filter(p => isCleanScadaPinForSync(p) && resolvePinBranchForSync(p) === normTarget)
+                    : [];
                 techLocDelta.deletedElectricEquipmentMap = JSON.parse(localStorage.getItem('elec_deleted_labeled_places_map') || '{}');
                 techLocDelta.deletedEquipAuditLogs = JSON.parse(localStorage.getItem('elec_deleted_equip_audit_logs') || '[]');
                 techLocDelta.clearedAuditLogsTimestamp = parseInt(localStorage.getItem('elec_cleared_audit_logs_ts') || '0', 10) || 0;
@@ -2292,14 +2309,22 @@
                             };
                             localStorage.setItem('elec_deleted_labeled_places_map', JSON.stringify(delEq));
 
+                            const isValidCloudPin = (p) => {
+                                if (!p || typeof p !== 'object' || !p.id) return false;
+                                const la = parseFloat(p.lat), lo = parseFloat(p.lon);
+                                if (!Number.isFinite(la) || !Number.isFinite(lo) || la < 4.5 || la > 22.5 || lo < 95.5 || lo > 107.5) return false;
+                                const txt = `${p.name || ''} ${p.note || ''}`;
+                                if (/%PDF-\d\.|<<\s*\/(?:AP|BS|Type|Subtype|Font|Contents)\b|\b\d+\s+0\s+(?:obj|R)\b|\bendobj\b|\bendstream\b|\/FreeTextTypewriter\b|xmlns:xfa=/i.test(txt)) return false;
+                                return true;
+                            };
                             const pMap = new Map();
                             JSON.parse(prevPinsStr).forEach(p => {
-                                if (p?.id && !(delEq[p.id] && parseTechDateTimeMs(p.updatedAt) <= parseTechDateTimeMs(delEq[p.id]))) {
+                                if (isValidCloudPin(p) && !(delEq[p.id] && parseTechDateTimeMs(p.updatedAt) <= parseTechDateTimeMs(delEq[p.id]))) {
                                     pMap.set(p.id, p);
                                 }
                             });
                             locEntry.electricEquipmentPins.forEach(cp => {
-                                if (!cp?.id || (delEq[cp.id] && parseTechDateTimeMs(cp.updatedAt) <= parseTechDateTimeMs(delEq[cp.id]))) return;
+                                if (!isValidCloudPin(cp) || (delEq[cp.id] && parseTechDateTimeMs(cp.updatedAt) <= parseTechDateTimeMs(delEq[cp.id]))) return;
                                 const ex = pMap.get(cp.id);
                                 const cpMs = parseTechDateTimeMs(cp.updatedAt), exMs = ex ? parseTechDateTimeMs(ex.updatedAt) : -1;
                                 if (!ex || cpMs > exMs || (cpMs === exMs && JSON.stringify(cp) !== JSON.stringify(ex))) {

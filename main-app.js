@@ -6935,13 +6935,20 @@
             if (!isCrossBranchSync && !Core.simSandbox?.active && Array.isArray(prevLocEntry.electricEquipmentPins) && prevLocEntry.electricEquipmentPins.length > 0) {
                 const delEq = { ...JSON.parse(Core.rawStorageGet('elec_deleted_labeled_places_map') || '{}'), ...(prevLocEntry.deletedElectricEquipmentMap || {}) };
                 const prevPinsStr = Core.rawStorageGet('elec_labeled_places_list') || '[]';
+                const isCleanMainPin = (p) => {
+                    if (!p || typeof p !== 'object' || !p.id) return false;
+                    const la = parseFloat(p.lat), lo = parseFloat(p.lon);
+                    if (!Number.isFinite(la) || !Number.isFinite(lo) || la < 4.5 || la > 22.5 || lo < 95.5 || lo > 107.5) return false;
+                    const txt = `${p.name || ''} ${p.note || ''}`;
+                    return !/%PDF-\d\.|<<\s*\/(?:AP|BS|Type|Subtype|Font|Contents)\b|\b\d+\s+0\s+(?:obj|R)\b|\bendobj\b|\bendstream\b|\/FreeTextTypewriter\b|xmlns:xfa=/i.test(txt);
+                };
                 const pMap = new Map();
                 JSON.parse(prevPinsStr).forEach(p => {
-                    if (p?.id && !(delEq[p.id] && parseMainDateMs(p.updatedAt) <= parseMainDateMs(delEq[p.id]))) pMap.set(p.id, p);
+                    if (isCleanMainPin(p) && !(delEq[p.id] && parseMainDateMs(p.updatedAt) <= parseMainDateMs(delEq[p.id]))) pMap.set(p.id, p);
                 });
                 let hydratedMissingPin = false;
                 prevLocEntry.electricEquipmentPins.forEach(cp => {
-                    if (!cp?.id || (delEq[cp.id] && parseMainDateMs(cp.updatedAt) <= parseMainDateMs(delEq[cp.id]))) return;
+                    if (!isCleanMainPin(cp) || (delEq[cp.id] && parseMainDateMs(cp.updatedAt) <= parseMainDateMs(delEq[cp.id]))) return;
                     if (!pMap.has(cp.id)) {
                         pMap.set(cp.id, cp);
                         hydratedMissingPin = true;
@@ -7155,12 +7162,19 @@
                     if (nextDelEqStr !== prevDelEqStr) localStorage.setItem('elec_deleted_labeled_places_map', nextDelEqStr);
 
                     const prevPinsStr = Core.rawStorageGet('elec_labeled_places_list') || '[]';
+                    const isCleanMainPin2 = (p) => {
+                        if (!p || typeof p !== 'object' || !p.id) return false;
+                        const la = parseFloat(p.lat), lo = parseFloat(p.lon);
+                        if (!Number.isFinite(la) || !Number.isFinite(lo) || la < 4.5 || la > 22.5 || lo < 95.5 || lo > 107.5) return false;
+                        const txt = `${p.name || ''} ${p.note || ''}`;
+                        return !/%PDF-\d\.|<<\s*\/(?:AP|BS|Type|Subtype|Font|Contents)\b|\b\d+\s+0\s+(?:obj|R)\b|\bendobj\b|\bendstream\b|\/FreeTextTypewriter\b|xmlns:xfa=/i.test(txt);
+                    };
                     const pMap = new Map();
                     JSON.parse(prevPinsStr).forEach(p => {
-                        if (p?.id && !(delEq[p.id] && parseMainDateMs(p.updatedAt) <= parseMainDateMs(delEq[p.id]))) pMap.set(p.id, p);
+                        if (isCleanMainPin2(p) && !(delEq[p.id] && parseMainDateMs(p.updatedAt) <= parseMainDateMs(delEq[p.id]))) pMap.set(p.id, p);
                     });
                     locEntry.electricEquipmentPins.forEach(cp => {
-                        if (!cp?.id || (delEq[cp.id] && parseMainDateMs(cp.updatedAt) <= parseMainDateMs(delEq[cp.id]))) return;
+                        if (!isCleanMainPin2(cp) || (delEq[cp.id] && parseMainDateMs(cp.updatedAt) <= parseMainDateMs(delEq[cp.id]))) return;
                         const ex = pMap.get(cp.id);
                         const cpMs = parseMainDateMs(cp.updatedAt), exMs = parseMainDateMs(ex?.updatedAt);
                         if (!ex || cpMs > exMs || (cpMs === exMs && JSON.stringify(cp) !== JSON.stringify(ex))) pMap.set(cp.id, cp);
