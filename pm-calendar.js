@@ -5350,6 +5350,9 @@
         setFormMiniMapPickTarget(targetVolt, optGroupIdx);
         if (!isFormMiniMapOpen) await togglePmFormMiniMap(true);
         else {
+            if (window.innerWidth < 768 && !isMiniMapFullscreen) {
+                togglePmMiniMapFullscreen(true);
+            }
             renderScadaPinsOnFormMiniMap();
             renderScadaChainHighlightOnFormMiniMap();
         }
@@ -8923,10 +8926,15 @@
         ensurePmOutageZoneUiInjected();
         if (forceOpen === false || forceOpen === 'close_btn') addManualTempPubPlace();
         if (forceOpen === 'close_btn' && isMiniMapFullscreen) return togglePmMiniMapFullscreen(false);
+        if (typeof forceOpen === 'undefined' && isFormMiniMapOpen && !isMiniMapFullscreen && window.innerWidth < 768) {
+            return togglePmMiniMapFullscreen(true);
+        }
         const wrap = document.getElementById('pmFormMiniMapWrap'); if (!wrap) return;
-        isFormMiniMapOpen = typeof forceOpen === 'boolean' ? forceOpen : (forceOpen === 'close_btn' ? false : !isFormMiniMapOpen);
+        isFormMiniMapOpen = forceOpen === 'inline_only'
+            ? true
+            : (typeof forceOpen === 'boolean' ? forceOpen : (forceOpen === 'close_btn' ? false : !isFormMiniMapOpen));
         const reqSeq = ++miniMapSyncSeq;
-        if (!isFormMiniMapOpen && isMiniMapFullscreen) togglePmMiniMapFullscreen(false);
+        if ((!isFormMiniMapOpen || forceOpen === 'inline_only') && isMiniMapFullscreen) togglePmMiniMapFullscreen(false);
         wrap.classList.toggle('hidden', !isFormMiniMapOpen);
         if (!isFormMiniMapOpen) { resetMiniMapLassoStatePm(); syncFormMiniMapMarker(NaN, NaN, false); return; }
         if (window.innerWidth < 768 && forceOpen !== 'inline_only') {
@@ -9219,8 +9227,10 @@
         if (scrollBody) scrollBody.scrollTop = 0;
         autoResizePmNoteInput();
         setTimeout(() => autoResizePmNoteInput(), 60);
-        togglePmFormMiniMap(shouldOpenMiniMap);
-        setTimeout(() => document.getElementById('pmTitleInput')?.focus(), 80);
+        togglePmFormMiniMap(shouldOpenMiniMap ? 'inline_only' : false);
+        if (!editingPlanId || window.innerWidth >= 768) {
+            setTimeout(() => document.getElementById('pmTitleInput')?.focus(), 80);
+        }
     }
 
     const PM_PLAN_FORM_DRAFT_KEY = 'elec_pm_plan_unsaved_draft_v1';
@@ -11165,7 +11175,8 @@
             getPmPhotoDirectUrl,
             getPmPhotoDriveViewUrl,
             fetchPmPhotoFilesForShare,
-            tryBuildCachedPmPhotoFilesSync
+            tryBuildCachedPmPhotoFilesSync,
+            getFormMiniMapState: () => ({ isFormMiniMapOpen, isMiniMapFullscreen, tempPubEnabled })
         }
     });
 
