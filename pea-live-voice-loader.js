@@ -39,7 +39,7 @@
 
     if (shouldSuppressNestedVoiceDock()) return;
 
-    const FULL_VOICE_SCRIPT_URL = 'pea-live-voice.js?v=289';
+    const FULL_VOICE_SCRIPT_URL = 'pea-live-voice.js?v=290';
     const VOICE_DOCK_POS_STORAGE_KEY = 'elec_pea_voice_dock_pos_v1';
     let fullModuleLoadPromise = null;
     let isFullModuleLoaded = false;
@@ -48,7 +48,7 @@
 
     const STUB_MODAL_CLEARANCE_SELECTORS = [
         '#peaGpsMapPickerModal', '#peaUniversalGpsPickerModal', '#peaBarcodeScannerModal.pea-scan-open',
-        '#peaPinMainlineFuseModal', '#peaSystemManageDrawer', '#pmFormMiniMapWrap.fixed', '#peaGlobalOmniboxModal',
+        '#peaPinMainlineFuseModal', '#peaSystemManageDrawer', '#pmFormMiniMapWrap.fixed', '#peaGlobalOmniboxModal', '#techTxLoadDrawerModal',
         '#pmPlanFormModal', '#inspectModal', '#pmAlertPopupModal', '#pmLineSummaryModal',
         '#pmPublicAnnounceModal', '#pmLiveRadarStatusModal', '#pmLineShareReadyModal',
         '#pmAiKeyConfigModal', '#pmPhotoLightboxModal', '#equipPinModal', '#scadaNodeConfigModal',

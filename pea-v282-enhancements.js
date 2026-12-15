@@ -262,6 +262,38 @@
         return null;
     }
 
+    function getTodayIsoBkk(nowMsOpt) {
+        const baseMs = Number.isFinite(nowMsOpt) ? nowMsOpt : Date.now();
+        const bkkNow = new Date(baseMs + 7 * 3600 * 1000);
+        const y = bkkNow.getUTCFullYear();
+        const m = String(bkkNow.getUTCMonth() + 1).padStart(2, '0');
+        const d = String(bkkNow.getUTCDate()).padStart(2, '0');
+        return `${y}-${m}-${d}`;
+    }
+
+    function normalizeCleanBranchGroupName(rawGroup) {
+        const rawStr = String(rawGroup || '').trim();
+        if (!rawStr || rawStr === '__ALL__' || /^(ทั้งหมด|ทุกสาขา)/.test(rawStr)) {
+            return 'กฟส.บึง';
+        }
+        if (root.PeaCore && typeof root.PeaCore.normalizePeaGroupName === 'function') {
+            const viaCore = root.PeaCore.normalizePeaGroupName(rawStr);
+            if (viaCore && viaCore !== '__ALL__' && !/^(ทั้งหมด|ทุกสาขา)/.test(viaCore)) return viaCore;
+        }
+        const stripped = rawStr
+            .replace(/^[^\u0E00-\u0E7FA-Za-z0-9]+/g, '')
+            .replace(/\s+/g, ' ')
+            .trim();
+        if (!stripped || stripped === '__ALL__' || /^(ทั้งหมด|ทุกสาขา)/.test(stripped)) {
+            return 'กฟส.บึง';
+        }
+        const peaMatch = stripped.match(/(กฟ[ก-ฮ]{1,3}\.?\s*[^\s()]+)/);
+        if (peaMatch && peaMatch[1]) {
+            return peaMatch[1].replace(/\s+/g, '').trim();
+        }
+        return stripped || 'กฟส.บึง';
+    }
+
     function getTomorrowIsoBkk(nowMsOpt) {
         const baseMs = Number.isFinite(nowMsOpt) ? nowMsOpt : Date.now();
         const bkkTomorrow = new Date(baseMs + 7 * 3600 * 1000 + 86400 * 1000);
@@ -272,12 +304,19 @@
     }
 
     function buildPmPlanFromTxLoadRecord(txRec, healthOpt, optionsOpt) {
-        const rec = txRec || {};
+        const baseRec = txRec || {};
+        const rec = (baseRec.state && typeof baseRec.state === 'object' && !baseRec.peaNo)
+            ? {
+                ...baseRec.state,
+                ownerGroup: baseRec.ownerGroup || baseRec.branch || baseRec.state.ownerGroup || baseRec.state.branch,
+                locationNote: baseRec.locationNote || baseRec.state.locationNote || baseRec.state.location
+            }
+            : baseRec;
         const health = healthOpt || evaluateTxLoadHealth(rec);
         const opts = optionsOpt || {};
         const peaNo = String(rec.peaNo || '').trim() || 'ไม่ระบุรหัส';
         const kva = Number(rec.kva) || 160;
-        const ownerGroup = String(opts.ownerGroup || rec.ownerGroup || 'กฟส.บึง').trim();
+        const ownerGroup = normalizeCleanBranchGroupName(opts.ownerGroup || rec.ownerGroup || rec.branch || 'กฟส.บึง');
         const nowIso = opts.nowIso || new Date().toISOString();
         const planDate = opts.dateIso || getTomorrowIsoBkk();
 
@@ -802,6 +841,58 @@
             }
         }
 
+        function refreshOfflineBodyAuth(rawBodyStr) {
+            if (typeof rawBodyStr !== 'string' || !rawBodyStr) return rawBodyStr;
+            try {
+                const parsed = JSON.parse(rawBodyStr);
+                if (!parsed || typeof parsed !== 'object') return rawBodyStr;
+                const curUser = String(rawGet('elec_app_current_user') || '').trim();
+                const curToken = String(rawGet('elec_app_session_token') || '').trim();
+                if (curUser && curToken) {
+                    parsed.authUser = curUser;
+                    parsed.authToken = curToken;
+                    if ('sessionToken' in parsed) parsed.sessionToken = curToken;
+                    if ('adminUser' in parsed) parsed.adminUser = curUser;
+                    if ('adminToken' in parsed) parsed.adminToken = curToken;
+                }
+                return JSON.stringify(parsed);
+            } catch (e) {
+                return rawBodyStr;
+            }
+        }
+
+        async function isGasResponseConfirmedSuccess(res) {
+            if (!res) return { ok: false, targetApiUrl: '' };
+            if (res.type === 'opaque') return { ok: true, targetApiUrl: '' };
+            if (!res.ok) return { ok: false, targetApiUrl: '' };
+            try {
+                const txt = String(await res.clone().text() || '').trim();
+                if (!txt || txt.charAt(0) === '<') return { ok: false, targetApiUrl: '' };
+                const data = JSON.parse(txt);
+                if (!data || typeof data !== 'object') return { ok: false, targetApiUrl: '' };
+                if (
+                    data.status === 'error' ||
+                    data.result === 'error' ||
+                    data.ok === false ||
+                    data.busy === true ||
+                    data.unauthorized === true ||
+                    data.wrongNode === true ||
+                    data.skippedBusyRam === true ||
+                    data.skippedQuota === true ||
+                    data.patched === false
+                ) {
+                    return {
+                        ok: false,
+                        targetApiUrl: typeof data.targetApiUrl === 'string' ? data.targetApiUrl.trim() : '',
+                        unauthorized: Boolean(data.unauthorized)
+                    };
+                }
+                return { ok: true, targetApiUrl: '' };
+            } catch (e) {
+                return { ok: false, targetApiUrl: '' };
+            }
+        }
+
         window.flushPeaOfflinePendingQueueNow = async function (manualTrigger) {
             if (isFlushingOfflineQueue || !baseFetch) return { flushed: 0, remaining: countAllPendingSyncItems() };
             if (typeof navigator !== 'undefined' && navigator.onLine === false) {
@@ -821,17 +912,31 @@
             updatePendingSyncBadgesUI();
             const remaining = [];
             let flushed = 0;
+            let sawAuthFailure = false;
             for (const item of queue) {
                 try {
-                    const res = await baseFetch(item.url, {
+                    const refreshedBody = refreshOfflineBodyAuth(item.body);
+                    let targetUrl = item.url;
+                    let res = await baseFetch(targetUrl, {
                         method: 'POST',
                         headers: { 'Content-Type': 'text/plain;charset=utf-8' },
-                        body: item.body
+                        body: refreshedBody
                     });
-                    if (res && (res.ok || res.type === 'opaque')) {
+                    let check = await isGasResponseConfirmedSuccess(res);
+                    if (!check.ok && check.targetApiUrl && /^https:\/\/script\.google\.com\/macros\/s\//i.test(check.targetApiUrl)) {
+                        targetUrl = check.targetApiUrl;
+                        res = await baseFetch(targetUrl, {
+                            method: 'POST',
+                            headers: { 'Content-Type': 'text/plain;charset=utf-8' },
+                            body: refreshedBody
+                        });
+                        check = await isGasResponseConfirmedSuccess(res);
+                    }
+                    if (check.ok) {
                         flushed++;
                     } else {
-                        remaining.push(item);
+                        if (check.unauthorized) sawAuthFailure = true;
+                        remaining.push({ ...item, url: targetUrl, body: refreshedBody });
                     }
                 } catch (err) {
                     remaining.push(item);
@@ -841,6 +946,10 @@
             writeOfflineQueue(remaining);
             if (flushed > 0) {
                 notify(`✅ ซิงค์ข้อมูลออฟไลน์ขึ้นคลาวด์สำเร็จ ${flushed} รายการ`);
+            } else if (manualTrigger && remaining.length > 0) {
+                notify(sawAuthFailure
+                    ? '🔑 เซสชันหมดอายุ กรุณาเข้าสู่ระบบใหม่เพื่อส่งข้อมูลที่ค้างซิงค์'
+                    : `⏳ เซิร์ฟเวอร์คิวเต็มชั่วคราว ระบบเก็บคิวไว้ ${remaining.length} รายการเพื่อส่งซ้ำอัตโนมัติ`);
             }
             return { flushed, remaining: remaining.length };
         };
@@ -860,6 +969,12 @@
                 }
                 try {
                     const res = await baseFetch(input, init);
+                    if (isGas && method === 'POST' && BUFFERABLE_POST_ACTIONS.has(action) && init && typeof init.body === 'string') {
+                        const check = await isGasResponseConfirmedSuccess(res);
+                        if (!check.ok && !check.unauthorized) {
+                            enqueueOfflineGasWrite(check.targetApiUrl || urlStr, init.body, action);
+                        }
+                    }
                     return res;
                 } catch (err) {
                     if (isGas && method === 'POST' && BUFFERABLE_POST_ACTIONS.has(action) && init && typeof init.body === 'string') {
@@ -1558,10 +1673,91 @@
             } catch (e) {}
         }
 
+        function resolveBranchCloudGasUrl(ownerGroup) {
+            const cleanGrp = normalizeCleanBranchGroupName(ownerGroup);
+            if (window.PeaCore && typeof window.PeaCore.getWorkerUrlForGroupFromCache === 'function') {
+                const wUrl = String(window.PeaCore.getWorkerUrlForGroupFromCache(cleanGrp) || '').trim();
+                if (wUrl) return wUrl.split('?')[0];
+            }
+            if (typeof window.getActiveCloudApiUrl === 'function') {
+                const actUrl = String(window.getActiveCloudApiUrl(false) || '').trim();
+                if (actUrl) return actUrl.split('?')[0];
+            }
+            if (typeof window.getMasterCloudApiUrl === 'function') {
+                const mUrl = String(window.getMasterCloudApiUrl() || '').trim();
+                if (mUrl) return mUrl.split('?')[0];
+            }
+            return String(rawGet('elec_master_cloud_api_url') || rawGet('elec_cloud_api_url') || window.PEA_FALLBACK_CLOUD_API_URL || '').trim().split('?')[0];
+        }
+
+        async function pushDirectPmPlanDeltaToCloud(planObj) {
+            if (!planObj || !planObj.id) return false;
+            const grp = normalizeCleanBranchGroupName(planObj.ownerGroup || 'กฟส.บึง');
+            const gasUrl = resolveBranchCloudGasUrl(grp);
+            const curUser = String(rawGet('elec_app_current_user') || '').trim();
+            const curToken = String(rawGet('elec_app_session_token') || '').trim();
+            if (!gasUrl || !curUser || !curToken) return false;
+            const nowIso = planObj.updatedAt || new Date().toISOString();
+            const shardKey = '__PM_SCHEDULE__' + grp;
+            const payloadStr = JSON.stringify({
+                action: 'patchDelta',
+                _pmDirectShardSync: true,
+                group: grp,
+                authUser: curUser,
+                authToken: curToken,
+                upsertedJobs: [],
+                removedJobKeys: [],
+                techLocDelta: {
+                    id: 'TECH_LOC_REGISTRY',
+                    jobType: 'tech_loc',
+                    dateTimeSaved: 'TECH_LOC_REGISTRY',
+                    techLocations: {
+                        [shardKey]: {
+                            isSystemRegistry: true,
+                            username: '',
+                            group: grp,
+                            isOnline: false,
+                            gpsDisabled: true,
+                            lat: null,
+                            lon: null,
+                            pmPlansMap: { [planObj.id]: { ...planObj, ownerGroup: grp } },
+                            lastSeenAt: nowIso,
+                            updatedAt: nowIso
+                        }
+                    },
+                    _keepBackups: true,
+                    _keepPins: true,
+                    _keepDelPins: true,
+                    _keepAuditLogs: true,
+                    updatedAt: nowIso
+                }
+            });
+
+            if (typeof navigator !== 'undefined' && navigator.onLine === false) {
+                enqueueOfflineGasWrite(gasUrl, payloadStr, 'patchDelta');
+                return false;
+            }
+            try {
+                const res = await window.fetch(gasUrl, {
+                    method: 'POST',
+                    headers: { 'Content-Type': 'text/plain;charset=utf-8' },
+                    body: payloadStr
+                });
+                const check = await isGasResponseConfirmedSuccess(res);
+                return check.ok;
+            } catch (e) {
+                return false;
+            }
+        }
+
         async function persistPmPlanRecord(planObj) {
+            const normalizedPlan = {
+                ...planObj,
+                ownerGroup: normalizeCleanBranchGroupName(planObj?.ownerGroup || 'กฟส.บึง')
+            };
             if (typeof window.createPmPlanFromLinePatrol === 'function') {
                 try {
-                    const created = await window.createPmPlanFromLinePatrol(planObj);
+                    const created = await window.createPmPlanFromLinePatrol(normalizedPlan);
                     if (created) return created;
                 } catch (e) {}
             }
@@ -1571,9 +1767,19 @@
                     return Array.isArray(arr) ? arr : [];
                 } catch (e) { return []; }
             })();
-            existing.push(planObj);
+            const idx = existing.findIndex((p) => p && p.id === normalizedPlan.id);
+            if (idx >= 0) existing[idx] = normalizedPlan;
+            else existing.push(normalizedPlan);
             localStorage.setItem(PM_STORAGE_KEY, JSON.stringify(existing));
-            return planObj;
+            try {
+                if (typeof BroadcastChannel !== 'undefined') {
+                    const bc = new BroadcastChannel('pea_pm_plans_channel_v1');
+                    bc.postMessage({ type: 'PM_PLANS_SYNC', plans: existing, pushCloudFromIframe: true, touchedGroups: [normalizedPlan.ownerGroup], ts: Date.now() });
+                    bc.close();
+                }
+            } catch (e) {}
+            await pushDirectPmPlanDeltaToCloud(normalizedPlan);
+            return normalizedPlan;
         }
 
         window.createPmPlanFromTxLoadForm = async function () {
@@ -1589,14 +1795,15 @@
             const pinCoords = matchedPin && Number.isFinite(Number(matchedPin.lat)) && Number.isFinite(Number(matchedPin.lon))
                 ? { lat: Number(matchedPin.lat), lon: Number(matchedPin.lon) }
                 : null;
+            const cleanOwnerGroup = normalizeCleanBranchGroupName(st.ownerGroup);
             const plan = buildPmPlanFromTxLoadRecord(st, health, {
-                ownerGroup: st.ownerGroup,
+                ownerGroup: cleanOwnerGroup,
                 linkedPinId: matchedPin?.id || '',
                 feeder: matchedPin?.scadaNode?.fd || '',
                 coords: parseLatLonPair(st.locationNote) || pinCoords
             });
             await persistPmPlanRecord(plan);
-            syncTxAlertToSharedMap(st, health);
+            syncTxAlertToSharedMap({ ...st, ownerGroup: cleanOwnerGroup }, health);
             const btn = document.getElementById('peaCreatePmFromTxBtn');
             if (btn) {
                 btn.textContent = `✅ ส่งเข้าแผน PM (${plan.date}) เรียบร้อย`;
@@ -1625,7 +1832,7 @@
                 : null;
             const health = evaluateTxLoadHealth({ sysType: '3P', totals: entry.totals || { sumA: 100, sumB: 50, sumC: 50, pctA: entry.loadPct || 85, pctB: 50, pctC: 50 } });
             const plan = buildPmPlanFromTxLoadRecord(entry, health, {
-                ownerGroup: entry.ownerGroup,
+                ownerGroup: normalizeCleanBranchGroupName(entry.ownerGroup),
                 linkedPinId: matchedPin?.id || '',
                 feeder: matchedPin?.scadaNode?.fd || '',
                 coords: parseLatLonPair(entry.locationNote) || pinCoords
@@ -1675,7 +1882,12 @@
                             measureDate: document.getElementById('measureDateInput')?.value || '',
                             locationNote: document.getElementById('locationNoteInput')?.value || '',
                             inspector: document.getElementById('inspectorNameInput')?.value || '',
-                            ownerGroup: document.getElementById('txAdminBranchSelect')?.value || document.getElementById('txBranchHeaderBadge')?.textContent || 'กฟส.บึง',
+                            ownerGroup: normalizeCleanBranchGroupName(
+                                document.getElementById('txAdminBranchSelect')?.value ||
+                                rawGet('elec_app_current_group') ||
+                                document.getElementById('txBranchHeaderBadge')?.textContent ||
+                                'กฟส.บึง'
+                            ),
                             totals: {
                                 sumA: Number(sA.toFixed(2)),
                                 sumB: Number(sB.toFixed(2)),
@@ -1685,6 +1897,8 @@
                                 pctC: Number(((sC / flAmp) * 100).toFixed(2))
                             }
                         };
+                    } else if (st.ownerGroup) {
+                        st = { ...st, ownerGroup: normalizeCleanBranchGroupName(st.ownerGroup) };
                     }
                     latestTxStateCache = st;
                     const health = evaluateTxLoadHealth(st);
@@ -1894,7 +2108,7 @@
 
             ctx.fillStyle = '#64748b';
             ctx.font = '17px Prompt, Sarabun, sans-serif';
-            ctx.fillText('สร้างโดยระบบ PEA Smart Grid Tools v289 — พร้อมแชร์เข้ากลุ่ม LINE ผู้บริหารและหัวหน้าแผนกได้ทันที', 56, 1484);
+            ctx.fillText('สร้างโดยระบบ PEA Smart Grid Tools v290 — พร้อมแชร์เข้ากลุ่ม LINE ผู้บริหารและหัวหน้าแผนกได้ทันที', 56, 1484);
 
             return canvas;
         };
@@ -1903,7 +2117,7 @@
             const canvas = window.renderPeaExecutiveInfographicCanvas();
             const dataUrl = canvas.toDataURL('image/png');
             const a = document.createElement('a');
-            const dIso = new Date().toISOString().slice(0, 10);
+            const dIso = getTodayIsoBkk();
             a.href = dataUrl;
             a.download = `PEA_Executive_Summary_${dIso}.png`;
             document.body.appendChild(a);
@@ -1919,14 +2133,24 @@
         function getAdminAuthPayload() {
             const curUser = String(rawGet('elec_app_current_user') || 'admin').trim();
             const curToken = String(rawGet('elec_app_session_token') || '').trim();
-            return { adminUser: curUser, adminToken: curToken };
+            return {
+                authUser: curUser,
+                authToken: curToken,
+                adminUser: curUser,
+                adminToken: curToken
+            };
         }
 
         function getMasterGasUrl() {
-            if (window.PeaCore && typeof window.PeaCore.getMasterCloudApiUrl === 'function') {
-                return window.PeaCore.getMasterCloudApiUrl();
+            if (typeof window.getMasterCloudApiUrl === 'function') {
+                const mUrl = String(window.getMasterCloudApiUrl() || '').trim();
+                if (mUrl) return mUrl.split('?')[0];
             }
-            return window.PEA_FALLBACK_CLOUD_API_URL || '';
+            if (window.PeaCore && typeof window.PeaCore.getMasterCloudApiUrl === 'function') {
+                const cUrl = String(window.PeaCore.getMasterCloudApiUrl() || '').trim();
+                if (cUrl) return cUrl.split('?')[0];
+            }
+            return String(rawGet('elec_master_cloud_api_url') || window.PEA_FALLBACK_CLOUD_API_URL || '').trim().split('?')[0];
         }
 
         window.runPeaWeeklyDriveBackupNow = async function () {
@@ -1942,10 +2166,12 @@
                     body: JSON.stringify({ action: 'runDriveBackupNow', ...auth })
                 });
                 const data = await res.json();
-                if (data && data.status === 'success') {
+                if (data && (data.status === 'ok' || data.status === 'success')) {
+                    const outName = data.fileName || data.createdFileName || 'Snapshot.json';
+                    const outUrl = data.fileUrl || data.createdFileUrl || '';
                     if (statusBox) {
-                        statusBox.innerHTML = `✅ สำรองสำเร็จ: <b>${escHtml(data.fileName || 'Snapshot.json')}</b> (${data.branchCount || 0} สาขา)${
-                            data.fileUrl ? ` — <a href="${escHtml(data.fileUrl)}" target="_blank" rel="noopener noreferrer" class="underline font-bold text-indigo-700">เปิดไฟล์บน Drive ↗</a>` : ''
+                        statusBox.innerHTML = `✅ สำรองสำเร็จ: <b>${escHtml(outName)}</b> (${data.branchCount || 0} สาขา)${
+                            outUrl ? ` — <a href="${escHtml(outUrl)}" target="_blank" rel="noopener noreferrer" class="underline font-bold text-indigo-700">เปิดไฟล์บน Drive ↗</a>` : ''
                         }`;
                     }
                     notify('✅ สำรองข้อมูลทุกสาขาลง Google Drive สำเร็จ');
@@ -1954,7 +2180,7 @@
                     statusBox.textContent = `⚠️ ${data?.message || 'ไม่สามารถสำรองข้อมูลลง Google Drive ได้ (ต้องใช้สิทธิ์ Admin และอัปเดต Code.gs ล่าสุด)'}`;
                 }
             } catch (err) {
-                if (statusBox) statusBox.textContent = '⚠️ เชื่อมต่อ Google Apps Script ไม่สำเร็จ กรุณาตรวจสอบอินเทอร์เน็ตหรืออัปเดต Code.gs v289';
+                if (statusBox) statusBox.textContent = '⚠️ เชื่อมต่อ Google Apps Script ไม่สำเร็จ กรุณาตรวจสอบอินเทอร์เน็ตหรืออัปเดต Code.gs v290';
             }
         };
 
@@ -1971,7 +2197,7 @@
                     body: JSON.stringify({ action: 'setupWeeklyBackup', ...auth })
                 });
                 const data = await res.json();
-                if (data && data.status === 'success') {
+                if (data && (data.status === 'ok' || data.status === 'success')) {
                     if (statusBox) statusBox.textContent = `✅ เปิดสำรองอัตโนมัติรายสัปดาห์แล้ว (${data.schedule || 'ทุกวันอาทิตย์ 02:00 น.'} เก็บย้อนหลัง 8 ชุดล่าสุด)`;
                     notify('⏰ ตั้งเวลาสำรองข้อมูลลง Google Drive อัตโนมัติรายสัปดาห์สำเร็จ');
                 } else if (statusBox) {
@@ -1989,10 +2215,10 @@
             listBox.innerHTML = '<div class="text-slate-400">⏳ กำลังดึงรายการไฟล์สำรองบน Google Drive...</div>';
             try {
                 const auth = getAdminAuthPayload();
-                const qs = `action=listDriveBackups&adminUser=${encodeURIComponent(auth.adminUser)}&adminToken=${encodeURIComponent(auth.adminToken)}&_t=${Date.now()}`;
+                const qs = `action=listDriveBackups&authUser=${encodeURIComponent(auth.authUser)}&authToken=${encodeURIComponent(auth.authToken)}&_t=${Date.now()}`;
                 const res = await baseFetch(`${url}${url.includes('?') ? '&' : '?'}${qs}`);
                 const data = await res.json();
-                if (data && data.status === 'success' && Array.isArray(data.snapshots)) {
+                if (data && (data.status === 'ok' || data.status === 'success') && Array.isArray(data.snapshots)) {
                     if (!data.snapshots.length) {
                         listBox.innerHTML = '<div class="text-slate-500">ยังไม่มีไฟล์สำรองรายสัปดาห์ในโฟลเดอร์ Google Drive</div>';
                         return;
@@ -2075,6 +2301,8 @@
         migrateAccountsToSha256,
         extractCleanSerialFromBarcodeText,
         evaluateTxLoadHealth,
+        getTodayIsoBkk,
+        normalizeCleanBranchGroupName,
         buildPmPlanFromTxLoadRecord,
         evaluateSheetsQuotaBannerState,
         resolveNightThemeState

@@ -25,6 +25,9 @@
     const GRID_SAFETY_LOC_PREFIX = '__GRID_SAFETY_V1__';
     const KYT_LOC_PREFIX = '__KYT_ZERO_ACCIDENT__';
     const MAT_CATALOG_LOC_PREFIX = '__PEA_MAT_CATALOG__';
+    const LINE_PATROL_LOC_PREFIX = '__LINE_PATROL_V1__';
+    const SHIFT_HANDOVER_LOC_PREFIX = '__SHIFT_HANDOVER_V1__';
+    const BRANCH_PREFS_LOC_PREFIX = '__BRANCH_PREFS_V1__';
     const PHOTO_WATERMARK_PREF_KEY = 'elec_tech_photo_watermark_pref_v1';
     const REPEAT_HOTSPOT_WINDOW_MS = 7 * 24 * 60 * 60 * 1000;
     const MAX_CANCEL_NAV_AGE_MS = 7 * 24 * 60 * 60 * 1000;
@@ -262,7 +265,15 @@
                s.startsWith(GRID_SAFETY_LOC_PREFIX) ||
                s.startsWith(KYT_LOC_PREFIX) ||
                s.startsWith(MAT_CATALOG_LOC_PREFIX) ||
-               Boolean(loc && loc.isSystemRegistry);
+               s.startsWith(LINE_PATROL_LOC_PREFIX) ||
+               s.startsWith(SHIFT_HANDOVER_LOC_PREFIX) ||
+               s.startsWith(BRANCH_PREFS_LOC_PREFIX) ||
+               Boolean(loc && (loc.isSystemRegistry || loc.isSystemShard));
+    }
+
+    function formatBkkTimeThai(epochMs) {
+        const d = new Date((Number(epochMs) || Date.now()) + 7 * 3600000);
+        return `${String(d.getUTCHours()).padStart(2, '0')}.${String(d.getUTCMinutes()).padStart(2, '0')} น.`;
     }
 
     function escJsAttr(s) {
@@ -1443,7 +1454,7 @@
         const loggedInUser = normalizeUsernameFormat(localStorage.getItem('elec_app_current_user') || '') || 'ช่างหน้างาน';
         const myGroup = normTechGrp(getCurrentUserGroup()), now = new Date();
         const safeStartMs = Math.max(now.getTime(), maxPrevRefMs > 0 ? maxPrevRefMs + 2000 : 0);
-        const departTimeStr = `${String(now.getHours()).padStart(2, '0')}.${String(now.getMinutes()).padStart(2, '0')} น.`;
+        const departTimeStr = formatBkkTimeThai(now.getTime());
         const destCoord = extractCoordsFromJob(item, key);
         const hasRealTechGps = Boolean(isGpsTrackingEnabled && lastKnownTechCoords);
         let route = (hasRealTechGps && destCoord)
@@ -1452,8 +1463,8 @@
         if (route.isArrived && (!hasRealTechGps || destCoord?.isApproxTambon)) {
             route = { distanceKm: '1.5', durationMin: 5, isArrived: false };
         }
-        const etaMs = safeStartMs + (route.durationMin * 60000), etaDate = new Date(etaMs);
-        const etaTimeStr = `${String(etaDate.getHours()).padStart(2, '0')}.${String(etaDate.getMinutes()).padStart(2, '0')} น.`;
+        const etaMs = safeStartMs + (route.durationMin * 60000);
+        const etaTimeStr = formatBkkTimeThai(etaMs);
 
         item.techNav = {
             durationMin: route.durationMin, initialDurationMin: route.durationMin, distanceKm: route.distanceKm, initialDistanceKm: route.distanceKm,
@@ -2503,14 +2514,14 @@
 
         const now = new Date();
         const safeStartMs = Math.max(now.getTime(), prevCancelMs + 2000);
-        const departStr = `${String(now.getHours()).padStart(2, '0')}.${String(now.getMinutes()).padStart(2, '0')} น.`;
+        const departStr = formatBkkTimeThai(now.getTime());
         let route = { distanceKm: '4.0', durationMin: 10, isArrived: false };
         if (isGpsTrackingEnabled && lastKnownTechCoords && !isNaN(destLat) && !isNaN(destLon)) {
             route = calculateInstantRouteFallback(lastKnownTechCoords, { lat: destLat, lon: destLon });
             if (route.isArrived) route = { distanceKm: '0.5', durationMin: 2, isArrived: false };
         }
-        const etaMs = safeStartMs + route.durationMin * 60000, etaD = new Date(etaMs);
-        const etaStr = `${String(etaD.getHours()).padStart(2, '0')}.${String(etaD.getMinutes()).padStart(2, '0')} น.`;
+        const etaMs = safeStartMs + route.durationMin * 60000;
+        const etaStr = formatBkkTimeThai(etaMs);
 
         const navObj = {
             id: scopedKey,

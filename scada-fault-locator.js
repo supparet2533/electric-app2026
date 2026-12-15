@@ -290,16 +290,50 @@
         }
     }
 
-    function pushCalibMapToCloud(branchGrp, updatedCalibMap) {
+    const PENDING_CALIB_SYNC_KEY = 'elec_pending_sync_fault_calib_v1';
+
+    function readPendingCalibBranches() {
+        try {
+            const arr = JSON.parse(rawGetFault(PENDING_CALIB_SYNC_KEY) || '[]');
+            return Array.isArray(arr) ? arr.filter(Boolean) : [];
+        } catch (e) {
+            return [];
+        }
+    }
+
+    function markCalibBranchPending(grp) {
+        if (!grp) return;
+        const set = new Set(readPendingCalibBranches());
+        set.add(grp);
+        try { localStorage.setItem(PENDING_CALIB_SYNC_KEY, JSON.stringify(Array.from(set))); } catch (e) {}
+    }
+
+    function clearCalibBranchPending(grp) {
+        const next = readPendingCalibBranches().filter((g) => g !== grp);
+        try {
+            if (next.length > 0) localStorage.setItem(PENDING_CALIB_SYNC_KEY, JSON.stringify(next));
+            else localStorage.removeItem(PENDING_CALIB_SYNC_KEY);
+        } catch (e) {}
+    }
+
+    function isConfirmedCalibGasSuccess(res, json) {
+        if (!res || !res.ok || !json || typeof json !== 'object') return false;
+        if (json.status === 'error' || json.ok === false || json.busy === true || json.unauthorized === true) return false;
+        if (json.wrongNode === true || json.skippedBusyRam === true || json.skippedQuota === true || json.patched === false) return false;
+        return true;
+    }
+
+    async function pushCalibMapToCloud(branchGrp, updatedCalibMap) {
         const Core = window.PeaCore;
-        if ((typeof window.isViewerRole === 'function' && window.isViewerRole()) || Core?.simSandbox?.active) return;
+        if ((typeof window.isViewerRole === 'function' && window.isViewerRole()) || Core?.simSandbox?.active) return false;
         const targetGrp = normGrp(branchGrp || getCurrentBranchForCalib());
         const regKey = CLOUD_CALIB_PREFIX + targetGrp;
         const nowIso = new Date().toISOString();
+        const sourceMap = (updatedCalibMap && typeof updatedCalibMap === 'object') ? updatedCalibMap : loadLocalCalibMap();
 
         const compactCalib = {};
         const nowMs = Date.now();
-        Object.entries(updatedCalibMap || {}).forEach(([k, rec]) => {
+        Object.entries(sourceMap || {}).forEach(([k, rec]) => {
             if (!k || !rec || typeof rec !== 'object') return;
             const rMs = parseFaultDateMs(rec.updatedAt);
             if (rec.deleted && rMs > 0 && (nowMs - rMs > 35 * 86400000)) return;
@@ -309,6 +343,7 @@
 
         const regEntry = {
             isSystemRegistry: true,
+            isSystemShard: true,
             username: '',
             group: targetGrp,
             isOnline: false,
@@ -327,35 +362,66 @@
             localStorage.setItem(STORAGE_KEY_TECH_LOC, JSON.stringify(locMap));
         } catch (e) {}
 
+        markCalibBranchPending(targetGrp);
         const apiUrl = getFaultApiUrlForGroup(targetGrp);
-        if (apiUrl && rawGetFault('elec_app_logged_in') === 'true' && navigator.onLine !== false) {
+        if (!apiUrl || rawGetFault('elec_app_logged_in') !== 'true' || navigator.onLine === false) return false;
+
+        try {
             Core?.unlockCloudWrite?.(20000);
-            fetch(apiUrl, {
+            const bodyStr = JSON.stringify({
+                ...getFaultAuthPayloadFields(),
+                action: 'patchDelta',
+                group: targetGrp,
+                _pmDirectShardSync: true,
+                forceSheetWrite: true,
+                upsertedJobs: [],
+                removedJobKeys: [],
+                techLocDelta: {
+                    id: 'TECH_LOC_REGISTRY',
+                    jobType: 'tech_loc',
+                    dateTimeSaved: 'TECH_LOC_REGISTRY',
+                    techLocations: { [regKey]: regEntry },
+                    _keepBackups: true,
+                    _keepPins: true,
+                    _keepDelPins: true,
+                    _keepAuditLogs: true,
+                    updatedAt: nowIso
+                }
+            });
+            let res = await fetch(apiUrl, {
                 method: 'POST',
                 headers: { 'Content-Type': 'text/plain;charset=utf-8' },
-                body: JSON.stringify({
-                    ...getFaultAuthPayloadFields(),
-                    action: 'patchDelta',
-                    group: targetGrp,
-                    _pmDirectShardSync: true,
-                    forceSheetWrite: true,
-                    upsertedJobs: [],
-                    removedJobKeys: [],
-                    techLocDelta: {
-                        id: 'TECH_LOC_REGISTRY',
-                        jobType: 'tech_loc',
-                        dateTimeSaved: 'TECH_LOC_REGISTRY',
-                        techLocations: { [regKey]: regEntry },
-                        _keepBackups: true,
-                        _keepPins: true,
-                        _keepDelPins: true,
-                        _keepAuditLogs: true,
-                        updatedAt: nowIso
-                    }
-                })
-            }).catch(() => {});
+                body: bodyStr
+            });
+            let json = await res.json().catch(() => null);
+            if (json && json.wrongNode && json.targetApiUrl) {
+                res = await fetch(String(json.targetApiUrl).trim(), {
+                    method: 'POST',
+                    headers: { 'Content-Type': 'text/plain;charset=utf-8' },
+                    body: bodyStr
+                });
+                json = await res.json().catch(() => null);
+            }
+            if (isConfirmedCalibGasSuccess(res, json)) {
+                clearCalibBranchPending(targetGrp);
+                return true;
+            }
+        } catch (e) {}
+        return false;
+    }
+
+    async function flushPendingCalibShards() {
+        if (navigator.onLine === false || (typeof window.isViewerRole === 'function' && window.isViewerRole()) || window.PeaCore?.simSandbox?.active) return;
+        const pending = readPendingCalibBranches();
+        if (!pending.length) return;
+        const map = loadLocalCalibMap();
+        for (const grp of pending) {
+            await pushCalibMapToCloud(grp, map);
         }
     }
+
+    window.addEventListener('online', () => { flushPendingCalibShards().catch(() => {}); });
+    setTimeout(() => { flushPendingCalibShards().catch(() => {}); }, 5000);
 
     // ดึงค่าเทียบสเกลประจำวงจร พร้อมสืบทอดค่าจาก CB/RC ต้นวงจรเดียวกันเมื่อเลือกสวิตช์ลูกข่ายกลางสาย
     function getSourceCalibRecord(sourcePinId) {

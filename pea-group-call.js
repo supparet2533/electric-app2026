@@ -1716,6 +1716,7 @@
     }
 
     function connectSameOriginWsHub() {
+        if (window.PEA_ENABLE_SAME_ORIGIN_WS_HUB !== true) return;
         if ((!isOnline && !isConnectingOnline) || !activeRoomKey || !activeCryptoBundle) return;
         if (wsReconnectTimer) {
             clearTimeout(wsReconnectTimer);

@@ -389,7 +389,6 @@
                 updatedAt: String(meta?.updatedAt || new Date().toISOString())
             };
             localStorage.setItem(PENDING_OPS_SHARDS_KEY, JSON.stringify(map));
-            localStorage.setItem('elec_tech_has_pending_push', 'true');
         } catch (e) {}
     }
 
@@ -399,10 +398,24 @@
             const map = readPendingOpsShardsMap();
             if (Object.prototype.hasOwnProperty.call(map, shardKey)) {
                 delete map[shardKey];
-                localStorage.setItem(PENDING_OPS_SHARDS_KEY, JSON.stringify(map));
+                if (Object.keys(map).length > 0) {
+                    localStorage.setItem(PENDING_OPS_SHARDS_KEY, JSON.stringify(map));
+                } else {
+                    localStorage.removeItem(PENDING_OPS_SHARDS_KEY);
+                }
+            }
+            if (Object.keys(map).length === 0 && !document.getElementById('techMainApp')) {
+                localStorage.removeItem('elec_tech_has_pending_push');
             }
         } catch (e) {}
     }
+
+    // ล้างค่าค้าง elec_tech_has_pending_push บนหน้า index.html ที่อาจติดค้างจากรุ่นก่อนเมื่อไม่มีคิว Ops ค้างอยู่
+    try {
+        if (!document.getElementById('techMainApp') && Object.keys(readPendingOpsShardsMap()).length === 0) {
+            localStorage.removeItem('elec_tech_has_pending_push');
+        }
+    } catch (e) {}
 
     async function pushSingleOpsShardToCloud(safeGrp, shardKey, shardPayload) {
         if (isViewerReadOnly() || window.PeaCore?.simSandbox?.active || navigator.onLine === false) return false;
@@ -455,7 +468,19 @@
                         continue;
                     }
                 }
-                if (res.ok && (!json || (json.status !== 'error' && json.wrongNode !== true))) {
+                if (
+                    res.ok &&
+                    json &&
+                    typeof json === 'object' &&
+                    json.status !== 'error' &&
+                    json.ok !== false &&
+                    json.busy !== true &&
+                    json.unauthorized !== true &&
+                    json.wrongNode !== true &&
+                    json.skippedBusyRam !== true &&
+                    json.skippedQuota !== true &&
+                    json.patched !== false
+                ) {
                     return true;
                 }
                 break;

@@ -1568,7 +1568,7 @@
         try {
             if (Core && typeof Core.forceCloudRead === 'function') Core.forceCloudRead();
             const sep = baseApiUrl.includes('?') ? '&' : '?';
-            const authQs = `${authFields.authUser ? `&authUser=${encodeURIComponent(authFields.authUser)}` : ''}&sessionToken=${encodeURIComponent(authFields.sessionToken)}`;
+            const authQs = `${authFields.authUser ? `&authUser=${encodeURIComponent(authFields.authUser)}` : ''}&authToken=${encodeURIComponent(authFields.sessionToken)}`;
             const res = await _origFetchForPm(`${baseApiUrl}${sep}group=${encodeURIComponent(targetGrp)}&role=${encodeURIComponent(role)}${authQs}&t=${Date.now()}`, {
                 cache: 'no-store', signal: ctrl ? ctrl.signal : undefined
             });

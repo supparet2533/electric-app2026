@@ -51,12 +51,13 @@
     ];
 
     const REQUIRED_CODE_ACTIONS = [
-        'getUsers', 'getJob', 'getPublicOutages',
+        'getUsers', 'getJob', 'getPublicOutages', 'verifyPushReady',
         'verifyLogin', 'verifyUserPassword', 'saveUsers', 'saveGroupNodes',
         'patchDelta', 'saveJobs', 'resetCompletedJobs',
         'resolveShortUrl', 'saveMeterState',
         'listTxLoads', 'saveTxLoad', 'deleteTxLoad', 'uploadTxPdf', 'deleteTxPdf',
-        'uploadJobPhoto', 'deleteJobPhoto', 'getJobPhotoBase64'
+        'uploadJobPhoto', 'deleteJobPhoto', 'getJobPhotoBase64',
+        'listDriveBackups', 'runDriveBackupNow', 'setupWeeklyBackup'
     ];
 
     const REQUIRED_PUSH_ACTIONS = [

@@ -754,14 +754,50 @@
         return null;
     }
 
+    const PENDING_KYT_SYNC_KEY = 'elec_pending_sync_kyt_logs_v1';
+
+    function readPendingKytBranches() {
+        try {
+            const arr = JSON.parse(localStorage.getItem(PENDING_KYT_SYNC_KEY) || '[]');
+            return Array.isArray(arr) ? arr.filter(Boolean) : [];
+        } catch (e) {
+            return [];
+        }
+    }
+
+    function markKytBranchPending(grp) {
+        if (!grp) return;
+        const set = new Set(readPendingKytBranches());
+        set.add(grp);
+        try { localStorage.setItem(PENDING_KYT_SYNC_KEY, JSON.stringify(Array.from(set))); } catch (e) {}
+    }
+
+    function clearKytBranchPending(grp) {
+        const next = readPendingKytBranches().filter((g) => g !== grp);
+        try {
+            if (next.length > 0) localStorage.setItem(PENDING_KYT_SYNC_KEY, JSON.stringify(next));
+            else localStorage.removeItem(PENDING_KYT_SYNC_KEY);
+        } catch (e) {}
+    }
+
+    function isConfirmedKytGasSuccess(res, json) {
+        if (!res || !res.ok || !json || typeof json !== 'object') return false;
+        if (json.status === 'error' || json.ok === false || json.busy === true || json.unauthorized === true) return false;
+        if (json.wrongNode === true || json.skippedBusyRam === true || json.skippedQuota === true || json.patched === false) return false;
+        return true;
+    }
+
     async function pushKytShardToCloud(branchGroup, branchRecords) {
-        if (isViewerReadonlySafe() || Boolean(window.PeaCore?.simSandbox?.active)) return;
+        if (isViewerReadonlySafe() || Boolean(window.PeaCore?.simSandbox?.active)) return false;
         const normGrp = String(branchGroup || getCurrentBranchSafe() || 'กฟส.บึง').trim();
         const safeGrp = !normGrp || normGrp === '__ADMIN_ALL__' ? 'กฟส.บึง' : normGrp;
         const shardKey = getBranchKytShardKey(safeGrp);
         const nowIso = new Date().toISOString();
+        const safeRecords = Array.isArray(branchRecords)
+            ? branchRecords
+            : readKytLogsFromStorage().filter((r) => !r.ownerGroup || r.ownerGroup === safeGrp);
         // Strip heavy photo data from cloud metadata shard to stay well within Google Sheets cell quota while preserving full local IndexedDB photo evidence
-        const compactCloudRecords = branchRecords.slice(0, 60).map((r) => {
+        const compactCloudRecords = safeRecords.slice(0, 60).map((r) => {
             const copy = { ...r };
             delete copy.photoThumbDataUrl;
             return copy;
@@ -791,40 +827,70 @@
             }
         } catch (e) {}
 
+        markKytBranchPending(safeGrp);
         const sheetUrl = resolveKytCloudApiUrl(safeGrp);
-        if (!sheetUrl || !navigator.onLine) return;
+        if (!sheetUrl || navigator.onLine === false) return false;
 
         try {
             if (typeof window.PeaCore?.unlockCloudWrite === 'function') {
                 window.PeaCore.unlockCloudWrite(15000);
             }
             const authFields = getKytCloudAuthFields();
-            await fetch(sheetUrl, {
+            const bodyStr = JSON.stringify({
+                ...authFields,
+                action: 'patchDelta',
+                group: safeGrp,
+                _pmDirectShardSync: true,
+                forceSheetWrite: true,
+                upsertedJobs: [],
+                removedJobKeys: [],
+                techLocDelta: {
+                    id: 'TECH_LOC_REGISTRY',
+                    jobType: 'tech_loc',
+                    dateTimeSaved: 'TECH_LOC_REGISTRY',
+                    techLocations: { [shardKey]: shardPayload },
+                    _keepBackups: true,
+                    _keepPins: true,
+                    _keepDelPins: true,
+                    _keepAuditLogs: true,
+                    updatedAt: nowIso
+                }
+            });
+            let res = await fetch(sheetUrl, {
                 method: 'POST',
                 headers: { 'Content-Type': 'text/plain;charset=utf-8' },
-                body: JSON.stringify({
-                    ...authFields,
-                    action: 'patchDelta',
-                    group: safeGrp,
-                    _pmDirectShardSync: true,
-                    forceSheetWrite: true,
-                    upsertedJobs: [],
-                    removedJobKeys: [],
-                    techLocDelta: {
-                        id: 'TECH_LOC_REGISTRY',
-                        jobType: 'tech_loc',
-                        dateTimeSaved: 'TECH_LOC_REGISTRY',
-                        techLocations: { [shardKey]: shardPayload },
-                        _keepBackups: true,
-                        _keepPins: true,
-                        _keepDelPins: true,
-                        _keepAuditLogs: true,
-                        updatedAt: nowIso
-                    }
-                })
+                body: bodyStr
             });
+            let json = await res.json().catch(() => null);
+            if (json && json.wrongNode && json.targetApiUrl) {
+                res = await fetch(String(json.targetApiUrl).trim(), {
+                    method: 'POST',
+                    headers: { 'Content-Type': 'text/plain;charset=utf-8' },
+                    body: bodyStr
+                });
+                json = await res.json().catch(() => null);
+            }
+            if (isConfirmedKytGasSuccess(res, json)) {
+                clearKytBranchPending(safeGrp);
+                return true;
+            }
         } catch (e) {}
+        return false;
     }
+
+    async function flushPendingKytShards() {
+        if (navigator.onLine === false || isViewerReadonlySafe() || Boolean(window.PeaCore?.simSandbox?.active)) return;
+        const pending = readPendingKytBranches();
+        if (!pending.length) return;
+        const allList = kytLogsCache || readKytLogsFromStorage();
+        for (const grp of pending) {
+            const branchList = allList.filter((r) => !r.ownerGroup || r.ownerGroup === grp);
+            await pushKytShardToCloud(grp, branchList);
+        }
+    }
+
+    window.addEventListener('online', () => { flushPendingKytShards().catch(() => {}); });
+    setTimeout(() => { flushPendingKytShards().catch(() => {}); }, 4700);
 
     function persistKytLogs(fullList, changedBranchGroup) {
         kytLogsCache = (Array.isArray(fullList) ? fullList : []).slice(0, MAX_STORED_LOGS);

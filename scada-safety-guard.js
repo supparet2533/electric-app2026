@@ -1340,12 +1340,48 @@
         return allActive.filter((r) => !r.ownerGroup || r.ownerGroup === grp);
     }
 
+    const PENDING_SAFETY_SYNC_KEY = 'elec_pending_sync_grid_safety_v1';
+
+    function readPendingSafetyBranches() {
+        try {
+            const arr = JSON.parse(localStorage.getItem(PENDING_SAFETY_SYNC_KEY) || '[]');
+            return Array.isArray(arr) ? arr.filter(Boolean) : [];
+        } catch (e) {
+            return [];
+        }
+    }
+
+    function markSafetyBranchPending(grp) {
+        if (!grp) return;
+        const set = new Set(readPendingSafetyBranches());
+        set.add(grp);
+        try { localStorage.setItem(PENDING_SAFETY_SYNC_KEY, JSON.stringify(Array.from(set))); } catch (e) {}
+    }
+
+    function clearSafetyBranchPending(grp) {
+        const next = readPendingSafetyBranches().filter((g) => g !== grp);
+        try {
+            if (next.length > 0) localStorage.setItem(PENDING_SAFETY_SYNC_KEY, JSON.stringify(next));
+            else localStorage.removeItem(PENDING_SAFETY_SYNC_KEY);
+        } catch (e) {}
+    }
+
+    function isConfirmedGasShardSuccess(res, json) {
+        if (!res || !res.ok || !json || typeof json !== 'object') return false;
+        if (json.status === 'error' || json.ok === false || json.busy === true || json.unauthorized === true) return false;
+        if (json.wrongNode === true || json.skippedBusyRam === true || json.skippedQuota === true || json.patched === false) return false;
+        return true;
+    }
+
     async function pushBranchShardToCloud(branchGroup, branchRecords) {
-        if (isViewerReadonlySafe() || Boolean(window.PeaCore?.simSandbox?.active)) return;
+        if (isViewerReadonlySafe() || Boolean(window.PeaCore?.simSandbox?.active)) return false;
         const normGrp = String(branchGroup || getCurrentBranchGroupSafe() || 'กฟส.บึง').trim();
         const safeGrp = !normGrp || normGrp === '__ADMIN_ALL__' ? 'กฟส.บึง' : normGrp;
         const shardKey = getBranchCloudShardKey(safeGrp);
         const nowIso = new Date().toISOString();
+        const safeList = Array.isArray(branchRecords)
+            ? branchRecords
+            : readSafetyRecordsFromStorage().filter((r) => !r.ownerGroup || r.ownerGroup === safeGrp);
         const shardPayload = {
             name: shardKey,
             username: '',
@@ -1358,7 +1394,7 @@
             lon: null,
             lastSeenAt: nowIso,
             updatedAt: nowIso,
-            recordsJson: JSON.stringify(branchRecords)
+            recordsJson: JSON.stringify(safeList)
         };
 
         try {
@@ -1370,40 +1406,70 @@
             }
         } catch (e) {}
 
-        const sheetUrl = resolveSafetyCloudApiUrl(safeGrp);
-        if (!sheetUrl || !navigator.onLine) return;
+        markSafetyBranchPending(safeGrp);
+        let sheetUrl = resolveSafetyCloudApiUrl(safeGrp);
+        if (!sheetUrl || navigator.onLine === false) return false;
 
         try {
             if (typeof window.PeaCore?.unlockCloudWrite === 'function') {
                 window.PeaCore.unlockCloudWrite(15000);
             }
             const authFields = getSafetyCloudAuthFields();
-            await fetch(sheetUrl, {
+            const bodyStr = JSON.stringify({
+                ...authFields,
+                action: 'patchDelta',
+                group: safeGrp,
+                _pmDirectShardSync: true,
+                forceSheetWrite: true,
+                upsertedJobs: [],
+                removedJobKeys: [],
+                techLocDelta: {
+                    id: 'TECH_LOC_REGISTRY',
+                    jobType: 'tech_loc',
+                    dateTimeSaved: 'TECH_LOC_REGISTRY',
+                    techLocations: { [shardKey]: shardPayload },
+                    _keepBackups: true,
+                    _keepPins: true,
+                    _keepDelPins: true,
+                    _keepAuditLogs: true,
+                    updatedAt: nowIso
+                }
+            });
+            let res = await fetch(sheetUrl, {
                 method: 'POST',
                 headers: { 'Content-Type': 'text/plain;charset=utf-8' },
-                body: JSON.stringify({
-                    ...authFields,
-                    action: 'patchDelta',
-                    group: safeGrp,
-                    _pmDirectShardSync: true,
-                    forceSheetWrite: true,
-                    upsertedJobs: [],
-                    removedJobKeys: [],
-                    techLocDelta: {
-                        id: 'TECH_LOC_REGISTRY',
-                        jobType: 'tech_loc',
-                        dateTimeSaved: 'TECH_LOC_REGISTRY',
-                        techLocations: { [shardKey]: shardPayload },
-                        _keepBackups: true,
-                        _keepPins: true,
-                        _keepDelPins: true,
-                        _keepAuditLogs: true,
-                        updatedAt: nowIso
-                    }
-                })
+                body: bodyStr
             });
+            let json = await res.json().catch(() => null);
+            if (json && json.wrongNode && json.targetApiUrl) {
+                res = await fetch(String(json.targetApiUrl).trim(), {
+                    method: 'POST',
+                    headers: { 'Content-Type': 'text/plain;charset=utf-8' },
+                    body: bodyStr
+                });
+                json = await res.json().catch(() => null);
+            }
+            if (isConfirmedGasShardSuccess(res, json)) {
+                clearSafetyBranchPending(safeGrp);
+                return true;
+            }
         } catch (e) {}
+        return false;
     }
+
+    async function flushPendingSafetyShards() {
+        if (navigator.onLine === false || isViewerReadonlySafe() || Boolean(window.PeaCore?.simSandbox?.active)) return;
+        const pending = readPendingSafetyBranches();
+        if (!pending.length) return;
+        const allList = safetyRecordsCache || readSafetyRecordsFromStorage();
+        for (const grp of pending) {
+            const branchRecords = allList.filter((r) => !r.ownerGroup || r.ownerGroup === grp);
+            await pushBranchShardToCloud(grp, branchRecords);
+        }
+    }
+
+    window.addEventListener('online', () => { flushPendingSafetyShards().catch(() => {}); });
+    setTimeout(() => { flushPendingSafetyShards().catch(() => {}); }, 4500);
 
     function persistSafetyRecords(fullRecordsList, changedBranchGroup) {
         const tombstoneCutoffMs = Date.now() - 30 * 24 * 60 * 60 * 1000;

@@ -3964,7 +3964,7 @@
             isCurrentUserAdmin() &&
             Boolean(userModalEl && !userModalEl.classList.contains('hidden'));
         
-        const isMasterOnlyGet = method === 'GET' && isOurGasEndpoint && (/[?&]action=getUsers\b/i.test(targetRawUrl) || isAdminUserModalSync);
+        const isMasterOnlyGet = method === 'GET' && isOurGasEndpoint && (/[?&]action=(?:getUsers|listDriveBackups)\b/i.test(targetRawUrl) || isAdminUserModalSync);
         const isPublicCrossBranchGet = method === 'GET' && /[?&]action=(?:getJob|getPublicOutages)\b/i.test(targetRawUrl);
         let isMasterOnlyPost = false;
         let isPublicCrossBranchPost = false;
@@ -3975,7 +3975,7 @@
         if (method === 'POST' && typeof reqInit?.body === 'string') {
             try {
                 const preBody = JSON.parse(reqInit.body);
-                if (['saveUsers', 'saveGroupNodes', 'verifyLogin', 'verifyPassword', 'verifyUserPassword', 'login'].includes(preBody?.action)) {
+                if (['saveUsers', 'saveGroupNodes', 'verifyLogin', 'verifyPassword', 'verifyUserPassword', 'login', 'runDriveBackupNow', 'setupWeeklyBackup', 'invalidateAuthCache'].includes(preBody?.action)) {
                     isMasterOnlyPost = true;
                     const qPart = rawUrl.includes('?') ? rawUrl.slice(rawUrl.indexOf('?')) : '';
                     targetRawUrl = masterBase + qPart;

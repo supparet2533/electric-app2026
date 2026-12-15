@@ -13,7 +13,7 @@
     const pathLower = String(window.location?.pathname || '').toLowerCase();
     if (/(?:outage-map|meter-form|tx-load-form)\.html$/i.test(pathLower)) return;
 
-    const ASSET_VER = 'v=289';
+    const ASSET_VER = 'v=290';
     const PM_CALENDAR_SCRIPT_URL = `pm-calendar.js?${ASSET_VER}`;
     const GROUP_CALL_SCRIPT_URL = `pea-group-call.js?${ASSET_VER}`;
     const APPS_SCRIPT_STUDIO_URL = `apps-script-sync.js?${ASSET_VER}`;
@@ -29,7 +29,8 @@
     const SCADA_OPS_SUITE_URL = `scada-ops-suite.js?${ASSET_VER}`;
 
     const PENDING_OPEN_PM_SESSION_KEY = 'elec_pm_pending_open_after_login_v1';
-    const AUTO_ONLINE_GC_SESSION_KEY = 'elec_pea_gc_auto_online_v1';
+    const AUTO_ONLINE_GC_SESSION_KEY = 'pea_group_call_auto_online_v1';
+    const LEGACY_AUTO_ONLINE_GC_SESSION_KEY = 'elec_pea_gc_auto_online_v1';
 
     // รองรับการแยกโหลดชุดเครื่องมือ SCADA รองทั้งบนหน้าศูนย์สั่งการ (index.html) และหน้าช่างภาคสนาม (page2.html)
     const isIndexMainPage = Boolean(document.getElementById('mainAppContent')) && !document.getElementById('techMainApp');
@@ -1286,7 +1287,8 @@
             ensurePmCalendarLoaded(false);
         }
 
-        if (safeSessionGet(AUTO_ONLINE_GC_SESSION_KEY) === '1' && !isGcLoaded && !isNestedAppSubframe()) {
+        const hasAutoOnlineGc = safeSessionGet(AUTO_ONLINE_GC_SESSION_KEY) === '1' || safeSessionGet(LEGACY_AUTO_ONLINE_GC_SESSION_KEY) === '1';
+        if (hasAutoOnlineGc && !isGcLoaded && !isNestedAppSubframe()) {
             ensurePeaGroupCallLoaded(false);
         }
 

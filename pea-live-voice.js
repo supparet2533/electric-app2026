@@ -653,7 +653,7 @@
 
         try {
             const plans = JSON.parse(rawGet('elec_pm_calendar_plans_v1') || '[]');
-            const radarFirst = plans.find(p => p && !p.pmDeleted && p.status !== 'done' && p.pub && p.oz && normGroup(p.ownerGroup));
+            const radarFirst = plans.find(p => p && !p.pmDeleted && !isVoiceEmergencyOutagePlan(p) && p.status !== 'done' && p.pub && p.oz && normGroup(p.ownerGroup));
             const fromPm = normGroup((radarFirst || plans.find(p => p && !p.pmDeleted && normGroup(p.ownerGroup)))?.ownerGroup || '');
             if (fromPm) return fromPm;
         } catch (e) {}
@@ -666,6 +666,20 @@
         } catch (e) {}
 
         return 'กฟส.บึง';
+    }
+
+    function isVoiceEmergencyOutagePlan(p) {
+        if (!p || typeof p !== 'object') return false;
+        if (p.isAutoEmergency === true || p.isEmergency === true || p.isEmergency === 1 || p.isEmergency === '1' || p.isEmergency === 'true') return true;
+        const cat = String(p.category || p.planCategory || '').trim().toLowerCase();
+        if (cat === 'emergency' || /เหตุฉุกเฉิน|ไฟดับฉุกเฉิน/.test(cat)) return true;
+        const pid = String(p.id || '').trim().toLowerCase();
+        if (pid.startsWith('emg_')) return true;
+        const ts = String(p.timeSlot || p.timeRange || '').trim();
+        if (/เหตุฉุกเฉิน|ไฟดับฉุกเฉิน/.test(ts)) return true;
+        const t = String(p.pubNote || p.pbn || p.title || '').trim();
+        if (t && /เหตุฉุกเฉิน|ไฟดับฉุกเฉิน/.test(t)) return true;
+        return false;
     }
 
     function getVoiceScopeDisplayLabel() {
@@ -2958,7 +2972,7 @@
             const plans = JSON.parse(rawGet('elec_pm_calendar_plans_v1') || '[]');
             const myPlans = plans.filter(p => p && !p.pmDeleted && matchesScope(p.ownerGroup));
             pmActiveCount = myPlans.filter(p => p.status !== 'done').length;
-            radarCount = myPlans.filter(p => p.status !== 'done' && p.pub && p.oz).length;
+            radarCount = myPlans.filter(p => p.status !== 'done' && !isVoiceEmergencyOutagePlan(p) && p.pub && p.oz).length;
         } catch (e) {}
 
         let safetyRegistryCount = 0;
@@ -3708,8 +3722,8 @@
         try {
             const all = JSON.parse(rawGet('elec_pm_calendar_plans_v1') || '[]');
             activePlans = all.filter(p => p && !p.pmDeleted && p.status !== 'done' && (adminAll || (normGroup(p.ownerGroup) || 'กฟส.บึง') === grp));
-            radarPlans = activePlans.filter(p => p.pub && p.oz);
-            branchRadarPlans = all.filter(p => p && !p.pmDeleted && p.status !== 'done' && (normGroup(p.ownerGroup) || 'กฟส.บึง') === grp && p.pub && p.oz);
+            radarPlans = activePlans.filter(p => !isVoiceEmergencyOutagePlan(p) && p.pub && p.oz);
+            branchRadarPlans = all.filter(p => p && !p.pmDeleted && !isVoiceEmergencyOutagePlan(p) && p.status !== 'done' && (normGroup(p.ownerGroup) || 'กฟส.บึง') === grp && p.pub && p.oz);
         } catch (e) {}
 
         if (step === 'open_calendar') {
@@ -3811,7 +3825,7 @@
                 };
             }
             closePeaLivePublicRadarPreview();
-            const firstPlan = branchRadarPlans[0] || radarPlans[0] || activePlans[0];
+            const firstPlan = branchRadarPlans[0] || radarPlans[0] || activePlans.find(p => !isVoiceEmergencyOutagePlan(p)) || null;
             if (firstPlan && typeof window.openPmPublicAnnounceModal === 'function') {
                 window.openPmPublicAnnounceModal(firstPlan.id);
                 await new Promise(r => setTimeout(r, 180));
@@ -5114,7 +5128,7 @@
             if (isDone) doneCount++;
             else pendingCount++;
 
-            const hasPublicRadar = Boolean((p.pub && p.oz) || (p.pubOutage && p.pubOutage.enabled));
+            const hasPublicRadar = !isVoiceEmergencyOutagePlan(p) && Boolean((p.pub && p.oz) || (p.pubOutage && p.pubOutage.enabled));
             if (hasPublicRadar) publicRadarCount++;
 
             const liveStateRaw = String(p.pubLiveState ?? p.pubOutage?.liveStatus?.state ?? '').trim();

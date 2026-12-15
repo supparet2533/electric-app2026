@@ -12,7 +12,7 @@
 //   8) Legacy Opaque Poison Filter During Version-Upgrade Install Fallback
 //   9) Full FCM snake_case (fcm_options.link) Support & Sanitized Non-Empty Push Tag
 // ============================================================================
-const CACHE_NAME = 'pea-smart-tools-v289';
+const CACHE_NAME = 'pea-smart-tools-v290';
 const TILE_CACHE_NAME = 'pea-map-tiles-v2';
 const FONT_CACHE_NAME = 'pea-fonts-v1';
 
@@ -41,13 +41,12 @@ const CORE_SHELL_ASSETS = [
     './tech-jobs.js',
     './pea-lazy-modules.js',
     './pm-push.js',
+    './pea-v282-enhancements.js',
     './pea-live-voice-loader.js',
     './manifest.json',
     './manifest-main.json',
     './icon-main-192.png',
-    './icon-main-maskable-192.png',
     './icon-tech-192.png',
-    './icon-tech-maskable-192.png',
     'https://cdn.jsdelivr.net/npm/leaflet@1.9.4/dist/leaflet.css',
     'https://cdn.jsdelivr.net/npm/leaflet@1.9.4/dist/leaflet.js',
     'https://cdn.jsdelivr.net/npm/mqtt@5.3.4/dist/mqtt.min.js',
@@ -66,11 +65,12 @@ const DEFERRED_FIELD_ASSETS = [
     './scada-safety-guard.js',
     './scada-kyt-guard.js',
     './scada-ops-suite.js',
-    './pea-v282-enhancements.js',
     './meter-form.html',
     './tx-load-form.html',
     './tx-circuit-1.jpg',
     './tx-circuit-2.jpg',
+    './icon-main-maskable-192.png',
+    './icon-tech-maskable-192.png',
     './icon-main-512.png',
     './icon-main-maskable-512.png',
     './icon-tech-512.png',
@@ -119,6 +119,7 @@ const REQUIRED_LOCAL_SHELL = new Set([
     './tech-jobs.js',
     './pea-lazy-modules.js',
     './pm-push.js',
+    './pea-v282-enhancements.js',
     './pea-live-voice-loader.js'
 ]);
 

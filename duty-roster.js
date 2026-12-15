@@ -1295,24 +1295,60 @@
         return '';
     }
 
+    const PENDING_DUTY_SYNC_KEY = 'elec_pending_sync_duty_roster_v1';
+
+    function readPendingDutyBranches() {
+        try {
+            const arr = JSON.parse(localStorage.getItem(PENDING_DUTY_SYNC_KEY) || '[]');
+            return Array.isArray(arr) ? arr.filter(Boolean) : [];
+        } catch (e) {
+            return [];
+        }
+    }
+
+    function markDutyBranchPending(grp) {
+        if (!grp) return;
+        const set = new Set(readPendingDutyBranches());
+        set.add(grp);
+        try { localStorage.setItem(PENDING_DUTY_SYNC_KEY, JSON.stringify(Array.from(set))); } catch (e) {}
+    }
+
+    function clearDutyBranchPending(grp) {
+        const next = readPendingDutyBranches().filter((g) => g !== grp);
+        try {
+            if (next.length > 0) localStorage.setItem(PENDING_DUTY_SYNC_KEY, JSON.stringify(next));
+            else localStorage.removeItem(PENDING_DUTY_SYNC_KEY);
+        } catch (e) {}
+    }
+
+    function isConfirmedDutyGasSuccess(res, json) {
+        if (!res || !res.ok || !json || typeof json !== 'object') return false;
+        if (json.status === 'error' || json.ok === false || json.busy === true || json.unauthorized === true) return false;
+        if (json.wrongNode === true || json.skippedBusyRam === true || json.skippedQuota === true || json.patched === false) return false;
+        return true;
+    }
+
     async function pushDutyRosterShardToCloud(branchGroup, branchRosterObj) {
-        if (isViewerReadonlySafe() || Boolean(window.PeaCore?.simSandbox?.active)) return;
+        if (isViewerReadonlySafe() || Boolean(window.PeaCore?.simSandbox?.active)) return false;
         const safeGrp = !branchGroup || branchGroup === '__ADMIN_ALL__' ? 'กฟส.บึง' : branchGroup;
         const shardKey = getBranchShardKey(safeGrp);
         const nowIso = new Date().toISOString();
+        const rosterSource = (branchRosterObj && typeof branchRosterObj === 'object')
+            ? branchRosterObj
+            : (readAllBranchesRosterMap()[safeGrp] || normalizeBranchRosterObject({}));
 
         // Keep most recent 120 days in cloud shard so Google Sheet cell stays well under 50k chars
-        const sortedDates = Object.keys(branchRosterObj.days || {}).sort();
+        const sortedDates = Object.keys(rosterSource.days || {}).sort();
         const recentDates = sortedDates.slice(-120);
         const compactDays = {};
         recentDates.forEach((d) => {
-            compactDays[d] = branchRosterObj.days[d];
+            compactDays[d] = rosterSource.days[d];
         });
 
         const compactPayloadObj = {
-            phoneStatus: branchRosterObj.phoneStatus || DEFAULT_PHONE_STATUS,
-            radioStatus: branchRosterObj.radioStatus || DEFAULT_RADIO_STATUS,
-            updatedAt: branchRosterObj.updatedAt || nowIso,
+            phoneStatus: rosterSource.phoneStatus || DEFAULT_PHONE_STATUS,
+            radioStatus: rosterSource.radioStatus || DEFAULT_RADIO_STATUS,
+            updatedAt: rosterSource.updatedAt || nowIso,
             days: compactDays
         };
 
@@ -1340,8 +1376,9 @@
             }
         } catch (e) {}
 
+        markDutyBranchPending(safeGrp);
         const sheetUrl = resolveDutyCloudApiUrl(safeGrp);
-        if (!sheetUrl || !navigator.onLine) return;
+        if (!sheetUrl || navigator.onLine === false) return false;
 
         try {
             if (typeof window.PeaCore?.unlockCloudWrite === 'function') {
@@ -1359,34 +1396,62 @@
                 ''
             ).trim();
 
-            await fetch(sheetUrl, {
+            const bodyStr = JSON.stringify({
+                authUser,
+                authToken: tokenVal,
+                sessionToken: tokenVal,
+                action: 'patchDelta',
+                group: safeGrp,
+                _pmDirectShardSync: true,
+                forceSheetWrite: true,
+                upsertedJobs: [],
+                removedJobKeys: [],
+                techLocDelta: {
+                    id: 'TECH_LOC_REGISTRY',
+                    jobType: 'tech_loc',
+                    dateTimeSaved: 'TECH_LOC_REGISTRY',
+                    techLocations: { [shardKey]: shardPayload },
+                    _keepBackups: true,
+                    _keepPins: true,
+                    _keepDelPins: true,
+                    _keepAuditLogs: true,
+                    updatedAt: nowIso
+                }
+            });
+            let res = await fetch(sheetUrl, {
                 method: 'POST',
                 headers: { 'Content-Type': 'text/plain;charset=utf-8' },
-                body: JSON.stringify({
-                    authUser,
-                    authToken: tokenVal,
-                    sessionToken: tokenVal,
-                    action: 'patchDelta',
-                    group: safeGrp,
-                    _pmDirectShardSync: true,
-                    forceSheetWrite: true,
-                    upsertedJobs: [],
-                    removedJobKeys: [],
-                    techLocDelta: {
-                        id: 'TECH_LOC_REGISTRY',
-                        jobType: 'tech_loc',
-                        dateTimeSaved: 'TECH_LOC_REGISTRY',
-                        techLocations: { [shardKey]: shardPayload },
-                        _keepBackups: true,
-                        _keepPins: true,
-                        _keepDelPins: true,
-                        _keepAuditLogs: true,
-                        updatedAt: nowIso
-                    }
-                })
+                body: bodyStr
             });
+            let json = await res.json().catch(() => null);
+            if (json && json.wrongNode && json.targetApiUrl) {
+                res = await fetch(String(json.targetApiUrl).trim(), {
+                    method: 'POST',
+                    headers: { 'Content-Type': 'text/plain;charset=utf-8' },
+                    body: bodyStr
+                });
+                json = await res.json().catch(() => null);
+            }
+            if (isConfirmedDutyGasSuccess(res, json)) {
+                clearDutyBranchPending(safeGrp);
+                return true;
+            }
         } catch (e) {}
+        return false;
     }
+
+    async function flushPendingDutyShards() {
+        if (navigator.onLine === false || isViewerReadonlySafe() || Boolean(window.PeaCore?.simSandbox?.active)) return;
+        const pending = readPendingDutyBranches();
+        if (!pending.length) return;
+        const allMap = readAllBranchesRosterMap();
+        for (const grp of pending) {
+            if (allMap[grp]) await pushDutyRosterShardToCloud(grp, allMap[grp]);
+        }
+    }
+
+    window.addEventListener('online', () => { flushPendingDutyShards().catch(() => {}); });
+    setTimeout(() => { flushPendingDutyShards().catch(() => {}); }, 4800);
 
     function persistBranchRoster(branchGroup, nextBranchObj) {
         const safeGrp = !branchGroup || branchGroup === '__ADMIN_ALL__' ? 'กฟส.บึง' : branchGroup;

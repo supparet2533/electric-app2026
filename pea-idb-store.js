@@ -41,6 +41,8 @@
         elec_scada_line_patrol_v1: 120000,
         elec_scada_shift_handover_v1: 120000,
         elec_tech_locations_map: 160000,
+        elec_pm_inline_photos_v1: 80000,
+        elec_pea_material_catalog_v1: 100000,
         overdue_ca_list: 180000,
         default: 180000
     };
@@ -56,11 +58,13 @@
         overdue_ca_list: 2,
         elec_ca_overdue_list: 2,
         elec_tx_load_records_v1: 2,
+        elec_pm_inline_photos_v1: 2,
         elec_scada_22kv_feeder_calib_v1: 2,
         elec_kyt_zero_accident_logs_v1: 2,
         elec_scada_line_patrol_v1: 2,
         elec_scada_shift_handover_v1: 2,
         elec_tech_locations_map: 2,
+        elec_pea_material_catalog_v1: 3,
         elec_grid_safety_registry_v1: 3,
         elec_duty_roster_schedules_v1: 3,
         elec_pm_calendar_plans_v1: 3,
@@ -83,6 +87,8 @@
         'elec_deleted_equip_audit_logs'
     ]);
 
+    const DYNAMIC_MANAGED_KEY_RE = /^elec_pea_material_(?:catalog|tombstones|kits)_v1(?:__|$)/;
+
     const MANAGED_KEYS = new Set([
         'elec_labeled_places_list',
         'elec_deleted_labeled_places_map',
@@ -97,6 +103,8 @@
         'overdue_ca_list',
         'elec_ca_overdue_list',
         'elec_pm_calendar_plans_v1',
+        'elec_pm_inline_photos_v1',
+        'elec_pea_material_catalog_v1',
         'elec_tx_load_records_v1',
         'elec_scada_22kv_feeder_calib_v1',
         'elec_kyt_zero_accident_logs_v1',
@@ -106,6 +114,17 @@
         'elec_scada_shift_handover_v1',
         'elec_tech_locations_map'
     ]);
+
+    function isManagedKey(key) {
+        const s = String(key || '');
+        if (!s) return false;
+        if (MANAGED_KEYS.has(s)) return true;
+        if (DYNAMIC_MANAGED_KEY_RE.test(s)) {
+            MANAGED_KEYS.add(s);
+            return true;
+        }
+        return false;
+    }
 
     const EMPTY_FALLBACK = {
         elec_labeled_places_list: '[]',
@@ -121,6 +140,8 @@
         overdue_ca_list: '[]',
         elec_ca_overdue_list: '[]',
         elec_pm_calendar_plans_v1: '[]',
+        elec_pm_inline_photos_v1: '{}',
+        elec_pea_material_catalog_v1: '',
         elec_tx_load_records_v1: '[]',
         elec_scada_22kv_feeder_calib_v1: '{}',
         elec_kyt_zero_accident_logs_v1: '[]',
@@ -130,6 +151,12 @@
         elec_scada_shift_handover_v1: '[]',
         elec_tech_locations_map: '{}'
     };
+
+    function getEmptyFallback(key) {
+        if (Object.prototype.hasOwnProperty.call(EMPTY_FALLBACK, key)) return EMPTY_FALLBACK[key];
+        if (DYNAMIC_MANAGED_KEY_RE.test(String(key || ''))) return '';
+        return '[]';
+    }
 
     // 🛡️ เกราะป้องกัน SecurityError กรณีรันใน Cross-Origin Iframe ที่บล็อก 3rd-Party Storage (เช่น AI Studio Preview บนมือถือ)
     (function ensureCrossOriginStorageFallback() {
@@ -214,6 +241,7 @@
     const rawSet = Storage.prototype.setItem;
     const rawRem = Storage.prototype.removeItem;
     const rawClr = Storage.prototype.clear;
+    const rawKey = Storage.prototype.key;
 
     // รองรับกรณีบางหน้าวาง shared-core.js ก่อน pea-idb-store.js
     const corePreloaded = Boolean(
@@ -386,7 +414,7 @@
     function shouldOffloadKey(key, valStr) {
         if (!valStr || idbUnavailable) return false;
         if (corePreloaded && CORE_DIRECT_FILTERED_KEYS.has(key) && valStr.length < 1800000) return false;
-        const limit = OFFLOAD_LIMITS[key] || OFFLOAD_LIMITS.default;
+        const limit = OFFLOAD_LIMITS[key] || (DYNAMIC_MANAGED_KEY_RE.test(String(key || '')) ? 100000 : OFFLOAD_LIMITS.default);
         return valStr.length >= limit;
     }
 
@@ -398,6 +426,16 @@
         return null;
     }
 
+    // ค้นหาคีย์พัสดุแยกสาขาแบบไดนามิกที่เคยบันทึกไว้ใน localStorage หรือ META_TS_KEY
+    try {
+        Object.keys(physTsMap || {}).forEach((k) => { isManagedKey(k); });
+        const lsLen = Number(window.localStorage?.length) || 0;
+        for (let i = 0; i < lsLen; i++) {
+            const k = rawKey.call(window.localStorage, i);
+            if (k) isManagedKey(k);
+        }
+    } catch (e) {}
+
     // อ่านสถานะเริ่มต้นจาก localStorage เข้า RAM ทันทีที่โหลดสคริปต์ (0ms) โดยแยกเวลาของ RAM ออกจากดิสก์ชัดเจน
     const lastSessionClearTs = Number(safeSessionGet(LAST_CLEAR_SESSION_KEY) || 0) || 0;
     MANAGED_KEYS.forEach((key) => {
@@ -407,7 +445,7 @@
             bootPhysicalState.set(key, physVal);
             if (isOffloadMarker(physVal) || (physVal === null && rawMetaTs > 0 && rawMetaTs > lastSessionClearTs)) {
                 hydratingOffloadedKeys.add(key);
-                ramCache.set(key, EMPTY_FALLBACK[key] ?? '[]');
+                ramCache.set(key, getEmptyFallback(key));
                 ramTsMap.set(key, 0);
             } else if (physVal !== null && rawMetaTs >= 0) {
                 ramCache.set(key, physVal);
@@ -929,7 +967,7 @@
             } catch (err) {}
             return;
         }
-        if (!MANAGED_KEYS.has(e.key)) return;
+        if (!isManagedKey(e.key)) return;
 
         e.stopImmediatePropagation();
 
@@ -998,7 +1036,7 @@
     if (bc) {
         bc.onmessage = function (ev) {
             const msg = ev?.data;
-            if (!msg || msg.senderId === senderId || !MANAGED_KEYS.has(msg.key)) return;
+            if (!msg || msg.senderId === senderId || !isManagedKey(msg.key)) return;
             const curRamAbs = getRamAbsTs(msg.key);
 
             if (msg.type === 'IDB_KV_SET') {
@@ -1360,11 +1398,11 @@
                     if (filteredOrRaw !== null && !isOffloadMarker(filteredOrRaw)) return filteredOrRaw;
                 }
             }
-            if (MANAGED_KEYS.has(key)) {
+            if (isManagedKey(key)) {
                 if (ramCache.has(key)) return ramCache.get(key);
                 if (isKeyMarkedDeletedInMeta(key)) return null;
                 const v = physGet(key);
-                return isOffloadMarker(v) ? (EMPTY_FALLBACK[key] ?? null) : v;
+                return isOffloadMarker(v) ? (getEmptyFallback(key) ?? null) : v;
             }
         }
         return rawGet.call(this, key);
@@ -1374,7 +1412,7 @@
         if (this !== window.localStorage) {
             return rawSet.call(this, key, value);
         }
-        if (!MANAGED_KEYS.has(key)) {
+        if (!isManagedKey(key)) {
             const sVal = String(value ?? '');
             try {
                 return rawSet.call(this, key, sVal);
@@ -1383,6 +1421,7 @@
                 return rawSet.call(this, key, sVal);
             }
         }
+        if (isDbReady && !hydratedKeys.has(key)) hydratedKeys.add(key);
 
         let valStr = String(value ?? '');
         if (isOffloadMarker(valStr)) return;
@@ -1463,7 +1502,7 @@
     Storage.prototype.removeItem = function (key) {
         if (this === window.localStorage) {
             if (key === ACTIVE_NAV_KEY && hydratingOffloadedKeys.has('elec_labeled_places_list')) return;
-            if (MANAGED_KEYS.has(key)) {
+            if (isManagedKey(key)) {
                 const delTs = nextWriteTs();
                 const ver = bumpKeyVersion(key);
                 lateRetryPendingKeys.delete(key);
@@ -1606,7 +1645,7 @@
                 } else {
                     hydratingOffloadedKeys.delete(key);
                     if (isOffloadMarker(bootPhys) && readRes.status === 'missing') {
-                        const fallbackEmpty = EMPTY_FALLBACK[key] ?? '[]';
+                        const fallbackEmpty = getEmptyFallback(key);
                         const emptyTs = nextWriteTs();
                         ramCache.set(key, fallbackEmpty);
                         ramTsMap.set(key, emptyTs);
@@ -1746,12 +1785,12 @@
             if (typeof window.PeaCore.rawStorageGet === 'function' && !window.PeaCore.rawStorageGet.__peaIdbGuarded) {
                 const origRawGet = window.PeaCore.rawStorageGet;
                 const safeRawGet = function (key) {
-                    if (MANAGED_KEYS.has(key)) {
+                    if (isManagedKey(key)) {
                         if (ramCache.has(key)) return ramCache.get(key);
                         if (isKeyMarkedDeletedInMeta(key)) return null;
                     }
                     const v = origRawGet.call(window.PeaCore, key);
-                    return isOffloadMarker(v) ? (EMPTY_FALLBACK[key] ?? null) : v;
+                    return isOffloadMarker(v) ? (getEmptyFallback(key) ?? null) : v;
                 };
                 safeRawGet.__peaIdbGuarded = true;
                 window.PeaCore.rawStorageGet = safeRawGet;
@@ -1760,7 +1799,7 @@
             if (typeof window.PeaCore.rawStorageSet === 'function' && !window.PeaCore.rawStorageSet.__peaIdbGuarded) {
                 const origRawSet = window.PeaCore.rawStorageSet;
                 const safeRawSet = function (key, val) {
-                    if (MANAGED_KEYS.has(key)) {
+                    if (isManagedKey(key)) {
                         isBypassingSandboxWrite = true;
                         try {
                             idbSetItemFn.call(window.localStorage, key, val);
@@ -1881,12 +1920,12 @@
         ready: readyPromise,
         isHydrating: () => !isDbReady || hydratingOffloadedKeys.size > 0,
         getCommittedItem: (key) => {
-            if (MANAGED_KEYS.has(key)) {
+            if (isManagedKey(key)) {
                 if (ramCache.has(key)) return ramCache.get(key);
                 if (isKeyMarkedDeletedInMeta(key)) return null;
             }
             const v = physGet(key);
-            return isOffloadMarker(v) ? (EMPTY_FALLBACK[key] ?? null) : v;
+            return isOffloadMarker(v) ? (getEmptyFallback(key) ?? null) : v;
         },
         resyncNow: resyncStaleKeysFromDiskAndIdb,
         enqueueOfflinePhotos,

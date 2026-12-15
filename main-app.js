@@ -5042,7 +5042,8 @@
         if (idx === -1) return;
         const item = list[idx];
         const itemGrp = normGrp(getJobGroupName(item) || getCurrentUserGroup() || 'กฟส.บึง') || 'กฟส.บึง';
-        const now = new Date(), finStr = `${String(now.getHours()).padStart(2, '0')}.${String(now.getMinutes()).padStart(2, '0')} น.`;
+        const now = new Date(), bkkNow = new Date(now.getTime() + 7 * 3600000);
+        const finStr = `${String(bkkNow.getUTCHours()).padStart(2, '0')}.${String(bkkNow.getUTCMinutes()).padStart(2, '0')} น.`;
         const prevMaxMs = Math.max(
             parseMainDateMs(item.techReport?.updatedAt),
             parseMainDateMs(item.techNav?.updatedAt),
@@ -7282,6 +7283,50 @@
     // ========================================================================
     // 13. สำรอง/กู้คืนไฟล์ JSON (รวมแผนงาน PM ครบ 100%), จัดการคลาวด์ & เชื่อมผังวงจร SCADA
     // ========================================================================
+    function collectScopedMaterialCatalogBackupMap() {
+        const out = {};
+        const keyRe = /^elec_pea_material_(?:catalog|tombstones|kits)_v1(?:__|$)/;
+        const candidateKeys = new Set(['elec_pea_material_catalog_v1']);
+        try {
+            const len = Number(localStorage.length) || 0;
+            for (let i = 0; i < len; i++) {
+                const k = localStorage.key(i);
+                if (k && keyRe.test(k)) candidateKeys.add(k);
+            }
+        } catch (e) {}
+        try {
+            const idbStats = window.PeaIdbStore?.getStats?.() || {};
+            Object.keys(idbStats).forEach((k) => {
+                if (keyRe.test(k)) candidateKeys.add(k);
+            });
+        } catch (e) {}
+        candidateKeys.forEach((k) => {
+            const raw = Core.rawStorageGet(k);
+            if (raw && raw !== '__PEA_IDB_OFFLOAD__') {
+                try { out[k] = JSON.parse(raw); } catch (e) { out[k] = raw; }
+            }
+        });
+        return out;
+    }
+
+    function restoreScopedMaterialCatalogBackupMap(rawMapVal) {
+        if (!rawMapVal) return;
+        let mapObj = rawMapVal;
+        if (typeof rawMapVal === 'string') {
+            try { mapObj = JSON.parse(rawMapVal); } catch (e) { return; }
+        }
+        if (!mapObj || typeof mapObj !== 'object' || Array.isArray(mapObj)) return;
+        const keyRe = /^elec_pea_material_(?:catalog|tombstones|kits)_v1(?:__|$)/;
+        Object.entries(mapObj).forEach(([k, v]) => {
+            if (!keyRe.test(k)) return;
+            if (v === null || v === undefined || v === '') {
+                localStorage.removeItem(k);
+                return;
+            }
+            localStorage.setItem(k, typeof v === 'string' ? v : JSON.stringify(v));
+        });
+    }
+
     function performAutoBackupSnapshot() {
         try {
             const snap = {
@@ -7291,6 +7336,7 @@
                 elec_closed_jobs_registry: Core.rawStorageGet('elec_closed_jobs_registry') || '{}',
                 overdue_ca_list: Core.rawStorageGet('overdue_ca_list') || '[]',
                 elec_pm_calendar_plans_v1: Core.rawStorageGet('elec_pm_calendar_plans_v1') || '[]',
+                elec_pm_inline_photos_v1: Core.rawStorageGet('elec_pm_inline_photos_v1') || '{}',
                 elec_duty_roster_schedules_v1: Core.rawStorageGet('elec_duty_roster_schedules_v1') || '{}',
                 elec_grid_safety_registry_v1: Core.rawStorageGet('elec_grid_safety_registry_v1') || '[]',
                 elec_kyt_zero_accident_logs_v1: Core.rawStorageGet('elec_kyt_zero_accident_logs_v1') || '[]',
@@ -7299,6 +7345,7 @@
                 elec_tx_load_records_v1: Core.rawStorageGet('elec_tx_load_records_v1') || '[]',
                 elec_scada_22kv_feeder_calib_v1: Core.rawStorageGet('elec_scada_22kv_feeder_calib_v1') || '{}',
                 elec_pea_material_catalog_v1: Core.rawStorageGet('elec_pea_material_catalog_v1') || '',
+                elec_pea_material_scoped_map_v1: JSON.stringify(collectScopedMaterialCatalogBackupMap()),
                 stationList_custom: JSON.stringify(stationsList),
                 tambonCoordinates_custom: JSON.stringify(targetTambonCoordinates),
                 issueList_custom: JSON.stringify(issueList),
@@ -7340,6 +7387,8 @@
         if (rawMatCat) {
             try { parsedMatCat = JSON.parse(rawMatCat); } catch (e) { parsedMatCat = null; }
         }
+        let parsedInlinePhotos = {};
+        try { parsedInlinePhotos = JSON.parse(Core.rawStorageGet('elec_pm_inline_photos_v1') || '{}') || {}; } catch (e) { parsedInlinePhotos = {}; }
         const data = {
             fault_reports_all: JSON.parse(Core.rawStorageGet('fault_reports_all') || '[]'),
             elecReportsComplete_all: JSON.parse(Core.rawStorageGet('elecReportsComplete_all') || '[]'),
@@ -7352,6 +7401,7 @@
             elec_deleted_labeled_places_map: JSON.parse(Core.rawStorageGet('elec_deleted_labeled_places_map') || '{}'),
             elec_deleted_equip_audit_logs: JSON.parse(Core.rawStorageGet('elec_deleted_equip_audit_logs') || '[]'),
             elec_pm_calendar_plans_v1: JSON.parse(Core.rawStorageGet('elec_pm_calendar_plans_v1') || '[]'),
+            elec_pm_inline_photos_v1: parsedInlinePhotos,
             elec_duty_roster_schedules_v1: JSON.parse(Core.rawStorageGet('elec_duty_roster_schedules_v1') || '{}'),
             elec_grid_safety_registry_v1: JSON.parse(Core.rawStorageGet('elec_grid_safety_registry_v1') || '[]'),
             elec_kyt_zero_accident_logs_v1: JSON.parse(Core.rawStorageGet('elec_kyt_zero_accident_logs_v1') || '[]'),
@@ -7360,6 +7410,7 @@
             elec_tx_load_records_v1: JSON.parse(Core.rawStorageGet('elec_tx_load_records_v1') || '[]'),
             elec_scada_22kv_feeder_calib_v1: JSON.parse(Core.rawStorageGet('elec_scada_22kv_feeder_calib_v1') || '{}'),
             elec_pea_material_catalog_v1: parsedMatCat,
+            elec_pea_material_scoped_map_v1: collectScopedMaterialCatalogBackupMap(),
             elec_paste_strip_words: stripWordsList,
             elec_paste_strip_rules: stripRules,
             elec_paste_strip_whole_line: Core.rawStorageGet(STRIP_LINE_MODE_KEY) === 'true',
@@ -7664,7 +7715,7 @@
                 showCustomConfirm('⚠️ ยืนยันการกู้คืนข้อมูลทับข้อมูลปัจจุบันหรือไม่?', async () => {
                     if (d.overdue_ca_list === undefined && d.elec_ca_overdue_list !== undefined) d.overdue_ca_list = d.elec_ca_overdue_list;
                     reviveRestoredBackupRecords(d, false);
-                    const jsonKeys = ['elec_deleted_labeled_places_map', 'elec_labeled_places_list', 'elec_deleted_equip_audit_logs', 'elec_pm_calendar_plans_v1', 'elec_duty_roster_schedules_v1', 'elec_grid_safety_registry_v1', 'elec_kyt_zero_accident_logs_v1', 'elec_scada_line_patrol_v1', 'elec_scada_shift_handover_v1', 'elec_tx_load_records_v1', 'elec_scada_22kv_feeder_calib_v1', 'elec_pea_material_catalog_v1', 'elec_closed_jobs_registry', 'fault_reports_all', 'elecReportsComplete_all', 'overdue_ca_list', 'stationList_custom', 'tambonCoordinates_custom', 'issueList_custom', 'elec_paste_strip_words', 'elec_paste_strip_rules'];
+                    const jsonKeys = ['elec_deleted_labeled_places_map', 'elec_labeled_places_list', 'elec_deleted_equip_audit_logs', 'elec_pm_calendar_plans_v1', 'elec_pm_inline_photos_v1', 'elec_duty_roster_schedules_v1', 'elec_grid_safety_registry_v1', 'elec_kyt_zero_accident_logs_v1', 'elec_scada_line_patrol_v1', 'elec_scada_shift_handover_v1', 'elec_tx_load_records_v1', 'elec_scada_22kv_feeder_calib_v1', 'elec_pea_material_catalog_v1', 'elec_closed_jobs_registry', 'fault_reports_all', 'elecReportsComplete_all', 'overdue_ca_list', 'stationList_custom', 'tambonCoordinates_custom', 'issueList_custom', 'elec_paste_strip_words', 'elec_paste_strip_rules'];
                     jsonKeys.forEach(k => {
                         if (d[k] === undefined) return;
                         if (k === 'elec_pea_material_catalog_v1' && (d[k] === null || d[k] === '')) {
@@ -7672,6 +7723,15 @@
                             return;
                         }
                         localStorage.setItem(k, typeof d[k] === 'string' ? d[k] : JSON.stringify(d[k]));
+                    });
+                    if (d.elec_pea_material_scoped_map_v1 !== undefined) {
+                        restoreScopedMaterialCatalogBackupMap(d.elec_pea_material_scoped_map_v1);
+                    }
+                    Object.keys(d || {}).forEach((k) => {
+                        if (/^elec_pea_material_(?:catalog|tombstones|kits)_v1__/.test(k) && d[k] !== undefined) {
+                            if (d[k] === null || d[k] === '') localStorage.removeItem(k);
+                            else localStorage.setItem(k, typeof d[k] === 'string' ? d[k] : JSON.stringify(d[k]));
+                        }
                     });
                     if (d.elec_paste_strip_whole_line !== undefined) localStorage.setItem(STRIP_LINE_MODE_KEY, String(Boolean(d.elec_paste_strip_whole_line)));
                     if (d.fuse_multiplier !== undefined) localStorage.setItem('fuse_multiplier', String(d.fuse_multiplier));
@@ -7694,6 +7754,10 @@
             reviveRestoredBackupRecords(snap, true);
             Object.entries(snap).forEach(([k, v]) => {
                 if (k === 'timestamp') return;
+                if (k === 'elec_pea_material_scoped_map_v1') {
+                    restoreScopedMaterialCatalogBackupMap(v);
+                    return;
+                }
                 if (k === 'elec_pea_material_catalog_v1' && (v === null || v === '')) {
                     localStorage.removeItem(k);
                     return;

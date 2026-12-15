@@ -15,9 +15,9 @@
     <meta name="application-name" content="ช่างไฟฟ้า">
     <meta name="theme-color" content="#0f766e">
 
-    <link id="favIconPng" rel="icon" type="image/png" sizes="192x192" href="./icon-tech-192.png?v=289">
-    <link id="appleTouchIconPng" rel="apple-touch-icon" sizes="192x192" href="./icon-tech-maskable-192.png?v=289">
-    <link id="webManifestLink" rel="manifest" href="./manifest.json?v=289">
+    <link id="favIconPng" rel="icon" type="image/png" sizes="192x192" href="./icon-tech-192.png?v=290">
+    <link id="appleTouchIconPng" rel="apple-touch-icon" sizes="192x192" href="./icon-tech-maskable-192.png?v=290">
+    <link id="webManifestLink" rel="manifest" href="./manifest.json?v=290">
 
     <script>
         (function () {
@@ -48,7 +48,7 @@
     <link rel="preconnect" href="https://a.tile.openstreetmap.org" crossorigin>
     <link rel="dns-prefetch" href="//mt0.google.com">
     <link rel="dns-prefetch" href="//mt1.google.com">
-    <link rel="stylesheet" href="./pea-tailwind.css?v=289">
+    <link rel="stylesheet" href="./pea-tailwind.css?v=290">
     <link href="https://fonts.googleapis.com/css2?family=Prompt:wght@300;400;500;600;700&display=swap" rel="stylesheet">
     <link rel="stylesheet" href="https://cdn.jsdelivr.net/npm/leaflet@1.9.4/dist/leaflet.css" onerror="this.onerror=null;this.href='https://unpkg.com/leaflet@1.9.4/dist/leaflet.css';" />
 
@@ -239,7 +239,7 @@
                     <button type="button" id="peaGroupCallTechBtn" onclick="if(typeof openPeaGroupCallModal==='function') openPeaGroupCallModal()" class="bg-sky-600/95 hover:bg-sky-500 text-white px-2.5 py-1.5 rounded-xl text-xs font-bold transition shadow-sm flex items-center gap-1 border border-sky-300/45 whitespace-nowrap shrink-0">📞 <span>โทรกลุ่ม</span></button>
                     <button type="button" id="gpsToggleBtn" onclick="toggleGpsTracking()" class="bg-white/20 hover:bg-white/30 text-white px-2.5 py-1.5 rounded-xl text-xs font-bold transition shadow-sm">📍 GPS: เปิด</button>
                     <button type="button" id="soundAlertToggleBtn" onclick="toggleSoundAlert()" class="bg-white/20 hover:bg-white/30 text-white px-2.5 py-1.5 rounded-xl text-xs font-bold transition shadow-sm">🔔 เสียง: เปิด</button>
-                    <a href="tx-load-form.html" class="bg-indigo-500/90 hover:bg-indigo-600 text-white px-2.5 py-1.5 rounded-xl text-xs font-bold transition shadow-sm flex items-center gap-1">📊 <span>วัดโหลด</span></a>
+                    <button type="button" id="openTxLoadDrawerTechBtn" onclick="openTechTxLoadDrawer()" class="bg-indigo-500/90 hover:bg-indigo-600 text-white px-2.5 py-1.5 rounded-xl text-xs font-bold transition shadow-sm flex items-center gap-1">📊 <span>วัดโหลด</span></button>
                     <button type="button" id="openDutyRosterTechBtn" onclick="if(typeof openPeaDutyRosterModal==='function') openPeaDutyRosterModal('daily')" class="bg-violet-600/95 hover:bg-violet-500 text-white px-2.5 py-1.5 rounded-xl text-xs font-bold transition shadow-sm flex items-center gap-1 border border-violet-300/40 whitespace-nowrap">📅 <span>ตารางเวร</span></button>
                     <button type="button" id="openMatSummaryTopBtn" onclick="openMaterialSummaryModal()" class="bg-emerald-500/95 hover:bg-emerald-500 text-white px-2.5 py-1.5 rounded-xl text-xs font-bold transition shadow-sm flex items-center gap-1 border border-white/25">📦 <span>สรุปพัสดุ</span></button>
                     <button type="button" onclick="syncJobsFromCloud(false)" class="bg-amber-500 hover:bg-amber-600 text-white px-2.5 py-1.5 rounded-xl text-xs font-bold transition shadow-sm">🔄 ซิงค์งาน</button>
@@ -473,22 +473,85 @@
 
     <div id="toast" class="fixed bottom-5 left-1/2 -translate-x-1/2 bg-slate-900 text-white px-5 py-2.5 rounded-xl shadow-2xl opacity-0 pointer-events-none transition-opacity text-xs z-[1500]"></div>
 
+    <!-- 📊 หน้าต่างวัดโหลดหม้อแปลงแบบฝังในแอป (In-App PWA Drawer) ป้องกันหลุดออกนอก Scope ./page2 บนมือถือ -->
+    <div id="techTxLoadDrawerModal" class="hidden fixed inset-0 z-[1600] bg-slate-950/75 backdrop-blur-sm flex flex-col" role="dialog" aria-modal="true" aria-label="ระบบวัดโหลดหม้อแปลง">
+        <div class="bg-gradient-to-r from-indigo-900 via-blue-900 to-slate-900 text-white px-3.5 py-2.5 flex items-center justify-between gap-2 shadow-lg border-b border-white/20 shrink-0">
+            <div class="flex items-center gap-2 min-w-0">
+                <span class="text-base">📊</span>
+                <span class="font-extrabold text-xs sm:text-sm truncate">แบบฟอร์มบันทึกผลวัดโหลดหม้อแปลง (กฟภ.)</span>
+            </div>
+            <div class="flex items-center gap-1.5 shrink-0">
+                <a href="tx-load-form.html" target="_blank" rel="noopener noreferrer" class="bg-white/15 hover:bg-white/25 text-white px-2.5 py-1 rounded-lg text-[11px] font-bold transition border border-white/20">↗ แท็บแยก</a>
+                <button type="button" id="closeTxLoadDrawerTechBtn" onclick="closeTechTxLoadDrawer()" class="bg-rose-500 hover:bg-rose-600 text-white px-3 py-1 rounded-lg text-xs font-extrabold transition shadow-sm">✕ ปิดกลับหน้าช่าง</button>
+            </div>
+        </div>
+        <iframe id="techTxLoadDrawerIframe" title="แบบฟอร์มวัดโหลดหม้อแปลง" class="w-full flex-1 bg-slate-100 border-0" src="about:blank"></iframe>
+    </div>
+
     <!-- 📦 โหลดไลบรารีแผนที่, MQTT, IndexedDB Engine และโมดูลระบบครบทุกไฟล์ตามลำดับ -->
     <script src="https://cdn.jsdelivr.net/npm/leaflet@1.9.4/dist/leaflet.js" onerror="var s=document.createElement('script');s.src='https://unpkg.com/leaflet@1.9.4/dist/leaflet.js';s.onload=function(){if(typeof window.renderJobCards==='function')window.renderJobCards(true);if(typeof window.switchTechMainTab==='function'&&(!document.getElementById('labeledMapViewWrapper')?.classList.contains('hidden')||new URLSearchParams(window.location.search).get('tab')==='map'))window.switchTechMainTab('map');};document.head.appendChild(s);"></script>
     <script src="https://cdn.jsdelivr.net/npm/mqtt@5.3.4/dist/mqtt.min.js" onerror="var s=document.createElement('script');s.src='https://unpkg.com/mqtt@5.3.4/dist/mqtt.min.js';s.onload=function(){window.dispatchEvent(new Event('online'));};document.head.appendChild(s);"></script>
-    <script src="pea-config.js?v=289"></script>
-    <script src="pea-idb-store.js?v=289"></script>
-    <script src="shared-core.js?v=289"></script>
-    <script src="tech-materials.js?v=289"></script>
-    <script src="tech-jobs.js?v=289"></script>
-    <script src="pea-lazy-modules.js?v=289"></script>
-    <script src="pm-push.js?v=289"></script>
-    <script src="pea-v282-enhancements.js?v=289"></script>
-    <script src="pea-live-voice-loader.js?v=289"></script>
+    <script src="pea-config.js?v=290"></script>
+    <script src="pea-idb-store.js?v=290"></script>
+    <script src="shared-core.js?v=290"></script>
+    <script src="tech-materials.js?v=290"></script>
+    <script src="tech-jobs.js?v=290"></script>
+    <script src="pea-lazy-modules.js?v=290"></script>
+    <script src="pm-push.js?v=290"></script>
+    <script src="pea-v282-enhancements.js?v=290"></script>
+    <script src="pea-live-voice-loader.js?v=290"></script>
 
     <!-- 🛡️ ป้องกันลูกกลิ้งเมาส์เลื่อนค่าตัวเลขเพี้ยนขณะซูมแผนที่ + ลงทะเบียน Service Worker -->
     <script>
         (function() {
+            let txDrawerHistoryPushed = false;
+            window.openTechTxLoadDrawer = function() {
+                const modal = document.getElementById('techTxLoadDrawerModal');
+                const frame = document.getElementById('techTxLoadDrawerIframe');
+                if (!modal || !frame) {
+                    window.location.href = 'tx-load-form.html';
+                    return;
+                }
+                const curSrc = frame.getAttribute('src') || '';
+                if (!curSrc || curSrc === 'about:blank') {
+                    frame.setAttribute('src', 'tx-load-form.html?embed=tech');
+                }
+                modal.classList.remove('hidden');
+                document.body.classList.add('overflow-hidden');
+                if (!txDrawerHistoryPushed && window.history && typeof window.history.pushState === 'function') {
+                    try {
+                        window.history.pushState({ peaTechTxDrawer: true }, '');
+                        txDrawerHistoryPushed = true;
+                    } catch (e) {}
+                }
+            };
+            window.closeTechTxLoadDrawer = function(fromPopState) {
+                const modal = document.getElementById('techTxLoadDrawerModal');
+                if (!modal || modal.classList.contains('hidden')) return;
+                modal.classList.add('hidden');
+                document.body.classList.remove('overflow-hidden');
+                if (txDrawerHistoryPushed) {
+                    txDrawerHistoryPushed = false;
+                    if (!fromPopState && window.history && window.history.state && window.history.state.peaTechTxDrawer) {
+                        try { window.history.back(); } catch (e) {}
+                    }
+                }
+            };
+            window.addEventListener('popstate', function() {
+                const modal = document.getElementById('techTxLoadDrawerModal');
+                if (modal && !modal.classList.contains('hidden')) {
+                    window.closeTechTxLoadDrawer(true);
+                }
+            });
+            document.addEventListener('keydown', function(ev) {
+                if (ev.key === 'Escape') {
+                    const modal = document.getElementById('techTxLoadDrawerModal');
+                    if (modal && !modal.classList.contains('hidden')) {
+                        window.closeTechTxLoadDrawer(false);
+                    }
+                }
+            });
+
             document.addEventListener('wheel', function(e) {
                 const el = e.target;
                 if (el && el.tagName === 'INPUT' && el.type === 'number' && document.activeElement === el) {
@@ -508,14 +571,17 @@
                             Boolean(window.PeaCore && window.PeaCore.simSandbox && window.PeaCore.simSandbox.active);
                         let hasPendingPush = false;
                         try {
-                            hasPendingPush = (window.PeaCore && typeof window.PeaCore.rawStorageGet === 'function'
-                                ? window.PeaCore.rawStorageGet('elec_tech_has_pending_push')
-                                : localStorage.getItem('elec_tech_has_pending_push')) === 'true';
+                            const rawGetFn = (window.PeaCore && typeof window.PeaCore.rawStorageGet === 'function')
+                                ? window.PeaCore.rawStorageGet.bind(window.PeaCore)
+                                : localStorage.getItem.bind(localStorage);
+                            const pendingOpsRaw = rawGetFn('elec_scada_ops_pending_shards_v1');
+                            const hasPendingOps = Boolean(pendingOpsRaw && pendingOpsRaw !== '{}' && pendingOpsRaw !== '[]');
+                            hasPendingPush = rawGetFn('elec_tech_has_pending_push') === 'true' || hasPendingOps;
                         } catch (e) {}
                         const isTypingOrModal = ['INPUT', 'TEXTAREA', 'SELECT'].includes(tag) ||
                             isSimActive || hasPendingPush ||
                             Boolean(document.querySelector(
-                                '#inspectModal:not(.hidden), #techMaterialCatalogModal:not(.hidden), #techMaterialSummaryModal:not(.hidden), #peaDutyRosterModal:not(.hidden), #equipPinModal:not(.hidden), #scadaNodeConfigModal:not(.hidden), #scadaLotoPromptModal:not(.hidden), #scadaSimPlanModal:not(.hidden), #scadaColorPaletteModal:not(.hidden), #pmCalendarModal:not(.hidden), #pmPlanFormModal:not(.hidden), #pmSimReturnFloatingBar:not(.hidden), #pmFallbackPromptModal:not(.hidden), #pmAlertPopupModal:not(.hidden), #pmPublicAnnounceModal:not(.hidden), #pmLiveRadarStatusModal:not(.hidden), #pmLineSummaryModal:not(.hidden), #pmAiKeyConfigModal:not(.hidden), #pmPhotoLightboxModal:not(.hidden), #pmLineShareReadyModal:not(.hidden), .pm-pin-drop-banner, #clearEquipPasswordModal:not(.hidden), #deletedEquipAuditModal:not(.hidden), #techOnlineModal:not(.hidden), #scadaDrawActivePanel:not(.hidden), #scadaMoveWirePanel:not(.hidden), #scadaMovePinPanel:not(.hidden), #scadaFaultLocatorPanel:not(.hidden), #scadaTieAdvisorPanel:not(.hidden), #scadaTieSimFloatingBadge:not(.hidden), #scadaTiePickBanner:not(.hidden), #peaLivePublicRadarModal:not(.hidden), #peaVoiceSubToolModal:not(.hidden), #peaVoiceExpandedCard:not(.hidden), #peaVoiceMiniStopBtn:not(.hidden), #peaVoiceScreenSharePreviewWrap:not(.hidden), #peaGroupCallModal:not(.hidden), #peaGroupCallFloatingBar:not(.hidden), #peaGroupCallRingBanner:not(.hidden), #peaGridSafetyModal:not(.hidden), #peaCriticalImpactAlertModal:not(.hidden), #peaSafetyMapPickBanner, #peaKytModal:not(.hidden), #peaScadaEngAuditModal:not(.hidden), #peaLinePatrolModal:not(.hidden), #peaShiftHandoverModal:not(.hidden), #peaPatrolMapPickBanner'
+                                '#techTxLoadDrawerModal:not(.hidden), #inspectModal:not(.hidden), #techMaterialCatalogModal:not(.hidden), #techMaterialSummaryModal:not(.hidden), #peaDutyRosterModal:not(.hidden), #equipPinModal:not(.hidden), #scadaNodeConfigModal:not(.hidden), #scadaLotoPromptModal:not(.hidden), #scadaSimPlanModal:not(.hidden), #scadaColorPaletteModal:not(.hidden), #pmCalendarModal:not(.hidden), #pmPlanFormModal:not(.hidden), #pmSimReturnFloatingBar:not(.hidden), #pmFallbackPromptModal:not(.hidden), #pmAlertPopupModal:not(.hidden), #pmPublicAnnounceModal:not(.hidden), #pmLiveRadarStatusModal:not(.hidden), #pmLineSummaryModal:not(.hidden), #pmAiKeyConfigModal:not(.hidden), #pmPhotoLightboxModal:not(.hidden), #pmLineShareReadyModal:not(.hidden), .pm-pin-drop-banner, #clearEquipPasswordModal:not(.hidden), #deletedEquipAuditModal:not(.hidden), #techOnlineModal:not(.hidden), #scadaDrawActivePanel:not(.hidden), #scadaMoveWirePanel:not(.hidden), #scadaMovePinPanel:not(.hidden), #scadaFaultLocatorPanel:not(.hidden), #scadaTieAdvisorPanel:not(.hidden), #scadaTieSimFloatingBadge:not(.hidden), #scadaTiePickBanner:not(.hidden), #peaLivePublicRadarModal:not(.hidden), #peaVoiceSubToolModal:not(.hidden), #peaVoiceExpandedCard:not(.hidden), #peaVoiceMiniStopBtn:not(.hidden), #peaVoiceScreenSharePreviewWrap:not(.hidden), #peaGroupCallModal:not(.hidden), #peaGroupCallFloatingBar:not(.hidden), #peaGroupCallRingBanner:not(.hidden), #peaGridSafetyModal:not(.hidden), #peaCriticalImpactAlertModal:not(.hidden), #peaSafetyMapPickBanner, #peaKytModal:not(.hidden), #peaScadaEngAuditModal:not(.hidden), #peaLinePatrolModal:not(.hidden), #peaShiftHandoverModal:not(.hidden), #peaPatrolMapPickBanner'
                             )) || Boolean(window.__peaGroupCallState && (window.__peaGroupCallState.isOnline || window.__peaGroupCallState.inCall || window.__peaGroupCallState.isJoiningCall || window.__peaGroupCallState.isRinging));
 
                         if (!isTypingOrModal) {

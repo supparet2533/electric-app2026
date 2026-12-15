@@ -1,12 +1,12 @@
 // ============================================================================
-// ⚙️ PEA SMART GRID — CENTRALIZED SYSTEM CONFIGURATION (pea-config.js v289)
+// ⚙️ PEA SMART GRID — CENTRALIZED SYSTEM CONFIGURATION (pea-config.js v290)
 // รวมศูนย์ลิงก์ Master Google Apps Script (/exec), เวอร์ชันระบบ และลำดับ MQTT Broker
 // (พอร์ต 443 เป็นตัวหลัก + จดจำ Broker ล่าสุดที่ต่อติด เพื่อทะลุไฟร์วอลล์องค์กรใน 0.2 วินาที)
 // ============================================================================
 (function (root) {
     'use strict';
 
-    const SYSTEM_VERSION = 'v289';
+    const SYSTEM_VERSION = 'v290';
     const FALLBACK_CLOUD_API_URL =
         'https://script.google.com/macros/s/AKfycbzLEIlMtJ2u9U8XsSCAbta_Df2mmhzlNN-O2ZKrxH4RiN8-DTyw8bIIn2PCzl9eokpI/exec';
 
