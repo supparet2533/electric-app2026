@@ -32,10 +32,15 @@
     const MAX_CLOUD_SYNC_ITEMS = 60;
     const MAX_SHARD_JSON_CHARS = 38000;
 
-    // ค่ากำหนดสำหรับระบบแนบรูปประกอบแผนงาน PM (สูงสุด 3 รูปต่อแผนงาน)
+    // ค่ากำหนดสำหรับระบบแนบรูปประกอบแผนงาน PM (สูงสุด 3 รูปต่อแผนงาน + ระบบสำรองซิงค์ผ่าน Google Sheets อัตโนมัติเมื่อ Drive API ถูกจำกัดสิทธิ์)
     const MAX_PM_PHOTOS = 3;
     const PM_PHOTO_MAX_DIM = 1280;
     const PM_PHOTO_QUALITY = 0.80;
+    const PM_INLINE_PHOTO_STORE_KEY = 'elec_pm_inline_photos_v1';
+    const PM_CLOUD_INLINE_MAX_DIM = 560;
+    const PM_CLOUD_INLINE_QUALITY = 0.60;
+    const PM_CLOUD_INLINE_BUDGET_CHARS = 210000;
+    const PM_LOCAL_INLINE_MAX_ITEMS = 30;
 
     const THAI_MONTHS = [
         'มกราคม', 'กุมภาพันธ์', 'มีนาคม', 'เมษายน', 'พฤษภาคม', 'มิถุนายน',
@@ -134,6 +139,12 @@
     let tempQuickPhotoIds = [];
     let isUploadingQuickPhotos = false;
     const pmPhotoBlobCache = new Map();
+    const pmInlineDataUrlMap = new Map();
+    const pmCloudSyncDataUrlMap = new Map();
+    const driveApiBlockedGroupsInSession = new Set();
+    const pendingVaultFetchSet = new Set();
+    let hasLoadedStoredInlinePhotos = false;
+    let lightboxActiveObjectUrl = '';
     let lightboxPhotoIds = [];
     let lightboxActiveIdx = 0;
     let lightboxSourcePlanId = '';
@@ -287,13 +298,211 @@
         });
         return out;
     }
+    function isInlinePmPhotoId(fileId) {
+        return /^pmimg_[a-zA-Z0-9_-]{8,58}$/.test(String(fileId || '').trim());
+    }
+    function isSheetVaultPmPhotoId(fileId) {
+        return /^shph_[a-zA-Z0-9_-]{8,58}$/.test(String(fileId || '').trim());
+    }
+    function isEmbeddedDataPmPhotoId(fileId) {
+        return isInlinePmPhotoId(fileId) || isSheetVaultPmPhotoId(fileId);
+    }
+    function isValidImageDataUrlPm(val) {
+        if (typeof val !== 'string') return false;
+        const s = val.trim();
+        return s.length > 40 && /^data:image\/(?:jpeg|jpg|png|webp|gif);base64,[A-Za-z0-9+/=\s]+$/i.test(s);
+    }
+    function loadStoredInlinePmPhotos(forceReload = false) {
+        if (hasLoadedStoredInlinePhotos && !forceReload) return;
+        hasLoadedStoredInlinePhotos = true;
+        try {
+            const parsed = JSON.parse(rawGet(PM_INLINE_PHOTO_STORE_KEY) || '{}');
+            if (parsed && typeof parsed === 'object') {
+                Object.keys(parsed).forEach(fid => {
+                    if (!isEmbeddedDataPmPhotoId(fid)) return;
+                    const rec = parsed[fid];
+                    const hd = typeof rec === 'string' ? rec : String(rec?.hd || rec?.sm || '').trim();
+                    const sm = typeof rec === 'string' ? rec : String(rec?.sm || rec?.hd || '').trim();
+                    if (isValidImageDataUrlPm(hd) && !pmInlineDataUrlMap.has(fid)) pmInlineDataUrlMap.set(fid, hd);
+                    if (isValidImageDataUrlPm(sm) && !pmCloudSyncDataUrlMap.has(fid)) pmCloudSyncDataUrlMap.set(fid, sm);
+                });
+            }
+        } catch (e) {}
+    }
+    function collectActiveReferencedInlinePhotoIdsPm() {
+        const refs = new Set();
+        (Array.isArray(tempFormPhotoIds) ? tempFormPhotoIds : []).forEach(id => { if (isEmbeddedDataPmPhotoId(id)) refs.add(id); });
+        (Array.isArray(tempQuickPhotoIds) ? tempQuickPhotoIds : []).forEach(id => { if (isEmbeddedDataPmPhotoId(id)) refs.add(id); });
+        (Array.isArray(pmPlans) ? pmPlans : []).forEach(p => {
+            if (!p || p.pmDeleted) return;
+            normalizePmPhotoIds(p).forEach(id => { if (isEmbeddedDataPmPhotoId(id)) refs.add(id); });
+        });
+        return refs;
+    }
+    function persistStoredInlinePmPhotos() {
+        loadStoredInlinePmPhotos(false);
+        const activeRefs = collectActiveReferencedInlinePhotoIdsPm();
+        const allIds = Array.from(new Set([...pmInlineDataUrlMap.keys(), ...pmCloudSyncDataUrlMap.keys()]))
+            .filter(isEmbeddedDataPmPhotoId);
+        const prioritized = [
+            ...allIds.filter(id => activeRefs.has(id)),
+            ...allIds.filter(id => !activeRefs.has(id))
+        ].slice(0, PM_LOCAL_INLINE_MAX_ITEMS);
+
+        const buildPayload = (useCompactOnly, limitCnt) => {
+            const out = {};
+            prioritized.slice(0, limitCnt).forEach(fid => {
+                const hd = pmInlineDataUrlMap.get(fid) || pmCloudSyncDataUrlMap.get(fid) || '';
+                const sm = pmCloudSyncDataUrlMap.get(fid) || hd;
+                if (!isValidImageDataUrlPm(hd) && !isValidImageDataUrlPm(sm)) return;
+                out[fid] = useCompactOnly ? (sm || hd) : { hd: hd || sm, sm: sm || hd };
+            });
+            return JSON.stringify(out);
+        };
+
+        if (rawSet(PM_INLINE_PHOTO_STORE_KEY, buildPayload(false, prioritized.length))) return true;
+        if (rawSet(PM_INLINE_PHOTO_STORE_KEY, buildPayload(true, prioritized.length))) return true;
+        return rawSet(PM_INLINE_PHOTO_STORE_KEY, buildPayload(true, Math.min(12, prioritized.length)));
+    }
+    function rememberInlinePmPhotoData(fileId, hdDataUrl, cloudCompactDataUrl = '', blobOpt = null) {
+        const fid = String(fileId || '').trim();
+        if (!isEmbeddedDataPmPhotoId(fid)) return;
+        loadStoredInlinePmPhotos(false);
+        const cleanHd = isValidImageDataUrlPm(hdDataUrl) ? hdDataUrl.trim() : '';
+        const cleanSm = isValidImageDataUrlPm(cloudCompactDataUrl) ? cloudCompactDataUrl.trim() : cleanHd;
+        if (cleanHd) pmInlineDataUrlMap.set(fid, cleanHd);
+        if (cleanSm) pmCloudSyncDataUrlMap.set(fid, cleanSm);
+        if (blobOpt) rememberPmPhotoBlob(fid, blobOpt);
+        persistStoredInlinePmPhotos();
+    }
+    function refreshRenderedEmbeddedPhotoElementsPm(fileId) {
+        const fid = String(fileId || '').trim();
+        if (!fid || typeof document === 'undefined' || typeof document.querySelectorAll !== 'function') return;
+        const src = pmInlineDataUrlMap.get(fid) || pmCloudSyncDataUrlMap.get(fid) || '';
+        if (!isValidImageDataUrlPm(src)) return;
+        try {
+            document.querySelectorAll('img[data-pm-fid]').forEach(img => {
+                if (img && img.getAttribute('data-pm-fid') === fid) img.src = src;
+            });
+            const lbModal = document.getElementById('pmPhotoLightboxModal');
+            if (lbModal && !lbModal.classList.contains('hidden') && lightboxPhotoIds[lightboxActiveIdx] === fid) {
+                refreshPmLightboxView();
+            }
+        } catch (e) {}
+    }
+    function ingestIncomingPmInlinePhotosMap(inlineMap, persist = true) {
+        if (!inlineMap || typeof inlineMap !== 'object') return false;
+        loadStoredInlinePmPhotos(false);
+        let changed = false;
+        Object.keys(inlineMap).forEach(rawId => {
+            const fid = String(rawId || '').trim();
+            if (!isEmbeddedDataPmPhotoId(fid)) return;
+            const val = inlineMap[rawId];
+            const dUrl = typeof val === 'string' ? val.trim() : String(val?.sm || val?.hd || '').trim();
+            if (!isValidImageDataUrlPm(dUrl)) return;
+            if (!pmCloudSyncDataUrlMap.has(fid)) {
+                pmCloudSyncDataUrlMap.set(fid, dUrl);
+                changed = true;
+            }
+            if (!pmInlineDataUrlMap.has(fid)) {
+                pmInlineDataUrlMap.set(fid, dUrl);
+                changed = true;
+                refreshRenderedEmbeddedPhotoElementsPm(fid);
+            }
+        });
+        if (changed && persist) persistStoredInlinePmPhotos();
+        return changed;
+    }
+    function exportReferencedInlinePhotosForPlans(plansObjOrArr, existingInlineMapOpt = null) {
+        loadStoredInlinePmPhotos(false);
+        if (existingInlineMapOpt && typeof existingInlineMapOpt === 'object') {
+            ingestIncomingPmInlinePhotosMap(existingInlineMapOpt, false);
+        }
+        const plansList = Array.isArray(plansObjOrArr)
+            ? plansObjOrArr
+            : (plansObjOrArr && typeof plansObjOrArr === 'object' ? Object.values(plansObjOrArr) : []);
+        const activeOrdered = plansList
+            .filter(p => p && !p.pmDeleted)
+            .sort((a, b) => {
+                const rkA = a.status === 'done' ? 1 : 0;
+                const rkB = b.status === 'done' ? 1 : 0;
+                if (rkA !== rkB) return rkA - rkB;
+                return (new Date(b.updatedAt || 0).getTime() || 0) - (new Date(a.updatedAt || 0).getTime() || 0);
+            });
+        const out = {};
+        let usedChars = 0;
+        for (const p of activeOrdered) {
+            const pIds = normalizePmPhotoIds(p);
+            for (const fid of pIds) {
+                if (!isInlinePmPhotoId(fid) || out[fid]) continue;
+                const dUrl = pmCloudSyncDataUrlMap.get(fid) || pmInlineDataUrlMap.get(fid) || existingInlineMapOpt?.[fid] || '';
+                if (!isValidImageDataUrlPm(dUrl)) continue;
+                if (usedChars + dUrl.length + fid.length + 8 > PM_CLOUD_INLINE_BUDGET_CHARS && Object.keys(out).length >= MAX_PM_PHOTOS) {
+                    continue;
+                }
+                out[fid] = dUrl;
+                usedChars += dUrl.length + fid.length + 8;
+            }
+        }
+        return out;
+    }
+    function ensureSheetVaultPhotoLoadedPm(fileId, ownerGroupOpt = null) {
+        const fid = String(fileId || '').trim();
+        if (!isSheetVaultPmPhotoId(fid) || pendingVaultFetchSet.has(fid)) return;
+        if (typeof navigator !== 'undefined' && navigator.onLine === false) return;
+        pendingVaultFetchSet.add(fid);
+        Promise.resolve().then(async () => {
+            try {
+                const targetGrp = normPmGrp(ownerGroupOpt || getActivePmGroup());
+                const gasRes = await postPmGasAction({ action: 'getJobPhotoBase64', group: targetGrp, fileIds: [fid] }, targetGrp);
+                if (gasRes && Array.isArray(gasRes.files)) {
+                    gasRes.files.forEach(f => {
+                        if (f?.fileId && f.base64Data) {
+                            const mime = String(f.mimeType || 'image/jpeg').trim() || 'image/jpeg';
+                            const rawB64 = String(f.base64Data).replace(/^data:[^,]+,/, '').replace(/\s+/g, '');
+                            const dUrl = `data:${mime};base64,${rawB64}`;
+                            const b = base64ToBlobPm(rawB64, mime);
+                            rememberInlinePmPhotoData(f.fileId, dUrl, dUrl, b);
+                            refreshRenderedEmbeddedPhotoElementsPm(f.fileId);
+                        }
+                    });
+                }
+            } catch (e) {}
+            finally { pendingVaultFetchSet.delete(fid); }
+        });
+    }
+    function resolveInlineOrVaultPhotoSrc(fileId) {
+        const fid = String(fileId || '').trim();
+        loadStoredInlinePmPhotos(false);
+        const direct = pmInlineDataUrlMap.get(fid) || pmCloudSyncDataUrlMap.get(fid);
+        if (isValidImageDataUrlPm(direct)) return direct;
+        try {
+            const locMap = safeGetLocMap();
+            for (const k of Object.keys(locMap || {})) {
+                if (!k.startsWith(PM_LOC_PREFIX)) continue;
+                const cand = locMap[k]?.pmInlinePhotosMap?.[fid];
+                if (isValidImageDataUrlPm(cand)) {
+                    pmCloudSyncDataUrlMap.set(fid, cand);
+                    pmInlineDataUrlMap.set(fid, cand);
+                    return cand;
+                }
+            }
+        } catch (e) {}
+        if (isSheetVaultPmPhotoId(fid)) {
+            ensureSheetVaultPhotoLoadedPm(fid);
+        }
+        return 'data:image/gif;base64,R0lGODlhAQABAIAAAAAAAP///yH5BAEAAAAALAAAAAABAAEAAAIBRAA7';
+    }
     function getPmPhotoThumbUrl(fileId, size = 400) {
+        if (isEmbeddedDataPmPhotoId(fileId)) return resolveInlineOrVaultPhotoSrc(fileId);
         return `https://drive.google.com/thumbnail?id=${encodeURIComponent(fileId)}&sz=w${size}`;
     }
     function getPmPhotoDirectUrl(fileId, size = 1280) {
+        if (isEmbeddedDataPmPhotoId(fileId)) return resolveInlineOrVaultPhotoSrc(fileId);
         return `https://lh3.googleusercontent.com/d/${encodeURIComponent(fileId)}=w${size}`;
     }
     function getPmPhotoDriveViewUrl(fileId) {
+        if (isEmbeddedDataPmPhotoId(fileId)) return resolveInlineOrVaultPhotoSrc(fileId);
         return `https://drive.google.com/file/d/${encodeURIComponent(fileId)}/view`;
     }
     function rememberPmPhotoBlob(fileId, blob) {
@@ -1240,6 +1449,7 @@
 
     // เขียน Shard แผนงาน PM แยกตามสาขาอย่างเคร่งครัด ไม่ยัด Shard สาขาอื่นข้ามไปปะปนในโหนดแยก
     function writePmShardsIntoLocMap(locMapObj, targetGroupOnly = null) {
+        if (!pmPlans.length) loadPmPlansFromStorage();
         const locMap = { ...(locMapObj || safeGetLocMap()) };
         const explicitTargetGrp = normPmGrpRaw(targetGroupOnly);
         const groups = new Set();
@@ -1280,6 +1490,10 @@
             const shardKey = PM_LOC_PREFIX + grp;
             const exShard = locMap[shardKey] || fallbackLocMap[shardKey];
             const combinedShard = { ...(fallbackLocMap[shardKey]?.pmPlansMap || {}), ...(locMap[shardKey]?.pmPlansMap || {}) };
+            const combinedInlinePhotos = {
+                ...(fallbackLocMap[shardKey]?.pmInlinePhotosMap || {}),
+                ...(locMap[shardKey]?.pmInlinePhotosMap || {})
+            };
 
             pmPlans.forEach(p => {
                 if (!p?.id || normPmGrp(p.ownerGroup || 'กฟส.บึง') !== grp) return;
@@ -1295,8 +1509,9 @@
             if (trimmedEntries.length === 0 && !exShard && !hasPendingPmCloudSync) return;
 
             const nextPlansMap = Object.fromEntries(trimmedEntries);
-            const prevMapSig = JSON.stringify(exShard?.pmPlansMap || {});
-            const nextMapSig = JSON.stringify(nextPlansMap);
+            const nextInlinePhotosMap = exportReferencedInlinePhotosForPlans(nextPlansMap, combinedInlinePhotos);
+            const prevMapSig = JSON.stringify(exShard?.pmPlansMap || {}) + '::' + JSON.stringify(exShard?.pmInlinePhotosMap || {});
+            const nextMapSig = JSON.stringify(nextPlansMap) + '::' + JSON.stringify(nextInlinePhotosMap);
             const prevShardMs = new Date(exShard?.updatedAt || 0).getTime() || 0;
             let maxUpdMs = prevShardMs;
             trimmedEntries.forEach(([, p]) => {
@@ -1310,7 +1525,9 @@
 
             locMap[shardKey] = {
                 isSystemRegistry: true, username: '', group: grp, isOnline: false, gpsDisabled: true,
-                lat: null, lon: null, pmPlansMap: nextPlansMap, lastSeenAt: shardIso, updatedAt: shardIso
+                lat: null, lon: null, pmPlansMap: nextPlansMap,
+                ...(Object.keys(nextInlinePhotosMap).length > 0 ? { pmInlinePhotosMap: nextInlinePhotosMap } : {}),
+                lastSeenAt: shardIso, updatedAt: shardIso
             };
         });
         return locMap;
@@ -1360,8 +1577,13 @@
             if (!locReg?.techLocations) return false;
             const cloudItems = [];
             Object.keys(locReg.techLocations).forEach(k => {
-                if (k.startsWith(PM_LOC_PREFIX) && locReg.techLocations[k]?.pmPlansMap) {
-                    Object.values(locReg.techLocations[k].pmPlansMap).forEach(it => { if (it?.id) cloudItems.push(it); });
+                if (k.startsWith(PM_LOC_PREFIX)) {
+                    if (locReg.techLocations[k]?.pmInlinePhotosMap) {
+                        ingestIncomingPmInlinePhotosMap(locReg.techLocations[k].pmInlinePhotosMap);
+                    }
+                    if (locReg.techLocations[k]?.pmPlansMap) {
+                        Object.values(locReg.techLocations[k].pmPlansMap).forEach(it => { if (it?.id) cloudItems.push(it); });
+                    }
                 }
             });
             return mergeIncomingPmItems(cloudItems, false);
@@ -1370,9 +1592,11 @@
     }
 
     function broadcastPmLocalInstant(requestParentCloudPush = false, touchedGroupsArr = null) {
+        const inlinePhotosSnap = exportReferencedInlinePhotosForPlans(pmPlans);
         const pkt = {
             type: 'PM_PLANS_SYNC',
             plans: pmPlans,
+            ...(Object.keys(inlinePhotosSnap).length > 0 ? { inlinePhotos: inlinePhotosSnap } : {}),
             pushCloudFromIframe: Boolean(requestParentCloudPush),
             touchedGroups: Array.isArray(touchedGroupsArr) ? touchedGroupsArr : null,
             ts: Date.now()
@@ -1385,7 +1609,12 @@
         } catch (e) {}
     }
 
-    if (pmBroadcast) pmBroadcast.onmessage = (e) => { if (e.data?.type === 'PM_PLANS_SYNC' && Array.isArray(e.data.plans)) mergeIncomingPmItems(e.data.plans); };
+    if (pmBroadcast) pmBroadcast.onmessage = (e) => {
+        if (e.data?.type === 'PM_PLANS_SYNC') {
+            if (e.data.inlinePhotos) ingestIncomingPmInlinePhotosMap(e.data.inlinePhotos);
+            if (Array.isArray(e.data.plans)) mergeIncomingPmItems(e.data.plans);
+        }
+    };
     window.addEventListener('message', (e) => {
         if (!e || e.data?.type !== 'PM_PLANS_SYNC' || !Array.isArray(e.data.plans)) return;
         const myOrigin = window.location.origin || '';
@@ -1393,12 +1622,20 @@
         const leftIframeWin = document.getElementById('leftBrowserIframe')?.contentWindow || null;
         const isTrustedFrameSource = (e.source === window || e.source === window.parent || (leftIframeWin && e.source === leftIframeWin));
         if (!isTrustedFrameSource) return;
+        if (e.data.inlinePhotos) ingestIncomingPmInlinePhotosMap(e.data.inlinePhotos);
         mergeIncomingPmItems(e.data.plans);
         if (e.data.pushCloudFromIframe && !(Core && Core.isEmbeddedIframe) && typeof savePmPlansAndSync === 'function') {
             savePmPlansAndSync(true, e.data.touchedGroups || null);
         }
     });
-    window.addEventListener('storage', (e) => { if (e.key === PM_STORAGE_KEY && e.newValue) { try { mergeIncomingPmItems(JSON.parse(e.newValue)); } catch (err) {} } });
+    window.addEventListener('storage', (e) => {
+        if (e.key === PM_INLINE_PHOTO_STORE_KEY && e.newValue) {
+            loadStoredInlinePmPhotos(true);
+            if (typeof refreshPmAllViews === 'function') refreshPmAllViews();
+        } else if (e.key === PM_STORAGE_KEY && e.newValue) {
+            try { mergeIncomingPmItems(JSON.parse(e.newValue)); } catch (err) {}
+        }
+    });
     // ===== จบพาทที่ 1 / 6 ของไฟล์ pm-calendar.js (v7.8) =====
         // ===== เริ่มพาทที่ 2 / 6 ของไฟล์ pm-calendar.js (v7.8 — วางต่อจากพาทที่ 1 / 6) =====
     // ========================================================================
@@ -1504,8 +1741,13 @@
                     if (locReg?.techLocations) {
                         const cloudItems = [];
                         Object.keys(locReg.techLocations).forEach(k => {
-                            if (k.startsWith(PM_LOC_PREFIX) && locReg.techLocations[k]?.pmPlansMap) {
-                                Object.values(locReg.techLocations[k].pmPlansMap).forEach(it => { if (it?.id) cloudItems.push(it); });
+                            if (k.startsWith(PM_LOC_PREFIX)) {
+                                if (locReg.techLocations[k]?.pmInlinePhotosMap) {
+                                    ingestIncomingPmInlinePhotosMap(locReg.techLocations[k].pmInlinePhotosMap);
+                                }
+                                if (locReg.techLocations[k]?.pmPlansMap) {
+                                    Object.values(locReg.techLocations[k].pmPlansMap).forEach(it => { if (it?.id) cloudItems.push(it); });
+                                }
                             }
                         });
                         if (cloudItems.length > 0) mergeIncomingPmItems(cloudItems);
@@ -1519,7 +1761,7 @@
     };
 
     // ========================================================================
-    // 2.4 เอนจินจัดการรูปภาพแผนงาน PM (ย่อรูป <canvas>, อัปโหลดเข้าโหนดสาขา, ลบรูปเก่า & แชร์ LINE)
+    // 2.4 เอนจินจัดการรูปภาพแผนงาน PM (ย่อรูป <canvas>, อัปโหลดเข้าโหนดสาขา, สำรองผ่านชีตเมื่อ Drive API ปิดสิทธิ์, ลบรูปเก่า & แชร์ LINE)
     // ========================================================================
     function getPmAuthPayloadFields() {
         const authUser = (rawGet('elec_app_current_user') || rawGet(PM_LAST_USER_KEY) || '').trim();
@@ -1534,23 +1776,37 @@
 
     async function postPmGasAction(payload, targetGroupOpt = null) {
         const effGrp = normPmGrp(targetGroupOpt || payload?.group || getActivePmGroup());
-        const apiUrl = getPmApiUrlForGroup(effGrp);
+        let apiUrl = getPmApiUrlForGroup(effGrp);
         if (!apiUrl || !apiUrl.includes('script.google.com')) {
             throw new Error('ไม่พบลิงก์ Google Apps Script สำหรับจัดการรูปภาพ');
         }
         if (Core?.unlockCloudWrite) Core.unlockCloudWrite(20000);
         const authFields = getPmAuthPayloadFields();
-        const bodyObj = {
+        const bodyStr = JSON.stringify({
             ...authFields,
             group: effGrp,
             ...payload
-        };
-        const res = await _origFetchForPm(apiUrl, {
+        });
+        let res = await _origFetchForPm(apiUrl, {
             method: 'POST',
             headers: { 'Content-Type': 'text/plain;charset=utf-8' },
-            body: JSON.stringify(bodyObj)
+            body: bodyStr
         });
-        const data = await res.json().catch(() => null);
+        let data = await res.json().catch(() => null);
+        if (data && data.wrongNode && data.targetApiUrl && String(data.targetApiUrl).includes('script.google.com')) {
+            try {
+                if (data.groupNodes && typeof Core?.ingestGroupNodesFromCloud === 'function') {
+                    Core.ingestGroupNodesFromCloud(data.groupNodes);
+                }
+            } catch (e) {}
+            apiUrl = String(data.targetApiUrl).trim();
+            res = await _origFetchForPm(apiUrl, {
+                method: 'POST',
+                headers: { 'Content-Type': 'text/plain;charset=utf-8' },
+                body: bodyStr
+            });
+            data = await res.json().catch(() => null);
+        }
         if (!data) throw new Error(`เซิร์ฟเวอร์ตอบกลับผิดรูปแบบ (HTTP ${res.status})`);
         return data;
     }
@@ -1593,8 +1849,10 @@
             throw new Error('กรุณาเลือกเฉพาะไฟล์รูปภาพเท่านั้น');
         }
         const img = await loadImageElementFromFile(file);
-        let w = img.naturalWidth || img.width || 800;
-        let h = img.naturalHeight || img.height || 600;
+        const origW = img.naturalWidth || img.width || 800;
+        const origH = img.naturalHeight || img.height || 600;
+        let w = origW;
+        let h = origH;
         if (w > PM_PHOTO_MAX_DIM || h > PM_PHOTO_MAX_DIM) {
             const ratio = Math.min(PM_PHOTO_MAX_DIM / w, PM_PHOTO_MAX_DIM / h);
             w = Math.max(1, Math.round(w * ratio));
@@ -1616,25 +1874,83 @@
                 res(null);
             }
         });
-        return { dataUrl, blob };
+
+        let smW = origW;
+        let smH = origH;
+        if (smW > PM_CLOUD_INLINE_MAX_DIM || smH > PM_CLOUD_INLINE_MAX_DIM) {
+            const smRatio = Math.min(PM_CLOUD_INLINE_MAX_DIM / smW, PM_CLOUD_INLINE_MAX_DIM / smH);
+            smW = Math.max(1, Math.round(smW * smRatio));
+            smH = Math.max(1, Math.round(smH * smRatio));
+        }
+        const smCanvas = document.createElement('canvas');
+        smCanvas.width = smW;
+        smCanvas.height = smH;
+        const smCtx = smCanvas.getContext('2d');
+        smCtx.fillStyle = '#ffffff';
+        smCtx.fillRect(0, 0, smW, smH);
+        smCtx.drawImage(img, 0, 0, smW, smH);
+        const smJpeg = smCanvas.toDataURL('image/jpeg', PM_CLOUD_INLINE_QUALITY);
+        let cloudDataUrl = smJpeg;
+        try {
+            const smWebp = smCanvas.toDataURL('image/webp', PM_CLOUD_INLINE_QUALITY);
+            if (smWebp && smWebp.startsWith('data:image/webp') && smWebp.length < smJpeg.length) {
+                cloudDataUrl = smWebp;
+            }
+        } catch (e) {}
+
+        return { dataUrl, cloudDataUrl, blob };
+    }
+
+    function isDriveApiPermissionErrorMsgPm(msgStr) {
+        return /API:\s*drive|drive\.googleapis|DriveApp|สิทธิ์ถูกปฏิเสธ.*drive|Permission denied.*drive/i.test(String(msgStr || ''));
     }
 
     async function uploadSinglePmPhotoFile(file, labelHint = 'PM', ownerGroupOpt = null) {
-        const { dataUrl, blob } = await compressImageFileForPm(file);
+        const { dataUrl, cloudDataUrl, blob } = await compressImageFileForPm(file);
         const cleanHint = String(labelHint || 'Plan').replace(/[\\/:*?"<>|#%\r\n]+/g, '_').slice(0, 28).trim() || 'Plan';
         const targetGrp = normPmGrp(ownerGroupOpt || getActivePmGroup());
-        const res = await postPmGasAction({
-            action: 'uploadJobPhoto',
-            group: targetGrp,
-            jobLabel: `PM_${cleanHint}`,
-            mimeType: 'image/jpeg',
-            base64Data: dataUrl
-        }, targetGrp);
-        if (!res || res.status === 'error' || res.ok === false || !res.fileId) {
-            throw new Error(res?.message || 'อัปโหลดรูปขึ้น Google Drive ไม่สำเร็จ');
+        const apiUrl = getPmApiUrlForGroup(targetGrp);
+        const canTryGasUpload = Boolean(
+            (typeof navigator === 'undefined' || navigator.onLine !== false) &&
+            apiUrl &&
+            apiUrl.includes('script.google.com') &&
+            !driveApiBlockedGroupsInSession.has(targetGrp)
+        );
+
+        if (canTryGasUpload) {
+            try {
+                const res = await postPmGasAction({
+                    action: 'uploadJobPhoto',
+                    group: targetGrp,
+                    jobLabel: `PM_${cleanHint}`,
+                    mimeType: 'image/jpeg',
+                    base64Data: dataUrl
+                }, targetGrp);
+                if (res && res.status !== 'error' && res.ok !== false && res.fileId) {
+                    const cleanFid = String(res.fileId).trim();
+                    const finalBlob = blob || base64ToBlobPm(dataUrl, 'image/jpeg');
+                    if (isEmbeddedDataPmPhotoId(cleanFid)) {
+                        rememberInlinePmPhotoData(cleanFid, dataUrl, cloudDataUrl, finalBlob);
+                    } else if (finalBlob) {
+                        rememberPmPhotoBlob(cleanFid, finalBlob);
+                    }
+                    return cleanFid;
+                }
+                if (isDriveApiPermissionErrorMsgPm(res?.message)) {
+                    driveApiBlockedGroupsInSession.add(targetGrp);
+                }
+            } catch (gasErr) {
+                if (isDriveApiPermissionErrorMsgPm(gasErr?.message || gasErr)) {
+                    driveApiBlockedGroupsInSession.add(targetGrp);
+                }
+            }
         }
-        if (blob) rememberPmPhotoBlob(res.fileId, blob);
-        return String(res.fileId).trim();
+
+        // Fallback อัตโนมัติเมื่อโปรเจ็กต์ GCP ปิดสิทธิ์ Google Drive API หรือออฟไลน์: เก็บภาพคมชัดในเครื่องและซิงค์ขึ้นคลาวด์ผ่าน Google Sheets โดยตรง
+        const inlineId = 'pmimg_' + Date.now().toString(36) + '_' + Math.random().toString(36).slice(2, 10);
+        const fallbackBlob = blob || base64ToBlobPm(dataUrl, 'image/jpeg');
+        rememberInlinePmPhotoData(inlineId, dataUrl, cloudDataUrl, fallbackBlob);
+        return inlineId;
     }
 
     function trashUnusedPmPhotoIdsInBackground(candidateIds, ownerGroupOpt = null) {
@@ -1659,40 +1975,72 @@
         const unusedIds = ids.filter(fid => !stillUsed.has(fid));
         if (!unusedIds.length) return;
         unusedIds.forEach(fid => pmPhotoBlobCache.delete(fid));
+        const unusedInline = unusedIds.filter(isInlinePmPhotoId);
+        if (unusedInline.length > 0) {
+            unusedInline.forEach(fid => {
+                pmInlineDataUrlMap.delete(fid);
+                pmCloudSyncDataUrlMap.delete(fid);
+            });
+            persistStoredInlinePmPhotos();
+        }
+        const remoteUnusedIds = unusedIds.filter(fid => !isInlinePmPhotoId(fid));
+        if (!remoteUnusedIds.length) return;
         const targetGrp = normPmGrp(ownerGroupOpt || getActivePmGroup());
-        postPmGasAction({ action: 'deleteJobPhoto', group: targetGrp, fileIds: unusedIds }, targetGrp).catch(() => {});
+        postPmGasAction({ action: 'deleteJobPhoto', group: targetGrp, fileIds: remoteUnusedIds }, targetGrp).catch(() => {});
     }
 
     function base64ToBlobPm(b64Str, mimeType = 'image/jpeg') {
-        let clean = String(b64Str || '').replace(/^data:[^,]+,/, '').replace(/\s+/g, '').replace(/-/g, '+').replace(/_/g, '/');
+        const rawStr = String(b64Str || '').trim();
+        const mimeMatch = rawStr.match(/^data:([^;,]+);base64,/i);
+        const effMime = (mimeMatch && mimeMatch[1]) ? mimeMatch[1].toLowerCase() : mimeType;
+        let clean = rawStr.replace(/^data:[^,]+,/, '').replace(/\s+/g, '').replace(/-/g, '+').replace(/_/g, '/');
         const mod = clean.length % 4;
         if (mod > 0) clean += '='.repeat(4 - mod);
         const bin = atob(clean);
         const bytes = new Uint8Array(bin.length);
         for (let i = 0; i < bin.length; i++) bytes[i] = bin.charCodeAt(i);
-        return new Blob([bytes], { type: mimeType });
+        return new Blob([bytes], { type: effMime });
     }
 
     async function fetchPmPhotoFilesForShare(photoIds, ownerGroupOpt = null) {
         const cleanIds = normalizePmPhotoIds(photoIds);
         if (!cleanIds.length) return [];
+        loadStoredInlinePmPhotos(false);
 
         const blobById = new Map();
         const missingIds = [];
         cleanIds.forEach(fid => {
-            if (pmPhotoBlobCache.has(fid)) blobById.set(fid, pmPhotoBlobCache.get(fid));
-            else missingIds.push(fid);
+            if (pmPhotoBlobCache.has(fid)) {
+                blobById.set(fid, pmPhotoBlobCache.get(fid));
+                return;
+            }
+            if (isEmbeddedDataPmPhotoId(fid)) {
+                const inlineSrc = pmInlineDataUrlMap.get(fid) || pmCloudSyncDataUrlMap.get(fid) || '';
+                if (isValidImageDataUrlPm(inlineSrc)) {
+                    const b = base64ToBlobPm(inlineSrc);
+                    rememberPmPhotoBlob(fid, b);
+                    blobById.set(fid, b);
+                    return;
+                }
+            }
+            if (!isInlinePmPhotoId(fid)) missingIds.push(fid);
         });
 
-        if (missingIds.length > 0 && navigator.onLine !== false) {
+        if (missingIds.length > 0 && (typeof navigator === 'undefined' || navigator.onLine !== false)) {
             try {
                 const targetGrp = normPmGrp(ownerGroupOpt || getActivePmGroup());
                 const gasRes = await postPmGasAction({ action: 'getJobPhotoBase64', group: targetGrp, fileIds: missingIds }, targetGrp);
                 if (gasRes && Array.isArray(gasRes.files)) {
                     gasRes.files.forEach(f => {
                         if (f?.fileId && f.base64Data) {
-                            const b = base64ToBlobPm(f.base64Data, f.mimeType || 'image/jpeg');
+                            const mime = f.mimeType || 'image/jpeg';
+                            const b = base64ToBlobPm(f.base64Data, mime);
                             rememberPmPhotoBlob(f.fileId, b);
+                            if (isSheetVaultPmPhotoId(f.fileId)) {
+                                const rawB64 = String(f.base64Data).replace(/^data:[^,]+,/, '').replace(/\s+/g, '');
+                                const dUrl = `data:${mime};base64,${rawB64}`;
+                                rememberInlinePmPhotoData(f.fileId, dUrl, dUrl, b);
+                            }
                             blobById.set(f.fileId, b);
                         }
                     });
@@ -1700,8 +2048,8 @@
             } catch (e) {}
         }
 
-        const stillMissing = cleanIds.filter(fid => !blobById.has(fid));
-        if (stillMissing.length > 0 && navigator.onLine !== false) {
+        const stillMissing = cleanIds.filter(fid => !blobById.has(fid) && !isEmbeddedDataPmPhotoId(fid));
+        if (stillMissing.length > 0 && (typeof navigator === 'undefined' || navigator.onLine !== false)) {
             await Promise.all(stillMissing.map(async fid => {
                 for (const url of [getPmPhotoDirectUrl(fid, 1280), getPmPhotoThumbUrl(fid, 1000)]) {
                     try {
@@ -1723,7 +2071,7 @@
         cleanIds.forEach((fid, idx) => {
             const b = blobById.get(fid);
             if (!b) return;
-            const ext = String(b.type || '').includes('png') ? 'png' : 'jpg';
+            const ext = String(b.type || '').includes('png') ? 'png' : (String(b.type || '').includes('webp') ? 'webp' : 'jpg');
             try {
                 files.push(new File([b], `PEA_PM_${idx + 1}.${ext}`, { type: b.type || 'image/jpeg' }));
             } catch (e) {}
@@ -1739,9 +2087,10 @@
             ? 'w-14 h-14 rounded-lg'
             : (sizeMode === 'banner' ? 'w-11 h-11 rounded-lg' : 'w-16 h-16 sm:w-[4.5rem] sm:h-[4.5rem] rounded-xl');
         const thumbs = pIds.map((fid, idx) => {
+            const safeFid = safeEscHtml(fid);
             const thumbSrc = safeEscHtml(getPmPhotoThumbUrl(fid, 400));
             const fallbackSrc = safeEscHtml(getPmPhotoDirectUrl(fid, 800));
-            return `<button type="button" onclick="event.stopPropagation(); openPmPhotoLightbox('${safePlanId}', ${idx})" title="แตะเพื่อขยายดูรูปที่ ${idx + 1}/${pIds.length}" class="relative ${boxCls} overflow-hidden border border-slate-300 bg-slate-100 shrink-0 group shadow-sm hover:ring-2 hover:ring-indigo-500 transition"><img src="${thumbSrc}" loading="lazy" onerror="if(!this.dataset.fbk){this.dataset.fbk='1';this.src='${fallbackSrc}';}" class="w-full h-full object-cover group-hover:scale-105 transition-transform duration-200"><span class="absolute bottom-0.5 right-0.5 bg-slate-900/80 text-white text-[8.5px] font-extrabold px-1 rounded">${idx + 1}/${pIds.length}</span></button>`;
+            return `<button type="button" onclick="event.stopPropagation(); openPmPhotoLightbox('${safePlanId}', ${idx})" title="แตะเพื่อขยายดูรูปที่ ${idx + 1}/${pIds.length}" class="relative ${boxCls} overflow-hidden border border-slate-300 bg-slate-100 shrink-0 group shadow-sm hover:ring-2 hover:ring-indigo-500 transition"><img data-pm-fid="${safeFid}" src="${thumbSrc}" loading="lazy" onerror="if(!this.dataset.fbk){this.dataset.fbk='1';this.src='${fallbackSrc}';}" class="w-full h-full object-cover group-hover:scale-105 transition-transform duration-200"><span class="absolute bottom-0.5 right-0.5 bg-slate-900/80 text-white text-[8.5px] font-extrabold px-1 rounded">${idx + 1}/${pIds.length}</span></button>`;
         }).join('');
         return `<div class="flex items-center gap-1.5 overflow-x-auto py-0.5">${thumbs}</div>`;
     }
@@ -1780,7 +2129,11 @@
                     const preData = await preRes.json().catch(() => null);
                     if (preData?.status === 'ok' && Array.isArray(preData.jobs)) {
                         const rLoc = preData.jobs.find(j => j && j.jobType === 'tech_loc');
-                        const rMap = rLoc?.techLocations?.[PM_LOC_PREFIX + grp]?.pmPlansMap;
+                        const rShard = rLoc?.techLocations?.[PM_LOC_PREFIX + grp];
+                        if (rShard?.pmInlinePhotosMap) {
+                            ingestIncomingPmInlinePhotosMap(rShard.pmInlinePhotosMap);
+                        }
+                        const rMap = rShard?.pmPlansMap;
                         if (rMap && typeof rMap === 'object') {
                             const rItems = Object.values(rMap).filter(it => it && it.id);
                             if (rItems.length > 0) {
@@ -1922,8 +2275,13 @@
         if (isSyncingPmInternal) return false;
         const locMap = safeGetLocMap(), incomingList = [];
         Object.keys(locMap).forEach(k => {
-            if (k.startsWith(PM_LOC_PREFIX) && locMap[k]?.pmPlansMap) {
-                Object.values(locMap[k].pmPlansMap).forEach(item => { if (item?.id) incomingList.push(item); });
+            if (k.startsWith(PM_LOC_PREFIX)) {
+                if (locMap[k]?.pmInlinePhotosMap) {
+                    ingestIncomingPmInlinePhotosMap(locMap[k].pmInlinePhotosMap);
+                }
+                if (locMap[k]?.pmPlansMap) {
+                    Object.values(locMap[k].pmPlansMap).forEach(item => { if (item?.id) incomingList.push(item); });
+                }
             }
         });
         return mergeIncomingPmItems(incomingList);
@@ -3378,9 +3736,10 @@
             return;
         }
         wrap.innerHTML = tempFormPhotoIds.map((fid, idx) => {
+            const safeFid = safeEscHtml(fid);
             const thumbSrc = safeEscHtml(getPmPhotoThumbUrl(fid, 400));
             const fallbackSrc = safeEscHtml(getPmPhotoDirectUrl(fid, 800));
-            return `<div class="relative w-20 h-20 rounded-xl overflow-hidden border-2 border-violet-300 bg-white shadow-sm group"><img src="${thumbSrc}" onclick="openPmRawPhotoLightbox(${idx}, 'modal')" onerror="if(!this.dataset.fbk){this.dataset.fbk='1';this.src='${fallbackSrc}';}" class="w-full h-full object-cover cursor-pointer"><button type="button" onclick="removePmModalPhotoAt(${idx})" title="ลบรูปนี้" class="absolute top-1 right-1 w-5 h-5 rounded-full bg-rose-600 hover:bg-rose-700 text-white text-xs font-extrabold flex items-center justify-center shadow">&times;</button><span class="pointer-events-none absolute bottom-0.5 left-1 bg-slate-900/75 text-white text-[9px] font-bold px-1 rounded">${idx + 1}</span></div>`;
+            return `<div class="relative w-20 h-20 rounded-xl overflow-hidden border-2 border-violet-300 bg-white shadow-sm group"><img data-pm-fid="${safeFid}" src="${thumbSrc}" onclick="openPmRawPhotoLightbox(${idx}, 'modal')" onerror="if(!this.dataset.fbk){this.dataset.fbk='1';this.src='${fallbackSrc}';}" class="w-full h-full object-cover cursor-pointer"><button type="button" onclick="removePmModalPhotoAt(${idx})" title="ลบรูปนี้" class="absolute top-1 right-1 w-5 h-5 rounded-full bg-rose-600 hover:bg-rose-700 text-white text-xs font-extrabold flex items-center justify-center shadow">&times;</button><span class="pointer-events-none absolute bottom-0.5 left-1 bg-slate-900/75 text-white text-[9px] font-bold px-1 rounded">${idx + 1}</span></div>`;
         }).join('');
     }
 
@@ -3397,9 +3756,10 @@
         }
         wrap.classList.remove('hidden');
         wrap.innerHTML = tempQuickPhotoIds.map((fid, idx) => {
+            const safeFid = safeEscHtml(fid);
             const thumbSrc = safeEscHtml(getPmPhotoThumbUrl(fid, 320));
             const fallbackSrc = safeEscHtml(getPmPhotoDirectUrl(fid, 600));
-            return `<div class="relative w-14 h-14 rounded-xl overflow-hidden border border-violet-300 bg-white shadow-sm shrink-0"><img src="${thumbSrc}" onclick="openPmRawPhotoLightbox(${idx}, 'quick')" onerror="if(!this.dataset.fbk){this.dataset.fbk='1';this.src='${fallbackSrc}';}" class="w-full h-full object-cover cursor-pointer"><button type="button" onclick="removePmQuickPhotoAt(${idx})" class="absolute top-0.5 right-0.5 w-4 h-4 rounded-full bg-rose-600 text-white text-[10px] font-extrabold flex items-center justify-center">&times;</button></div>`;
+            return `<div class="relative w-14 h-14 rounded-xl overflow-hidden border border-violet-300 bg-white shadow-sm shrink-0"><img data-pm-fid="${safeFid}" src="${thumbSrc}" onclick="openPmRawPhotoLightbox(${idx}, 'quick')" onerror="if(!this.dataset.fbk){this.dataset.fbk='1';this.src='${fallbackSrc}';}" class="w-full h-full object-cover cursor-pointer"><button type="button" onclick="removePmQuickPhotoAt(${idx})" class="absolute top-0.5 right-0.5 w-4 h-4 rounded-full bg-rose-600 text-white text-[10px] font-extrabold flex items-center justify-center">&times;</button></div>`;
         }).join('');
     }
 
@@ -3507,6 +3867,13 @@
         if (removed) trashUnusedPmPhotoIdsInBackground([removed], getActivePmGroup());
     }
 
+    function revokeLightboxObjectUrlPm() {
+        if (lightboxActiveObjectUrl) {
+            try { URL.revokeObjectURL(lightboxActiveObjectUrl); } catch (e) {}
+            lightboxActiveObjectUrl = '';
+        }
+    }
+
     function refreshPmLightboxView() {
         const modal = document.getElementById('pmPhotoLightboxModal');
         const imgEl = document.getElementById('pmLightboxImg');
@@ -3517,6 +3884,7 @@
         const shareBtn = document.getElementById('pmLightboxShareLineBtn');
         if (!modal || !imgEl || !lightboxPhotoIds.length) return;
 
+        revokeLightboxObjectUrlPm();
         const fid = lightboxPhotoIds[lightboxActiveIdx] || lightboxPhotoIds[0];
         delete imgEl.dataset.fbk;
         imgEl.onerror = function () {
@@ -3527,7 +3895,27 @@
         };
         imgEl.src = getPmPhotoDirectUrl(fid, 1600);
         if (cntEl) cntEl.textContent = `📷 รูปที่ ${lightboxActiveIdx + 1} / ${lightboxPhotoIds.length}`;
-        if (driveLink) driveLink.href = getPmPhotoDriveViewUrl(fid);
+        if (driveLink) {
+            if (isEmbeddedDataPmPhotoId(fid)) {
+                const inlineSrc = resolveInlineOrVaultPhotoSrc(fid);
+                let dlHref = inlineSrc;
+                try {
+                    const cachedBlob = pmPhotoBlobCache.get(fid) || (isValidImageDataUrlPm(inlineSrc) ? base64ToBlobPm(inlineSrc) : null);
+                    if (cachedBlob && typeof URL !== 'undefined' && typeof URL.createObjectURL === 'function') {
+                        rememberPmPhotoBlob(fid, cachedBlob);
+                        lightboxActiveObjectUrl = URL.createObjectURL(cachedBlob);
+                        dlHref = lightboxActiveObjectUrl;
+                    }
+                } catch (e) {}
+                driveLink.href = dlHref;
+                driveLink.setAttribute('download', `PEA_PM_${lightboxActiveIdx + 1}.jpg`);
+                driveLink.textContent = '💾 ดาวน์โหลดรูปต้นฉบับ';
+            } else {
+                driveLink.removeAttribute('download');
+                driveLink.href = getPmPhotoDriveViewUrl(fid);
+                driveLink.textContent = '🔗 เปิดไฟล์ต้นฉบับ Drive';
+            }
+        }
         const hasMulti = lightboxPhotoIds.length > 1;
         if (prevBtn) { prevBtn.classList.toggle('hidden', !hasMulti); prevBtn.classList.toggle('flex', hasMulti); }
         if (nextBtn) { nextBtn.classList.toggle('hidden', !hasMulti); nextBtn.classList.toggle('flex', hasMulti); }
@@ -3563,6 +3951,7 @@
     }
 
     function closePmPhotoLightbox() {
+        revokeLightboxObjectUrlPm();
         document.getElementById('pmPhotoLightboxModal')?.classList.add('hidden');
         const imgEl = document.getElementById('pmLightboxImg');
         if (imgEl) imgEl.src = '';
@@ -9538,7 +9927,9 @@
         const baseText = lines.join('\n');
         const pIds = normalizePmPhotoIds(item);
         if (!pIds.length) return { baseText, textWithLinks: baseText };
-        const linkLines = pIds.map((fid, i) => `🖼️ รูปที่ ${i + 1} : ${getPmPhotoDriveViewUrl(fid)}`);
+        const driveOnlyIds = pIds.filter(fid => !isEmbeddedDataPmPhotoId(fid));
+        if (!driveOnlyIds.length) return { baseText, textWithLinks: baseText };
+        const linkLines = driveOnlyIds.map((fid, i) => `🖼️ รูปที่ ${i + 1} : ${getPmPhotoDriveViewUrl(fid)}`);
         return { baseText, textWithLinks: `${baseText}\n${linkLines.join('\n')}` };
     }
 
@@ -9979,13 +10370,20 @@
     function tryBuildCachedPmPhotoFilesSync(photoIds) {
         const cleanIds = normalizePmPhotoIds(photoIds);
         if (!cleanIds.length) return null;
+        loadStoredInlinePmPhotos(false);
         const files = [];
         for (let idx = 0; idx < cleanIds.length; idx++) {
             const fid = cleanIds[idx];
-            if (!pmPhotoBlobCache.has(fid)) return null;
-            const b = pmPhotoBlobCache.get(fid);
+            let b = pmPhotoBlobCache.get(fid) || null;
+            if (!b && isEmbeddedDataPmPhotoId(fid)) {
+                const inlineSrc = pmInlineDataUrlMap.get(fid) || pmCloudSyncDataUrlMap.get(fid) || '';
+                if (isValidImageDataUrlPm(inlineSrc)) {
+                    b = base64ToBlobPm(inlineSrc);
+                    rememberPmPhotoBlob(fid, b);
+                }
+            }
             if (!b) return null;
-            const ext = String(b.type || '').includes('png') ? 'png' : 'jpg';
+            const ext = String(b.type || '').includes('png') ? 'png' : (String(b.type || '').includes('webp') ? 'webp' : 'jpg');
             try {
                 files.push(new File([b], `PEA_PM_${idx + 1}.${ext}`, { type: b.type || 'image/jpeg' }));
             } catch (e) {
@@ -10563,7 +10961,7 @@
                 it.status === 'done' ? 'เสร็จสิ้นแล้ว' : 'รอดำเนินการ',
                 sanitizeSpreadsheetCellPm(it.completedBy || '-'),
                 (!isNaN(parseFloat(it.lat)) && !isNaN(parseFloat(it.lon))) ? `https://www.google.com/maps?q=${Number(it.lat).toFixed(6)},${Number(it.lon).toFixed(6)}` : '-',
-                pIds.length > 0 ? pIds.map(fid => getPmPhotoDriveViewUrl(fid)).join(' | ') : '-'
+                pIds.length > 0 ? pIds.map((fid, pIdx) => isEmbeddedDataPmPhotoId(fid) ? `[แนบรูปในคลาวด์ชีต #${pIdx + 1}]` : getPmPhotoDriveViewUrl(fid)).join(' | ') : '-'
             ];
         });
         if ((await loadPmXlsxSafe()) && typeof XLSX !== 'undefined') {
@@ -10755,7 +11153,19 @@
             resolvePmItemRestoredTimeText,
             formatSinglePmSummaryItemForLine,
             buildPmLineSummaryPayload,
-            buildSinglePmPlanShareTexts
+            buildSinglePmPlanShareTexts,
+            uploadSinglePmPhotoFile,
+            isInlinePmPhotoId,
+            isSheetVaultPmPhotoId,
+            isEmbeddedDataPmPhotoId,
+            rememberInlinePmPhotoData,
+            ingestIncomingPmInlinePhotosMap,
+            writePmShardsIntoLocMap,
+            getPmPhotoThumbUrl,
+            getPmPhotoDirectUrl,
+            getPmPhotoDriveViewUrl,
+            fetchPmPhotoFilesForShare,
+            tryBuildCachedPmPhotoFilesSync
         }
     });
 
