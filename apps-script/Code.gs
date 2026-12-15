@@ -9043,7 +9043,7 @@ function buildPublicEmergencyOutageZonesServer_(targetGrp, stateObj, todayIso) {
 
 
 // ============================================================================
-// 📦 ระบบสำรองข้อมูลทุกสาขาลง Google Drive อัตโนมัติรายสัปดาห์ (Weekly Auto-Backup v282)
+// 📦 ระบบสำรองข้อมูลทุกสาขาลง Google Drive อัตโนมัติรายสัปดาห์ (Weekly Auto-Backup v289)
 // ============================================================================
 const DRIVE_AUTO_BACKUP_FOLDER_NAME = '📦 PEA_SmartGrid_Weekly_Backups';
 const MAX_DRIVE_WEEKLY_SNAPSHOTS = 8;
@@ -9143,8 +9143,8 @@ function runWeeklyDriveSnapshotBackup(ctxOpt) {
     const bkkNow = Utilities.formatDate(new Date(), 'Asia/Bangkok', 'yyyy-MM-dd_HHmm');
     const fileName = 'PEA_AllBranches_Backup_' + bkkNow + '.json';
     const snapshotObj = {
-      schema: 'pea-smartgrid-weekly-drive-backup-v282',
-      version: 'v282',
+      schema: 'pea-smartgrid-weekly-drive-backup-v289',
+      version: 'v289',
       createdAt: new Date().toISOString(),
       createdAtTh: Utilities.formatDate(new Date(), 'Asia/Bangkok', 'dd/MM/yyyy HH:mm:ss'),
       nodeRole: isWorkerNode_() ? 'WORKER' : 'MASTER',
@@ -9192,4 +9192,4 @@ function runWeeklyDriveSnapshotBackup(ctxOpt) {
     try { lock.releaseLock(); } catch (eRel) {}
   }
 }
-// ==================== จบไฟล์ Code.gs (v6.9.8 Multi-Node 40 Offices + Drive Auto-Backup + v282) ====================
+// ==================== จบไฟล์ Code.gs (v6.9.8 Multi-Node 40 Offices + Drive Auto-Backup + v289) ====================
