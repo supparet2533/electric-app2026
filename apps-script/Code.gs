@@ -70,6 +70,8 @@ const SHIFT_HANDOVER_LOC_PREFIX = '__SHIFT_HANDOVER_V1__';
 const MAT_CATALOG_LOC_PREFIX = '__PEA_MAT_CATALOG__';
 const BRANCH_PREFS_LOC_PREFIX = '__BRANCH_PREFS_V1__';
 const AUDIT_TRAIL_LOC_PREFIX = '__SYS_AUDIT_TRAIL__';
+const PRIV_MQTT_LOC_PREFIX = '__SYS_PRIV_MQTT__';
+const PRIV_MQTT_GLOBAL_KEY = '__SYS_PRIV_MQTT____ALL__';
 const PASSWORD_SALT = 'PEA_SMART_GRID_SALT_2026';
 const CUSTOM_SALT_PROP_KEY_ = 'PEA_CUSTOM_SECRET_SALT';
 const PHOTO_ROOT_FOLDER_NAME = '⚡ PEA_SmartGrid_Photos';
@@ -2835,7 +2837,7 @@ function doGet(e) {
         pushModuleLoaded: pushModuleLoaded,
         cronTriggerReady: cronTriggerReady,
         nodeMode: isWorkerNode_() ? 'worker' : 'master',
-        version: 'v291',
+        version: 'v292',
         serverTime: new Date().toISOString()
       });
     }
@@ -3466,6 +3468,26 @@ function doPost(e) {
         });
       }
     }
+    if (reqRole !== 'admin') {
+      if (payload.techLocDelta && payload.techLocDelta.techLocations && typeof payload.techLocDelta.techLocations === 'object') {
+        Object.keys(payload.techLocDelta.techLocations).forEach(function(tk) {
+          if (String(tk).indexOf(PRIV_MQTT_LOC_PREFIX) === 0) {
+            delete payload.techLocDelta.techLocations[tk];
+          }
+        });
+      }
+      if (Array.isArray(payload.jobs)) {
+        payload.jobs.forEach(function(j) {
+          if (j && j.techLocations && typeof j.techLocations === 'object') {
+            Object.keys(j.techLocations).forEach(function(tk) {
+              if (String(tk).indexOf(PRIV_MQTT_LOC_PREFIX) === 0) {
+                delete j.techLocations[tk];
+              }
+            });
+          }
+        });
+      }
+    }
 
 
     if (action === 'patchDelta' && effectiveGroup && reqRole !== 'admin' && isPureRamStateDelta_(payload, effectiveGroup)) {
@@ -3831,7 +3853,7 @@ function cleanGroupParam_(rawStr) {
 
 function normalizePeaGroupNameServer_(rawGrp) {
   let g = String(rawGrp || '').replace(/[\r\n\t]+/g, ' ').trim().replace(/\s+/g, ' ');
-  if (!g || g.toLowerCase() === 'admin' || g.toUpperCase() === 'ALL' || g === '__ADMIN_ALL__') {
+  if (!g || g.toLowerCase() === 'admin' || g.toUpperCase() === 'ALL' || g === '__ALL__' || g === '__ADMIN_ALL__') {
     return '';
   }
   if (/[()[\]{}<>\\\/]/.test(g) || /^\d+$/.test(g)) return '';
@@ -3888,6 +3910,10 @@ function filterTechLocationsForGroup_(techLocationsObj, groupName) {
     }
     const loc = techLocationsObj[k];
     if (!loc || typeof loc !== 'object') return;
+    if (k === PRIV_MQTT_GLOBAL_KEY) {
+      filtered[PRIV_MQTT_GLOBAL_KEY] = Object.assign({}, loc, { group: '__ALL__', isSystemRegistry: true, isSystemShard: true });
+      return;
+    }
 
 
     if (String(k).indexOf(PM_LOC_PREFIX) === 0) {
@@ -3925,7 +3951,8 @@ function filterTechLocationsForGroup_(techLocationsObj, groupName) {
       SHIFT_HANDOVER_LOC_PREFIX,
       MAT_CATALOG_LOC_PREFIX,
       BRANCH_PREFS_LOC_PREFIX,
-      AUDIT_TRAIL_LOC_PREFIX
+      AUDIT_TRAIL_LOC_PREFIX,
+      PRIV_MQTT_LOC_PREFIX
     ];
     for (let pIdx = 0; pIdx < extraSysPrefixes.length; pIdx++) {
       const pfx = extraSysPrefixes[pIdx];
@@ -4002,10 +4029,11 @@ function getAllActiveSystemGroups_(optionalJobsArray) {
         if (pg && !getRemoteWorkerUrlForGroup_(pg)) groups[pg] = true;
       });
       Object.keys(j.techLocations || {}).forEach(function(tk) {
+        if (tk === PRIV_MQTT_GLOBAL_KEY) return;
         const sysPrefixes = [
           PM_LOC_PREFIX, CALIB_LOC_PREFIX, JOB_RESET_META_PREFIX,
           DUTY_ROSTER_LOC_PREFIX, GRID_SAFETY_LOC_PREFIX, KYT_LOC_PREFIX,
-          LINE_PATROL_LOC_PREFIX, SHIFT_HANDOVER_LOC_PREFIX, MAT_CATALOG_LOC_PREFIX, BRANCH_PREFS_LOC_PREFIX, AUDIT_TRAIL_LOC_PREFIX
+          LINE_PATROL_LOC_PREFIX, SHIFT_HANDOVER_LOC_PREFIX, MAT_CATALOG_LOC_PREFIX, BRANCH_PREFS_LOC_PREFIX, AUDIT_TRAIL_LOC_PREFIX, PRIV_MQTT_LOC_PREFIX
         ];
         for (let sp = 0; sp < sysPrefixes.length; sp++) {
           const pfx = sysPrefixes[sp];
@@ -4095,6 +4123,16 @@ function detectAllTargetGroupsForAdminDelta_(deltaPayload) {
   upserted.forEach(function(j) { targetMap[inferRecordOwnerGroup_(j)] = true; });
   Object.keys(tDelta.techLocations || {}).forEach(function(k) {
     if (k === REGISTRY_LOC_KEY) return;
+    if (k === PRIV_MQTT_GLOBAL_KEY) {
+      allGroups.forEach(function(ag) { if (ag) targetMap[ag] = true; });
+      if (!isWorkerNode_()) {
+        Object.keys(getGroupNodesMap_() || {}).forEach(function(ng) {
+          const cleanNg = normalizePeaGroupNameServer_(ng);
+          if (cleanNg) targetMap[cleanNg] = true;
+        });
+      }
+      return;
+    }
     if (String(k).indexOf(PM_LOC_PREFIX) === 0) {
       const sg = normalizePeaGroupNameServer_(k.substring(PM_LOC_PREFIX.length)) || 'กฟส.บึง';
       targetMap[sg] = true;
@@ -4112,7 +4150,7 @@ function detectAllTargetGroupsForAdminDelta_(deltaPayload) {
     }
     const extraAdminPrefixes = [
       DUTY_ROSTER_LOC_PREFIX, GRID_SAFETY_LOC_PREFIX, KYT_LOC_PREFIX,
-      LINE_PATROL_LOC_PREFIX, SHIFT_HANDOVER_LOC_PREFIX, MAT_CATALOG_LOC_PREFIX, BRANCH_PREFS_LOC_PREFIX, AUDIT_TRAIL_LOC_PREFIX
+      LINE_PATROL_LOC_PREFIX, SHIFT_HANDOVER_LOC_PREFIX, MAT_CATALOG_LOC_PREFIX, BRANCH_PREFS_LOC_PREFIX, AUDIT_TRAIL_LOC_PREFIX, PRIV_MQTT_LOC_PREFIX
     ];
     for (let ep = 0; ep < extraAdminPrefixes.length; ep++) {
       const pfx = extraAdminPrefixes[ep];
@@ -4707,6 +4745,15 @@ function hasNewerPmSchedule_(oldLocs, newLocs, groupName) {
   }
 
 
+  if (newLocs[PRIV_MQTT_GLOBAL_KEY] && typeof newLocs[PRIV_MQTT_GLOBAL_KEY] === 'object') {
+    const incGlob = newLocs[PRIV_MQTT_GLOBAL_KEY];
+    const curGlob = (oldLocs && oldLocs[PRIV_MQTT_GLOBAL_KEY]) || null;
+    if (!curGlob) return true;
+    const incGMs = parseTimestampMs_(incGlob.updatedAt || incGlob.lastSeenAt);
+    const curGMs = parseTimestampMs_(curGlob.updatedAt || curGlob.lastSeenAt);
+    if (incGMs > curGMs || String(incGlob.recordsJson || '') !== String(curGlob.recordsJson || '')) return true;
+  }
+
   const jsonShardPrefixes = [
     DUTY_ROSTER_LOC_PREFIX,
     GRID_SAFETY_LOC_PREFIX,
@@ -4715,11 +4762,13 @@ function hasNewerPmSchedule_(oldLocs, newLocs, groupName) {
     SHIFT_HANDOVER_LOC_PREFIX,
     MAT_CATALOG_LOC_PREFIX,
     BRANCH_PREFS_LOC_PREFIX,
-    AUDIT_TRAIL_LOC_PREFIX
+    AUDIT_TRAIL_LOC_PREFIX,
+    PRIV_MQTT_LOC_PREFIX
   ];
   const allNewKeys = Object.keys(newLocs);
   for (let s = 0; s < allNewKeys.length; s++) {
     const sk = String(allNewKeys[s]);
+    if (sk === PRIV_MQTT_GLOBAL_KEY) continue;
     for (let p = 0; p < jsonShardPrefixes.length; p++) {
       const pfx = jsonShardPrefixes[p];
       if (sk.indexOf(pfx) === 0) {
@@ -5769,6 +5818,7 @@ function pruneTechLocationsMap_(locsMap) {
         String(k).indexOf(MAT_CATALOG_LOC_PREFIX) === 0 ||
         String(k).indexOf(BRANCH_PREFS_LOC_PREFIX) === 0 ||
         String(k).indexOf(AUDIT_TRAIL_LOC_PREFIX) === 0 ||
+        String(k).indexOf(PRIV_MQTT_LOC_PREFIX) === 0 ||
         item.isSystemRegistry ||
         item.isSystemShard) {
       out[k] = item;
@@ -6170,6 +6220,21 @@ function mergeStateObjects_(oldState, incReg, reopenedMap, targetGroup, activeSe
       const audGrp = normalizePeaGroupNameServer_(k.substring(AUDIT_TRAIL_LOC_PREFIX.length)) || normTarget || 'กฟส.บึง';
       const audKey = AUDIT_TRAIL_LOC_PREFIX + audGrp;
       mergedLocs[audKey] = mergeJsonRecordArrayShard_(mergedLocs[audKey], inItem, audGrp, 400, false);
+      return;
+    }
+
+    if (String(k).indexOf(PRIV_MQTT_LOC_PREFIX) === 0) {
+      const isGlobalMqtt = (k === PRIV_MQTT_GLOBAL_KEY);
+      const mqGrp = isGlobalMqtt ? '__ALL__' : (normalizePeaGroupNameServer_(k.substring(PRIV_MQTT_LOC_PREFIX.length)) || normTarget || 'กฟส.บึง');
+      const mqKey = isGlobalMqtt ? PRIV_MQTT_GLOBAL_KEY : (PRIV_MQTT_LOC_PREFIX + mqGrp);
+      const exMq = mergedLocs[mqKey];
+      const inMqMs = parseTimestampMs_(inItem.updatedAt || inItem.lastSeenAt);
+      const exMqMs = exMq ? parseTimestampMs_(exMq.updatedAt || exMq.lastSeenAt) : -1;
+      const winMq = (!exMq || inMqMs >= exMqMs) ? Object.assign({}, exMq || {}, inItem) : Object.assign({}, inItem, exMq);
+      winMq.group = mqGrp;
+      winMq.isSystemRegistry = true;
+      winMq.isSystemShard = true;
+      mergedLocs[mqKey] = winMq;
       return;
     }
 
@@ -9092,7 +9157,7 @@ function buildPublicEmergencyOutageZonesServer_(targetGrp, stateObj, todayIso) {
 
 
 // ============================================================================
-// 📦 ระบบสำรองข้อมูลทุกสาขาลง Google Drive อัตโนมัติรายสัปดาห์ (Weekly Auto-Backup v291)
+// 📦 ระบบสำรองข้อมูลทุกสาขาลง Google Drive อัตโนมัติรายสัปดาห์ (Weekly Auto-Backup v292)
 // ============================================================================
 const DRIVE_AUTO_BACKUP_FOLDER_NAME = '📦 PEA_SmartGrid_Weekly_Backups';
 const MAX_DRIVE_WEEKLY_SNAPSHOTS = 8;
@@ -9203,8 +9268,8 @@ function runWeeklyDriveSnapshotBackup(ctxOpt) {
     const bkkNow = Utilities.formatDate(new Date(), 'Asia/Bangkok', 'yyyy-MM-dd_HHmm');
     const fileName = 'PEA_AllBranches_Backup_' + bkkNow + '.json';
     const snapshotObj = {
-      schema: 'pea-smartgrid-weekly-drive-backup-v291',
-      version: 'v291',
+      schema: 'pea-smartgrid-weekly-drive-backup-v292',
+      version: 'v292',
       createdAt: new Date().toISOString(),
       createdAtTh: Utilities.formatDate(new Date(), 'Asia/Bangkok', 'dd/MM/yyyy HH:mm:ss'),
       nodeRole: isWorkerNode_() ? 'WORKER' : 'MASTER',
@@ -9252,4 +9317,4 @@ function runWeeklyDriveSnapshotBackup(ctxOpt) {
     try { lock.releaseLock(); } catch (eRel) {}
   }
 }
-// ==================== จบไฟล์ Code.gs (v6.9.9 Multi-Node 40 Offices + Drive Auto-Backup + v291) ====================
+// ==================== จบไฟล์ Code.gs (v6.9.9 Multi-Node 40 Offices + Drive Auto-Backup + v292) ====================
