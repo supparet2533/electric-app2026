@@ -69,6 +69,7 @@ const LINE_PATROL_LOC_PREFIX = '__LINE_PATROL_V1__';
 const SHIFT_HANDOVER_LOC_PREFIX = '__SHIFT_HANDOVER_V1__';
 const MAT_CATALOG_LOC_PREFIX = '__PEA_MAT_CATALOG__';
 const BRANCH_PREFS_LOC_PREFIX = '__BRANCH_PREFS_V1__';
+const AUDIT_TRAIL_LOC_PREFIX = '__SYS_AUDIT_TRAIL__';
 const PASSWORD_SALT = 'PEA_SMART_GRID_SALT_2026';
 const CUSTOM_SALT_PROP_KEY_ = 'PEA_CUSTOM_SECRET_SALT';
 const PHOTO_ROOT_FOLDER_NAME = '⚡ PEA_SmartGrid_Photos';
@@ -573,7 +574,8 @@ function handleUploadJobPhoto_(payload, groupName) {
     const cleanGrp = normalizePeaGroupNameServer_(groupName) || 'กฟส.บึง';
     const safeLabel = String((payload && payload.jobLabel) || 'Job').replace(/[\\/:*?"<>|#%\r\n]+/g, '_').substring(0, 45).trim() || 'Job';
     const tsStr = Utilities.formatDate(new Date(), 'GMT+7', 'yyyyMMdd_HHmmss');
-    const fileName = 'PEA_' + cleanGrp + '_' + safeLabel + '_' + tsStr + (isPdf ? '.pdf' : '.jpg');
+    const fileExt = isPdf ? '.pdf' : (mimeType === 'image/webp' ? '.webp' : (mimeType === 'image/png' ? '.png' : '.jpg'));
+    const fileName = 'PEA_' + cleanGrp + '_' + safeLabel + '_' + tsStr + fileExt;
 
 
     try {
@@ -2833,7 +2835,7 @@ function doGet(e) {
         pushModuleLoaded: pushModuleLoaded,
         cronTriggerReady: cronTriggerReady,
         nodeMode: isWorkerNode_() ? 'worker' : 'master',
-        version: 'v290',
+        version: 'v291',
         serverTime: new Date().toISOString()
       });
     }
@@ -3922,7 +3924,8 @@ function filterTechLocationsForGroup_(techLocationsObj, groupName) {
       LINE_PATROL_LOC_PREFIX,
       SHIFT_HANDOVER_LOC_PREFIX,
       MAT_CATALOG_LOC_PREFIX,
-      BRANCH_PREFS_LOC_PREFIX
+      BRANCH_PREFS_LOC_PREFIX,
+      AUDIT_TRAIL_LOC_PREFIX
     ];
     for (let pIdx = 0; pIdx < extraSysPrefixes.length; pIdx++) {
       const pfx = extraSysPrefixes[pIdx];
@@ -4002,7 +4005,7 @@ function getAllActiveSystemGroups_(optionalJobsArray) {
         const sysPrefixes = [
           PM_LOC_PREFIX, CALIB_LOC_PREFIX, JOB_RESET_META_PREFIX,
           DUTY_ROSTER_LOC_PREFIX, GRID_SAFETY_LOC_PREFIX, KYT_LOC_PREFIX,
-          LINE_PATROL_LOC_PREFIX, SHIFT_HANDOVER_LOC_PREFIX, MAT_CATALOG_LOC_PREFIX, BRANCH_PREFS_LOC_PREFIX
+          LINE_PATROL_LOC_PREFIX, SHIFT_HANDOVER_LOC_PREFIX, MAT_CATALOG_LOC_PREFIX, BRANCH_PREFS_LOC_PREFIX, AUDIT_TRAIL_LOC_PREFIX
         ];
         for (let sp = 0; sp < sysPrefixes.length; sp++) {
           const pfx = sysPrefixes[sp];
@@ -4109,7 +4112,7 @@ function detectAllTargetGroupsForAdminDelta_(deltaPayload) {
     }
     const extraAdminPrefixes = [
       DUTY_ROSTER_LOC_PREFIX, GRID_SAFETY_LOC_PREFIX, KYT_LOC_PREFIX,
-      LINE_PATROL_LOC_PREFIX, SHIFT_HANDOVER_LOC_PREFIX, MAT_CATALOG_LOC_PREFIX, BRANCH_PREFS_LOC_PREFIX
+      LINE_PATROL_LOC_PREFIX, SHIFT_HANDOVER_LOC_PREFIX, MAT_CATALOG_LOC_PREFIX, BRANCH_PREFS_LOC_PREFIX, AUDIT_TRAIL_LOC_PREFIX
     ];
     for (let ep = 0; ep < extraAdminPrefixes.length; ep++) {
       const pfx = extraAdminPrefixes[ep];
@@ -4711,7 +4714,8 @@ function hasNewerPmSchedule_(oldLocs, newLocs, groupName) {
     LINE_PATROL_LOC_PREFIX,
     SHIFT_HANDOVER_LOC_PREFIX,
     MAT_CATALOG_LOC_PREFIX,
-    BRANCH_PREFS_LOC_PREFIX
+    BRANCH_PREFS_LOC_PREFIX,
+    AUDIT_TRAIL_LOC_PREFIX
   ];
   const allNewKeys = Object.keys(newLocs);
   for (let s = 0; s < allNewKeys.length; s++) {
@@ -5764,6 +5768,7 @@ function pruneTechLocationsMap_(locsMap) {
         String(k).indexOf(SHIFT_HANDOVER_LOC_PREFIX) === 0 ||
         String(k).indexOf(MAT_CATALOG_LOC_PREFIX) === 0 ||
         String(k).indexOf(BRANCH_PREFS_LOC_PREFIX) === 0 ||
+        String(k).indexOf(AUDIT_TRAIL_LOC_PREFIX) === 0 ||
         item.isSystemRegistry ||
         item.isSystemShard) {
       out[k] = item;
@@ -6157,6 +6162,14 @@ function mergeStateObjects_(oldState, incReg, reopenedMap, targetGroup, activeSe
       const prfGrp = normalizePeaGroupNameServer_(k.substring(BRANCH_PREFS_LOC_PREFIX.length)) || normTarget || 'กฟส.บึง';
       const prfKey = BRANCH_PREFS_LOC_PREFIX + prfGrp;
       mergedLocs[prfKey] = mergeBranchPrefsShardServer_(mergedLocs[prfKey], inItem, prfGrp);
+      return;
+    }
+
+
+    if (String(k).indexOf(AUDIT_TRAIL_LOC_PREFIX) === 0) {
+      const audGrp = normalizePeaGroupNameServer_(k.substring(AUDIT_TRAIL_LOC_PREFIX.length)) || normTarget || 'กฟส.บึง';
+      const audKey = AUDIT_TRAIL_LOC_PREFIX + audGrp;
+      mergedLocs[audKey] = mergeJsonRecordArrayShard_(mergedLocs[audKey], inItem, audGrp, 400, false);
       return;
     }
 
@@ -9079,7 +9092,7 @@ function buildPublicEmergencyOutageZonesServer_(targetGrp, stateObj, todayIso) {
 
 
 // ============================================================================
-// 📦 ระบบสำรองข้อมูลทุกสาขาลง Google Drive อัตโนมัติรายสัปดาห์ (Weekly Auto-Backup v290)
+// 📦 ระบบสำรองข้อมูลทุกสาขาลง Google Drive อัตโนมัติรายสัปดาห์ (Weekly Auto-Backup v291)
 // ============================================================================
 const DRIVE_AUTO_BACKUP_FOLDER_NAME = '📦 PEA_SmartGrid_Weekly_Backups';
 const MAX_DRIVE_WEEKLY_SNAPSHOTS = 8;
@@ -9190,8 +9203,8 @@ function runWeeklyDriveSnapshotBackup(ctxOpt) {
     const bkkNow = Utilities.formatDate(new Date(), 'Asia/Bangkok', 'yyyy-MM-dd_HHmm');
     const fileName = 'PEA_AllBranches_Backup_' + bkkNow + '.json';
     const snapshotObj = {
-      schema: 'pea-smartgrid-weekly-drive-backup-v290',
-      version: 'v290',
+      schema: 'pea-smartgrid-weekly-drive-backup-v291',
+      version: 'v291',
       createdAt: new Date().toISOString(),
       createdAtTh: Utilities.formatDate(new Date(), 'Asia/Bangkok', 'dd/MM/yyyy HH:mm:ss'),
       nodeRole: isWorkerNode_() ? 'WORKER' : 'MASTER',
@@ -9239,4 +9252,4 @@ function runWeeklyDriveSnapshotBackup(ctxOpt) {
     try { lock.releaseLock(); } catch (eRel) {}
   }
 }
-// ==================== จบไฟล์ Code.gs (v6.9.9 Multi-Node 40 Offices + Drive Auto-Backup + v290) ====================
+// ==================== จบไฟล์ Code.gs (v6.9.9 Multi-Node 40 Offices + Drive Auto-Backup + v291) ====================
