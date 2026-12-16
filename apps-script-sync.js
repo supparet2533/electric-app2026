@@ -52,6 +52,91 @@ const REQUIRED_PUSH_ACTIONS =[
 'pmPushRegister','pmPushUnregister','pmPushSyncSchedule','pmPushTest',
 'notifyNewJobPush','notifyJobClosedPush'
 ];
+const REQUIRED_MANIFEST_OAUTH_SCOPES =[
+'https://www.googleapis.com/auth/spreadsheets',
+'https://www.googleapis.com/auth/drive',
+'https://www.googleapis.com/auth/script.external_request',
+'https://www.googleapis.com/auth/script.scriptapp'
+];
+function normalizeAndMergeManifestJson(rawManifestJson,fallbackManifestJson){
+let baseObj = null;
+let hadValidExisting = false;
+const rawTrim = String(rawManifestJson || '').trim();
+if(rawTrim){
+try{
+const parsed = JSON.parse(rawTrim);
+if(parsed && typeof parsed === 'object' && !Array.isArray(parsed)){
+baseObj = parsed;
+hadValidExisting = true;
+}
+}catch(e){}
+}
+if(!baseObj){
+const fbTrim = String(fallbackManifestJson || '').trim();
+if(fbTrim){
+try{
+const parsedFb = JSON.parse(fbTrim);
+if(parsedFb && typeof parsedFb === 'object' && !Array.isArray(parsedFb)){
+baseObj = parsedFb;
+}
+}catch(e){}
+}
+}
+const merged = Object.assign({},baseObj ||{});
+let updatedRuntime = false;
+let updatedWebapp = false;
+if(!merged.timeZone){
+merged.timeZone = 'Asia/Bangkok';
+}
+if(!merged.dependencies || typeof merged.dependencies !== 'object' || Array.isArray(merged.dependencies)){
+merged.dependencies ={};
+}
+const prevWebapp =(merged.webapp && typeof merged.webapp === 'object' && !Array.isArray(merged.webapp))
+?merged.webapp
+:null;
+const validAccess = prevWebapp &&(prevWebapp.access === 'ANYONE_ANONYMOUS' || prevWebapp.access === 'ANYONE');
+const validExecAs = prevWebapp && prevWebapp.executeAs === 'USER_DEPLOYING';
+if(!validAccess || !validExecAs){
+merged.webapp = Object.assign({},prevWebapp ||{},{
+executeAs:'USER_DEPLOYING',
+access:'ANYONE_ANONYMOUS'
+});
+updatedWebapp = true;
+}
+if(!merged.exceptionLogging){
+merged.exceptionLogging = 'STACKDRIVER';
+}
+const existingScopes = Array.isArray(merged.oauthScopes)
+?merged.oauthScopes.map((s)=> String(s || '').trim()).filter(Boolean)
+:[];
+const scopeSet = new Set(existingScopes);
+const addedScopes =[];
+REQUIRED_MANIFEST_OAUTH_SCOPES.forEach((reqScope)=>{
+if(!scopeSet.has(reqScope)){
+scopeSet.add(reqScope);
+existingScopes.push(reqScope);
+addedScopes.push(reqScope);
+}
+});
+merged.oauthScopes = existingScopes;
+if(merged.runtimeVersion !== 'V8'){
+merged.runtimeVersion = 'V8';
+updatedRuntime = true;
+}
+const manifestSource = JSON.stringify(merged,null,2)+ '\n';
+const prevNormalized = hadValidExisting
+?(JSON.stringify(baseObj,null,2)+ '\n')
+:'';
+const changed = !hadValidExisting || addedScopes.length > 0 || updatedWebapp || updatedRuntime || manifestSource !== prevNormalized;
+return{
+manifestSource,
+hadValidExisting,
+addedScopes,
+updatedWebapp,
+updatedRuntime,
+changed
+};
+}
 function extractAppsScriptId(rawInput){
 const s = String(rawInput || '').trim();
 if(!s){
@@ -166,17 +251,40 @@ if(!codeSyntax.ok)errors.push(codeSyntax.error);
 if(!pushSyntax.ok)errors.push(pushSyntax.error);
 scanCopyPasteCorruptions(codeGs,'Code.gs').forEach((msg)=> errors.push(msg));
 scanCopyPasteCorruptions(pushAlertsGs,'PushAlerts.gs').forEach((msg)=> errors.push(msg));
+let manifestScopesVerified = 0;
+let missingManifestScopes = REQUIRED_MANIFEST_OAUTH_SCOPES.slice();
+let manifestWebAppReady = false;
+let manifestRuntimeV8 = false;
 if(manifestJson.trim()){
 try{
 const mf = JSON.parse(manifestJson);
+manifestRuntimeV8 = mf.runtimeVersion === 'V8';
 if(mf.runtimeVersion && mf.runtimeVersion !== 'V8'){
-warnings.push(`appsscript.json ตั้งค่า runtimeVersion เป็น "${mf.runtimeVersion}" (แนะนำ "V8")`);
+warnings.push(`appsscript.json ตั้งค่า runtimeVersion เป็น "${mf.runtimeVersion}" (ระบบจะปรับเป็น "V8" ให้อัตโนมัติเมื่อกดอัปเดต)`);
+}
+const declaredScopes = Array.isArray(mf.oauthScopes)
+?mf.oauthScopes.map((s)=> String(s || '').trim()).filter(Boolean)
+:[];
+const declaredSet = new Set(declaredScopes);
+missingManifestScopes = REQUIRED_MANIFEST_OAUTH_SCOPES.filter((sc)=> !declaredSet.has(sc));
+manifestScopesVerified = REQUIRED_MANIFEST_OAUTH_SCOPES.length - missingManifestScopes.length;
+if(missingManifestScopes.length > 0){
+const shortNames = missingManifestScopes.map((sc)=> sc.split('/').pop());
+warnings.push(`appsscript.json ยังไม่ได้ระบุ oauthScopes ครบ 4 สิทธิ์ (ขาด: ${shortNames.join(', ')}) — กดปุ่ม "อัปเดตโค้ดต้นฉบับขึ้น Apps Script" เพื่อเติมสิทธิ์อัตโนมัติ ป้องกัน Error SpreadsheetApp.openById / UrlFetchApp`);
+}
+manifestWebAppReady = Boolean(
+mf.webapp &&
+mf.webapp.executeAs === 'USER_DEPLOYING' &&
+(mf.webapp.access === 'ANYONE_ANONYMOUS' || mf.webapp.access === 'ANYONE')
+);
+if(!manifestWebAppReady){
+warnings.push('appsscript.json ยังไม่ได้ตั้งค่า webapp (USER_DEPLOYING / ANYONE_ANONYMOUS) — ระบบจะเติมให้อัตโนมัติเมื่อกดอัปเดต');
 }
 }catch(e){
 errors.push('appsscript.json: รูปแบบ JSON ไม่ถูกต้อง (' + String(e.message || e)+ ')');
 }
 }else{
-warnings.push('ยังไม่มีไฟล์ Manifest (appsscript.json) ระบบจะสร้างให้อัตโนมัติเมื่อกดอัปเดต');
+warnings.push('ยังไม่มีไฟล์ Manifest (appsscript.json) ระบบจะสร้างพร้อมเติม oauthScopes ครบ 4 สิทธิ์ให้อัตโนมัติเมื่อกดอัปเดต');
 }
 const codeIds = collectTopLevelIdentifiers(codeGs);
 const pushIds = collectTopLevelIdentifiers(pushAlertsGs);
@@ -240,6 +348,12 @@ detectedMasterSheetId,
 detectedNodeRole:detectedMasterSheetId?'worker':'master',
 codeMatchesCanonical,
 pushMatchesCanonical,
+manifestScopesVerified,
+manifestScopesTotal:REQUIRED_MANIFEST_OAUTH_SCOPES.length,
+missingManifestScopes,
+manifestWebAppReady,
+manifestRuntimeV8,
+manifestComplete:missingManifestScopes.length === 0 && manifestWebAppReady && manifestRuntimeV8,
 errors,
 warnings
 };
@@ -290,9 +404,31 @@ return false;
 function buildUpdatedProjectFilesPayload(remoteFiles,options){
 const opts = options ||{};
 const inspected = inspectRemoteFilesMap(remoteFiles);
-const manifestSource =(inspected.manifestFile && String(inspected.manifestFile.source || '').trim())
+const existingManifestRaw =(inspected.manifestFile && String(inspected.manifestFile.source || '').trim())
 ?inspected.manifestFile.source
-:String(opts.defaultManifestJson || '');
+:'';
+const autoSyncManifest = opts.autoSyncManifest !== false;
+let manifestSource = '';
+let manifestMergeInfo ={
+hadValidExisting:Boolean(existingManifestRaw),
+addedScopes:[],
+updatedWebapp:false,
+updatedRuntime:false,
+changed:false
+};
+if(autoSyncManifest || !existingManifestRaw){
+const mergedRes = normalizeAndMergeManifestJson(existingManifestRaw,opts.defaultManifestJson);
+manifestSource = mergedRes.manifestSource;
+manifestMergeInfo ={
+hadValidExisting:mergedRes.hadValidExisting,
+addedScopes:mergedRes.addedScopes,
+updatedWebapp:mergedRes.updatedWebapp,
+updatedRuntime:mergedRes.updatedRuntime,
+changed:mergedRes.changed
+};
+}else{
+manifestSource = existingManifestRaw;
+}
 const outFiles =[
 {name:'appsscript',type:'JSON',source:manifestSource},
 {name:'Code',type:'SERVER_JS',source:String(opts.codeGs || '')},
@@ -320,6 +456,9 @@ source:ef.source
 return{
 files:outFiles,
 consolidatedThaiCode,
+manifestChanged:manifestMergeInfo.changed,
+manifestAddedScopes:manifestMergeInfo.addedScopes,
+manifestUpdatedWebapp:manifestMergeInfo.updatedWebapp,
 preservedExtraNames:outFiles
 .filter((f)=> !['appsscript','Code','PushAlerts'].includes(f.name))
 .map((f)=> `${f.name}${f.type === 'SERVER_JS'?'.gs':(f.type === 'HTML'?'.html':'.json')}`)
@@ -471,12 +610,14 @@ return bestUrl;
 }
 const exportedApi ={
 SCOPES,
+REQUIRED_MANIFEST_OAUTH_SCOPES,
 GCP_PROJECT_NUMBER,
 GCP_PROJECT_ID,
 extractAppsScriptId,
 extractSpreadsheetId,
 extractMasterSpreadsheetIdFromCodeGs,
 applyNodeConfigToCodeGs,
+normalizeAndMergeManifestJson,
 checkJsSyntax,
 scanCopyPasteCorruptions,
 auditAppsScriptProject,
@@ -818,6 +959,7 @@ const roleVal = document.getElementById('peaGasNodeRoleSelect')?.value || 'maste
 const isWorkerNode = roleVal === 'worker';
 const rawMasterSheet =(document.getElementById('peaGasMasterSheetInput')?.value || '').trim();
 const preserveExtraFiles = document.getElementById('peaGasPreserveExtraChk')?.checked !== false;
+const autoSyncManifest = document.getElementById('peaGasSyncManifestChk')?.checked !== false;
 const targetDeploymentId =(document.getElementById('peaGasDeploymentSelect')?.value || '').trim();
 return{
 rawScriptInput,
@@ -825,6 +967,7 @@ nodeLabel,
 isWorkerNode,
 rawMasterSheet,
 preserveExtraFiles,
+autoSyncManifest,
 targetDeploymentId
 };
 }
@@ -937,7 +1080,7 @@ box.innerHTML = `
                     ${a.ok?'✅ V8 Syntax & ความเชื่อมโยงผ่าน 100%':'❌ พบข้อผิดพลาดในต้นฉบับ'}
                 </span>
             </div>
-            <div class="grid grid-cols-2 sm:grid-cols-4 gap-2 pt-1 text-[11px]">
+            <div class="grid grid-cols-2 sm:grid-cols-5 gap-2 pt-1 text-[11px]">
                 <div class="bg-white rounded-lg border border-slate-200 px-2.5 py-1.5">
                     <div class="text-slate-500">Code.gs (v6.9.5)</div>
                     <div class="font-extrabold text-slate-800">${a.codeLines.toLocaleString()} บรรทัด</div>
@@ -947,10 +1090,14 @@ box.innerHTML = `
                     <div class="font-extrabold text-slate-800">${a.pushLines.toLocaleString()} บรรทัด</div>
                 </div>
                 <div class="bg-white rounded-lg border border-slate-200 px-2.5 py-1.5">
+                    <div class="text-slate-500">appsscript.json</div>
+                    <div class="font-extrabold ${a.manifestComplete?'text-emerald-700':'text-amber-700'}">สิทธิ์ ${a.manifestScopesVerified}/${a.manifestScopesTotal} • V8</div>
+                </div>
+                <div class="bg-white rounded-lg border border-slate-200 px-2.5 py-1.5">
                     <div class="text-slate-500">เชื่อมข้ามไฟล์</div>
                     <div class="font-extrabold text-emerald-700">${a.crossSymbolsVerified}/${a.crossSymbolsTotal} จุด</div>
                 </div>
-                <div class="bg-white rounded-lg border border-slate-200 px-2.5 py-1.5">
+                <div class="bg-white rounded-lg border border-slate-200 px-2.5 py-1.5 col-span-2 sm:col-span-1">
                     <div class="text-slate-500">API + Web Push</div>
                     <div class="font-extrabold text-emerald-700">${a.codeActionsVerified + a.pushActionsVerified}/${a.codeActionsTotal + a.pushActionsTotal} คำสั่ง</div>
                 </div>
@@ -960,6 +1107,8 @@ box.innerHTML = `
                 <button type="button" onclick="window.PeaAppsScriptSync.downloadRawLocalFile('Code.gs')" class="bg-white hover:bg-slate-100 text-slate-800 border border-slate-300 px-2.5 py-1.5 rounded-lg text-[11px] font-bold transition">⬇️ ดาวน์โหลด Code.gs</button>
                 <button type="button" onclick="window.PeaAppsScriptSync.copyRawLocalFile('PushAlerts.gs')" class="bg-indigo-600 hover:bg-indigo-700 text-white px-2.5 py-1.5 rounded-lg text-[11px] font-bold transition">📋 คัดลอก PushAlerts.gs ดิบ 100%</button>
                 <button type="button" onclick="window.PeaAppsScriptSync.downloadRawLocalFile('PushAlerts.gs')" class="bg-white hover:bg-slate-100 text-indigo-800 border border-indigo-200 px-2.5 py-1.5 rounded-lg text-[11px] font-bold transition">⬇️ ดาวน์โหลด PushAlerts.gs</button>
+                <button type="button" onclick="window.PeaAppsScriptSync.copyRawLocalFile('appsscript.json')" class="bg-emerald-700 hover:bg-emerald-800 text-white px-2.5 py-1.5 rounded-lg text-[11px] font-bold transition">📋 คัดลอก appsscript.json</button>
+                <button type="button" onclick="window.PeaAppsScriptSync.downloadRawLocalFile('appsscript.json')" class="bg-white hover:bg-slate-100 text-emerald-800 border border-emerald-300 px-2.5 py-1.5 rounded-lg text-[11px] font-bold transition">⬇️ ดาวน์โหลด appsscript.json</button>
             </div>`;
 }
 function setNodeProfileInlineFeedback(level,message){
@@ -1195,7 +1344,7 @@ panel.innerHTML = `
                 </div>
                 ${statusBadge}
             </div>
-            <div class="grid grid-cols-2 sm:grid-cols-4 gap-2 text-[11px]">
+            <div class="grid grid-cols-2 sm:grid-cols-5 gap-2 text-[11px]">
                 <div class="bg-slate-50 rounded-lg p-2 border border-slate-200/80">
                     <div class="text-slate-500">โหมดโหนดที่ตรวจพบ</div>
                     <div class="font-extrabold text-slate-800">${a.detectedMasterSheetId?'🛰️ Worker Node':'👑 Master Node'}</div>
@@ -1205,10 +1354,14 @@ panel.innerHTML = `
                     <div class="font-extrabold text-slate-800">${a.codeLines.toLocaleString()} / ${a.pushLines.toLocaleString()} บรรทัด</div>
                 </div>
                 <div class="bg-slate-50 rounded-lg p-2 border border-slate-200/80">
+                    <div class="text-slate-500">สิทธิ์ appsscript.json</div>
+                    <div class="font-extrabold ${a.manifestComplete?'text-emerald-700':'text-amber-700'}">${a.manifestComplete?`ครบ ${a.manifestScopesVerified}/${a.manifestScopesTotal} สิทธิ์`:`${a.manifestScopesVerified}/${a.manifestScopesTotal} สิทธิ์ (ซ่อมได้)`}</div>
+                </div>
+                <div class="bg-slate-50 rounded-lg p-2 border border-slate-200/80">
                     <div class="text-slate-500">ความเชื่อมโยงข้ามไฟล์</div>
                     <div class="font-extrabold ${a.crossSymbolsVerified === a.crossSymbolsTotal?'text-emerald-700':'text-rose-700'}">${a.crossSymbolsVerified}/${a.crossSymbolsTotal} จุด</div>
                 </div>
-                <div class="bg-slate-50 rounded-lg p-2 border border-slate-200/80">
+                <div class="bg-slate-50 rounded-lg p-2 border border-slate-200/80 col-span-2 sm:col-span-1">
                     <div class="text-slate-500">ความครบถ้วน API</div>
                     <div class="font-extrabold ${(a.codeActionsVerified === a.codeActionsTotal && a.pushActionsVerified === a.pushActionsTotal)?'text-emerald-700':'text-rose-700'}">${a.codeActionsVerified + a.pushActionsVerified}/${a.codeActionsTotal + a.pushActionsTotal} คำสั่ง</div>
                 </div>
@@ -1381,7 +1534,8 @@ const payloadPlan = buildUpdatedProjectFilesPayload(remoteFiles,{
 codeGs:configuredCodeGs,
 pushAlertsGs:canonicalBundle.pushAlertsGs,
 defaultManifestJson:canonicalBundle.manifestJson,
-preserveExtraFiles:form.preserveExtraFiles
+preserveExtraFiles:form.preserveExtraFiles,
+autoSyncManifest:form.autoSyncManifest
 });
 const cleanSheetId = form.isWorkerNode?extractSpreadsheetId(form.rawMasterSheet):'';
 pendingPushPlan ={
@@ -1392,6 +1546,9 @@ masterSpreadsheetId:cleanSheetId,
 targetDeploymentId:form.targetDeploymentId,
 filesPayload:payloadPlan.files,
 consolidatedThaiCode:payloadPlan.consolidatedThaiCode,
+manifestChanged:payloadPlan.manifestChanged,
+manifestAddedScopes:payloadPlan.manifestAddedScopes,
+manifestUpdatedWebapp:payloadPlan.manifestUpdatedWebapp,
 preservedExtraNames:payloadPlan.preservedExtraNames
 };
 openExplicitPushConfirmDialog(pendingPushPlan);
@@ -1426,6 +1583,9 @@ const extraLine = plan.preservedExtraNames.length > 0
 const thaiConsolidateLine = plan.consolidatedThaiCode
 ?`<li class="text-amber-800 font-semibold">ยุบรวมไฟล์เริ่มต้นภาษาไทย <code>รหัส.gs</code> เข้ากับ <code>Code.gs</code> เพื่อป้องกันฟังก์ชัน <code>doPost</code> ชนกัน</li>`
 :'';
+const manifestConfirmLine = plan.manifestChanged
+?`<li class="text-emerald-800 font-bold">อัปเดตไฟล์ <b>appsscript.json</b> อัตโนมัติ (${plan.manifestAddedScopes && plan.manifestAddedScopes.length > 0?`เติมสิทธิ์ oauthScopes ${plan.manifestAddedScopes.length} รายการ: ${escHtml(plan.manifestAddedScopes.map((s)=> s.split('/').pop()).join(', '))}`:'ตั้งค่า Web App / V8 Runtime ครบถ้วน'})</li>`
+:`<li>คงค่าไฟล์ <b>appsscript.json</b> เดิม (สิทธิ์ oauthScopes ครบ 4/4 รายการแล้ว)</li>`;
 dlg.innerHTML = `
             <div class="bg-white rounded-2xl shadow-2xl w-full max-w-lg overflow-hidden border border-slate-200">
                 <div class="px-4 py-3 bg-gradient-to-r from-violet-700 to-indigo-700 text-white flex items-center justify-between">
@@ -1446,7 +1606,7 @@ dlg.innerHTML = `
                         <ul class="list-disc pl-5 space-y-1 text-[11px]">
                             <li>เขียนทับไฟล์ <b>Code.gs</b> (v6.9.5 — รองรับระบบแบ่งโหนดอัตโนมัติ &amp; ตรวจ V8 Syntax ผ่านแล้ว)</li>
                             <li>เขียนทับไฟล์ <b>PushAlerts.gs</b> (v2.2 — ระบบแจ้งเตือน FCM Web Push)</li>
-                            <li>คงค่าหรือสร้างไฟล์ตั้งค่า <b>appsscript.json</b> (V8 Runtime / Asia/Bangkok)</li>
+                            ${manifestConfirmLine}
                             ${thaiConsolidateLine}
                             ${extraLine}
                             ${depLine}
@@ -1526,6 +1686,8 @@ await ensureCanonicalBundleLoaded(false);
 let text = '';
 if(fileName === 'Code.gs'){
 text = getConfiguredLocalCodeGsOrThrow();
+}else if(fileName === 'appsscript.json'){
+text = normalizeAndMergeManifestJson(canonicalBundle.manifestJson,'').manifestSource;
 }else{
 text = canonicalBundle.pushAlertsGs;
 }
@@ -1540,9 +1702,17 @@ setApiStatusFeedback('error','❌ คัดลอกไม่สำเร็จ:
 async function downloadRawLocalFile(fileName){
 try{
 await ensureCanonicalBundleLoaded(false);
-const text = fileName === 'Code.gs'?getConfiguredLocalCodeGsOrThrow():canonicalBundle.pushAlertsGs;
+let text = '';
+if(fileName === 'Code.gs'){
+text = getConfiguredLocalCodeGsOrThrow();
+}else if(fileName === 'appsscript.json'){
+text = normalizeAndMergeManifestJson(canonicalBundle.manifestJson,'').manifestSource;
+}else{
+text = canonicalBundle.pushAlertsGs;
+}
 if(!text)throw new Error('ไม่พบเนื้อหาไฟล์ ' + fileName);
-const blob = new Blob([text],{type:'text/plain;charset=utf-8'});
+const mime = fileName.endsWith('.json')?'application/json;charset=utf-8':'text/plain;charset=utf-8';
+const blob = new Blob([text],{type:mime});
 const objUrl = URL.createObjectURL(blob);
 const a = document.createElement('a');
 a.href = objUrl;
@@ -1576,7 +1746,7 @@ modal.innerHTML = `
                 <div class="px-4 py-3 border-b flex justify-between items-center bg-gradient-to-r from-violet-700 via-indigo-700 to-slate-900 text-white">
                     <div>
                         <h3 id="peaGasStudioModalTitle" class="font-extrabold text-sm sm:text-base flex items-center gap-2">🔧 ศูนย์ตรวจสอบและซิงค์โค้ด Google Apps Script (Multi-Node API)</h3>
-                        <p class="text-[11px] text-violet-100 mt-0.5">ตรวจสอบ Syntax V8 &amp; ความเชื่อมโยงสด หรืออัปเดต Code.gs + PushAlerts.gs ขึ้นโหนดโดยไม่ผ่านการก๊อปวางแชท</p>
+                        <p class="text-[11px] text-violet-100 mt-0.5">ตรวจสอบ Syntax V8 &amp; สิทธิ์ appsscript.json สด หรืออัปเดต Code.gs + PushAlerts.gs + appsscript.json ขึ้นโหนดโดยไม่ผ่านการก๊อปวางแชท</p>
                     </div>
                     <button type="button" onclick="window.PeaAppsScriptSync.closeModal()" aria-label="ปิดหน้าต่างศูนย์จัดการ Apps Script" class="text-violet-100 hover:text-white text-2xl font-bold leading-none px-1">&times;</button>
                 </div>
@@ -1637,10 +1807,16 @@ modal.innerHTML = `
                             <input type="text" id="peaGasMasterSheetInput" placeholder="วาง Spreadsheet ID หรือลิงก์ https://docs.google.com/spreadsheets/d/.../edit ของโหนดแม่" class="w-full px-3 py-2 border border-indigo-300 rounded-lg text-xs font-mono bg-white focus:outline-none">
                         </div>
 
-                        <label class="inline-flex items-center gap-2 text-xs text-slate-700 cursor-pointer select-none">
-                            <input type="checkbox" id="peaGasPreserveExtraChk" checked class="rounded border-slate-300 text-violet-600">
-                            <span>คงไฟล์สคริปต์เสริมอื่นๆ บนโปรเจกต์ไว้ (เขียนทับเฉพาะ <b>Code.gs</b> และ <b>PushAlerts.gs</b>)</span>
-                        </label>
+                        <div class="space-y-1.5 pt-0.5">
+                            <label class="flex items-start gap-2 text-xs text-slate-700 cursor-pointer select-none">
+                                <input type="checkbox" id="peaGasSyncManifestChk" checked class="mt-0.5 rounded border-slate-300 text-emerald-600">
+                                <span>ตรวจและเติมสิทธิ์ <b>oauthScopes (ครบ 4 สิทธิ์) + Web App V8</b> ในไฟล์ <b>appsscript.json</b> ให้อัตโนมัติ (ป้องกัน Error <code>openById</code> / <code>UrlFetchApp</code>)</span>
+                            </label>
+                            <label class="flex items-start gap-2 text-xs text-slate-700 cursor-pointer select-none">
+                                <input type="checkbox" id="peaGasPreserveExtraChk" checked class="mt-0.5 rounded border-slate-300 text-violet-600">
+                                <span>คงไฟล์สคริปต์เสริมอื่นๆ บนโปรเจกต์ไว้ (อัปเดตเฉพาะ <b>Code.gs</b>, <b>PushAlerts.gs</b> และ <b>appsscript.json</b>)</span>
+                            </label>
+                        </div>
 
                         <div class="flex flex-wrap items-center gap-2 pt-1">
                             <button type="button" id="peaGasPullAuditBtn" onclick="window.PeaAppsScriptSync.pullAndAudit()" class="flex-1 min-w-[200px] bg-indigo-600 hover:bg-indigo-700 text-white font-extrabold py-2.5 px-4 rounded-xl text-xs shadow-sm transition">🔍 ดึงโค้ดสดจาก Apps Script มาตรวจความเชื่อมโยง</button>
@@ -1652,7 +1828,7 @@ modal.innerHTML = `
                     <div id="peaGasRemoteAuditBox" class="hidden"></div>
 
                     <div class="rounded-xl border border-amber-200 bg-amber-50/80 p-3 text-[11px] text-amber-950 leading-relaxed">
-                        <b>🔑 สำคัญหลังผูกหมายเลขโปรเจกต์ GCP (${GCP_PROJECT_NUMBER}) ครั้งแรก:</b> หลังอัปเดตโค้ดเสร็จ ให้เปิดหน้าโปรเจกต์ใน <code>script.google.com</code> ไปที่เมนู <b>&lt; &gt; เครื่องมือแก้ไข</b> แล้วกดปุ่ม <b>▶️ เรียกใช้ (Run)</b> ด้านบน 1 ครั้ง ➔ กด <b>ตรวจสอบสิทธิ์ ➔ ขั้นสูง ➔ ไปที่ Sam Srikacha's Apps (ไม่ปลอดภัย) ➔ อนุญาต</b> เพียงครั้งเดียว เพื่อให้ Google เปิดสิทธิ์รัน Web App (/exec) ภายใต้โปรเจกต์ใหม่และกลับมาล็อกอินได้ทันที
+                        <b>🔑 สำคัญหลังผูกหมายเลขโปรเจกต์ GCP (${GCP_PROJECT_NUMBER}) ครั้งแรกในโหนดใหม่:</b> หลังอัปเดตโค้ดเสร็จ ให้เปิดหน้าโปรเจกต์ใน <code>script.google.com</code> เมนู <b>&lt; &gt; เครื่องมือแก้ไข</b> เลือกฟังก์ชัน <code>authorizeAndInitGroupSheets</code> แล้วกด <b>▶️ เรียกใช้ (Run)</b> 1 ครั้ง ➔ กด <b>ตรวจสอบสิทธิ์ ➔ ติ๊กถูก "เลือกทั้งหมด (ทุกช่อง)" ➔ อนุญาต</b> แล้วอัปเดต Deployment เป็น <b>เวอร์ชันใหม่</b> เพียงครั้งเดียว ลิงก์ Web App (/exec) จะพร้อมใช้งานครบทุกสิทธิ์ทันที
                     </div>
                 </div>
 
