@@ -504,6 +504,14 @@ truncated:calc.truncated,
 estimatedMb:Number(((urls.length * avgTileKb)/ 1024).toFixed(1))
 };
 }
+function canShowTechSecurityAuditButton(state){
+const s = state && typeof state === 'object'?state:{};
+const isLogged = s.loggedIn === true || String(s.loggedIn || '').trim()=== 'true';
+if(!isLogged)return false;
+if(s.loginOverlayVisible === true)return false;
+const baseRole = String(s.role || '').split('::')[0].trim().toLowerCase();
+return baseRole === 'admin';
+}
 function initBrowserEnhancements(){
 if(typeof window === 'undefined' || typeof document === 'undefined' || !document.createElement)return;
 if(window.__peaV282BrowserInitialized)return;
@@ -543,6 +551,7 @@ origSetItem.call(localStorage,'elec_user_accounts',json);
 }catch(e){}
 }
 const origSetItem = Storage.prototype.setItem;
+const origRemoveItem = Storage.prototype.removeItem;
 if(!Storage.prototype.__peaSha256GuardInstalled){
 try{
 Object.defineProperty(Storage.prototype,'__peaSha256GuardInstalled',{value:true});
@@ -553,17 +562,52 @@ const arr = JSON.parse(value);
 if(Array.isArray(arr)){
 const migrated = migrateAccountsToSha256(arr);
 if(migrated.migratedCount > 0){
-return origSetItem.call(this,key,JSON.stringify(migrated.accounts));
+const ret = origSetItem.call(this,key,JSON.stringify(migrated.accounts));
+if(typeof window.syncPeaTechSecurityAuditVisibility === 'function')window.syncPeaTechSecurityAuditVisibility();
+return ret;
 }
 }
 }catch(e){}
 }
-return origSetItem.call(this,key,value);
+const res = origSetItem.call(this,key,value);
+if(this === localStorage &&(key === 'elec_app_logged_in' || key === 'elec_app_current_role')){
+if(typeof window.syncPeaTechSecurityAuditVisibility === 'function')window.syncPeaTechSecurityAuditVisibility();
+}
+return res;
+};
+Storage.prototype.removeItem = function(key){
+const res = origRemoveItem.call(this,key);
+if(this === localStorage &&(key === 'elec_app_logged_in' || key === 'elec_app_current_role')){
+if(typeof window.syncPeaTechSecurityAuditVisibility === 'function')window.syncPeaTechSecurityAuditVisibility();
+}
+return res;
 };
 }catch(e){}
 }
 runPasswordMigrationPass();
 const isMainOrTechPage = Boolean(document.getElementById('mainAppContent')|| document.getElementById('techMainApp'));
+const isTechOnlyPage = Boolean(document.getElementById('techMainApp'))&& !document.getElementById('mainAppContent');
+function injectV282OverlayLayerStyles(){
+if(document.getElementById('peaV282LayerStyle'))return;
+const st = document.createElement('style');
+st.id = 'peaV282LayerStyle';
+st.textContent = `
+                #peaEnterpriseSecurityModal,
+                #peaOfflineMapPreCacheModal {
+                    z-index: 10085 !important;
+                }
+                #peaExportPasscodeModal {
+                    z-index: 10090 !important;
+                }
+                #peaAuditTrailListWrap {
+                    max-height: 48dvh;
+                }
+                body:has(#peaEnterpriseSecurityModal:not(.hidden), #peaExportPasscodeModal:not(.hidden), #peaOfflineMapPreCacheModal:not(.hidden), #peaSystemManageDrawer:not(.hidden)) #toast {
+                    z-index: 10120 !important;
+                }
+            `;
+(document.head || document.documentElement).appendChild(st);
+}
 function injectDarkModeStyles(){
 if(!isMainOrTechPage || document.getElementById('peaV282ThemeStyle'))return;
 const st = document.createElement('style');
@@ -786,6 +830,26 @@ if(drawerModal.classList.contains('hidden'))window.openPeaSystemManageDrawer();
 else window.closePeaSystemManageDrawer();
 };
 }
+function syncTechSecurityAuditButtonVisibility(){
+const sBtn = document.getElementById('peaTechSecurityAuditBtn');
+if(!sBtn)return false;
+const techLoginEl = document.getElementById('techLoginScreen');
+const loginOverlayVisible = Boolean(techLoginEl && !techLoginEl.classList.contains('hidden')&& techLoginEl.style.display !== 'none');
+const allow = canShowTechSecurityAuditButton({
+loggedIn:rawGet('elec_app_logged_in'),
+role:rawGet('elec_app_current_role'),
+loginOverlayVisible
+});
+sBtn.classList.toggle('hidden',!allow);
+sBtn.classList.toggle('flex',allow);
+sBtn.style.display = allow?'':'none';
+sBtn.setAttribute('aria-hidden',allow?'false':'true');
+if(!allow && isTechOnlyPage){
+document.getElementById('peaEnterpriseSecurityModal')?.classList.add('hidden');
+}
+return allow;
+}
+window.syncPeaTechSecurityAuditVisibility = syncTechSecurityAuditButtonVisibility;
 function initTechHeaderNightButton(){
 if(!document.getElementById('techMainApp'))return;
 const gpsBtn = document.getElementById('gpsToggleBtn');
@@ -807,7 +871,9 @@ const sBtn = document.createElement('button');
 sBtn.type = 'button';
 sBtn.id = 'peaTechSecurityAuditBtn';
 sBtn.onclick =()=> window.openPeaEnterpriseSecurityModal('audit');
-sBtn.className = 'bg-indigo-600/90 hover:bg-indigo-500 text-white px-2.5 py-1.5 rounded-xl text-xs font-bold transition shadow-sm flex items-center gap-1 border border-indigo-300/35 whitespace-nowrap shrink-0';
+sBtn.className = 'hidden bg-indigo-600/90 hover:bg-indigo-500 text-white px-2.5 py-1.5 rounded-xl text-xs font-bold transition shadow-sm items-center gap-1 border border-indigo-300/35 whitespace-nowrap shrink-0';
+sBtn.style.display = 'none';
+sBtn.setAttribute('aria-hidden','true');
 sBtn.innerHTML = '🛡️ <span>Audit</span>';
 if(logoutBtn)bar.insertBefore(sBtn,logoutBtn);
 else bar.appendChild(sBtn);
@@ -821,6 +887,13 @@ btn.className = 'pea-night-mode-btn bg-slate-900/45 hover:bg-slate-900/70 text-a
 btn.innerHTML = '🌙 <span>กลางคืน</span>';
 if(logoutBtn)bar.insertBefore(btn,logoutBtn);
 else bar.appendChild(btn);
+}
+syncTechSecurityAuditButtonVisibility();
+const techLoginEl = document.getElementById('techLoginScreen');
+if(techLoginEl && typeof MutationObserver !== 'undefined' && !techLoginEl.__peaAuditLoginObserver){
+techLoginEl.__peaAuditLoginObserver = true;
+const loginMo = new MutationObserver(()=> syncTechSecurityAuditButtonVisibility());
+loginMo.observe(techLoginEl,{attributes:true,attributeFilter:['class','style']});
 }
 }
 const BUFFERABLE_POST_ACTIONS = new Set([
@@ -2122,7 +2195,7 @@ drawRankSection('2. Top 5 พื้นที่ / โซนที่เกิด
 drawRankSection('3. Top 5 ลักษณะอาการที่ได้รับแจ้งสูงสุด',snap.topIssues,1118,'#4f46e5');
 ctx.fillStyle = '#64748b';
 ctx.font = '17px Prompt, Sarabun, sans-serif';
-ctx.fillText('สร้างโดยระบบ PEA Smart Grid Tools v292 — พร้อมแชร์เข้ากลุ่ม LINE ผู้บริหารและหัวหน้าแผนกได้ทันที',56,1484);
+ctx.fillText('สร้างโดยระบบ PEA Smart Grid Tools v293 — พร้อมแชร์เข้ากลุ่ม LINE ผู้บริหารและหัวหน้าแผนกได้ทันที',56,1484);
 return canvas;
 };
 window.exportPeaExecutiveInfographicPng = function(){
@@ -2370,14 +2443,19 @@ return rec;
 let pendingExportCallback = null;
 let pendingExportLabel = '';
 function ensureExportPasscodeModalDom(){
+injectV282OverlayLayerStyles();
 let modal = document.getElementById('peaExportPasscodeModal');
-if(modal)return modal;
+if(modal){
+modal.style.zIndex = '10090';
+return modal;
+}
 modal = document.createElement('div');
 modal.id = 'peaExportPasscodeModal';
 modal.setAttribute('role','dialog');
 modal.setAttribute('aria-modal','true');
 modal.setAttribute('aria-labelledby','peaExportLockTitle');
 modal.className = 'no-print fixed inset-0 z-[10090] hidden bg-slate-950/75 backdrop-blur-sm flex items-center justify-center p-4';
+modal.style.zIndex = '10090';
 modal.innerHTML = `
                 <div class="bg-white text-slate-900 w-full max-w-sm rounded-2xl border border-slate-200 shadow-2xl overflow-hidden">
                     <div class="px-4 py-3.5 bg-slate-900 text-white flex items-center justify-between gap-2">
@@ -2546,14 +2624,19 @@ if(cat === 'job_ops')return 'ใบงาน / แผน PM';
 return 'ตั้งค่าระบบ';
 }
 function ensureEnterpriseSecurityModalDom(){
+injectV282OverlayLayerStyles();
 let modal = document.getElementById('peaEnterpriseSecurityModal');
-if(modal)return modal;
+if(modal){
+modal.style.zIndex = '10085';
+return modal;
+}
 modal = document.createElement('div');
 modal.id = 'peaEnterpriseSecurityModal';
 modal.setAttribute('role','dialog');
 modal.setAttribute('aria-modal','true');
 modal.setAttribute('aria-labelledby','peaEntSecModalTitle');
 modal.className = 'no-print fixed inset-0 z-[10085] hidden bg-slate-950/75 backdrop-blur-sm flex items-center justify-center p-3 sm:p-4';
+modal.style.zIndex = '10085';
 modal.innerHTML = `
                 <div class="bg-white text-slate-900 w-full max-w-3xl max-h-[88dvh] rounded-2xl border border-slate-200 shadow-2xl overflow-hidden flex flex-col">
                     <div class="px-4 py-3.5 bg-slate-900 text-white flex items-center justify-between gap-3 shrink-0">
@@ -2581,7 +2664,7 @@ modal.innerHTML = `
                             <input type="text" id="peaAuditSearchInput" oninput="window.renderPeaAuditTrailNow()" aria-label="ค้นหาประวัติ Audit Trail" placeholder="ค้นหาชื่อผู้ใช้ อุปกรณ์ ใบงาน หรือกิจกรรม..." class="flex-1 min-w-0 px-3 py-2 rounded-xl border border-slate-300 bg-white text-xs">
                             <span id="peaAuditCountReadout" class="text-xs text-slate-500 font-mono tabular-nums whitespace-nowrap shrink-0">0 รายการ</span>
                         </div>
-                        <div id="peaAuditTrailListWrap" class="border border-slate-200 rounded-xl divide-y divide-slate-100 bg-white max-h-[48dvh] overflow-y-auto"></div>
+                        <div id="peaAuditTrailListWrap" style="max-height:48dvh;" class="border border-slate-200 rounded-xl divide-y divide-slate-100 bg-white max-h-[48dvh] overflow-y-auto"></div>
                     </div>
                     <div id="peaSecPanel-mqtt" class="hidden p-4 flex-1 overflow-y-auto space-y-3.5 text-xs">
                         <p class="text-slate-600 leading-relaxed">ตั้งค่าเพียงครั้งเดียวโดยผู้ดูแลระบบ (Admin) เพื่อซิงค์บังคับใช้อัตโนมัติทุกเครื่องในขอบเขตที่เลือก ระบบจะทดสอบความสมบูรณ์ของการรับ-ส่งข้อมูลครบวงจรทุกครั้งก่อนสลับใช้งานจริง หากไม่สมบูรณ์จะคงค่าเดิมไว้โดยไม่ทำให้เครื่องในสนามหลุดจากระบบ</p>
@@ -2966,7 +3049,16 @@ if(activeSecurityTab === 'audit')renderAuditTrailTableRows();
 else populatePrivateMqttForm(false);
 };
 window.openPeaEnterpriseSecurityModal = function(defaultTab){
+if(isTechOnlyPage && !isCurrentPeaUserAdmin()){
+syncTechSecurityAuditButtonVisibility();
+notify('⛔ เฉพาะผู้ดูแลระบบ (Admin) เท่านั้นที่เข้าดู Audit ในหน้าช่างได้');
+return;
+}
+if(typeof window.closePeaSystemManageDrawer === 'function'){
+try{window.closePeaSystemManageDrawer();}catch(e){}
+}
 const modal = ensureEnterpriseSecurityModalDom();
+modal.style.zIndex = '10085';
 const isAdmin = syncSecurityModalAdminVisibility();
 modal.classList.remove('hidden');
 window.switchPeaEnterpriseSecurityTab(isAdmin && defaultTab === 'mqtt'?'mqtt':'audit');
@@ -3312,14 +3404,19 @@ el.textContent = '0 บล็อก';
 }
 }
 function ensureOfflineMapPreCacheModalDom(){
+injectV282OverlayLayerStyles();
 let modal = document.getElementById('peaOfflineMapPreCacheModal');
-if(modal)return modal;
+if(modal){
+modal.style.zIndex = '10085';
+return modal;
+}
 modal = document.createElement('div');
 modal.id = 'peaOfflineMapPreCacheModal';
 modal.setAttribute('role','dialog');
 modal.setAttribute('aria-modal','true');
 modal.setAttribute('aria-labelledby','peaOfflineMapTitle');
 modal.className = 'no-print fixed inset-0 z-[10085] hidden bg-slate-950/75 backdrop-blur-sm flex items-center justify-center p-3 sm:p-4';
+modal.style.zIndex = '10085';
 modal.innerHTML = `
                 <div class="bg-white text-slate-900 w-full max-w-md rounded-2xl border border-slate-200 shadow-2xl overflow-hidden flex flex-col">
                     <div class="px-4 py-3.5 bg-slate-900 text-white flex items-center justify-between gap-2">
@@ -3512,18 +3609,52 @@ notify(`🗺️ บันทึกแผนที่ออฟไลน์ ${tota
 }
 };
 const bootAll =()=>{
+injectV282OverlayLayerStyles();
 applyFieldNightTheme();
 initCompactCommandHeaderDrawer();
 initTechHeaderNightButton();
+syncTechSecurityAuditButtonVisibility();
 applyFieldNightTheme();
 updatePendingSyncBadgesUI();
 initTxLoadToPmBridge();
 initExecutiveAnalyticsEnhancements();
 initWeeklyDriveBackupCard();
 setTimeout(refreshSheetsQuotaWarningBanner,450);
+if(window.PeaCore && typeof window.PeaCore.onRealtimeChange === 'function'){
+window.PeaCore.onRealtimeChange((keys)=>{
+if(!Array.isArray(keys)|| keys.includes('elec_app_logged_in')|| keys.includes('elec_app_current_role')){
+syncTechSecurityAuditButtonVisibility();
+}
+});
+}
+if(typeof document.addEventListener === 'function'){
+document.addEventListener('keydown',(ev)=>{
+if(ev.key !== 'Escape')return;
+const expModal = document.getElementById('peaExportPasscodeModal');
+if(expModal && !expModal.classList.contains('hidden')){
+window.closePeaExportPasscodeModal();
+return;
+}
+const secModal = document.getElementById('peaEnterpriseSecurityModal');
+if(secModal && !secModal.classList.contains('hidden')){
+window.closePeaEnterpriseSecurityModal();
+return;
+}
+const mapModal = document.getElementById('peaOfflineMapPreCacheModal');
+if(mapModal && !mapModal.classList.contains('hidden')){
+window.closePeaOfflineMapPreCacheModal();
+return;
+}
+const sysDrawer = document.getElementById('peaSystemManageDrawer');
+if(sysDrawer && !sysDrawer.classList.contains('hidden')&& typeof window.closePeaSystemManageDrawer === 'function'){
+window.closePeaSystemManageDrawer();
+}
+});
+}
 if(window.navigation || window.addEventListener){
 window.addEventListener('storage',()=>{
 runPasswordMigrationPass();
+syncTechSecurityAuditButtonVisibility();
 updatePendingSyncBadgesUI();
 refreshSheetsQuotaWarningBanner();
 });
@@ -3558,6 +3689,7 @@ getTodayIsoBkk,
 normalizeCleanBranchGroupName,
 buildPmPlanFromTxLoadRecord,
 evaluateSheetsQuotaBannerState,
-resolveNightThemeState
+resolveNightThemeState,
+canShowTechSecurityAuditButton
 };
 });
