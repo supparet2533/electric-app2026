@@ -1,4 +1,4 @@
-(function(){
+(function(window){
 'use strict';
 const FAULT_BRIDGE_CH = 'pea_scada_fault_locator_v1';
 const FAULT_PKT_KEY = 'elec_scada_fault_locator_pkt';
@@ -76,7 +76,7 @@ const t = new Date(s).getTime();
 return isNaN(t)?0:t;
 }
 let faultBc = null;
-try{if('BroadcastChannel' in window)faultBc = new BroadcastChannel(FAULT_BRIDGE_CH);}catch(e){}
+try{if(typeof window !== 'undefined' && 'BroadcastChannel' in window)faultBc = new BroadcastChannel(FAULT_BRIDGE_CH);}catch(e){}
 let capturedMap = null;
 let faultLayerGroup = null;
 let panelOpen = false;
@@ -93,7 +93,8 @@ let lastHandledPktTs = parseInt(safeSessionGet(HANDLED_PKT_SESSION_KEY)|| '0',10
 let lastClearedPktTs = 0;
 function rawGetFault(key){
 const Core = window.PeaCore;
-return Core && typeof Core.rawStorageGet === 'function'?Core.rawStorageGet(key):localStorage.getItem(key);
+if(Core && typeof Core.rawStorageGet === 'function')return Core.rawStorageGet(key);
+return typeof localStorage !== 'undefined'?localStorage.getItem(key):null;
 }
 function normGrpRaw(raw){
 if(typeof window.normalizePeaGroupName === 'function')return window.normalizePeaGroupName(raw)|| '';
@@ -371,8 +372,10 @@ for(const grp of pending){
 await pushCalibMapToCloud(grp,map);
 }
 }
+if(typeof document !== 'undefined' && typeof window.addEventListener === 'function'){
 window.addEventListener('online',()=>{flushPendingCalibShards().catch(()=>{});});
 setTimeout(()=>{flushPendingCalibShards().catch(()=>{});},5000);
+}
 function getSourceCalibRecord(sourcePinId){
 if(!sourcePinId)return null;
 const map = pullCloudCalibIntoLocal();
@@ -1585,7 +1588,7 @@ if(fdBreakerTwin)return fdBreakerTwin;
 return rawPin;
 }
 function traceFaultLocations(sourcePinId,targetKm,tolKm,stopAtOpenSwitch,downstreamOnly,ampCalcCfg = null,filterOpts ={}){
-const pins = getVisibleScadaPins();
+const pins = Array.isArray(filterOpts?._overridePins)?filterOpts._overridePins:getVisibleScadaPins();
 const wiredIds = collectValidWiredPinIds(pins);
 const resolvedSrcPin = resolveWiredTwinSourcePin(sourcePinId,pins,wiredIds);
 if(!resolvedSrcPin)return{error:'ไม่พบหมุดต้นทางที่เลือกในผัง'};
@@ -1680,7 +1683,7 @@ toBrkName:steppedRes.srcPin?.name || upInfo.parentBrkName
 return steppedRes;
 }
 }
-const defaultCabKey = ampCalcCfg?.cableKey || document.getElementById('scadaFaultCableSelect')?.value || 'SAC185';
+const defaultCabKey = ampCalcCfg?.cableKey ||(typeof document !== 'undefined'?document.getElementById('scadaFaultCableSelect')?.value:'')|| 'SAC185';
 const refCabForRelay = PEA_22KV_CABLES[defaultCabKey]|| PEA_22KV_CABLES.SAC185;
 const isRootForRelayUg = busbarHubIds.has(effectiveSourceId)||(isSubstationBreakerOrSourceNode(srcPin)&& trueRootIds.has(effectiveSourceId));
 const ugRelayEqKm =(!useMultiCableAmp && stationUg && upInfo.stationUgKm > 0 && isRootForRelayUg)
@@ -2256,58 +2259,97 @@ if(prev && filteredPins.some((p)=> p.id === prev))calRefSel.value = prev;
 renderExcludedNotPassChips();
 updateCalibBadgeUI(srcId);
 }
-function populateFaultSourceDropdown(preferFeeder = '',preferDevice = '',preferStation = '',preferIsolate = ''){
-const sel = document.getElementById('scadaFaultSourceSelect');
-if(!sel)return{unmatchedDeviceHint:'',matchedMustPassPin:null,matchedIsolatePin:null};
-const hasPrefer = Boolean(preferFeeder || preferDevice || preferStation || preferIsolate);
-if(!hasPrefer && document.activeElement === sel && sel.options.length > 0){
-return{unmatchedDeviceHint:'',matchedMustPassPin:null,matchedIsolatePin:null};
+function extractFeederHintTokens(rawFeeder){
+const cleaned = String(rawFeeder || '').replace(/(?:\(\s*ID[^)]*\)|\[\s*ID[^\]]*\])/gi,'').trim();
+if(!cleaned)return{cleanFd:'',feederCode:'',fNum:null};
+const cleanFd = cleaned.toUpperCase().replace(/\s+/g,'');
+const codeMatch = cleaned.match(/\b([A-Z]{2,4})\s*F?\s*0*(\d{1,2})(?=(?:[\s\-_]*(?:CB|RC|VS|VSC|VB|DF|S|TR|F)\b|[\s\-_]+\d|$))/i);
+let feederCode = '';
+let fNum = null;
+if(codeMatch){
+const numVal = parseInt(codeMatch[2],10);
+if(!isNaN(numVal)){
+fNum = numVal;
+feederCode = `${codeMatch[1].toUpperCase()}${String(numVal).padStart(2,'0')}`;
 }
-const pins = getVisibleScadaPins();
-const isGlobal = getCurrentScopeKey()=== '__ADMIN_ALL__';
-const prevVal = sel.value;
-const wiredIds = collectValidWiredPinIds(pins);
-const requireWired = wiredIds.size > 0;
-const sourceBreakers =[],switches =[],wiredPlainPins =[];
-pins.forEach((p)=>{
-if(requireWired && !wiredIds.has(p.id))return;
-const t = String(p.scadaNode?.t || 'PIN').toUpperCase();
-if(t === 'CB' || t === 'RC' || /\(\s*(?:CB|RC)\b/i.test(String(p.name || ''))){
-sourceBreakers.push(p);
-}else if(['VB','VS','VSC','S','DF','GEN'].includes(t)){
-switches.push(p);
-}else if(wiredIds.has(p.id)&& !isNodeTTap(p,pins)){
-wiredPlainPins.push(p);
-}
-});
-const byName =(a,b)=> String(a.name || '').localeCompare(String(b.name || ''),'th');
-sourceBreakers.sort(byName);
-switches.sort(byName);
-wiredPlainPins.sort(byName);
-const grpTag =(p)=> isGlobal?`(${escHtml(getPinOwnerGroup(p))}) `:'';
-const allCandidates =[...sourceBreakers,...switches,...wiredPlainPins];
-const opts =[
-...sourceBreakers.map((b)=> `<option value="${escHtml(b.id)}">■ ${grpTag(b)}[${escHtml(b.scadaNode?.t || 'CB')}] ${escHtml(b.name)}${b.scadaNode?.fd?` (${escHtml(b.scadaNode.fd)})`:''}</option>`),
-...switches.map((s)=> `<option value="${escHtml(s.id)}">${s.scadaNode?.t === 'VB'?'▣':'⚡'} ${grpTag(s)}[${escHtml(s.scadaNode?.t)}] ${escHtml(s.name)}</option>`),
-...wiredPlainPins.map((wp)=> `<option value="${escHtml(wp.id)}">📍 ${grpTag(wp)}[หมุด] ${escHtml(wp.name)}</option>`)
-];
-const nextOptsHtml = opts.length?opts.join(''):'<option value="">-- ยังไม่มีหมุดที่เชื่อมสายไฟในผัง --</option>';
-if(sel.__lastOptsHtml !== nextOptsHtml || sel.options.length === 0){
-sel.innerHTML = nextOptsHtml;
-sel.__lastOptsHtml = nextOptsHtml;
-if(prevVal){
-if(allCandidates.some((p)=> p.id === prevVal)){
-sel.value = prevVal;
 }else{
-const twin = resolveWiredTwinSourcePin(prevVal,pins,wiredIds);
-if(twin && allCandidates.some((p)=> p.id === twin.id))sel.value = twin.id;
+const genericM = cleaned.match(/^(?:F|LINE|FEEDER|วงจร|สายส่ง|CB|RC)?\s*-?\s*0*(\d{1,2})\s*$/i);
+if(genericM){
+const numVal = parseInt(genericM[1],10);
+if(!isNaN(numVal))fNum = numVal;
 }
 }
+if(!feederCode){
+const pinStyleFd = extractPinFeederCode({name:cleaned});
+if(pinStyleFd){
+feederCode = pinStyleFd;
+const tailNum = pinStyleFd.match(/0*(\d{1,2})$/);
+if(fNum === null && tailNum)fNum = parseInt(tailNum[1],10);
 }
+}
+return{cleanFd,feederCode,fNum};
+}
+function findExactOrTwinPinForCircuit(rawCircuit,pins,wiredIds,sourceBreakers,allCandidates){
+const raw = String(rawCircuit || '').trim();
+if(!raw || raw === '-')return null;
+const stripped = raw.replace(/(?:\(\s*ID[^)]*\)|\[\s*ID[^\]]*\])/gi,'').trim();
+if(stripped.length < 2)return null;
+const lower = stripped.toLowerCase();
+const compact = lower.replace(/[\s\-_]+/g,'');
+const candidateSet = new Set((allCandidates ||[]).map((p)=> p.id));
+const resolveToCandidate =(pin)=>{
+if(!pin)return null;
+if(candidateSet.has(pin.id))return pin;
+const twin = resolveWiredTwinSourcePin(pin.id,pins,wiredIds);
+if(twin && candidateSet.has(twin.id))return twin;
+return candidateSet.size === 0?pin:null;
+};
+const searchPools =[sourceBreakers ||[],allCandidates ||[],pins ||[]];
+for(const pool of searchPools){
+const exactHit = pool.find((p)=>{
+if(!p)return false;
+if(String(p.id || '').trim()=== raw || String(p.id || '').trim()=== stripped)return true;
+const nm = String(p.name || '').trim().toLowerCase();
+const scId = String(p.scadaNode?.id || '').trim().toLowerCase();
+return nm === lower ||(scId && scId === lower);
+});
+const resolvedExact = resolveToCandidate(exactHit);
+if(resolvedExact)return resolvedExact;
+}
+if(compact.length >= 4){
+for(const pool of searchPools){
+const compactHit = pool.find((p)=>{
+const nmCompact = String(p?.name || '').trim().toLowerCase().replace(/[\s\-_]+/g,'');
+return nmCompact === compact;
+});
+const resolvedCompact = resolveToCandidate(compactHit);
+if(resolvedCompact)return resolvedCompact;
+}
+}
+return null;
+}
+function matchBestFaultSourceAndFilters({
+preferFeeder = '',
+preferDevice = '',
+preferStation = '',
+preferIsolate = '',
+pins =[],
+wiredIds = new Set(),
+sourceBreakers =[],
+allCandidates =[],
+prevVal = ''
+}={}){
 let matchedFeederBreaker = null;
-if(preferFeeder || preferStation){
-const numM = String(preferFeeder).match(/(\d+)\s*$/),fNum = numM?parseInt(numM[1],10):null;
-const cleanFd = String(preferFeeder).trim().toUpperCase().replace(/\s+/g,'');
+let isExactFeederPinMatch = false;
+if(preferFeeder){
+const directPin = findExactOrTwinPinForCircuit(preferFeeder,pins,wiredIds,sourceBreakers,allCandidates);
+if(directPin){
+matchedFeederBreaker = directPin;
+isExactFeederPinMatch = true;
+}
+}
+if(!matchedFeederBreaker &&(preferFeeder || preferStation)){
+const{cleanFd,feederCode,fNum}= extractFeederHintTokens(preferFeeder);
 const cleanSt = String(preferStation || '').trim().replace(/\s+/g,'');
 const stPrefixes =[];
 const engSt =(cleanSt.toUpperCase().match(/[A-Z]{2,4}/)||[''])[0];
@@ -2333,9 +2375,11 @@ else if(/อมตะ/.test(cleanSt))stPrefixes.push('AMB','ACB','AMA','AC');
 const pool = sourceBreakers.length > 0?sourceBreakers:allCandidates;
 const scored = pool.map((b)=>{
 const bFd = String(b.scadaNode?.fd || '').toUpperCase().replace(/\s+/g,'');
+const bExtractedFd = extractPinFeederCode(b);
 const bTxt = `${bFd} ${b.name || ''} ${b.note || ''}`.toUpperCase();
 const bTxtNoSpace = `${b.name || ''}${b.note || ''}`.replace(/\s+/g,'');
 let score =(isSubstationBreakerOrSourceNode(b)?25:0)+((bFd && cleanFd && bFd === cleanFd)?120:0);
+if(feederCode &&(bFd === feederCode || bExtractedFd === feederCode))score += 110;
 if(fNum !== null){
 const fdM = Array.from(bTxt.matchAll(/(?:\b(?!KV)[A-Z]{2,4}\s*F?\s*0*(\d+)|\bF\s*0*(\d+)|วงจร\s*0*(\d+))(?![0-9]|KV)/gi));
 if(fdM.some((m)=> parseInt(m[1]|| m[2]|| m[3],10)=== fNum))score += 65;
@@ -2357,28 +2401,111 @@ if(preferDevice && preferDevice.trim().length >= 2 && !devPin){
 unmatchedDeviceHint = preferDevice.trim();
 }
 const matchedIsolatePin = findMatchingPinByTextHint(preferIsolate,scopedCandidatePool)|| findMatchingPinByTextHint(preferIsolate,allCandidates);
-if(devPin && isSubstationBreakerOrSourceNode(devPin)&&(!matchedFeederBreaker ||(getPinOwnerGroup(devPin)=== getPinOwnerGroup(matchedFeederBreaker)&& extractPinFeederCode(devPin)=== extractPinFeederCode(matchedFeederBreaker)))){
-sel.value = devPin.id;
+let selectedSourceId = '';
+if(isExactFeederPinMatch && matchedFeederBreaker){
+selectedSourceId = matchedFeederBreaker.id;
+if(devPin && devPin.id !== matchedFeederBreaker.id && getPinOwnerGroup(devPin)=== getPinOwnerGroup(matchedFeederBreaker)){
+matchedMustPassPin = devPin;
+}
+}else if(devPin && isSubstationBreakerOrSourceNode(devPin)&&(!matchedFeederBreaker ||(getPinOwnerGroup(devPin)=== getPinOwnerGroup(matchedFeederBreaker)&& extractPinFeederCode(devPin)=== extractPinFeederCode(matchedFeederBreaker)))){
+selectedSourceId = devPin.id;
 }else if(matchedFeederBreaker){
-sel.value = matchedFeederBreaker.id;
+selectedSourceId = matchedFeederBreaker.id;
 if(devPin && devPin.id !== matchedFeederBreaker.id && getPinOwnerGroup(devPin)=== getPinOwnerGroup(matchedFeederBreaker)){
 matchedMustPassPin = devPin;
 }
 }else if(devPin){
-sel.value = devPin.id;
-}else if(prevVal && allCandidates.some((p)=> p.id === prevVal)&& sel.value !== prevVal){
+selectedSourceId = devPin.id;
+}else if(prevVal && allCandidates.some((p)=> p.id === prevVal)){
+selectedSourceId = prevVal;
+}else if(allCandidates.length > 0){
+selectedSourceId = allCandidates[0].id;
+}
+return{
+selectedSourceId,
+matchedFeederBreaker,
+isExactFeederPinMatch,
+unmatchedDeviceHint,
+matchedMustPassPin,
+matchedIsolatePin
+};
+}
+function populateFaultSourceDropdown(preferFeeder = '',preferDevice = '',preferStation = '',preferIsolate = ''){
+const sel = document.getElementById('scadaFaultSourceSelect');
+if(!sel)return{unmatchedDeviceHint:'',matchedMustPassPin:null,matchedIsolatePin:null};
+const hasPrefer = Boolean(preferFeeder || preferDevice || preferStation || preferIsolate);
+if(!hasPrefer && document.activeElement === sel && sel.options.length > 0){
+return{unmatchedDeviceHint:'',matchedMustPassPin:null,matchedIsolatePin:null};
+}
+const pins = getVisibleScadaPins();
+const isGlobal = getCurrentScopeKey()=== '__ADMIN_ALL__';
+const prevVal = sel.value;
+const wiredIds = collectValidWiredPinIds(pins);
+const requireWired = wiredIds.size > 0;
+const sourceBreakers =[],switches =[],wiredPlainPins =[];
+pins.forEach((p)=>{
+if(requireWired && !wiredIds.has(p.id))return;
+const t = String(p.scadaNode?.t || 'PIN').toUpperCase();
+if(t === 'CB' || t === 'RC' || /\(\s*(?:CB|RC)\b/i.test(String(p.name || ''))){
+sourceBreakers.push(p);
+}else if(['VB','VS','VSC','S','DF','GEN'].includes(t)){
+switches.push(p);
+}else if(wiredIds.has(p.id)&& !isNodeTTap(p,pins)){
+wiredPlainPins.push(p);
+}
+});
+const byName =(a,b)=> String(a.name || '').localeCompare(String(b.name || ''),'th',{numeric:true,sensitivity:'base'});
+sourceBreakers.sort(byName);
+switches.sort(byName);
+wiredPlainPins.sort(byName);
+const grpTag =(p)=> isGlobal?`(${escHtml(getPinOwnerGroup(p))}) `:'';
+const allCandidates =[...sourceBreakers,...switches,...wiredPlainPins];
+const opts =[
+...sourceBreakers.map((b)=> `<option value="${escHtml(b.id)}">■ ${grpTag(b)}[${escHtml(b.scadaNode?.t || 'CB')}] ${escHtml(b.name)}${b.scadaNode?.fd?` (${escHtml(b.scadaNode.fd)})`:''}</option>`),
+...switches.map((s)=> `<option value="${escHtml(s.id)}">${s.scadaNode?.t === 'VB'?'▣':'⚡'} ${grpTag(s)}[${escHtml(s.scadaNode?.t)}] ${escHtml(s.name)}</option>`),
+...wiredPlainPins.map((wp)=> `<option value="${escHtml(wp.id)}">📍 ${grpTag(wp)}[หมุด] ${escHtml(wp.name)}</option>`)
+];
+const nextOptsHtml = opts.length?opts.join(''):'<option value="">-- ยังไม่มีหมุดที่เชื่อมสายไฟในผัง --</option>';
+if(sel.__lastOptsHtml !== nextOptsHtml || sel.options.length === 0){
+sel.innerHTML = nextOptsHtml;
+sel.__lastOptsHtml = nextOptsHtml;
+if(prevVal){
+if(allCandidates.some((p)=> p.id === prevVal)){
 sel.value = prevVal;
+}else{
+const twin = resolveWiredTwinSourcePin(prevVal,pins,wiredIds);
+if(twin && allCandidates.some((p)=> p.id === twin.id))sel.value = twin.id;
+}
+}
+}
+const matchOut = matchBestFaultSourceAndFilters({
+preferFeeder,
+preferDevice,
+preferStation,
+preferIsolate,
+pins,
+wiredIds,
+sourceBreakers,
+allCandidates,
+prevVal:sel.value || prevVal
+});
+if(matchOut.selectedSourceId && allCandidates.some((p)=> p.id === matchOut.selectedSourceId)){
+sel.value = matchOut.selectedSourceId;
 }
 populateFilterAndCalibDropdowns(allCandidates,sel.value);
-if(matchedMustPassPin){
+if(matchOut.matchedMustPassPin){
 const mpSel = document.getElementById('scadaFaultMustPassSelect');
-if(mpSel)mpSel.value = matchedMustPassPin.id;
+if(mpSel)mpSel.value = matchOut.matchedMustPassPin.id;
 }
-if(matchedIsolatePin && matchedIsolatePin.id !== sel.value){
+if(matchOut.matchedIsolatePin && matchOut.matchedIsolatePin.id !== sel.value){
 const isoSel = document.getElementById('scadaFaultBypassIsolateSelect');
-if(isoSel)isoSel.value = matchedIsolatePin.id;
+if(isoSel)isoSel.value = matchOut.matchedIsolatePin.id;
 }
-return{unmatchedDeviceHint,matchedMustPassPin,matchedIsolatePin};
+return{
+unmatchedDeviceHint:matchOut.unmatchedDeviceHint,
+matchedMustPassPin:matchOut.matchedMustPassPin,
+matchedIsolatePin:matchOut.matchedIsolatePin
+};
 }
 function getSelectedSourceUpstreamQuick(srcId,cableKey,stopOpen,autoLateral,stationUg = true){
 if(!srcId)return{upstreamVec:{r1:0,x1:0,r0:0,x0:0},upstreamKm:0,stationUgKm:0,parentBrkId:'',parentBrkName:''};
@@ -3144,20 +3271,24 @@ if(ampInp){
 ampInp.placeholder = autoAmp > 0?`⚡ อัตโนมัติ ${autoAmp} A (${faultType})`:'⚡ กระแส (แอมป์)';
 }
 if(sumEl){
+const quickKmVal = parseFloat(String(document.getElementById('tab1QuickFaultKmInput')?.value || '').replace(/,/g,'.'));
 const dz = document.getElementById('distanceZoneField');
-const distKm =(dz && !dz.classList.contains('hidden'))?parseFloat(document.getElementById('distanceInput')?.value || ''):NaN;
-if(autoAmp > 0 ||(!isNaN(distKm)&& distKm > 0)){
-const ampTxt = autoAmp > 0?`⚡ ${autoAmp.toLocaleString()} A`:`📏 ${distKm.toFixed(2)} กม.`;
+const dist115Km =(dz && !dz.classList.contains('hidden'))?parseFloat(String(document.getElementById('distanceInput')?.value || '').replace(/,/g,'.')):NaN;
+const activeKm =(!isNaN(quickKmVal)&& quickKmVal > 0)?quickKmVal:((!isNaN(dist115Km)&& dist115Km > 0)?dist115Km:NaN);
+if((!isNaN(activeKm)&& activeKm > 0)|| autoAmp > 0){
+const metricParts =[];
+if(!isNaN(activeKm)&& activeKm > 0)metricParts.push(`📏 ระยะสาย ${activeKm.toFixed(2)} กม.`);
+if(autoAmp > 0)metricParts.push(`⚡ ${autoAmp.toLocaleString()} A`);
 const pruneTxt = faultPhases !== 'ALL'
 ?` • ✂️ ตัดซอยกิ่งคนละเฟสออกอัตโนมัติ`
 :'';
-sumEl.textContent = `${ampTxt} • ${phDisp}${pruneTxt}`;
+sumEl.textContent = `${metricParts.join(' + ')} • ${phDisp}${pruneTxt}`;
 sumEl.className = 'text-[11px] font-bold text-emerald-700 min-w-0 truncate';
 }else if(faultPhases !== 'ALL'){
-sumEl.textContent = `✂️ โชว์เฟส: ${phDisp} — กรอกกระแส A, B, C, G เพื่อชี้จุดและตัดกิ่งเฟสอื่นบนผัง`;
+sumEl.textContent = `✂️ โชว์เฟส: ${phDisp} — กรอกกระแส A, B, C, G หรือระยะสาย (กม.) เพื่อชี้จุดบนผัง`;
 sumEl.className = 'text-[11px] font-semibold text-indigo-700 min-w-0 truncate';
 }else{
-sumEl.textContent = '🌿 กรอกกระแส A, B, C, G + โชว์เฟส เพื่อชี้จุดและตัดกิ่งสายแยกคนละเฟสบนผัง SCADA';
+sumEl.textContent = '🌿 กรอกกระแส A, B, C, G หรือระยะสาย (กม.) เพื่อชี้จุดฟอลต์จากวงจร CB/RC บนผัง SCADA';
 sumEl.className = 'text-[11px] font-medium text-slate-600 min-w-0 truncate';
 }
 }
@@ -3258,16 +3389,33 @@ if(dz && !dz.classList.contains('hidden')&& dist115)dist115.value = val;
 }
 function injectIndexTab1QuickLocatorBar(){
 const currBox = document.getElementById('currentsField');
-if(currBox && !document.getElementById('tab1FaultLocatorQuickBox')){
-const bar = document.createElement('div');
+if(currBox && !document.getElementById('tab1QuickFaultKmInput')){
+let bar = document.getElementById('tab1FaultLocatorQuickBox');
+const isNew = !bar;
+if(!bar){
+bar = document.createElement('div');
 bar.id = 'tab1FaultLocatorQuickBox';
+}
 bar.className = 'mx-2 mt-2 px-2.5 py-2 rounded-xl bg-gradient-to-r from-emerald-50 via-slate-50 to-rose-50 border border-emerald-200/80 flex flex-wrap items-center justify-between gap-2';
 bar.innerHTML =
-`<div id="tab1QuickFaultPhaseSummary" class="text-[11px] font-medium text-slate-600 min-w-0 truncate">🌿 กรอกกระแส A, B, C, G + โชว์เฟส เพื่อชี้จุดและตัดกิ่งสายแยกคนละเฟสบนผัง SCADA</div>` +
-`<button type="button" id="btnTab1LocateFaultOnScada" onclick="triggerFaultLocatorFromMainForm()" class="shrink-0 bg-rose-600 hover:bg-rose-700 text-white px-3 py-1.5 rounded-lg text-[11px] font-extrabold shadow-sm transition whitespace-nowrap">🎯 ชี้จุดฟอลต์บนผัง SCADA</button>`;
-currBox.appendChild(bar);
+`<div id="tab1QuickFaultPhaseSummary" class="text-[11px] font-medium text-slate-600 min-w-0 flex-1 truncate">🌿 กรอกกระแส A, B, C, G หรือระยะสาย (กม.) เพื่อชี้จุดฟอลต์จากวงจร CB/RC บนผัง SCADA</div>` +
+`<div class="flex items-center gap-1.5 shrink-0 flex-wrap">` +
+`<input type="number" id="tab1QuickFaultKmInput" step="0.01" min="0" inputmode="decimal" aria-label="ระยะสายหาฟอลต์ (กม.)" placeholder="📏 ระยะสาย (กม.)" oninput="onQuickFaultKmBarInput(this.value);syncMainFormFaultCurrentsToQuickBar();" class="w-28 px-2 py-1 text-[11px] font-semibold bg-white border border-emerald-300 rounded-lg text-slate-700 focus:outline-none focus:ring-2 focus:ring-emerald-500">` +
+`<button type="button" id="btnTab1LocateFaultOnScada" onclick="triggerFaultLocatorFromMainForm()" class="shrink-0 bg-rose-600 hover:bg-rose-700 text-white px-3 py-1.5 rounded-lg text-[11px] font-extrabold shadow-sm transition whitespace-nowrap">🎯 ชี้จุดฟอลต์บนผัง SCADA</button>` +
+`</div>`;
+if(isNew)currBox.appendChild(bar);
 }
-['phaseSelect','currA','currB','currC','currG','distanceInput','causeSelect','tlSelect'].forEach((id)=>{
+const distZoneBox = document.getElementById('distanceZoneField');
+if(distZoneBox && !document.getElementById('tab1FaultLocator115QuickBox')){
+const bar115 = document.createElement('div');
+bar115.id = 'tab1FaultLocator115QuickBox';
+bar115.className = 'mx-2 mt-2 px-2.5 py-2 rounded-xl bg-gradient-to-r from-emerald-50 via-slate-50 to-rose-50 border border-emerald-200/80 flex flex-wrap items-center justify-between gap-2';
+bar115.innerHTML =
+`<div class="text-[11px] font-medium text-slate-600 min-w-0 flex-1 truncate">📏 ใช้ระยะทาง (km) ด้านบนชี้จุดฟอลต์ตามแนวสายของวงจรที่เลือกบนผัง SCADA</div>` +
+`<button type="button" id="btnTab1LocateFault115OnScada" onclick="triggerFaultLocatorFromMainForm()" class="shrink-0 bg-rose-600 hover:bg-rose-700 text-white px-3 py-1.5 rounded-lg text-[11px] font-extrabold shadow-sm transition whitespace-nowrap">🎯 ชี้จุดฟอลต์บนผัง SCADA</button>`;
+distZoneBox.appendChild(bar115);
+}
+['phaseSelect','currA','currB','currC','currG','distanceInput','causeSelect','tlSelect','tab1QuickFaultKmInput'].forEach((id)=>{
 const el = document.getElementById(id);
 if(el && !el.__peaFaultQuickBound){
 el.__peaFaultQuickBound = true;
@@ -3385,6 +3533,18 @@ return ret;
 },{__faultLocatorHooked:true});
 }
 }
+const _faultTestHooks ={
+traceFaultLocations,
+collectValidWiredPinIds,
+resolveWiredTwinSourcePin,
+extractFeederHintTokens,
+findExactOrTwinPinForCircuit,
+matchBestFaultSourceAndFilters
+};
+if(typeof module === 'object' && module.exports){
+module.exports = _faultTestHooks;
+}
+if(typeof window !== 'undefined' && typeof document !== 'undefined'){
 window.addEventListener('message',(ev)=>{
 if(window.location.origin && window.location.origin !== 'null' && ev?.origin && ev.origin !== window.location.origin)return;
 handleIncomingLocatorMessage(ev?.data);
@@ -3422,7 +3582,7 @@ addFaultExcludedNotPassPin,removeFaultExcludedNotPassPin,clearAllFaultExcludedPi
 openFaultCalibrateModal,saveFaultFeederCalibration,clearFaultFeederCalibration,
 syncMainFormFaultCurrentsToQuickBar,
 __peaGetFaultLocatorTarget:getFaultLocatorTargetForTie,
-__peaFaultLocatorTestHooks:{traceFaultLocations}
+__peaFaultLocatorTestHooks:_faultTestHooks
 });
 function initFaultLocatorModule(){
 lastActiveScopeKey = getCurrentScopeKey();
@@ -3440,4 +3600,5 @@ if(lastKnownLoggedState)checkPendingFaultPacket();
 }
 if(document.readyState === 'loading')window.addEventListener('DOMContentLoaded',initFaultLocatorModule);
 else initFaultLocatorModule();
-})();
+}
+})(typeof window !== 'undefined'?window:globalThis);

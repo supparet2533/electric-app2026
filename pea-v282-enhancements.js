@@ -2195,7 +2195,7 @@ drawRankSection('2. Top 5 พื้นที่ / โซนที่เกิด
 drawRankSection('3. Top 5 ลักษณะอาการที่ได้รับแจ้งสูงสุด',snap.topIssues,1118,'#4f46e5');
 ctx.fillStyle = '#64748b';
 ctx.font = '17px Prompt, Sarabun, sans-serif';
-ctx.fillText('สร้างโดยระบบ PEA Smart Grid Tools v294 — พร้อมแชร์เข้ากลุ่ม LINE ผู้บริหารและหัวหน้าแผนกได้ทันที',56,1484);
+ctx.fillText('สร้างโดยระบบ PEA Smart Grid Tools v295 — พร้อมแชร์เข้ากลุ่ม LINE ผู้บริหารและหัวหน้าแผนกได้ทันที',56,1484);
 return canvas;
 };
 window.exportPeaExecutiveInfographicPng = function(){
@@ -3666,6 +3666,162 @@ document.addEventListener('DOMContentLoaded',bootAll);
 bootAll();
 }
 }
+function parseCircuitPinDateMs(rawVal){
+if(!rawVal || rawVal === true)return 0;
+if(typeof rawVal === 'number')return Number.isFinite(rawVal)?rawVal:0;
+const s = String(rawVal).trim();
+if(!s || s === '-')return 0;
+const th = s.match(/^(\d{1,2})[\/\-](\d{1,2})[\/\-](\d{4}|\d{2})(?!\d)(?:[,\s|\-]+(?:เวลา\s*)?(\d{1,2})[:.](\d{1,2})(?:[:.](\d{1,2}))?)?/);
+if(th){
+let d = parseInt(th[1],10)|| 1,m = parseInt(th[2],10)|| 1,yr = parseInt(th[3],10)|| 2569;
+if(m > 12 && d <= 12){const tmp = d;d = m;m = tmp;}
+if(yr < 100)yr +=(yr >= 45?1957:2000);
+else if(yr > 2400)yr -= 543;
+const ms = Date.UTC(yr,m - 1,d,parseInt(th[4]|| '0',10),parseInt(th[5]|| '0',10),parseInt(th[6]|| '0',10))-(7 * 3600 * 1000);
+if(Number.isFinite(ms)&& ms > 0)return ms;
+}
+const t = Date.parse(s);
+return Number.isFinite(t)?t:0;
+}
+function buildCbRcCircuitDropdownModel(rawPins,opts ={}){
+const list = Array.isArray(rawPins)?rawPins:[];
+const delMap =(opts && typeof opts.delMap === 'object' && opts.delMap)?opts.delMap:{};
+const ramDelMap =(opts && typeof opts.ramDelMap === 'object' && opts.ramDelMap)?opts.ramDelMap:{};
+const normFn = typeof opts.normGrpFn === 'function'
+?opts.normGrpFn
+:(g)=> normalizeCleanBranchGroupName(g,'');
+const isAdmin = Boolean(opts.isAdmin);
+const adminSelGrp = isAdmin?normFn(opts.adminSelectedGroup || ''):'';
+const myGrp = normFn(opts.userGroup || 'กฟส.บึง')|| 'กฟส.บึง';
+const isGlobalAdminView = Boolean(isAdmin && !adminSelGrp);
+const system = String(opts.system || '').trim();
+const cleanPreserve = String(opts.preserveValue || '').trim();
+const byNameKey = new Map();
+list.forEach((p)=>{
+if(!p || typeof p !== 'object' || !p.id)return;
+const rawName = String(p.name || '').trim();
+if(!rawName)return;
+if(p.lat !== undefined || p.lon !== undefined){
+const la = parseFloat(p.lat),lo = parseFloat(p.lon);
+if(!Number.isFinite(la)|| !Number.isFinite(lo))return;
+}
+const delIso = delMap[p.id]??ramDelMap[p.id];
+if(delIso){
+if(delIso === true)return;
+const delMs = parseCircuitPinDateMs(delIso);
+const pinMs = parseCircuitPinDateMs(p.updatedAt);
+if(delMs <= 0 || pinMs <= delMs)return;
+}
+const pGrp = normFn(p.ownerGroup || 'กฟส.บึง')|| 'กฟส.บึง';
+if(isAdmin){
+if(adminSelGrp && pGrp !== adminSelGrp)return;
+}else if(pGrp !== myGrp){
+return;
+}
+const eqT = String(p.scadaNode?.t || '').trim().toUpperCase();
+const isCb = eqT === 'CB' ||(eqT !== 'RC' && /\(\s*CB\b/i.test(rawName));
+const isRc = !isCb &&(eqT === 'RC' || /\(\s*RC\b/i.test(rawName));
+if(!isCb && !isRc)return;
+const equipType = isCb?'CB':'RC';
+const fd = String(p.scadaNode?.fd || '').trim();
+const wiredScore =(Array.isArray(p.scadaLines)&& p.scadaLines.length > 0?4:0)+(fd?2:0)+(equipType === 'CB'?1:0);
+const updMs = parseCircuitPinDateMs(p.updatedAt);
+const dedupKey = rawName.toLowerCase();
+const prev = byNameKey.get(dedupKey);
+if(!prev){
+byNameKey.set(dedupKey,{
+name:rawName,
+equipType,
+fd,
+groups:[pGrp],
+wiredScore,
+updMs,
+pinId:p.id
+});
+}else{
+if(!prev.groups.includes(pGrp))prev.groups.push(pGrp);
+if(wiredScore > prev.wiredScore ||(wiredScore === prev.wiredScore && updMs > prev.updMs)){
+prev.name = rawName;
+prev.equipType = equipType;
+if(fd)prev.fd = fd;
+prev.wiredScore = wiredScore;
+prev.updMs = updMs;
+prev.pinId = p.id;
+}else if(!prev.fd && fd){
+prev.fd = fd;
+}
+}
+});
+const cbItems =[],rcItems =[];
+byNameKey.forEach((entry)=>{
+const fdClean = String(entry.fd || '').trim();
+const showFd = Boolean(fdClean && fdClean.toUpperCase()!== entry.name.toUpperCase()&& !/^[-–—]+$/.test(fdClean));
+const fdSuffix = showFd?` (${fdClean})`:'';
+const grpSuffix = isGlobalAdminView && entry.groups.length > 0?` [${entry.groups.join(', ')}]`:'';
+const opt ={
+value:entry.name,
+label:`■ ${entry.name}${fdSuffix}${grpSuffix}`,
+equipType:entry.equipType,
+fd:fdClean,
+ownerGroup:entry.groups[0]|| myGrp,
+pinId:entry.pinId
+};
+if(entry.equipType === 'CB')cbItems.push(opt);
+else rcItems.push(opt);
+});
+const sortNaturally =(a,b)=> a.value.localeCompare(b.value,'th',{numeric:true,sensitivity:'base'});
+cbItems.sort(sortNaturally);
+rcItems.sort(sortNaturally);
+const groups =[];
+if(cbItems.length > 0){
+groups.push({key:'CB',label:'■ เบรกเกอร์สถานีต้นทาง (CB)',options:cbItems});
+}
+if(rcItems.length > 0){
+groups.push({key:'RC',label:'■ รีคลอสเซอร์ต้นทาง/กลางสาย (RC)',options:rcItems});
+}
+const prefix = system === '115kV'?'LINE ':'F';
+const stdOpts =[];
+for(let i = 1;i <= 15;i++){
+stdOpts.push({value:`${prefix}${i}`,label:`${prefix}${i}`,equipType:'STD'});
+}
+groups.push({
+key:'STD',
+label:system === '115kV'?'⚡ สายส่งมาตรฐาน 115kV (LINE 1–15)':'⚡ วงจรมาตรฐาน (F1–F15)',
+options:stdOpts
+});
+let selectedValue = '';
+if(cleanPreserve && cleanPreserve !== '-'){
+let matchedOptVal = '';
+for(const g of groups){
+const exact = g.options.find((o)=> o.value === cleanPreserve);
+if(exact){matchedOptVal = exact.value;break;}
+const ci = g.options.find((o)=> o.value.toLowerCase()=== cleanPreserve.toLowerCase());
+if(ci && !matchedOptVal)matchedOptVal = ci.value;
+}
+if(matchedOptVal){
+selectedValue = matchedOptVal;
+}else{
+groups.unshift({
+key:'CUSTOM',
+label:'📌 วงจรที่ระบุไว้เดิม',
+options:[{value:cleanPreserve,label:`📌 ${cleanPreserve}`,equipType:'CUSTOM'}]
+});
+selectedValue = cleanPreserve;
+}
+}
+const totalEquipCount = cbItems.length + rcItems.length;
+const placeholder = totalEquipCount > 0
+?`-- เลือกวงจร CB / RC (${totalEquipCount} อุปกรณ์) --`
+:'-- กรุณาเลือกวงจร --';
+return{
+placeholder,
+groups,
+cbCount:cbItems.length,
+rcCount:rcItems.length,
+totalEquipCount,
+selectedValue
+};
+}
 initBrowserEnhancements();
 return{
 OFFLINE_QUEUE_STORAGE_KEY,
@@ -3690,6 +3846,7 @@ normalizeCleanBranchGroupName,
 buildPmPlanFromTxLoadRecord,
 evaluateSheetsQuotaBannerState,
 resolveNightThemeState,
-canShowTechSecurityAuditButton
+canShowTechSecurityAuditButton,
+buildCbRcCircuitDropdownModel
 };
 });

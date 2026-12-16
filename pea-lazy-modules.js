@@ -2,7 +2,7 @@
 'use strict';
 const pathLower = String(window.location?.pathname || '').toLowerCase();
 if(/(?:outage-map|meter-form|tx-load-form)\.html$/i.test(pathLower))return;
-const ASSET_VER = 'v=294';
+const ASSET_VER = 'v=295';
 const PM_CALENDAR_SCRIPT_URL = `pm-calendar.js?${ASSET_VER}`;
 const GROUP_CALL_SCRIPT_URL = `pea-group-call.js?${ASSET_VER}`;
 const APPS_SCRIPT_STUDIO_URL = `apps-script-sync.js?${ASSET_VER}`;
@@ -562,7 +562,8 @@ if(hasDeferredScadaSuite){
 ['openScadaFaultLocatorPanel',true],
 ['runScadaFaultLocatorSearch',true],
 ['clearQuickFaultLocatorFromMainForm',false],
-['syncMainFormFaultCurrentsToQuickBar',false]
+['syncMainFormFaultCurrentsToQuickBar',false],
+['onQuickFaultKmBarInput',false]
 ].forEach(([fnName,hint])=>{
 if(typeof window[fnName]!== 'function'){
 window[fnName]= createGenericLazyStub(ensureIndexFaultLocatorLoaded,fnName,'__isPeaFaultLazyStub',hint);
@@ -928,9 +929,22 @@ const bar = document.createElement('div');
 bar.id = 'tab1FaultLocatorQuickBox';
 bar.className = 'mx-2 mt-2 px-2.5 py-2 rounded-xl bg-gradient-to-r from-emerald-50 via-slate-50 to-rose-50 border border-emerald-200/80 flex flex-wrap items-center justify-between gap-2';
 bar.innerHTML =
-'<div id="tab1QuickFaultPhaseSummary" class="text-[11px] font-medium text-slate-600 min-w-0 truncate">🌿 กรอกกระแส A, B, C, G + โชว์เฟส เพื่อชี้จุดและตัดกิ่งสายแยกคนละเฟสบนผัง SCADA</div>' +
-'<button type="button" id="btnTab1LocateFaultOnScada" onclick="triggerFaultLocatorFromMainForm()" class="shrink-0 bg-rose-600 hover:bg-rose-700 text-white px-3 py-1.5 rounded-lg text-[11px] font-extrabold shadow-sm transition whitespace-nowrap">🎯 ชี้จุดฟอลต์บนผัง SCADA</button>';
+'<div id="tab1QuickFaultPhaseSummary" class="text-[11px] font-medium text-slate-600 min-w-0 flex-1 truncate">🌿 กรอกกระแส A, B, C, G หรือระยะสาย (กม.) เพื่อชี้จุดฟอลต์จากวงจร CB/RC บนผัง SCADA</div>' +
+'<div class="flex items-center gap-1.5 shrink-0 flex-wrap">' +
+'<input type="number" id="tab1QuickFaultKmInput" step="0.01" min="0" inputmode="decimal" aria-label="ระยะสายหาฟอลต์ (กม.)" placeholder="📏 ระยะสาย (กม.)" oninput="onQuickFaultKmBarInput(this.value);syncMainFormFaultCurrentsToQuickBar();" class="w-28 px-2 py-1 text-[11px] font-semibold bg-white border border-emerald-300 rounded-lg text-slate-700 focus:outline-none focus:ring-2 focus:ring-emerald-500">' +
+'<button type="button" id="btnTab1LocateFaultOnScada" onclick="triggerFaultLocatorFromMainForm()" class="shrink-0 bg-rose-600 hover:bg-rose-700 text-white px-3 py-1.5 rounded-lg text-[11px] font-extrabold shadow-sm transition whitespace-nowrap">🎯 ชี้จุดฟอลต์บนผัง SCADA</button>' +
+'</div>';
 currBox.appendChild(bar);
+}
+const distZoneBox = document.getElementById('distanceZoneField');
+if(distZoneBox && !document.getElementById('tab1FaultLocator115QuickBox')){
+const bar115 = document.createElement('div');
+bar115.id = 'tab1FaultLocator115QuickBox';
+bar115.className = 'mx-2 mt-2 px-2.5 py-2 rounded-xl bg-gradient-to-r from-emerald-50 via-slate-50 to-rose-50 border border-emerald-200/80 flex flex-wrap items-center justify-between gap-2';
+bar115.innerHTML =
+'<div class="text-[11px] font-medium text-slate-600 min-w-0 flex-1 truncate">📏 ใช้ระยะทาง (km) ด้านบนชี้จุดฟอลต์ตามแนวสายของวงจรที่เลือกบนผัง SCADA</div>' +
+'<button type="button" id="btnTab1LocateFault115OnScada" onclick="triggerFaultLocatorFromMainForm()" class="shrink-0 bg-rose-600 hover:bg-rose-700 text-white px-3 py-1.5 rounded-lg text-[11px] font-extrabold shadow-sm transition whitespace-nowrap">🎯 ชี้จุดฟอลต์บนผัง SCADA</button>';
+distZoneBox.appendChild(bar115);
 }
 }
 }

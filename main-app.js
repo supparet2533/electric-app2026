@@ -986,6 +986,7 @@ if(typeof injectCloudManagerHeaderButton === 'function')injectCloudManagerHeader
 if(typeof injectMonthlyResetHeaderButton === 'function')injectMonthlyResetHeaderButton();
 if(typeof injectAdminBranchScopeBar === 'function')injectAdminBranchScopeBar();
 if(typeof checkAndRenderMonthlyResetBanner === 'function')checkAndRenderMonthlyResetBanner();
+if(typeof updateCircuitDropdown === 'function')updateCircuitDropdown({preserveValue:true});
 }
 async function handleLogin(){
 const userInput = document.getElementById('loginUsername');
@@ -1154,6 +1155,7 @@ if(typeof loadOutageHistory === 'function')loadOutageHistory();
 if(typeof loadFaultHistory === 'function')loadFaultHistory();
 if(typeof autoFillJobNo === 'function')autoFillJobNo(true);
 if(typeof checkAndRenderMonthlyResetBanner === 'function')checkAndRenderMonthlyResetBanner();
+if(typeof updateCircuitDropdown === 'function')updateCircuitDropdown({preserveValue:true});
 if(typeof pullFieldReportsFromCloud === 'function')pullFieldReportsFromCloud(true);
 showToast(clean?`🏢 สลับมุมมองแอดมินเป็นสาขา: ${clean}`:'👑 แสดงข้อมูลรวมทุกสาขา (Admin)');
 }
@@ -3753,16 +3755,150 @@ timeEl.value = tStr;
 isTimeManuallyEdited = false;
 if(showMsg)showToast(`⏰ อัปเดตเวลาปัจจุบัน (${tStr}) แล้ว`);
 }
-function updateCircuitDropdown(){
+function buildMainCircuitDropdownModelFallback(rawPins,opts ={}){
+if(window.PeaV282Core && typeof window.PeaV282Core.buildCbRcCircuitDropdownModel === 'function'){
+return window.PeaV282Core.buildCbRcCircuitDropdownModel(rawPins,opts);
+}
+const list = Array.isArray(rawPins)?rawPins:[];
+const delMap =(opts && typeof opts.delMap === 'object' && opts.delMap)?opts.delMap:{};
+const ramDelMap =(opts && typeof opts.ramDelMap === 'object' && opts.ramDelMap)?opts.ramDelMap:{};
+const isAdmin = Boolean(opts.isAdmin);
+const adminSelGrp = isAdmin?normGrp(opts.adminSelectedGroup || ''):'';
+const myGrp = normGrp(opts.userGroup || 'กฟส.บึง')|| 'กฟส.บึง';
+const isGlobalAdminView = Boolean(isAdmin && !adminSelGrp);
+const system = String(opts.system || '').trim();
+const cleanPreserve = String(opts.preserveValue || '').trim();
+const byNameKey = new Map();
+list.forEach((p)=>{
+if(!p || typeof p !== 'object' || !p.id)return;
+const rawName = String(p.name || '').trim();
+if(!rawName)return;
+if(p.lat !== undefined || p.lon !== undefined){
+const la = parseFloat(p.lat),lo = parseFloat(p.lon);
+if(!Number.isFinite(la)|| !Number.isFinite(lo))return;
+}
+const delIso = delMap[p.id]??ramDelMap[p.id];
+if(delIso){
+if(delIso === true)return;
+const delMs = parseMainDateMs(delIso),pinMs = parseMainDateMs(p.updatedAt);
+if(delMs <= 0 || pinMs <= delMs)return;
+}
+const pGrp = normGrp(p.ownerGroup || 'กฟส.บึง')|| 'กฟส.บึง';
+if(isAdmin){if(adminSelGrp && pGrp !== adminSelGrp)return;}
+else if(pGrp !== myGrp)return;
+const eqT = String(p.scadaNode?.t || '').trim().toUpperCase();
+const isCb = eqT === 'CB' ||(eqT !== 'RC' && /\(\s*CB\b/i.test(rawName));
+const isRc = !isCb &&(eqT === 'RC' || /\(\s*RC\b/i.test(rawName));
+if(!isCb && !isRc)return;
+const equipType = isCb?'CB':'RC';
+const fd = String(p.scadaNode?.fd || '').trim();
+const wiredScore =(Array.isArray(p.scadaLines)&& p.scadaLines.length > 0?4:0)+(fd?2:0)+(equipType === 'CB'?1:0);
+const updMs = parseMainDateMs(p.updatedAt);
+const dedupKey = rawName.toLowerCase();
+const prev = byNameKey.get(dedupKey);
+if(!prev){
+byNameKey.set(dedupKey,{name:rawName,equipType,fd,groups:[pGrp],wiredScore,updMs});
+}else{
+if(!prev.groups.includes(pGrp))prev.groups.push(pGrp);
+if(wiredScore > prev.wiredScore ||(wiredScore === prev.wiredScore && updMs > prev.updMs)){
+prev.name = rawName;prev.equipType = equipType;if(fd)prev.fd = fd;prev.wiredScore = wiredScore;prev.updMs = updMs;
+}else if(!prev.fd && fd)prev.fd = fd;
+}
+});
+const cbItems =[],rcItems =[];
+byNameKey.forEach((entry)=>{
+const fdClean = String(entry.fd || '').trim();
+const showFd = Boolean(fdClean && fdClean.toUpperCase()!== entry.name.toUpperCase()&& !/^[-–—]+$/.test(fdClean));
+const opt ={
+value:entry.name,
+label:`■ ${entry.name}${showFd?` (${fdClean})`:''}${isGlobalAdminView && entry.groups.length?` [${entry.groups.join(', ')}]`:''}`,
+equipType:entry.equipType
+};
+if(entry.equipType === 'CB')cbItems.push(opt);
+else rcItems.push(opt);
+});
+const sortNat =(a,b)=> a.value.localeCompare(b.value,'th',{numeric:true,sensitivity:'base'});
+cbItems.sort(sortNat);rcItems.sort(sortNat);
+const groups =[];
+if(cbItems.length)groups.push({key:'CB',label:'■ เบรกเกอร์สถานีต้นทาง (CB)',options:cbItems});
+if(rcItems.length)groups.push({key:'RC',label:'■ รีคลอสเซอร์ต้นทาง/กลางสาย (RC)',options:rcItems});
+const prefix = system === '115kV'?'LINE ':'F';
+const stdOpts =[];
+for(let i = 1;i <= 15;i++)stdOpts.push({value:`${prefix}${i}`,label:`${prefix}${i}`,equipType:'STD'});
+groups.push({key:'STD',label:system === '115kV'?'⚡ สายส่งมาตรฐาน 115kV (LINE 1–15)':'⚡ วงจรมาตรฐาน (F1–F15)',options:stdOpts});
+let selectedValue = '';
+if(cleanPreserve && cleanPreserve !== '-'){
+let matched = '';
+for(const g of groups){
+const ex = g.options.find((o)=> o.value === cleanPreserve)|| g.options.find((o)=> o.value.toLowerCase()=== cleanPreserve.toLowerCase());
+if(ex){matched = ex.value;break;}
+}
+if(matched)selectedValue = matched;
+else{
+groups.unshift({key:'CUSTOM',label:'📌 วงจรที่ระบุไว้เดิม',options:[{value:cleanPreserve,label:`📌 ${cleanPreserve}`,equipType:'CUSTOM'}]});
+selectedValue = cleanPreserve;
+}
+}
+const totalEquipCount = cbItems.length + rcItems.length;
+return{
+placeholder:totalEquipCount > 0?`-- เลือกวงจร CB / RC (${totalEquipCount} อุปกรณ์) --`:'-- กรุณาเลือกวงจร --',
+groups,
+cbCount:cbItems.length,
+rcCount:rcItems.length,
+totalEquipCount,
+selectedValue
+};
+}
+function updateCircuitDropdown(opts ={}){
 const system = document.getElementById('systemSelect')?.value || '';
 const circuitSelect = document.getElementById('circuitSelect');
 if(!circuitSelect)return;
-circuitSelect.innerHTML = '<option value="" disabled selected hidden>-- กรุณาเลือกวงจร --</option>';
-const prefix = system === '115kV'?'LINE ':'F';
-for(let i = 1;i <= 15;i++){
+const explicitVal = typeof opts === 'string'?opts:(opts && typeof opts === 'object' && opts.targetValue !== undefined?opts.targetValue:undefined);
+const shouldReset = Boolean(opts && typeof opts === 'object' && opts.resetValue === true);
+const prevSelected = shouldReset?'':(explicitVal !== undefined?String(explicitVal || '').trim():String(circuitSelect.value || '').trim());
+let rawPins =[],delMap ={};
+try{rawPins = JSON.parse(Core.rawStorageGet('elec_labeled_places_list')|| '[]');}catch(e){}
+try{delMap = JSON.parse(Core.rawStorageGet('elec_deleted_labeled_places_map')|| '{}');}catch(e){}
+const adminMode = isCurrentUserAdmin();
+const adminSelGrp = adminMode?normGrp(Core.rawStorageGet('elec_app_current_group')|| ''):'';
+const myGrp = normGrp(getCurrentUserGroup()|| 'กฟส.บึง')|| 'กฟส.บึง';
+const allowCustomPreserve = Boolean(explicitVal !== undefined ||(opts && typeof opts === 'object' && opts.preserveCustom === true));
+const model = buildMainCircuitDropdownModelFallback(rawPins,{
+delMap,
+ramDelMap:Core.ramIndex?.delPinsObj ||{},
+isAdmin:adminMode,
+adminSelectedGroup:adminSelGrp,
+userGroup:myGrp,
+system,
+preserveValue:prevSelected,
+normGrpFn:(g)=> normGrp(g || '')
+});
+const frag = document.createDocumentFragment();
+const phOpt = document.createElement('option');
+phOpt.value = '';
+phOpt.disabled = true;
+phOpt.hidden = true;
+if(!model.selectedValue)phOpt.selected = true;
+phOpt.textContent = model.placeholder;
+frag.appendChild(phOpt);
+model.groups.forEach((grp)=>{
+if(grp.key === 'CUSTOM' && !allowCustomPreserve)return;
+const og = document.createElement('optgroup');
+og.label = grp.label;
+grp.options.forEach((item)=>{
 const opt = document.createElement('option');
-opt.value = `${prefix}${i}`;opt.textContent = `${prefix}${i}`;
-circuitSelect.appendChild(opt);
+opt.value = item.value;
+opt.textContent = item.label;
+og.appendChild(opt);
+});
+frag.appendChild(og);
+});
+circuitSelect.innerHTML = '';
+circuitSelect.appendChild(frag);
+if(model.selectedValue && Array.from(circuitSelect.options).some((o)=> o.value === model.selectedValue)){
+circuitSelect.value = model.selectedValue;
+}else{
+circuitSelect.value = '';
 }
 const is115 =(system === '115kV');
 document.getElementById('distanceZoneField')?.classList.toggle('hidden',!is115);
@@ -3930,9 +4066,10 @@ try{
 const d = JSON.parse(saved);
 setTimeInputToNow(false);
 if(!(d.systemSelect || d.circuitSelect || d.stationValue || d.causeSelect || d.deviceInput || d.reporterInput || d.gpsInput))return;
-if(d.systemSelect){document.getElementById('systemSelect').value = d.systemSelect;updateCircuitDropdown();}
+if(d.systemSelect)document.getElementById('systemSelect').value = d.systemSelect;
+updateCircuitDropdown({targetValue:d.circuitSelect || '',preserveCustom:true});
 if(d.stationValue)selectStation(d.stationValue);
-['circuitSelect','causeSelect','countSelect','tlSelect','phaseSelect','currA','currB','currC','currG','distanceInput','zoneInput','tambonSelect','weatherSelect','presentCurrInput','deviceInput','disconnectDeviceInput','powerUpToDeviceInput','powerUpTimeInput','reporterInput','gpsInput'].forEach(k =>{
+['causeSelect','countSelect','tlSelect','phaseSelect','currA','currB','currC','currG','distanceInput','zoneInput','tambonSelect','weatherSelect','presentCurrInput','deviceInput','disconnectDeviceInput','powerUpToDeviceInput','powerUpTimeInput','reporterInput','gpsInput'].forEach(k =>{
 if(d[k]!== undefined && document.getElementById(k))document.getElementById(k).value = d[k];
 });
 if(d.gpsInput)updateMapPreviewTab1(extractCoordsFromInput(d.gpsInput));
@@ -3991,7 +4128,7 @@ const stDisp = document.getElementById('stationTypeDisplay');
 if(stDisp){stDisp.textContent = '-- กรุณาเลือกสถานี --';stDisp.classList.add('text-slate-400');stDisp.classList.remove('text-slate-800');}
 const wSel = document.getElementById('weatherSelect');
 if(wSel){wSel.value = '';wSel.className = 'w-full px-2 py-2 border border-slate-300 rounded-lg focus:ring-2 focus:ring-blue-500 bg-white text-slate-700 text-sm transition-colors truncate';}
-updateCircuitDropdown();
+updateCircuitDropdown({resetValue:true});
 setTimeInputToNow(false);
 updateMapPreviewTab1(null);
 if(typeof checkAndRenderFormScadaWarnings === 'function')checkAndRenderFormScadaWarnings();
@@ -4550,8 +4687,8 @@ if(!item)return;
 setEditingFaultId(ts);
 const cl = v =>(v && v !== '-')?v:'';
 document.getElementById('timeInput').value = cl(item.time);isTimeManuallyEdited = true;
-document.getElementById('systemSelect').value = cl(item.system);updateCircuitDropdown();
-document.getElementById('circuitSelect').value = cl(item.circuit);
+document.getElementById('systemSelect').value = cl(item.system);
+updateCircuitDropdown({targetValue:cl(item.circuit),preserveCustom:true});
 if(cl(item.station))selectStation(cl(item.station));
 ['causeSelect','countSelect','phaseSelect','currA','currB','currC','currG','distanceInput','zoneInput','presentCurrInput','deviceInput','disconnectDeviceInput','reporterInput','gpsInput'].forEach(id =>{
 const mapK ={causeSelect:'cause',countSelect:'count',phaseSelect:'phase',distanceInput:'distance',zoneInput:'zone',presentCurrInput:'presentCurr',deviceInput:'device',disconnectDeviceInput:'disconnectDevice',reporterInput:'reporter',gpsInput:'gps'}[id]|| id;
@@ -6362,6 +6499,7 @@ hydratedMissingPin = true;
 if(hydratedMissingPin){
 Core.rawStorageSet('elec_labeled_places_list',JSON.stringify(Array.from(pMap.values())));
 Core.refreshRamPinsIndex?.();
+syncScadaPinsIntoAutocomplete();
 }
 }
 const scopedClosedReg ={};
@@ -7140,16 +7278,29 @@ hdr.insertBefore(btn,hdr.querySelector('button[onclick="openBackupModal()"]'));
 const ok = canCurrentUserEditScada();btn.classList.toggle('hidden',!ok);btn.classList.toggle('flex',ok);
 }
 function getVisibleScadaPinsInMain(){
-const myGrp = normGrp(getCurrentUserGroup()|| 'กฟส.บึง'),delMap = JSON.parse(Core.rawStorageGet('elec_deleted_labeled_places_map')|| '{}');
+const myGrp = normGrp(getCurrentUserGroup()|| 'กฟส.บึง')|| 'กฟส.บึง';
+let delMap ={},rawList =[];
+try{delMap = JSON.parse(Core.rawStorageGet('elec_deleted_labeled_places_map')|| '{}');}catch(e){}
+try{rawList = JSON.parse(Core.rawStorageGet('elec_labeled_places_list')|| '[]');}catch(e){}
 const adminSelGrp = isCurrentUserAdmin()?normGrp(Core.rawStorageGet('elec_app_current_group')|| ''):'';
-return JSON.parse(Core.rawStorageGet('elec_labeled_places_list')|| '[]').filter(p =>{
-if(!p?.id || delMap[p.id])return false;
-const pGrp = normGrp(p.ownerGroup || 'กฟส.บึง');
+return(Array.isArray(rawList)?rawList:[]).filter(p =>{
+if(!p?.id || isNaN(parseFloat(p.lat))|| isNaN(parseFloat(p.lon)))return false;
+const delIso = delMap[p.id]??Core.ramIndex?.delPinsObj?.[p.id];
+if(delIso){
+if(delIso === true)return false;
+const delMs = parseMainDateMs(delIso),pinMs = parseMainDateMs(p.updatedAt);
+if(delMs <= 0 || pinMs <= delMs)return false;
+}
+const pGrp = normGrp(p.ownerGroup || 'กฟส.บึง')|| 'กฟส.บึง';
 if(isCurrentUserAdmin())return !adminSelGrp || pGrp === adminSelGrp;
 return pGrp === myGrp;
 });
 }
-function syncScadaPinsIntoAutocomplete(){const pins = getVisibleScadaPinsInMain();if(pins.length)saveEquipmentHistory(pins.map(p => `${p.name}${p.scadaNode?.id?` (ID ${p.scadaNode.id})`:''}`));}
+function syncScadaPinsIntoAutocomplete(){
+const pins = getVisibleScadaPinsInMain();
+if(pins.length)saveEquipmentHistory(pins.map(p => `${p.name}${p.scadaNode?.id?` (ID ${p.scadaNode.id})`:''}`));
+updateCircuitDropdown({preserveCustom:true});
+}
 function resolveScadaPinForFormWarning(rawVal,pins){
 const raw = String(rawVal || '').trim();
 if(!raw || raw === '-' || !Array.isArray(pins)|| pins.length === 0)return null;
@@ -7241,9 +7392,8 @@ let lat = parseFloat(cols[1]),lon = parseFloat(cols[2]);if(!code || isNaN(lat)||
 if(lat > 90 && lon < 90){const t = lat;lat = lon;lon = t;}
 let eqT =(cols[3]|| '').toUpperCase().trim();
 if(!['PIN','TAP','TR','VS','VSC','S','DF','RC','CB','VB','GEN'].includes(eqT)){
-eqT = /\bCB\b|^CB|RC/i.test(code)?'RC':(/VB/i.test(code)?'VB':(/DF|FCO/i.test(code)?'DF':(/\bTR\b|หม้อแปลง/i.test(code)?'TR':(/VS-?\d+/i.test(code)?'VS':(/S-?\d+/i.test(code)?'S':'VS')))));
+eqT = /\bCB\b|^CB/i.test(code)?'CB':(/RC/i.test(code)?'RC':(/VB/i.test(code)?'VB':(/DF|FCO/i.test(code)?'DF':(/\bTR\b|หม้อแปลง/i.test(code)?'TR':(/VS-?\d+/i.test(code)?'VS':(/S-?\d+/i.test(code)?'S':'VS'))))));
 }
-if(eqT === 'CB')eqT = 'RC';
 const scId =(cols[4]|| '').replace(/^ID\s*/i,'').trim(),fd =(cols[5]|| '').toUpperCase().trim();
 const rawSt =(cols[6]|| 'C').trim();
 const st = /^(?:F|FAULT|TRIP|ทริป)/i.test(rawSt)?'F':(/^(?:O|OPEN|ปลด)/i.test(rawSt)?'O':'C');
@@ -7338,9 +7488,16 @@ if(keys.includes('elec_user_accounts')|| keys.includes('elec_app_current_role')|
 initUserAccounts();
 verifyActiveSessionRole();
 injectAdminBranchScopeBar();
+updateCircuitDropdown({preserveCustom:true});
 }
-if(keys.includes('elec_labeled_places_list')){syncScadaPinsIntoAutocomplete();checkAndRenderFormScadaWarnings();}
+if(keys.includes('elec_labeled_places_list')|| keys.includes('elec_deleted_labeled_places_map')){syncScadaPinsIntoAutocomplete();checkAndRenderFormScadaWarnings();}
 if(keys.includes('overdue_ca_list')|| keys.includes('elec_ca_overdue_list')){reloadOverdueCaFromStorage();renderCaModalList();checkCaOverdueEnhanced(true);}
+});
+window.addEventListener('storage',ev =>{
+if(ev?.key === 'elec_labeled_places_list' || ev?.key === 'elec_deleted_labeled_places_map'){
+syncScadaPinsIntoAutocomplete();
+checkAndRenderFormScadaWarnings();
+}
 });
 window.addEventListener('message',e =>{
 if(window.location.origin && window.location.origin !== 'null' && e.origin !== window.location.origin)return;
@@ -7441,6 +7598,12 @@ initMainFormSortableIfReady();
 checkShiftTransition(true);restoreFaultDraft();restoreOutageDraft();
 switchTab(Core.rawStorageGet('last_active_tab')|| 'tab1');
 loadFaultHistory();loadOutageHistory();autoFillJobNo(false);syncScadaPinsIntoAutocomplete();
+if(window.PeaIdbStore?.ready && typeof window.PeaIdbStore.ready.then === 'function'){
+window.PeaIdbStore.ready.then(()=>{
+syncScadaPinsIntoAutocomplete();
+checkAndRenderFormScadaWarnings();
+}).catch(()=>{});
+}
 pullFieldReportsFromCloud(true);
 const rawPkt = Core.rawStorageGet('elec_scada_form_bridge_pkt');
 if(rawPkt){localStorage.removeItem('elec_scada_form_bridge_pkt');try{const p = JSON.parse(rawPkt);if(Date.now()- Number(p.ts || 0)< 120000)handleIncomingScadaFormFill(p);}catch(e){}}
