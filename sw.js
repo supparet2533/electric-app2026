@@ -1,4 +1,4 @@
-const CACHE_NAME = 'pea-smart-tools-v291';
+const CACHE_NAME = 'pea-smart-tools-v292';
 const TILE_CACHE_NAME = 'pea-map-tiles-v2';
 const FONT_CACHE_NAME = 'pea-fonts-v1';
 const MAX_TILE_CACHE_ENTRIES = 3000;
@@ -19,7 +19,6 @@ const CORE_SHELL_ASSETS =[
 './shared-core.js',
 './node-balancer.js',
 './main-app.js',
-'./duty-roster.js',
 './tech-materials.js',
 './tech-jobs.js',
 './pea-lazy-modules.js',
@@ -36,6 +35,7 @@ const CORE_SHELL_ASSETS =[
 'https://cdn.jsdelivr.net/npm/sortablejs@1.15.6/Sortable.min.js'
 ];
 const DEFERRED_FIELD_ASSETS =[
+'./duty-roster.js',
 './scada-phase-filter.js',
 './scada-grid-ops-core.js',
 './scada-engine.js',
@@ -91,7 +91,6 @@ const REQUIRED_LOCAL_SHELL = new Set([
 './shared-core.js',
 './node-balancer.js',
 './main-app.js',
-'./duty-roster.js',
 './tech-materials.js',
 './tech-jobs.js',
 './pea-lazy-modules.js',

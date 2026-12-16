@@ -2122,7 +2122,7 @@ drawRankSection('2. Top 5 พื้นที่ / โซนที่เกิด
 drawRankSection('3. Top 5 ลักษณะอาการที่ได้รับแจ้งสูงสุด',snap.topIssues,1118,'#4f46e5');
 ctx.fillStyle = '#64748b';
 ctx.font = '17px Prompt, Sarabun, sans-serif';
-ctx.fillText('สร้างโดยระบบ PEA Smart Grid Tools v291 — พร้อมแชร์เข้ากลุ่ม LINE ผู้บริหารและหัวหน้าแผนกได้ทันที',56,1484);
+ctx.fillText('สร้างโดยระบบ PEA Smart Grid Tools v292 — พร้อมแชร์เข้ากลุ่ม LINE ผู้บริหารและหัวหน้าแผนกได้ทันที',56,1484);
 return canvas;
 };
 window.exportPeaExecutiveInfographicPng = function(){
@@ -2185,7 +2185,7 @@ window.refreshPeaDriveBackupsList();
 statusBox.textContent = `⚠️ ${data?.message || 'ไม่สามารถสำรองข้อมูลลง Google Drive ได้ (ต้องใช้สิทธิ์ Admin และอัปเดต Code.gs ล่าสุด)'}`;
 }
 }catch(err){
-if(statusBox)statusBox.textContent = '⚠️ เชื่อมต่อ Google Apps Script ไม่สำเร็จ กรุณาตรวจสอบอินเทอร์เน็ตหรืออัปเดต Code.gs v291';
+if(statusBox)statusBox.textContent = '⚠️ เชื่อมต่อ Google Apps Script ไม่สำเร็จ กรุณาตรวจสอบอินเทอร์เน็ตหรืออัปเดต Code.gs v292';
 }
 };
 window.enablePeaWeeklyDriveBackupSchedule = async function(){
@@ -2494,10 +2494,54 @@ return true;
 };
 let activeSecurityTab = 'audit';
 let activeAuditCatFilter = 'all';
+let activePrivMqttScope = 'all';
+let isPrivMqttProbeBusy = false;
+function isCurrentPeaUserAdmin(){
+if(rawGet('elec_app_logged_in')!== 'true')return false;
+if(typeof window.PeaCore?.isCurrentUserAdmin === 'function' && window.PeaCore.isCurrentUserAdmin())return true;
+return String(rawGet('elec_app_current_role')|| '').split('::')[0].trim()=== 'admin';
+}
+function collectKnownPeaBranchesList(){
+const set = new Set(['กฟส.บึง']);
+const cur = normalizeCleanBranchGroupName((window.PeaCore?.getCurrentUserGroup?.())|| rawGet('elec_app_current_group')|| '');
+if(cur)set.add(cur);
+try{
+if(typeof window.getValidSystemGroupsSet === 'function'){
+window.getValidSystemGroupsSet().forEach((g)=>{
+const ng = normalizeCleanBranchGroupName(g);
+if(ng)set.add(ng);
+});
+}
+}catch(e){}
+try{
+const nodes = window.PeaCore?.readCachedGroupNodesMap?.()||{};
+Object.keys(nodes).forEach((g)=>{
+const ng = normalizeCleanBranchGroupName(g);
+if(ng)set.add(ng);
+});
+}catch(e){}
+try{
+const pins = JSON.parse(rawGet('elec_labeled_places_list')|| '[]');
+if(Array.isArray(pins)){
+pins.forEach((p)=>{
+const og = normalizeCleanBranchGroupName(p?.ownerGroup);
+if(og)set.add(og);
+});
+}
+}catch(e){}
+try{
+const store = window.PEA_SMART_GRID_CONFIG?.getPrivateMqttPolicyStore?.();
+Object.keys(store?.branches ||{}).forEach((b)=>{
+const nb = normalizeCleanBranchGroupName(b);
+if(nb)set.add(nb);
+});
+}catch(e){}
+return Array.from(set).filter(Boolean).sort((a,b)=> a.localeCompare(b,'th'));
+}
 function getAuditCategoryLabel(cat){
 if(cat === 'scada_ops')return 'สับ-ปลด / ผัง SCADA';
 if(cat === 'security_export')return 'อนุมัติส่งออกไฟล์';
-if(cat === 'security_denied')return 'รหัสส่งออกไม่ผ่าน';
+if(cat === 'security_denied')return 'ระงับความปลอดภัย';
 if(cat === 'job_ops')return 'ใบงาน / แผน PM';
 return 'ตั้งค่าระบบ';
 }
@@ -2515,13 +2559,13 @@ modal.innerHTML = `
                     <div class="px-4 py-3.5 bg-slate-900 text-white flex items-center justify-between gap-3 shrink-0">
                         <div>
                             <h3 id="peaEntSecModalTitle" class="text-sm font-bold text-white">🛡️ ความปลอดภัยองค์กร — Audit Trail &amp; Private MQTT</h3>
-                            <p class="text-[11px] text-slate-300 mt-0.5">บันทึกประวัติปฏิบัติการสำคัญ และตั้งค่าโบรกเกอร์ซิงค์ส่วนตัวของหน่วยงาน</p>
+                            <p id="peaEntSecModalSub" class="text-[11px] text-slate-300 mt-0.5">บันทึกประวัติปฏิบัติการสำคัญ และตั้งค่าโบรกเกอร์ซิงค์ส่วนตัวของหน่วยงาน</p>
                         </div>
                         <button type="button" onclick="window.closePeaEnterpriseSecurityModal()" aria-label="ปิดหน้าต่างความปลอดภัยองค์กร" class="w-8 h-8 rounded-xl bg-slate-800 hover:bg-slate-700 text-slate-200 font-bold text-base flex items-center justify-center">&times;</button>
                     </div>
-                    <div class="px-4 pt-3 pb-2 bg-slate-50 border-b border-slate-200 flex items-center gap-2 shrink-0">
+                    <div id="peaEntSecTabBar" class="px-4 pt-3 pb-2 bg-slate-50 border-b border-slate-200 flex flex-wrap items-center gap-2 shrink-0">
                         <button type="button" id="peaSecTabBtn-audit" onclick="window.switchPeaEnterpriseSecurityTab('audit')" class="px-3.5 py-1.5 rounded-xl text-xs font-bold whitespace-nowrap shrink-0 transition">📜 ประวัติ Audit Trail</button>
-                        <button type="button" id="peaSecTabBtn-mqtt" onclick="window.switchPeaEnterpriseSecurityTab('mqtt')" class="px-3.5 py-1.5 rounded-xl text-xs font-bold whitespace-nowrap shrink-0 transition">🔐 ตั้งค่า Private MQTT</button>
+                        <button type="button" id="peaSecTabBtn-mqtt" onclick="window.switchPeaEnterpriseSecurityTab('mqtt')" class="px-3.5 py-1.5 rounded-xl text-xs font-bold whitespace-nowrap shrink-0 transition">🔐 ตั้งค่า Private MQTT (Admin)</button>
                     </div>
                     <div id="peaSecPanel-audit" class="p-4 flex-1 overflow-y-auto space-y-3 text-xs">
                         <div class="flex flex-wrap items-center justify-between gap-2">
@@ -2540,10 +2584,31 @@ modal.innerHTML = `
                         <div id="peaAuditTrailListWrap" class="border border-slate-200 rounded-xl divide-y divide-slate-100 bg-white max-h-[48dvh] overflow-y-auto"></div>
                     </div>
                     <div id="peaSecPanel-mqtt" class="hidden p-4 flex-1 overflow-y-auto space-y-3.5 text-xs">
-                        <p class="text-slate-600 leading-relaxed">เมื่อเปิดใช้ Private MQTT ระบบจะเชื่อมต่อโบรกเกอร์ส่วนตัวของหน่วยงานเป็นลำดับแรก พร้อมจำกัดการส่งชื่อผู้ใช้และรหัสผ่านไว้เฉพาะ URL ของโบรกเกอร์ส่วนตัวเท่านั้น (ข้อมูลในท่อยังคงเข้ารหัส AES-256-GCM ปลายทางซ้อนอีกชั้น)</p>
-                        <label class="flex items-center gap-2.5 font-bold text-slate-800 cursor-pointer select-none">
+                        <p class="text-slate-600 leading-relaxed">ตั้งค่าเพียงครั้งเดียวโดยผู้ดูแลระบบ (Admin) เพื่อซิงค์บังคับใช้อัตโนมัติทุกเครื่องในขอบเขตที่เลือก ระบบจะทดสอบความสมบูรณ์ของการรับ-ส่งข้อมูลครบวงจรทุกครั้งก่อนสลับใช้งานจริง หากไม่สมบูรณ์จะคงค่าเดิมไว้โดยไม่ทำให้เครื่องในสนามหลุดจากระบบ</p>
+                        <div class="space-y-2">
+                            <span class="block font-bold text-slate-800">ขอบเขตการซิงค์บังคับใช้</span>
+                            <div class="inline-flex flex-wrap items-center gap-1 p-1 bg-slate-100 rounded-xl" role="group" aria-label="ขอบเขตการซิงค์บังคับใช้ Private MQTT">
+                                <button type="button" id="peaPrivMqttScopeBtn-all" onclick="window.setPeaPrivateMqttScopeMode('all')" class="px-3 py-1.5 rounded-lg text-xs font-bold whitespace-nowrap shrink-0 transition">🌐 ทุกกลุ่ม กฟส. ทั้งระบบ</button>
+                                <button type="button" id="peaPrivMqttScopeBtn-branch" onclick="window.setPeaPrivateMqttScopeMode('branch')" class="px-3 py-1.5 rounded-lg text-xs font-bold whitespace-nowrap shrink-0 transition">🏢 เฉพาะกลุ่ม กฟส. ที่เลือก</button>
+                            </div>
+                        </div>
+                        <div id="peaPrivMqttBranchWrap" class="hidden space-y-2">
+                            <label for="peaPrivMqttTargetBranchSelect" class="block font-bold text-slate-700">เลือกกลุ่ม กฟส. ที่ต้องการบังคับใช้เฉพาะสาขา</label>
+                            <div class="flex flex-col sm:flex-row items-stretch sm:items-center gap-2">
+                                <select id="peaPrivMqttTargetBranchSelect" onchange="window.onPeaPrivateMqttTargetBranchChange()" class="flex-1 min-w-0 px-3 py-2 rounded-xl border border-slate-300 bg-white font-semibold text-xs"></select>
+                                <input type="text" id="peaPrivMqttCustomBranchInput" placeholder="ระบุชื่อ กฟส. เช่น กฟส.บ่อวิน" class="hidden flex-1 min-w-0 px-3 py-2 rounded-xl border border-slate-300 bg-white text-xs">
+                            </div>
+                        </div>
+                        <div id="peaPrivMqttClearOverridesWrap">
+                            <label class="flex items-center gap-2 text-slate-700 font-medium cursor-pointer select-none">
+                                <input type="checkbox" id="peaPrivMqttClearOverridesChk" checked class="w-4 h-4 accent-indigo-600 rounded">
+                                <span>ล้างค่าเฉพาะรายกลุ่ม กฟส. เดิม เพื่อให้ทุกสาขาทั้งระบบใช้นโยบายชุดนี้ตรงกันทั้งหมด</span>
+                            </label>
+                        </div>
+                        <div id="peaPrivMqttPoliciesSummary" class="px-3 py-2 rounded-xl bg-slate-50 border border-slate-200 text-slate-600 space-y-1"></div>
+                        <label class="flex items-center gap-2.5 font-bold text-slate-800 cursor-pointer select-none pt-1">
                             <input type="checkbox" id="peaPrivMqttEnabledChk" class="w-4 h-4 accent-indigo-600 rounded">
-                            <span>เปิดใช้งาน Private WSS MQTT Broker ของหน่วยงานเป็นตัวหลัก</span>
+                            <span>เปิดใช้งาน Private WSS MQTT Broker เป็นท่อซิงค์หลักในขอบเขตที่เลือก</span>
                         </label>
                         <div>
                             <label for="peaPrivMqttUrlInput" class="block font-bold text-slate-700 mb-1">WSS Broker URL</label>
@@ -2561,12 +2626,12 @@ modal.innerHTML = `
                         </div>
                         <label class="flex items-center gap-2.5 text-slate-700 font-medium cursor-pointer select-none">
                             <input type="checkbox" id="peaPrivMqttFallbackChk" checked class="w-4 h-4 accent-indigo-600 rounded">
-                            <span>อนุญาตสลับไปโบรกเกอร์สำรองพอร์ต 443 อัตโนมัติกรณีเครือข่ายภายนอกเข้าโบรกเกอร์ภายในไม่ได้</span>
+                            <span>อนุญาตสลับไปโบรกเกอร์สำรองพอร์ต 443 อัตโนมัติกรณีเครือข่ายมือถือภายนอกเข้าโบรกเกอร์ภายในไม่ได้</span>
                         </label>
-                        <div id="peaPrivMqttStatusBox" class="px-3 py-2 rounded-xl bg-slate-50 border border-slate-200 text-slate-700 font-medium"></div>
+                        <div id="peaPrivMqttStatusBox" role="status" class="px-3 py-2.5 rounded-xl bg-slate-50 border border-slate-200 text-slate-700 font-medium leading-relaxed"></div>
                         <div class="flex flex-wrap items-center justify-end gap-2 pt-1">
-                            <button type="button" onclick="window.testPeaPrivateMqttConnection()" class="px-3.5 py-2 rounded-xl bg-slate-100 hover:bg-slate-200 text-slate-800 border border-slate-300 font-bold text-xs whitespace-nowrap shrink-0">🔌 ทดสอบเชื่อมต่อ</button>
-                            <button type="button" onclick="window.savePeaPrivateMqttSettings()" class="px-4 py-2 rounded-xl bg-indigo-600 hover:bg-indigo-700 text-white font-bold text-xs shadow-sm whitespace-nowrap shrink-0">💾 บันทึกและสลับท่อซิงค์ทันที</button>
+                            <button type="button" id="peaPrivMqttTestBtn" onclick="window.testPeaPrivateMqttConnection()" class="px-3.5 py-2 rounded-xl bg-slate-100 hover:bg-slate-200 text-slate-800 border border-slate-300 font-bold text-xs whitespace-nowrap shrink-0">🔌 ทดสอบก่อนเปลี่ยนระบบ</button>
+                            <button type="button" id="peaPrivMqttSaveSyncBtn" onclick="window.savePeaPrivateMqttSettings()" class="px-4 py-2 rounded-xl bg-indigo-600 hover:bg-indigo-700 text-white font-bold text-xs shadow-sm whitespace-nowrap shrink-0">🛡️ ทดสอบและซิงค์บังคับใช้</button>
                         </div>
                     </div>
                 </div>
@@ -2664,8 +2729,98 @@ setTimeout(()=> URL.revokeObjectURL(url),2500);
 notify('📥 ส่งออกประวัติ Audit Trail (.csv) เรียบร้อย');
 });
 };
-function populatePrivateMqttForm(){
-const cfg = window.PEA_SMART_GRID_CONFIG?.getPrivateMqttConfig?.()||{
+function getSelectedPrivateMqttTargetBranch(){
+const sel = document.getElementById('peaPrivMqttTargetBranchSelect');
+const customInp = document.getElementById('peaPrivMqttCustomBranchInput');
+if(!sel){
+return normalizeCleanBranchGroupName((window.PeaCore?.getCurrentUserGroup?.())|| rawGet('elec_app_current_group')|| 'กฟส.บึง');
+}
+if(sel.value === '__CUSTOM__'){
+return normalizeCleanBranchGroupName(customInp?.value || '');
+}
+return normalizeCleanBranchGroupName(sel.value || 'กฟส.บึง');
+}
+function renderPrivateMqttPoliciesSummary(){
+const sumEl = document.getElementById('peaPrivMqttPoliciesSummary');
+if(!sumEl)return;
+const store = window.PEA_SMART_GRID_CONFIG?.getPrivateMqttPolicyStore?.()||{global:null,branches:{}};
+const gPol = store.global;
+const gDesc =(gPol && !gPol.cleared && gPol.enabled && gPol.brokerUrl)
+?`เปิดใช้ Private MQTT (${escHtml(gPol.brokerUrl)})`
+:'ใช้โบรกเกอร์มาตรฐานพอร์ต 443';
+const branchEntries = Object.entries(store.branches ||{}).filter(([,bp])=> bp && !bp.cleared);
+let html = `<div><span class="font-bold text-slate-800">นโยบายกลางทั้งระบบ:</span> <span>${gDesc}</span></div>`;
+if(branchEntries.length){
+const itemsHtml = branchEntries.map(([br,bp])=>{
+const bDesc =(bp.enabled && bp.brokerUrl)?escHtml(bp.brokerUrl):'โบรกเกอร์มาตรฐานพอร์ต 443 (แยกเฉพาะสาขา)';
+return `<div class="flex flex-wrap items-center justify-between gap-2 pt-0.5"><span><b class="text-slate-800">${escHtml(br)}</b> <span aria-hidden="true">·</span> ${bDesc}</span><button type="button" data-clear-priv-branch="${escHtml(br)}" class="text-rose-700 hover:underline font-bold whitespace-nowrap shrink-0">ยกเลิกค่าเฉพาะสาขา</button></div>`;
+}).join('');
+html += `<div class="pt-1 border-t border-slate-200/80"><div class="text-[11px] font-bold text-slate-700">สาขาที่ตั้งค่าแยกเฉพาะ (${branchEntries.length} สาขา):</div>${itemsHtml}</div>`;
+}else{
+html += `<div class="text-[11px] text-slate-500">ยังไม่มีการแยกตั้งค่าเฉพาะรายสาขา · ทุกกลุ่ม กฟส. อ้างอิงตามนโยบายกลาง</div>`;
+}
+sumEl.innerHTML = html;
+sumEl.querySelectorAll('[data-clear-priv-branch]').forEach((btn)=>{
+btn.addEventListener('click',()=>{
+const brName = btn.getAttribute('data-clear-priv-branch')|| '';
+if(brName)window.clearPeaBranchPrivateMqttOverride(brName);
+});
+});
+}
+function setPrivMqttStatusAppearance(tone,messageText){
+const stBox = document.getElementById('peaPrivMqttStatusBox');
+if(!stBox)return;
+if(tone === 'error'){
+stBox.className = 'px-3 py-2.5 rounded-xl bg-rose-50 border border-rose-200 text-rose-800 font-semibold leading-relaxed';
+}else if(tone === 'ok'){
+stBox.className = 'px-3 py-2.5 rounded-xl bg-emerald-50 border border-emerald-200 text-emerald-800 font-semibold leading-relaxed';
+}else if(tone === 'warn'){
+stBox.className = 'px-3 py-2.5 rounded-xl bg-amber-50 border border-amber-200 text-amber-800 font-semibold leading-relaxed';
+}else{
+stBox.className = 'px-3 py-2.5 rounded-xl bg-slate-50 border border-slate-200 text-slate-700 font-medium leading-relaxed';
+}
+stBox.textContent = messageText;
+}
+function populatePrivateMqttBranchSelect(preferredBr){
+const sel = document.getElementById('peaPrivMqttTargetBranchSelect');
+const customInp = document.getElementById('peaPrivMqttCustomBranchInput');
+if(!sel)return;
+const branches = collectKnownPeaBranchesList();
+const curDefault = normalizeCleanBranchGroupName(preferredBr ||(window.PeaCore?.getCurrentUserGroup?.())|| rawGet('elec_app_current_group')|| branches[0]|| 'กฟส.บึง');
+if(curDefault && !branches.includes(curDefault))branches.unshift(curDefault);
+sel.innerHTML = branches.map((b)=> `<option value="${escHtml(b)}">${escHtml(b)}</option>`).join('')+
+'<option value="__CUSTOM__">➕ ระบุชื่อกลุ่ม กฟส. อื่น...</option>';
+sel.value = branches.includes(curDefault)?curDefault:branches[0];
+if(customInp)customInp.classList.toggle('hidden',sel.value !== '__CUSTOM__');
+}
+function populatePrivateMqttForm(preserveScope){
+if(!isCurrentPeaUserAdmin())return;
+if(!preserveScope){
+const curBr = normalizeCleanBranchGroupName((window.PeaCore?.getCurrentUserGroup?.())|| rawGet('elec_app_current_group')|| '');
+const store = window.PEA_SMART_GRID_CONFIG?.getPrivateMqttPolicyStore?.();
+if(curBr && store?.branches?.[curBr]&& !store.branches[curBr].cleared){
+activePrivMqttScope = 'branch';
+}
+populatePrivateMqttBranchSelect(curBr);
+}
+const btnAll = document.getElementById('peaPrivMqttScopeBtn-all');
+const btnBr = document.getElementById('peaPrivMqttScopeBtn-branch');
+const brWrap = document.getElementById('peaPrivMqttBranchWrap');
+const clearWrap = document.getElementById('peaPrivMqttClearOverridesWrap');
+if(btnAll){
+btnAll.className = activePrivMqttScope === 'all'
+?'px-3 py-1.5 rounded-lg bg-white text-slate-900 shadow-sm text-xs font-bold whitespace-nowrap shrink-0 transition'
+:'px-3 py-1.5 rounded-lg text-slate-600 hover:text-slate-900 text-xs font-medium whitespace-nowrap shrink-0 transition';
+}
+if(btnBr){
+btnBr.className = activePrivMqttScope === 'branch'
+?'px-3 py-1.5 rounded-lg bg-white text-slate-900 shadow-sm text-xs font-bold whitespace-nowrap shrink-0 transition'
+:'px-3 py-1.5 rounded-lg text-slate-600 hover:text-slate-900 text-xs font-medium whitespace-nowrap shrink-0 transition';
+}
+if(brWrap)brWrap.classList.toggle('hidden',activePrivMqttScope !== 'branch');
+if(clearWrap)clearWrap.classList.toggle('hidden',activePrivMqttScope !== 'all');
+const targetBr = activePrivMqttScope === 'branch'?getSelectedPrivateMqttTargetBranch():'';
+const cfg = window.PEA_SMART_GRID_CONFIG?.getScopedPrivateMqttPolicy?.(activePrivMqttScope,targetBr)||{
 enabled:false,brokerUrl:'',username:'',password:'',allowPublicFallback:true
 };
 const chk = document.getElementById('peaPrivMqttEnabledChk');
@@ -2673,119 +2828,451 @@ const urlInp = document.getElementById('peaPrivMqttUrlInput');
 const usrInp = document.getElementById('peaPrivMqttUserInput');
 const pwdInp = document.getElementById('peaPrivMqttPassInput');
 const fbChk = document.getElementById('peaPrivMqttFallbackChk');
-const stBox = document.getElementById('peaPrivMqttStatusBox');
 if(chk)chk.checked = Boolean(cfg.enabled);
 if(urlInp)urlInp.value = cfg.brokerUrl || '';
 if(usrInp)usrInp.value = cfg.username || '';
 if(pwdInp)pwdInp.value = cfg.password || '';
 if(fbChk)fbChk.checked = cfg.allowPublicFallback !== false;
-const activeBroker = window.PeaCore?.mqttBus?.getActiveBrokerUrl?.()||(window.PEA_SMART_GRID_CONFIG?.getPreferredMqttBrokers?.()||[])[0]|| '-';
-if(stBox){
-stBox.textContent = cfg.enabled && cfg.brokerUrl
-?`สถานะปัจจุบัน: เปิดใช้ Private MQTT (${cfg.brokerUrl}) · ท่อที่เลือกใช้งาน: ${activeBroker}`
-:`สถานะปัจจุบัน: ใช้โบรกเกอร์มาตรฐานพอร์ต 443 · ท่อที่เลือกใช้งาน: ${activeBroker}`;
+renderPrivateMqttPoliciesSummary();
+const storeNow = window.PEA_SMART_GRID_CONFIG?.getPrivateMqttPolicyStore?.()||{global:null,branches:{}};
+const hasOwnBranchOverride = Boolean(
+activePrivMqttScope === 'branch' &&
+targetBr &&
+storeNow.branches?.[targetBr]&&
+!storeNow.branches[targetBr].cleared
+);
+const effCfg = window.PEA_SMART_GRID_CONFIG?.getPrivateMqttConfig?.(targetBr)|| cfg;
+const preferredTargetBroker =(window.PEA_SMART_GRID_CONFIG?.getPreferredMqttBrokers?.(targetBr)||[])[0]|| '-';
+const myCurBr = normalizeCleanBranchGroupName((window.PeaCore?.getCurrentUserGroup?.())|| rawGet('elec_app_current_group')|| '');
+const liveConnectedBroker = window.PeaCore?.mqttBus?.isConnected?.()
+?(window.PeaCore?.mqttBus?.getActiveBrokerUrl?.()|| '')
+:'';
+const isViewingCurrentScope = activePrivMqttScope === 'all' ||(!myCurBr || myCurBr === targetBr);
+const runtimePipeText =(liveConnectedBroker && isViewingCurrentScope)
+?`ท่อที่เชื่อมต่อจริงขณะนี้: ${liveConnectedBroker}`
+:`ท่อเป้าหมายของขอบเขตนี้: ${preferredTargetBroker}`;
+const scopeTitle = activePrivMqttScope === 'branch'?`กลุ่ม ${targetBr || 'กฟส.'}`:'ทุกกลุ่ม กฟส. ทั้งระบบ';
+if(effCfg.rolledBack){
+setPrivMqttStatusAppearance(
+'warn',
+`🛡️ สถานะ (${scopeTitle}): ระบบสลับกลับใช้ค่าเดิมอัตโนมัติ (${preferredTargetBroker}) เนื่องจากโบรกเกอร์ใหม่ (${effCfg.rolledBackFromUrl || '-'}) เชื่อมต่อไม่สมบูรณ์`
+);
+}else if(activePrivMqttScope === 'branch' && !hasOwnBranchOverride){
+const inheritedText =(effCfg.enabled && effCfg.brokerUrl)
+?`เปิดใช้ Private MQTT ตามนโยบายกลาง (${effCfg.brokerUrl})`
+:'ใช้โบรกเกอร์มาตรฐานพอร์ต 443 ตามนโยบายกลาง';
+setPrivMqttStatusAppearance(
+'neutral',
+`สถานะปัจจุบัน (${scopeTitle}): ยังไม่ได้ตั้งค่าแยกเฉพาะสาขานี้ · ปัจจุบัน${inheritedText} · ${runtimePipeText}`
+);
+}else{
+setPrivMqttStatusAppearance(
+'neutral',
+effCfg.enabled && effCfg.brokerUrl
+?`สถานะปัจจุบัน (${scopeTitle}): เปิดใช้ Private MQTT (${effCfg.brokerUrl}) · ${runtimePipeText}`
+:`สถานะปัจจุบัน (${scopeTitle}): ใช้โบรกเกอร์มาตรฐานพอร์ต 443 · ${runtimePipeText}`
+);
 }
+}
+window.setPeaPrivateMqttScopeMode = function(mode){
+if(!isCurrentPeaUserAdmin())return;
+activePrivMqttScope = mode === 'branch'?'branch':'all';
+if(activePrivMqttScope === 'branch'){
+const sel = document.getElementById('peaPrivMqttTargetBranchSelect');
+if(sel && !sel.options.length)populatePrivateMqttBranchSelect('');
+}
+populatePrivateMqttForm(true);
+};
+window.onPeaPrivateMqttTargetBranchChange = function(){
+if(!isCurrentPeaUserAdmin())return;
+const sel = document.getElementById('peaPrivMqttTargetBranchSelect');
+const customInp = document.getElementById('peaPrivMqttCustomBranchInput');
+if(customInp && sel)customInp.classList.toggle('hidden',sel.value !== '__CUSTOM__');
+if(sel && sel.value !== '__CUSTOM__')populatePrivateMqttForm(true);
+};
+window.clearPeaBranchPrivateMqttOverride = async function(branchName){
+if(!isCurrentPeaUserAdmin()){
+notify('⛔ เฉพาะผู้ดูแลระบบ (Admin) เท่านั้นที่จัดการ Private MQTT ได้');
+return false;
+}
+const cleanBr = normalizeCleanBranchGroupName(branchName);
+if(!cleanBr)return false;
+const curUser = String(rawGet('elec_app_current_user')|| 'admin').trim();
+const cleared = window.PEA_SMART_GRID_CONFIG?.clearBranchPrivateMqttOverride?.(cleanBr,curUser);
+try{
+if(cleared && typeof window.PeaCore?.pushAdminPrivateMqttPolicyToCloud === 'function'){
+await window.PeaCore.pushAdminPrivateMqttPolicyToCloud(cleared,{clearBranchOverrides:false,reconnectLocalAfterAnnounce:true});
+}else{
+window.PeaCore?.reconnectMqttWithLatestConfig?.();
+}
+}catch(e){
+try{window.PeaCore?.reconnectMqttWithLatestConfig?.();}catch(_e){}
+}
+window.recordPeaAuditTrail({
+category:'system',
+action:'ยกเลิกค่า Private MQTT เฉพาะสาขา (กลับไปใช้นโยบายกลาง)',
+target:cleanBr,
+detail:'ซิงค์คืนค่านโยบายกลางให้สาขาเรียบร้อย'
+});
+populatePrivateMqttForm(true);
+notify(`✅ ยกเลิกค่าเฉพาะของ ${cleanBr} และซิงค์ใช้นโยบายกลางเรียบร้อย`);
+return true;
+};
+function syncSecurityModalAdminVisibility(){
+const isAdmin = isCurrentPeaUserAdmin();
+const mqttBtn = document.getElementById('peaSecTabBtn-mqtt');
+const mqttPanel = document.getElementById('peaSecPanel-mqtt');
+const titleEl = document.getElementById('peaEntSecModalTitle');
+const subEl = document.getElementById('peaEntSecModalSub');
+if(mqttBtn)mqttBtn.classList.toggle('hidden',!isAdmin);
+if(!isAdmin && mqttPanel)mqttPanel.classList.add('hidden');
+if(titleEl){
+titleEl.textContent = isAdmin
+?'🛡️ ความปลอดภัยองค์กร — Audit Trail & Private MQTT'
+:'🛡️ ความปลอดภัยองค์กร — ประวัติปฏิบัติการ (Audit Trail)';
+}
+if(subEl){
+subEl.textContent = isAdmin
+?'บันทึกประวัติปฏิบัติการสำคัญ และตั้งค่าโบรกเกอร์ซิงค์บังคับใช้รายกลุ่ม กฟส. หรือทั้งระบบ (เฉพาะ Admin)'
+:'บันทึกประวัติปฏิบัติการสำคัญของหน่วยงานแบบตรวจสอบย้อนหลังได้';
+}
+return isAdmin;
 }
 window.switchPeaEnterpriseSecurityTab = function(tab){
+const isAdmin = syncSecurityModalAdminVisibility();
+if(tab === 'mqtt' && !isAdmin){
+activeSecurityTab = 'audit';
+notify('⛔ เฉพาะผู้ดูแลระบบ (Admin) เท่านั้นที่ตั้งค่า Private MQTT ได้');
+}else{
 activeSecurityTab = tab === 'mqtt'?'mqtt':'audit';
+}
 const auditPanel = document.getElementById('peaSecPanel-audit');
 const mqttPanel = document.getElementById('peaSecPanel-mqtt');
 const auditBtn = document.getElementById('peaSecTabBtn-audit');
 const mqttBtn = document.getElementById('peaSecTabBtn-mqtt');
 if(auditPanel)auditPanel.classList.toggle('hidden',activeSecurityTab !== 'audit');
-if(mqttPanel)mqttPanel.classList.toggle('hidden',activeSecurityTab !== 'mqtt');
+if(mqttPanel)mqttPanel.classList.toggle('hidden',!isAdmin || activeSecurityTab !== 'mqtt');
 if(auditBtn){
 auditBtn.className = activeSecurityTab === 'audit'
 ?'px-3.5 py-1.5 rounded-xl bg-slate-900 text-white text-xs font-bold whitespace-nowrap shrink-0 transition'
 :'px-3.5 py-1.5 rounded-xl bg-white border border-slate-200 text-slate-700 hover:bg-slate-100 text-xs font-bold whitespace-nowrap shrink-0 transition';
 }
-if(mqttBtn){
+if(mqttBtn && isAdmin){
 mqttBtn.className = activeSecurityTab === 'mqtt'
 ?'px-3.5 py-1.5 rounded-xl bg-slate-900 text-white text-xs font-bold whitespace-nowrap shrink-0 transition'
 :'px-3.5 py-1.5 rounded-xl bg-white border border-slate-200 text-slate-700 hover:bg-slate-100 text-xs font-bold whitespace-nowrap shrink-0 transition';
 }
 if(activeSecurityTab === 'audit')renderAuditTrailTableRows();
-else populatePrivateMqttForm();
+else populatePrivateMqttForm(false);
 };
 window.openPeaEnterpriseSecurityModal = function(defaultTab){
 const modal = ensureEnterpriseSecurityModalDom();
+const isAdmin = syncSecurityModalAdminVisibility();
 modal.classList.remove('hidden');
-window.switchPeaEnterpriseSecurityTab(defaultTab === 'mqtt'?'mqtt':'audit');
+window.switchPeaEnterpriseSecurityTab(isAdmin && defaultTab === 'mqtt'?'mqtt':'audit');
 };
 window.closePeaEnterpriseSecurityModal = function(){
 document.getElementById('peaEnterpriseSecurityModal')?.classList.add('hidden');
 };
-window.testPeaPrivateMqttConnection = function(){
-const urlVal = String(document.getElementById('peaPrivMqttUrlInput')?.value || '').trim();
-const usrVal = String(document.getElementById('peaPrivMqttUserInput')?.value || '').trim();
-const pwdVal = String(document.getElementById('peaPrivMqttPassInput')?.value || '');
-const stBox = document.getElementById('peaPrivMqttStatusBox');
+window.probePeaPrivateMqttCompleteness = function(candidateCfg,timeoutMs = 5800){
+const cfg = candidateCfg && typeof candidateCfg === 'object'?candidateCfg:{};
+const urlVal = String(cfg.brokerUrl || '').trim();
+const usrVal = String(cfg.username || '').trim();
+const pwdVal = String(cfg.password || '');
 if(!window.PEA_SMART_GRID_CONFIG?.isValidMqttBrokerUrl?.(urlVal)){
-if(stBox)stBox.textContent = '⚠️ กรุณาระบุ URL ที่ขึ้นต้นด้วย wss:// หรือ ws:// เช่น wss://mqtt.pea.local:8084/mqtt';
-return;
+return Promise.resolve({
+ok:false,
+complete:false,
+stage:'validate_url',
+reason:'รูปแบบ WSS Broker URL ไม่ถูกต้อง (ต้องขึ้นต้นด้วย wss:// หรือ ws://)'
+});
 }
 if(typeof window.mqtt === 'undefined' || typeof window.mqtt.connect !== 'function'){
-if(stBox)stBox.textContent = '⚠️ ไลบรารี MQTT ยังไม่พร้อมใช้งานในหน้านี้ แต่สามารถบันทึกค่าไว้ใช้งานได้ทันที';
-return;
+return Promise.resolve({
+ok:false,
+complete:false,
+stage:'mqtt_lib',
+reason:'ไลบรารี MQTT ยังไม่พร้อมใช้งานในหน้านี้ จึงระงับการสลับระบบเพื่อความปลอดภัย'
+});
 }
-if(stBox)stBox.textContent = `⏳ กำลังทดสอบเชื่อมต่อ ${urlVal} ...`;
+return new Promise((resolve)=>{
 const t0 = Date.now();
 let settled = false;
+let stage = 'connect';
+const probeId = Math.random().toString(36).slice(2,10)+ '_' + Date.now().toString(36);
+const probeTopic = `psg2/_health_probe/${probeId}`;
 const opts ={
-clientId:'pea_probe_' + Math.random().toString(36).slice(2,8),
+clientId:'pea_verify_' + Math.random().toString(36).slice(2,9),
 clean:true,
-connectTimeout:5500,
+connectTimeout:Math.max(2000,timeoutMs - 400),
 reconnectPeriod:0
 };
 if(usrVal)opts.username = usrVal;
 if(pwdVal)opts.password = pwdVal;
 let probe = null;
-const finish =(msg)=>{
+const finish =(resultObj)=>{
 if(settled)return;
 settled = true;
-if(stBox)stBox.textContent = msg;
-if(probe){try{probe.end(true);}catch(e){}}
+clearTimeout(timer);
+if(probe){
+try{probe.end(true);}catch(e){}
+}
+resolve(resultObj);
 };
-const timer = setTimeout(()=> finish(`❌ หมดเวลาเชื่อมต่อ (Timeout 5.5s) — กรุณาตรวจสอบพอร์ต WSS หรือใบรับรอง SSL ของ ${urlVal}`),5600);
+const timer = setTimeout(()=>{
+const stageLabel = stage === 'connect'
+?'เชื่อมต่อ WebSocket/SSL ไม่ผ่านภายในเวลาที่กำหนด'
+:(stage === 'subscribe'?'เชื่อมต่อได้แต่ไม่มีสิทธิ์ Subscribe หัวข้อซิงค์ (ติด ACL)':'เชื่อมต่อได้แต่ทดสอบรับ-ส่งแพ็กเก็ตจริงไม่ครบรอบ');
+finish({
+ok:false,
+complete:false,
+stage,
+reason:`หมดเวลาทดสอบ (${(timeoutMs / 1000).toFixed(1)}s): ${stageLabel}`
+});
+},timeoutMs);
 try{
 probe = window.mqtt.connect(urlVal,opts);
 probe.on('connect',()=>{
-clearTimeout(timer);
-finish(`✅ เชื่อมต่อ Private MQTT สำเร็จ (${Date.now()- t0} ms) พร้อมใช้งานจริง`);
+if(settled)return;
+stage = 'subscribe';
+probe.subscribe(probeTopic,{qos:0},(subErr)=>{
+if(settled)return;
+if(subErr){
+finish({
+ok:false,
+complete:false,
+stage:'subscribe',
+reason:`โบรกเกอร์ปฏิเสธการ Subscribe: ${subErr.message || subErr}`
+});
+return;
+}
+stage = 'pubsub_echo';
+probe.publish(probeTopic,JSON.stringify({probeId,ts:Date.now()}),{qos:0},(pubErr)=>{
+if(pubErr){
+finish({
+ok:false,
+complete:false,
+stage:'publish',
+reason:`โบรกเกอร์ปฏิเสธการส่งข้อมูล (Publish): ${pubErr.message || pubErr}`
+});
+}
+});
+});
+});
+probe.on('message',(topic,payloadBuf)=>{
+if(settled || String(topic)!== probeTopic)return;
+try{
+const txt = typeof payloadBuf === 'string'?payloadBuf:new TextDecoder().decode(payloadBuf);
+const parsed = JSON.parse(txt);
+if(parsed && parsed.probeId === probeId){
+finish({
+ok:true,
+complete:true,
+stage:'complete',
+latencyMs:Math.max(1,Date.now()- t0),
+brokerUrl:urlVal
+});
+}
+}catch(e){}
 });
 probe.on('error',(err)=>{
-clearTimeout(timer);
-finish(`❌ เชื่อมต่อไม่สำเร็จ: ${err?.message || 'ตรวจสอบ Username/Password หรือ WSS URL'}`);
+finish({
+ok:false,
+complete:false,
+stage,
+reason:`เชื่อมต่อไม่สำเร็จ: ${err?.message || 'ตรวจสอบ URL / SSL / Username / Password'}`
 });
-}catch(e){
-clearTimeout(timer);
-finish(`❌ รูปแบบการเชื่อมต่อไม่ถูกต้อง: ${e?.message || e}`);
+});
+probe.on('close',()=>{
+if(!settled){
+finish({
+ok:false,
+complete:false,
+stage,
+reason:stage === 'connect'
+?'เชื่อมต่อ WebSocket/SSL ไปยังโบรกเกอร์ไม่ได้ (พอร์ตปิด / ใบรับรองไม่ผ่าน / เครือข่ายเข้าไม่ถึง)'
+:'การเชื่อมต่อถูกตัดกลางคันระหว่างทดสอบสิทธิ์รับ-ส่งข้อมูล'
+});
+}
+});
+}catch(err){
+finish({
+ok:false,
+complete:false,
+stage:'exception',
+reason:`เปิดการเชื่อมต่อไม่ได้: ${err?.message || err}`
+});
+}
+});
+};
+window.testPeaPrivateMqttConnection = async function(){
+if(!isCurrentPeaUserAdmin()){
+notify('⛔ เฉพาะผู้ดูแลระบบ (Admin) เท่านั้นที่ทดสอบและตั้งค่า Private MQTT ได้');
+return{ok:false,denied:true};
+}
+if(isPrivMqttProbeBusy)return{ok:false,busy:true};
+const urlVal = String(document.getElementById('peaPrivMqttUrlInput')?.value || '').trim();
+const usrVal = String(document.getElementById('peaPrivMqttUserInput')?.value || '').trim();
+const pwdVal = String(document.getElementById('peaPrivMqttPassInput')?.value || '');
+const testBtn = document.getElementById('peaPrivMqttTestBtn');
+isPrivMqttProbeBusy = true;
+if(testBtn)testBtn.disabled = true;
+setPrivMqttStatusAppearance('neutral',`⏳ กำลังทดสอบความสมบูรณ์ครบวงจร (Connect + Subscribe + รับ-ส่งข้อมูลจริง) ไปยัง ${urlVal || '(ยังไม่ระบุ URL)'} ...`);
+try{
+const res = await window.probePeaPrivateMqttCompleteness({brokerUrl:urlVal,username:usrVal,password:pwdVal},5800);
+if(res.ok){
+setPrivMqttStatusAppearance(
+'ok',
+`✅ ทดสอบสมบูรณ์ 100% (${res.latencyMs} ms) — เชื่อมต่อ + Subscribe + รับ-ส่งข้อมูลครบรอบจริง พร้อมกดซิงค์บังคับใช้ได้อย่างปลอดภัย`
+);
+}else{
+setPrivMqttStatusAppearance(
+'error',
+`❌ ผลการทดสอบไม่สมบูรณ์: ${res.reason} (ระบบยังไม่ได้เปลี่ยนค่า เครื่องทั้งหมดยังคงใช้ท่อเดิมตามปกติ)`
+);
+}
+return res;
+}finally{
+isPrivMqttProbeBusy = false;
+if(testBtn)testBtn.disabled = false;
 }
 };
-window.savePeaPrivateMqttSettings = function(){
+window.savePeaPrivateMqttSettings = async function(){
+if(!isCurrentPeaUserAdmin()){
+notify('⛔ เฉพาะผู้ดูแลระบบ (Admin) เท่านั้นที่ตั้งค่าและซิงค์ Private MQTT ได้');
+return{ok:false,denied:true};
+}
+if(isPrivMqttProbeBusy)return{ok:false,busy:true};
+const scope = activePrivMqttScope === 'branch'?'branch':'all';
+const targetBranch = scope === 'branch'?getSelectedPrivateMqttTargetBranch():'';
+if(scope === 'branch' && !targetBranch){
+setPrivMqttStatusAppearance('error','⚠️ กรุณาเลือกหรือระบุชื่อกลุ่ม กฟส. ที่ต้องการซิงค์บังคับใช้');
+return{ok:false,keptOldConfig:true,reason:'missing_branch'};
+}
 const enabled = Boolean(document.getElementById('peaPrivMqttEnabledChk')?.checked);
 const brokerUrl = String(document.getElementById('peaPrivMqttUrlInput')?.value || '').trim();
 const username = String(document.getElementById('peaPrivMqttUserInput')?.value || '').trim();
 const password = String(document.getElementById('peaPrivMqttPassInput')?.value || '');
 const allowPublicFallback = Boolean(document.getElementById('peaPrivMqttFallbackChk')?.checked);
-const stBox = document.getElementById('peaPrivMqttStatusBox');
-if(enabled && !window.PEA_SMART_GRID_CONFIG?.isValidMqttBrokerUrl?.(brokerUrl)){
-if(stBox)stBox.textContent = '⚠️ ไม่สามารถเปิดใช้ได้: กรุณาระบุ WSS Broker URL ที่ถูกต้อง (เช่น wss://...)';
-return false;
-}
-const saved = window.PEA_SMART_GRID_CONFIG?.savePrivateMqttConfig?.({
-enabled,brokerUrl,username,password,allowPublicFallback
+const clearBranchOverrides = scope === 'all' && Boolean(document.getElementById('peaPrivMqttClearOverridesChk')?.checked);
+const scopeDesc = scope === 'branch'?`เฉพาะกลุ่ม ${targetBranch}`:'ทุกกลุ่ม กฟส. ทั้งระบบ';
+const oldEffective = window.PEA_SMART_GRID_CONFIG?.getPrivateMqttConfig?.(targetBranch)||{enabled:false,brokerUrl:''};
+const oldLabel =(oldEffective.enabled && oldEffective.brokerUrl)
+?`Private MQTT เดิม (${oldEffective.brokerUrl})`
+:'โบรกเกอร์มาตรฐานพอร์ต 443 เดิม';
+const saveBtn = document.getElementById('peaPrivMqttSaveSyncBtn');
+const testBtn = document.getElementById('peaPrivMqttTestBtn');
+isPrivMqttProbeBusy = true;
+if(saveBtn)saveBtn.disabled = true;
+if(testBtn)testBtn.disabled = true;
+try{
+let verifiedLatencyMs = 0;
+if(enabled){
+setPrivMqttStatusAppearance(
+'neutral',
+`⏳ กำลังตรวจสอบความสมบูรณ์ของ ${brokerUrl || '(ไม่ระบุ URL)'} ก่อนซิงค์บังคับใช้ (${scopeDesc}) เพื่อกันหลุดทั้งระบบ...`
+);
+const probe = await window.probePeaPrivateMqttCompleteness({brokerUrl,username,password},5800);
+if(!probe.ok){
+setPrivMqttStatusAppearance(
+'error',
+`🛡️ โบรกเกอร์ใหม่ไม่สมบูรณ์ (${probe.reason}) — ระบบระงับการซิงค์และคงค่าเดิมไว้ (${oldLabel}) ไม่มีเครื่องใดในระบบหลุดการเชื่อมต่อ`
+);
+window.recordPeaAuditTrail({
+category:'security_denied',
+action:'ระงับการเปลี่ยน Private MQTT (ไม่สมบูรณ์ — ใช้ค่าเดิมอัตโนมัติ)',
+target:`${scopeDesc} -> ${brokerUrl || '-'}`,
+detail:`สาเหตุ: ${probe.reason} · คงค่าเดิม: ${oldLabel}`
 });
-try{window.PeaCore?.reconnectMqttWithLatestConfig?.();}catch(e){}
+notify('🛡️ โบรกเกอร์ใหม่ไม่สมบูรณ์ ระบบคงค่าเดิมไว้เพื่อกันหลุดทั้งระบบ');
+return{ok:false,keptOldConfig:true,reason:probe.reason,activeOldConfig:oldEffective};
+}
+verifiedLatencyMs = probe.latencyMs;
+}
+const curUser = String(rawGet('elec_app_current_user')|| 'admin').trim();
+const saved = window.PEA_SMART_GRID_CONFIG?.saveScopedPrivateMqttPolicy?.(
+{
+enabled,
+brokerUrl,
+username,
+password,
+allowPublicFallback,
+scope,
+targetBranch,
+cleared:false,
+updatedAt:new Date().toISOString(),
+updatedBy:curUser
+},
+{markVerifiedGood:true,clearBranchOverrides}
+);
+let cloudSyncInfo ={ok:false,syncedNodes:0,totalNodes:0};
+try{
+if(saved && typeof window.PeaCore?.pushAdminPrivateMqttPolicyToCloud === 'function'){
+cloudSyncInfo = await window.PeaCore.pushAdminPrivateMqttPolicyToCloud(saved,{
+clearBranchOverrides,
+reconnectLocalAfterAnnounce:true
+});
+}else{
+window.PeaCore?.reconnectMqttWithLatestConfig?.();
+}
+}catch(e){
+try{window.PeaCore?.reconnectMqttWithLatestConfig?.();}catch(_e){}
+}
+const cloudStatusDesc = cloudSyncInfo.ok
+?`ซิงค์คลาวด์สำเร็จ ${cloudSyncInfo.syncedNodes}/${cloudSyncInfo.totalNodes || cloudSyncInfo.syncedNodes} โหนด`
+:'บันทึกในเครื่องและเข้าคิวรอซิงค์คลาวด์อัตโนมัติ';
 window.recordPeaAuditTrail({
 category:'system',
-action:saved?.enabled?'เปิดใช้ Private MQTT Broker':'สลับกลับใช้ Public MQTT มาตรฐาน',
-target:saved?.brokerUrl || 'DEFAULT_MQTT_BROKERS',
-detail:saved?.enabled?`Fallback พอร์ต 443: ${saved.allowPublicFallback?'เปิด':'ปิด'}`:'ปิดโหมด Private Broker'
+action:saved?.enabled?`ซิงค์บังคับใช้ Private MQTT (${scopeDesc})`:`ซิงค์สลับกลับใช้ Public MQTT มาตรฐาน (${scopeDesc})`,
+target:saved?.enabled?saved.brokerUrl:'DEFAULT_MQTT_BROKERS',
+detail:saved?.enabled
+?`ทดสอบสมบูรณ์ ${verifiedLatencyMs} ms · สำรองพอร์ต 443: ${saved.allowPublicFallback?'เปิด':'ปิด'} · ${cloudStatusDesc}`
+:`บังคับใช้ขอบเขต: ${scopeDesc} · ${cloudStatusDesc}`
 });
-populatePrivateMqttForm();
-notify(saved?.enabled?'🔐 บันทึกและสลับท่อซิงค์ไปยัง Private MQTT เรียบร้อย':'✅ บันทึกค่า MQTT มาตรฐานเรียบร้อย');
-return true;
+renderPrivateMqttPoliciesSummary();
+if(saved?.enabled){
+setPrivMqttStatusAppearance(
+'ok',
+`✅ ทดสอบสมบูรณ์ 100% (${verifiedLatencyMs} ms) — เปลี่ยนมาใช้ของใหม่ (${saved.brokerUrl}) และซิงค์บังคับใช้ไปยัง ${scopeDesc} เรียบร้อย`
+);
+notify(`🔐 ทดสอบสมบูรณ์และซิงค์ Private MQTT (${scopeDesc}) เรียบร้อย`);
+}else{
+setPrivMqttStatusAppearance(
+'ok',
+`✅ บันทึกและซิงค์สลับกลับใช้โบรกเกอร์มาตรฐานพอร์ต 443 (${scopeDesc}) เรียบร้อย`
+);
+notify(`✅ ซิงค์ค่า MQTT มาตรฐาน (${scopeDesc}) เรียบร้อย`);
+}
+return{ok:true,usedNewConfig:true,policy:saved,latencyMs:verifiedLatencyMs};
+}finally{
+isPrivMqttProbeBusy = false;
+if(saveBtn)saveBtn.disabled = false;
+if(testBtn)testBtn.disabled = false;
+}
+};
+let incomingCloudMqttVerifySeq = 0;
+window.__peaHandleIncomingCloudPrivMqttPolicy = async function(scopeOrBranch,policyObj){
+const cfgApi = window.PEA_SMART_GRID_CONFIG;
+if(!cfgApi || typeof cfgApi.ingestCloudPrivateMqttShard !== 'function')return;
+const res = cfgApi.ingestCloudPrivateMqttShard(scopeOrBranch,policyObj);
+if(!res || !res.applied)return;
+if(!res.policy || !res.policy.enabled || !res.policy.brokerUrl){
+try{window.PeaCore?.reconnectMqttWithLatestConfig?.();}catch(e){}
+return;
+}
+const mySeq = ++incomingCloudMqttVerifySeq;
+const probe = await window.probePeaPrivateMqttCompleteness(res.policy,5000);
+if(mySeq !== incomingCloudMqttVerifySeq)return;
+if(probe.ok){
+try{window.PeaCore?.reconnectMqttWithLatestConfig?.();}catch(e){}
+}else{
+cfgApi.rollbackPrivateMqttToLastKnownGood?.(
+res.policy.scope,
+res.policy.targetBranch,
+`เครือข่ายเครื่องนี้เข้าถึง ${res.policy.brokerUrl} ไม่สมบูรณ์ (${probe.reason}) ระบบคงท่อเดิมอัตโนมัติ`
+);
+try{window.PeaCore?.reconnectMqttWithLatestConfig?.();}catch(e){}
+}
 };
 let offlineTileJobAbort = false;
 let offlineTileJobRunning = false;

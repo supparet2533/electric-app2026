@@ -2865,18 +2865,21 @@ if(!rawText)return;
 handleRawIncomingPacket(JSON.parse(rawText));
 }catch(e){}
 });
-client.on('error',()=>{
-if(mqttClient !== client)return;
+const onSignalFail =()=>{
+if(mqttClient !== client || client.connected)return;
 mqttConsecutiveErrors++;
 if(mqttConsecutiveErrors >= 2 && !mqttFailoverTimer &&(isOnline || isConnectingOnline)){
+if(liveBrokers.length <= 1)return;
 mqttFailoverTimer = setTimeout(()=>{
 mqttFailoverTimer = null;
 mqttConsecutiveErrors = 0;
-mqttBrokerIdx =(mqttBrokerIdx + 1)% MQTT_BROKERS.length;
+mqttBrokerIdx =(mqttBrokerIdx + 1)% Math.max(1,liveBrokers.length);
 if(isOnline || isConnectingOnline)connectMqttSignalBus();
 },2500);
 }
-});
+};
+client.on('error',onSignalFail);
+client.on('close',onSignalFail);
 }catch(e){}
 }
 function goOfflinePeaGroupCall(silent = false,keepAutoOnlineSession = false){

@@ -100,6 +100,8 @@ const SHIFT_HANDOVER_LOC_PREFIX = '__SHIFT_HANDOVER_V1__';
 const MAT_CATALOG_LOC_PREFIX = '__PEA_MAT_CATALOG__';
 const BRANCH_PREFS_LOC_PREFIX = '__BRANCH_PREFS_V1__';
 const AUDIT_TRAIL_LOC_PREFIX = '__SYS_AUDIT_TRAIL__';
+const PRIV_MQTT_LOC_PREFIX = '__SYS_PRIV_MQTT__';
+const PRIV_MQTT_GLOBAL_KEY = '__SYS_PRIV_MQTT____ALL__';
 function isMainSysRegistryLoc(k,loc){
 return !k ||
 k === Core.REGISTRY_LOC_KEY ||
@@ -114,6 +116,7 @@ String(k).startsWith(SHIFT_HANDOVER_LOC_PREFIX)||
 String(k).startsWith(MAT_CATALOG_LOC_PREFIX)||
 String(k).startsWith(BRANCH_PREFS_LOC_PREFIX)||
 String(k).startsWith(AUDIT_TRAIL_LOC_PREFIX)||
+String(k).startsWith(PRIV_MQTT_LOC_PREFIX)||
 Boolean(loc && loc.isSystemRegistry);
 }
 function parseMainDateMs(rawStr){
@@ -6214,7 +6217,11 @@ if(String(k).startsWith(JOB_RESET_META_PREFIX)){
 if((normGrp(k.slice(JOB_RESET_META_PREFIX.length)|| v.group)|| 'กฟส.บึง')=== cleanBr)out[k]= v;
 return;
 }
-for(const sysPfx of[DUTY_ROSTER_LOC_PREFIX,GRID_SAFETY_LOC_PREFIX,KYT_LOC_PREFIX,LINE_PATROL_LOC_PREFIX,SHIFT_HANDOVER_LOC_PREFIX,MAT_CATALOG_LOC_PREFIX,BRANCH_PREFS_LOC_PREFIX,AUDIT_TRAIL_LOC_PREFIX]){
+if(k === PRIV_MQTT_GLOBAL_KEY){
+out[k]= v;
+return;
+}
+for(const sysPfx of[DUTY_ROSTER_LOC_PREFIX,GRID_SAFETY_LOC_PREFIX,KYT_LOC_PREFIX,LINE_PATROL_LOC_PREFIX,SHIFT_HANDOVER_LOC_PREFIX,MAT_CATALOG_LOC_PREFIX,BRANCH_PREFS_LOC_PREFIX,AUDIT_TRAIL_LOC_PREFIX,PRIV_MQTT_LOC_PREFIX]){
 if(String(k).startsWith(sysPfx)){
 if((normGrp(String(k).slice(sysPfx.length)|| v.group)|| 'กฟส.บึง')=== cleanBr)out[k]= v;
 return;

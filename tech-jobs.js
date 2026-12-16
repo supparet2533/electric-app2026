@@ -21,6 +21,7 @@ const LINE_PATROL_LOC_PREFIX = '__LINE_PATROL_V1__';
 const SHIFT_HANDOVER_LOC_PREFIX = '__SHIFT_HANDOVER_V1__';
 const BRANCH_PREFS_LOC_PREFIX = '__BRANCH_PREFS_V1__';
 const AUDIT_TRAIL_LOC_PREFIX = '__SYS_AUDIT_TRAIL__';
+const PRIV_MQTT_LOC_PREFIX = '__SYS_PRIV_MQTT__';
 const PHOTO_WATERMARK_PREF_KEY = 'elec_tech_photo_watermark_pref_v1';
 const REPEAT_HOTSPOT_WINDOW_MS = 7 * 24 * 60 * 60 * 1000;
 const MAX_CANCEL_NAV_AGE_MS = 7 * 24 * 60 * 60 * 1000;
@@ -236,6 +237,7 @@ s.startsWith(LINE_PATROL_LOC_PREFIX)||
 s.startsWith(SHIFT_HANDOVER_LOC_PREFIX)||
 s.startsWith(BRANCH_PREFS_LOC_PREFIX)||
 s.startsWith(AUDIT_TRAIL_LOC_PREFIX)||
+s.startsWith(PRIV_MQTT_LOC_PREFIX)||
 Boolean(loc &&(loc.isSystemRegistry || loc.isSystemShard));
 }
 function formatBkkTimeThai(epochMs){

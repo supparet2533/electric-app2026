@@ -31,6 +31,8 @@ const SHIFT_HANDOVER_LOC_PREFIX = '__SHIFT_HANDOVER_V1__';
 const MAT_CATALOG_LOC_PREFIX = '__PEA_MAT_CATALOG__';
 const BRANCH_PREFS_LOC_PREFIX = '__BRANCH_PREFS_V1__';
 const AUDIT_TRAIL_LOC_PREFIX = '__SYS_AUDIT_TRAIL__';
+const PRIV_MQTT_LOC_PREFIX = '__SYS_PRIV_MQTT__';
+const PRIV_MQTT_GLOBAL_KEY = '__SYS_PRIV_MQTT____ALL__';
 const MQTT_SECRET_STORAGE_KEY = 'elec_mqtt_secret_key';
 function mqttTopicFilterMatches(filter,topic){
 const f = String(filter || '');
@@ -95,7 +97,7 @@ groupTopic:`psg2/${orgTag}/${grpTag}`,
 wildcardTopic:`psg2/${orgTag}/+`
 };
 }
-function createMqttTopicMultiplexer({brokers,createClient}){
+function createMqttTopicMultiplexer({brokers,createClient,onPrimaryBrokerUnhealthy}){
 const brokerList = Array.isArray(brokers)&& brokers.length?brokers.slice():[];
 const consumers = new Map();
 const activeBrokerTopics = new Set();
@@ -126,8 +128,23 @@ if(prev){
 try{prev.end(true);}catch(e){}
 }
 }
-function scheduleBrokerFailover(){
-if(failoverTimer || brokerList.length <= 1 || computeUnionTopics().size === 0)return;
+function scheduleBrokerFailover(failedUrl){
+if(failoverTimer || computeUnionTopics().size === 0)return;
+if(brokerIdx === 0 && typeof onPrimaryBrokerUnhealthy === 'function'){
+try{
+const replacementList = onPrimaryBrokerUnhealthy(failedUrl);
+if(Array.isArray(replacementList)&& replacementList.length > 0){
+brokerList.length = 0;
+replacementList.forEach((u)=>{if(u)brokerList.push(u);});
+brokerIdx = 0;
+consecutiveErrors = 0;
+teardownClient();
+reconcile();
+return;
+}
+}catch(e){}
+}
+if(brokerList.length <= 1)return;
 failoverTimer = setTimeout(()=>{
 failoverTimer = null;
 consecutiveErrors = 0;
@@ -221,7 +238,7 @@ if(client !== sock || sock.connected || countedDisconnectThisCycle)return;
 countedDisconnectThisCycle = true;
 consecutiveErrors++;
 if(consecutiveErrors >= 2){
-scheduleBrokerFailover();
+scheduleBrokerFailover(url);
 }else{
 setTimeout(()=>{countedDisconnectThisCycle = false;},1200);
 }
@@ -305,7 +322,7 @@ isConnected(){
 return Boolean(client && client.connected);
 },
 getActiveBrokerUrl(){
-return brokerList.length?brokerList[brokerIdx % brokerList.length]:'';
+return client && client.connected && brokerList.length?brokerList[brokerIdx % brokerList.length]:'';
 },
 setBrokersAndReconnect(nextBrokers){
 const cleaned =(Array.isArray(nextBrokers)?nextBrokers:[])
@@ -495,6 +512,7 @@ s.startsWith(SHIFT_HANDOVER_LOC_PREFIX)||
 s.startsWith(MAT_CATALOG_LOC_PREFIX)||
 s.startsWith(BRANCH_PREFS_LOC_PREFIX)||
 s.startsWith(AUDIT_TRAIL_LOC_PREFIX)||
+s.startsWith(PRIV_MQTT_LOC_PREFIX)||
 Boolean(itemObj &&(itemObj.isSystemRegistry || itemObj.isSystemShard));
 }
 function isValidGasExecUrl(urlStr){
@@ -638,7 +656,7 @@ return false;
 }
 function normalizePeaGroupName(rawGrp){
 let g = String(rawGrp || '').replace(/[\r\n\t]+/g,' ').trim().replace(/\s+/g,' ');
-if(!g || g.toLowerCase()=== 'admin' || g.toUpperCase()=== 'ALL' || g === '__ADMIN_ALL__')return '';
+if(!g || g.toLowerCase()=== 'admin' || g.toUpperCase()=== 'ALL' || g === '__ALL__' || g === '__ADMIN_ALL__')return '';
 if(/[()[\]{}<>\\\/]/.test(g)|| /^\d+$/.test(g))return '';
 g = g.replace(/^(กฟ[ก-ฮ]{1,2})\.\s+/,'$1.');
 g = g.replace(/^(กฟ[สฟจตอยภผกนฉ])\s+/,'$1.');
@@ -1335,6 +1353,8 @@ if(s.startsWith(SHIFT_HANDOVER_LOC_PREFIX))return normalizePeaGroupName(s.slice(
 if(s.startsWith(MAT_CATALOG_LOC_PREFIX))return normalizePeaGroupName(s.slice(MAT_CATALOG_LOC_PREFIX.length)|| v?.group);
 if(s.startsWith(BRANCH_PREFS_LOC_PREFIX))return normalizePeaGroupName(s.slice(BRANCH_PREFS_LOC_PREFIX.length)|| v?.group);
 if(s.startsWith(AUDIT_TRAIL_LOC_PREFIX))return normalizePeaGroupName(s.slice(AUDIT_TRAIL_LOC_PREFIX.length)|| v?.group);
+if(s === PRIV_MQTT_GLOBAL_KEY)return '';
+if(s.startsWith(PRIV_MQTT_LOC_PREFIX))return normalizePeaGroupName(s.slice(PRIV_MQTT_LOC_PREFIX.length)|| v?.group);
 const directGrp = normalizePeaGroupName(v?.group || getUserGroupName(s)|| getUserGroupName(v?.username));
 if(directGrp)return directGrp;
 const curUser =(rawStorageGet('elec_app_current_user')|| '').trim();
@@ -1369,7 +1389,7 @@ const hasLoadedAccounts = getParsedUserAccounts().length > 0;
 const out ={};
 Object.entries(locMapObj).forEach(([k,v])=>{
 if(!k || !v || typeof v !== 'object')return;
-if(k === REGISTRY_LOC_KEY){out[k]= v;return;}
+if(k === REGISTRY_LOC_KEY || k === PRIV_MQTT_GLOBAL_KEY){out[k]= v;return;}
 if(strictBranch){
 const resolvedGrp = extractLocItemBranchGroup(k,v);
 if(resolvedGrp && resolvedGrp !== strictBranch)return;
@@ -2093,6 +2113,49 @@ try{window.applySyncedBranchPrefsFromShard(mergedFields,bestIso);}catch(e){}
 }
 return;
 }
+if(uKey.startsWith(PRIV_MQTT_LOC_PREFIX)){
+const lItem = localMap[uKey];
+const parseMqPolicy =(entry)=>{
+if(!entry || typeof entry !== 'object')return null;
+const raw = entry.recordsJson || entry.payloadJson || '';
+if(typeof raw === 'string' && raw.trim()){
+try{
+const obj = JSON.parse(raw);
+if(obj && typeof obj === 'object')return obj;
+}catch(e){}
+}
+return null;
+};
+const lObj = parseMqPolicy(lItem);
+const cObj = parseMqPolicy(cItem);
+const lMs = Math.max(parseThaiOrIsoDateMs(lObj?.updatedAt),parseThaiOrIsoDateMs(lItem?.updatedAt),parseThaiOrIsoDateMs(lItem?.lastSeenAt));
+const cMs = Math.max(parseThaiOrIsoDateMs(cObj?.updatedAt),parseThaiOrIsoDateMs(cItem.updatedAt),parseThaiOrIsoDateMs(cItem.lastSeenAt));
+const cloudWins = !lItem || cMs >= lMs;
+const winObj = cloudWins?(cObj || lObj):(lObj || cObj);
+const bestIso =(cloudWins?(cObj?.updatedAt || cItem.updatedAt || cItem.lastSeenAt):(lObj?.updatedAt || lItem?.updatedAt || lItem?.lastSeenAt))|| new Date().toISOString();
+localMap[uKey]={
+...(lItem ||{}),
+...(cloudWins?cItem:{}),
+isSystemRegistry:true,
+isSystemShard:true,
+recordsJson:winObj?JSON.stringify(winObj):(cItem.recordsJson || lItem?.recordsJson || '{}'),
+updatedAt:bestIso,
+lastSeenAt:bestIso
+};
+if(winObj && typeof window !== 'undefined'){
+const isGlobalKey = uKey === PRIV_MQTT_GLOBAL_KEY || winObj.scope === 'all';
+const myActiveBr = normalizePeaGroupName(getCurrentUserGroup()|| 'กฟส.บึง')|| 'กฟส.บึง';
+const shardBr = isGlobalKey?'__ALL__':(normalizePeaGroupName(uKey.slice(PRIV_MQTT_LOC_PREFIX.length))|| myActiveBr);
+if(isGlobalKey || shardBr === myActiveBr || isCurrentUserAdmin()){
+if(typeof window.__peaHandleIncomingCloudPrivMqttPolicy === 'function'){
+try{window.__peaHandleIncomingCloudPrivMqttPolicy(shardBr,winObj);}catch(e){}
+}else if(window.PEA_SMART_GRID_CONFIG?.ingestCloudPrivateMqttShard){
+try{window.PEA_SMART_GRID_CONFIG.ingestCloudPrivateMqttShard(shardBr,winObj);}catch(e){}
+}
+}
+}
+return;
+}
 if(gpsDisabledLocal && curUser && !isSystemLocRegistryKey(uKey,cItem)&&(isSameTechPerson(uKey,curUser)|| isSameTechPerson(cItem.username,curUser)))return;
 const lItem = localMap[uKey];
 const cTime = Math.max(parseThaiOrIsoDateMs(cItem.lastSeenAt),parseThaiOrIsoDateMs(cItem.updatedAt));
@@ -2160,11 +2223,180 @@ const connectOpts =(typeof window !== 'undefined' && window.PEA_SMART_GRID_CONFI
 ?window.PEA_SMART_GRID_CONFIG.getMqttConnectOptions(brokerUrl,baseOpts)
 :baseOpts;
 return mqtt.connect(brokerUrl,connectOpts);
+},
+onPrimaryBrokerUnhealthy:(failedUrl)=>{
+const cfgApi = typeof window !== 'undefined'?window.PEA_SMART_GRID_CONFIG:null;
+if(!cfgApi || !failedUrl)return null;
+const defaults = Array.isArray(cfgApi.defaultMqttBrokers)?cfgApi.defaultMqttBrokers:[];
+if(defaults.includes(failedUrl))return null;
+const curPriv = cfgApi.getPrivateMqttConfig?.();
+if(!curPriv || !curPriv.enabled || curPriv.brokerUrl !== failedUrl)return null;
+const rolled = cfgApi.rollbackPrivateMqttToLastKnownGood?.(
+undefined,
+undefined,
+`เชื่อมต่อโบรกเกอร์ใหม่ (${failedUrl}) ไม่สำเร็จเกินกำหนด ระบบสลับกลับใช้ค่าเดิมอัตโนมัติ`
+);
+if(rolled && rolled.rolledBack){
+return cfgApi.getPreferredMqttBrokers?.()|| defaults;
+}
+return null;
 }
 });
 function reconnectMqttWithLatestConfig(){
 const latestBrokers =(typeof window !== 'undefined' && window.PEA_SMART_GRID_CONFIG?.getPreferredMqttBrokers?.())|| WS_BROKERS;
 return sharedMqttMux.setBrokersAndReconnect(latestBrokers);
+}
+async function pushAdminPrivateMqttPolicyToCloud(policyObj,opts ={}){
+if(!isCurrentUserAdmin()){
+throw new Error('เฉพาะผู้ดูแลระบบ (Admin) เท่านั้นที่ตั้งค่าและซิงค์ Private MQTT ได้');
+}
+if(!policyObj || typeof policyObj !== 'object'){
+throw new Error('รูปแบบข้อมูลนโยบาย Private MQTT ไม่ถูกต้อง');
+}
+const isGlobal = policyObj.scope !== 'branch';
+const targetBr = isGlobal?'':normalizePeaGroupName(policyObj.targetBranch || '');
+if(!isGlobal && !targetBr){
+throw new Error('กรุณาเลือกกลุ่ม กฟส. ที่ต้องการบังคับใช้นโยบาย');
+}
+const nowIso = String(policyObj.updatedAt || new Date().toISOString());
+const primaryKey = isGlobal?PRIV_MQTT_GLOBAL_KEY:(PRIV_MQTT_LOC_PREFIX + targetBr);
+const makeShardEnv =(keyName,grpName,payloadRec)=>({
+username:keyName,
+group:grpName,
+isSystemRegistry:true,
+isSystemShard:true,
+isOnline:false,
+gpsDisabled:true,
+lat:null,
+lon:null,
+updatedAt:nowIso,
+lastSeenAt:nowIso,
+recordsJson:JSON.stringify(payloadRec)
+});
+const deltaTechLocs ={};
+deltaTechLocs[primaryKey]= makeShardEnv(primaryKey,isGlobal?'__ALL__':targetBr,policyObj);
+const knownBranches = new Set(['กฟส.บึง',...Array.from(getValidSystemGroupsSet())]);
+const curSelBr = normalizePeaGroupName(getCurrentUserGroup());
+if(curSelBr)knownBranches.add(curSelBr);
+try{
+const pins = JSON.parse(rawStorageGet('elec_labeled_places_list')|| '[]');
+if(Array.isArray(pins)){
+pins.forEach((p)=>{
+const og = normalizePeaGroupName(p?.ownerGroup);
+if(og)knownBranches.add(og);
+});
+}
+}catch(e){}
+if(isGlobal && opts.clearBranchOverrides){
+knownBranches.forEach((br)=>{
+if(!br)return;
+const clearedRec ={
+enabled:false,
+brokerUrl:'',
+username:'',
+password:'',
+allowPublicFallback:true,
+scope:'branch',
+targetBranch:br,
+cleared:true,
+updatedAt:nowIso,
+updatedBy:policyObj.updatedBy || 'admin'
+};
+deltaTechLocs[PRIV_MQTT_LOC_PREFIX + br]= makeShardEnv(PRIV_MQTT_LOC_PREFIX + br,br,clearedRec);
+});
+}
+let nextLocJson = '';
+try{
+const locMap = JSON.parse(rawStorageGet('elec_tech_locations_map')|| '{}')||{};
+locMap[primaryKey]= deltaTechLocs[primaryKey];
+if(isGlobal && opts.clearBranchOverrides){
+Object.keys(deltaTechLocs).forEach((k)=>{
+if(k.startsWith(PRIV_MQTT_LOC_PREFIX)&& k !== PRIV_MQTT_GLOBAL_KEY){
+locMap[k]= deltaTechLocs[k];
+}
+});
+}
+nextLocJson = JSON.stringify(locMap);
+localStorage.setItem('elec_tech_locations_map',nextLocJson);
+}catch(e){}
+try{
+if(sharedMqttMux.isConnected()&& hasValidMqttSecret()){
+const ts = Date.now();
+const topics = await getMqttTopicPairAsync(isGlobal?'กฟส.บึง':targetBr);
+const destTopic = isGlobal?topics.globalTopic:topics.groupTopic;
+const wireMap ={};
+Object.keys(deltaTechLocs).forEach((dk)=>{wireMap[dk]= deltaTechLocs[dk];});
+const enc = await encryptMqttPayloadAesGcm(JSON.stringify(wireMap),ts,'elec_tech_locations_map');
+if(enc && sharedMqttMux.isConnected()){
+sharedMqttMux.publish(destTopic,JSON.stringify({v:2,p:MY_PEER_ID,t:ts,k:'elec_tech_locations_map',d:enc}));
+}
+}
+}catch(e){}
+if(opts.reconnectLocalAfterAnnounce !== false){
+try{reconnectMqttWithLatestConfig();}catch(e){}
+}
+try{notifyStorageUpdated('elec_tech_locations_map');}catch(e){}
+unlockCloudWrite(30000);
+const authUser = String(rawStorageGet('elec_app_current_user')|| '').trim();
+const authToken = String(rawStorageGet('elec_app_session_token')|| '').trim();
+const deltaBody ={
+action:'patchDelta',
+group:isGlobal?'':targetBr,
+authUser,
+authToken,
+forceSheetWrite:true,
+upsertedJobs:[],
+removedJobKeys:[],
+techLocDelta:{
+_keepPins:true,
+_keepDelPins:true,
+_keepAuditLogs:true,
+_keepBackups:true,
+techLocations:deltaTechLocs
+}
+};
+const targetUrls = new Map();
+if(isGlobal){
+const masterBase = getMasterCloudApiUrl();
+targetUrls.set(masterBase.split('?')[0],buildScopedSheetUrl(masterBase,''));
+const nodes = readCachedGroupNodesMap();
+Object.values(nodes ||{}).forEach((nv)=>{
+const wUrl = String(nv?.customWebAppUrl || '').trim();
+if(isValidGasExecUrl(wUrl)){
+const cleanBase = wUrl.split('?')[0];
+if(!targetUrls.has(cleanBase)){
+targetUrls.set(cleanBase,buildScopedSheetUrl(wUrl,''));
+}
+}
+});
+}else{
+const brBase = getApiUrlForGroup(targetBr);
+targetUrls.set(brBase.split('?')[0],buildScopedSheetUrl(brBase,targetBr));
+}
+const isConfirmedGasDeltaOk =(postOut)=>{
+if(!postOut || !postOut.res)return false;
+const txt = String(postOut.resText || '').trim();
+if(!txt || txt.startsWith('<'))return false;
+try{
+const j = JSON.parse(txt);
+return Boolean(
+j &&
+j.status === 'ok' &&
+j.ok !== false &&
+j.patched !== false &&
+!j.unauthorized &&
+!j.skippedQuota &&
+!j.skippedBusyRam
+);
+}catch(e){
+return false;
+}
+};
+const results = await Promise.allSettled(
+Array.from(targetUrls.values()).map((u)=> enqueueSharedCloudWrite(()=> nativePostWithBackoff(u,deltaBody,2)))
+);
+const syncedCount = results.filter((r)=> r.status === 'fulfilled' && isConfirmedGasDeltaOk(r.value)).length;
+return{ok:syncedCount > 0,syncedNodes:syncedCount,totalNodes:targetUrls.size,key:primaryKey};
 }
 let lastMqttAuthSig = '';
 let mqttConnectEpoch = 0;
@@ -2899,6 +3131,16 @@ lastMqttAuthSig = '';
 sharedMqttMux.removeConsumer('core-sync');
 return;
 }
+const desiredBrokers =(typeof window !== 'undefined' && window.PEA_SMART_GRID_CONFIG?.getPreferredMqttBrokers?.())|| WS_BROKERS;
+const curMuxStats = sharedMqttMux.getStats();
+const brokersChanged =
+Array.isArray(desiredBrokers)&&
+desiredBrokers.length > 0 &&
+desiredBrokers.join('|')!==(curMuxStats.brokers ||[]).join('|');
+if(brokersChanged){
+lastMqttAuthSig = '';
+sharedMqttMux.setBrokersAndReconnect(desiredBrokers);
+}
 const myEpoch = ++mqttConnectEpoch;
 const isAdminAllMode = isCurrentUserAdmin()&& !normalizePeaGroupName(getCurrentUserGroup());
 getMqttTopicPairAsync().then((topics)=>{
@@ -3346,6 +3588,7 @@ else{techLocDelta.deletedEquipAuditLogs = trimAuditLogsForSheetQuota(JSON.parse(
 if(keepBk){techLocDelta._keepBackups = true;delete techLocDelta.cloudGroupBackups;}
 else{techLocDelta.cloudGroupBackups = parsedBk;techLocDelta._keepBackups = false;}
 const SEED_ROSTER_CUTOFF_MS = Date.parse('2025-01-02T00:00:00.000Z');
+const isAdminScope = Boolean(snap.scopeSig && snap.scopeSig.includes('::admin::'));
 const SYSTEM_SHARD_PREFIXES =[
 PM_LOC_PREFIX,
 CALIB_LOC_PREFIX,
@@ -3357,7 +3600,8 @@ LINE_PATROL_LOC_PREFIX,
 SHIFT_HANDOVER_LOC_PREFIX,
 MAT_CATALOG_LOC_PREFIX,
 BRANCH_PREFS_LOC_PREFIX,
-AUDIT_TRAIL_LOC_PREFIX
+AUDIT_TRAIL_LOC_PREFIX,
+...(isAdminScope?[PRIV_MQTT_LOC_PREFIX]:[])
 ];
 const cloudLocMap = st.lastCloudTechLocSnapshot?.techLocations ||{};
 const sentSystemShardsMap ={};
@@ -4248,7 +4492,7 @@ verifyLoginOnServer,verifyPasswordOnServer,updateUserOnlineHeartbeat,getAccounts
 cleanReopenedAndCancelledJobsInStorage,runWithGroupViewFilter,getStorageUsageStats,cleanTemporaryCacheSafe,
 ensureXlsxLoaded:ensureXlsxLibraryLoaded,downloadCsvFallback,
 calcHaversineKm,deepParseCoords,resolveGoogleShortLinkUniversal,
-getMqttSecurityStatus,mqttBus:sharedMqttMux,reconnectMqttWithLatestConfig,
+getMqttSecurityStatus,mqttBus:sharedMqttMux,reconnectMqttWithLatestConfig,pushAdminPrivateMqttPolicyToCloud,
 isJobCompletedShared,capJobsListPreservePending,getBranchJobResetMeta,
 getEffectiveResetCutoffForType,mergeJobResetMetaRecord,
 applyJobResetMetaToLocalStorage,resetCompletedJobsOnServer,
