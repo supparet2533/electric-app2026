@@ -1275,7 +1275,7 @@ const equipCodes =[];
 const photoIds =[];
 let topUrgency = 'watch';
 sorted.forEach((d)=>{
-const la = Number(d.lat),lo = Number(d.lon);
+const la = Number(d.lat),lo = Number(d.lon??d.lng);
 if(isFinite(la)&& isFinite(lo)&&(Math.abs(la)> 0.01 || Math.abs(lo)> 0.01)){
 sumLat += la;
 sumLon += lo;
@@ -1312,8 +1312,9 @@ const tMeta = PATROL_DEFECT_TYPES[d.defectType]|| PATROL_DEFECT_TYPES.bird_nest;
 const uMeta = PATROL_URGENCY_META[d.urgency]|| PATROL_URGENCY_META.medium;
 const tempPart = d.tempC && Number(d.tempC)> 0?` [อุณหภูมิ ${Number(d.tempC)}°C]`:'';
 const polePart = d.poleOrEquip?` (${d.poleOrEquip})`:'';
-const coordPart =(isFinite(Number(d.lat))&& isFinite(Number(d.lon)))
-?` GPS ${Number(d.lat).toFixed(5)},${Number(d.lon).toFixed(5)}`
+const dLa = Number(d.lat),dLo = Number(d.lon??d.lng);
+const coordPart =(isFinite(dLa)&& isFinite(dLo))
+?` GPS ${dLa.toFixed(5)},${dLo.toFixed(5)}`
 :'';
 const notePart = d.note?` — ${String(d.note).trim()}`:'';
 return `${idx + 1}. [${uMeta.labelTh.split(' ')[0]}] ${tMeta.labelTh}${polePart}${tempPart}${notePart}${coordPart}`;
@@ -1321,13 +1322,15 @@ return `${idx + 1}. [${uMeta.labelTh.split(' ')[0]}] ${tMeta.labelTh}${polePart}
 const centroidLat = coordCount > 0?Number((sumLat / coordCount).toFixed(6)):null;
 const centroidLon = coordCount > 0?Number((sumLon / coordCount).toFixed(6)):null;
 const urgMeta = PATROL_URGENCY_META[topUrgency]|| PATROL_URGENCY_META.medium;
+const requiresOutage = options.requiresOutage !== false;
 return{
 title:defaultTitle,
 category:dominantPmCategory,
 pinColor:urgMeta.pinColor,
 date:String(options.date || '').trim(),
 timeSlot:String(options.timeSlot || '09:00 - 12:00 น.').trim(),
-switchingStatus:options.requiresOutage !== false?'need_off':'hotline',
+switchingStatus:requiresOutage?'pending':'',
+siteNotifyStatus:requiresOutage?'pending':'',
 notifyDaysBefore:urgMeta.notifyDays,
 feeder:feederStr,
 equipCode:Array.from(new Set(equipCodes)).slice(0,5).join(', '),

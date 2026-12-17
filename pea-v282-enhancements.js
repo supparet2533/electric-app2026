@@ -298,10 +298,10 @@ cleanLoc?`สถานที่: ${cleanLoc}`:''
 return{
 id:opts.id ||('pm_tx_' + Date.now()+ '_' + Math.random().toString(36).slice(2,6)),
 title:actionTitle,
-category:'transformer',
-pinColor:health.severity === 'critical'?'red':'orange',
-switchingStatus:health.isOverload?'need_off':'hotline',
-siteNotifyStatus:'none',
+category:'tr',
+pinColor:health.severity === 'critical'?'rose':'orange',
+switchingStatus:health.isOverload?'pending':'',
+siteNotifyStatus:health.isOverload?'pending':'',
 equipGroups22kV:[],
 equipGroups115kV:[],
 equipChain22kV:'',
@@ -526,9 +526,9 @@ return baseRole === 'user' || baseRole === 'admin';
 }
 function normalizePmPrepCodeV282(rawVal){
 const txt = String(rawVal??'').trim().toLowerCase();
-if(!txt || txt === 'none' || txt === 'clear' || txt === '-')return '';
+if(!txt || txt === 'none' || txt === 'clear' || txt === '-' || txt === 'hotline')return '';
 if(txt === 'done' || txt === 'd' || txt.includes('ทำสวิชชิ่งดับไฟแล้ว')|| txt.includes('แจ้งดับไฟหน้างานแล้ว'))return 'done';
-if(txt === 'pending' || txt === 'p' || txt.includes('รอทำสวิชชิ่งดับไฟ')|| txt.includes('รอแจ้งดับไฟหน้างาน'))return 'pending';
+if(txt === 'pending' || txt === 'p' || txt === 'need_off' || txt.includes('รอทำสวิชชิ่งดับไฟ')|| txt.includes('รอแจ้งดับไฟหน้างาน'))return 'pending';
 return '';
 }
 function formatPmPrepStatusForLine(item){
@@ -1266,13 +1266,15 @@ tab1El.parentElement.insertBefore(banner,tab1El);
 }
 }
 const isCrit = state.level === 'critical';
+const curBaseRole = String(rawGet('elec_app_current_role')|| '').split('::')[0].trim().toLowerCase();
+const allowResetBtn = curBaseRole === 'admin' || curBaseRole === 'user';
 banner.className = `no-print px-4 py-2.5 border-b flex flex-wrap items-center justify-between gap-2 text-xs ${
 isCrit?'bg-rose-50 border-rose-300 text-rose-950':'bg-amber-50 border-amber-300 text-amber-950'}`;
 banner.innerHTML = `
                 <div class="font-bold flex-1 min-w-[200px]">${escHtml(state.messageTh)}</div>
                 <div class="flex items-center gap-1.5 shrink-0">
-                    <button type="button" onclick="if(typeof openMonthlyResetModal==='function') openMonthlyResetModal(); else if(typeof openCloudNodeManagerModal==='function') openCloudNodeManagerModal();" class="${
-isCrit?'bg-rose-600 hover:bg-rose-700':'bg-amber-600 hover:bg-amber-700'} text-white font-extrabold px-3 py-1.5 rounded-xl text-[11px] shadow-sm transition whitespace-nowrap">🧹 ตัดยอด Excel</button>
+                    ${allowResetBtn?`<button type="button" onclick="if(typeof openMonthlyResetArchiveModal==='function') openMonthlyResetArchiveModal(); else if(typeof openTechResetArchiveModal==='function') openTechResetArchiveModal(); else if(typeof openNodeManagerModal==='function') openNodeManagerModal();" class="${
+isCrit?'bg-rose-600 hover:bg-rose-700':'bg-amber-600 hover:bg-amber-700'} text-white font-extrabold px-3 py-1.5 rounded-xl text-[11px] shadow-sm transition whitespace-nowrap">🧹 ตัดยอด Excel</button>`:''}
                     <button type="button" aria-label="ซ่อนแถบเตือนโควตาชั่วคราว" onclick="try{sessionStorage.setItem('${QUOTA_DISMISS_SESSION_KEY}','1');}catch(e){} document.getElementById('peaQuotaWarningBanner')?.classList.add('hidden');" class="px-2 py-1 rounded-lg hover:bg-black/10 font-bold">✕</button>
                 </div>
             `;
@@ -1943,7 +1945,7 @@ else existing.push(normalizedPlan);
 localStorage.setItem(PM_STORAGE_KEY,JSON.stringify(existing));
 try{
 if(typeof BroadcastChannel !== 'undefined'){
-const bc = new BroadcastChannel('pea_pm_plans_channel_v1');
+const bc = new BroadcastChannel('pea_pm_live_sync_v1');
 bc.postMessage({type:'PM_PLANS_SYNC',plans:existing,pushCloudFromIframe:true,touchedGroups:[normalizedPlan.ownerGroup],ts:Date.now()});
 bc.close();
 }
@@ -2253,7 +2255,7 @@ drawRankSection('2. Top 5 พื้นที่ / โซนที่เกิด
 drawRankSection('3. Top 5 ลักษณะอาการที่ได้รับแจ้งสูงสุด',snap.topIssues,1118,'#4f46e5');
 ctx.fillStyle = '#64748b';
 ctx.font = '17px Prompt, Sarabun, sans-serif';
-ctx.fillText('สร้างโดยระบบ PEA Smart Grid Tools v297 — พร้อมแชร์เข้ากลุ่ม LINE ผู้บริหารและหัวหน้าแผนกได้ทันที',56,1484);
+ctx.fillText('สร้างโดยระบบ PEA Smart Grid Tools v298 — พร้อมแชร์เข้ากลุ่ม LINE ผู้บริหารและหัวหน้าแผนกได้ทันที',56,1484);
 return canvas;
 };
 window.exportPeaExecutiveInfographicPng = function(){

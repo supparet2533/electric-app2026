@@ -1469,6 +1469,7 @@ permBtnObserver.observe(permBtn,{childList:true,characterData:true,subtree:true}
 }
 function updatePushBtnUI(){
 window.requestPmBrowserNotificationPermission = enableBackgroundPushAlerts;
+window.requestPmPushPermission = enableBackgroundPushAlerts;
 window.enablePeaBackgroundPushAlerts = enableBackgroundPushAlerts;
 hookOpenPmModalButtonSync();
 if(isUpdatingBtnDom)return;
@@ -1741,6 +1742,7 @@ else bootPmPushClient();
 Object.assign(window,{
 enableBackgroundPushAlerts,
 requestPmBrowserNotificationPermission:enableBackgroundPushAlerts,
+requestPmPushPermission:enableBackgroundPushAlerts,
 syncPmPushScheduleNow:()=>{
 if(isEmbeddedFrame && window.top && window.top !== window.self){
 try{

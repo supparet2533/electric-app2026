@@ -15,10 +15,10 @@
     <meta name="application-name" content="ระบบงานไฟฟ้า">
     <meta name="theme-color" content="#1e3a8a">
 
-    <link id="favIconPng" rel="icon" type="image/png" sizes="192x192" href="./icon-main-192.png?v=297">
-    <link id="appleTouchIconPng" rel="apple-touch-icon" sizes="192x192" href="./icon-main-maskable-192.png?v=297">
-    <link id="webManifestLink" rel="manifest" href="./manifest-main.json?v=297">
-    <link rel="stylesheet" href="./pea-tailwind.css?v=297">
+    <link id="favIconPng" rel="icon" type="image/png" sizes="192x192" href="./icon-main-192.png?v=298">
+    <link id="appleTouchIconPng" rel="apple-touch-icon" sizes="192x192" href="./icon-main-maskable-192.png?v=298">
+    <link id="webManifestLink" rel="manifest" href="./manifest-main.json?v=298">
+    <link rel="stylesheet" href="./pea-tailwind.css?v=298">
     <link href="https://fonts.googleapis.com/css2?family=Prompt:wght@300;400;500;600;700&display=swap" rel="stylesheet">
 
     <style>
@@ -410,7 +410,7 @@
                         <a href="tx-load-form.html" class="bg-emerald-500/90 hover:bg-emerald-600 text-white px-2.5 py-1.5 rounded-xl text-xs transition shadow-sm flex items-center gap-1 font-semibold">📊 <span>วัดโหลด</span></a>
                         <button type="button" id="peaGroupCallMainBtn" onclick="if(typeof openPeaGroupCallModal==='function') openPeaGroupCallModal()" class="bg-sky-600/95 hover:bg-sky-500 text-white px-2.5 py-1.5 rounded-xl text-xs font-bold transition shadow-sm flex items-center gap-1 border border-sky-300/45 whitespace-nowrap shrink-0">📞 <span>โทรกลุ่ม</span></button>
                         <button type="button" id="pmMainHeaderBtn" onclick="if(typeof openPmCalendarModal==='function') openPmCalendarModal()" class="bg-indigo-500/95 hover:bg-indigo-600 text-white px-2.5 py-1.5 rounded-xl text-xs transition shadow-sm flex items-center gap-1 font-semibold border border-indigo-300/50">📅 <span>ปฏิทินแผน PM</span><span id="pmMainAlertCountBadge" class="hidden bg-rose-500 text-white text-[10px] font-extrabold px-1.5 rounded-full">0</span></button>
-                        <button type="button" id="mainHeaderPushPermBtn" onclick="if(typeof window.requestPmPushPermission==='function') window.requestPmPushPermission()" aria-label="เปิดรับแจ้งเตือนบนมือถือแม้ปิดแอป" class="bg-amber-500/95 hover:bg-amber-600 text-white px-2.5 py-1.5 rounded-xl text-xs transition shadow-sm flex items-center gap-1 font-semibold border border-amber-200/50 whitespace-nowrap">📲 <span>แจ้งเตือนปิดแอป</span></button>
+                        <button type="button" id="mainHeaderPushPermBtn" onclick="if(typeof window.requestPmBrowserNotificationPermission==='function') window.requestPmBrowserNotificationPermission(); else if(typeof window.requestPmPushPermission==='function') window.requestPmPushPermission();" aria-label="เปิดรับแจ้งเตือนบนมือถือแม้ปิดแอป" class="bg-amber-500/95 hover:bg-amber-600 text-white px-2.5 py-1.5 rounded-xl text-xs transition shadow-sm flex items-center gap-1 font-semibold border border-amber-200/50 whitespace-nowrap">📲 <span>แจ้งเตือนปิดแอป</span></button>
                         <button type="button" onclick="openBackupModal()" class="bg-white/20 hover:bg-white/30 text-white px-2.5 py-1.5 rounded-xl text-xs transition shadow-sm flex items-center gap-1 font-semibold">💾 <span>สำรอง</span></button>
                         <button type="button" onclick="handleLogout()" class="bg-rose-500/90 hover:bg-rose-600 text-white px-2.5 py-1.5 rounded-xl text-xs transition shadow-sm flex items-center gap-1 font-semibold">🚪 <span>ออก</span></button>
                     </div>
@@ -956,16 +956,16 @@
     <!-- 📦 โหลด MQTT, IndexedDB Engine และโมดูลระบบตามลำดับ (สำหรับหน้าหลัก index.html) -->
     <script src="https://cdn.jsdelivr.net/npm/mqtt@5.3.4/dist/mqtt.min.js" onerror="var s=document.createElement('script');s.src='https://unpkg.com/mqtt@5.3.4/dist/mqtt.min.js';s.onload=function(){window.dispatchEvent(new Event('online'));};document.head.appendChild(s);"></script>
     <script src="https://cdn.jsdelivr.net/npm/sortablejs@1.15.6/Sortable.min.js" onerror="var s=document.createElement('script');s.src='https://unpkg.com/sortablejs@1.15.6/Sortable.min.js';s.onload=function(){if(window.__peaInitSortable)window.__peaInitSortable();};document.head.appendChild(s);"></script>
-    <script src="pea-config.js?v=297"></script>
-    <script src="pea-idb-store.js?v=297"></script>
-    <script src="shared-core.js?v=297"></script>
-    <script src="node-balancer.js?v=297"></script>
-    <script src="main-app.js?v=297"></script>
-    <script src="duty-roster.js?v=297"></script>
-    <script src="pea-lazy-modules.js?v=297"></script>
-    <script src="pm-push.js?v=297"></script>
-    <script src="pea-v282-enhancements.js?v=297"></script>
-    <script src="pea-live-voice-loader.js?v=297"></script>
+    <script src="pea-config.js?v=298"></script>
+    <script src="pea-idb-store.js?v=298"></script>
+    <script src="shared-core.js?v=298"></script>
+    <script src="node-balancer.js?v=298"></script>
+    <script src="main-app.js?v=298"></script>
+    <script src="duty-roster.js?v=298"></script>
+    <script src="pea-lazy-modules.js?v=298"></script>
+    <script src="pm-push.js?v=298"></script>
+    <script src="pea-v282-enhancements.js?v=298"></script>
+    <script src="pea-live-voice-loader.js?v=298"></script>
 
     <!-- 🛡️ ระบบเฟดปิดหน้าเปิดตัวสายฟ้าสีทองอัตโนมัติ + ป้องกันลูกกลิ้งเมาส์เพี้ยน + ลงทะเบียน SW -->
     <script>

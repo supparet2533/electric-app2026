@@ -750,9 +750,9 @@ return null;
 }
 function normalizePmPrepStatus(rawVal){
 const txt = String(rawVal??'').trim().toLowerCase();
-if(!txt || txt === 'none' || txt === 'clear' || txt === '-')return '';
+if(!txt || txt === 'none' || txt === 'clear' || txt === '-' || txt === 'hotline')return '';
 if(txt === 'done' || txt === 'd' || txt.includes('ทำสวิชชิ่งดับไฟแล้ว')|| txt.includes('แจ้งดับไฟหน้างานแล้ว'))return 'done';
-if(txt === 'pending' || txt === 'p' || txt.includes('รอทำสวิชชิ่งดับไฟ')|| txt.includes('รอแจ้งดับไฟหน้างาน'))return 'pending';
+if(txt === 'pending' || txt === 'p' || txt === 'need_off' || txt.includes('รอทำสวิชชิ่งดับไฟ')|| txt.includes('รอแจ้งดับไฟหน้างาน'))return 'pending';
 return '';
 }
 function getPmSwitchingStatusLabel(code){
@@ -6731,8 +6731,11 @@ if(mode === '17.00' || mode === '18.00'){
 inp.value = mode;
 return;
 }
+const effectiveSlotRef = timeSlotRef ||(targetInputId === 'pmQuickLiveEtaInput'
+?(pmPlans.find(x => x && x.id === quickLiveModalPlanId)?.timeSlot || '')
+:'');
 const addMin = mode === '+30'?30:60;
-const win = parsePmTimeSlotWindow(timeSlotRef);
+const win = parsePmTimeSlotWindow(effectiveSlotRef);
 const nowParts = getBangkokNowParts(Date.now());
 const nowMin = nowParts.hours * 60 + nowParts.minutes;
 const baseMin = Math.max(nowMin,win?win.endMin:nowMin);
@@ -7843,8 +7846,8 @@ document.body.insertAdjacentHTML('beforeend',`
                                     <label for="pmQuickLiveEtaInput" class="font-extrabold text-amber-900 text-[11px]">⏰ เวลาที่คาดว่าจะจ่ายไฟคืนใหม่ (เช่น 17.30):</label>
                                     <div class="flex items-center gap-1.5 flex-wrap">
                                         <input type="text" id="pmQuickLiveEtaInput" placeholder="HH.MM เช่น 17.30" class="w-32 px-3 py-1.5 bg-amber-50 border border-amber-300 rounded-xl text-xs font-extrabold text-slate-900 text-center">
-                                        <button type="button" onclick="applyQuickLiveEtaPreset('+30','pmQuickLiveEtaInput',(pmPlans.find(x=>x.id===quickLiveModalPlanId)?.timeSlot||''))" class="px-2 py-1 rounded-lg bg-amber-100 hover:bg-amber-200 text-amber-900 text-[10.5px] font-extrabold">+30 นาที</button>
-                                        <button type="button" onclick="applyQuickLiveEtaPreset('+60','pmQuickLiveEtaInput',(pmPlans.find(x=>x.id===quickLiveModalPlanId)?.timeSlot||''))" class="px-2 py-1 rounded-lg bg-amber-100 hover:bg-amber-200 text-amber-900 text-[10.5px] font-extrabold">+1 ชม.</button>
+                                        <button type="button" onclick="applyQuickLiveEtaPreset('+30','pmQuickLiveEtaInput')" class="px-2 py-1 rounded-lg bg-amber-100 hover:bg-amber-200 text-amber-900 text-[10.5px] font-extrabold">+30 นาที</button>
+                                        <button type="button" onclick="applyQuickLiveEtaPreset('+60','pmQuickLiveEtaInput')" class="px-2 py-1 rounded-lg bg-amber-100 hover:bg-amber-200 text-amber-900 text-[10.5px] font-extrabold">+1 ชม.</button>
                                         <button type="button" onclick="applyQuickLiveEtaPreset('17.00','pmQuickLiveEtaInput')" class="px-2 py-1 rounded-lg bg-slate-100 hover:bg-slate-200 text-slate-700 text-[10.5px] font-bold">17.00</button>
                                         <button type="button" onclick="applyQuickLiveEtaPreset('18.00','pmQuickLiveEtaInput')" class="px-2 py-1 rounded-lg bg-slate-100 hover:bg-slate-200 text-slate-700 text-[10.5px] font-bold">18.00</button>
                                     </div>
@@ -9034,16 +9037,20 @@ const curUser = typeof window.formatTechDisplayName === 'function'?window.format
 const dateVal = /^\d{4}-\d{2}-\d{2}$/.test(String(draft.date || '').trim())
 ?String(draft.date).trim()
 :getTodayIso();
-const la = Number(draft.lat),lo = Number(draft.lon);
+const la = Number(draft.lat),lo = Number(draft.lon??draft.lng);
 const hasCoord = isFinite(la)&& isFinite(lo)&&(Math.abs(la)> 0.01 || Math.abs(lo)> 0.01);
 const mappedColor =({red:'rose',yellow:'amber',green:'emerald',blue:'sky'})[String(draft.pinColor || '').trim()]|| draft.pinColor;
+const mappedCategory = draft.category === 'transformer'?'tr':draft.category;
+const isHotlineNoOutage = String(draft.switchingStatus || '').trim().toLowerCase()=== 'hotline';
+const normSw = isHotlineNoOutage?'':(normalizePmPrepStatus(draft.switchingStatus)|| 'pending');
+const normSn = isHotlineNoOutage?'':(normalizePmPrepStatus(draft.siteNotifyStatus)|| 'pending');
 const savedRecord ={
 id:'pm_' + Date.now()+ '_' + Math.random().toString(36).slice(2,6),
 title:String(draft.title || 'แผน PM แก้ไขจุดเสี่ยงลาดตระเวนสาย').trim(),
-category:PM_CATEGORIES[draft.category]?draft.category:'patrol',
+category:PM_CATEGORIES[mappedCategory]?mappedCategory:'patrol',
 pinColor:PM_PIN_COLORS[mappedColor]?mappedColor:'orange',
-switchingStatus:draft.switchingStatus === 'hotline'?'hotline':'need_off',
-siteNotifyStatus:'none',
+switchingStatus:normSw,
+siteNotifyStatus:normSn,
 equipGroups22kV:[],
 equipGroups115kV:[],
 equipChain22kV:'',

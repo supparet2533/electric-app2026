@@ -272,7 +272,7 @@ const u = window.getActiveCloudApiUrl(false);
 if(u)return u;
 }
 }catch(e){}
-return localStorage.getItem('elec_cloud_sheet_api_url')|| '';
+return localStorage.getItem('elec_google_sheet_api_url')|| localStorage.getItem('elec_cloud_sheet_api_url')|| window.PEA_DEFAULT_CLOUD_API_URL || '';
 }
 async function uploadOpsPhotoToDriveIfOnline(dataUrl,branchGrp,jobLabel){
 if(isViewerReadOnly()|| window.PeaCore?.simSandbox?.active || navigator.onLine === false)return null;
@@ -1856,6 +1856,9 @@ const photoSrc = d.photoDataUrl || d.photoDriveUrl || '';
 const thumb = photoSrc
 ?`<img src="${escHtml(photoSrc)}" alt="${escHtml(tMeta.labelTh)}" referrerPolicy="no-referrer" class="pea-patrol-thumb rounded-lg object-cover border border-amber-200 shrink-0">`
 :'';
+const dLa = Number(d.lat),dLo = Number(d.lon??d.lng);
+const hasValidCoord = isFinite(dLa)&& isFinite(dLo);
+const coordText = hasValidCoord?`พิกัด ${dLa.toFixed(5)}, ${dLo.toFixed(5)}`:'ไม่ระบุพิกัด';
 return `
                 <div class="p-2.5 rounded-xl border ${cardTone} flex items-start gap-2.5 transition">
                     <input type="checkbox" aria-label="เลือกหมุด ${escHtml(tMeta.labelTh)}" ${checked?'checked':''} onchange="togglePatrolSelectCheckbox('${sId}', this.checked)" class="mt-1 w-4 h-4 accent-indigo-600 rounded shrink-0">
@@ -1866,13 +1869,13 @@ return `
                             <span class="text-[11px] font-extrabold ${urgColor} pea-ops-num">${urgText}${d.tempC?` · ${Number(d.tempC)}°C`:''}</span>
                         </div>
                         <div class="text-[11px] text-slate-600 pea-ops-num">
-                            ${d.feeder?`วงจร ${escHtml(d.feeder)} · `:''}พิกัด ${Number(d.lat).toFixed(5)}, ${Number(d.lon).toFixed(5)} · โดย ${escHtml(d.reportedBy || '-')}
+                            ${d.feeder?`วงจร ${escHtml(d.feeder)} · `:''}${coordText} · โดย ${escHtml(d.reportedBy || '-')}
                             ${d.status === 'scheduled'?` · จัดเข้าแผน PM (${escHtml(d.pmDate || 'เรียบร้อย')})`:''}
                         </div>
                         ${d.note?`<div class="text-[11px] text-slate-800 break-words">${escHtml(d.note)}</div>`:''}
                     </div>
                     <div class="flex flex-col gap-1 shrink-0">
-                        <button type="button" onclick="flyToScadaAuditTarget(${Number(d.lat)}, ${Number(d.lon)}, '${escJsAttr(d.linkedPinId || '')}')" class="px-2.5 py-1 bg-sky-50 hover:bg-sky-100 text-sky-900 border border-sky-200 rounded-lg font-bold text-[10.5px] whitespace-nowrap transition">ดูจุด</button>
+                        ${(hasValidCoord || d.linkedPinId)?`<button type="button" onclick="flyToScadaAuditTarget(${hasValidCoord?dLa:'NaN'}, ${hasValidCoord?dLo:'NaN'}, '${escJsAttr(d.linkedPinId || '')}')" class="px-2.5 py-1 bg-sky-50 hover:bg-sky-100 text-sky-900 border border-sky-200 rounded-lg font-bold text-[10.5px] whitespace-nowrap transition">ดูจุด</button>`:''}
                         ${!isViewerReadOnly()?`<button type="button" onclick="deletePatrolDefect('${sId}')" class="px-2.5 py-1 bg-rose-100 hover:bg-rose-200 text-rose-800 border border-rose-200 rounded-lg font-bold text-[10.5px] whitespace-nowrap transition">ลบ</button>`:''}
                     </div>
                 </div>
@@ -1913,13 +1916,14 @@ if(typeof window.createPmPlanFromLinePatrol === 'function'){
 createdPlan = await window.createPmPlanFromLinePatrol({...draft,ownerGroup});
 }else{
 const nowIso = new Date().toISOString();
+const fallbackNeedOutage = swMode !== 'hotline';
 const fallbackRecord ={
 id:'pm_' + Date.now()+ '_' + Math.random().toString(36).slice(2,6),
 title:draft.title,
 category:draft.category || 'patrol',
-pinColor:draft.pinColor || 'orange',
-switchingStatus:draft.switchingStatus || 'need_off',
-siteNotifyStatus:'none',
+pinColor:({red:'rose',yellow:'amber',green:'emerald',blue:'sky'})[draft.pinColor]|| draft.pinColor || 'orange',
+switchingStatus:fallbackNeedOutage?'pending':'',
+siteNotifyStatus:fallbackNeedOutage?'pending':'',
 equipGroups22kV:[],
 equipGroups115kV:[],
 equipChain22kV:'',
@@ -2010,7 +2014,7 @@ state.patrolLayerGroup.addTo(map);
 const Core = getCore();
 const defects = getScopedPatrolDefects(false).filter((d)=> d.status !== 'resolved');
 defects.forEach((d)=>{
-const la = Number(d.lat),lo = Number(d.lon);
+const la = Number(d.lat),lo = Number(d.lon??d.lng);
 if(!isFinite(la)|| !isFinite(lo))return;
 const bg = d.status === 'scheduled'
 ?'#4f46e5'

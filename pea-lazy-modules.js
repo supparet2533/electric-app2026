@@ -2,7 +2,7 @@
 'use strict';
 const pathLower = String(window.location?.pathname || '').toLowerCase();
 if(/(?:outage-map|meter-form|tx-load-form)\.html$/i.test(pathLower))return;
-const ASSET_VER = 'v=297';
+const ASSET_VER = 'v=298';
 const PM_CALENDAR_SCRIPT_URL = `pm-calendar.js?${ASSET_VER}`;
 const GROUP_CALL_SCRIPT_URL = `pea-group-call.js?${ASSET_VER}`;
 const APPS_SCRIPT_STUDIO_URL = `apps-script-sync.js?${ASSET_VER}`;
@@ -660,7 +660,6 @@ window[fnName]= s;
 ['openLinePatrolModal',true],
 ['openScadaEngAuditModal',true],
 ['openPinMainlineFuseCalcModal',true],
-['createPmPlanFromTxAlertKey',true],
 ['openLinePatrolForScadaPin',true],
 ['openLinePatrolAndSelect',true],
 ['toggleWeatherRadarLayer',true]
@@ -1198,7 +1197,7 @@ if(wantsMapNow){
 ensureTechScadaCoreLoaded(false);
 }
 }
-if(isTechMainPage && !isIndexFaultLoaded && rawGet('elec_scada_pending_fault_locator_pkt')){
+if(isTechMainPage && !isIndexFaultLoaded &&(rawGet('elec_scada_fault_locator_pkt')|| rawGet('elec_scada_pending_fault_locator_pkt'))){
 ensureIndexFaultLocatorLoaded(false);
 }
 let hasOpenPmUrl = false;
