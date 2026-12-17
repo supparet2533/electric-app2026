@@ -524,6 +524,52 @@ const baseRole = accRole || normRole(s.role);
 if(!baseRole || baseRole === 'tech' || baseRole === 'viewer' || baseRole === 'readonly')return false;
 return baseRole === 'user' || baseRole === 'admin';
 }
+function normalizePmPrepCodeV282(rawVal){
+const txt = String(rawVal??'').trim().toLowerCase();
+if(!txt || txt === 'none' || txt === 'clear' || txt === '-')return '';
+if(txt === 'done' || txt === 'd' || txt.includes('ทำสวิชชิ่งดับไฟแล้ว')|| txt.includes('แจ้งดับไฟหน้างานแล้ว'))return 'done';
+if(txt === 'pending' || txt === 'p' || txt.includes('รอทำสวิชชิ่งดับไฟ')|| txt.includes('รอแจ้งดับไฟหน้างาน'))return 'pending';
+return '';
+}
+function formatPmPrepStatusForLine(item){
+const it = item && typeof item === 'object'?item:{};
+const sw = normalizePmPrepCodeV282(it.switchingStatus??it.sws);
+const sn = normalizePmPrepCodeV282(it.siteNotifyStatus??it.sns);
+const swText = sw === 'done'?'✅ ทำสวิชชิ่งดับไฟแล้ว':(sw === 'pending'?'⏳ รอทำสวิชชิ่งดับไฟ':'');
+const snText = sn === 'done'?'📢 แจ้งดับไฟหน้างานแล้ว':(sn === 'pending'?'⏳ รอแจ้งดับไฟหน้างาน':'');
+const combined =[swText,snText].filter(Boolean).join(' | ')|| '-';
+return{
+sw,
+sn,
+swText,
+snText,
+combined,
+hasAny:Boolean(sw || sn)
+};
+}
+function summarizePmPrepStatusCounts(items){
+const arr = Array.isArray(items)?items:[];
+let swDone = 0,swPending = 0,swUnset = 0;
+let snDone = 0,snPending = 0,snUnset = 0;
+for(let i = 0;i < arr.length;i++){
+const res = formatPmPrepStatusForLine(arr[i]);
+if(res.sw === 'done')swDone++;
+else if(res.sw === 'pending')swPending++;
+else swUnset++;
+if(res.sn === 'done')snDone++;
+else if(res.sn === 'pending')snPending++;
+else snUnset++;
+}
+return{
+total:arr.length,
+swDone,
+swPending,
+swUnset,
+snDone,
+snPending,
+snUnset
+};
+}
 function initBrowserEnhancements(){
 if(typeof window === 'undefined' || typeof document === 'undefined' || !document.createElement)return;
 if(window.__peaV282BrowserInitialized)return;
@@ -2207,7 +2253,7 @@ drawRankSection('2. Top 5 พื้นที่ / โซนที่เกิด
 drawRankSection('3. Top 5 ลักษณะอาการที่ได้รับแจ้งสูงสุด',snap.topIssues,1118,'#4f46e5');
 ctx.fillStyle = '#64748b';
 ctx.font = '17px Prompt, Sarabun, sans-serif';
-ctx.fillText('สร้างโดยระบบ PEA Smart Grid Tools v296 — พร้อมแชร์เข้ากลุ่ม LINE ผู้บริหารและหัวหน้าแผนกได้ทันที',56,1484);
+ctx.fillText('สร้างโดยระบบ PEA Smart Grid Tools v297 — พร้อมแชร์เข้ากลุ่ม LINE ผู้บริหารและหัวหน้าแผนกได้ทันที',56,1484);
 return canvas;
 };
 window.exportPeaExecutiveInfographicPng = function(){
@@ -3860,6 +3906,8 @@ evaluateSheetsQuotaBannerState,
 resolveNightThemeState,
 canShowTechSecurityAuditButton,
 canShowTechResetArchiveButton,
+formatPmPrepStatusForLine,
+summarizePmPrepStatusCounts,
 buildCbRcCircuitDropdownModel
 };
 });

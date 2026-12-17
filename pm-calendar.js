@@ -7899,7 +7899,7 @@ document.body.insertAdjacentHTML('beforeend',`
                                     <span>💬 สรุปแผนงานบำรุงรักษาส่ง LINE</span>
                                     <span id="pmLineSumScopeBadge" class="bg-white/20 text-amber-200 text-[10px] font-extrabold px-2 py-0.5 rounded-md">-</span>
                                 </h3>
-                                <p class="text-[10px] text-emerald-100">ดึงหัวข้องาน · ช่วงเวลาที่ทำ · เวลาจ่ายไฟกลับ (ถ้ามี) · ผู้รับผิดชอบ/รายละเอียด · พิกัดหมุดแผนงาน (ถ้ามี)</p>
+                                <p class="text-[10px] text-emerald-100">ดึงหัวข้องาน · ช่วงเวลาที่ทำ · สถานะเตรียมการดับไฟ/หน้างาน · เวลาจ่ายไฟกลับ (ถ้ามี) · ผู้รับผิดชอบ/รายละเอียด · พิกัดหมุดแผนงาน (ถ้ามี)</p>
                             </div>
                             <button type="button" aria-label="ปิดหน้าต่างสรุปส่ง LINE" onclick="closePmLineSummaryModal()" class="text-white/85 hover:text-white text-xl font-bold leading-none px-1">&times;</button>
                         </div>
@@ -7960,12 +7960,20 @@ document.body.insertAdjacentHTML('beforeend',`
                                 <button type="button" id="pmLineSumFilterAllBtn" onclick="setPmLineSummaryIncludeDone(true)" class="py-1.5 px-2.5 rounded-xl border text-[11px] font-bold transition">📋 รวมงานเสร็จแล้ว (0)</button>
                             </div>
 
+                            <div id="pmLineSumPrepBox" class="p-2.5 bg-amber-50/75 border border-amber-200 rounded-2xl space-y-2">
+                                <div class="flex flex-wrap items-center justify-between gap-1.5">
+                                    <span class="font-extrabold text-slate-800 text-[11px]">🔌 สถานะเตรียมการดับไฟ / หน้างาน</span>
+                                    <span id="pmLineSumPrepSummaryBadge" class="text-[10px] font-bold text-amber-900 bg-white/90 border border-amber-200 px-2 py-0.5 rounded-lg">-</span>
+                                </div>
+                                <div id="pmLineSumPrepRows" class="space-y-1.5 max-h-36 overflow-y-auto pr-0.5"></div>
+                            </div>
+
                             <div class="space-y-1">
                                 <div class="flex items-center justify-between px-0.5">
                                     <label for="pmLineSummaryTextarea" class="font-extrabold text-slate-700 text-[11px]">📝 ข้อความสรุปที่จะส่งเข้า LINE</label>
                                     <span id="pmLineSumCountBadge" class="text-[11px] font-extrabold text-emerald-700">0 งาน</span>
                                 </div>
-                                <textarea id="pmLineSummaryTextarea" rows="9" class="w-full p-3 rounded-2xl bg-white border-2 border-slate-300 focus:border-[#00B900] focus:outline-none text-xs font-medium text-slate-800 leading-relaxed"></textarea>
+                                <textarea id="pmLineSummaryTextarea" rows="8" class="w-full p-3 rounded-2xl bg-white border-2 border-slate-300 focus:border-[#00B900] focus:outline-none text-xs font-medium text-slate-800 leading-relaxed"></textarea>
                                 <p class="text-[10.5px] text-slate-500">✏️ แก้ไขข้อความเพิ่มเติมในกล่องด้านบนได้ตามต้องการก่อนกดคัดลอกหรือส่ง LINE</p>
                             </div>
                         </div>
@@ -9249,6 +9257,7 @@ const doneSuffix = item?.status === 'done'?' (เสร็จแล้ว)':'';
 const titleTxt = String(item?.title || '-').trim()|| '-';
 const timeTxt = String(item?.timeSlot || '-').trim()|| '-';
 const restoredTxt = resolvePmItemRestoredTimeText(item);
+const prepInfo = formatPmPrepStatusForLinePm(item);
 const rawNote = String(item?.note || '').trim();
 const noteTxt = rawNote || '-';
 const lines =[
@@ -9256,7 +9265,8 @@ const lines =[
 `🗓️ ประจำวัน: ${formatThaiDateFull(item?.date)}`,
 `━━━━━━━━━━━━━━━━━━`,
 `📌 หัวข้องาน: ${titleTxt}${doneSuffix}`,
-`⏰ ช่วงเวลาที่ทำ: ${timeTxt}`
+`⏰ ช่วงเวลาที่ทำ: ${timeTxt}`,
+`🔌 สถานะเตรียมการดับไฟ / หน้างาน: ${prepInfo.combined}`
 ];
 if(restoredTxt){
 lines.push(`⏰จ่ายไฟกลับเวลา${restoredTxt}น`);
@@ -9898,6 +9908,17 @@ return normalizePmEtaTimeText(getBangkokNowParts(compMs).hhmm);
 }
 return '';
 }
+function formatPmPrepStatusForLinePm(item){
+if(window.PeaV282Core && typeof window.PeaV282Core.formatPmPrepStatusForLine === 'function'){
+return window.PeaV282Core.formatPmPrepStatusForLine(item);
+}
+const sw = normalizePmPrepStatus(item?.switchingStatus??item?.sws);
+const sn = normalizePmPrepStatus(item?.siteNotifyStatus??item?.sns);
+const swText = sw === 'done'?'✅ ทำสวิชชิ่งดับไฟแล้ว':(sw === 'pending'?'⏳ รอทำสวิชชิ่งดับไฟ':'');
+const snText = sn === 'done'?'📢 แจ้งดับไฟหน้างานแล้ว':(sn === 'pending'?'⏳ รอแจ้งดับไฟหน้างาน':'');
+const combined =[swText,snText].filter(Boolean).join(' | ')|| '-';
+return{sw,sn,swText,snText,combined,hasAny:Boolean(sw || sn)};
+}
 function formatSinglePmSummaryItemForLine(item,idx,opts ={}){
 const mode = opts.mode || 'day';
 const isGlobal = Boolean(opts.isGlobal);
@@ -9914,12 +9935,14 @@ const dow = THAI_DAYS_SHORT[new Date(Date.UTC(y,m - 1,d)).getUTCDay()]|| '';
 timeLineVal = `${dow?dow + ' ':''}${formatThaiDateShort(cleanIso)} (${rawTime})`;
 }
 }
+const prepInfo = formatPmPrepStatusForLinePm(item);
 const restoredTxt = resolvePmItemRestoredTimeText(item);
 const rawNote = String(item?.note || '').trim();
 const noteTxt = rawNote?rawNote.replace(/\r?\n/g,'\n   '):'-';
 const lines =[
 `${idx + 1}. 📌 หัวข้องาน: ${grpPrefix}${titleTxt}${doneSuffix}`,
-`   ⏰ ช่วงเวลาที่ทำ: ${timeLineVal}`
+`   ⏰ ช่วงเวลาที่ทำ: ${timeLineVal}`,
+`   🔌 สถานะเตรียมการดับไฟ / หน้างาน: ${prepInfo.combined}`
 ];
 if(restoredTxt){
 lines.push(`   ⏰จ่ายไฟกลับเวลา${restoredTxt}น`);
@@ -9976,12 +9999,78 @@ text:`${header}\n━━━━━━━━━━━━━━━━━━\n${body}
 totalCount:rangeItems.length,
 pendingCount:pendingItems.length,
 selectedCount:selectedItems.length,
+selectedItems,
 dayIso,
 weekStartIso,
 weekEndIso,
 year,
 month
 };
+}
+function renderPmLineSummaryPrepSectionUI(selectedItems){
+const box = document.getElementById('pmLineSumPrepBox');
+const badge = document.getElementById('pmLineSumPrepSummaryBadge');
+const rowsEl = document.getElementById('pmLineSumPrepRows');
+if(!box || !rowsEl)return;
+const list = Array.isArray(selectedItems)?selectedItems:[];
+if(list.length === 0){
+if(badge)badge.textContent = '0 งาน';
+rowsEl.innerHTML = `<div class="text-[11px] text-slate-500 bg-white/80 border border-dashed border-amber-200 rounded-xl px-3 py-2 text-center">ไม่มีรายการแผนงานในช่วงเวลาที่เลือก</div>`;
+return;
+}
+let swDone = 0,snDone = 0;
+list.forEach(it =>{
+const p = formatPmPrepStatusForLinePm(it);
+if(p.sw === 'done')swDone++;
+if(p.sn === 'done')snDone++;
+});
+if(badge){
+badge.textContent = `สวิชชิ่งแล้ว ${swDone}/${list.length} · แจ้งหน้างานแล้ว ${snDone}/${list.length}`;
+}
+const allowToggle = isUserCurrentlyLoggedIn()&&(canManagePmSchedule()|| canCompletePmTask());
+rowsEl.innerHTML = list.map((it,idx)=>{
+const p = formatPmPrepStatusForLinePm(it);
+const safeId = escPmJsAttr(it.id);
+const titleTxt = safeEscHtml(String(it.title || '-').trim()|| '-');
+const dateShort = pmLineSummaryMode !== 'day'?`${formatThaiDateShort(it.date)} · `:'';
+const timeTxt = safeEscHtml(String(it.timeSlot || '-').trim()|| '-');
+const canEditItem = allowToggle && !it.isScadaPinDue;
+const swCls = p.sw === 'done'
+?'bg-emerald-50 hover:bg-emerald-100 text-emerald-800 border-emerald-300'
+:(p.sw === 'pending'?'bg-amber-50 hover:bg-amber-100 text-amber-900 border-amber-300':'bg-slate-50 hover:bg-slate-100 text-slate-500 border-slate-200');
+const swLabel = p.swText || '➕ ระบุสวิชชิ่งดับไฟ';
+const snCls = p.sn === 'done'
+?'bg-emerald-50 hover:bg-emerald-100 text-emerald-800 border-emerald-300'
+:(p.sn === 'pending'?'bg-amber-50 hover:bg-amber-100 text-amber-900 border-amber-300':'bg-slate-50 hover:bg-slate-100 text-slate-500 border-slate-200');
+const snLabel = p.snText || '➕ ระบุแจ้งหน้างาน';
+const controlsHtml = canEditItem
+?`<div class="grid grid-cols-2 gap-1 pt-0.5"><button type="button" onclick="cyclePmLineSummaryPrepStatus('${safeId}', 'switchingStatus')" title="แตะเพื่อสลับสถานะการทำสวิชชิ่งดับไฟ" class="px-2 py-1 rounded-lg border ${swCls} text-[10.5px] font-bold transition truncate text-left">${swLabel}</button><button type="button" onclick="cyclePmLineSummaryPrepStatus('${safeId}', 'siteNotifyStatus')" title="แตะเพื่อสลับสถานะการแจ้งดับไฟหน้างาน" class="px-2 py-1 rounded-lg border ${snCls} text-[10.5px] font-bold transition truncate text-left">${snLabel}</button></div>`
+:`<div class="text-[10.5px] font-bold text-slate-700">${safeEscHtml(p.combined)}</div>`;
+return `<div class="p-2 bg-white rounded-xl border border-amber-200/80 space-y-1"><div class="flex items-center justify-between gap-2"><span class="font-extrabold text-slate-800 text-[11px] truncate">${idx + 1}. ${titleTxt}</span><span class="text-[10px] font-semibold text-slate-500 shrink-0">${dateShort}${timeTxt}</span></div>${controlsHtml}</div>`;
+}).join('');
+}
+async function cyclePmLineSummaryPrepStatus(planId,field){
+if(!canManagePmSchedule()&& !canCompletePmTask())return;
+if(field !== 'switchingStatus' && field !== 'siteNotifyStatus')return;
+loadPmPlansFromStorage();
+const idx = pmPlans.findIndex(p => p.id === planId && !p.pmDeleted);
+if(idx === -1)return;
+const plan = pmPlans[idx];
+const ownerGrp = normPmGrp(plan.ownerGroup || getActivePmGroup());
+const cur = normalizePmPrepStatus(plan[field]);
+const nextVal = !cur?'pending':(cur === 'pending'?'done':'');
+plan[field]= nextVal;
+plan.ownerGroup = ownerGrp;
+plan.updatedBy =(rawGet('elec_app_current_user')|| 'admin').trim();
+plan.updatedAt = nextPmUpdatedIso(plan.updatedAt);
+const area = document.getElementById('pmLineSummaryTextarea');
+const wasAutoSynced = !area || !pmLineSummaryLastAutoText || area.value === pmLineSummaryLastAutoText;
+await savePmPlansAndSync(true,[ownerGrp]);
+renderPmLineSummaryModalUI(wasAutoSynced);
+const lbl = field === 'switchingStatus'
+?(getPmSwitchingStatusLabel(nextVal)|| 'ยกเลิกระบุสวิชชิ่งดับไฟ')
+:(getPmSiteNotifyStatusLabel(nextVal)|| 'ยกเลิกระบุแจ้งดับไฟหน้างาน');
+safeToast(`${nextVal === 'done'?'✅':(nextVal === 'pending'?'⏳':'🧹')} อัปเดตสถานะ: ${lbl}`);
 }
 function renderPmLineSummaryModalUI(forceResetText = true){
 const modal = document.getElementById('pmLineSummaryModal');
@@ -10011,6 +10100,7 @@ month:pmLineSummaryMonth,
 includeDone:pmLineSummaryIncludeDone
 });
 pmLineSummaryLastCount = payload.selectedCount;
+renderPmLineSummaryPrepSectionUI(payload.selectedItems);
 const weekBadge = document.getElementById('pmLineSumWeekRangeBadge');
 if(weekBadge)weekBadge.textContent = `${formatThaiDateShort(payload.weekStartIso)} - ${formatThaiDateShort(payload.weekEndIso)}`;
 const monthLbl = document.getElementById('pmLineSumMonthLabel');
@@ -10361,7 +10451,7 @@ togglePmPlanCompleteStatus,navigatePmPlanGps,shareSinglePmPlanToLine,shareDailyO
 openPmLineSummaryModal,closePmLineSummaryModal,setPmLineSummaryMode,setPmLineSummaryIncludeDone,
 onPmLineSummaryDayInputChange,stepPmLineSummaryDay,setPmLineSummaryDayPreset,
 onPmLineSummaryWeekStartChange,stepPmLineSummaryWeek,setPmLineSummaryWeekPreset,
-stepPmLineSummaryMonth,resetPmLineSummaryMonthPreset,copyPmLineSummaryTextOnly,confirmSendPmLineSummaryToLine,
+stepPmLineSummaryMonth,resetPmLineSummaryMonthPreset,copyPmLineSummaryTextOnly,confirmSendPmLineSummaryToLine,cyclePmLineSummaryPrepStatus,
 buildPmLineSummaryPayload,buildSinglePmPlanShareTexts,resolvePmSummaryLocationUrl,getActiveCalendarMapPinItems,getPlottablePmMapPins,
 exportPmPlansToExcel,togglePmSoundSetting,togglePmRepeatEveryMinSetting,requestPmBrowserNotificationPermission,acknowledgeCurrentPmAlertRound,
 triggerPmPhotoInput,handlePmModalPhotoSelect,removePmModalPhotoAt,handlePmQuickPhotoSelect,removePmQuickPhotoAt,
@@ -10394,6 +10484,7 @@ sanitizeScadaPinIdForFocusPm,
 getAllMapScopeScadaPinsPm,
 renderPmPinsOnTargetMap,
 resolvePmItemRestoredTimeText,
+formatPmPrepStatusForLinePm,
 formatSinglePmSummaryItemForLine,
 buildPmLineSummaryPayload,
 buildSinglePmPlanShareTexts,
