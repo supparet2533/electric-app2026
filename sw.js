@@ -1,4 +1,4 @@
-const CACHE_NAME = 'pea-smart-tools-v298';
+const CACHE_NAME = 'pea-smart-tools-v300';
 const TILE_CACHE_NAME = 'pea-map-tiles-v2';
 const FONT_CACHE_NAME = 'pea-fonts-v1';
 const MAX_TILE_CACHE_ENTRIES = 3000;
@@ -24,6 +24,7 @@ const CORE_SHELL_ASSETS =[
 './pea-lazy-modules.js',
 './pm-push.js',
 './pea-v282-enhancements.js',
+'./pea-ai-cartoon-scene.js',
 './pea-live-voice-loader.js',
 './manifest.json',
 './manifest-main.json',
@@ -96,6 +97,7 @@ const REQUIRED_LOCAL_SHELL = new Set([
 './pea-lazy-modules.js',
 './pm-push.js',
 './pea-v282-enhancements.js',
+'./pea-ai-cartoon-scene.js',
 './pea-live-voice-loader.js'
 ]);
 const STATIC_CDN_HOSTS =[

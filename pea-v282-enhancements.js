@@ -2255,7 +2255,7 @@ drawRankSection('2. Top 5 พื้นที่ / โซนที่เกิด
 drawRankSection('3. Top 5 ลักษณะอาการที่ได้รับแจ้งสูงสุด',snap.topIssues,1118,'#4f46e5');
 ctx.fillStyle = '#64748b';
 ctx.font = '17px Prompt, Sarabun, sans-serif';
-ctx.fillText('สร้างโดยระบบ PEA Smart Grid Tools v298 — พร้อมแชร์เข้ากลุ่ม LINE ผู้บริหารและหัวหน้าแผนกได้ทันที',56,1484);
+ctx.fillText('สร้างโดยระบบ PEA Smart Grid Tools v300 — พร้อมแชร์เข้ากลุ่ม LINE ผู้บริหารและหัวหน้าแผนกได้ทันที',56,1484);
 return canvas;
 };
 window.exportPeaExecutiveInfographicPng = function(){

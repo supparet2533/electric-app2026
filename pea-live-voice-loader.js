@@ -31,7 +31,7 @@ return false;
 return false;
 }
 if(shouldSuppressNestedVoiceDock())return;
-const FULL_VOICE_SCRIPT_URL = 'pea-live-voice.js?v=298';
+const FULL_VOICE_SCRIPT_URL = 'pea-live-voice.js?v=300';
 const VOICE_DOCK_POS_STORAGE_KEY = 'elec_pea_voice_dock_pos_v1';
 let fullModuleLoadPromise = null;
 let isFullModuleLoaded = false;
@@ -49,6 +49,7 @@ const STUB_MODAL_CLEARANCE_SELECTORS =[
 '#onlineUsersModal','#peaGroupCallModal','#peaGridSafetyModal','#peaCriticalImpactAlertModal',
 '#peaKytModal','#peaDutyRosterModal','#peaGasStudioModal','#peaGasConfirmModal',
 '#peaScadaEngAuditModal','#peaLinePatrolModal','#peaShiftHandoverModal',
+'#peaEnterpriseSecurityModal','#peaOfflineMapPreCacheModal','#monthlyResetArchiveModal',
 '#customAlertModal','#customConfirmModal','#customPromptModal'
 ];
 window.__peaVoiceLazyState ={
