@@ -2,7 +2,7 @@
 'use strict';
 const pathLower = String(window.location?.pathname || '').toLowerCase();
 if(/(?:outage-map|meter-form|tx-load-form)\.html$/i.test(pathLower))return;
-const ASSET_VER = 'v=295';
+const ASSET_VER = 'v=296';
 const PM_CALENDAR_SCRIPT_URL = `pm-calendar.js?${ASSET_VER}`;
 const GROUP_CALL_SCRIPT_URL = `pea-group-call.js?${ASSET_VER}`;
 const APPS_SCRIPT_STUDIO_URL = `apps-script-sync.js?${ASSET_VER}`;
@@ -971,6 +971,39 @@ phBar.innerHTML =
 '<button type="button" onclick="switchTechMainTab(\'jobs\')" class="py-2.5 px-3 rounded-xl text-xs font-extrabold transition-all flex items-center justify-center gap-1.5 bg-gradient-to-r from-teal-700 to-emerald-600 text-white border-2 border-amber-300 shadow-md ring-2 ring-teal-500/25"><span>📋 รายการใบงานซ่อม</span></button>' +
 `<button type="button" onclick="switchTechMainTab('map')" class="py-2.5 px-3 rounded-xl text-xs font-extrabold transition-all flex items-center justify-center gap-1.5 bg-teal-50/90 text-teal-900 border-2 border-teal-500 shadow-sm hover:bg-teal-100"><span>⚡ แผนที่ อุปกรณ์ ไฟฟ้า</span><span class="bg-teal-700 text-white text-[10px] px-2 py-0.5 rounded-full font-extrabold shadow-sm">${estPinCount}</span></button>`;
 techApp.insertBefore(phBar,headerEl.nextSibling);
+}
+}
+if(!isIndexOpsLoaded && !isNestedAppSubframe()){
+const techHeaderGrp = document.querySelector('#techMainApp .bg-gradient-to-r .flex.flex-wrap.items-center.gap-1\\.5');
+if(techHeaderGrp && !document.getElementById('techHeaderLinePatrolBtn')){
+const btnPatrol = document.createElement('button');
+btnPatrol.type = 'button';
+btnPatrol.id = 'techHeaderLinePatrolBtn';
+btnPatrol.className = 'bg-amber-600/95 hover:bg-amber-700 text-white px-2.5 py-1.5 rounded-xl text-xs font-bold transition shadow-sm flex items-center gap-1 border border-amber-300/50 whitespace-nowrap shrink-0';
+btnPatrol.innerHTML = '<span>🚧 จุดเสี่ยงลาดตระเวน</span><span id="techPatrolOpenCountBadge" class="hidden pea-ops-num bg-slate-900 text-amber-300 text-[10px] font-extrabold px-1.5 rounded-md">0</span>';
+btnPatrol.onclick =()=> window.openLinePatrolModal();
+const pmBtn = document.getElementById('pmTechHeaderBtn');
+const searchBtn = document.getElementById('techGlobalSearchBtn');
+if(pmBtn && pmBtn.parentElement === techHeaderGrp){
+techHeaderGrp.insertBefore(btnPatrol,pmBtn.nextSibling);
+}else if(searchBtn && searchBtn.parentElement === techHeaderGrp){
+techHeaderGrp.insertBefore(btnPatrol,searchBtn);
+}else{
+techHeaderGrp.insertBefore(btnPatrol,techHeaderGrp.firstChild);
+}
+}
+const techPatrolBdg = document.getElementById('techPatrolOpenCountBadge');
+if(techPatrolBdg){
+try{
+const rawPatrol = JSON.parse(rawGet('elec_scada_line_patrol_v1')|| '[]');
+const curGrp = window.PeaCore?.normalizePeaGroupName?.(window.PeaCore?.getCurrentUserGroup?.()|| '')|| '';
+const adminAll = isAdminRole()&& !curGrp;
+const openCnt = Array.isArray(rawPatrol)
+?rawPatrol.filter((d)=> d && !d.deleted && !d._deleted && d.status !== 'scheduled' && d.status !== 'resolved' &&(adminAll || !d.ownerGroup ||(window.PeaCore?.normalizePeaGroupName?.(d.ownerGroup)|| d.ownerGroup)===(curGrp || 'กฟส.บึง'))).length
+:0;
+techPatrolBdg.textContent = String(openCnt);
+techPatrolBdg.classList.toggle('hidden',!(openCnt > 0));
+}catch(e){}
 }
 }
 if(!isIndexKytLoaded){

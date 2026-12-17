@@ -828,6 +828,29 @@ headerBtns.appendChild(btnPatrol);
 }
 }
 }
+function injectTechHeaderButtons(){
+if(window.PeaCore?.isEmbeddedIframe || document.documentElement.classList.contains('is-embedded-frame'))return;
+const techHeaderBar = document.querySelector('#techMainApp .bg-gradient-to-r .flex.flex-wrap.items-center.gap-1\\.5');
+if(!techHeaderBar)return;
+let btnPatrol = document.getElementById('techHeaderLinePatrolBtn');
+if(!btnPatrol){
+btnPatrol = document.createElement('button');
+btnPatrol.type = 'button';
+btnPatrol.id = 'techHeaderLinePatrolBtn';
+btnPatrol.className = 'bg-amber-600/95 hover:bg-amber-700 text-white px-2.5 py-1.5 rounded-xl text-xs font-bold transition shadow-sm flex items-center gap-1 border border-amber-300/50 whitespace-nowrap shrink-0';
+btnPatrol.innerHTML = '<span>🚧 จุดเสี่ยงลาดตระเวน</span><span id="techPatrolOpenCountBadge" class="hidden pea-ops-num bg-slate-900 text-amber-300 text-[10px] font-extrabold px-1.5 rounded-md">0</span>';
+const pmBtn = document.getElementById('pmTechHeaderBtn');
+const searchBtn = document.getElementById('techGlobalSearchBtn');
+if(pmBtn && pmBtn.parentElement === techHeaderBar){
+techHeaderBar.insertBefore(btnPatrol,pmBtn.nextSibling);
+}else if(searchBtn && searchBtn.parentElement === techHeaderBar){
+techHeaderBar.insertBefore(btnPatrol,searchBtn);
+}else{
+techHeaderBar.insertBefore(btnPatrol,techHeaderBar.firstChild);
+}
+}
+btnPatrol.onclick =()=> openLinePatrolModal();
+}
 function readJobsArraySafe(key){
 try{
 const raw =(typeof window.PeaCore?.rawStorageGet === 'function'
@@ -883,6 +906,7 @@ return{phaseAudit,fuseAudit,gridAbnormal,openPatrolsCount,unackedHandover};
 function updateLiveOpsBadges(){
 injectScadaToolbarButtons();
 injectIndexHeaderButtons();
+injectTechHeaderButtons();
 const sum = computeCurrentGridSummary();
 const auditTotal =(sum.phaseAudit?.totalAnomalies || 0)+(sum.fuseAudit?.totalIssues || 0);
 const setBadge =(id,count)=>{
@@ -894,6 +918,7 @@ el.classList.toggle('hidden',!(count > 0));
 setBadge('scadaAuditAlertCountBadge',auditTotal);
 setBadge('scadaPatrolOpenCountBadge',sum.openPatrolsCount);
 setBadge('indexPatrolOpenCountBadge',sum.openPatrolsCount);
+setBadge('techPatrolOpenCountBadge',sum.openPatrolsCount);
 const shiftAlertCount =
 (sum.gridAbnormal?.activeLotos?.length || 0)+
 (sum.gridAbnormal?.abnormalSwitches?.length || 0)+
@@ -1495,7 +1520,8 @@ document.body.appendChild(modal);
 }
 function openLinePatrolModal(prefill = null){
 ensureLinePatrolModalDom();
-const hasMap = Boolean(getLeafletMap());
+const canOpenTechScadaMap = Boolean(document.getElementById('techMainApp')&& typeof window.switchTechMainTab === 'function');
+const hasMap = Boolean(getLeafletMap()|| canOpenTechScadaMap);
 document.getElementById('btnStartPatrolMapPick')?.classList.toggle('hidden',!hasMap);
 document.getElementById('btnTogglePatrolMapPins')?.classList.toggle('hidden',!hasMap);
 if(prefill && typeof prefill === 'object'){
@@ -1607,6 +1633,9 @@ document.getElementById('labeledInteractiveMap')?.classList.remove('pea-patrol-p
 document.getElementById('peaPatrolMapPickBanner')?.remove();
 }
 function startPatrolMapPickMode(){
+if(!getLeafletMap()&& document.getElementById('techMainApp')&& typeof window.switchTechMainTab === 'function'){
+window.switchTechMainTab('map');
+}
 const map = getLeafletMap();
 if(!map){
 showToastSafe('กรุณาเปิดหน้าแผนที่ SCADA เพื่อจิ้มเลือกตำแหน่งบนผัง');

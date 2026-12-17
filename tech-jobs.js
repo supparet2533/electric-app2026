@@ -608,16 +608,46 @@ return `<option value="${escapeHtmlStr(g)}" ${curSel === g?'selected':''}>🏢 $
 bar.innerHTML = `<span class="text-[11px] font-bold text-amber-200 shrink-0">🏢 สาขา:</span><select id="techAdminBranchSelect" aria-label="เลือกสาขาหน้าช่าง" onchange="onTechAdminBranchChange(this.value)" class="flex-1 min-w-0 px-2 py-1 rounded-lg bg-white text-slate-800 font-bold text-xs border border-amber-300 focus:outline-none">${opts}</select>`;
 }
 }
-function updateRoleNavigationUI(){
+function resolveCurrentTechAccountAndRole(){
 const currentUser = localStorage.getItem('elec_app_current_user')|| '';
-const currentRole = localStorage.getItem('elec_app_current_role')|| 'user';
+const matchedAcc = currentUser?getParsedUserAccounts().find(a => isUsernameMatchingAccount(currentUser,a.username)):null;
+const rawAccRole = matchedAcc?.role?String(matchedAcc.role).split('::')[0].trim().toLowerCase():'';
+const rawStoredRole = String(localStorage.getItem('elec_app_current_role')|| '').split('::')[0].trim().toLowerCase();
+if(localStorage.getItem('elec_app_logged_in')=== 'true' && rawAccRole && rawStoredRole !== rawAccRole){
+localStorage.setItem('elec_app_current_role',rawAccRole);
+}
+const effectiveRole = rawAccRole || rawStoredRole || 'user';
+return{currentUser,matchedAcc,accountRole:rawAccRole,effectiveRole};
+}
+function canCurrentUserResetTechArchive(){
+const{accountRole,effectiveRole}= resolveCurrentTechAccountAndRole();
+const techLoginEl = document.getElementById('techLoginScreen');
+const loginOverlayVisible = Boolean(techLoginEl && !techLoginEl.classList.contains('hidden')&& techLoginEl.style.display !== 'none');
+const state ={
+loggedIn:localStorage.getItem('elec_app_logged_in'),
+role:effectiveRole,
+accountRole,
+loginOverlayVisible,
+isEmbeddedIframe:Boolean(Core?.isEmbeddedIframe)
+};
+if(window.PeaV282Core && typeof window.PeaV282Core.canShowTechResetArchiveButton === 'function'){
+return window.PeaV282Core.canShowTechResetArchiveButton(state);
+}
+if(state.loggedIn !== 'true' || loginOverlayVisible || state.isEmbeddedIframe)return false;
+if(!effectiveRole || effectiveRole === 'tech' || effectiveRole === 'viewer' || effectiveRole === 'readonly')return false;
+return(effectiveRole === 'user' || effectiveRole === 'admin')&& canCurrentUserEditScada()&& !isViewerRole();
+}
+function updateRoleNavigationUI(){
+const{currentUser,matchedAcc,effectiveRole:currentRole}= resolveCurrentTechAccountAndRole();
 const myGroup = normTechGrp(getCurrentUserGroup());
-const isViewer = isViewerRole();
+const isViewer = isViewerRole()|| currentRole === 'viewer';
+const isTechOnly = currentRole === 'tech';
 const canEditScada = canCurrentUserEditScada();
 if(localStorage.getItem('elec_app_logged_in')=== 'true' && currentRole !== 'admin' && myGroup){
 if(localStorage.getItem('elec_app_current_group')!== myGroup)localStorage.setItem('elec_app_current_group',myGroup);
 }
 document.body.classList.toggle('role-viewer-readonly',isViewer);
+document.body.classList.toggle('role-tech-only',isTechOnly);
 document.body.classList.toggle('role-scada-readonly',!canEditScada);
 if(isViewer){
 if(!document.getElementById('inspectModal')?.classList.contains('hidden')){
@@ -631,6 +661,9 @@ closeTechResetArchiveModal();
 }
 document.getElementById('matSumManageCatalogBtn')?.classList.add('hidden');
 }else{
+if(isTechOnly && !document.getElementById('monthlyResetArchiveModal')?.classList.contains('hidden')){
+closeTechResetArchiveModal();
+}
 document.getElementById('matSumManageCatalogBtn')?.classList.remove('hidden');
 }
 const backBtn = document.getElementById('backToMainBtn');
@@ -647,7 +680,6 @@ if(userBadge){
 if(!currentUser){
 userBadge.textContent = '';
 }else{
-const matchedAcc = getParsedUserAccounts().find(a => isUsernameMatchingAccount(currentUser,a.username));
 const nameDisplay = matchedAcc?.displayName || getUserBaseId(currentUser)|| currentUser;
 const groupTag =(currentRole !== 'admin' && myGroup)?` [🏢 ${myGroup}]`:'';
 if(currentRole === 'admin' && nameDisplay.toLowerCase()=== 'admin'){
@@ -2823,9 +2855,14 @@ btn.title = 'ส่งออกไฟล์ Excel เก็บเข้าเค
 btn.innerHTML = '🧹 <span>ตัดยอด Excel</span>';
 headerRight.insertBefore(btn,headerRight.firstChild);
 }
-const canReset = localStorage.getItem('elec_app_logged_in')=== 'true' && canCurrentUserEditScada()&& !isViewerRole();
+const canReset = canCurrentUserResetTechArchive();
 btn.classList.toggle('hidden',!canReset);
 btn.classList.toggle('flex',canReset);
+btn.style.display = canReset?'':'none';
+btn.setAttribute('aria-hidden',canReset?'false':'true');
+if(!canReset){
+document.getElementById('monthlyResetArchiveModal')?.classList.add('hidden');
+}
 }
 function getTechDefaultResetBranch(){
 const cur = normTechGrp(getCurrentUserGroup()|| localStorage.getItem('elec_app_current_group')|| '');
@@ -3003,8 +3040,8 @@ setTimeout(()=> URL.revokeObjectURL(url),2000);
 return{ok:true,filename:csvName};
 }
 function openTechResetArchiveModal(){
-if(isViewerRole()|| !canCurrentUserEditScada()){
-showToast('⛔ เฉพาะแอดมินหรือเจ้าหน้าที่ศูนย์สั่งการเท่านั้นที่ตัดยอดได้');
+if(!canCurrentUserResetTechArchive()){
+showToast('⛔ เฉพาะแอดมินหรือผู้ใช้งานทั่วไปเท่านั้นที่ตัดยอด Excel ได้');
 return;
 }
 let modal = document.getElementById('monthlyResetArchiveModal');
@@ -3085,6 +3122,10 @@ btn.style.opacity = doneCnt === 0?'0.55':'1';
 }
 }
 async function exportTechArchiveOnly(){
+if(!canCurrentUserResetTechArchive()){
+showToast('⛔ เฉพาะแอดมินหรือผู้ใช้งานทั่วไปเท่านั้นที่ตัดยอด Excel ได้');
+return;
+}
 const btn = document.getElementById('techExportOnlyBtn');
 const origTxt = btn?btn.textContent:'';
 if(btn){btn.disabled = true;btn.textContent = '⏳ กำลังสร้างไฟล์...';}
@@ -3102,7 +3143,7 @@ if(btn){btn.disabled = false;btn.textContent = origTxt;}
 }
 }
 async function executeTechExportAndReset(){
-if(isViewerRole()|| !canCurrentUserEditScada())return;
+if(!canCurrentUserResetTechArchive())return;
 if(!navigator.onLine){
 showCustomAlert('⚠️ กรุณาเชื่อมต่ออินเทอร์เน็ตก่อนดำเนินการล้างยอด','🌐 ต้องใช้อินเทอร์เน็ต');
 return;

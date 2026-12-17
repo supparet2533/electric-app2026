@@ -512,6 +512,18 @@ if(s.loginOverlayVisible === true)return false;
 const baseRole = String(s.role || '').split('::')[0].trim().toLowerCase();
 return baseRole === 'admin';
 }
+function canShowTechResetArchiveButton(state){
+const s = state && typeof state === 'object'?state:{};
+const isLogged = s.loggedIn === true || String(s.loggedIn || '').trim()=== 'true';
+if(!isLogged)return false;
+if(s.loginOverlayVisible === true)return false;
+if(s.isEmbeddedIframe === true)return false;
+const normRole =(v)=> String(v || '').split('::')[0].trim().toLowerCase();
+const accRole = normRole(s.accountRole);
+const baseRole = accRole || normRole(s.role);
+if(!baseRole || baseRole === 'tech' || baseRole === 'viewer' || baseRole === 'readonly')return false;
+return baseRole === 'user' || baseRole === 'admin';
+}
 function initBrowserEnhancements(){
 if(typeof window === 'undefined' || typeof document === 'undefined' || !document.createElement)return;
 if(window.__peaV282BrowserInitialized)return;
@@ -2195,7 +2207,7 @@ drawRankSection('2. Top 5 พื้นที่ / โซนที่เกิด
 drawRankSection('3. Top 5 ลักษณะอาการที่ได้รับแจ้งสูงสุด',snap.topIssues,1118,'#4f46e5');
 ctx.fillStyle = '#64748b';
 ctx.font = '17px Prompt, Sarabun, sans-serif';
-ctx.fillText('สร้างโดยระบบ PEA Smart Grid Tools v295 — พร้อมแชร์เข้ากลุ่ม LINE ผู้บริหารและหัวหน้าแผนกได้ทันที',56,1484);
+ctx.fillText('สร้างโดยระบบ PEA Smart Grid Tools v296 — พร้อมแชร์เข้ากลุ่ม LINE ผู้บริหารและหัวหน้าแผนกได้ทันที',56,1484);
 return canvas;
 };
 window.exportPeaExecutiveInfographicPng = function(){
@@ -3847,6 +3859,7 @@ buildPmPlanFromTxLoadRecord,
 evaluateSheetsQuotaBannerState,
 resolveNightThemeState,
 canShowTechSecurityAuditButton,
+canShowTechResetArchiveButton,
 buildCbRcCircuitDropdownModel
 };
 });
