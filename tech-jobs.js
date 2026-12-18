@@ -284,7 +284,13 @@ function getTechMeterFormBaseUrl(){
 try{
 const saved = String(localStorage.getItem('meter_form_link')|| '').trim();
 if(saved && saved !== LEGACY_GOOGLE_METER_LINK && !/^(?:\.\/|\/)?meter-form(?:\.html)?$/i.test(saved)){
-return saved;
+if(window.location && window.location.origin && window.location.origin !== 'null'){
+const parsed = new URL(saved,window.location.origin);
+const protoOk = parsed.protocol === 'https:' ||(parsed.protocol === 'http:' && window.location.protocol === 'http:');
+if(protoOk && parsed.origin === window.location.origin && /\/meter-form(?:\.html)?$/i.test(parsed.pathname)){
+return `${parsed.origin}${parsed.pathname}`;
+}
+}
 }
 if(/^https?:$/i.test(window.location.protocol)){
 const baseDir = window.location.pathname.replace(/[^/]*$/,'');
@@ -342,9 +348,9 @@ return 'k' +(h >>> 0).toString(36);
 }
 function generateRandomTechMeterKey(){
 const chars = 'abcdefghjkmnpqrstuvwxyz23456789';
-const arr = new Uint8Array(6);
+const arr = new Uint8Array(16);
 if(window.crypto?.getRandomValues)window.crypto.getRandomValues(arr);
-else for(let i = 0;i < 6;i++)arr[i]= Math.floor(Math.random()* 256);
+else for(let i = 0;i < 16;i++)arr[i]= Math.floor(Math.random()* 256);
 return Array.from(arr,b => chars[b % chars.length]).join('');
 }
 function ensureOutageJobHasMeterKey(jobKey){

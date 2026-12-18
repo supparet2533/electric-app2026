@@ -2413,6 +2413,10 @@ syncHandler();
 }
 });
 window.addEventListener('message',(ev)=>{
+if(!ev ||(window.location.origin && window.location.origin !== 'null' && ev.origin !== window.location.origin))return;
+const dockFrame = document.getElementById('leftBrowserIframe');
+const trustedSource = ev.source === window || ev.source === window.parent ||(dockFrame && ev.source === dockFrame.contentWindow);
+if(!trustedSource)return;
 if(ev.data && ev.data.type === 'KYT_LOGS_UPDATED')syncHandler();
 });
 if(kytBroadcast){

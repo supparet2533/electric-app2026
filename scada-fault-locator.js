@@ -3546,8 +3546,8 @@ module.exports = _faultTestHooks;
 }
 if(typeof window !== 'undefined' && typeof document !== 'undefined'){
 window.addEventListener('message',(ev)=>{
-if(window.location.origin && window.location.origin !== 'null' && ev?.origin && ev.origin !== window.location.origin)return;
-handleIncomingLocatorMessage(ev?.data);
+if(!ev ||(window.location.origin && window.location.origin !== 'null' && ev.origin !== window.location.origin))return;
+handleIncomingLocatorMessage(ev.data);
 });
 if(faultBc)faultBc.onmessage =(ev)=> handleIncomingLocatorMessage(ev?.data);
 window.PeaCore?.onRealtimeChange?.((keys)=>{

@@ -3,8 +3,9 @@
 <head>
 <meta charset="UTF-8">
 <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=5.0, user-scalable=yes">
+<meta name="referrer" content="strict-origin-when-cross-origin">
 <title>รายงานเหตุการณ์มิเตอร์ชำรุด - กฟส.บึง</title>
-<link rel="icon" type="image/png" sizes="192x192" href="./icon-main-192.png?v=301">
+<link rel="icon" type="image/png" sizes="192x192" href="./icon-main-192.png?v=303">
 <link href="https://fonts.googleapis.com/css2?family=Sarabun:wght@400;700&display=swap" rel="stylesheet">
 <style>
   .pea-inline-scan-btn {
@@ -1169,8 +1170,8 @@
 </div>
 
 <!-- โหลดค่าคงที่กลาง & IndexedDB Engine รองรับข้อมูลใบงานออฟไลน์ (เข้ากันได้กับ sw.js v180+) -->
-<script src="pea-config.js?v=301"></script>
-<script src="pea-idb-store.js?v=301"></script>
+<script src="pea-config.js?v=303"></script>
+<script src="pea-idb-store.js?v=303"></script>
 <!-- sw-integrity-marker: shared-core.js -->
 <script>
   const THAI_MONTHS_SHORT = ['ม.ค.', 'ก.พ.', 'มี.ค.', 'เม.ย.', 'พ.ค.', 'มิ.ย.', 'ก.ค.', 'ส.ค.', 'ก.ย.', 'ต.ค.', 'พ.ย.', 'ธ.ค.'];
@@ -1441,6 +1442,32 @@
     };
   }
 
+  function sanitizeMeterPhotoSrc(rawUrl) {
+    if (typeof rawUrl !== 'string') return '';
+    const s = rawUrl.trim();
+    if (!s || /[\x00-\x1F"'<>`\\]/.test(s)) return '';
+    if (/^data:image\/(?:jpeg|jpg|png|webp|gif);base64,[A-Za-z0-9+/=\s]+$/i.test(s)) {
+      return s;
+    }
+    if (/^https:\/\/([a-z0-9-]+\.)*(?:drive\.google\.com|googleusercontent\.com)\//i.test(s)) {
+      return s;
+    }
+    if (/^(?:\.\/)?[A-Za-z0-9_.-]+\.(?:jpe?g|png|webp|gif)(?:\?[A-Za-z0-9_=&.-]*)?$/i.test(s)) {
+      return s;
+    }
+    try {
+      if (window.location && window.location.origin && window.location.origin !== 'null') {
+        const parsed = new URL(s, window.location.origin);
+        if ((parsed.protocol === 'https:' || (parsed.protocol === 'http:' && window.location.protocol === 'http:')) &&
+            parsed.origin === window.location.origin &&
+            /\.(?:jpe?g|png|webp|gif)$/i.test(parsed.pathname)) {
+          return parsed.href;
+        }
+      }
+    } catch (e) {}
+    return '';
+  }
+
   function applySavedFormState(saved, mergeOnlyNewerSigs = false) {
     if (!saved || typeof saved !== 'object') return;
 
@@ -1493,8 +1520,9 @@
         if (!imgEl) return;
         const curTs = Number(imgEl.dataset.signedTs || 0);
         const incTs = Number(incoming.ts || 0);
+        const cleanSigSrc = sanitizeMeterPhotoSrc(incoming.src);
 
-        if (incoming.cleared || !incoming.src) {
+        if (incoming.cleared || !cleanSigSrc) {
           if (incTs >= curTs && incTs > 0) {
             imgEl.removeAttribute('src');
             imgEl.style.display = 'none';
@@ -1505,7 +1533,7 @@
           }
         } else if (imgEl.dataset.signed !== 'true' || incTs >= curTs) {
           if (imgEl.dataset.explicitCleared === 'true' && curTs >= incTs) return;
-          imgEl.src = incoming.src;
+          imgEl.src = cleanSigSrc;
           imgEl.style.display = 'block';
           imgEl.dataset.signed = 'true';
           imgEl.dataset.explicitCleared = 'false';
@@ -1530,14 +1558,17 @@
         const hdTs = Number(hdSlot?.ts || 0);
 
         if (inc && (incTs >= curTs && incTs > 0 || (!curSlot.src && (inc.src || inc.driveUrl)))) {
-          if (inc.cleared || (!inc.src && !inc.driveUrl && !inc.omittedForSize)) {
+          const cleanIncDrive = sanitizeMeterPhotoSrc(inc.driveUrl || '');
+          const cleanIncSrc = sanitizeMeterPhotoSrc(inc.src || '');
+          const cleanIncHd = sanitizeMeterPhotoSrc(inc.hdSrc || '');
+          if (inc.cleared || (!cleanIncSrc && !cleanIncDrive && !inc.omittedForSize)) {
             attachedMeterPhotos[i] = { src: '', hdSrc: '', driveUrl: '', driveFileId: '', caption: inc.caption || '', ts: incTs, cleared: true };
-          } else if (inc.driveUrl || inc.src) {
-            const effectiveSrc = inc.driveUrl || inc.src;
+          } else if (cleanIncDrive || cleanIncSrc) {
+            const effectiveSrc = cleanIncDrive || cleanIncSrc;
             attachedMeterPhotos[i] = {
               src: effectiveSrc,
-              hdSrc: inc.hdSrc || effectiveSrc,
-              driveUrl: inc.driveUrl || (/^https?:\/\//i.test(String(inc.src || '')) ? inc.src : (curSlot.driveUrl || '')),
+              hdSrc: cleanIncHd || effectiveSrc,
+              driveUrl: cleanIncDrive || (/^https:\/\//i.test(cleanIncSrc) ? cleanIncSrc : (curSlot.driveUrl || '')),
               driveFileId: inc.driveFileId || curSlot.driveFileId || '',
               caption: inc.caption !== undefined ? inc.caption : curSlot.caption,
               ts: incTs || Date.now(),
@@ -1547,11 +1578,13 @@
             attachedMeterPhotos[i].caption = inc.caption;
           }
         }
-        if (hdSlot && !hdSlot.cleared && hdSlot.hdSrc && hdTs >= Number(attachedMeterPhotos[i].ts || 0)) {
+        const cleanLocalHd = sanitizeMeterPhotoSrc(hdSlot?.hdSrc || '');
+        if (hdSlot && !hdSlot.cleared && cleanLocalHd && hdTs >= Number(attachedMeterPhotos[i].ts || 0)) {
+          const cleanLocalDrive = sanitizeMeterPhotoSrc(hdSlot.driveUrl || '');
           attachedMeterPhotos[i] = {
-            src: attachedMeterPhotos[i].driveUrl || attachedMeterPhotos[i].src || hdSlot.hdSrc,
-            hdSrc: hdSlot.hdSrc,
-            driveUrl: attachedMeterPhotos[i].driveUrl || hdSlot.driveUrl || '',
+            src: attachedMeterPhotos[i].driveUrl || attachedMeterPhotos[i].src || cleanLocalHd,
+            hdSrc: cleanLocalHd,
+            driveUrl: attachedMeterPhotos[i].driveUrl || cleanLocalDrive || '',
             driveFileId: attachedMeterPhotos[i].driveFileId || hdSlot.driveFileId || '',
             caption: attachedMeterPhotos[i].caption || hdSlot.caption || '',
             ts: hdTs || attachedMeterPhotos[i].ts || Date.now(),
@@ -2157,7 +2190,7 @@
     return attachedMeterPhotos
       .map((p, idx) => ({
         slotIndex: idx,
-        displaySrc: (!p.cleared && (p.hdSrc || p.src)) ? (p.hdSrc || p.src) : '',
+        displaySrc: !p.cleared ? sanitizeMeterPhotoSrc(p.hdSrc || p.src || '') : '',
         caption: String(p.caption || '').trim() || DEFAULT_PHOTO_CAPTIONS[idx]
       }))
       .filter(item => Boolean(item.displaySrc));
@@ -2197,7 +2230,7 @@
 
     for (let i = 0; i < 2; i++) {
       const slot = attachedMeterPhotos[i] || { src: '', hdSrc: '', caption: '' };
-      const imgSrc = !slot.cleared ? (slot.hdSrc || slot.src || '') : '';
+      const imgSrc = !slot.cleared ? sanitizeMeterPhotoSrc(slot.hdSrc || slot.src || '') : '';
       const card = document.getElementById('meterPhotoCard' + i);
       const thumb = document.getElementById('meterPhotoThumb' + i);
       const emptyHint = document.getElementById('meterPhotoEmpty' + i);
@@ -2252,7 +2285,7 @@
         inlineGrid.innerHTML = activeList.map((item, idx) => `
           <div class="meter-inline-photo-item">
             <div class="meter-inline-photo-frame">
-              <img src="${item.displaySrc}" data-meter-photo-slot="${item.slotIndex}" alt="รูปประกอบที่ ${idx + 1}">
+              <img src="${escapeSafeHtml(item.displaySrc)}" data-meter-photo-slot="${item.slotIndex}" alt="รูปประกอบที่ ${idx + 1}">
             </div>
             <div class="meter-inline-photo-cap">${escapeSafeHtml(item.caption)}</div>
           </div>
@@ -2273,7 +2306,7 @@
         photoCardsList.innerHTML = activeList.map((item) => `
           <div class="photo-a4-card">
             <div class="photo-a4-frame">
-              <img src="${item.displaySrc}" data-meter-photo-slot="${item.slotIndex}" alt="${escapeSafeHtml(item.caption)}">
+              <img src="${escapeSafeHtml(item.displaySrc)}" data-meter-photo-slot="${item.slotIndex}" alt="${escapeSafeHtml(item.caption)}">
             </div>
             <div class="photo-a4-caption">${escapeSafeHtml(item.caption)}</div>
           </div>
@@ -3901,6 +3934,6 @@
     });
   }
 </script>
-<script src="pea-v282-enhancements.js?v=301"></script>
+<script src="pea-v282-enhancements.js?v=303"></script>
 </body>
 </html>

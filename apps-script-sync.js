@@ -608,9 +608,181 @@ bestUrl = foundUrl;
 });
 return bestUrl;
 }
+const DEFAULT_CANONICAL_MANIFEST_JSON = JSON.stringify({
+timeZone:'Asia/Bangkok',
+dependencies:{},
+webapp:{
+executeAs:'USER_DEPLOYING',
+access:'ANYONE_ANONYMOUS'
+},
+exceptionLogging:'STACKDRIVER',
+oauthScopes:REQUIRED_MANIFEST_OAUTH_SCOPES,
+runtimeVersion:'V8'
+},null,2);
+const MAX_LOCAL_BUNDLE_ENTRY_BYTES = 8 * 1024 * 1024;
+function classifyLocalAppsScriptFileEntry(entryPath,textContent){
+const cleanPath = String(entryPath || '').replace(/\\/g,'/').trim();
+const baseName = cleanPath.split('/').pop()|| '';
+const lowerBase = baseName.toLowerCase();
+if(/^(?:code(?:\s*\(\d+\))?\.gs|รหัส(?:\s*\(\d+\))?\.gs)$/i.test(baseName)){
+return 'codeGs';
+}
+if(/^pushalerts(?:\s*\(\d+\))?\.gs$/i.test(baseName)){
+return 'pushAlertsGs';
+}
+if(/^appsscript(?:\s*\(\d+\))?\.json$/i.test(baseName)){
+return 'manifestJson';
+}
+const sample = String(textContent || '');
+if(lowerBase.endsWith('.json')&& /"oauthScopes"|"runtimeVersion"|"webapp"/.test(sample)){
+return 'manifestJson';
+}
+if(/\.(?:gs|js|txt)$/i.test(lowerBase)){
+if(/function\s+tryHandlePmPushPost\b/.test(sample)&& /PM_PUSH_CRON_GUARD_KEY/.test(sample)){
+return 'pushAlertsGs';
+}
+if(/const\s+MASTER_SPREADSHEET_ID\s*=/.test(sample)&& /function\s+doPost\b/.test(sample)){
+return 'codeGs';
+}
+}
+return '';
+}
+async function inflateRawZipEntryBytes(rawCompBytes){
+if(typeof DecompressionStream !== 'undefined' && typeof Response !== 'undefined'){
+const ds = new DecompressionStream('deflate-raw');
+const writer = ds.writable.getWriter();
+writer.write(rawCompBytes);
+writer.close();
+const ab = await new Response(ds.readable).arrayBuffer();
+return new Uint8Array(ab);
+}
+if(typeof require === 'function'){
+const zlib = require('zlib');
+return new Uint8Array(zlib.inflateRawSync(rawCompBytes));
+}
+throw new Error('เบราว์เซอร์นี้ไม่รองรับการแตกไฟล์ .ZIP อัตโนมัติ กรุณาแตกไฟล์แล้วเลือก Code.gs และ PushAlerts.gs โดยตรง');
+}
+async function extractAppsScriptBundleFromZipBytes(zipBufferOrUint8){
+const zipU8 = zipBufferOrUint8 instanceof Uint8Array
+?zipBufferOrUint8
+:new Uint8Array(zipBufferOrUint8 || 0);
+if(zipU8.byteLength < 22){
+throw new Error('ไฟล์ .ZIP ไม่ถูกต้องหรือมีขนาดเล็กผิดปกติ');
+}
+const dv = new DataView(zipU8.buffer,zipU8.byteOffset,zipU8.byteLength);
+const maxCommentScan = Math.max(0,zipU8.byteLength - 65558);
+let eocdOffset = -1;
+for(let i = zipU8.byteLength - 22;i >= maxCommentScan;i--){
+if(dv.getUint32(i,true)=== 0x06054b50){
+eocdOffset = i;
+break;
+}
+}
+if(eocdOffset < 0){
+throw new Error('ไม่พบโครงสร้างไฟล์ .ZIP มาตรฐาน (กรุณาเลือกไฟล์ .ZIP หรือไฟล์ .gs แท้)');
+}
+const totalEntries = dv.getUint16(eocdOffset + 10,true);
+const cdOffset = dv.getUint32(eocdOffset + 16,true);
+const decoder = new TextDecoder('utf-8');
+const namedEntries =[];
+let ptr = cdOffset;
+for(let i = 0;i < totalEntries && ptr + 46 <= zipU8.byteLength;i++){
+if(dv.getUint32(ptr,true)!== 0x02014b50){
+throw new Error('โครงสร้างสารบัญไฟล์ .ZIP เสียหาย');
+}
+const method = dv.getUint16(ptr + 10,true);
+const compSize = dv.getUint32(ptr + 20,true);
+const uncompSize = dv.getUint32(ptr + 24,true);
+const nameLen = dv.getUint16(ptr + 28,true);
+const extraLen = dv.getUint16(ptr + 30,true);
+const commentLen = dv.getUint16(ptr + 32,true);
+const localHdrOffset = dv.getUint32(ptr + 42,true);
+const entryName = decoder.decode(zipU8.subarray(ptr + 46,ptr + 46 + nameLen));
+ptr += 46 + nameLen + extraLen + commentLen;
+if(/\/$/.test(entryName))continue;
+const quickBase =(entryName.replace(/\\/g,'/').split('/').pop()|| '').toLowerCase();
+if(!/\.(?:gs|json)$/i.test(quickBase))continue;
+if(uncompSize > MAX_LOCAL_BUNDLE_ENTRY_BYTES || compSize > MAX_LOCAL_BUNDLE_ENTRY_BYTES){
+throw new Error(`ไฟล์ ${entryName} ใน .ZIP มีขนาดใหญ่เกินเพดานความปลอดภัย`);
+}
+if(localHdrOffset + 30 > zipU8.byteLength || dv.getUint32(localHdrOffset,true)!== 0x04034b50){
+throw new Error(`ส่วนหัวของไฟล์ ${entryName} ใน .ZIP ไม่ถูกต้อง`);
+}
+const localNameLen = dv.getUint16(localHdrOffset + 26,true);
+const localExtraLen = dv.getUint16(localHdrOffset + 28,true);
+const dataStart = localHdrOffset + 30 + localNameLen + localExtraLen;
+if(dataStart + compSize > zipU8.byteLength){
+throw new Error(`ข้อมูลไฟล์ ${entryName} ใน .ZIP ไม่สมบูรณ์`);
+}
+const rawComp = zipU8.subarray(dataStart,dataStart + compSize);
+let dataU8;
+if(method === 0){
+dataU8 = rawComp;
+}else if(method === 8){
+dataU8 = await inflateRawZipEntryBytes(rawComp);
+}else{
+throw new Error(`ไม่รองรับวิธีบีบอัด (Method ${method}) ของไฟล์ ${entryName}`);
+}
+if(dataU8.byteLength > MAX_LOCAL_BUNDLE_ENTRY_BYTES){
+throw new Error(`ไฟล์ ${entryName} หลังแตกไฟล์มีขนาดใหญ่เกินกำหนด`);
+}
+const text = decoder.decode(dataU8).replace(/^\uFEFF/,'');
+namedEntries.push({name:entryName,text});
+}
+return assembleLocalAppsScriptBundle(namedEntries,null);
+}
+function assembleLocalAppsScriptBundle(namedEntries,prevBundle){
+const base = prevBundle && typeof prevBundle === 'object'?prevBundle:{};
+let codeGs = String(base.codeGs || '');
+let pushAlertsGs = String(base.pushAlertsGs || '');
+let manifestJson = String(base.manifestJson || '');
+const matchedNames =[];
+(Array.isArray(namedEntries)?namedEntries:[]).forEach((item)=>{
+if(!item || typeof item.text !== 'string')return;
+const cleanedText = item.text.replace(/^\uFEFF/,'');
+const kind = classifyLocalAppsScriptFileEntry(item.name,cleanedText);
+if(kind === 'codeGs'){
+codeGs = cleanedText;
+matchedNames.push('Code.gs');
+}else if(kind === 'pushAlertsGs'){
+pushAlertsGs = cleanedText;
+matchedNames.push('PushAlerts.gs');
+}else if(kind === 'manifestJson'){
+manifestJson = cleanedText;
+matchedNames.push('appsscript.json');
+}
+});
+if(!manifestJson.trim()){
+manifestJson = DEFAULT_CANONICAL_MANIFEST_JSON;
+}
+const hasCode = Boolean(codeGs.trim());
+const hasPush = Boolean(pushAlertsGs.trim());
+const complete = hasCode && hasPush;
+const audit = complete
+?auditAppsScriptProject({
+codeGs,
+pushAlertsGs,
+manifestJson,
+canonicalCodeGs:codeGs,
+canonicalPushGs:pushAlertsGs
+})
+:null;
+return{
+ok:matchedNames.length > 0,
+complete,
+hasCode,
+hasPush,
+codeGs,
+pushAlertsGs,
+manifestJson,
+matchedNames:Array.from(new Set(matchedNames)),
+audit
+};
+}
 const exportedApi ={
 SCOPES,
 REQUIRED_MANIFEST_OAUTH_SCOPES,
+DEFAULT_CANONICAL_MANIFEST_JSON,
 GCP_PROJECT_NUMBER,
 GCP_PROJECT_ID,
 extractAppsScriptId,
@@ -625,7 +797,10 @@ inspectRemoteFilesMap,
 buildUpdatedProjectFilesPayload,
 classifyAppsScriptApiError,
 validateAndBuildNodeProfile,
-extractLatestWebAppUrlFromDeployments
+extractLatestWebAppUrlFromDeployments,
+classifyLocalAppsScriptFileEntry,
+assembleLocalAppsScriptBundle,
+extractAppsScriptBundleFromZipBytes
 };
 root.PeaAppsScriptSync = exportedApi;
 if(typeof window === 'undefined' || typeof document === 'undefined'){
@@ -643,7 +818,8 @@ loaded:false,
 loading:false,
 codeGs:'',
 pushAlertsGs:'',
-manifestJson:'',
+manifestJson:DEFAULT_CANONICAL_MANIFEST_JSON,
+sourceLabel:'',
 audit:null,
 loadError:''
 };
@@ -826,47 +1002,119 @@ await firebaseAuthMod.signOut(firebaseAuthInstance);
 renderOAuthConnectionBanner();
 setApiStatusFeedback('info','🔌 ตัดการเชื่อมต่อบัญชี Google และล้างโทเคนในหน่วยความจำเรียบร้อยแล้ว');
 }
-async function ensureCanonicalBundleLoaded(forceReload){
-if(canonicalBundle.loaded && !forceReload)return canonicalBundle;
-if(canonicalBundle.loading)return canonicalBundle;
-canonicalBundle.loading = true;
-try{
-const bust = `?t=${Date.now()}`;
-const[codeRes,pushRes,mfRes]= await Promise.all([
-fetch(`./apps-script/Code.gs${bust}`,{cache:'no-store'}),
-fetch(`./apps-script/PushAlerts.gs${bust}`,{cache:'no-store'}),
-fetch(`./apps-script/appsscript.json${bust}`,{cache:'no-store'})
-]);
-if(!codeRes.ok || !pushRes.ok || !mfRes.ok){
-throw new Error('โหลดไฟล์ต้นฉบับในโฟลเดอร์ apps-script/ ไม่สำเร็จ');
+async function ensureCanonicalBundleLoaded(){
+renderCanonicalBundleCard();
+return canonicalBundle;
 }
-const[codeGs,pushAlertsGs,manifestJson]= await Promise.all([
-codeRes.text(),
-pushRes.text(),
-mfRes.text()
-]);
-const audit = auditAppsScriptProject({
-codeGs,
-pushAlertsGs,
-manifestJson,
-canonicalCodeGs:codeGs,
-canonicalPushGs:pushAlertsGs
-});
+function triggerLocalBundleFilePicker(){
+const inp = document.getElementById('peaGasLocalBundleFileInput');
+if(inp && typeof inp.click === 'function'){
+inp.value = '';
+inp.click();
+}
+}
+function clearLocalCanonicalBundle(){
 canonicalBundle ={
-loaded:true,
+loaded:false,
 loading:false,
-codeGs,
-pushAlertsGs,
-manifestJson,
-audit,
+codeGs:'',
+pushAlertsGs:'',
+manifestJson:DEFAULT_CANONICAL_MANIFEST_JSON,
+sourceLabel:'',
+audit:null,
 loadError:''
 };
+if(remoteInspectionState.rawFiles){
+const inspected = inspectRemoteFilesMap(remoteInspectionState.rawFiles);
+remoteInspectionState.audit = auditAppsScriptProject({
+codeGs:inspected.effectiveCodeFile?String(inspected.effectiveCodeFile.source || ''):'',
+pushAlertsGs:inspected.pushFile?String(inspected.pushFile.source || ''):'',
+manifestJson:inspected.manifestFile?String(inspected.manifestFile.source || ''):''
+});
+renderRemoteAuditResultPanel();
+}
+renderCanonicalBundleCard();
+setApiStatusFeedback('info','🗑️ ล้างไฟล์ชุดอัปเดตออกจากหน่วยความจำ (RAM) เรียบร้อยแล้ว');
+}
+async function ingestLocalAppsScriptFiles(fileList){
+const files = Array.from(fileList ||[]).filter(Boolean);
+if(!files.length)return;
+canonicalBundle.loading = true;
+canonicalBundle.loadError = '';
+renderCanonicalBundleCard();
+try{
+let nextState = null;
+const labelParts =[];
+const directEntries =[];
+for(let i = 0;i < files.length;i++){
+const f = files[i];
+const fName = String(f.name || '').trim();
+if(f.size > 35 * 1024 * 1024){
+throw new Error(`ไฟล์ ${fName} มีขนาดใหญ่เกินเพดานความปลอดภัย (35 MB)`);
+}
+if(/\.zip$/i.test(fName)){
+const ab = await f.arrayBuffer();
+nextState = await extractAppsScriptBundleFromZipBytes(new Uint8Array(ab));
+if(!nextState.ok){
+throw new Error(`ไม่พบไฟล์ Code.gs หรือ PushAlerts.gs ภายในไฟล์ ${fName}`);
+}
+labelParts.push(fName);
+}else{
+const txt = await f.text();
+directEntries.push({name:fName,text:txt});
+labelParts.push(fName);
+}
+}
+if(directEntries.length > 0){
+const baseForMerge = nextState || canonicalBundle;
+const merged = assembleLocalAppsScriptBundle(directEntries,baseForMerge);
+if(!merged.ok && !nextState){
+throw new Error('ไม่พบไฟล์ Code.gs, PushAlerts.gs หรือ appsscript.json ในไฟล์ที่เลือก');
+}
+nextState = merged;
+}
+if(!nextState)return;
+const srcSummary = labelParts.slice(0,3).join(', ') + (labelParts.length > 3?` (+${labelParts.length - 3})`:'');
+canonicalBundle ={
+loaded:Boolean(nextState.complete),
+loading:false,
+codeGs:nextState.codeGs,
+pushAlertsGs:nextState.pushAlertsGs,
+manifestJson:nextState.manifestJson || DEFAULT_CANONICAL_MANIFEST_JSON,
+sourceLabel:srcSummary || canonicalBundle.sourceLabel || 'ไฟล์จากเครื่องแอดมิน',
+audit:nextState.audit,
+loadError:''
+};
+renderCanonicalBundleCard();
+if(remoteInspectionState.rawFiles && canonicalBundle.loaded){
+const inspected = inspectRemoteFilesMap(remoteInspectionState.rawFiles);
+remoteInspectionState.audit = auditAppsScriptProject({
+codeGs:inspected.effectiveCodeFile?String(inspected.effectiveCodeFile.source || ''):'',
+pushAlertsGs:inspected.pushFile?String(inspected.pushFile.source || ''):'',
+manifestJson:inspected.manifestFile?String(inspected.manifestFile.source || ''):'',
+canonicalCodeGs:canonicalBundle.codeGs,
+canonicalPushGs:canonicalBundle.pushAlertsGs
+});
+renderRemoteAuditResultPanel();
+}
+if(canonicalBundle.loaded){
+if(canonicalBundle.audit && canonicalBundle.audit.ok){
+const okText = `✅ โหลดชุดโค้ดจากเครื่องแอดมิน (${canonicalBundle.sourceLabel}) เข้าหน่วยความจำสำเร็จ — พร้อมกดอัปเดตขึ้นโหนด Apps Script ได้ทันที`;
+setApiStatusFeedback('ok',okText);
+notifyToast('📂 โหลดชุดโค้ด Apps Script จากเครื่องแอดมินพร้อมซิงค์แล้ว');
+}else{
+setApiStatusFeedback('error','❌ พบข้อผิดพลาดในไฟล์ที่เลือก: ' +((canonicalBundle.audit && canonicalBundle.audit.errors)||[]).join(' | '));
+}
+}else{
+const missingFile = !nextState.hasCode?'Code.gs':'PushAlerts.gs';
+setApiStatusFeedback('warn',`📂 โหลด ${nextState.hasCode?'Code.gs':'PushAlerts.gs'} แล้ว — กรุณากดเลือกไฟล์ ${missingFile} เพิ่มอีก 1 ไฟล์เพื่อให้ครบชุด`);
+}
 }catch(err){
 canonicalBundle.loading = false;
 canonicalBundle.loadError = String((err && err.message)|| err);
-}
 renderCanonicalBundleCard();
-return canonicalBundle;
+setApiStatusFeedback('error','❌ โหลดไฟล์จากเครื่องไม่สำเร็จ: ' + canonicalBundle.loadError);
+}
 }
 async function callAppsScriptRestApi(pathSuffix,method,jsonBody){
 if(!cachedAccessToken){
@@ -972,8 +1220,8 @@ targetDeploymentId
 };
 }
 function getConfiguredLocalCodeGsOrThrow(){
-if(!canonicalBundle.loaded || !canonicalBundle.codeGs){
-throw new Error('ไฟล์ต้นฉบับ Code.gs ยังโหลดไม่เสร็จ กรุณารอสักครู่แล้วลองใหม่');
+if(!canonicalBundle.loaded || !canonicalBundle.codeGs || !canonicalBundle.pushAlertsGs){
+throw new Error('กรุณากดปุ่ม "📂 เลือกไฟล์ .ZIP หรือไฟล์ .gs จากเครื่องแอดมิน" ด้านบนก่อนดำเนินการ');
 }
 const form = getSelectedNodeFormValues();
 return applyNodeConfigToCodeGs(canonicalBundle.codeGs,{
@@ -1059,25 +1307,52 @@ function renderCanonicalBundleCard(){
 const box = document.getElementById('peaGasCanonicalSummaryBox');
 if(!box)return;
 if(canonicalBundle.loading){
-box.innerHTML = `<div class="text-xs text-slate-500">⏳ กำลังโหลดและตรวจสอบชุดโค้ดต้นฉบับในโปรเจกต์...</div>`;
+box.innerHTML = `<div class="text-xs text-slate-600 font-bold">⏳ กำลังอ่านและตรวจสอบชุดโค้ดจากเครื่องแอดมินในหน่วยความจำ (RAM)...</div>`;
 return;
 }
-if(canonicalBundle.loadError){
-box.innerHTML = `<div class="text-xs text-rose-700 font-bold">❌ ${escHtml(canonicalBundle.loadError)}</div>`;
+const partialCode = Boolean(canonicalBundle.codeGs && canonicalBundle.codeGs.trim());
+const partialPush = Boolean(canonicalBundle.pushAlertsGs && canonicalBundle.pushAlertsGs.trim());
+if(!canonicalBundle.loaded || !canonicalBundle.audit){
+const partialBanner = (partialCode || partialPush)
+?`<div class="bg-amber-50 border border-amber-300 text-amber-900 rounded-lg px-3 py-2 text-[11px] font-bold">
+    📂 โหลดไฟล์แล้วบางส่วน: ${partialCode?'✅ Code.gs':'⏳ รอเลือก Code.gs'} • ${partialPush?'✅ PushAlerts.gs':'⏳ รอเลือก PushAlerts.gs'} (กดปุ่มเลือกไฟล์ด้านล่างเพื่อเพิ่มไฟล์ที่เหลือได้เลย)
+  </div>`
+:'';
+const errBanner = canonicalBundle.loadError
+?`<div class="bg-rose-50 border border-rose-200 text-rose-700 rounded-lg px-3 py-2 text-[11px] font-bold">❌ ${escHtml(canonicalBundle.loadError)}</div>`
+:'';
+box.innerHTML = `
+            <div class="flex flex-wrap items-start justify-between gap-2.5">
+                <div class="space-y-1 min-w-0 flex-1">
+                    <div class="text-xs font-extrabold text-emerald-950 flex flex-wrap items-center gap-1.5">
+                        <span>🛡️ โหมดซิงค์ปลอดภัยจากเครื่องแอดมิน (ไม่ต้องวางโฟลเดอร์ apps-script/ บนเว็บ)</span>
+                        <span class="bg-emerald-100 text-emerald-800 border border-emerald-300 px-2 py-0.5 rounded-full text-[10px] font-extrabold">RAM-Only 100%</span>
+                    </div>
+                    <p class="text-[11px] text-slate-600 leading-relaxed">
+                        เลือกไฟล์ <b>.ZIP</b> ชุดอัปเดต หรือเลือกไฟล์ <b>Code.gs + PushAlerts.gs</b> จากคอมพิวเตอร์/มือถือแอดมิน (หรือลากไฟล์มาวางในกรอบนี้) เพื่อตรวจ Syntax V8 และซิงค์ขึ้นทุกโหนดโดยไม่เปิดเผยไฟล์โค้ดหลังบ้านบนหน้าเว็บสาธารณะ
+                    </p>
+                </div>
+                <div class="flex flex-wrap items-center gap-1.5 shrink-0">
+                    <button type="button" id="peaGasPickLocalBundleBtn" onclick="window.PeaAppsScriptSync.pickLocalFiles()" class="bg-emerald-600 hover:bg-emerald-700 text-white px-3.5 py-2 rounded-xl text-xs font-extrabold shadow-sm transition cursor-pointer">📂 เลือกไฟล์ .ZIP หรือ .gs จากเครื่อง</button>
+                    <button type="button" onclick="window.PeaAppsScriptSync.copyRawLocalFile('appsscript.json')" class="bg-white hover:bg-emerald-50 text-emerald-800 border border-emerald-300 px-2.5 py-2 rounded-xl text-[11px] font-bold transition">📋 คัดลอก appsscript.json</button>
+                </div>
+            </div>
+            ${partialBanner}
+            ${errBanner}`;
 return;
 }
 const a = canonicalBundle.audit;
-if(!a)return;
 const badgeCls = a.ok
 ?'bg-emerald-100 text-emerald-800 border-emerald-300'
 :'bg-rose-100 text-rose-800 border-rose-300';
 box.innerHTML = `
             <div class="flex flex-wrap items-center justify-between gap-2">
-                <div class="text-xs font-extrabold text-slate-800 flex items-center gap-1.5">
-                    <span>📦 ชุดโค้ดต้นฉบับมาตรฐานในโปรเจกต์ (ซ่อม Regex ครบทั้ง 3 จุดแล้ว)</span>
+                <div class="text-xs font-extrabold text-slate-800 flex flex-wrap items-center gap-1.5">
+                    <span>📂 ชุดโค้ดในหน่วยความจำแอดมิน:</span>
+                    <span class="text-emerald-800 bg-white border border-emerald-200 px-2 py-0.5 rounded-lg font-mono text-[11px]">${escHtml(canonicalBundle.sourceLabel || 'Code.gs + PushAlerts.gs')}</span>
                 </div>
                 <span class="text-[11px] font-extrabold px-2.5 py-0.5 rounded-full border ${badgeCls}">
-                    ${a.ok?'✅ V8 Syntax & ความเชื่อมโยงผ่าน 100%':'❌ พบข้อผิดพลาดในต้นฉบับ'}
+                    ${a.ok?'✅ V8 Syntax & ความเชื่อมโยงผ่าน 100%':'❌ พบข้อผิดพลาดในไฟล์ที่เลือก'}
                 </span>
             </div>
             <div class="grid grid-cols-2 sm:grid-cols-5 gap-2 pt-1 text-[11px]">
@@ -1102,13 +1377,19 @@ box.innerHTML = `
                     <div class="font-extrabold text-emerald-700">${a.codeActionsVerified + a.pushActionsVerified}/${a.codeActionsTotal + a.pushActionsTotal} คำสั่ง</div>
                 </div>
             </div>
-            <div class="flex flex-wrap items-center gap-1.5 pt-1">
-                <button type="button" onclick="window.PeaAppsScriptSync.copyRawLocalFile('Code.gs')" class="bg-slate-800 hover:bg-slate-900 text-white px-2.5 py-1.5 rounded-lg text-[11px] font-bold transition">📋 คัดลอก Code.gs ดิบ 100%</button>
-                <button type="button" onclick="window.PeaAppsScriptSync.downloadRawLocalFile('Code.gs')" class="bg-white hover:bg-slate-100 text-slate-800 border border-slate-300 px-2.5 py-1.5 rounded-lg text-[11px] font-bold transition">⬇️ ดาวน์โหลด Code.gs</button>
-                <button type="button" onclick="window.PeaAppsScriptSync.copyRawLocalFile('PushAlerts.gs')" class="bg-indigo-600 hover:bg-indigo-700 text-white px-2.5 py-1.5 rounded-lg text-[11px] font-bold transition">📋 คัดลอก PushAlerts.gs ดิบ 100%</button>
-                <button type="button" onclick="window.PeaAppsScriptSync.downloadRawLocalFile('PushAlerts.gs')" class="bg-white hover:bg-slate-100 text-indigo-800 border border-indigo-200 px-2.5 py-1.5 rounded-lg text-[11px] font-bold transition">⬇️ ดาวน์โหลด PushAlerts.gs</button>
-                <button type="button" onclick="window.PeaAppsScriptSync.copyRawLocalFile('appsscript.json')" class="bg-emerald-700 hover:bg-emerald-800 text-white px-2.5 py-1.5 rounded-lg text-[11px] font-bold transition">📋 คัดลอก appsscript.json</button>
-                <button type="button" onclick="window.PeaAppsScriptSync.downloadRawLocalFile('appsscript.json')" class="bg-white hover:bg-slate-100 text-emerald-800 border border-emerald-300 px-2.5 py-1.5 rounded-lg text-[11px] font-bold transition">⬇️ ดาวน์โหลด appsscript.json</button>
+            <div class="flex flex-wrap items-center justify-between gap-1.5 pt-1">
+                <div class="flex flex-wrap items-center gap-1.5">
+                    <button type="button" onclick="window.PeaAppsScriptSync.copyRawLocalFile('Code.gs')" class="bg-slate-800 hover:bg-slate-900 text-white px-2.5 py-1.5 rounded-lg text-[11px] font-bold transition">📋 คัดลอก Code.gs ดิบ 100%</button>
+                    <button type="button" onclick="window.PeaAppsScriptSync.downloadRawLocalFile('Code.gs')" class="bg-white hover:bg-slate-100 text-slate-800 border border-slate-300 px-2.5 py-1.5 rounded-lg text-[11px] font-bold transition">⬇️ ดาวน์โหลด Code.gs</button>
+                    <button type="button" onclick="window.PeaAppsScriptSync.copyRawLocalFile('PushAlerts.gs')" class="bg-indigo-600 hover:bg-indigo-700 text-white px-2.5 py-1.5 rounded-lg text-[11px] font-bold transition">📋 คัดลอก PushAlerts.gs ดิบ 100%</button>
+                    <button type="button" onclick="window.PeaAppsScriptSync.downloadRawLocalFile('PushAlerts.gs')" class="bg-white hover:bg-slate-100 text-indigo-800 border border-indigo-200 px-2.5 py-1.5 rounded-lg text-[11px] font-bold transition">⬇️ ดาวน์โหลด PushAlerts.gs</button>
+                    <button type="button" onclick="window.PeaAppsScriptSync.copyRawLocalFile('appsscript.json')" class="bg-emerald-700 hover:bg-emerald-800 text-white px-2.5 py-1.5 rounded-lg text-[11px] font-bold transition">📋 คัดลอก appsscript.json</button>
+                    <button type="button" onclick="window.PeaAppsScriptSync.downloadRawLocalFile('appsscript.json')" class="bg-white hover:bg-slate-100 text-emerald-800 border border-emerald-300 px-2.5 py-1.5 rounded-lg text-[11px] font-bold transition">⬇️ ดาวน์โหลด appsscript.json</button>
+                </div>
+                <div class="flex flex-wrap items-center gap-1.5">
+                    <button type="button" onclick="window.PeaAppsScriptSync.pickLocalFiles()" class="bg-emerald-600 hover:bg-emerald-700 text-white px-2.5 py-1.5 rounded-lg text-[11px] font-extrabold transition">🔄 เปลี่ยนไฟล์ (.ZIP / .gs)</button>
+                    <button type="button" onclick="window.PeaAppsScriptSync.clearLocalFiles()" class="bg-rose-50 hover:bg-rose-100 text-rose-700 border border-rose-200 px-2.5 py-1.5 rounded-lg text-[11px] font-bold transition">🗑️ ล้างจาก RAM</button>
+                </div>
             </div>`;
 }
 function setNodeProfileInlineFeedback(level,message){
@@ -1305,11 +1586,13 @@ a.detectedMasterSheetId &&
 a.pushMatchesCanonical &&
 /HYPER-SCALE BACKEND ENGINE v6\.9\.4/.test(remoteCodeText)
 );
-const syncCompareText =(a.codeMatchesCanonical && a.pushMatchesCanonical)
-?`<span class="text-emerald-700 font-extrabold">✨ เนื้อหาโค้ดตรงกับต้นฉบับ v6.9.5 + v2.2 ล่าสุด 100%</span>`
+const syncCompareText = !canonicalBundle.loaded
+?`<span class="text-slate-600 font-bold">ℹ️ เลือกไฟล์ชุดอัปเดต (.ZIP หรือ .gs) จากเครื่องแอดมินในกล่องด้านบน หากต้องการเทียบเนื้อหาล่าสุดหรือกดอัปเดตทับโหนดนี้</span>`
+:((a.codeMatchesCanonical && a.pushMatchesCanonical)
+?`<span class="text-emerald-700 font-extrabold">✨ เนื้อหาโค้ดบนโหนดนี้ตรงกับไฟล์ชุดที่เลือกในเครื่องแอดมิน 100%</span>`
 :(isCompatibleV694Worker
-?`<span class="text-emerald-700 font-bold">✅ โหนดย่อยเป็น v6.9.4 + v2.2 ใช้งานร่วมกับระบบแบ่งโหนดอัตโนมัติของโหนดหลัก v6.9.5 ได้ปกติ (หรือกดอัปเดตเป็น v6.9.5 เมื่อสะดวก)</span>`
-:`<span class="text-amber-700 font-extrabold">⚡ โค้ดบน Apps Script ยังไม่ตรงกับต้นฉบับล่าสุด v6.9.5 (กดปุ่ม "อัปเดตโค้ดขึ้น Apps Script" เพื่ออัปเกรดทันที)</span>`);
+?`<span class="text-emerald-700 font-bold">✅ โหนดย่อยเป็น v6.9.4 + v2.2 ใช้งานร่วมกับระบบแบ่งโหนดอัตโนมัติของโหนดหลัก v6.9.5 ได้ปกติ (หรือกดอัปเดตเป็นรุ่นล่าสุดเมื่อสะดวก)</span>`
+:`<span class="text-amber-700 font-extrabold">⚡ โค้ดบน Apps Script ยังไม่ตรงกับไฟล์ชุดล่าสุดที่เลือกไว้ (กดปุ่ม "อัปเดตโค้ดต้นฉบับขึ้น Apps Script" เพื่ออัปเกรดทันที)</span>`));
 const detectedExecUrl = extractLatestWebAppUrlFromDeployments(remoteInspectionState.deployments);
 const execUrlBannerHtml = detectedExecUrl
 ?`<div class="bg-indigo-50/70 border border-indigo-200 rounded-lg px-2.5 py-2 text-[11px] text-indigo-950 flex flex-wrap items-center justify-between gap-2">
@@ -1493,7 +1776,11 @@ isApiBusy = false;
 }
 async function requestPushToAppsScriptWithConfirm(){
 if(isApiBusy)return;
-await ensureCanonicalBundleLoaded(true);
+if(!canonicalBundle.loaded || !canonicalBundle.codeGs || !canonicalBundle.pushAlertsGs){
+setApiStatusFeedback('warn','📂 กรุณาเลือกไฟล์ชุดอัปเดต (.ZIP หรือไฟล์ Code.gs + PushAlerts.gs) จากเครื่องแอดมินในกล่องสีเขียวด้านบนก่อนกดอัปเดตขึ้น Apps Script');
+document.getElementById('peaGasPickLocalBundleBtn')?.focus?.();
+return;
+}
 const form = getSelectedNodeFormValues();
 const parsed = extractAppsScriptId(form.rawScriptInput);
 if(!parsed.ok){
@@ -1754,7 +2041,8 @@ modal.innerHTML = `
                 <div class="p-4 overflow-y-auto space-y-3.5 bg-slate-50/70 flex-1">
                     <div id="peaGasOAuthBanner"></div>
 
-                    <div id="peaGasCanonicalSummaryBox" class="rounded-xl border border-emerald-200 bg-emerald-50/60 p-3 space-y-2"></div>
+                    <input type="file" id="peaGasLocalBundleFileInput" accept=".zip,.gs,.js,.json,application/zip,text/plain,application/json" multiple class="hidden" aria-label="เลือกไฟล์ชุดโค้ด Apps Script จากเครื่องแอดมิน">
+                    <div id="peaGasCanonicalSummaryBox" class="rounded-xl border border-emerald-200 bg-emerald-50/60 p-3 space-y-2 transition"></div>
 
                     <div class="rounded-xl border border-slate-200 bg-white p-3.5 space-y-3 shadow-sm">
                         <div class="flex flex-wrap items-center justify-between gap-2">
@@ -1838,6 +2126,31 @@ modal.innerHTML = `
                 </div>
             </div>`;
 document.body.appendChild(modal);
+const fileInput = modal.querySelector('#peaGasLocalBundleFileInput');
+if(fileInput){
+fileInput.addEventListener('change',()=>{
+if(fileInput.files && fileInput.files.length > 0){
+ingestLocalAppsScriptFiles(fileInput.files);
+}
+});
+}
+const dropBox = modal.querySelector('#peaGasCanonicalSummaryBox');
+if(dropBox){
+dropBox.addEventListener('dragover',(ev)=>{
+ev.preventDefault();
+dropBox.classList.add('ring-2','ring-emerald-500','bg-emerald-100/70');
+});
+dropBox.addEventListener('dragleave',()=>{
+dropBox.classList.remove('ring-2','ring-emerald-500','bg-emerald-100/70');
+});
+dropBox.addEventListener('drop',(ev)=>{
+ev.preventDefault();
+dropBox.classList.remove('ring-2','ring-emerald-500','bg-emerald-100/70');
+if(ev.dataTransfer && ev.dataTransfer.files && ev.dataTransfer.files.length > 0){
+ingestLocalAppsScriptFiles(ev.dataTransfer.files);
+}
+});
+}
 return modal;
 }
 async function openAppsScriptStudioModal(){
@@ -1853,7 +2166,6 @@ renderOAuthConnectionBanner();
 renderSavedNodesDropdown();
 onNodeRoleSelectChanged();
 renderCanonicalBundleCard();
-ensureCanonicalBundleLoaded(true);
 ensureGoogleOAuthSdk().catch(()=>{});
 }
 function closeAppsScriptStudioModal(){
@@ -1888,6 +2200,9 @@ openModal:openAppsScriptStudioModal,
 closeModal:closeAppsScriptStudioModal,
 signInGoogle:handleGoogleOAuthSignIn,
 signOutGoogle:handleGoogleOAuthLogout,
+pickLocalFiles:triggerLocalBundleFilePicker,
+clearLocalFiles:clearLocalCanonicalBundle,
+ingestLocalFiles:ingestLocalAppsScriptFiles,
 pullAndAudit:pullAndAuditRemoteProject,
 requestPush:requestPushToAppsScriptWithConfirm,
 executeConfirmedPush,

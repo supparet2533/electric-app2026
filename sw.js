@@ -1,4 +1,4 @@
-const CACHE_NAME = 'pea-smart-tools-v301';
+const CACHE_NAME = 'pea-smart-tools-v303';
 const TILE_CACHE_NAME = 'pea-map-tiles-v2';
 const FONT_CACHE_NAME = 'pea-fonts-v1';
 const MAX_TILE_CACHE_ENTRIES = 3000;
@@ -62,9 +62,6 @@ const ON_DEMAND_HEAVY_ASSETS =[
 './pea-live-voice.js',
 './apps-script-sync.js',
 './firebase-applet-config.json',
-'./apps-script/Code.gs',
-'./apps-script/PushAlerts.gs',
-'./apps-script/appsscript.json',
 'https://unpkg.com/leaflet@1.9.4/dist/leaflet.css',
 'https://unpkg.com/leaflet@1.9.4/dist/leaflet.js',
 'https://unpkg.com/mqtt@5.3.4/dist/mqtt.min.js',

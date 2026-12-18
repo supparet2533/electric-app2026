@@ -196,12 +196,24 @@ return `${window.location.origin}${baseDir}meter-form.html`;
 }catch(e){}
 return 'meter-form.html';
 }
-function getConfiguredMeterFormBaseUrl(){
-const saved = String(Core.rawStorageGet('meter_form_link')|| '').trim();
+function sanitizeMeterFormLinkUrl(rawLink){
+const saved = String(rawLink || '').trim();
 if(!saved || saved === LEGACY_GOOGLE_METER_LINK || /^(?:\.\/|\/)?meter-form(?:\.html)?$/i.test(saved)){
 return getBuiltInMeterFormBaseUrl();
 }
-return saved;
+try{
+if(window.location && window.location.origin && window.location.origin !== 'null'){
+const parsed = new URL(saved,window.location.origin);
+const protoOk = parsed.protocol === 'https:' ||(parsed.protocol === 'http:' && window.location.protocol === 'http:');
+if(protoOk && parsed.origin === window.location.origin && /\/meter-form(?:\.html)?$/i.test(parsed.pathname)){
+return `${parsed.origin}${parsed.pathname}`;
+}
+}
+}catch(e){}
+return getBuiltInMeterFormBaseUrl();
+}
+function getConfiguredMeterFormBaseUrl(){
+return sanitizeMeterFormLinkUrl(Core.rawStorageGet('meter_form_link'));
 }
 function encodeBase64UrlJson(obj){
 try{
@@ -281,9 +293,9 @@ return btoa(bin).replace(/\+/g,'-').replace(/\//g,'_').replace(/=+$/,'');
 }
 function generateRandomMeterKey(){
 const chars = 'abcdefghjkmnpqrstuvwxyz23456789';
-const arr = new Uint8Array(6);
+const arr = new Uint8Array(16);
 if(window.crypto?.getRandomValues)window.crypto.getRandomValues(arr);
-else for(let i = 0;i < 6;i++)arr[i]= Math.floor(Math.random()* 256);
+else for(let i = 0;i < 16;i++)arr[i]= Math.floor(Math.random()* 256);
 return Array.from(arr,b => chars[b % chars.length]).join('');
 }
 function ensureMainOutageItemMeterKey(dateTimeSaved){
@@ -2262,10 +2274,17 @@ document.getElementById('meterLinkModal')?.classList.remove('hidden');
 function closeMeterLinkModal(){document.getElementById('meterLinkModal')?.classList.add('hidden');}
 function saveMeterLink(){
 if(!guardNotViewer())return;
-const link =(document.getElementById('meterLinkInput')?.value || '').trim()|| getBuiltInMeterFormBaseUrl();
-localStorage.setItem('meter_form_link',link);
+const rawInp =(document.getElementById('meterLinkInput')?.value || '').trim();
+const safeLink = sanitizeMeterFormLinkUrl(rawInp);
+localStorage.setItem('meter_form_link',safeLink);
+const inpEl = document.getElementById('meterLinkInput');
+if(inpEl)inpEl.value = safeLink;
 if(typeof performAutoBackupSnapshot === 'function')performAutoBackupSnapshot();
+if(rawInp && rawInp !== safeLink && !/^(?:\.\/|\/)?meter-form(?:\.html)?$/i.test(rawInp)){
+showToast('🔒 ล็อกลิงก์ฟอร์มมิเตอร์ให้อยู่ในโดเมนระบบเพื่อความปลอดภัยแล้ว');
+}else{
 showToast('✅ บันทึกลิงก์ฟอร์มมิเตอร์สำเร็จ');
+}
 closeMeterLinkModal();
 }
 const SHARED_GROUP_AI_KEY_PREFIX = 'elec_pm_ai_vision_key_v1__';
@@ -7234,7 +7253,7 @@ else localStorage.setItem(k,typeof d[k]=== 'string'?d[k]:JSON.stringify(d[k]));
 });
 if(d.elec_paste_strip_whole_line !== undefined)localStorage.setItem(STRIP_LINE_MODE_KEY,String(Boolean(d.elec_paste_strip_whole_line)));
 if(d.fuse_multiplier !== undefined)localStorage.setItem('fuse_multiplier',String(d.fuse_multiplier));
-if(d.meter_form_link !== undefined)localStorage.setItem('meter_form_link',String(d.meter_form_link));
+if(d.meter_form_link !== undefined)localStorage.setItem('meter_form_link',sanitizeMeterFormLinkUrl(d.meter_form_link));
 await syncJobsWithFieldPage();
 setTimeout(()=> location.reload(),600);
 },'📂 ยืนยันการกู้คืนข้อมูล');
