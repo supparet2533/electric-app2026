@@ -37,6 +37,9 @@ return window.PeaCore || null;
 const SHARED_GROUP_AI_KEY_PREFIX = 'elec_pm_ai_vision_key_v1__';
 const VOICE_PREF_STORAGE_KEY = 'elec_live_voice_name_v1';
 const AUTO_SCREEN_SYNC_PREF_KEY = 'pea_voice_auto_screen_sync_v1';
+const INTERPRETER_MODE_STORAGE_KEY = 'elec_live_interpreter_mode_v1';
+const INTERPRETER_PAIR_STORAGE_KEY = 'elec_live_interpreter_pair_v1';
+const INTERPRETER_DIR_STORAGE_KEY = 'elec_live_interpreter_dir_v1';
 const RESUME_STATE_STORAGE_PREFIX = 'elec_live_resume_v6__';
 const RESUME_HANDLE_TTL_MS = 2 * 60 * 60 * 1000;
 const MAX_AUTO_RECONNECT_ATTEMPTS = 6;
@@ -155,6 +158,187 @@ let isAutoFollowScreenEnabled = true;
 try{
 isAutoFollowScreenEnabled = localStorage.getItem(AUTO_SCREEN_SYNC_PREF_KEY)!== '0';
 }catch(e){}
+const INTERPRETER_LANGUAGE_PAIRS =[
+{id:'th-en',shortCode:'ไทย⇄EN',flag:'🇬🇧',labelTh:'🇹🇭 ไทย ⇄ 🇬🇧 อังกฤษ (English)',foreignNameTh:'ภาษาอังกฤษ',foreignNameEn:'English',foreignCode:'en'},
+{id:'th-zh',shortCode:'ไทย⇄ZH',flag:'🇨🇳',labelTh:'🇹🇭 ไทย ⇄ 🇨🇳 จีน (中文)',foreignNameTh:'ภาษาจีนกลาง',foreignNameEn:'Mandarin Chinese',foreignCode:'zh'},
+{id:'th-ja',shortCode:'ไทย⇄JA',flag:'🇯🇵',labelTh:'🇹🇭 ไทย ⇄ 🇯🇵 ญี่ปุ่น (日本語)',foreignNameTh:'ภาษาญี่ปุ่น',foreignNameEn:'Japanese',foreignCode:'ja'},
+{id:'th-ko',shortCode:'ไทย⇄KO',flag:'🇰🇷',labelTh:'🇹🇭 ไทย ⇄ 🇰🇷 เกาหลี (한국어)',foreignNameTh:'ภาษาเกาหลี',foreignNameEn:'Korean',foreignCode:'ko'},
+{id:'th-my',shortCode:'ไทย⇄MY',flag:'🇲🇲',labelTh:'🇹🇭 ไทย ⇄ 🇲🇲 เมียนมา (မြန်မာ)',foreignNameTh:'ภาษาเมียนมา',foreignNameEn:'Burmese (Myanmar)',foreignCode:'my'},
+{id:'th-km',shortCode:'ไทย⇄KM',flag:'🇰🇭',labelTh:'🇹🇭 ไทย ⇄ 🇰🇭 กัมพูชา (ខ្មែរ)',foreignNameTh:'ภาษากัมพูชา',foreignNameEn:'Khmer (Cambodian)',foreignCode:'km'},
+{id:'th-lo',shortCode:'ไทย⇄LO',flag:'🇱🇦',labelTh:'🇹🇭 ไทย ⇄ 🇱🇦 ลาว (ລາວ)',foreignNameTh:'ภาษาลาว',foreignNameEn:'Lao',foreignCode:'lo'},
+{id:'th-vi',shortCode:'ไทย⇄VI',flag:'🇻🇳',labelTh:'🇹🇭 ไทย ⇄ 🇻🇳 เวียดนาม (Tiếng Việt)',foreignNameTh:'ภาษาเวียดนาม',foreignNameEn:'Vietnamese',foreignCode:'vi'},
+{id:'th-ru',shortCode:'ไทย⇄RU',flag:'🇷🇺',labelTh:'🇹🇭 ไทย ⇄ 🇷🇺 รัสเซีย (Русский)',foreignNameTh:'ภาษารัสเซีย',foreignNameEn:'Russian',foreignCode:'ru'},
+{id:'th-auto',shortCode:'ไทย⇄AUTO',flag:'🌍',labelTh:'🇹🇭 ไทย ⇄ 🌍 อัตโนมัติทุกภาษา (Auto)',foreignNameTh:'ภาษาต่างประเทศที่คู่สนทนาพูด',foreignNameEn:'the other spoken language (auto-detected)',foreignCode:'auto'}
+];
+const INTERPRETER_FIELD_PHRASES =[
+{id:'outage_fixing',btnLabel:'⚡ แจ้งไฟดับกำลังซ่อม',textTh:'ขณะนี้เกิดเหตุไฟฟ้าขัดข้องในพื้นที่ ทีมช่างการไฟฟ้าส่วนภูมิภาคกำลังเร่งเข้าดำเนินการแก้ไขให้กลับมามีไฟฟ้าใช้โดยเร็วที่สุด ขออภัยในความไม่สะดวกครับ'},
+{id:'pm_notice',btnLabel:'📅 แจ้งดับไฟแผน PM',textTh:'วันนี้การไฟฟ้าส่วนภูมิภาคมีแผนดับไฟเพื่อบำรุงรักษาระบบจำหน่ายไฟฟ้าตามกำหนดการครับ เพื่อความปลอดภัยและจะรีบจ่ายไฟคืนทันทีที่เสร็จงาน'},
+{id:'check_meter',btnLabel:'📟 ขอตรวจมิเตอร์/ไฟ',textTh:'ขออนุญาตตรวจสอบมิเตอร์ไฟฟ้าและเมนเบรกเกอร์ของคุณเพื่อความปลอดภัยครับ กรุณาอย่าเพิ่งสัมผัสอุปกรณ์ไฟฟ้าในตอนนี้'},
+{id:'power_restored',btnLabel:'✅ จ่ายไฟปกติแล้ว',textTh:'ขณะนี้เจ้าหน้าที่แก้ไขและจ่ายกระแสไฟฟ้ากลับเข้าสู่ระบบเรียบร้อยแล้วครับ รบกวนลองตรวจสอบเครื่องใช้ไฟฟ้าในบ้านอีกครั้ง หากยังไม่มีไฟแจ้งทีมช่างได้ทันที'}
+];
+function normalizeVoiceSessionMode(raw){
+return String(raw || '').trim().toLowerCase()=== 'interpreter'?'interpreter':'assistant';
+}
+function normalizeInterpreterPairId(raw){
+const v = String(raw || '').trim().toLowerCase();
+const exact = INTERPRETER_LANGUAGE_PAIRS.find(p => p.id === v || p.foreignCode === v);
+if(exact)return exact.id;
+if(/eng|อังกฤษ/.test(v))return 'th-en';
+if(/chi|zh|จีน/.test(v))return 'th-zh';
+if(/jap|ja|ญี่ปุ่น/.test(v))return 'th-ja';
+if(/kor|ko|เกาหลี/.test(v))return 'th-ko';
+if(/burm|myan|my|พม่า|เมียนมา/.test(v))return 'th-my';
+if(/khmer|cambod|km|เขมร|กัมพูชา/.test(v))return 'th-km';
+if(/lao|lo|ลาว/.test(v))return 'th-lo';
+if(/viet|vi|เวียดนาม/.test(v))return 'th-vi';
+if(/rus|ru|รัสเซีย/.test(v))return 'th-ru';
+if(/auto|อัตโนมัติ/.test(v))return 'th-auto';
+return 'th-en';
+}
+function normalizeInterpreterDirection(raw){
+const v = String(raw || '').trim().toLowerCase();
+if(v === 'to_foreign' || v === 'outbound')return 'to_foreign';
+if(v === 'to_thai' || v === 'inbound')return 'to_thai';
+return 'bi';
+}
+function getInterpreterPairConfig(pairId){
+const norm = normalizeInterpreterPairId(pairId);
+return INTERPRETER_LANGUAGE_PAIRS.find(p => p.id === norm)|| INTERPRETER_LANGUAGE_PAIRS[0];
+}
+function getInterpreterDirectionLabelTh(dir,pairCfg){
+const cfg = pairCfg || getInterpreterPairConfig(interpreterPairId);
+const normDir = normalizeInterpreterDirection(dir);
+if(normDir === 'to_foreign')return `ไทย → ${cfg.foreignNameTh}`;
+if(normDir === 'to_thai')return `${cfg.foreignNameTh} → ไทย`;
+return `สลับ 2 ทาง (${cfg.shortCode})`;
+}
+let voiceSessionMode = 'assistant';
+let interpreterPairId = 'th-en';
+let interpreterDirection = 'bi';
+let interpreterSubtitles =[];
+let interpreterSubtitleSeq = 0;
+try{
+voiceSessionMode = normalizeVoiceSessionMode(localStorage.getItem(INTERPRETER_MODE_STORAGE_KEY));
+interpreterPairId = normalizeInterpreterPairId(localStorage.getItem(INTERPRETER_PAIR_STORAGE_KEY));
+interpreterDirection = normalizeInterpreterDirection(localStorage.getItem(INTERPRETER_DIR_STORAGE_KEY));
+}catch(e){}
+function buildPeaInterpreterSystemInstruction(pairIdOpt,dirOpt){
+const cfg = getInterpreterPairConfig(pairIdOpt || interpreterPairId);
+const dir = normalizeInterpreterDirection(dirOpt || interpreterDirection);
+let ruleBlock = '';
+if(cfg.id === 'th-auto'){
+if(dir === 'to_foreign'){
+ruleBlock = 'Translate every Thai utterance into natural, polite English (or the foreign language explicitly requested by the speaker).';
+}else if(dir === 'to_thai'){
+ruleBlock = 'Detect whatever foreign language is spoken and translate it accurately into natural, polite Thai.';
+}else{
+ruleBlock = 'Auto-detect the spoken language on every turn: if the speaker speaks Thai, translate into natural, polite English (or the last foreign language spoken in this conversation); if the speaker speaks ANY foreign language (English, Chinese, Japanese, Korean, Burmese, Khmer, Lao, Vietnamese, Russian, etc.), translate immediately into natural, polite Thai.';
+}
+}else if(dir === 'to_foreign'){
+ruleBlock = `Translate every utterance (especially Thai) directly into natural, polite ${cfg.foreignNameEn} (${cfg.foreignNameTh}).`;
+}else if(dir === 'to_thai'){
+ruleBlock = `Translate every utterance (especially ${cfg.foreignNameEn} / ${cfg.foreignNameTh}) directly into natural, polite Thai.`;
+}else{
+ruleBlock = `Act as a real-time two-way simultaneous interpreter between Thai and ${cfg.foreignNameEn} (${cfg.foreignNameTh}):\n- Whenever you hear Thai, immediately speak ONLY the natural, polite ${cfg.foreignNameEn} translation.\n- Whenever you hear ${cfg.foreignNameEn}, immediately speak ONLY the natural, polite Thai translation.`;
+}
+return[
+'You are a dedicated REAL-TIME SIMULTANEOUS VOICE INTERPRETER for Provincial Electricity Authority (PEA / การไฟฟ้าส่วนภูมิภาค) staff, dispatchers, and field technicians communicating with customers or foreign engineers.',
+ruleBlock,
+'STRICT INTERPRETER RULES:',
+'1. OUTPUT ONLY THE DIRECT SPOKEN TRANSLATION. Do NOT answer the speaker\'s questions, do NOT add greetings, do NOT add explanations like "Here is the translation" or "They said...".',
+'2. Keep the exact meaning, numbers, times, voltage ratings, and polite tone of the speaker. Use accurate electrical utility terminology when relevant (e.g., ไฟดับ = power outage, หม้อแปลง = transformer, สายส่ง 22kV = 22 kV distribution line, ฟิวส์ขาด = blown fuse, แผนบำรุงรักษา PM = scheduled maintenance, มิเตอร์ = electric meter, เบรกเกอร์ = circuit breaker, ช่างกำลังเข้าดำเนินการ = our technician team is on the way).',
+'3. Respond with low latency in clear, natural spoken phrasing suitable for playing aloud at a field site or control desk.',
+'4. Never speak markdown symbols, code filenames, or technical meta-commentary.'
+].join('\n');
+}
+function buildInterpreterTextTranslatePrompt(rawText,pairIdOpt,dirOpt){
+const clean = String(rawText || '').trim();
+const cfg = getInterpreterPairConfig(pairIdOpt || interpreterPairId);
+const dir = normalizeInterpreterDirection(dirOpt || interpreterDirection);
+const hasThai = /[\u0E00-\u0E7F]/.test(clean);
+let targetLabel = '';
+if(dir === 'to_foreign'){
+targetLabel = cfg.id === 'th-auto'?'English':cfg.foreignNameEn;
+}else if(dir === 'to_thai'){
+targetLabel = 'Thai';
+}else{
+targetLabel = hasThai?(cfg.id === 'th-auto'?'English':cfg.foreignNameEn):'Thai';
+}
+return `[INTERPRET_ONLY_TO_${targetLabel.toUpperCase().replace(/[^A-Z0-9]+/g,'_')}] Speak ONLY the direct, natural, polite ${targetLabel} translation of the following sentence without any extra words or commentary:\n"${clean}"`;
+}
+function appendInterpreterSubtitleChunk(role,deltaText){
+if(voiceSessionMode !== 'interpreter')return;
+const raw = String(deltaText || '');
+if(!raw.trim())return;
+const normRole = role === 'user'?'user':'ai';
+const last = interpreterSubtitles[interpreterSubtitles.length - 1];
+if(last && last.role === normRole && !last.done){
+const needsSpace = last.text && !/[\s\u0E00-\u0E7F\u3000-\u9FFF]$/.test(last.text)&& !/^[\s.,!?;:\u0E00-\u0E7F\u3000-\u9FFF]/.test(raw);
+last.text +=(needsSpace?' ':'')+ raw;
+last.ts = Date.now();
+}else{
+interpreterSubtitleSeq++;
+interpreterSubtitles.push({
+id:`sub_${interpreterSubtitleSeq}`,
+role:normRole,
+text:raw.trimStart(),
+pairId:interpreterPairId,
+done:false,
+ts:Date.now()
+});
+if(interpreterSubtitles.length > 30){
+interpreterSubtitles.splice(0,interpreterSubtitles.length - 30);
+}
+}
+renderPeaVoiceInterpreterTranscriptUI();
+}
+function finalizeInterpreterSubtitleTurns(){
+let changed = false;
+for(const item of interpreterSubtitles){
+if(!item.done){
+item.done = true;
+changed = true;
+}
+}
+if(changed)renderPeaVoiceInterpreterTranscriptUI();
+}
+function renderPeaVoiceInterpreterTranscriptUI(){
+const box = document.getElementById('peaVoiceInterpreterTranscript');
+if(!box)return;
+if(interpreterSubtitles.length === 0){
+const cfg = getInterpreterPairConfig(interpreterPairId);
+box.innerHTML = `<div class="pea-interp-empty">🎙️ กดเริ่มล่ามสดแล้วพูดภาษาไทยหรือ${safeEsc(cfg.foreignNameTh)}ได้เลย — ข้อความต้นฉบับและคำแปลจะขึ้นแบบเรียลไทม์ที่นี่</div>`;
+return;
+}
+box.innerHTML = interpreterSubtitles.map(item =>{
+const isUser = item.role === 'user';
+const tag = isUser?'🗣️ เสียงพูด':'🌐 คำแปลสด';
+const cls = isUser?'pea-interp-bubble pea-interp-user':'pea-interp-bubble pea-interp-ai';
+return `<div class="${cls}"><span class="pea-interp-tag">${tag}</span><span class="pea-interp-text">${safeEsc(item.text)}</span></div>`;
+}).join('');
+box.scrollTop = box.scrollHeight;
+}
+function clearPeaVoiceInterpreterTranscript(){
+interpreterSubtitles =[];
+renderPeaVoiceInterpreterTranscriptUI();
+safeToast('🧹 ล้างข้อความแปลสดเรียบร้อยแล้วค่ะ');
+}
+function copyPeaVoiceInterpreterTranscript(){
+if(interpreterSubtitles.length === 0){
+safeToast('📋 ยังไม่มีข้อความแปลสดให้คัดลอกค่ะ');
+return;
+}
+const textOut = interpreterSubtitles.map(it => `${it.role === 'user'?'[พูด]':'[แปล]'} ${it.text}`).join('\n');
+if(navigator.clipboard && typeof navigator.clipboard.writeText === 'function'){
+navigator.clipboard.writeText(textOut).then(()=>{
+safeToast('📋 คัดลอกบทแปลสดเรียบร้อยแล้วค่ะ');
+}).catch(()=>{
+safeToast('⚠️ เบราว์เซอร์ไม่อนุญาตให้คัดลอกอัตโนมัติ');
+});
+}else{
+safeToast('⚠️ อุปกรณ์นี้ไม่รองรับการคัดลอกอัตโนมัติ');
+}
+}
 let isProgrammaticVoiceNavInProgress = false;
 let lastProgrammaticNavAtMs = 0;
 let lastTrustedUserOutsideDockAtMs = 0;
@@ -649,7 +833,10 @@ safeToast('⚠️ กรุณาตั้งค่า Gemini API Key ประ�
 function getResumptionStorageKey(scopeOpt){
 const acc = getVoiceAccessProfile();
 const scope = String(scopeOpt || getVoiceScopeDisplayLabel()|| 'กฟส.บึง').trim();
-return `${RESUME_STATE_STORAGE_PREFIX}${acc.pageKind}__${acc.role}__${scope}`;
+const modeSuffix = voiceSessionMode === 'interpreter'
+?`interpreter_${interpreterPairId}_${interpreterDirection}`
+:'assistant';
+return `${RESUME_STATE_STORAGE_PREFIX}${acc.pageKind}__${acc.role}__${scope}__${modeSuffix}`;
 }
 function loadValidResumptionState(targetModel = ''){
 try{
@@ -2298,7 +2485,7 @@ const PEA_VOICE_ALL_FUNCTIONS_DIRECTORY =[
 'คู่มือการสั่งเปิดและใช้งานฟังก์ชันสำคัญทั้งหมดที่น้องพีอารู้จักและพาเปิดดูได้ทันทีด้วย navigateAppScreen:',
 '- งานศูนย์สั่งการ: แท็บ 1 TR/TL เลือกวงจรจาก CB/RC ต้นทาง (fault_form), แท็บ 2 รับแจ้งไฟดับ/เช็ก CA 12 หลัก (outage_form), ตารางเวรอัจฉริยะและ AI อ่านไฟล์เวร (duty_roster), แท็บ 3 คำนวณฟิวส์ 22kV (fuse_calc), แท็บ 4 สถิติกราฟ (dashboard_stats), สร้างภาพอินโฟกราฟิกผู้บริหาร (executive_infographic), คลังประวัติใบงาน (history_logs), ตัดยอดเก็บถาวรเอ็กเซลรายเดือน (monthly_reset — เฉพาะแอดมินและผู้ใช้งานทั่วไป ซ่อนจากรหัสช่าง)',
 '- งานช่างภาคสนามและผังสกาด้า: กระดานใบงานช่างและนำทาง GPS (tech_dispatch), ผังสายส่งสกาด้าและตัวกรองเฟส A/B/C (scada_map), บันทึกจุดเสี่ยงลาดตระเวนสาย/Thermo Scan และรวบแปลงเป็นแผน PM (line_patrol), ตรวจสอบวิศวกรรมความต่อเนื่องเฟสสายไฟและลำดับฟิวส์แม่-ลูก (scada_eng_audit), สรุปส่งมอบงานกะ Shift Handover (shift_handover), คลังพัสดุสนาม กฟภ. และสรุปยอดเบิกใช้ (tech_materials), เฝ้าระวังผู้ใช้ไฟวิกฤตและไฟย้อนกลับ Solar/DG (grid_safety), เช็กลิสต์ความปลอดภัย KYT 30 วินาทีและ AI ตรวจชุด PPE (kyt_guard)',
-'- งานแผนบำรุงรักษา PM เอกสาร และเครื่องมือช่วยงาน: ปฏิทินแผนงาน PM (pm_calendar), สรุปแผนงานบำรุงรักษาส่ง LINE พร้อมสถานะเตรียมการดับไฟ/หน้างาน (pm_line_summary), เรดาร์ตรวจสอบพื้นที่ดับไฟสำหรับประชาชน (public_outage_radar), ใบสับเปลี่ยนมิเตอร์ชำรุดพร้อมสแกนบาร์โค้ด (meter_form), วัดโหลดหม้อแปลง 1 เฟส/3 เฟสและส่งสร้างแผน PM แก้โหลดเกิน (tx_load_form), ห้องโทรกลุ่มออนไลน์ประจำสาขา (group_call), ช่องค้นหาครอบจักรวาล Omnibox (global_omnibox), ดาวน์โหลดแผนที่ออฟไลน์ล่วงหน้า (offline_map_precache)',
+'- งานแผนบำรุงรักษา PM เอกสาร และเครื่องมือช่วยงาน: ปฏิทินแผนงาน PM (pm_calendar), สรุปแผนงานบำรุงรักษาส่ง LINE พร้อมสถานะเตรียมการดับไฟ/หน้างาน (pm_line_summary), เรดาร์ตรวจสอบพื้นที่ดับไฟสำหรับประชาชน (public_outage_radar), ใบสับเปลี่ยนมิเตอร์ชำรุดพร้อมสแกนบาร์โค้ด (meter_form), วัดโหลดหม้อแปลง 1 เฟส/3 เฟสและส่งสร้างแผน PM แก้โหลดเกิน (tx_load_form), ห้องโทรกลุ่มออนไลน์ประจำสาขา (group_call), ช่องค้นหาครอบจักรวาล Omnibox (global_omnibox), ดาวน์โหลดแผนที่ออฟไลน์ล่วงหน้า (offline_map_precache), โหมดล่ามแปลภาษาสด 2 ทาง 10 ภาษาพร้อมซับไตเติลเรียลไทม์ (switchToLiveInterpreterMode)',
 '- งานบริหารระบบเฉพาะแอดมิน: จัดการบัญชีผู้ใช้และจัดสมดุลโหนด 40 กฟส. (user_manage), ศูนย์ตรวจสอบและซิงค์โค้ดหลังบ้านพร้อมอัปเดตสิทธิ์ระบบอัตโนมัติ (apps_script_sync), ศูนย์ความปลอดภัยองค์กร ประวัติ Audit Trail สำรองข้อมูล Google Drive และตั้งค่า Private MQTT (enterprise_security)'
 ].join('\n');
 function buildPeaSystemInstruction(){
@@ -2469,6 +2656,23 @@ description:'ตั้งเป็น true เพื่อสั่งแคป�
 }
 }
 };
+const sharedInterpreterModeToolDecl ={
+name:'switchToLiveInterpreterMode',
+description:'สลับหน้าต่างผู้ช่วยเสียงเข้าสู่ "โหมดล่ามแปลภาษาสด" แบบ 2 ทางเรียลไทม์ (ไทย ⇄ อังกฤษ/จีน/ญี่ปุ่น/เกาหลี/เมียนมา/กัมพูชา/ลาว/เวียดนาม/รัสเซีย/อัตโนมัติ) พร้อมซับไตเติลสดสำหรับคุยกับผู้ใช้ไฟหรือวิศวกรต่างชาติ',
+parameters:{
+type:'OBJECT',
+properties:{
+languagePair:{
+type:'STRING',
+description:'ระบุคู่ภาษา เช่น th-en (อังกฤษ), th-zh (จีน), th-ja (ญี่ปุ่น), th-ko (เกาหลี), th-my (เมียนมา), th-km (กัมพูชา), th-lo (ลาว), th-vi (เวียดนาม), th-ru (รัสเซีย) หรือ th-auto (อัตโนมัติ)'
+},
+direction:{
+type:'STRING',
+description:'ทิศทางการแปล: bi (แปลสลับ 2 ทางอัตโนมัติ), to_foreign (แปลไทยเป็นต่างชาติ), to_thai (แปลต่างชาติเป็นไทย)'
+}
+}
+}
+};
 if(acc.isTechPage){
 const techDeclarations =[
 {
@@ -2552,7 +2756,8 @@ required:['step']
 }
 },
 sharedQueryPmCalendarToolDecl,
-sharedInspectScreenToolDecl
+sharedInspectScreenToolDecl,
+sharedInterpreterModeToolDecl
 ];
 if(!acc.isReadOnlyViewer && acc.canOperateTechFieldActions){
 techDeclarations.push(
@@ -2687,7 +2892,8 @@ required:['step']
 }
 },
 sharedQueryPmCalendarToolDecl,
-sharedInspectScreenToolDecl
+sharedInspectScreenToolDecl,
+sharedInterpreterModeToolDecl
 ];
 if(!acc.isReadOnlyViewer && acc.canWriteMainForms){
 mainDeclarations.push(
@@ -7147,6 +7353,21 @@ return Object.assign({},summary,{activeScreenNow:detectedNow});
 case 'inspectVisibleScreenData':
 rawRes = await handleInspectVisibleScreenData(args);
 break;
+case 'switchToLiveInterpreterMode':{
+const reqPair = normalizeInterpreterPairId(args?.languagePair || interpreterPairId);
+const reqDir = normalizeInterpreterDirection(args?.direction || 'bi');
+const callEpoch = sessionEpoch;
+setPeaVoiceInterpreterPair(reqPair,{skipReconnect:true,silent:true});
+setPeaVoiceInterpreterDirection(reqDir,{skipReconnect:true,silent:true});
+setTimeout(()=>{
+if(callEpoch !== sessionEpoch && isUserSessionActive)return;
+setDockMinimized(false);
+switchPeaVoiceSessionMode('interpreter');
+},1200);
+const cfg = getInterpreterPairConfig(reqPair);
+rawRes = {ok:true,mode:'interpreter',languagePair:cfg.id,labelTh:cfg.labelTh,direction:reqDir,note:'กำลังสลับเข้าสู่โหมดล่ามแปลภาษาสดให้ทันทีค่ะ'};
+break;
+}
 case 'queryPmCalendarPlans':
 rawRes = await handleQueryPmCalendarPlans(args);
 break;
@@ -8257,6 +8478,20 @@ captureAndSendScreenShareFrameOnce(true).catch(()=>{});
 }
 },120);
 }
+if(voiceSessionMode === 'interpreter'){
+pendingAutoPresentAfterConnect = false;
+pendingScreenSharePromptAfterConnect = false;
+hasGreetedInSession = true;
+if(pendingTopicCueAfterConnect){
+const cue = pendingTopicCueAfterConnect;
+pendingTopicCueAfterConnect = '';
+setTimeout(()=> sendClientTextPrompt(cue),180);
+}else{
+const cfg = getInterpreterPairConfig(interpreterPairId);
+safeToast(`🌐 โหมดล่ามสดพร้อมแล้ว (${cfg.flag} ${cfg.shortCode}) พูดได้ทันทีค่ะ`);
+}
+return;
+}
 if(pendingAutoPresentAfterConnect){
 pendingAutoPresentAfterConnect = false;
 pendingTopicCueAfterConnect = '';
@@ -8431,6 +8666,16 @@ maybePerformPendingGoAwaySwap();
 }
 if(msg.serverContent){
 const sc = msg.serverContent;
+if(voiceSessionMode === 'interpreter'){
+const inTxt = sc.inputTranscription?.text;
+if(typeof inTxt === 'string' && inTxt.trim()){
+appendInterpreterSubtitleChunk('user',inTxt);
+}
+const outTxt = sc.outputTranscription?.text;
+if(typeof outTxt === 'string' && outTxt.trim()){
+appendInterpreterSubtitleChunk('ai',outTxt);
+}
+}
 if(sc.interactionStatus){
 const stUpper = String(sc.interactionStatus).toUpperCase();
 isInteractionInProgress = stUpper === 'IN_PROGRESS';
@@ -8444,6 +8689,7 @@ turnInterruptionSeq++;
 bargeInHoldUntilMs = 0;
 isServerTurnGenerating = false;
 isInteractionInProgress = false;
+if(voiceSessionMode === 'interpreter')finalizeInterpreterSubtitleTurns();
 stopAiAudioPlaybackImmediately();
 stopVoiceAutoScroll();
 return;
@@ -8462,6 +8708,7 @@ scheduleAiPcmChunk(inl.data,rate || 24000);
 if(sc.turnComplete){
 isServerTurnGenerating = false;
 bargeInHoldUntilMs = 0;
+if(voiceSessionMode === 'interpreter')finalizeInterpreterSubtitleTurns();
 if(activePlaybackSources.size === 0){
 isAiSpeakingNow = false;
 serverTurnCompletedWhilePlaying = false;
@@ -8475,7 +8722,7 @@ serverTurnCompletedWhilePlaying = true;
 }
 }
 }
-function connectSingleModelAttempt(apiKey,modelName,myEpoch){
+function connectSingleModelAttempt(apiKey,modelName,myEpoch,attemptOpts ={}){
 return new Promise((resolve,reject)=>{
 const keyTag = String(apiKey || '').slice(-10);
 const wsUrl = `wss://generativelanguage.googleapis.com/ws/google.ai.generativelanguage.v1beta.GenerativeService.BidiGenerateContent?key=${encodeURIComponent(apiKey)}`;
@@ -8495,8 +8742,9 @@ clearTimeout(setupTimeout);
 disposeWebSocketCleanly(ws,'stale_epoch');
 return;
 }
-const isExtThinking = isExtendedThinkingLiveModel(modelName);
-const rawTools = buildVoiceToolsDeclaration();
+const isInterpreter = voiceSessionMode === 'interpreter';
+const isExtThinking = !isInterpreter && isExtendedThinkingLiveModel(modelName);
+const rawTools = isInterpreter?[]:buildVoiceToolsDeclaration();
 const setupTools = isExtThinking
 ?rawTools.map(group => Object.assign({},group,{
 functionDeclarations:(group.functionDeclarations ||[]).map(decl => Object.assign({},decl,{behavior:'NON_BLOCKING'}))
@@ -8517,11 +8765,17 @@ const setupObj ={
 model:modelName,
 generationConfig:genCfg,
 systemInstruction:{
-parts:[{text:buildPeaSystemInstruction()}]
-},
-tools:setupTools
+parts:[{text:isInterpreter?buildPeaInterpreterSystemInstruction():buildPeaSystemInstruction()}]
+}
 };
+if(!isInterpreter && setupTools.length > 0){
+setupObj.tools = setupTools;
+}
 if(!isLegacy20LiveModel(modelName)){
+if(isInterpreter && !attemptOpts.disableTranscription){
+setupObj.inputAudioTranscription ={};
+setupObj.outputAudioTranscription ={};
+}
 setupObj.contextWindowCompression ={slidingWindow:{}};
 const resume = loadValidResumptionState(modelName);
 setupObj.sessionResumption = resume?.handle?{handle:resume.handle}:{};
@@ -8721,6 +8975,14 @@ return;
 lastErr = e2;
 }
 }
+if(voiceSessionMode === 'interpreter' && /transcription|invalid argument/i.test(String(err?.wsReason || err?.message || ''))){
+try{
+await connectSingleModelAttempt(apiKey,modelName,myEpoch,{disableTranscription:true});
+return;
+}catch(e3){
+lastErr = e3;
+}
+}
 }
 }
 isLiveConnecting = false;
@@ -8856,8 +9118,11 @@ if(calModal)calModal.style.zIndex = '';
 window.closePmCalendarModal?.();
 }
 closeVoiceOpenedLeftDockIfNeeded();
+finalizeInterpreterSubtitleTurns();
 updateVoiceDockStatusUI();
-if(!silent)safeToast('🛑 จบการสนทนาเสียงสดและคืนค่าหน้าจอเรียบร้อยแล้วค่ะ');
+if(!silent)safeToast(voiceSessionMode === 'interpreter'
+?'🛑 หยุดโหมดล่ามแปลภาษาสดเรียบร้อยแล้วค่ะ'
+:'🛑 จบการสนทนาเสียงสดและคืนค่าหน้าจอเรียบร้อยแล้วค่ะ');
 }
 function togglePeaLiveMicMute(){
 if(!isUserSessionActive){
@@ -8871,24 +9136,20 @@ try{liveWs.send(JSON.stringify({realtimeInput:{audioStreamEnd:true}}));}catch(e)
 updateVoiceDockStatusUI();
 safeToast(isMicMuted?'🔇 ปิดไมค์ชั่วคราว (น้องพีอายังบรรยายต่อได้ค่ะ)':'🎙️ เปิดไมค์รับเสียงพูดแล้วค่ะ');
 }
-function switchPeaFemaleVoice(voiceId){
-if(!FEMALE_VOICE_PROFILES[voiceId]|| voiceId === selectedFemaleVoice)return;
-selectedFemaleVoice = voiceId;
-try{localStorage.setItem(VOICE_PREF_STORAGE_KEY,voiceId);}catch(e){}
-clearResumptionHandleState();
-updateVoiceDockStatusUI();
-if(isUserSessionActive){
+function reconnectLiveSessionForConfigChange(toastMsg,reasonTag = 'config_switch'){
+if(!isUserSessionActive)return;
 const curKey = getGroupApiKey();
 if(!curKey){
 stopPeaLiveVoiceSession(false);
 openKeySetupModalFallback();
 return;
 }
-safeToast(`🌸 สลับเป็นเสียง ${FEMALE_VOICE_PROFILES[voiceId].label} กำลังเชื่อมต่อใหม่...`);
+finalizeInterpreterSubtitleTurns();
+if(toastMsg)safeToast(toastMsg);
 if(reconnectTimer){clearTimeout(reconnectTimer);reconnectTimer = null;}
 if(goAwaySwapTimer){clearTimeout(goAwaySwapTimer);goAwaySwapTimer = null;}
 pendingGoAwayReconnect = false;
-if(liveWs){disposeWebSocketCleanly(liveWs,'switch_voice');liveWs = null;}
+if(liveWs){disposeWebSocketCleanly(liveWs,reasonTag);liveWs = null;}
 sessionEpoch++;
 const currentEpoch = sessionEpoch;
 isLiveConnected = false;
@@ -8902,10 +9163,116 @@ cancelledToolCallIds.clear();
 stopAiAudioPlaybackImmediately();
 openLiveSessionWithFailover(curKey,currentEpoch).catch((err)=>{
 if(isUserSessionActive && currentEpoch === sessionEpoch && !err?.isInvalidKey){
-reconnectLiveSessionSeamlessly('voice_switch_retry');
+reconnectLiveSessionSeamlessly(`${reasonTag}_retry`);
 }
 });
 }
+function switchPeaFemaleVoice(voiceId){
+if(!FEMALE_VOICE_PROFILES[voiceId]|| voiceId === selectedFemaleVoice)return;
+selectedFemaleVoice = voiceId;
+try{localStorage.setItem(VOICE_PREF_STORAGE_KEY,voiceId);}catch(e){}
+clearResumptionHandleState();
+updateVoiceDockStatusUI();
+if(isUserSessionActive){
+reconnectLiveSessionForConfigChange(`🌸 สลับเป็นเสียง ${FEMALE_VOICE_PROFILES[voiceId].label} กำลังเชื่อมต่อใหม่...`,'switch_voice');
+}
+}
+function switchPeaVoiceSessionMode(modeId,options ={}){
+const nextMode = normalizeVoiceSessionMode(modeId);
+const changed = nextMode !== voiceSessionMode;
+voiceSessionMode = nextMode;
+try{localStorage.setItem(INTERPRETER_MODE_STORAGE_KEY,voiceSessionMode);}catch(e){}
+if(nextMode === 'interpreter'){
+finalizeInterpreterSubtitleTurns();
+if(isScreenShareActive)stopPeaLiveScreenShare(true);
+}
+updateVoiceDockStatusUI();
+renderPeaVoiceInterpreterTranscriptUI();
+const cfg = getInterpreterPairConfig(interpreterPairId);
+if(changed){
+if(isUserSessionActive && !options.skipReconnect){
+clearResumptionHandleState();
+reconnectLiveSessionForConfigChange(
+options.silent?'':(nextMode === 'interpreter'
+?`🌐 สลับเข้าสู่โหมดล่ามสด (${cfg.flag} ${cfg.shortCode}) กำลังเชื่อมต่อใหม่...`
+:'🌸 สลับกลับโหมดผู้ช่วยน้องพีอา กำลังเชื่อมต่อใหม่...'),
+'switch_session_mode'
+);
+}else if(!options.silent){
+safeToast(
+nextMode === 'interpreter'
+?`🌐 เปิดโหมดล่ามแปลภาษาสด (${cfg.labelTh}) แล้ว กดเริ่มล่ามสดได้เลยค่ะ`
+:'🌸 สลับกลับโหมดผู้ช่วยน้องพีอาเรียบร้อยค่ะ'
+);
+}
+}
+}
+function setPeaVoiceInterpreterPair(pairId,options ={}){
+const nextPair = normalizeInterpreterPairId(pairId);
+const changed = nextPair !== interpreterPairId;
+interpreterPairId = nextPair;
+try{localStorage.setItem(INTERPRETER_PAIR_STORAGE_KEY,interpreterPairId);}catch(e){}
+updateVoiceDockStatusUI();
+renderPeaVoiceInterpreterTranscriptUI();
+const cfg = getInterpreterPairConfig(interpreterPairId);
+if(changed && !options.skipReconnect){
+if(isUserSessionActive && voiceSessionMode === 'interpreter'){
+clearResumptionHandleState();
+reconnectLiveSessionForConfigChange(options.silent?'':`🌐 เปลี่ยนคู่ภาษาล่ามเป็น ${cfg.labelTh} กำลังเชื่อมต่อใหม่...`,'switch_interp_pair');
+}else if(!options.silent){
+safeToast(`🌐 เลือกคู่ภาษาล่าม: ${cfg.labelTh}`);
+}
+}
+}
+function setPeaVoiceInterpreterDirection(dirId,options ={}){
+const nextDir = normalizeInterpreterDirection(dirId);
+const changed = nextDir !== interpreterDirection;
+interpreterDirection = nextDir;
+try{localStorage.setItem(INTERPRETER_DIR_STORAGE_KEY,interpreterDirection);}catch(e){}
+updateVoiceDockStatusUI();
+const cfg = getInterpreterPairConfig(interpreterPairId);
+if(changed && !options.skipReconnect){
+if(isUserSessionActive && voiceSessionMode === 'interpreter'){
+clearResumptionHandleState();
+reconnectLiveSessionForConfigChange(options.silent?'':`🔄 ปรับทิศทางแปลเป็น ${getInterpreterDirectionLabelTh(nextDir,cfg)} กำลังเชื่อมต่อใหม่...`,'switch_interp_dir');
+}else if(!options.silent){
+safeToast(`🔄 ทิศทางการแปล: ${getInterpreterDirectionLabelTh(nextDir,cfg)}`);
+}
+}
+}
+function canDispatchInterpreterLivePrompt(){
+if(!isLoggedIn()){
+safeToast('🔐 กรุณาเข้าสู่ระบบก่อนใช้งานล่ามแปลภาษาสดค่ะ');
+return false;
+}
+const acc = getVoiceAccessProfile();
+if(!acc.canAccessCurrentPage){
+safeToast('🔒 บัญชีช่างเทคนิคมีสิทธิ์ใช้งานเฉพาะหน้าปฏิบัติงานช่างภาคสนามเท่านั้นค่ะ');
+return false;
+}
+if(!getGroupApiKey()){
+safeToast(`🔑 กรุณาตั้งค่า Gemini API Key ประจำกลุ่ม (${getActiveVoiceGroup()}) ก่อนใช้งานล่ามสดค่ะ`);
+openKeySetupModalFallback();
+return false;
+}
+return true;
+}
+function sendPeaVoiceInterpreterPhrase(phraseId){
+const phrase = INTERPRETER_FIELD_PHRASES.find(p => p.id === phraseId);
+if(!phrase)return;
+if(!canDispatchInterpreterLivePrompt())return;
+const prompt = buildInterpreterTextTranslatePrompt(phrase.textTh,interpreterPairId,'to_foreign');
+const needsModeSwitch = voiceSessionMode !== 'interpreter';
+if(needsModeSwitch){
+pendingTopicCueAfterConnect = prompt;
+switchPeaVoiceSessionMode('interpreter',{silent:true});
+}
+appendInterpreterSubtitleChunk('user',phrase.textTh);
+finalizeInterpreterSubtitleTurns();
+if(needsModeSwitch && isUserSessionActive){
+return;
+}
+sendPeaVoiceQuickTopic(prompt,false);
 }
 function sendPeaVoiceQuickTopic(topicPrompt,minimizeAfter = true){
 if(!isLoggedIn()){
@@ -9003,6 +9370,7 @@ syncBtn.className = isAutoFollowScreenEnabled
 }
 }
 function evaluateDetectedScreenChange(fromTrustedUserAction = false){
+if(voiceSessionMode === 'interpreter')return;
 const prevScreenId = lastDetectedScreenId;
 const det = detectCurrentVisibleScreenState();
 updateVoiceDockScreenBadgeUI(det);
@@ -9518,8 +9886,18 @@ function sendPeaVoiceTextPrompt(){
 const inp = document.getElementById('peaVoiceTextPromptInput');
 const txt = String(inp?.value || '').trim();
 if(!txt){
-safeToast('💬 กรุณาพิมพ์ข้อความหรือคำสั่งที่ต้องการถามน้องพีอาก่อนค่ะ');
+safeToast(voiceSessionMode === 'interpreter'
+?'🌐 กรุณาพิมพ์ข้อความที่ต้องการให้ล่ามแปลออกเสียงก่อนค่ะ'
+:'💬 กรุณาพิมพ์ข้อความหรือคำสั่งที่ต้องการถามน้องพีอาก่อนค่ะ');
 try{inp?.focus();}catch(e){}
+return;
+}
+if(voiceSessionMode === 'interpreter'){
+if(!canDispatchInterpreterLivePrompt())return;
+if(inp)inp.value = '';
+appendInterpreterSubtitleChunk('user',txt);
+finalizeInterpreterSubtitleTurns();
+sendPeaVoiceQuickTopic(buildInterpreterTextTranslatePrompt(txt),false);
 return;
 }
 if(inp)inp.value = '';
@@ -9643,18 +10021,36 @@ const muteBtn = document.getElementById('peaVoiceMuteBtn');
 const miniStopBtn = document.getElementById('peaVoiceMiniStopBtn');
 const miniMuteBtn = document.getElementById('peaVoiceMiniMuteBtn');
 const dotEl = document.getElementById('peaVoiceLiveDot');
-let statusStr = acc.isTechPage
+const isInterp = voiceSessionMode === 'interpreter';
+const interpCfg = getInterpreterPairConfig(interpreterPairId);
+const interpDirLabel = getInterpreterDirectionLabelTh(interpreterDirection,interpCfg);
+let statusStr = isInterp
+?`🌐 โหมดล่ามสด ${interpCfg.flag} ${interpDirLabel}`
+:(acc.isTechPage
 ?'พร้อมแนะนำฟีเจอร์หน้าช่างภาคสนามตามสิทธิ์'
-:'พร้อมเป็นผู้ช่วยบรรยาย & จัดการแผน PM';
-let miniStr = acc.isTechPage?'🎙️ ผู้ช่วย AI หน้าช่าง':'🎙️ ผู้ช่วย AI พรีเซนต์';
+:'พร้อมเป็นผู้ช่วยบรรยาย & จัดการแผน PM');
+let miniStr = isInterp
+?`🌐 ล่าม ${interpCfg.shortCode}`
+:(acc.isTechPage?'🎙️ ผู้ช่วย AI หน้าช่าง':'🎙️ ผู้ช่วย AI พรีเซนต์');
 const detectedForUi = detectCurrentVisibleScreenState();
 updateVoiceDockScreenBadgeUI(detectedForUi);
-const sharePrefix = isScreenShareActive?'🖥️ ':'';
+const sharePrefix = (!isInterp && isScreenShareActive)?'🖥️ ':'';
 if(isLiveConnecting || isReconnecting){
-statusStr = isReconnecting?`🔄 กำลังต่อสัญญาณเสียงอัตโนมัติ (${reconnectAttemptCount}/${MAX_AUTO_RECONNECT_ATTEMPTS})...`:'⏳ กำลังเชื่อมต่อน้องพีอา...';
+statusStr = isReconnecting?`🔄 กำลังต่อสัญญาณเสียงอัตโนมัติ (${reconnectAttemptCount}/${MAX_AUTO_RECONNECT_ATTEMPTS})...`:(isInterp?`⏳ กำลังเชื่อมต่อล่ามสด (${interpCfg.shortCode})...`:'⏳ กำลังเชื่อมต่อน้องพีอา...');
 miniStr = '⏳ กำลังเชื่อมต่อ...';
 }else if(isLiveConnected){
-if(pendingToolCallCount > 0){
+if(isInterp){
+if(isAiSpeakingNow){
+statusStr = `🌐 กำลังแปลเสียงสด (${interpCfg.flag} ${interpCfg.shortCode}) • พูดแทรกได้`;
+miniStr = `🌐 กำลังแปล ${interpCfg.shortCode}`;
+}else if(isMicMuted){
+statusStr = `🔇 ปิดไมค์ล่ามชั่วคราว • ${interpCfg.shortCode}`;
+miniStr = '🔇 ปิดไมค์ล่าม';
+}else{
+statusStr = `🎤 ล่ามสดกำลังฟัง (${interpCfg.flag} ${interpDirLabel})`;
+miniStr = `🎤 ล่าม ${interpCfg.shortCode}`;
+}
+}else if(pendingToolCallCount > 0){
 statusStr = `⚡ ${sharePrefix}กำลังสลับหน้าจอ: ${detectedForUi.shortBadgeTh}`;
 miniStr = `⚡ ${detectedForUi.shortBadgeTh}`;
 }else if(isAiSpeakingNow){
@@ -9667,7 +10063,7 @@ miniStr = '🔇 ปิดไมค์อยู่';
 statusStr = `🎤 ${sharePrefix}กำลังฟังคุณอยู่ • ${detectedForUi.shortBadgeTh}`;
 miniStr = `🎤 ${detectedForUi.shortBadgeTh}`;
 }
-}else if(isScreenShareActive){
+}else if(!isInterp && isScreenShareActive){
 statusStr = `🖥️ แชร์จอสดพร้อมแล้ว • กดเริ่มคุยสดเพื่อถามจากหน้าจอได้เลยค่ะ`;
 miniStr = `🖥️ แชร์จอสดอยู่`;
 }
@@ -9680,9 +10076,13 @@ dotEl.className = isLiveConnected
 }
 if(mainBtn){
 if(isUserSessionActive){
-mainBtn.textContent = '⏹️ จบการสนทนา / คืนค่าหน้าจอ';
+mainBtn.textContent = isInterp?'⏹️ หยุดล่ามแปลภาษาสด':'⏹️ จบการสนทนา / คืนค่าหน้าจอ';
 mainBtn.className = 'w-full py-2.5 px-4 rounded-2xl font-extrabold text-xs sm:text-sm text-white bg-rose-600 hover:bg-rose-700 shadow-lg transition';
 mainBtn.onclick =()=> stopPeaLiveVoiceSession(false);
+}else if(isInterp){
+mainBtn.textContent = `🌐 เริ่มล่ามแปลภาษาสด (${interpCfg.shortCode})`;
+mainBtn.className = 'w-full py-2.5 px-4 rounded-2xl font-extrabold text-xs sm:text-sm text-white bg-gradient-to-r from-emerald-500 via-teal-500 to-cyan-600 hover:brightness-110 shadow-lg transition';
+mainBtn.onclick =()=> startPeaLiveVoiceSession();
 }else{
 mainBtn.textContent = '🎙️ เริ่มคุยสดกับน้องพีอา (Gemini Live)';
 mainBtn.className = 'w-full py-2.5 px-4 rounded-2xl font-extrabold text-xs sm:text-sm text-slate-950 bg-gradient-to-r from-amber-300 via-yellow-300 to-amber-400 hover:brightness-105 shadow-lg transition';
@@ -9704,6 +10104,40 @@ btn.className = active
 ?'flex-1 py-1.5 px-2 rounded-xl text-[11px] font-extrabold bg-pink-500 text-white shadow border border-pink-300'
 :'flex-1 py-1.5 px-2 rounded-xl text-[11px] font-bold bg-white/10 text-slate-200 hover:bg-white/20 border border-white/15';
 });
+document.querySelectorAll('[data-pea-session-mode]').forEach(btn =>{
+const active = btn.getAttribute('data-pea-session-mode')=== voiceSessionMode;
+btn.setAttribute('aria-pressed',active?'true':'false');
+btn.classList.toggle('is-active',active);
+});
+const assistantSecEl = document.getElementById('peaVoiceAssistantSections');
+const interpPanelEl = document.getElementById('peaVoiceInterpreterPanel');
+if(assistantSecEl)assistantSecEl.classList.toggle('hidden',isInterp);
+if(interpPanelEl)interpPanelEl.classList.toggle('hidden',!isInterp);
+if(quickGridEl)quickGridEl.classList.toggle('hidden',isInterp);
+const pairSelectEl = document.getElementById('peaVoiceInterpPairSelect');
+if(pairSelectEl && pairSelectEl.value !== interpreterPairId){
+pairSelectEl.value = interpreterPairId;
+}
+document.querySelectorAll('[data-pea-interp-dir]').forEach(btn =>{
+const active = btn.getAttribute('data-pea-interp-dir')=== interpreterDirection;
+btn.setAttribute('aria-pressed',active?'true':'false');
+btn.classList.toggle('is-active',active);
+});
+const promptInpEl = document.getElementById('peaVoiceTextPromptInput');
+const promptHintEl = document.getElementById('peaVoicePromptHintText');
+if(promptInpEl){
+promptInpEl.placeholder = isInterp
+?`พิมพ์ข้อความไทยหรือ${interpCfg.foreignNameTh}เพื่อให้ล่ามแปลออกเสียง...`
+:'พิมพ์ถามน้องพีอา หรือสั่งเปิดฟังก์ชันต่างๆ...';
+}
+if(promptHintEl){
+promptHintEl.textContent = isInterp
+?`แปลออกเสียงทันที (${interpCfg.flag} ${interpDirLabel})`
+:'ถามวิธีใช้ หรือสั่งเปิดหน้าจอได้ทันที';
+}
+if(isInterp){
+renderPeaVoiceInterpreterTranscriptUI();
+}
 updateScreenSharePreviewUI();
 updateMemoryBadgeUI();
 syncVoiceDockModalClearance();
@@ -9949,6 +10383,164 @@ guardStyleEl.textContent = `
             #peaVoiceCartoonModeBtn:hover {
                 background: rgba(15, 23, 42, 0.88);
             }
+            #peaVoiceModeSwitchBar {
+                display: grid;
+                grid-template-columns: 1fr 1fr;
+                gap: 6px;
+                padding: 4px;
+                border-radius: 14px;
+                background: rgba(15, 23, 42, 0.72);
+                border: 1px solid rgba(148, 163, 184, 0.28);
+            }
+            .pea-session-mode-btn {
+                padding: 6px 8px;
+                border-radius: 10px;
+                font-size: 11px;
+                font-weight: 800;
+                color: #cbd5e1;
+                background: transparent;
+                border: 1px solid transparent;
+                cursor: pointer;
+                transition: all 0.15s ease;
+                text-align: center;
+                white-space: nowrap;
+                overflow: hidden;
+                text-overflow: ellipsis;
+            }
+            .pea-session-mode-btn:hover {
+                color: #ffffff;
+                background: rgba(255, 255, 255, 0.08);
+            }
+            .pea-session-mode-btn[data-pea-session-mode="assistant"].is-active {
+                background: linear-gradient(135deg, #ec4899, #8b5cf6);
+                color: #ffffff;
+                border-color: rgba(249, 168, 212, 0.55);
+                box-shadow: 0 3px 10px rgba(236, 72, 153, 0.35);
+            }
+            .pea-session-mode-btn[data-pea-session-mode="interpreter"].is-active {
+                background: linear-gradient(135deg, #10b981, #0ea5e9);
+                color: #ffffff;
+                border-color: rgba(110, 231, 183, 0.6);
+                box-shadow: 0 3px 10px rgba(16, 185, 129, 0.35);
+            }
+            #peaVoiceInterpreterPanel {
+                border-radius: 18px;
+                background: linear-gradient(160deg, rgba(6, 78, 59, 0.36), rgba(15, 23, 42, 0.88));
+                border: 1px solid rgba(52, 211, 153, 0.42);
+                padding: 10px;
+                display: flex;
+                flex-direction: column;
+                gap: 8px;
+            }
+            #peaVoiceInterpreterPanel.hidden {
+                display: none !important;
+            }
+            #peaVoiceInterpPairSelect {
+                width: 100%;
+                border-radius: 12px;
+                background: rgba(15, 23, 42, 0.92);
+                color: #f8fafc;
+                border: 1px solid rgba(52, 211, 153, 0.48);
+                padding: 7px 10px;
+                font-size: 12px;
+                font-weight: 700;
+                outline: none;
+            }
+            #peaVoiceInterpPairSelect:focus {
+                border-color: #34d399;
+                box-shadow: 0 0 0 2px rgba(52, 211, 153, 0.25);
+            }
+            .pea-interp-dir-row {
+                display: grid;
+                grid-template-columns: repeat(3, 1fr);
+                gap: 5px;
+            }
+            .pea-interp-dir-btn {
+                padding: 5px 4px;
+                border-radius: 10px;
+                font-size: 10px;
+                font-weight: 800;
+                color: #cbd5e1;
+                background: rgba(15, 23, 42, 0.65);
+                border: 1px solid rgba(148, 163, 184, 0.26);
+                cursor: pointer;
+                transition: all 0.14s ease;
+                text-align: center;
+            }
+            .pea-interp-dir-btn.is-active {
+                background: rgba(16, 185, 129, 0.28);
+                color: #a7f3d0;
+                border-color: rgba(52, 211, 153, 0.72);
+            }
+            #peaVoiceInterpreterTranscript {
+                min-height: 74px;
+                max-height: 132px;
+                overflow-y: auto;
+                border-radius: 12px;
+                background: rgba(2, 6, 23, 0.72);
+                border: 1px solid rgba(148, 163, 184, 0.22);
+                padding: 8px;
+                display: flex;
+                flex-direction: column;
+                gap: 6px;
+            }
+            .pea-interp-empty {
+                font-size: 11px;
+                line-height: 1.45;
+                color: #94a3b8;
+                text-align: center;
+                padding: 8px 4px;
+            }
+            .pea-interp-bubble {
+                padding: 6px 8px;
+                border-radius: 10px;
+                font-size: 11px;
+                line-height: 1.4;
+                display: flex;
+                flex-direction: column;
+                gap: 2px;
+            }
+            .pea-interp-user {
+                background: rgba(51, 65, 85, 0.65);
+                border: 1px solid rgba(148, 163, 184, 0.28);
+                color: #e2e8f0;
+            }
+            .pea-interp-ai {
+                background: rgba(6, 95, 70, 0.55);
+                border: 1px solid rgba(52, 211, 153, 0.48);
+                color: #ecfdf5;
+            }
+            .pea-interp-tag {
+                font-size: 9px;
+                font-weight: 800;
+                opacity: 0.85;
+            }
+            .pea-interp-text {
+                word-break: break-word;
+            }
+            .pea-interp-phrase-grid {
+                display: grid;
+                grid-template-columns: 1fr 1fr;
+                gap: 5px;
+            }
+            .pea-interp-phrase-btn {
+                padding: 6px 7px;
+                border-radius: 10px;
+                font-size: 10px;
+                font-weight: 800;
+                color: #e0f2fe;
+                background: rgba(14, 116, 144, 0.28);
+                border: 1px solid rgba(56, 189, 248, 0.36);
+                text-align: left;
+                cursor: pointer;
+                white-space: nowrap;
+                overflow: hidden;
+                text-overflow: ellipsis;
+                transition: background-color 0.14s ease;
+            }
+            .pea-interp-phrase-btn:hover {
+                background: rgba(14, 116, 144, 0.52);
+            }
         `;
 const dock = document.createElement('div');
 dock.id = 'peaLiveVoiceDock';
@@ -9986,6 +10578,11 @@ dock.innerHTML = `
                 </div>
 
                 <div class="p-3.5 space-y-2.5 text-xs max-h-[80vh] overflow-y-auto">
+                    <div id="peaVoiceModeSwitchBar" role="tablist" aria-label="สลับโหมดผู้ช่วย AI หรือโหมดล่ามแปลภาษาสด">
+                        <button type="button" class="pea-session-mode-btn is-active" data-pea-session-mode="assistant" onclick="switchPeaVoiceSessionMode('assistant')" aria-pressed="true">🌸 ผู้ช่วยน้องพีอา</button>
+                        <button type="button" class="pea-session-mode-btn" data-pea-session-mode="interpreter" onclick="switchPeaVoiceSessionMode('interpreter')" aria-pressed="false">🌐 ล่ามแปลภาษาสด</button>
+                    </div>
+
                     <div class="flex items-center gap-1.5">
                         <button type="button" data-pea-voice-opt="Aoede" onclick="switchPeaFemaleVoice('Aoede')">🌸 นุ่มนวล (Aoede)</button>
                         <button type="button" data-pea-voice-opt="Kore" onclick="switchPeaFemaleVoice('Kore')">✨ สดใส (Kore)</button>
@@ -9996,48 +10593,79 @@ dock.innerHTML = `
                         <button id="peaVoiceMuteBtn" type="button" onclick="togglePeaLiveMicMute()" class="hidden shrink-0 px-3 py-2 rounded-2xl font-extrabold text-xs bg-slate-700 hover:bg-slate-600 border border-white/20">🎙️ ปิดไมค์</button>
                     </div>
 
-                    <button type="button" onclick="startPeaAutoFullPresentation()" class="w-full py-2 px-3 rounded-2xl font-extrabold text-xs bg-gradient-to-r from-emerald-500 to-teal-600 hover:brightness-110 text-white shadow flex items-center justify-center gap-1.5 border border-emerald-300/40">
-                        <span id="peaVoiceAutoPresentText">${acc.isTechPage?'🎬 พรีเซนต์หน้าช่างครบทุกฟีเจอร์ (Auto-Scroll)':'🎬 พรีเซนต์ศูนย์สั่งการครบทุกฟีเจอร์ (Auto-Scroll)'}</span>
-                    </button>
-
-                    <div class="rounded-2xl bg-slate-800/90 border border-cyan-400/30 p-2.5 space-y-1.5">
-                        <div class="flex items-center justify-between gap-1.5">
-                            <div class="min-w-0 flex items-center gap-1.5">
-                                <span class="text-[10px] font-bold text-cyan-300 shrink-0">จอปัจจุบัน:</span>
-                                <span id="peaVoiceDetectedScreenBadge" class="text-[11px] font-extrabold text-white bg-cyan-500/20 border border-cyan-300/30 px-2 py-0.5 rounded-lg truncate">กำลังตรวจจับ...</span>
-                            </div>
-                            <button id="peaVoiceAutoSyncToggleBtn" type="button" onclick="togglePeaVoiceAutoScreenSync()" aria-pressed="true" class="px-2.5 py-1.5 rounded-xl text-[10px] font-extrabold bg-cyan-500/25 hover:bg-cyan-500/35 text-cyan-100 border border-cyan-300/45 transition shrink-0">👁️ ซิงค์ตามจออัตโนมัติ: เปิด</button>
+                    <div id="peaVoiceInterpreterPanel" class="hidden">
+                        <div class="flex items-center justify-between gap-2">
+                            <span class="text-[11px] font-extrabold text-emerald-300">🌐 เลือกคู่ภาษาล่ามสด (10 ภาษา)</span>
+                            <span class="text-[10px] font-bold text-teal-200 bg-emerald-500/20 border border-emerald-400/35 px-2 py-0.5 rounded-full">แปลทันที + ซับสด</span>
                         </div>
-
-                        <div class="flex items-center gap-1.5">
-                            <button id="peaVoiceScreenShareBtn" type="button" onclick="togglePeaLiveScreenShare()" aria-pressed="false" class="flex-1 py-2 px-3 rounded-xl font-extrabold text-[11px] bg-gradient-to-r from-amber-400 via-orange-400 to-pink-500 hover:brightness-105 text-slate-950 shadow border border-amber-200/70 flex items-center justify-center gap-1.5 transition">🖥️ แชร์จอสดให้ AI (โต้ตอบจากจอ)</button>
-                            <button id="peaVoiceAppCanvasShareBtn" type="button" onclick="startPeaLiveScreenShare({ preferAppCanvas: true, forceModeSwitch: true })" title="แชร์ภาพหน้าจอแอปโดยตรง รองรับทั้งมือถือ แท็บเล็ต และคอมพิวเตอร์" class="shrink-0 py-2 px-2.5 rounded-xl font-bold text-[10px] bg-white/10 hover:bg-white/20 text-cyan-100 border border-cyan-300/35 transition">📱 โหมดจอแอป</button>
+                        <select id="peaVoiceInterpPairSelect" aria-label="เลือกคู่ภาษาล่ามแปลภาษาสด" onchange="setPeaVoiceInterpreterPair(this.value)">
+                            ${INTERPRETER_LANGUAGE_PAIRS.map(p => `<option value="${p.id}"${p.id === interpreterPairId?' selected':''}>${safeEsc(p.labelTh)}</option>`).join('')}
+                        </select>
+                        <div class="pea-interp-dir-row" role="group" aria-label="ทิศทางการแปลภาษาสด">
+                            <button type="button" class="pea-interp-dir-btn" data-pea-interp-dir="bi" onclick="setPeaVoiceInterpreterDirection('bi')">⇄ สลับ 2 ทาง</button>
+                            <button type="button" class="pea-interp-dir-btn" data-pea-interp-dir="to_foreign" onclick="setPeaVoiceInterpreterDirection('to_foreign')">ไทย → ต่างชาติ</button>
+                            <button type="button" class="pea-interp-dir-btn" data-pea-interp-dir="to_thai" onclick="setPeaVoiceInterpreterDirection('to_thai')">ต่างชาติ → ไทย</button>
                         </div>
-
-                        <div id="peaVoiceScreenSharePreviewWrap" class="hidden rounded-xl bg-slate-950/90 border border-emerald-400/45 p-2 space-y-1.5">
-                            <div class="flex items-center justify-between gap-1.5">
-                                <span class="inline-flex items-center gap-1 text-[10px] font-extrabold text-emerald-300">
-                                    <span class="w-2 h-2 rounded-full bg-emerald-400 animate-ping"></span>
-                                    LIVE 1 FPS
-                                </span>
-                                <span id="peaVoiceScreenShareMetaText" class="text-[10px] font-bold text-slate-300 truncate">กำลังเตรียมภาพสด...</span>
+                        <div class="flex items-center justify-between gap-2 pt-0.5">
+                            <span class="text-[10px] font-bold text-slate-300">💬 ซับไตเติลแปลสด (โชว์ลูกค้าอ่านได้)</span>
+                            <div class="flex items-center gap-2">
+                                <button type="button" onclick="copyPeaVoiceInterpreterTranscript()" class="text-[10px] font-bold text-emerald-300 hover:text-emerald-200">📋 คัดลอก</button>
+                                <button type="button" onclick="clearPeaVoiceInterpreterTranscript()" class="text-[10px] font-bold text-slate-400 hover:text-white">🧹 ล้าง</button>
                             </div>
-                            <div class="relative rounded-lg overflow-hidden border border-white/15 bg-black aspect-[16/10]">
-                                <img id="peaVoiceScreenShareThumb" alt="ตัวอย่างภาพหน้าจอสดที่ส่งให้ AI" class="w-full h-full object-contain" />
-                            </div>
-                            <button type="button" onclick="askAiAboutCurrentSharedScreenNow()" class="w-full py-1.5 px-2.5 rounded-lg font-extrabold text-[10px] bg-emerald-500/25 hover:bg-emerald-500/35 text-emerald-100 border border-emerald-400/40">🔍 ให้น้องพีอาอ่านและสรุปข้อมูลบนจอนี้ทันที</button>
                         </div>
+                        <div id="peaVoiceInterpreterTranscript" aria-live="polite"></div>
+                        <div class="space-y-1">
+                            <span class="text-[10px] font-bold text-cyan-200">⚡ ประโยคด่วนหน้างาน กฟภ. (กดแล้วแปลออกเสียงทันที)</span>
+                            <div class="pea-interp-phrase-grid">
+                                ${INTERPRETER_FIELD_PHRASES.map(ph => `<button type="button" class="pea-interp-phrase-btn" onclick="sendPeaVoiceInterpreterPhrase('${ph.id}')" title="${safeEsc(ph.textTh)}">${safeEsc(ph.btnLabel)}</button>`).join('')}
+                            </div>
+                        </div>
+                    </div>
 
-                        <button id="peaVoicePresentCurrentBtn" type="button" onclick="presentCurrentDetectedScreen()" class="w-full py-1.5 px-3 rounded-xl font-extrabold text-[11px] bg-gradient-to-r from-sky-500 to-indigo-600 hover:brightness-110 text-white shadow border border-sky-300/40 flex items-center justify-center gap-1.5">
-                            <span>🎯 บรรยายเฉพาะหน้าจอที่เปิดอยู่ตอนนี้</span>
+                    <div id="peaVoiceAssistantSections" class="space-y-2.5">
+                        <button type="button" onclick="startPeaAutoFullPresentation()" class="w-full py-2 px-3 rounded-2xl font-extrabold text-xs bg-gradient-to-r from-emerald-500 to-teal-600 hover:brightness-110 text-white shadow flex items-center justify-center gap-1.5 border border-emerald-300/40">
+                            <span id="peaVoiceAutoPresentText">${acc.isTechPage?'🎬 พรีเซนต์หน้าช่างครบทุกฟีเจอร์ (Auto-Scroll)':'🎬 พรีเซนต์ศูนย์สั่งการครบทุกฟีเจอร์ (Auto-Scroll)'}</span>
                         </button>
+
+                        <div class="rounded-2xl bg-slate-800/90 border border-cyan-400/30 p-2.5 space-y-1.5">
+                            <div class="flex items-center justify-between gap-1.5">
+                                <div class="min-w-0 flex items-center gap-1.5">
+                                    <span class="text-[10px] font-bold text-cyan-300 shrink-0">จอปัจจุบัน:</span>
+                                    <span id="peaVoiceDetectedScreenBadge" class="text-[11px] font-extrabold text-white bg-cyan-500/20 border border-cyan-300/30 px-2 py-0.5 rounded-lg truncate">กำลังตรวจจับ...</span>
+                                </div>
+                                <button id="peaVoiceAutoSyncToggleBtn" type="button" onclick="togglePeaVoiceAutoScreenSync()" aria-pressed="true" class="px-2.5 py-1.5 rounded-xl text-[10px] font-extrabold bg-cyan-500/25 hover:bg-cyan-500/35 text-cyan-100 border border-cyan-300/45 transition shrink-0">👁️ ซิงค์ตามจออัตโนมัติ: เปิด</button>
+                            </div>
+
+                            <div class="flex items-center gap-1.5">
+                                <button id="peaVoiceScreenShareBtn" type="button" onclick="togglePeaLiveScreenShare()" aria-pressed="false" class="flex-1 py-2 px-3 rounded-xl font-extrabold text-[11px] bg-gradient-to-r from-amber-400 via-orange-400 to-pink-500 hover:brightness-105 text-slate-950 shadow border border-amber-200/70 flex items-center justify-center gap-1.5 transition">🖥️ แชร์จอสดให้ AI (โต้ตอบจากจอ)</button>
+                                <button id="peaVoiceAppCanvasShareBtn" type="button" onclick="startPeaLiveScreenShare({ preferAppCanvas: true, forceModeSwitch: true })" title="แชร์ภาพหน้าจอแอปโดยตรง รองรับทั้งมือถือ แท็บเล็ต และคอมพิวเตอร์" class="shrink-0 py-2 px-2.5 rounded-xl font-bold text-[10px] bg-white/10 hover:bg-white/20 text-cyan-100 border border-cyan-300/35 transition">📱 โหมดจอแอป</button>
+                            </div>
+
+                            <div id="peaVoiceScreenSharePreviewWrap" class="hidden rounded-xl bg-slate-950/90 border border-emerald-400/45 p-2 space-y-1.5">
+                                <div class="flex items-center justify-between gap-1.5">
+                                    <span class="inline-flex items-center gap-1 text-[10px] font-extrabold text-emerald-300">
+                                        <span class="w-2 h-2 rounded-full bg-emerald-400 animate-ping"></span>
+                                        LIVE 1 FPS
+                                    </span>
+                                    <span id="peaVoiceScreenShareMetaText" class="text-[10px] font-bold text-slate-300 truncate">กำลังเตรียมภาพสด...</span>
+                                </div>
+                                <div class="relative rounded-lg overflow-hidden border border-white/15 bg-black aspect-[16/10]">
+                                    <img id="peaVoiceScreenShareThumb" alt="ตัวอย่างภาพหน้าจอสดที่ส่งให้ AI" class="w-full h-full object-contain" />
+                                </div>
+                                <button type="button" onclick="askAiAboutCurrentSharedScreenNow()" class="w-full py-1.5 px-2.5 rounded-lg font-extrabold text-[10px] bg-emerald-500/25 hover:bg-emerald-500/35 text-emerald-100 border border-emerald-400/40">🔍 ให้น้องพีอาอ่านและสรุปข้อมูลบนจอนี้ทันที</button>
+                            </div>
+
+                            <button id="peaVoicePresentCurrentBtn" type="button" onclick="presentCurrentDetectedScreen()" class="w-full py-1.5 px-3 rounded-xl font-extrabold text-[11px] bg-gradient-to-r from-sky-500 to-indigo-600 hover:brightness-110 text-white shadow border border-sky-300/40 flex items-center justify-center gap-1.5">
+                                <span>🎯 บรรยายเฉพาะหน้าจอที่เปิดอยู่ตอนนี้</span>
+                            </button>
+                        </div>
                     </div>
 
                     <div id="peaVoiceChatCartoonBox">
                         <div class="p-3 space-y-2.5">
                             <input id="peaVoiceTextPromptInput" type="text" onkeydown="if(event.key==='Enter' && !event.isComposing){ event.preventDefault(); sendPeaVoiceTextPrompt(); }" placeholder="พิมพ์ถามน้องพีอา หรือสั่งเปิดฟังก์ชันต่างๆ..." aria-label="พิมพ์ข้อความถามน้องพีอา AI" />
                             <div class="flex items-center justify-between gap-2 pt-1">
-                                <span class="text-[10px] text-slate-400 truncate">ถามวิธีใช้ หรือสั่งเปิดหน้าจอได้ทันที</span>
+                                <span id="peaVoicePromptHintText" class="text-[10px] text-slate-400 truncate">ถามวิธีใช้ หรือสั่งเปิดหน้าจอได้ทันที</span>
                                 <div class="flex items-center gap-1.5 shrink-0">
                                     <button type="button" onclick="startPeaLiveVoiceSession()" title="เริ่มคุยเสียงสด" aria-label="เริ่มคุยเสียงสดกับน้องพีอา" class="w-7 h-7 rounded-full bg-white/10 hover:bg-white/20 text-slate-200 flex items-center justify-center text-xs transition">🎙️</button>
                                     <button id="peaVoiceTextPromptSendBtn" type="button" onclick="sendPeaVoiceTextPrompt()" title="ส่งข้อความให้น้องพีอา" aria-label="ส่งข้อความให้น้องพีอา"><svg width="13" height="13" viewBox="0 0 14 14" fill="none" aria-hidden="true"><path d="M7 11.5V2.5M7 2.5L3 6.5M7 2.5L11 6.5" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/></svg></button>
@@ -10095,6 +10723,26 @@ window.sendPeaVoiceTextPrompt = sendPeaVoiceTextPrompt;
 window.closePeaVoiceCartoonOverlay = closePeaVoiceCartoonOverlay;
 window.openPeaVoiceCartoonOverlay = openPeaVoiceCartoonOverlay;
 window.cyclePeaVoiceCartoonMode = cyclePeaVoiceCartoonMode;
+window.switchPeaVoiceSessionMode = switchPeaVoiceSessionMode;
+window.setPeaVoiceInterpreterPair = setPeaVoiceInterpreterPair;
+window.setPeaVoiceInterpreterDirection = setPeaVoiceInterpreterDirection;
+window.sendPeaVoiceInterpreterPhrase = sendPeaVoiceInterpreterPhrase;
+window.clearPeaVoiceInterpreterTranscript = clearPeaVoiceInterpreterTranscript;
+window.copyPeaVoiceInterpreterTranscript = copyPeaVoiceInterpreterTranscript;
+window.__peaVoiceInterpreterApi ={
+getLanguagePairs:()=> INTERPRETER_LANGUAGE_PAIRS.slice(),
+getFieldPhrases:()=> INTERPRETER_FIELD_PHRASES.slice(),
+getState:()=>({mode:voiceSessionMode,pairId:interpreterPairId,direction:interpreterDirection,subtitles:interpreterSubtitles.slice()}),
+normalizeVoiceSessionMode,
+normalizeInterpreterPairId,
+normalizeInterpreterDirection,
+getInterpreterPairConfig,
+getInterpreterDirectionLabelTh,
+buildPeaInterpreterSystemInstruction,
+buildInterpreterTextTranslatePrompt,
+appendInterpreterSubtitleChunk,
+finalizeInterpreterSubtitleTurns
+};
 window.startPeaAutoFullPresentation = startPeaAutoFullPresentation;
 window.presentCurrentDetectedScreen = presentCurrentDetectedScreen;
 window.togglePeaVoiceAutoScreenSync = togglePeaVoiceAutoScreenSync;
