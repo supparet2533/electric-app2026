@@ -13,7 +13,7 @@ const SCADA_BRIDGE_CHANNEL = 'pea_scada_form_bridge_v1';
 const LAST_SHIFT_STATE_KEY = 'elec_last_shift_state';
 const RESET_LOCK_KEY = 'elec_shift_job_reset_lock';
 const DEFAULT_USER_ACCOUNTS =[
-{username:'admin',password:'1234',role:'admin',sessionToken:'',displayName:''}
+{username:'admin',password:'',role:'admin',sessionToken:'',displayName:''}
 ];
 const DEFAULT_LEFT_BOOKMARKS =[
 {name:'🛠️ หน้าช่าง (Page 2)',url:'page2.html'},
@@ -4176,7 +4176,7 @@ function confirmResetFaultForm(){if(guardNotViewer())showCustomConfirm('ต้�
 function confirmResetOutageForm(){if(guardNotViewer())showCustomConfirm('ต้องการล้างข้อมูลในฟอร์มรับแจ้งทั้งหมดใช่หรือไม่?',()=>{resetOutageForm();showToast('🗑️ ล้างข้อมูลเรียบร้อยแล้ว');},'🗑️ ยืนยันการล้างข้อมูล');}
 function openLineAppWithFallback(text){
 copyTextToClipboard(text,'✅ บันทึกและคัดลอกข้อความเตรียมส่ง LINE แล้ว!');
-window.open('https://line.me/R/share?text=' + encodeURIComponent(text),'_blank');
+window.open('https://line.me/R/share?text=' + encodeURIComponent(text),'_blank','noopener,noreferrer');
 }
 function openMeterFormFromCurrentTab2(){
 if(!guardNotViewer())return;

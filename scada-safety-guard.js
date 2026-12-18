@@ -3294,8 +3294,19 @@ evaluatePmDraftSafetyImpact(false);
 safetyBroadcast?.addEventListener('message',(ev)=>{
 if(ev?.data?.type === 'GRID_SAFETY_UPDATED')onExternalSync();
 });
+const isTrustedSameOriginMessage =(ev)=>{
+if(!ev || ev.origin !== window.location.origin)return false;
+const src = ev.source;
+if(!src)return false;
+if(src === window || src === window.parent ||(window.opener && src === window.opener))return true;
+const frames = document.querySelectorAll('iframe');
+for(let i = 0;i < frames.length;i++){
+try{if(frames[i].contentWindow === src)return true;}catch(e){}
+}
+return false;
+};
 window.addEventListener('message',(ev)=>{
-if(ev?.data?.type === 'GRID_SAFETY_UPDATED')onExternalSync();
+if(isTrustedSameOriginMessage(ev)&& ev?.data?.type === 'GRID_SAFETY_UPDATED')onExternalSync();
 });
 window.addEventListener('storage',(ev)=>{
 if(

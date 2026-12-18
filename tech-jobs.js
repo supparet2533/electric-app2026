@@ -1320,7 +1320,7 @@ await pushAllJobsToCloud(true);
 async function handleStartNavigation(key,jobType,gpsLink){
 const cleanLink = normalizeCoordPairToMapsUrl(gpsLink);
 if(isViewerRole()){
-if(cleanLink && /^https?:\/\//i.test(cleanLink)){window.open(cleanLink,'_blank');showToast('🗺️ เปิดแผนที่ Google Maps (โหมดผู้สำรวจ)');}
+if(cleanLink && /^https?:\/\//i.test(cleanLink)){window.open(cleanLink,'_blank','noopener,noreferrer');showToast('🗺️ เปิดแผนที่ Google Maps (โหมดผู้สำรวจ)');}
 else showToast(VIEWER_LOCK_MSG);
 return;
 }
@@ -1338,7 +1338,7 @@ localStorage.setItem('elec_tech_locations_map',JSON.stringify(locMap));
 const storageKey = jobType === 'outage'?'elecReportsComplete_all':'fault_reports_all';
 const list = JSON.parse(localStorage.getItem(storageKey)|| '[]');
 const idx = list.findIndex(i =>(jobType === 'outage'?i.dateTimeSaved:i.timestamp)=== key);
-if(idx === -1){if(cleanLink && /^https?:\/\//i.test(cleanLink))window.open(cleanLink,'_blank');return;}
+if(idx === -1){if(cleanLink && /^https?:\/\//i.test(cleanLink))window.open(cleanLink,'_blank','noopener,noreferrer');return;}
 const item = list[idx];
 const maxPrevRefMs = Math.max(
 parseTechDateTimeMs(prevCancelIso),
@@ -1377,7 +1377,7 @@ switchStatusTab('traveling');
 const hasValidUrl = Boolean(cleanLink && /^https?:\/\//i.test(cleanLink));
 showToast(hasValidUrl?'🚗 บันทึกสถานะเดินทางและกำลังเปิด Google Maps...':'🚗 บันทึกสถานะกำลังเดินทางไปหน้างานแล้ว!');
 if(destCoord && isGpsTrackingEnabled && !route.isArrived)startRealtimeGpsWatch(key,jobType,destCoord);
-if(hasValidUrl)window.open(cleanLink,'_blank');
+if(hasValidUrl)window.open(cleanLink,'_blank','noopener,noreferrer');
 await pushAllJobsToCloud(true);
 }
 async function handleCancelNavigation(key,jobType){
@@ -2281,7 +2281,7 @@ destLon = parseFloat(lonOpt);
 extUrl = gpsUrlOpt ||(!isNaN(destLat)&& !isNaN(destLon)?`https://www.google.com/maps?q=${destLat.toFixed(6)},${destLon.toFixed(6)}`:'');
 }
 if(isViewerRole()){
-if(extUrl)window.open(extUrl,'_blank');
+if(extUrl)window.open(extUrl,'_blank','noopener,noreferrer');
 else showToast(VIEWER_LOCK_MSG);
 return;
 }
@@ -2340,7 +2340,7 @@ localStorage.setItem('elec_tech_locations_map',JSON.stringify(locMap));
 localStorage.setItem('elec_tech_has_pending_push','true');
 requestScreenWakeLock();
 updateEquipNavFloatingBanner();
-if(extUrl)window.open(extUrl,'_blank');
+if(extUrl)window.open(extUrl,'_blank','noopener,noreferrer');
 showToast(`🚗 เริ่มเดินทางไปอุปกรณ์: ${placeTitle}`);
 await pushAllJobsToCloud(true);
 }
@@ -3036,7 +3036,13 @@ else Core.downloadCsvFallback(outHeaders,outRows,csvName);
 }else{
 const hdrs = scope === 'fault'?fltHeaders:outHeaders;
 const rws = scope === 'fault'?fltRows:outRows;
-const esc = v => '"' + String(v??'').replace(/"/g,'""')+ '"';
+const esc = typeof Core?.escapeCsvCellSafe === 'function'
+?Core.escapeCsvCellSafe
+:(v =>{
+const raw = String(v??''),tr = raw.trimStart();
+const safe =(/^[\t\r]/.test(raw)||(tr && tr !== '-' && /^[=+\-@]/.test(tr)&& !/^[+-]?(?:\d+\.?\d*|\.\d+)$/.test(tr)))?("'" + raw):raw;
+return '"' + safe.replace(/"/g,'""')+ '"';
+});
 const csvBody = '\uFEFF' +[hdrs.map(esc).join(','),...rws.map(r => r.map(esc).join(','))].join('\r\n');
 const url = URL.createObjectURL(new Blob([csvBody],{type:'text/csv;charset=utf-8;'}));
 const a = document.createElement('a');
@@ -4526,7 +4532,13 @@ showToast('📊 ดาวน์โหลดไฟล์ Excel สรุปรา
 return;
 }
 const csvName = xlsxFilename.replace(/\.xlsx$/i,'.csv');
-const esc = v => '"' + String(v??'').replace(/"/g,'""')+ '"';
+const esc = typeof Core?.escapeCsvCellSafe === 'function'
+?Core.escapeCsvCellSafe
+:(v =>{
+const raw = String(v??''),tr = raw.trimStart();
+const safe =(/^[\t\r]/.test(raw)||(tr && tr !== '-' && /^[=+\-@]/.test(tr)&& !/^[+-]?(?:\d+\.?\d*|\.\d+)$/.test(tr)))?("'" + raw):raw;
+return '"' + safe.replace(/"/g,'""')+ '"';
+});
 const csvBody = '\uFEFF' +[
 payload.summaryHeaders.map(esc).join(','),
 ...payload.summaryRows.map(r => r.map(esc).join(','))
@@ -5413,7 +5425,7 @@ const savedMsg = offlineQueuedCandidates.length > 0
 :`✅ บันทึกผลตรวจสอบและคัดลอกข้อความสำเร็จ!${batchSuffix}`;
 copyTextToClipboard(fullText,savedMsg);
 if(sendToLine){
-window.open('https://line.me/R/share?text=' + encodeURIComponent(fullText),'_blank');
+window.open('https://line.me/R/share?text=' + encodeURIComponent(fullText),'_blank','noopener,noreferrer');
 }
 await pushAllJobsToCloud(true);
 if(offlineQueuedCandidates.length > 0 && navigator.onLine !== false){

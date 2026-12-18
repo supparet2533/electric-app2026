@@ -2277,6 +2277,7 @@ if(!msg)return window.showToast?.('⚠️ ยังไม่มีแผนล�
 copyTextWithBtnFeedback(msg,'💬 คัดลอกแผนสับ-ปลดแล้ว กำลังเปิด LINE...');
 const lineUrl = 'https://line.me/R/share?text=' + encodeURIComponent(msg);
 const win = window.open(lineUrl,'_blank');
+if(win){try{win.opener = null;}catch(e){}}
 if(!win && !window.PeaCore?.isEmbeddedIframe)window.location.href = lineUrl;
 }
 function clearTieAdvisorOverlay(silent = false){

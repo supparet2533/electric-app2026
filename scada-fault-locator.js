@@ -630,6 +630,7 @@ legacyExecCopy();
 function openFaultLineShareSafe(text){
 const lineUrl = 'https://line.me/R/share?text=' + encodeURIComponent(text);
 const win = window.open(lineUrl,'_blank');
+if(win){try{win.opener = null;}catch(e){}}
 if(!win && !window.PeaCore?.isEmbeddedIframe)window.location.href = lineUrl;
 }
 function openFaultStreetView(lat,lon){
