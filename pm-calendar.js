@@ -18,8 +18,8 @@ const PM_HAS_SESSION_HISTORY_KEY = 'elec_pm_has_session_history_v1';
 const DEFAULT_STANDARD_ALERT_TIMES =['00:00','07:00'];
 const CLOSE_JOB_REMINDER_TIME = '21:00';
 const MAX_OVERDUE_ALERT_DAYS = 60;
-const MAX_TOMBSTONE_AGE_MS = 35 * 24 * 60 * 60 * 1000;
-const MAX_DONE_CLOUD_AGE_MS = 60 * 24 * 60 * 60 * 1000;
+const MAX_TOMBSTONE_AGE_MS = 65 * 24 * 60 * 60 * 1000;
+const MAX_DONE_CLOUD_AGE_MS = 65 * 24 * 60 * 60 * 1000;
 const MAX_TOMBSTONE_SYNC_ITEMS = 150;
 const MAX_CLOUD_SYNC_ITEMS = 60;
 const MAX_SHARD_JSON_CHARS = 38000;
@@ -1473,10 +1473,44 @@ if(t > maxUpdMs)maxUpdMs = t;
 if(nextMapSig !== prevMapSig){
 maxUpdMs = Math.max(Date.now(),maxUpdMs,prevShardMs + 500);
 }
+const compactDeletedMap ={...(exShard?.deletedIdsMap ||{})};
+const compactDoneMap ={...(exShard?.closedDoneIdsMap ||{})};
+const nowShardMs = Date.now();
+Object.values(combinedShard).forEach(p =>{
+if(!p?.id)return;
+const pid = String(p.id);
+const pTs = new Date(p.updatedAt || p.deletedAt || p.completedAt || p.createdAt || 0).getTime()|| nowShardMs;
+if(p.pmDeleted || p.deleted){
+if(nowShardMs - pTs <= MAX_TOMBSTONE_AGE_MS){
+compactDeletedMap[pid]= Math.max(Number(compactDeletedMap[pid]|| 0),pTs);
+}
+delete compactDoneMap[pid];
+}else{
+if(compactDeletedMap[pid]&& pTs > Number(compactDeletedMap[pid]|| 0))delete compactDeletedMap[pid];
+if(p.status === 'done'){
+if(nowShardMs - pTs <= MAX_DONE_CLOUD_AGE_MS){
+compactDoneMap[pid]= Math.max(Number(compactDoneMap[pid]|| 0),pTs);
+}
+}else if(compactDoneMap[pid]&& pTs > Number(compactDoneMap[pid]|| 0)){
+delete compactDoneMap[pid];
+}
+}
+});
+const trimCompactTsObj =(obj,cap)=>{
+const arr = Object.entries(obj ||{}).filter(([k,v])=> Boolean(k)&&(nowShardMs - Number(v || 0)<= MAX_TOMBSTONE_AGE_MS));
+if(!arr.length)return undefined;
+arr.sort((a,b)=> Number(b[1]|| 0)- Number(a[1]|| 0));
+return Object.fromEntries(arr.slice(0,cap));
+};
+const finalDelIdsMap = trimCompactTsObj(compactDeletedMap,400);
+const finalDoneIdsMap = trimCompactTsObj(compactDoneMap,300);
+const showScadaDuePref = rawGet(PM_SHOW_SCADA_DUE_KEY)!== 'false';
 const shardIso = maxUpdMs > 0?new Date(maxUpdMs).toISOString():fallbackIso;
 locMap[shardKey]={
 isSystemRegistry:true,username:'',group:grp,isOnline:false,gpsDisabled:true,
-lat:null,lon:null,pmPlansMap:nextPlansMap,
+lat:null,lon:null,pmPlansMap:nextPlansMap,showScadaDuePins:showScadaDuePref,
+...(finalDelIdsMap?{deletedIdsMap:finalDelIdsMap}:{}),
+...(finalDoneIdsMap?{closedDoneIdsMap:finalDoneIdsMap}:{}),
 ...(Object.keys(nextInlinePhotosMap).length > 0?{pmInlinePhotosMap:nextInlinePhotosMap}:{}),
 lastSeenAt:shardIso,updatedAt:shardIso
 };
@@ -2408,11 +2442,24 @@ if(ctx.state === 'running')schedulePmChimeOscillators(ctx,isRepeatWave);
 }
 }catch(e){}
 }
-async function fireCornerSystemNotification(roundTitle,list,tagSuffix){
+async function fireCornerSystemNotification(roundTitle,list,todayIso,topSlot){
 if((Core && Core.isEmbeddedIframe)|| !('Notification' in window)|| Notification.permission !== 'granted')return;
+const itemGroups = Array.from(new Set((Array.isArray(list)?list:[]).map(c => normPmGrp(c?.ownerGroup || getActivePmGroup())).filter(Boolean)));
+const singleGrp = !isPmAdminGlobalScope()?getActivePmGroup():(itemGroups.length === 1?itemGroups[0]:'');
+const safeGrpTag =(singleGrp || 'ALL').replace(/\s+/g,'_');
+const cleanSlotTag = String(topSlot || 'pm').replace(/[^0-9A-Za-z]/g,'')|| 'pm';
+const unifiedTag = `pea-pm-${safeGrpTag}-${todayIso}-${cleanSlotTag}`;
+const isTechPageRoute = /(?:^|\/)page2(?:\.html)?$/i.test(String(window.location?.pathname || ''));
+const targetOpenUrl = isTechPageRoute?'./page2.html?openPm=1':'./index.html?openPm=1';
+const iconAsset = isTechPageRoute?'./icon-tech-192.png':'./icon-main-192.png';
 const opts ={
 body:`🏢 ${getActivePmScopeLabel()}: แจ้งเตือน ${list.length} งาน\n• ${list.slice(0,2).map(c => `${c.title}${c.latestSlot?` (${c.latestSlot} น.)`:''}`).join('\n• ')}`,
-tag:'pea-pm-alert-' + tagSuffix,renotify:true,requireInteraction:true
+icon:iconAsset,
+badge:iconAsset,
+tag:unifiedTag,
+renotify:true,
+requireInteraction:true,
+data:{url:targetOpenUrl,group:singleGrp || getActivePmGroup()}
 };
 try{const reg = 'serviceWorker' in navigator?await navigator.serviceWorker.getRegistration():null;if(reg?.showNotification)return await reg.showNotification(roundTitle,opts);}catch(e){}
 try{const n = new Notification(roundTitle,opts);n.onclick =()=>{window.focus();if(isUserCurrentlyLoggedIn()&& typeof _safeOpenPmCalendarModal === 'function')_safeOpenPmCalendarModal();n.close();};}catch(e){}
@@ -2464,7 +2511,7 @@ const baseRoundTitle = topSlot === '00:00'?'🌙 แจ้งเตือนแ�
 :(topSlot?`⏰ แจ้งเตือนตามเวลาแผนงาน (${topSlot} น.)`:'🔔 แจ้งเตือนแผนงานบำรุงรักษา (PM)')));
 const roundTitle = isRepeatWave?`🔁 [เตือนซ้ำ] ${baseRoundTitle}`:baseRoundTitle;
 playPmAlertChime(isRepeatWave);
-fireCornerSystemNotification(roundTitle,triggeredItems,`${todayIso}_${topSlot || 'pm'}`);
+fireCornerSystemNotification(roundTitle,triggeredItems,todayIso,topSlot || 'pm');
 if(typeof showPmAlertSummaryModal === 'function')showPmAlertSummaryModal(roundTitle,triggeredItems);
 }
 let isQuickInlineBoxVisible = false;

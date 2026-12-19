@@ -12,6 +12,8 @@ const FIREBASE_VAPID_PUBLIC_KEY = "BOBDNQzpcQGdg3cCu4oSfjnSJc2P-LAoPFqEmlIwJSf8l
 const PUSH_TOKEN_KEY = 'elec_pm_fcm_token_v1';
 const PUSH_TOKEN_GRP_KEY = 'elec_pm_fcm_group_v1';
 const PUSH_TOKEN_API_KEY = 'elec_pm_fcm_api_url_v1';
+const PUSH_TOKEN_ALL_BRANCHES_KEY = 'elec_pm_fcm_all_branches_v1';
+const PUSH_TOKEN_EXTRA_URLS_KEY = 'elec_pm_fcm_extra_urls_v1';
 const PUSH_CONNECTING_KEY = 'elec_pm_fcm_connecting_ts_v1';
 const PUSH_MANUAL_LOGOUT_KEY = 'elec_pm_fcm_manual_logout_ts_v1';
 const PENDING_UNREG_KEY = 'elec_pm_fcm_pending_unreg_v1';
@@ -25,7 +27,7 @@ const TECH_LOCATIONS_KEY = 'elec_tech_locations_map';
 const PM_LOC_PREFIX = '__PM_SCHEDULE__';
 const PM_SYNC_CHANNEL = 'pea_pm_live_sync_v1';
 const MAX_PUSH_SCHEDULE_ITEMS = 55;
-const MAX_PUSH_JSON_BYTES = 7500;
+const MAX_PUSH_JSON_BYTES = 15000;
 const MAX_OVERDUE_PUSH_DAYS = 60;
 const MAX_DONE_IDS_SYNC = 50;
 const SW_READY_TIMEOUT_MS = 10000;
@@ -207,7 +209,7 @@ const doneStr = Array.isArray(doneIdsArr)&& doneIdsArr.length > 0?doneIdsArr.joi
 const hA = cyrb53Hash(jsonStr,0);
 const hB = cyrb53Hash(jsonStr + '|' + doneStr,7);
 const uHash = cyrb53Hash(String(apiUrl || '').split('?')[0],3);
-return `v307|${grp}|${todayDays}|${uHash}|${strippedArr.length}:${doneIdsArr.length}:${jsonStr.length}:${hA}${hB}`;
+return `v310|${grp}|${todayDays}|${uHash}|${strippedArr.length}:${doneIdsArr.length}:${jsonStr.length}:${hA}${hB}`;
 }
 function isBackendResponseOk(data){
 if(!data || typeof data !== 'object')return false;
@@ -344,6 +346,107 @@ sessionToken:tokenVal,
 _pmDirectShardSync:true
 };
 }
+function readSavedExtraWorkerUrls(){
+try{
+const arr = JSON.parse(rawGetPush(PUSH_TOKEN_EXTRA_URLS_KEY)|| '[]');
+if(!Array.isArray(arr))return[];
+return arr.map((u)=> String(u || '').trim()).filter((u)=> Boolean(u && isTrustedPushBackendUrl(u)));
+}catch(e){
+return[];
+}
+}
+function collectAdminGlobalWorkerTargets(primaryApiUrl){
+const targets = new Map();
+const addWorkerCandidate =(grpRaw,urlRaw)=>{
+const g = normPushGrpRaw(grpRaw);
+const u = String(urlRaw || '').trim();
+if(!g || !u || !isTrustedPushBackendUrl(u))return;
+if(primaryApiUrl &&(u === primaryApiUrl || !areDifferentGasDeployments(u,primaryApiUrl)))return;
+const depKey = extractGasDeploymentId(u)|| u;
+if(!targets.has(depKey))targets.set(depKey,{group:g,apiUrl:u});
+};
+const Core = window.PeaCore;
+try{
+const routeMap =(typeof Core?.getGroupNodesMap === 'function'?Core.getGroupNodesMap():null)||
+JSON.parse(rawGetPush('elec_group_nodes_routing_cache_v1')|| '{}')||{};
+if(routeMap && typeof routeMap === 'object'){
+Object.entries(routeMap).forEach(([grpKey,info])=>{
+const wUrl = typeof info === 'string'?info:(info?.customWebAppUrl || info?.workerUrl || info?.apiUrl || '');
+addWorkerCandidate(grpKey,wUrl);
+});
+}
+}catch(e){}
+try{
+const rawPlans = JSON.parse(rawGetPush(PM_STORAGE_KEY)|| '[]');
+if(Array.isArray(rawPlans)){
+rawPlans.forEach((p)=>{
+const pg = extractItemOwnerGroup(p);
+if(pg)addWorkerCandidate(pg,getCloudUrlForGroup(pg));
+});
+}
+}catch(e){}
+return Array.from(targets.values());
+}
+async function syncAdminExtraWorkerRegistrations(token,primaryApiUrl,pageFile){
+const workerTargets = collectAdminGlobalWorkerTargets(primaryApiUrl);
+const prevExtraUrls = readSavedExtraWorkerUrls();
+const activeExtraUrls =[];
+for(const wt of workerTargets){
+try{
+const{data,apiUrl}= await postToGas(
+{
+action:'pmPushRegister',
+token,
+group:wt.group,
+allBranches:true,
+localNodeOnly:true,
+pageUrl:pageFile
+},
+wt.group,
+wt.apiUrl,
+null,
+false,
+false
+);
+if(isBackendResponseOk(data)){
+activeExtraUrls.push(apiUrl || wt.apiUrl);
+}
+}catch(e){}
+}
+const staleExtra = prevExtraUrls.filter((oldU)=>
+oldU !== primaryApiUrl && !activeExtraUrls.some((curU)=> curU === oldU || !areDifferentGasDeployments(curU,oldU))
+);
+for(const staleUrl of staleExtra){
+await postToGas(
+{action:'pmPushUnregister',token,unregAllBranches:true,localNodeOnly:true},
+'',
+staleUrl,
+null,
+false,
+false
+).catch(()=>{});
+}
+if(activeExtraUrls.length > 0){
+safeLocalSet(PUSH_TOKEN_EXTRA_URLS_KEY,JSON.stringify(activeExtraUrls));
+}else{
+safeLocalRemove(PUSH_TOKEN_EXTRA_URLS_KEY);
+}
+return activeExtraUrls;
+}
+async function unregisterExtraWorkerUrlsQuietly(token,extraUrls,authOverride = null,useUnloadBeacon = false){
+if(!token || !Array.isArray(extraUrls)|| extraUrls.length === 0)return;
+for(const u of extraUrls){
+if(!u)continue;
+await postToGas(
+{action:'pmPushUnregister',token,unregAllBranches:true,localNodeOnly:true},
+'',
+u,
+authOverride,
+useUnloadBeacon,
+false
+).catch(()=>{});
+}
+}
 function refreshCachedSnapshots(){
 if(rawGetPush('elec_app_logged_in')=== 'true' && !isViewerOnly()){
 const snap = getPushAuthPayloadFields();
@@ -355,7 +458,9 @@ const tok = String(rawGetPush(PUSH_TOKEN_KEY)|| '').trim();
 if(tok){
 const grp = normPushGrpRaw(rawGetPush(PUSH_TOKEN_GRP_KEY)|| '')|| getUserGroupForTokenBinding();
 const apiUrl = String(rawGetPush(PUSH_TOKEN_API_KEY)|| getCloudUrlForGroup(grp)|| '').trim();
-lastBoundTokenSnapshot ={token:tok,group:grp,apiUrl};
+const allBranches = rawGetPush(PUSH_TOKEN_ALL_BRANCHES_KEY)=== 'true';
+const extraUrls = readSavedExtraWorkerUrls();
+lastBoundTokenSnapshot ={token:tok,group:grp,apiUrl,allBranches,extraUrls};
 }
 }
 async function postToGas(payload,targetGroupOverride = '',explicitUrlOverride = '',authOverride = null,useUnloadBeacon = false,allowWrongNodeRetry = true){
@@ -1052,6 +1157,8 @@ const mode = p.alertMode ||(cTimes.length > 0?'both':'standard');
 const evDays = ymdToEpochDays(isoDate);
 const daysUntilEv = evDays !== null?(evDays - todayDays):99999;
 if(mode === 'off' ||(mode === 'custom_only' && cTimes.length === 0 &&(daysUntilEv > 0 || daysUntilEv < -MAX_OVERDUE_PUSH_DAYS)))return;
+const baseMs = parsePushDateMs(p.alertBaselineAt || p.createdAt);
+const cleanTitle = String(p.title || '').replace(/[\r\n\t]+/g,' ').trim().slice(0,72);
 const entry ={
 id:strId,
 date:isoDate,
@@ -1061,6 +1168,9 @@ customAlertTimes:cTimes,
 status:p.status || 'pending',
 pmDeleted:false
 };
+if(cleanTitle)entry.title = cleanTitle;
+if(baseMs > 0)entry.baseMs = baseMs;
+if(pMs > 0)entry.updMs = pMs;
 const score = calcAlertPriorityScore(entry,todayDays);
 if(score !== null)putCandidate(entry,score,pMs);
 });
@@ -1068,7 +1178,7 @@ if(includeScadaDue){
 const Core = window.PeaCore;
 scadaPins.forEach((p)=>{
 if(!p?.id || !p.dueDate || p.deleted || p.pmDeleted || p.status === 'done' || p.dueDone || p.dueCompleted)return;
-const pinMs = parsePushDateMs(p.updatedAt);
+const pinMs = parsePushDateMs(p.updatedAt || p.createdAt);
 const delIso = delPinsMap[p.id]|| Core?.ramIndex?.delPinsObj?.[p.id];
 if(delIso){
 const delMs = parsePushDateMs(delIso);
@@ -1082,8 +1192,11 @@ if(tMs <= 0 || pinMs <= tMs)return;
 if(getPinOwnerGroup(p)!== targetGrp)return;
 const isoDue = normalizeToIsoYmd(p.dueDate);
 if(!isoDue)return;
+const pinLabel = String(p.name || p.equipCode || 'อุปกรณ์ไฟฟ้า').replace(/[\r\n\t]+/g,' ').trim();
+const dueTitle =('ครบกำหนดหมุด: ' +(pinLabel || 'อุปกรณ์ไฟฟ้า')).slice(0,72);
 const entry ={
 id:dueEntryId,
+title:dueTitle,
 date:isoDue,
 notifyDaysBefore:3,
 alertMode:'standard',
@@ -1091,6 +1204,7 @@ customAlertTimes:[],
 status:'pending',
 pmDeleted:false
 };
+if(pinMs > 0)entry.updMs = pinMs;
 const score = calcAlertPriorityScore(entry,todayDays);
 if(score !== null)putCandidate(entry,score,pinMs);
 });
@@ -1397,6 +1511,8 @@ async function unregisterAndClearLocalToken(reasonAuthSnapshot = null,useUnloadB
 const snap = tokenSnapFallback || lastBoundTokenSnapshot;
 const savedToken = String(rawGetPush(PUSH_TOKEN_KEY)|| snap?.token || '').trim();
 const savedGrp = normPushGrpRaw(rawGetPush(PUSH_TOKEN_GRP_KEY)|| snap?.group || '');
+const wasAllBranches = rawGetPush(PUSH_TOKEN_ALL_BRANCHES_KEY)=== 'true' || Boolean(snap?.allBranches);
+const savedExtraUrls = readSavedExtraWorkerUrls().length > 0?readSavedExtraWorkerUrls():(Array.isArray(snap?.extraUrls)?snap.extraUrls:[]);
 const savedApiUrl = String(
 rawGetPush(PUSH_TOKEN_API_KEY)||
 snap?.apiUrl ||
@@ -1406,6 +1522,8 @@ lastBoundTokenSnapshot = null;
 safeLocalRemove(PUSH_TOKEN_KEY);
 safeLocalRemove(PUSH_TOKEN_GRP_KEY);
 safeLocalRemove(PUSH_TOKEN_API_KEY);
+safeLocalRemove(PUSH_TOKEN_ALL_BRANCHES_KEY);
+safeLocalRemove(PUSH_TOKEN_EXTRA_URLS_KEY);
 bgSessionInitStarted = false;
 resetMaintCooldowns();
 updatePushBtnUI();
@@ -1422,8 +1540,13 @@ queuePendingUnregisterRecord(savedToken,savedGrp,savedApiUrl,0,Date.now(),0);
 if(navigator.onLine === false || !savedApiUrl)return;
 isUnregisteringToken = true;
 try{
+if(savedExtraUrls.length > 0){
+await unregisterExtraWorkerUrlsQuietly(savedToken,savedExtraUrls,authToUse,useUnloadBeacon);
+}
+const unregPayload ={action:'pmPushUnregister',token:savedToken,group:savedGrp};
+if(wasAllBranches)unregPayload.unregAllBranches = true;
 const{data}= await postToGas(
-{action:'pmPushUnregister',token:savedToken,group:savedGrp},
+unregPayload,
 savedGrp,
 savedApiUrl,
 authToUse,
@@ -1485,14 +1608,15 @@ return unregisterAndClearLocalToken(authSnap,false,tokSnap);
 }
 return Promise.resolve();
 }
-async function rebindTokenToNewBranch(savedToken,oldGrp,newGrp,forceUrlRefresh = false){
+async function rebindTokenToNewBranch(savedToken,oldGrp,newGrp,forceUrlRefresh = false,wantAllBranches = false){
 if(!savedToken || !newGrp)return;
-if(!forceUrlRefresh && oldGrp === newGrp)return;
+const prevAllBranches = rawGetPush(PUSH_TOKEN_ALL_BRANCHES_KEY)=== 'true';
+if(!forceUrlRefresh && oldGrp === newGrp && prevAllBranches === Boolean(wantAllBranches))return;
 if(isEnablingPush || isTokenMaintInFlight || isRebindingBranch || isUnregisteringToken)return;
 if(!('Notification' in window)|| Notification.permission !== 'granted' || navigator.onLine === false)return;
-const targetShardUrl = getCloudUrlForGroup(newGrp);
+const targetShardUrl = wantAllBranches?(getCloudUrlForGroup('')|| getCloudUrlForGroup(newGrp)):getCloudUrlForGroup(newGrp);
 if(!targetShardUrl)return;
-const targetKey = `${newGrp}|${targetShardUrl}`;
+const targetKey = `${newGrp}|${targetShardUrl}|${wantAllBranches?'ALL':'SINGLE'}`;
 if(targetKey !== lastRebindTargetKey){
 lastRebindTargetKey = targetKey;
 rebindFailCount = 0;
@@ -1502,34 +1626,55 @@ if(Date.now()< rebindCooldownUntil)return;
 isRebindingBranch = true;
 isTokenMaintInFlight = true;
 const prevShardUrl = rawGetPush(PUSH_TOKEN_API_KEY)||(oldGrp?getCloudUrlForGroup(oldGrp):'');
+const prevExtraUrls = readSavedExtraWorkerUrls();
 const pageFile = getCurrentPmPageTargetUrl();
 try{
-const{data,apiUrl}= await postToGas(
-{
+const regPayload ={
 action:'pmPushRegister',
 token:savedToken,
 group:newGrp,
-prevGroup:(oldGrp && oldGrp !== newGrp)?oldGrp:'',
+prevGroup:(!wantAllBranches && oldGrp && oldGrp !== newGrp)?oldGrp:'',
 pageUrl:pageFile
-},
-newGrp,
-targetShardUrl
+};
+if(wantAllBranches){
+regPayload.allBranches = true;
+regPayload.localNodeOnly = true;
+}
+const{data,apiUrl}= await postToGas(
+regPayload,
+wantAllBranches?'':newGrp,
+targetShardUrl,
+null,
+false,
+!wantAllBranches
 );
 if(isBackendResponseOk(data)){
 rebindFailCount = 0;
 rebindCooldownUntil = 0;
 safeLocalSet(PUSH_TOKEN_GRP_KEY,newGrp);
 safeLocalSet(PUSH_TOKEN_API_KEY,apiUrl);
+if(wantAllBranches){
+safeLocalSet(PUSH_TOKEN_ALL_BRANCHES_KEY,'true');
+await syncAdminExtraWorkerRegistrations(savedToken,apiUrl,pageFile);
+}else{
+safeLocalRemove(PUSH_TOKEN_ALL_BRANCHES_KEY);
+if(prevExtraUrls.length > 0){
+const toClean = prevExtraUrls.filter((u)=> u !== apiUrl && areDifferentGasDeployments(u,apiUrl));
+await unregisterExtraWorkerUrlsQuietly(savedToken,toClean);
+safeLocalRemove(PUSH_TOKEN_EXTRA_URLS_KEY);
+}
+}
 refreshCachedSnapshots();
 const shouldUnregPrevShard = Boolean(
+!wantAllBranches &&
 oldGrp &&
 prevShardUrl &&
 prevShardUrl !== apiUrl &&
-(oldGrp !== newGrp || areDifferentGasDeployments(prevShardUrl,apiUrl))
+(oldGrp !== newGrp || prevAllBranches || areDifferentGasDeployments(prevShardUrl,apiUrl))
 );
 if(shouldUnregPrevShard){
 await postToGas(
-{action:'pmPushUnregister',token:savedToken,group:oldGrp,localNodeOnly:true},
+{action:'pmPushUnregister',token:savedToken,group:oldGrp,unregAllBranches:prevAllBranches,localNodeOnly:true},
 oldGrp,
 prevShardUrl,
 null,
@@ -1537,6 +1682,7 @@ false,
 false
 ).catch(()=>{});
 }
+updatePushBtnUI();
 scheduleDebouncedPushSync(false,650,true,false);
 }else{
 rebindFailCount = Math.min(6,rebindFailCount + 1);
@@ -1600,27 +1746,38 @@ if(isEnablingPush || isUnregisteringToken || rawGetPush('elec_app_logged_in')!==
 bgSessionInitStarted = false;
 return;
 }
+const wantAllBranches = isAdminAllBranchesMode();
+const prevAllBranches = rawGetPush(PUSH_TOKEN_ALL_BRANCHES_KEY)=== 'true';
+const prevExtraUrls = readSavedExtraWorkerUrls();
 const explicitCurGrp = getExplicitActiveBranch();
 const savedGrp = normPushGrpRaw(rawGetPush(PUSH_TOKEN_GRP_KEY)|| '');
 const targetGrp = explicitCurGrp || savedGrp || getUserGroupForTokenBinding();
-const curApiUrl = getCloudUrlForGroup(targetGrp);
+const curApiUrl = wantAllBranches?(getCloudUrlForGroup('')|| getCloudUrlForGroup(targetGrp)):getCloudUrlForGroup(targetGrp);
 const savedApiUrl = rawGetPush(PUSH_TOKEN_API_KEY)|| '';
 const pageFile = getCurrentPmPageTargetUrl();
 const isFirstAutoBind = !hadInitialSavedToken;
 const tokenRotated = hadInitialSavedToken && freshToken !== savedToken;
-const branchChanged = Boolean(explicitCurGrp && savedGrp !== explicitCurGrp);
+const branchChanged = Boolean((explicitCurGrp && savedGrp !== explicitCurGrp)||(wantAllBranches !== prevAllBranches));
 const urlChanged = Boolean(curApiUrl && savedApiUrl !== curApiUrl);
 if(isFirstAutoBind || tokenRotated || branchChanged || urlChanged){
-const{data,apiUrl}= await postToGas(
-{
+const regPayload ={
 action:'pmPushRegister',
 token:freshToken,
 group:targetGrp,
-prevGroup:(savedGrp && savedGrp !== targetGrp)?savedGrp:'',
+prevGroup:(!wantAllBranches && savedGrp && savedGrp !== targetGrp)?savedGrp:'',
 pageUrl:pageFile
-},
-targetGrp,
-curApiUrl
+};
+if(wantAllBranches){
+regPayload.allBranches = true;
+regPayload.localNodeOnly = true;
+}
+const{data,apiUrl}= await postToGas(
+regPayload,
+wantAllBranches?'':targetGrp,
+curApiUrl,
+null,
+false,
+!wantAllBranches
 );
 if(isBackendResponseOk(data)){
 bgInitFailCount = 0;
@@ -1630,20 +1787,34 @@ safeLocalRemove(PUSH_MANUAL_LOGOUT_KEY);
 safeLocalSet(PUSH_TOKEN_KEY,freshToken);
 safeLocalSet(PUSH_TOKEN_GRP_KEY,targetGrp);
 safeLocalSet(PUSH_TOKEN_API_KEY,apiUrl);
+if(wantAllBranches){
+safeLocalSet(PUSH_TOKEN_ALL_BRANCHES_KEY,'true');
+await syncAdminExtraWorkerRegistrations(freshToken,apiUrl,pageFile);
+}else{
+safeLocalRemove(PUSH_TOKEN_ALL_BRANCHES_KEY);
+if(prevExtraUrls.length > 0){
+const toClean = prevExtraUrls.filter((u)=> u !== apiUrl && areDifferentGasDeployments(u,apiUrl));
+await unregisterExtraWorkerUrlsQuietly(tokenRotated?savedToken:freshToken,toClean);
+safeLocalRemove(PUSH_TOKEN_EXTRA_URLS_KEY);
+}
+}
 refreshCachedSnapshots();
 if(tokenRotated){
+if(prevExtraUrls.length > 0){
+await unregisterExtraWorkerUrlsQuietly(savedToken,prevExtraUrls);
+}
 const unregOldNodeOnly = Boolean(savedApiUrl && savedApiUrl !== apiUrl);
 await postToGas(
-{action:'pmPushUnregister',token:savedToken,group:savedGrp || targetGrp,localNodeOnly:unregOldNodeOnly},
+{action:'pmPushUnregister',token:savedToken,group:savedGrp || targetGrp,unregAllBranches:prevAllBranches,localNodeOnly:unregOldNodeOnly},
 savedGrp || targetGrp,
 savedApiUrl || apiUrl,
 null,
 false,
 !unregOldNodeOnly
 ).catch(()=>{});
-}else if(savedApiUrl && savedApiUrl !== apiUrl &&((branchChanged && savedGrp)|| areDifferentGasDeployments(savedApiUrl,apiUrl))){
+}else if(!wantAllBranches && savedApiUrl && savedApiUrl !== apiUrl &&((branchChanged && savedGrp)|| prevAllBranches || areDifferentGasDeployments(savedApiUrl,apiUrl))){
 await postToGas(
-{action:'pmPushUnregister',token:freshToken,group:savedGrp || targetGrp,localNodeOnly:true},
+{action:'pmPushUnregister',token:freshToken,group:savedGrp || targetGrp,unregAllBranches:prevAllBranches,localNodeOnly:true},
 savedGrp || targetGrp,
 savedApiUrl,
 null,
@@ -1659,6 +1830,9 @@ bgInitFailCount = Math.min(6,bgInitFailCount + 1);
 bgInitCooldownUntil = Date.now()+ calcMaintCooldownMs(bgInitFailCount);
 }
 }else{
+if(wantAllBranches){
+await syncAdminExtraWorkerRegistrations(freshToken,savedApiUrl || curApiUrl,pageFile);
+}
 bgInitFailCount = 0;
 bgInitCooldownUntil = 0;
 refreshCachedSnapshots();
@@ -1749,37 +1923,53 @@ FCM_TOKEN_TIMEOUT_MS,
 );
 }
 if(!token)throw new Error('ไม่ได้รับรหัส FCM Token จากระบบ');
+const wantAllBranches = isAdminAllBranchesMode();
+const prevAllBranches = rawGetPush(PUSH_TOKEN_ALL_BRANCHES_KEY)=== 'true';
+const prevExtraUrls = readSavedExtraWorkerUrls();
 const grp = getUserGroupForTokenBinding();
 const prevTok = rawGetPush(PUSH_TOKEN_KEY)|| '';
 const prevGrp = normPushGrpRaw(rawGetPush(PUSH_TOKEN_GRP_KEY)|| '');
 const prevShardUrl = rawGetPush(PUSH_TOKEN_API_KEY)|| '';
 const pageFile = getCurrentPmPageTargetUrl();
-const{data:regRes,apiUrl:boundApiUrl}= await postToGas(
-{
+const primaryUrl = wantAllBranches?(getCloudUrlForGroup('')|| getCloudUrlForGroup(grp)):getCloudUrlForGroup(grp);
+const regPayload ={
 action:'pmPushRegister',
 token,
 group:grp,
-prevGroup:(prevGrp && prevGrp !== grp)?prevGrp:'',
+prevGroup:(!wantAllBranches && prevGrp && prevGrp !== grp)?prevGrp:'',
 pageUrl:pageFile
-},
-grp
+};
+if(wantAllBranches){
+regPayload.allBranches = true;
+regPayload.localNodeOnly = true;
+}
+const{data:regRes,apiUrl:boundApiUrl}= await postToGas(
+regPayload,
+wantAllBranches?'':grp,
+primaryUrl,
+null,
+false,
+!wantAllBranches
 );
 if(!isBackendResponseOk(regRes)){
 throw new Error(extractBackendError(regRes,'บันทึก Token หลังบ้านไม่สำเร็จ'));
 }
 if(prevTok && prevTok !== token){
+if(prevExtraUrls.length > 0){
+await unregisterExtraWorkerUrlsQuietly(prevTok,prevExtraUrls);
+}
 const unregOldOnly = Boolean(prevShardUrl && prevShardUrl !== boundApiUrl);
 await postToGas(
-{action:'pmPushUnregister',token:prevTok,group:prevGrp || grp,localNodeOnly:unregOldOnly},
+{action:'pmPushUnregister',token:prevTok,group:prevGrp || grp,unregAllBranches:prevAllBranches,localNodeOnly:unregOldOnly},
 prevGrp || grp,
 prevShardUrl || boundApiUrl,
 null,
 false,
 !unregOldOnly
 ).catch(()=>{});
-}else if(prevShardUrl && prevShardUrl !== boundApiUrl &&((prevGrp && prevGrp !== grp)|| areDifferentGasDeployments(prevShardUrl,boundApiUrl))){
+}else if(!wantAllBranches && prevShardUrl && prevShardUrl !== boundApiUrl &&((prevGrp && prevGrp !== grp)|| prevAllBranches || areDifferentGasDeployments(prevShardUrl,boundApiUrl))){
 await postToGas(
-{action:'pmPushUnregister',token,group:prevGrp || grp,localNodeOnly:true},
+{action:'pmPushUnregister',token,group:prevGrp || grp,unregAllBranches:prevAllBranches,localNodeOnly:true},
 prevGrp || grp,
 prevShardUrl,
 null,
@@ -1792,12 +1982,34 @@ safeLocalRemove(PUSH_MANUAL_LOGOUT_KEY);
 safeLocalSet(PUSH_TOKEN_KEY,token);
 safeLocalSet(PUSH_TOKEN_GRP_KEY,grp);
 safeLocalSet(PUSH_TOKEN_API_KEY,boundApiUrl);
+if(wantAllBranches){
+safeLocalSet(PUSH_TOKEN_ALL_BRANCHES_KEY,'true');
+await syncAdminExtraWorkerRegistrations(token,boundApiUrl,pageFile);
+}else{
+safeLocalRemove(PUSH_TOKEN_ALL_BRANCHES_KEY);
+if(prevExtraUrls.length > 0){
+const toClean = prevExtraUrls.filter((u)=> u !== boundApiUrl && areDifferentGasDeployments(u,boundApiUrl));
+await unregisterExtraWorkerUrlsQuietly(token,toClean);
+safeLocalRemove(PUSH_TOKEN_EXTRA_URLS_KEY);
+}
+}
 bgSessionInitStarted = true;
 refreshCachedSnapshots();
 await syncStrippedScheduleToBackend(true,true);
-const{data:testRes}= await postToGas({action:'pmPushTest',token,group:grp,pageUrl:pageFile},grp,boundApiUrl);
+const testPayload ={action:'pmPushTest',token,group:grp,pageUrl:pageFile};
+if(wantAllBranches){
+testPayload.allBranches = true;
+testPayload.localNodeOnly = true;
+}
+const{data:testRes}= await postToGas(testPayload,wantAllBranches?'':grp,boundApiUrl,null,false,!wantAllBranches);
 if(isBackendResponseOk(testRes)){
-notifyMsg('✅ เปิดแจ้งเตือนแม้ปิดแอปสำเร็จ! (ส่งแจ้งเตือนทดสอบเข้าเครื่องแล้ว)');
+if((testRes && testRes.cronTriggerReady === false)||(regRes && regRes.cronTriggerReady === false)){
+notifyMsg('⚠️ ผูกเครื่องสำเร็จ (ใบงานรับแจ้งเตือนได้แล้ว) แต่ยังไม่ได้เปิดนาฬิกาปลุกแผน PM บน Apps Script — กรุณากด Run ฟังก์ชัน setupPmPushTrigger ใน Apps Script 1 ครั้ง');
+}else{
+notifyMsg(wantAllBranches
+?'✅ เปิดแจ้งเตือนแม้ปิดแอปครบทุกสาขาสำเร็จ! (ส่งแจ้งเตือนทดสอบเข้าเครื่องแล้ว)'
+:'✅ เปิดแจ้งเตือนแม้ปิดแอปสำเร็จ! (ส่งแจ้งเตือนทดสอบเข้าเครื่องแล้ว)');
+}
 }else{
 notifyMsg('⚠️ ผูกเครื่องแล้ว แต่ส่งทดสอบไม่ผ่าน: ' + extractBackendError(testRes,'ตรวจสอบ FIREBASE_SERVICE_ACCOUNT_JSON ใน Apps Script'));
 }
@@ -1878,7 +2090,10 @@ return;
 let targetText = isHeader?'📲 แจ้งเตือนปิดแอป':'📲 เปิดแจ้งเตือน (แม้ปิดแอป)';
 let targetCls = `bg-amber-400 hover:bg-amber-300 text-slate-950 ${padCls}`;
 if(savedToken && granted){
-targetText = isHeader?'📲 แจ้งเตือน: เปิด':'📲 แจ้งเตือนปิดแอป: เปิดแล้ว';
+const boundAll = isAdminAllBranchesMode()&& rawGetPush(PUSH_TOKEN_ALL_BRANCHES_KEY)=== 'true';
+targetText = isHeader
+?(boundAll?'📲 แจ้งเตือน: เปิด (ทุกสาขา)':'📲 แจ้งเตือน: เปิด')
+:(boundAll?'📲 แจ้งเตือนปิดแอป: เปิดครบทุกสาขา':'📲 แจ้งเตือนปิดแอป: เปิดแล้ว');
 targetCls = `bg-emerald-500/95 hover:bg-emerald-600 text-white border border-emerald-200/60 ${padCls}`;
 }else if(permState === 'denied'){
 targetText = isHeader?'🚫 แจ้งเตือนถูกบล็อก':'🚫 แจ้งเตือนถูกบล็อก (แตะดูวิธีแก้)';
@@ -2008,7 +2223,16 @@ unregisterAndClearLocalToken(lastActiveAuthSnapshot,false,snapBeforeClear);
 }
 });
 window.addEventListener('message',(e)=>{
-if(e?.data?.type === 'PM_PLANS_SYNC')scheduleDebouncedPushSync();
+if(!e || e.data?.type !== 'PM_PLANS_SYNC')return;
+const myOrigin = String(window.location?.origin || '');
+if(myOrigin && myOrigin !== 'null' && e.origin !== myOrigin)return;
+const leftIframeWin = document.getElementById('leftBrowserIframe')?.contentWindow || null;
+const isTrustedSource =(e.source === window)||
+(window.parent && window.parent !== window && e.source === window.parent)||
+Boolean(leftIframeWin && e.source === leftIframeWin);
+if(!isTrustedSource)return;
+if(e.data.pushCloudFromIframe)syncStrippedScheduleToBackend(true,false);
+else scheduleDebouncedPushSync();
 });
 window.addEventListener('online',()=>{
 if(isEmbeddedFrame)return;
@@ -2124,18 +2348,23 @@ scheduleDebouncedPushSync(false,1200,true,false);
 const activeTok = rawGetPush(PUSH_TOKEN_KEY);
 const savedGrp = normPushGrpRaw(rawGetPush(PUSH_TOKEN_GRP_KEY)|| '');
 const savedApiUrl = rawGetPush(PUSH_TOKEN_API_KEY)|| '';
+const savedAllBranches = rawGetPush(PUSH_TOKEN_ALL_BRANCHES_KEY)=== 'true';
+const wantAllBranches = isAdminAllBranchesMode();
 const explicitCurGrp = getExplicitActiveBranch();
 const notifGranted =('Notification' in window)&& Notification.permission === 'granted';
 if(notifGranted && navigator.onLine !== false){
 if(!bgSessionInitStarted){
 initExistingBoundPushSession();
-}else if(activeTok && explicitCurGrp && savedGrp !== explicitCurGrp){
-rebindTokenToNewBranch(activeTok,savedGrp,explicitCurGrp,false);
+}else if(activeTok && wantAllBranches !== savedAllBranches){
+const nextTargetGrp = explicitCurGrp || savedGrp || getUserGroupForTokenBinding();
+rebindTokenToNewBranch(activeTok,savedGrp,nextTargetGrp,true,wantAllBranches);
+}else if(activeTok && !wantAllBranches && explicitCurGrp && savedGrp !== explicitCurGrp){
+rebindTokenToNewBranch(activeTok,savedGrp,explicitCurGrp,false,false);
 }else if(activeTok){
-const targetGrp = explicitCurGrp || savedGrp;
-const curShardUrl = targetGrp?getCloudUrlForGroup(targetGrp):'';
+const targetGrp = explicitCurGrp || savedGrp || getUserGroupForTokenBinding();
+const curShardUrl = wantAllBranches?(getCloudUrlForGroup('')|| getCloudUrlForGroup(targetGrp)):(targetGrp?getCloudUrlForGroup(targetGrp):'');
 if(targetGrp && curShardUrl && savedApiUrl && savedApiUrl !== curShardUrl){
-rebindTokenToNewBranch(activeTok,targetGrp,targetGrp,true);
+rebindTokenToNewBranch(activeTok,targetGrp,targetGrp,true,wantAllBranches);
 }
 }
 }

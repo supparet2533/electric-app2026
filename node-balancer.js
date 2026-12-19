@@ -1497,9 +1497,11 @@ if(ping.ok){
 const latTone =(!ping.pushReady || ping.latencyMs > 2500)?'bg-amber-50 border-amber-300 text-amber-900':'bg-emerald-50 border-emerald-300 text-emerald-900';
 const pushTxt = ping.pushReady
 ?'Push พร้อม'
+:(ping.pushModuleLoaded === false
+?'ยังไม่ได้วางไฟล์ PushAlerts.gs'
 :(ping.serviceAccountValid && ping.cronTriggerReady === false
 ?'รอตั้ง Trigger 5 นาที'
-:'ยังไม่ตั้งคีย์ FCM/VAPID');
+:'ยังไม่ตั้งคีย์ FCM/VAPID'));
 badgeHtml = `<span class="text-[10px] font-bold ${latTone} border px-2 py-0.5 rounded-md tabular-nums">ออนไลน์ ${ping.latencyMs} ms · ${pushTxt}</span>`;
 }else{
 badgeHtml = `<span class="text-[10px] font-bold bg-rose-50 border border-rose-300 text-rose-900 px-2 py-0.5 rounded-md">${escHtml(ping.error || 'เชื่อมต่อไม่สำเร็จ')}</span>`;
@@ -1585,12 +1587,14 @@ const isVerified = Boolean(json &&(json.status === 'success' || json.ok || json.
 const isLegacyAuthGated = Boolean(!isVerified && json && json.unauthorized === true);
 const ok = isVerified || isLegacyAuthGated;
 const pushReady = Boolean(isVerified &&(json.pushReady ||(json.vapidPublicKey && String(json.vapidPublicKey).length > 20)));
+const pushModuleLoaded = isVerified && typeof json.pushModuleLoaded === 'boolean'?json.pushModuleLoaded:true;
 const serviceAccountValid = Boolean(isVerified &&(json.serviceAccountValid || pushReady));
 const cronTriggerReady = isVerified && typeof json.cronTriggerReady === 'boolean'?json.cronTriggerReady:true;
 nodeHealthPingCache[key]={
 ok,
 latencyMs,
 pushReady,
+pushModuleLoaded,
 serviceAccountValid,
 cronTriggerReady,
 error:isVerified?'':(isLegacyAuthGated?'รออัปเดต Code.gs v279':'สคริปต์รุ่นเก่า')

@@ -5847,16 +5847,16 @@ if(!authUser || !authToken)return;
 const targetGrp = normTechGrp(branchGroup || 'กฟส.บึง')|| 'กฟส.บึง';
 const apiUrl = buildAuthedTechRequestUrl(targetGrp,false);
 if(!apiUrl)return;
-const titleText = jobType === 'fault'
+const jobLabel = jobType === 'fault'
 ?`วงจร ${item.circuit || '-'} สถานี${item.station || '-'}`
 :`งานที่ ${item.jobNo || '-'} (${item.issueType || 'ไฟขัดข้อง'})`;
+const closedTitle = jobType === 'fault'
+?`✅ จ่ายไฟคืนงานเหตุสถานี TR/TL แล้ว (${targetGrp})`
+:`✅ ปิดงานแก้ไขไฟขัดข้องแล้ว (${targetGrp})`;
 const locText = jobType === 'fault'
 ?String(item.zone || item.cause || '').trim()
 :`${item.area || ''} ${item.address || ''}`.trim();
-await fetch(apiUrl,{
-method:'POST',
-headers:{'Content-Type':'text/plain;charset=utf-8'},
-body:JSON.stringify({
+const bodyStr = JSON.stringify({
 action:'notifyJobClosedPush',
 authUser,
 authToken,
@@ -5864,14 +5864,28 @@ group:targetGrp,
 branchGroup:targetGrp,
 jobId:String(key || ''),
 jobType,
-title:titleText,
+title:closedTitle,
+jobLabel,
 locationText:locText,
 inspector:rep?.inspector || authUser,
 finishTime:rep?.finishTime || '',
 slaMinutes:Number(slaMinutes || 0),
 realCause:rep?.realCause || ''
-})
 });
+const reqOpts ={
+method:'POST',
+headers:{'Content-Type':'text/plain;charset=utf-8'},
+body:bodyStr,
+keepalive:bodyStr.length < 60000
+};
+const res = await fetch(apiUrl,reqOpts);
+const resData = await res.json().catch(()=> null);
+if(resData && handleCloudNodeRoutingSignals(resData,targetGrp)=== 'wrongNode' && resData.targetApiUrl){
+const retryUrl = String(resData.targetApiUrl).trim();
+if(retryUrl && retryUrl !== apiUrl && /^https:\/\/(?:script\.google\.com\/(?:a\/macros\/[^/]+\/|macros\/)s\/[a-zA-Z0-9_-]{20,}|[a-z0-9-]+(?:\.[a-z0-9-]+)*\.workers\.dev(?:\/|$))/i.test(retryUrl)){
+await fetch(retryUrl,reqOpts);
+}
+}
 }catch(e){}
 }
 function readActiveBranchHandoverLogs(){
