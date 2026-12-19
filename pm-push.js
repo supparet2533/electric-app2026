@@ -26,6 +26,8 @@ const PM_LOC_PREFIX = '__PM_SCHEDULE__';
 const PM_SYNC_CHANNEL = 'pea_pm_live_sync_v1';
 const MAX_PUSH_SCHEDULE_ITEMS = 55;
 const MAX_PUSH_JSON_BYTES = 7500;
+const MAX_OVERDUE_PUSH_DAYS = 60;
+const MAX_DONE_IDS_SYNC = 50;
 const SW_READY_TIMEOUT_MS = 10000;
 const FCM_TOKEN_TIMEOUT_MS = 15000;
 const SCRIPT_LOAD_TIMEOUT_MS = 15000;
@@ -91,6 +93,8 @@ let isSyncInFlight = false;
 let pendingSyncAfterFlight = false;
 let pendingSyncForce = false;
 let pendingSyncAllowEmbedded = false;
+let pendingExplicitGroupsSet = new Set();
+let pendingFollowUpDeferred = null;
 let deferredSyncDuringSim = false;
 let isEnablingPush = false;
 let isRebindingBranch = false;
@@ -197,12 +201,13 @@ h1 = Math.imul(h1 ^(h1 >>> 16),2246822507)^ Math.imul(h2 ^(h2 >>> 13),3266489909
 h2 = Math.imul(h2 ^(h2 >>> 16),2246822507)^ Math.imul(h1 ^(h1 >>> 13),3266489909);
 return(4294967296 *(2097151 & h2)+(h1 >>> 0)).toString(36);
 }
-function buildCompactScheduleSig(grp,todayDays,apiUrl,strippedArr){
+function buildCompactScheduleSig(grp,todayDays,apiUrl,strippedArr,doneIdsArr =[]){
 const jsonStr = JSON.stringify(strippedArr ||[]);
+const doneStr = Array.isArray(doneIdsArr)&& doneIdsArr.length > 0?doneIdsArr.join(','):'';
 const hA = cyrb53Hash(jsonStr,0);
-const hB = cyrb53Hash(jsonStr,7);
+const hB = cyrb53Hash(jsonStr + '|' + doneStr,7);
 const uHash = cyrb53Hash(String(apiUrl || '').split('?')[0],3);
-return `${grp}|${todayDays}|${uHash}|${strippedArr.length}:${jsonStr.length}:${hA}${hB}`;
+return `v307|${grp}|${todayDays}|${uHash}|${strippedArr.length}:${doneIdsArr.length}:${jsonStr.length}:${hA}${hB}`;
 }
 function isBackendResponseOk(data){
 if(!data || typeof data !== 'object')return false;
@@ -215,11 +220,11 @@ return String(data?.error || data?.message || data?.detail || fallbackMsg || '�
 function normPushGrpRaw(raw){
 if(typeof window.normalizePeaGroupName === 'function'){
 const norm = window.normalizePeaGroupName(raw)|| '';
-if(!norm || norm.toLowerCase()=== 'admin' || norm.toUpperCase()=== 'ALL' || norm === '__ADMIN_ALL__')return '';
+if(!norm || norm.toLowerCase()=== 'admin' || norm.toUpperCase()=== 'ALL' || norm === '__ALL__' || norm === '__ADMIN_ALL__')return '';
 return norm;
 }
 let g = String(raw || '').replace(/[\r\n\t]+/g,' ').trim().replace(/\s+/g,' ');
-if(!g || g.toLowerCase()=== 'admin' || g.toUpperCase()=== 'ALL' || g === '__ADMIN_ALL__')return '';
+if(!g || g.toLowerCase()=== 'admin' || g.toUpperCase()=== 'ALL' || g === '__ALL__' || g === '__ADMIN_ALL__')return '';
 if(/[()[\]{}<>\\\/]/.test(g)|| /^\d+$/.test(g))return '';
 g = g.replace(/^(กฟ[ก-ฮ]{1,2})\.\s+/,'$1.')
 .replace(/^(กฟ[สฟจตอยภผกนฉ])\s+/,'$1.')
@@ -236,18 +241,22 @@ function isViewerOnly(){
 if(typeof window.isViewerRole === 'function')return Boolean(window.isViewerRole());
 return String(rawGetPush('elec_app_current_role')|| '').trim()=== 'viewer';
 }
+function isAdminRolePush(){
+if(typeof window.isCurrentUserAdmin === 'function')return Boolean(window.isCurrentUserAdmin());
+return String(rawGetPush('elec_app_current_role')|| '').trim()=== 'admin';
+}
 function isAdminAllBranchesMode(){
 const rawStored = String(rawGetPush('elec_app_current_group')|| '').trim();
 const explicitGrp = normPushGrpRaw(rawStored);
-return typeof window.isCurrentUserAdmin === 'function' && window.isCurrentUserAdmin()&& !explicitGrp;
+return isAdminRolePush()&& !explicitGrp;
 }
 function getExplicitActiveBranch(){
 if(isAdminAllBranchesMode())return '';
 const rawStored = String(rawGetPush('elec_app_current_group')|| '').trim();
 const normStored = normPushGrpRaw(rawStored);
 if(normStored)return normStored;
-if(/^(all|admin|__admin_all__)$/i.test(rawStored))return '';
-if(typeof window.isCurrentUserAdmin === 'function' && window.isCurrentUserAdmin())return '';
+if(/^(all|admin|__all__|__admin_all__)$/i.test(rawStored))return '';
+if(isAdminRolePush())return '';
 const fnGrp = typeof window.getCurrentUserGroup === 'function'?window.getCurrentUserGroup():'';
 return normPushGrpRaw(fnGrp);
 }
@@ -284,6 +293,15 @@ if(!candidate && typeof Core?.getWorkerUrlForGroupFromCache === 'function'){
 const w = String(Core.getWorkerUrlForGroupFromCache(cleanGrp)|| '').trim();
 if(w)candidate = w;
 }
+if(!candidate && typeof Core?.resolveGroupApiUrl === 'function'){
+const r = String(Core.resolveGroupApiUrl(cleanGrp)|| '').trim();
+if(r)candidate = r;
+}
+if(!candidate){
+const boundGrp = normPushGrpRaw(rawGetPush(PUSH_TOKEN_GRP_KEY)|| '');
+const boundUrl = String(rawGetPush(PUSH_TOKEN_API_KEY)|| '').trim();
+if(boundUrl && cleanGrp === boundGrp)candidate = boundUrl;
+}
 }
 if(!candidate){
 candidate = String(
@@ -292,6 +310,8 @@ rawGetPush('elec_pm_last_api_url_v1')||
 rawGetPush('elec_cloud_user_api_url')||
 rawGetPush('elec_cloud_api_url')||
 window.CLOUD_API_URL ||
+window.PEA_FALLBACK_CLOUD_API_URL ||
+window.PEA_SMART_GRID_CONFIG?.fallbackCloudApiUrl ||
 ''
 ).trim();
 }
@@ -363,7 +383,9 @@ headers:{'Content-Type':'text/plain;charset=utf-8'},
 body:bodyStr
 };
 if(controller)fetchOpts.signal = controller.signal;
-if(useUnloadBeacon && bodyStr.length < 60000)fetchOpts.keepalive = true;
+if((useUnloadBeacon || payload?.action === 'pmPushSyncSchedule')&& utf8ByteLength(bodyStr)< 60000){
+fetchOpts.keepalive = true;
+}
 const res = await fetch(apiUrl,fetchOpts);
 data = await res.json().catch(()=> null);
 if(!data)throw new Error(`เซิร์ฟเวอร์ตอบกลับผิดรูปแบบ (HTTP ${res.status})`);
@@ -905,6 +927,7 @@ inspected.shardPlans.forEach(ingestPlan);
 return Array.from(byId.values()).map((x)=> x.item);
 }
 function calcAlertPriorityScore(item,todayDays){
+if(!item || item.alertMode === 'off')return null;
 const evDays = ymdToEpochDays(item.date);
 if(evDays === null)return null;
 const daysUntilEvent = evDays - todayDays;
@@ -932,10 +955,19 @@ minCustomFutureOffset = diff;
 }
 });
 }
+if(daysUntilEvent < 0){
+if(daysUntilEvent >= -MAX_OVERDUE_PUSH_DAYS){
+return 1 + Math.min(0.6,Math.abs(daysUntilEvent)* 0.01);
+}
+if(hasCustomToday)return 0;
+if(minCustomFutureOffset !== null)return 10 + minCustomFutureOffset;
+return null;
+}
+if(daysUntilEvent === 0){
+return 0;
+}
 if(item.alertMode === 'custom_only' && !hasTimeOnlyCustom){
 if(!hasCustomToday && minCustomFutureOffset === null)return null;
-}else if(daysUntilEvent < 0 && !hasCustomToday && minCustomFutureOffset === null){
-return null;
 }
 const usesEventWindow =(item.alertMode !== 'custom_only' && item.alertMode !== 'off')|| hasTimeOnlyCustom;
 const windowStartOffset = usesEventWindow?(daysUntilEvent - notifyBefore):null;
@@ -953,6 +985,46 @@ if(usesEventWindow && daysUntilEvent >= 0){
 return 10 + daysUntilEvent;
 }
 return null;
+}
+function collectClosedOrDeletedIdsForGroup(targetGrp,rawPlans,pmTombstones,scadaPins = null,delPinsMap = null){
+const entries =[];
+const seen = new Set();
+if(Array.isArray(rawPlans)){
+rawPlans.forEach((p)=>{
+if(!p || !p.id)return;
+if(!p.pmDeleted && !p.deleted && p.status !== 'done')return;
+if(extractItemOwnerGroup(p)!== targetGrp)return;
+const id = String(p.id).trim();
+if(!id || seen.has(id))return;
+seen.add(id);
+entries.push({id,ms:parsePushDateMs(p.updatedAt || p.completedAt || p.createdAt)});
+});
+}
+if(Array.isArray(scadaPins)){
+const Core = window.PeaCore;
+const cleanDelMap =(delPinsMap && typeof delPinsMap === 'object')?delPinsMap:{};
+scadaPins.forEach((p)=>{
+if(!p || !p.id)return;
+const delIso = cleanDelMap[p.id]|| Core?.ramIndex?.delPinsObj?.[p.id];
+const isPinClosedOrDeleted = Boolean(delIso || p.deleted || p.pmDeleted || p.status === 'done' || p.dueDone || p.dueCompleted);
+if(!isPinClosedOrDeleted)return;
+if(getPinOwnerGroup(p)!== targetGrp)return;
+const dueId = 'scada_due_' + String(p.id).trim();
+if(seen.has(dueId))return;
+seen.add(dueId);
+entries.push({id:dueId,ms:parsePushDateMs(delIso || p.updatedAt)});
+});
+}
+if(pmTombstones instanceof Map){
+pmTombstones.forEach((ms,rawId)=>{
+const id = String(rawId || '').trim();
+if(!id || seen.has(id))return;
+seen.add(id);
+entries.push({id,ms:Number(ms)|| 0});
+});
+}
+entries.sort((a,b)=>(b.ms - a.ms)|| a.id.localeCompare(b.id));
+return entries.slice(0,MAX_DONE_IDS_SYNC).map((e)=> e.id).sort();
 }
 function buildStrippedScheduleForGroup(targetGrp,rawPlans,scadaPins,delPinsMap,pmTombstones,includeScadaDue,todayDays){
 const byId = new Map();
@@ -977,7 +1049,9 @@ const cTimes = Array.isArray(p.customAlertTimes)
 ?Array.from(new Set(p.customAlertTimes.map(normalizeCustomAlertTimeStr).filter(Boolean))).slice(0,10)
 :[];
 const mode = p.alertMode ||(cTimes.length > 0?'both':'standard');
-if(mode === 'off' ||(mode === 'custom_only' && cTimes.length === 0))return;
+const evDays = ymdToEpochDays(isoDate);
+const daysUntilEv = evDays !== null?(evDays - todayDays):99999;
+if(mode === 'off' ||(mode === 'custom_only' && cTimes.length === 0 &&(daysUntilEv > 0 || daysUntilEv < -MAX_OVERDUE_PUSH_DAYS)))return;
 const entry ={
 id:strId,
 date:isoDate,
@@ -1047,7 +1121,14 @@ syncStrippedScheduleToBackend(false,false);
 }
 },baseDelay + jitter);
 }
-async function syncStrippedScheduleToBackend(force = false,allowEmbedded = false){
+async function syncStrippedScheduleToBackend(force = false,allowEmbedded = false,explicitGroupsOpt = null){
+if(explicitGroupsOpt){
+const gList = Array.isArray(explicitGroupsOpt)?explicitGroupsOpt:Array.from(explicitGroupsOpt);
+gList.forEach((g)=>{
+const cg = normPushGrpRaw(g);
+if(cg)pendingExplicitGroupsSet.add(cg);
+});
+}
 if((isEmbeddedFrame && !allowEmbedded)|| navigator.onLine === false)return;
 if(rawGetPush('elec_app_logged_in')!== 'true' || isViewerOnly())return;
 if(window.PeaCore?.simSandbox?.active){
@@ -1058,6 +1139,14 @@ if(isSyncInFlight){
 pendingSyncAfterFlight = true;
 if(force)pendingSyncForce = true;
 if(allowEmbedded)pendingSyncAllowEmbedded = true;
+if(force){
+if(!pendingFollowUpDeferred){
+let resolveFn = null;
+const promise = new Promise((res)=>{resolveFn = res;});
+pendingFollowUpDeferred ={promise,resolve:resolveFn};
+}
+return pendingFollowUpDeferred.promise;
+}
 return;
 }
 if(!acquireSyncLease(Boolean(force))){
@@ -1066,17 +1155,32 @@ scheduleDebouncedPushSync(false,2500 + Math.floor(Math.random()* 600),false,allo
 }
 return;
 }
+if(syncDebounceTimer){
+clearTimeout(syncDebounceTimer);
+syncDebounceTimer = null;
+}
+if(pendingSyncForce){
+force = true;
+pendingSyncForce = false;
+}
+if(pendingSyncAllowEmbedded){
+allowEmbedded = true;
+pendingSyncAllowEmbedded = false;
+}
 if(syncRetryTimer){
 clearTimeout(syncRetryTimer);
 syncRetryTimer = null;
 }
 isSyncInFlight = true;
+const explicitTouchedGroups = new Set(pendingExplicitGroupsSet);
+pendingExplicitGroupsSet.clear();
 let anyShardFailed = false;
 try{
 if(window.PeaIdbStore?.ready){
 try{await window.PeaIdbStore.ready;}catch(e){}
 }
 if(window.PeaIdbStore?.isHydrating?.()|| window.PeaCore?.simSandbox?.active){
+explicitTouchedGroups.forEach((g)=> pendingExplicitGroupsSet.add(g));
 if(window.PeaCore?.simSandbox?.active)deferredSyncDuringSim = true;
 else pendingSyncAfterFlight = true;
 return;
@@ -1112,15 +1216,22 @@ const adminGlobal = isAdminAllBranchesMode();
 const boundGrp = getUserGroupForTokenBinding();
 if(adminGlobal){
 targetGroups.add(boundGrp);
+explicitTouchedGroups.forEach((g)=>{if(g)targetGroups.add(g);});
 rawPlans.forEach((p)=>{
-if(p && p.id && !p.pmDeleted && !p.deleted && p.status !== 'done'){
-targetGroups.add(extractItemOwnerGroup(p));
+if(p && p.id){
+const pg = extractItemOwnerGroup(p);
+if(pg)targetGroups.add(pg);
 }
+});
+localGroupsWithRecords.forEach((g)=>{
+const cg = normPushGrpRaw(g);
+if(cg)targetGroups.add(cg);
 });
 if(includeScadaDue){
 scadaPins.forEach((p)=>{
-if(p?.id && p.dueDate && !p.deleted && !p.pmDeleted && p.status !== 'done'){
-targetGroups.add(getPinOwnerGroup(p));
+if(p?.id &&(p.dueDate || delPinsMap[p.id]|| p.deleted || p.pmDeleted || p.status === 'done' || p.dueDone || p.dueCompleted)){
+const pg = getPinOwnerGroup(p);
+if(pg)targetGroups.add(pg);
 }
 });
 }
@@ -1131,31 +1242,37 @@ if(cg)targetGroups.add(cg);
 }else{
 targetGroups.add(boundGrp);
 }
+const hasExplicitScope = explicitTouchedGroups.size > 0;
 for(const grp of targetGroups){
 if(navigator.onLine === false || window.PeaCore?.simSandbox?.active)break;
 const grpApiUrl = getCloudUrlForGroup(grp);
 if(!grpApiUrl)continue;
+const isExplicitlyTouched = explicitTouchedGroups.has(grp);
 const stripped = buildStrippedScheduleForGroup(grp,rawPlans,scadaPins,delPinsMap,pmTombstones,includeScadaDue,todayDays);
-const sig = buildCompactScheduleSig(grp,todayDays,grpApiUrl,stripped);
+const doneIds = collectClosedOrDeletedIdsForGroup(grp,rawPlans,pmTombstones,includeScadaDue?scadaPins:null,includeScadaDue?delPinsMap:null);
+const sig = buildCompactScheduleSig(grp,todayDays,grpApiUrl,stripped,doneIds);
 const latestSigMap = loadSyncedSigMap();
-const hasHydratedGroupPlanSource = inspectedShards.shardGroups.has(grp)|| localGroupsWithRecords.has(grp);
-if(!force && latestSigMap[grp]=== sig)continue;
-if(stripped.length === 0 && !hasHydratedGroupPlanSource && !latestSigMap[grp]){
+const hasHydratedGroupPlanSource = isExplicitlyTouched || inspectedShards.shardGroups.has(grp)|| localGroupsWithRecords.has(grp);
+const forceThisGroup = force &&(!hasExplicitScope || isExplicitlyTouched);
+if(!forceThisGroup && latestSigMap[grp]=== sig)continue;
+if(stripped.length === 0 && doneIds.length === 0 && !hasHydratedGroupPlanSource && !latestSigMap[grp]){
 continue;
 }
-if(adminGlobal && stripped.length === 0 && !latestSigMap[grp]&& grp !== boundGrp){
+if(adminGlobal && !isExplicitlyTouched && stripped.length === 0 && doneIds.length === 0 && !latestSigMap[grp]&& grp !== boundGrp){
 continue;
 }
 writeSyncLease();
 try{
+const syncPayload ={action:'pmPushSyncSchedule',group:grp,schedule:stripped};
+if(doneIds.length > 0)syncPayload.doneIds = doneIds;
 const{data,apiUrl:usedApiUrl}= await postToGas(
-{action:'pmPushSyncSchedule',group:grp,schedule:stripped},
+syncPayload,
 grp,
 grpApiUrl
 );
 if(isBackendResponseOk(data)){
 const finalSig =(usedApiUrl && usedApiUrl !== grpApiUrl)
-?buildCompactScheduleSig(grp,todayDays,usedApiUrl,stripped)
+?buildCompactScheduleSig(grp,todayDays,usedApiUrl,stripped,doneIds)
 :sig;
 saveSyncedSigForGroup(grp,finalSig);
 }else{
@@ -1174,12 +1291,34 @@ releaseSyncLease();
 if(pendingSyncAfterFlight){
 const nextForce = pendingSyncForce;
 const nextAllowEmb = pendingSyncAllowEmbedded;
+const followUpDef = pendingFollowUpDeferred;
 pendingSyncAfterFlight = false;
 pendingSyncForce = false;
 pendingSyncAllowEmbedded = false;
-scheduleDebouncedPushSync(nextForce,650,false,nextAllowEmb);
-}else if(anyShardFailed && navigator.onLine !== false){
+pendingFollowUpDeferred = null;
+if(nextForce){
+if(syncDebounceTimer){
+clearTimeout(syncDebounceTimer);
+syncDebounceTimer = null;
+}
+Promise.resolve(syncStrippedScheduleToBackend(true,nextAllowEmb))
+.catch(()=>{})
+.finally(()=>{
+if(followUpDef)followUpDef.resolve();
+});
+}else{
+if(followUpDef)followUpDef.resolve();
+scheduleDebouncedPushSync(false,650,false,nextAllowEmb);
+}
+}else{
+if(pendingFollowUpDeferred){
+const followUpDef = pendingFollowUpDeferred;
+pendingFollowUpDeferred = null;
+followUpDef.resolve();
+}
+if(anyShardFailed && navigator.onLine !== false){
 scheduleSyncBackoffRetry();
+}
 }
 }
 }
@@ -1900,7 +2039,12 @@ unregisterAndClearLocalToken(lastActiveAuthSnapshot,true,lastBoundTokenSnapshot)
 try{
 if('BroadcastChannel' in window && !isEmbeddedFrame){
 pmBc = new BroadcastChannel(PM_SYNC_CHANNEL);
-pmBc.onmessage =(e)=>{if(e?.data?.type === 'PM_PLANS_SYNC')scheduleDebouncedPushSync();};
+pmBc.onmessage =(e)=>{
+if(e?.data?.type === 'PM_PLANS_SYNC'){
+if(e.data.pushCloudFromIframe)syncStrippedScheduleToBackend(true,false);
+else scheduleDebouncedPushSync();
+}
+};
 }
 }catch(e){}
 try{
@@ -2007,15 +2151,15 @@ enableBackgroundPushAlerts,
 revokePeaBackgroundPushOnManualLogout:revokeBackgroundPushOnManualLogout,
 requestPmBrowserNotificationPermission:enableBackgroundPushAlerts,
 requestPmPushPermission:enableBackgroundPushAlerts,
-syncPmPushScheduleNow:()=>{
+syncPmPushScheduleNow:(touchedGroupsOpt = null)=>{
 if(isEmbeddedFrame && window.top && window.top !== window.self){
 try{
 if(typeof window.top.syncPmPushScheduleNow === 'function'){
-return window.top.syncPmPushScheduleNow();
+return window.top.syncPmPushScheduleNow(touchedGroupsOpt);
 }
 }catch(e){}
 }
-return syncStrippedScheduleToBackend(true,true);
+return syncStrippedScheduleToBackend(true,true,touchedGroupsOpt);
 },
 updatePmPushButtonUI:updatePushBtnUI,
 __peaPmPushTestHooks:{
@@ -2023,7 +2167,10 @@ mergePlansWithTechLocationsShards,
 inspectTechLocationsPmShards,
 computeTechLocationsPmFingerprint,
 didTechLocationsPmShardsChange,
+calcAlertPriorityScore,
+collectClosedOrDeletedIdsForGroup,
 buildStrippedScheduleForGroup,
+syncStrippedScheduleToBackend,
 isRecentExplicitManualLogout,
 isManualLogoutOwnedByAnotherTab,
 getClientTabId:()=> clientTabId

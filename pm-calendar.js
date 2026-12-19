@@ -16,6 +16,8 @@ const PM_LAST_ROLE_KEY = 'elec_pm_last_role_v1';
 const PM_LAST_API_URL_KEY = 'elec_pm_last_api_url_v1';
 const PM_HAS_SESSION_HISTORY_KEY = 'elec_pm_has_session_history_v1';
 const DEFAULT_STANDARD_ALERT_TIMES =['00:00','07:00'];
+const CLOSE_JOB_REMINDER_TIME = '21:00';
+const MAX_OVERDUE_ALERT_DAYS = 60;
 const MAX_TOMBSTONE_AGE_MS = 35 * 24 * 60 * 60 * 1000;
 const MAX_DONE_CLOUD_AGE_MS = 60 * 24 * 60 * 60 * 1000;
 const MAX_TOMBSTONE_SYNC_ITEMS = 150;
@@ -241,9 +243,13 @@ window.location.href = url;
 return null;
 }
 function normPmGrpRaw(raw){
-if(typeof window.normalizePeaGroupName === 'function')return window.normalizePeaGroupName(raw)|| '';
+if(typeof window.normalizePeaGroupName === 'function'){
+const norm = window.normalizePeaGroupName(raw)|| '';
+if(!norm || norm.toLowerCase()=== 'admin' || norm.toUpperCase()=== 'ALL' || norm === '__ALL__' || norm === '__ADMIN_ALL__')return '';
+return norm;
+}
 let g = String(raw || '').replace(/[\r\n\t]+/g,' ').trim().replace(/\s+/g,' ');
-if(!g || g.toLowerCase()=== 'admin' || g.toUpperCase()=== 'ALL' || g === '__ADMIN_ALL__')return '';
+if(!g || g.toLowerCase()=== 'admin' || g.toUpperCase()=== 'ALL' || g === '__ALL__' || g === '__ADMIN_ALL__')return '';
 if(/[()[\]{}<>\\\/]/.test(g)|| /^\d+$/.test(g))return '';
 g = g.replace(/^(กฟ[ก-ฮ]{1,2})\.\s+/,'$1.')
 .replace(/^(กฟ[สฟจตอยภผกนฉ])\s+/,'$1.')
@@ -559,10 +565,54 @@ const set = new Set();
 arr.forEach(t =>{const clean = normalizeTimeHHMM(t);if(clean)set.add(clean);});
 return Array.from(set).sort((a,b)=> timeHHMMToMinutes(a)- timeHHMMToMinutes(b));
 }
-function getPlanEffectiveAlertConfig(item){
+function getPlanEffectiveAlertConfig(item,refTodayIsoOpt = null){
 const customTimes = normalizeCustomTimesArray(item?.customAlertTimes ||[]);
 const rawMode = item?.alertMode ||(customTimes.length > 0?'both':'standard');
 if(rawMode === 'off')return{mode:'off',customTimes,allTimes:[],badgeLabel:'🔕 ปิดเตือน'};
+const isUnclosed = Boolean(item && item.status !== 'done' && item.date);
+const daysLeft = isUnclosed?calcDaysUntil(item.date,refTodayIsoOpt || getTodayIso()):99999;
+if(isUnclosed && daysLeft < -MAX_OVERDUE_ALERT_DAYS){
+return{
+mode:rawMode,
+customTimes,
+allTimes:[],
+badgeLabel:'⏸️ งานค้างเกิน 60 วัน (พักเตือนอัตโนมัติ)'
+};
+}
+if(isUnclosed && daysLeft < 0){
+return{
+mode:rawMode,
+customTimes,
+allTimes:[CLOSE_JOB_REMINDER_TIME],
+badgeLabel:'🕘 เตือนปิดงานค้าง 21:00 น.'
+};
+}
+if(isUnclosed && daysLeft === 0){
+if(rawMode === 'custom_only'){
+const dueCustomTimes = normalizeCustomTimesArray([...customTimes,CLOSE_JOB_REMINDER_TIME]);
+return{
+mode:'custom_only',
+customTimes,
+allTimes:dueCustomTimes,
+badgeLabel:customTimes.length > 0?`⏰ เตือน ${customTimes.join(', ')} (+ปิดงาน 21:00 น.)`:'🕘 เตือนปิดงาน 21:00 น.'
+};
+}
+if(rawMode === 'both'){
+const dueCombined = normalizeCustomTimesArray([...DEFAULT_STANDARD_ALERT_TIMES,...customTimes,CLOSE_JOB_REMINDER_TIME]);
+return{
+mode:'both',
+customTimes,
+allTimes:dueCombined,
+badgeLabel:customTimes.length > 0?`🔔 ปกติ + ⏰ ${customTimes.join(', ')} (+ปิดงาน 21:00 น.)`:'🔔 00:00, 07:00 + ปิดงาน 21:00 น.'
+};
+}
+return{
+mode:'standard',
+customTimes,
+allTimes:normalizeCustomTimesArray([...DEFAULT_STANDARD_ALERT_TIMES,CLOSE_JOB_REMINDER_TIME]),
+badgeLabel:'🔔 00:00, 07:00 + ปิดงาน 21:00 น.'
+};
+}
 if(rawMode === 'custom_only')return{mode:'custom_only',customTimes,allTimes:customTimes,badgeLabel:customTimes.length > 0?`⏰ เตือน ${customTimes.join(', ')} น.`:'🔕 ยังไม่ระบุเวลา'};
 if(rawMode === 'both'){
 const combined = normalizeCustomTimesArray([...DEFAULT_STANDARD_ALERT_TIMES,...customTimes]);
@@ -2088,6 +2138,16 @@ rawSet('elec_tech_locations_map',JSON.stringify(syncedLocMap));
 }finally{isSyncingPmInternal = false;}
 if(typeof refreshPmAllViews === 'function')refreshPmAllViews();
 checkAndTriggerScheduledPmAlerts(false);
+let immediatePushPromise = null;
+if(pushCloud){
+try{
+if(typeof window.syncPmPushScheduleNow === 'function'){
+immediatePushPromise = Promise.resolve(window.syncPmPushScheduleNow(targetGroups)).catch(()=>{});
+}else if(isEmbed && window.top && window.top !== window.self && typeof window.top.syncPmPushScheduleNow === 'function'){
+immediatePushPromise = Promise.resolve(window.top.syncPmPushScheduleNow(targetGroups)).catch(()=>{});
+}
+}catch(ePushImmediate){}
+}
 if(pushCloud && !isEmbed){
 const targetSeq = ++pendingPmSyncSeq;
 targetGroups.forEach(g => pendingTouchedGroupsSet.add(g));
@@ -2108,7 +2168,10 @@ fallbackCloudTimer = setTimeout(()=> runFallbackCheck(attempt + 1),5500);
 };
 const hasHostPushFn = typeof window.pushAllJobsToCloud === 'function' || typeof window.syncJobsWithFieldPage === 'function';
 if(isPmAdminGlobalScope()|| !hasHostPushFn){
-const directOk = await pushPmShardsDirectToGroups(targetGroups.length?targetGroups:Array.from(pendingTouchedGroupsSet),targetSeq);
+const[directOk]= await Promise.all([
+pushPmShardsDirectToGroups(targetGroups.length?targetGroups:Array.from(pendingTouchedGroupsSet),targetSeq),
+immediatePushPromise
+]);
 if(!directOk){
 fallbackCloudTimer = setTimeout(()=> runFallbackCheck(1),5500);
 }
@@ -2120,7 +2183,10 @@ window.pushAllJobsToCloud(true);
 window.syncJobsWithFieldPage();
 }
 fallbackCloudTimer = setTimeout(()=> runFallbackCheck(0),4200);
+if(immediatePushPromise)await immediatePushPromise;
+return;
 }
+if(immediatePushPromise)await immediatePushPromise;
 }
 function syncPmPlansFromLocationsMap(){
 if(isSyncingPmInternal)return false;
@@ -2198,7 +2264,7 @@ return getAllVisibleCalendarItems()
 .map(item =>{
 const daysLeft = calcDaysUntil(item.date,todayIso);
 const warnDays = Number(item.notifyDaysBefore??3);
-const alertLevel = daysLeft < 0?'overdue':(daysLeft === 0?'today':(daysLeft <= warnDays?'upcoming':null));
+const alertLevel = daysLeft < -MAX_OVERDUE_ALERT_DAYS?null:(daysLeft < 0?'overdue':(daysLeft === 0?'today':(daysLeft <= warnDays?'upcoming':null)));
 return alertLevel?{...item,daysLeft,alertLevel}:null;
 })
 .filter(Boolean)
@@ -2391,8 +2457,11 @@ lastRepeatAlertMinuteKey = curMinKey;lastActivePopupAckTokens = tokensToAck;last
 const isRepeatWave = !forceShow && !hasNewlyReachedSlot && shouldRepeatThisMinute;
 const sortedNew = normalizeCustomTimesArray(newlyFiredSlots),sortedUnacked = normalizeCustomTimesArray(allUnackedSlots);
 const topSlot = sortedNew[sortedNew.length - 1]|| sortedUnacked[sortedUnacked.length - 1]|| triggeredItems[0]?.latestSlot || '';
+const isCloseJobReminderRound = topSlot === CLOSE_JOB_REMINDER_TIME && triggeredItems.some(it => Number(it?.daysLeft)<= 0);
 const baseRoundTitle = topSlot === '00:00'?'🌙 แจ้งเตือนแผนงานบำรุงรักษารอบเที่ยงคืน (00.00 น.)'
-:(topSlot === '07:00'?'🌅 แจ้งเตือนแผนงานบำรุงรักษารอบเช้า (07.00 น.)':(topSlot?`⏰ แจ้งเตือนตามเวลาแผนงาน (${topSlot} น.)`:'🔔 แจ้งเตือนแผนงานบำรุงรักษา (PM)'));
+:(topSlot === '07:00'?'🌅 แจ้งเตือนแผนงานบำรุงรักษารอบเช้า (07.00 น.)'
+:(isCloseJobReminderRound?'🕘 แจ้งเตือนปิดงานประจำวัน/งานค้างที่เลยกำหนด (21.00 น.)'
+:(topSlot?`⏰ แจ้งเตือนตามเวลาแผนงาน (${topSlot} น.)`:'🔔 แจ้งเตือนแผนงานบำรุงรักษา (PM)')));
 const roundTitle = isRepeatWave?`🔁 [เตือนซ้ำ] ${baseRoundTitle}`:baseRoundTitle;
 playPmAlertChime(isRepeatWave);
 fireCornerSystemNotification(roundTitle,triggeredItems,`${todayIso}_${topSlot || 'pm'}`);
@@ -10579,6 +10648,11 @@ setInterval(()=>{rememberActiveAuthForLoggedOutAlerts();if(!document.hidden && i
 document.addEventListener('visibilitychange',triggerWakeScheduleCheck);
 window.addEventListener('focus',triggerWakeScheduleCheck);
 }
+window.__peaPmCalendarTestHooks ={
+getPlanEffectiveAlertConfig,
+getAlertCandidatesForToday,
+savePmPlansAndSync
+};
 if(document.readyState === 'loading')window.addEventListener('DOMContentLoaded',bootstrapPmCalendarModule);
 else bootstrapPmCalendarModule();
 })();

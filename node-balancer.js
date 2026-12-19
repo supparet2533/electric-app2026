@@ -1494,8 +1494,12 @@ const ping = nodeHealthPingCache[key];
 let badgeHtml = `<span class="text-[10px] font-semibold text-slate-500 bg-slate-100 border border-slate-200 px-2 py-0.5 rounded-md">ยังไม่ได้สแกน</span>`;
 if(ping){
 if(ping.ok){
-const latTone = ping.latencyMs > 2500?'bg-amber-50 border-amber-300 text-amber-900':'bg-emerald-50 border-emerald-300 text-emerald-900';
-const pushTxt = ping.pushReady?'Push พร้อม':'ยังไม่ตั้ง VAPID';
+const latTone =(!ping.pushReady || ping.latencyMs > 2500)?'bg-amber-50 border-amber-300 text-amber-900':'bg-emerald-50 border-emerald-300 text-emerald-900';
+const pushTxt = ping.pushReady
+?'Push พร้อม'
+:(ping.serviceAccountValid && ping.cronTriggerReady === false
+?'รอตั้ง Trigger 5 นาที'
+:'ยังไม่ตั้งคีย์ FCM/VAPID');
 badgeHtml = `<span class="text-[10px] font-bold ${latTone} border px-2 py-0.5 rounded-md tabular-nums">ออนไลน์ ${ping.latencyMs} ms · ${pushTxt}</span>`;
 }else{
 badgeHtml = `<span class="text-[10px] font-bold bg-rose-50 border border-rose-300 text-rose-900 px-2 py-0.5 rounded-md">${escHtml(ping.error || 'เชื่อมต่อไม่สำเร็จ')}</span>`;
@@ -1581,10 +1585,14 @@ const isVerified = Boolean(json &&(json.status === 'success' || json.ok || json.
 const isLegacyAuthGated = Boolean(!isVerified && json && json.unauthorized === true);
 const ok = isVerified || isLegacyAuthGated;
 const pushReady = Boolean(isVerified &&(json.pushReady ||(json.vapidPublicKey && String(json.vapidPublicKey).length > 20)));
+const serviceAccountValid = Boolean(isVerified &&(json.serviceAccountValid || pushReady));
+const cronTriggerReady = isVerified && typeof json.cronTriggerReady === 'boolean'?json.cronTriggerReady:true;
 nodeHealthPingCache[key]={
 ok,
 latencyMs,
 pushReady,
+serviceAccountValid,
+cronTriggerReady,
 error:isVerified?'':(isLegacyAuthGated?'รออัปเดต Code.gs v279':'สคริปต์รุ่นเก่า')
 };
 }catch(err){
