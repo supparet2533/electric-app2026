@@ -13,6 +13,7 @@ const PUSH_TOKEN_KEY = 'elec_pm_fcm_token_v1';
 const PUSH_TOKEN_GRP_KEY = 'elec_pm_fcm_group_v1';
 const PUSH_TOKEN_API_KEY = 'elec_pm_fcm_api_url_v1';
 const PUSH_CONNECTING_KEY = 'elec_pm_fcm_connecting_ts_v1';
+const PUSH_MANUAL_LOGOUT_KEY = 'elec_pm_fcm_manual_logout_ts_v1';
 const PENDING_UNREG_KEY = 'elec_pm_fcm_pending_unreg_v1';
 const PENDING_OPEN_PM_SESSION_KEY = 'elec_pm_pending_open_after_login_v1';
 const SYNC_LEASE_KEY = 'elec_pm_push_sync_lease_v1';
@@ -20,6 +21,8 @@ const SAVED_SCHED_SIG_LEGACY_KEY = 'elec_pm_push_sched_sig_v1';
 const SAVED_SCHED_SIG_MAP_KEY = 'elec_pm_push_sched_sig_map_v2';
 const PM_STORAGE_KEY = 'elec_pm_calendar_plans_v1';
 const PM_TOMBSTONES_KEY = 'elec_pm_tombstones_v1';
+const TECH_LOCATIONS_KEY = 'elec_tech_locations_map';
+const PM_LOC_PREFIX = '__PM_SCHEDULE__';
 const PM_SYNC_CHANNEL = 'pea_pm_live_sync_v1';
 const MAX_PUSH_SCHEDULE_ITEMS = 55;
 const MAX_PUSH_JSON_BYTES = 7500;
@@ -96,6 +99,7 @@ let isUpdatingBtnDom = false;
 let pendingOpenPmOnLogin = false;
 let wasLoggedInSession = false;
 let lastKnownBangkokDay = 0;
+let lastSeenTechLocPmFingerprint = null;
 let lastActiveAuthSnapshot = null;
 let lastBoundTokenSnapshot = null;
 let openPmPollTimer = null;
@@ -753,6 +757,153 @@ out.set(id,ms);
 }catch(e){}
 return out;
 }
+function extractFastTechLocPmFingerprint(rawTechLocStr){
+if(typeof rawTechLocStr !== 'string' || !rawTechLocStr)return 'NONE';
+const marker = '"' + PM_LOC_PREFIX;
+let idx = rawTechLocStr.indexOf(marker);
+if(idx === -1)return 'NONE';
+const len = rawTechLocStr.length;
+const parts =[];
+while(idx !== -1 && idx < len){
+let p = idx + 1;
+let esc = false;
+while(p < len){
+const ch = rawTechLocStr.charCodeAt(p);
+if(esc){esc = false;}
+else if(ch === 92){esc = true;}
+else if(ch === 34){break;}
+p++;
+}
+if(p >= len)return null;
+const keyRaw = rawTechLocStr.slice(idx + 1,p);
+p++;
+while(p < len && rawTechLocStr.charCodeAt(p)<= 32)p++;
+if(p >= len || rawTechLocStr.charCodeAt(p)!== 58){
+idx = rawTechLocStr.indexOf(marker,p);
+continue;
+}
+p++;
+while(p < len && rawTechLocStr.charCodeAt(p)<= 32)p++;
+if(p >= len || rawTechLocStr.charCodeAt(p)!== 123){
+idx = rawTechLocStr.indexOf(marker,p);
+continue;
+}
+const valStart = p;
+let depth = 0,inStr = false,vEsc = false;
+while(p < len){
+const ch = rawTechLocStr.charCodeAt(p);
+if(inStr){
+if(vEsc)vEsc = false;
+else if(ch === 92)vEsc = true;
+else if(ch === 34)inStr = false;
+}else{
+if(ch === 34)inStr = true;
+else if(ch === 123)depth++;
+else if(ch === 125){
+depth--;
+if(depth === 0){p++;break;}
+}
+}
+p++;
+}
+if(depth !== 0)return null;
+const valSlice = rawTechLocStr.slice(valStart,p);
+parts.push(`${keyRaw}:${valSlice.length}:${cyrb53Hash(valSlice,0)}:${cyrb53Hash(valSlice,11)}`);
+idx = rawTechLocStr.indexOf(marker,p);
+}
+if(!parts.length)return 'NONE';
+parts.sort();
+return parts.join('|');
+}
+function computeTechLocationsPmFingerprint(rawTechLocationsVal){
+if(!rawTechLocationsVal)return 'NONE';
+if(typeof rawTechLocationsVal === 'string'){
+const fastFp = extractFastTechLocPmFingerprint(rawTechLocationsVal);
+if(fastFp !== null)return fastFp;
+try{rawTechLocationsVal = JSON.parse(rawTechLocationsVal);}catch(e){return 'NONE';}
+}
+if(!rawTechLocationsVal || typeof rawTechLocationsVal !== 'object')return 'NONE';
+const parts =[];
+Object.keys(rawTechLocationsVal).forEach((k)=>{
+if(!k.startsWith(PM_LOC_PREFIX))return;
+const v = rawTechLocationsVal[k];
+if(!v || typeof v !== 'object')return;
+const jsonSlice = JSON.stringify(v);
+parts.push(`${k}:${jsonSlice.length}:${cyrb53Hash(jsonSlice,0)}:${cyrb53Hash(jsonSlice,11)}`);
+});
+if(!parts.length)return 'NONE';
+parts.sort();
+return parts.join('|');
+}
+function didTechLocationsPmShardsChange(rawOverride = undefined){
+const rawVal = rawOverride !== undefined?rawOverride:rawGetPush(TECH_LOCATIONS_KEY);
+const nextFp = computeTechLocationsPmFingerprint(rawVal);
+if(lastSeenTechLocPmFingerprint === null){
+lastSeenTechLocPmFingerprint = nextFp;
+return nextFp !== 'NONE';
+}
+if(nextFp === lastSeenTechLocPmFingerprint)return false;
+lastSeenTechLocPmFingerprint = nextFp;
+return true;
+}
+function inspectTechLocationsPmShards(rawTechLocationsVal){
+const shardGroups = new Set();
+const shardPlans =[];
+let locMap = null;
+if(rawTechLocationsVal && typeof rawTechLocationsVal === 'object'){
+locMap = rawTechLocationsVal;
+}else if(typeof rawTechLocationsVal === 'string'){
+const trimmed = rawTechLocationsVal.trim();
+if(!trimmed || !trimmed.includes(PM_LOC_PREFIX)){
+return{shardGroups,shardPlans};
+}
+try{locMap = JSON.parse(trimmed);}catch(e){locMap = null;}
+}
+if(locMap && typeof locMap === 'object'){
+Object.keys(locMap).forEach((k)=>{
+if(!k.startsWith(PM_LOC_PREFIX))return;
+const shard = locMap[k];
+if(!shard || typeof shard !== 'object')return;
+const shardGrp = normPushGrpRaw(shard.group || k.slice(PM_LOC_PREFIX.length));
+if(shardGrp)shardGroups.add(shardGrp);
+const plansMap = shard.pmPlansMap;
+if(!plansMap || typeof plansMap !== 'object')return;
+Object.values(plansMap).forEach((it)=>{
+if(!it || typeof it !== 'object' || !it.id)return;
+if(!it.ownerGroup && shardGrp){
+shardPlans.push(Object.assign({},it,{ownerGroup:shardGrp}));
+}else{
+shardPlans.push(it);
+}
+});
+});
+}
+return{shardGroups,shardPlans};
+}
+function mergePlansWithTechLocationsShards(localPlans,rawTechLocationsVal,preInspectedOpt = null){
+const byId = new Map();
+const ingestPlan =(item)=>{
+if(!item || typeof item !== 'object' || !item.id)return;
+const strId = String(item.id);
+const incMs = parsePushDateMs(item.updatedAt || item.createdAt);
+const prev = byId.get(strId);
+if(!prev){
+byId.set(strId,{item,ms:incMs});
+return;
+}
+const incDeleted = Boolean(item.pmDeleted || item.deleted);
+const prevDeleted = Boolean(prev.item.pmDeleted || prev.item.deleted);
+if(incMs > prev.ms ||(incMs === prev.ms &&(incDeleted || !prevDeleted))){
+byId.set(strId,{item,ms:incMs});
+}
+};
+if(Array.isArray(localPlans)){
+localPlans.forEach(ingestPlan);
+}
+const inspected = preInspectedOpt || inspectTechLocationsPmShards(rawTechLocationsVal);
+inspected.shardPlans.forEach(ingestPlan);
+return Array.from(byId.values()).map((x)=> x.item);
+}
 function calcAlertPriorityScore(item,todayDays){
 const evDays = ymdToEpochDays(item.date);
 if(evDays === null)return null;
@@ -931,9 +1082,20 @@ else pendingSyncAfterFlight = true;
 return;
 }
 refreshCachedSnapshots();
-let rawPlans =[],scadaPins =[],delPinsMap ={};
-try{rawPlans = JSON.parse(rawGetPush(PM_STORAGE_KEY)|| '[]');}catch(e){}
-if(!Array.isArray(rawPlans))rawPlans =[];
+let rawLocalPlans =[],scadaPins =[],delPinsMap ={};
+const rawPlansStr = rawGetPush(PM_STORAGE_KEY);
+const rawTechLocStr = rawGetPush(TECH_LOCATIONS_KEY);
+lastSeenTechLocPmFingerprint = computeTechLocationsPmFingerprint(rawTechLocStr);
+try{rawLocalPlans = JSON.parse(rawPlansStr || '[]');}catch(e){}
+if(!Array.isArray(rawLocalPlans))rawLocalPlans =[];
+const localGroupsWithRecords = new Set();
+rawLocalPlans.forEach((p)=>{
+if(p && typeof p === 'object' && p.id){
+localGroupsWithRecords.add(extractItemOwnerGroup(p));
+}
+});
+const inspectedShards = inspectTechLocationsPmShards(rawTechLocStr);
+const rawPlans = mergePlansWithTechLocationsShards(rawLocalPlans,rawTechLocStr,inspectedShards);
 const includeScadaDue = rawGetPush('elec_pm_show_scada_due_pins')!== 'false';
 if(includeScadaDue){
 try{scadaPins = JSON.parse(rawGetPush('elec_labeled_places_list')|| '[]');}catch(e){}
@@ -976,7 +1138,11 @@ if(!grpApiUrl)continue;
 const stripped = buildStrippedScheduleForGroup(grp,rawPlans,scadaPins,delPinsMap,pmTombstones,includeScadaDue,todayDays);
 const sig = buildCompactScheduleSig(grp,todayDays,grpApiUrl,stripped);
 const latestSigMap = loadSyncedSigMap();
+const hasHydratedGroupPlanSource = inspectedShards.shardGroups.has(grp)|| localGroupsWithRecords.has(grp);
 if(!force && latestSigMap[grp]=== sig)continue;
+if(stripped.length === 0 && !hasHydratedGroupPlanSource && !latestSigMap[grp]){
+continue;
+}
 if(adminGlobal && stripped.length === 0 && !latestSigMap[grp]&& grp !== boundGrp){
 continue;
 }
@@ -1132,6 +1298,54 @@ safeLocalRemove(PENDING_UNREG_KEY);
 isUnregisteringToken = false;
 }
 }
+function parseManualLogoutSignal(rawVal = undefined){
+const s = String(rawVal !== undefined?(rawVal??''):(rawGetPush(PUSH_MANUAL_LOGOUT_KEY)|| '')).trim();
+if(!s)return null;
+if(/^\d+$/.test(s))return{ts:Number(s),by:''};
+try{
+const obj = JSON.parse(s);
+if(obj && typeof obj === 'object' && Number(obj.ts)> 0){
+return{ts:Number(obj.ts),by:String(obj.by || '')};
+}
+}catch(e){}
+return null;
+}
+function isRecentExplicitManualLogout(windowMs = 15000){
+const sig = parseManualLogoutSignal();
+return Boolean(sig && sig.ts > 0 && Math.abs(Date.now()- sig.ts)< windowMs);
+}
+function isManualLogoutOwnedByAnotherTab(windowMs = 15000,rawVal = undefined){
+const sig = parseManualLogoutSignal(rawVal);
+return Boolean(sig && sig.ts > 0 && Math.abs(Date.now()- sig.ts)< windowMs && sig.by && sig.by !== clientTabId);
+}
+function clearLocalPushMemoryStateOnly(){
+lastBoundTokenSnapshot = null;
+if(rawGetPush('elec_app_logged_in')!== 'true'){
+lastActiveAuthSnapshot = null;
+}
+wasLoggedInSession = false;
+bgSessionInitStarted = false;
+resetMaintCooldowns();
+updatePushBtnUI();
+}
+function revokeBackgroundPushOnManualLogout(){
+if(isEmbeddedFrame && window.top && window.top !== window.self){
+try{
+if(typeof window.top.revokePeaBackgroundPushOnManualLogout === 'function'){
+return window.top.revokePeaBackgroundPushOnManualLogout();
+}
+}catch(e){}
+}
+refreshCachedSnapshots();
+const authSnap = lastActiveAuthSnapshot || getPushAuthPayloadFields();
+const tokSnap = lastBoundTokenSnapshot;
+safeLocalSet(PUSH_MANUAL_LOGOUT_KEY,JSON.stringify({ts:Date.now(),by:clientTabId}));
+wasLoggedInSession = false;
+if((rawGetPush(PUSH_TOKEN_KEY)|| tokSnap?.token)&& !isUnregisteringToken){
+return unregisterAndClearLocalToken(authSnap,false,tokSnap);
+}
+return Promise.resolve();
+}
 async function rebindTokenToNewBranch(savedToken,oldGrp,newGrp,forceUrlRefresh = false){
 if(!savedToken || !newGrp)return;
 if(!forceUrlRefresh && oldGrp === newGrp)return;
@@ -1201,10 +1415,12 @@ async function initExistingBoundPushSession(){
 if(isEmbeddedFrame || bgSessionInitStarted || isEnablingPush || isTokenMaintInFlight || isUnregisteringToken)return;
 if(Date.now()< bgInitCooldownUntil)return;
 if(rawGetPush('elec_app_logged_in')!== 'true' || isViewerOnly()|| navigator.onLine === false)return;
-const savedToken = rawGetPush(PUSH_TOKEN_KEY);
-if(!savedToken || !('Notification' in window)|| !('serviceWorker' in navigator))return;
+if(window.PeaCore?.simSandbox?.active)return;
+const savedToken = rawGetPush(PUSH_TOKEN_KEY)|| '';
+const hadInitialSavedToken = Boolean(savedToken);
+if(!('Notification' in window)|| !('serviceWorker' in navigator)|| !('PushManager' in window))return;
 if(Notification.permission === 'denied'){
-await unregisterAndClearLocalToken(lastActiveAuthSnapshot,false);
+if(hadInitialSavedToken)await unregisterAndClearLocalToken(lastActiveAuthSnapshot,false);
 return;
 }
 if(Notification.permission !== 'granted')return;
@@ -1227,7 +1443,7 @@ FCM_TOKEN_TIMEOUT_MS,
 }catch(err){
 tokenErr = err;
 }
-if(!freshToken && tokenErr && !isNetworkTimeoutOrOfflineError(tokenErr)){
+if(!freshToken && hadInitialSavedToken && tokenErr && !isNetworkTimeoutOrOfflineError(tokenErr)){
 const activeSub = await swReg.pushManager?.getSubscription().catch(()=> null);
 if(!activeSub){
 await unregisterAndClearLocalToken(lastActiveAuthSnapshot,false);
@@ -1241,7 +1457,7 @@ bgInitFailCount = Math.min(6,bgInitFailCount + 1);
 bgInitCooldownUntil = Date.now()+ calcMaintCooldownMs(bgInitFailCount);
 return;
 }
-if(isEnablingPush || isUnregisteringToken || rawGetPush('elec_app_logged_in')!== 'true' || isViewerOnly()|| !rawGetPush(PUSH_TOKEN_KEY)){
+if(isEnablingPush || isUnregisteringToken || rawGetPush('elec_app_logged_in')!== 'true' || isViewerOnly()||(hadInitialSavedToken && !rawGetPush(PUSH_TOKEN_KEY))){
 bgSessionInitStarted = false;
 return;
 }
@@ -1251,10 +1467,11 @@ const targetGrp = explicitCurGrp || savedGrp || getUserGroupForTokenBinding();
 const curApiUrl = getCloudUrlForGroup(targetGrp);
 const savedApiUrl = rawGetPush(PUSH_TOKEN_API_KEY)|| '';
 const pageFile = getCurrentPmPageTargetUrl();
-const tokenRotated = freshToken !== savedToken;
+const isFirstAutoBind = !hadInitialSavedToken;
+const tokenRotated = hadInitialSavedToken && freshToken !== savedToken;
 const branchChanged = Boolean(explicitCurGrp && savedGrp !== explicitCurGrp);
 const urlChanged = Boolean(curApiUrl && savedApiUrl !== curApiUrl);
-if(tokenRotated || branchChanged || urlChanged){
+if(isFirstAutoBind || tokenRotated || branchChanged || urlChanged){
 const{data,apiUrl}= await postToGas(
 {
 action:'pmPushRegister',
@@ -1269,6 +1486,8 @@ curApiUrl
 if(isBackendResponseOk(data)){
 bgInitFailCount = 0;
 bgInitCooldownUntil = 0;
+safeLocalRemove(PENDING_UNREG_KEY);
+safeLocalRemove(PUSH_MANUAL_LOGOUT_KEY);
 safeLocalSet(PUSH_TOKEN_KEY,freshToken);
 safeLocalSet(PUSH_TOKEN_GRP_KEY,targetGrp);
 safeLocalSet(PUSH_TOKEN_API_KEY,apiUrl);
@@ -1294,6 +1513,7 @@ false
 ).catch(()=>{});
 }
 updatePushBtnUI();
+scheduleDebouncedPushSync(Boolean(isFirstAutoBind || urlChanged),650,true,false);
 }else{
 bgSessionInitStarted = false;
 bgInitFailCount = Math.min(6,bgInitFailCount + 1);
@@ -1314,6 +1534,24 @@ isTokenMaintInFlight = false;
 }
 async function enableBackgroundPushAlerts(){
 if(isEnablingPush)return;
+if(isEmbeddedFrame && window.top && window.top !== window.self){
+try{
+if(typeof window.top.enableBackgroundPushAlerts === 'function'){
+return window.top.enableBackgroundPushAlerts();
+}
+}catch(e){}
+}
+if(rawGetPush('elec_app_logged_in')!== 'true'){
+const existingTok = rawGetPush(PUSH_TOKEN_KEY);
+const alreadyGranted =('Notification' in window)&& Notification.permission === 'granted';
+if(existingTok && alreadyGranted){
+notifyMsg('✅ แจ้งเตือนตอนปิดแอปเปิดทำงานอยู่แล้ว (รับแจ้งเตือนได้ต่อเนื่องแม้อยู่หน้าล็อกอิน)');
+}else{
+notifyMsg('🔐 กรุณาเข้าสู่ระบบก่อนกดเปิดผูกเครื่องรับแจ้งเตือน');
+(document.getElementById('loginUsername')|| document.getElementById('techUsername'))?.focus?.();
+}
+return;
+}
 if(isViewerOnly()){
 notifyMsg('🔒 บัญชีผู้สำรวจไม่สามารถผูกระบบแจ้งเตือนขณะปิดแอปหลังบ้านได้');
 return;
@@ -1321,13 +1559,6 @@ return;
 if(window.PeaCore?.simSandbox?.active){
 notifyMsg('🧪 กรุณาออกจากโหมดซ้อมสับ-ปลดก่อนตั้งค่าผูกเครื่องรับแจ้งเตือน');
 return;
-}
-if(isEmbeddedFrame && window.top && window.top !== window.self){
-try{
-if(typeof window.top.enableBackgroundPushAlerts === 'function'){
-return window.top.enableBackgroundPushAlerts();
-}
-}catch(e){}
 }
 if(!('Notification' in window)|| !('serviceWorker' in navigator)|| !('PushManager' in window)){
 notifyMsg('⚠️ บน iPhone กรุณากดปุ่มแชร์ -> "เพิ่มไปยังหน้าจอโฮม" ก่อนเปิดแจ้งเตือนครับ');
@@ -1339,6 +1570,7 @@ return;
 }
 isEnablingPush = true;
 resetMaintCooldowns();
+if(rawGetPush(PUSH_MANUAL_LOGOUT_KEY))safeLocalRemove(PUSH_MANUAL_LOGOUT_KEY);
 safeLocalSet(PUSH_CONNECTING_KEY,String(Date.now()));
 updatePushBtnUI();
 try{
@@ -1417,6 +1649,7 @@ false
 ).catch(()=>{});
 }
 safeLocalRemove(PENDING_UNREG_KEY);
+safeLocalRemove(PUSH_MANUAL_LOGOUT_KEY);
 safeLocalSet(PUSH_TOKEN_KEY,token);
 safeLocalSet(PUSH_TOKEN_GRP_KEY,grp);
 safeLocalSet(PUSH_TOKEN_API_KEY,boundApiUrl);
@@ -1573,7 +1806,7 @@ cleanOpenPmQueryParam();
 }
 },200);
 }
-const WATCHED_SCHED_KEYS = new Set([
+const DIRECT_WATCHED_SCHED_KEYS = new Set([
 PM_STORAGE_KEY,
 PM_TOMBSTONES_KEY,
 'elec_labeled_places_list',
@@ -1582,8 +1815,13 @@ PM_TOMBSTONES_KEY,
 ]);
 window.PeaCore?.onRealtimeChange?.((keys)=>{
 if(!Array.isArray(keys))return;
-if(keys.some((k)=> WATCHED_SCHED_KEYS.has(k))){
+if(keys.some((k)=> DIRECT_WATCHED_SCHED_KEYS.has(k))){
 scheduleDebouncedPushSync();
+}else if(keys.includes(TECH_LOCATIONS_KEY)&& didTechLocationsPmShardsChange()){
+scheduleDebouncedPushSync();
+}
+if(keys.includes('elec_app_logged_in')&& rawGetPush('elec_app_logged_in')=== 'true' && !isViewerOnly()){
+if(rawGetPush(PUSH_MANUAL_LOGOUT_KEY))safeLocalRemove(PUSH_MANUAL_LOGOUT_KEY);
 }
 if(keys.includes('elec_app_logged_in')|| keys.includes('elec_app_current_role')|| keys.includes('elec_app_current_group')|| keys.includes(PUSH_TOKEN_KEY)){
 refreshCachedSnapshots();
@@ -1591,17 +1829,38 @@ updatePushBtnUI();
 }
 });
 window.addEventListener('storage',(e)=>{
-if(e?.key && WATCHED_SCHED_KEYS.has(e.key))scheduleDebouncedPushSync();
-if(e?.key === PUSH_TOKEN_KEY){
-if(!e.newValue)lastBoundTokenSnapshot = null;
-else refreshCachedSnapshots();
+if(e?.key){
+if(DIRECT_WATCHED_SCHED_KEYS.has(e.key)){
+scheduleDebouncedPushSync();
+}else if(e.key === TECH_LOCATIONS_KEY && didTechLocationsPmShardsChange(e.newValue)){
+scheduleDebouncedPushSync();
 }
-if(!e?.key ||[PUSH_TOKEN_KEY,PUSH_CONNECTING_KEY,'elec_app_logged_in','elec_app_current_role','elec_app_current_group'].includes(e.key)){
+}
+if(e?.key === 'elec_app_logged_in' && e.newValue === 'true' && !isViewerOnly()){
+if(rawGetPush(PUSH_MANUAL_LOGOUT_KEY))safeLocalRemove(PUSH_MANUAL_LOGOUT_KEY);
+}
+if(e?.key === PUSH_TOKEN_KEY){
+if(!e.newValue){
+lastBoundTokenSnapshot = null;
+bgSessionInitStarted = false;
+}else{
+refreshCachedSnapshots();
+}
+}
+if(!e?.key ||[PUSH_TOKEN_KEY,PUSH_CONNECTING_KEY,PUSH_MANUAL_LOGOUT_KEY,'elec_app_logged_in','elec_app_current_role','elec_app_current_group'].includes(e.key)){
 updatePushBtnUI();
 }
 const clearedWhileLogged = e?.key === null && wasLoggedInSession && rawGetPush('elec_app_logged_in')!== 'true';
-const explicitLogoutKey = e?.key === 'elec_app_logged_in' && e.oldValue === 'true' && e.newValue !== 'true';
-if(!isEmbeddedFrame &&(clearedWhileLogged || explicitLogoutKey)){
+const explicitManualLogoutSignal = e?.key === PUSH_MANUAL_LOGOUT_KEY && Boolean(e.newValue);
+const explicitLogoutKey = e?.key === 'elec_app_logged_in' && e.oldValue === 'true' && e.newValue !== 'true' && isRecentExplicitManualLogout();
+if(!isEmbeddedFrame &&(clearedWhileLogged || explicitManualLogoutSignal || explicitLogoutKey)){
+const ownedBySiblingTab = explicitManualLogoutSignal
+?isManualLogoutOwnedByAnotherTab(15000,e.newValue)
+:isManualLogoutOwnedByAnotherTab();
+if(ownedBySiblingTab){
+clearLocalPushMemoryStateOnly();
+return;
+}
 const snapBeforeClear = lastBoundTokenSnapshot;
 wasLoggedInSession = false;
 if((rawGetPush(PUSH_TOKEN_KEY)|| snapBeforeClear?.token)&& !isEnablingPush && !isUnregisteringToken){
@@ -1633,7 +1892,7 @@ if(isEnablingPush)safeLocalRemove(PUSH_CONNECTING_KEY);
 if(isEmbeddedFrame)return;
 const stillLogged = rawGetPush('elec_app_logged_in')=== 'true';
 const hasTokenToRevoke = Boolean(rawGetPush(PUSH_TOKEN_KEY)|| lastBoundTokenSnapshot?.token);
-if(wasLoggedInSession && !stillLogged && hasTokenToRevoke && !isUnregisteringToken){
+if(wasLoggedInSession && !stillLogged && isRecentExplicitManualLogout()&& !isManualLogoutOwnedByAnotherTab()&& hasTokenToRevoke && !isUnregisteringToken){
 wasLoggedInSession = false;
 unregisterAndClearLocalToken(lastActiveAuthSnapshot,true,lastBoundTokenSnapshot);
 }
@@ -1657,6 +1916,7 @@ showDedupedForegroundToast(ev.data.title,ev.data.body,ev.data.tag);
 }catch(e){}
 function bootPmPushClient(){
 window.requestPmBrowserNotificationPermission = enableBackgroundPushAlerts;
+lastSeenTechLocPmFingerprint = computeTechLocationsPmFingerprint(rawGetPush(TECH_LOCATIONS_KEY));
 updatePushBtnUI();
 if(isEmbeddedFrame){
 setInterval(updatePushBtnUI,2500);
@@ -1684,14 +1944,17 @@ updatePushBtnUI();
 const nowLogged = rawGetPush('elec_app_logged_in')=== 'true';
 const nowViewer = isViewerOnly();
 if(nowLogged && !nowViewer){
+if(rawGetPush(PUSH_MANUAL_LOGOUT_KEY))safeLocalRemove(PUSH_MANUAL_LOGOUT_KEY);
 refreshCachedSnapshots();
 }
 const activeOrCachedTok = rawGetPush(PUSH_TOKEN_KEY)|| lastBoundTokenSnapshot?.token || '';
 if(activeOrCachedTok && !isEnablingPush && !isUnregisteringToken){
-const transitionedToLogout = wasLoggedInSession && !nowLogged;
+const manualLogoutRequested = !nowLogged && isRecentExplicitManualLogout();
 const downgradedToViewer = nowLogged && nowViewer;
 const browserRevoked =('Notification' in window)&& Notification.permission === 'denied';
-if(transitionedToLogout || downgradedToViewer || browserRevoked){
+if(manualLogoutRequested && isManualLogoutOwnedByAnotherTab()){
+clearLocalPushMemoryStateOnly();
+}else if(manualLogoutRequested || downgradedToViewer || browserRevoked){
 unregisterAndClearLocalToken(lastActiveAuthSnapshot,false,lastBoundTokenSnapshot);
 }
 }
@@ -1719,12 +1982,12 @@ const savedGrp = normPushGrpRaw(rawGetPush(PUSH_TOKEN_GRP_KEY)|| '');
 const savedApiUrl = rawGetPush(PUSH_TOKEN_API_KEY)|| '';
 const explicitCurGrp = getExplicitActiveBranch();
 const notifGranted =('Notification' in window)&& Notification.permission === 'granted';
-if(activeTok && notifGranted && navigator.onLine !== false){
+if(notifGranted && navigator.onLine !== false){
 if(!bgSessionInitStarted){
 initExistingBoundPushSession();
-}else if(explicitCurGrp && savedGrp !== explicitCurGrp){
+}else if(activeTok && explicitCurGrp && savedGrp !== explicitCurGrp){
 rebindTokenToNewBranch(activeTok,savedGrp,explicitCurGrp,false);
-}else{
+}else if(activeTok){
 const targetGrp = explicitCurGrp || savedGrp;
 const curShardUrl = targetGrp?getCloudUrlForGroup(targetGrp):'';
 if(targetGrp && curShardUrl && savedApiUrl && savedApiUrl !== curShardUrl){
@@ -1741,6 +2004,7 @@ if(document.readyState === 'loading')window.addEventListener('DOMContentLoaded',
 else bootPmPushClient();
 Object.assign(window,{
 enableBackgroundPushAlerts,
+revokePeaBackgroundPushOnManualLogout:revokeBackgroundPushOnManualLogout,
 requestPmBrowserNotificationPermission:enableBackgroundPushAlerts,
 requestPmPushPermission:enableBackgroundPushAlerts,
 syncPmPushScheduleNow:()=>{
@@ -1753,6 +2017,16 @@ return window.top.syncPmPushScheduleNow();
 }
 return syncStrippedScheduleToBackend(true,true);
 },
-updatePmPushButtonUI:updatePushBtnUI
+updatePmPushButtonUI:updatePushBtnUI,
+__peaPmPushTestHooks:{
+mergePlansWithTechLocationsShards,
+inspectTechLocationsPmShards,
+computeTechLocationsPmFingerprint,
+didTechLocationsPmShardsChange,
+buildStrippedScheduleForGroup,
+isRecentExplicitManualLogout,
+isManualLogoutOwnedByAnotherTab,
+getClientTabId:()=> clientTabId
+}
 });
 })();

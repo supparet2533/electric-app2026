@@ -151,6 +151,9 @@ if(data.unauthorized === true){
 if(localStorage.getItem('elec_app_logged_in')=== 'true' &&(Date.now()- lastTechLoginTimestamp > 5000)){
 authSessionEpoch++;
 stopRealtimeGpsWatch();
+if(typeof window.revokePeaBackgroundPushOnManualLogout === 'function'){
+try{window.revokePeaBackgroundPushOnManualLogout();}catch(e){}
+}
 ['elec_app_logged_in','elec_app_session_token'].forEach(k => localStorage.removeItem(k));
 checkTechAuth();
 showToast('🔒 เซสชันหมดอายุหรือสิทธิ์ถูกเปลี่ยนแปลง กรุณาเข้าสู่ระบบใหม่');
@@ -801,7 +804,10 @@ showToast('⚠️ ไม่สามารถเชื่อมต่อเซ�
 if(btn){btn.disabled = false;btn.textContent = 'เข้าสู่ระบบ';}
 }
 }
-function handleTechLogout(){
+function handleTechLogout(isAutoTimeout = false){
+if(!isAutoTimeout && typeof window.revokePeaBackgroundPushOnManualLogout === 'function'){
+try{window.revokePeaBackgroundPushOnManualLogout();}catch(e){}
+}
 authSessionEpoch++;
 if(busyRetryTimerId){clearTimeout(busyRetryTimerId);busyRetryTimerId = null;}
 if(typeof window.toggleScadaSimMode === 'function' && Core.simSandbox?.active)window.toggleScadaSimMode(false,true);
@@ -841,7 +847,7 @@ localStorage.setItem('elec_tech_locations_map',JSON.stringify(locMap));
 }
 if(typeof updateMyTechMarkerOnRepairMap === 'function')updateMyTechMarkerOnRepairMap();
 checkTechAuth();
-showToast('🔒 ออกจากระบบเรียบร้อยแล้ว');
+showToast(isAutoTimeout?'⏳ หมดเวลาเชื่อมต่ออัตโนมัติ (แจ้งเตือนปิดแอปยังทำงานปกติ)':'🔒 ออกจากระบบเรียบร้อยแล้ว');
 if(curUser && wasToken && Object.keys(logoutOnlyLocs).length > 0 && navigator.onLine && !wasViewer && activeLogoutEndpoint){
 const nowIso = new Date().toISOString();
 const sep = activeLogoutEndpoint.includes('?')?'&':'?';
@@ -875,6 +881,9 @@ updatedAt:nowIso
 })
 }).catch(()=>{});
 }
+}
+function triggerTechAutoLogout(){
+handleTechLogout(true);
 }
 function ensureTechAudioUnlocked(){
 if(Core.isEmbeddedIframe)return null;
@@ -5805,7 +5814,7 @@ rec.onend =()=>{restoreBtn();if(activeVoiceRecognition === rec)activeVoiceRecogn
 rec.start();
 }
 Object.assign(window,{
-handleTechLogin,handleTechLogout,checkTechAuth,goBackToMainPage,updateRoleNavigationUI,onTechAdminBranchChange,
+handleTechLogin,handleTechLogout,triggerTechAutoLogout,checkTechAuth,goBackToMainPage,updateRoleNavigationUI,onTechAdminBranchChange,
 openTechOnlineModal,toggleGpsTracking,toggleSoundAlert,captureCurrentTechGpsForModal,
 recordCurrentTechGpsLocation,calculateInstantRouteFallback,formatRealtimeNavHtml,
 requestScreenWakeLock,releaseScreenWakeLockIfIdle,

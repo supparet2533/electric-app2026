@@ -1120,13 +1120,16 @@ updatedAt:nowIso
 function handleLogout(){
 const currentUser = Core.rawStorageGet('elec_app_current_user')|| '';
 showCustomConfirm(`คุณต้องการออกจากระบบบัญชี "${formatTechDisplayName(currentUser)}" ใช่หรือไม่?`,function(){
+if(typeof window.revokePeaBackgroundPushOnManualLogout === 'function'){
+try{window.revokePeaBackgroundPushOnManualLogout();}catch(e){}
+}
 executeSignOutCleanup();
 showToast('🔒 ออกจากระบบเรียบร้อยแล้ว');
 },'🚪 ยืนยันการออกจากระบบ');
 }
 function triggerAutoLogout(){
 executeSignOutCleanup();
-showCustomAlert('⏳ ระบบได้ออกจากระบบอัตโนมัติ เนื่องจากไม่มีการใช้งานเกิน 1 ชั่วโมง','🔒 หมดเวลาการเชื่อมต่อ');
+showCustomAlert('⏳ ระบบได้ออกจากระบบอัตโนมัติ เนื่องจากไม่มีการใช้งานเกิน 1 ชั่วโมง (ระบบแจ้งเตือนแผนงานตอนปิดแอปยังทำงานต่อเนื่องปกติ)','🔒 หมดเวลาการเชื่อมต่อ');
 }
 function getAllUserAccountGroups(){
 const groups = new Set(['กฟส.บึง']);

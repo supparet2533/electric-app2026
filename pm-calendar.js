@@ -3275,7 +3275,7 @@ document.body.insertAdjacentHTML('beforeend',`
                     <div class="flex items-center gap-2"><span class="text-lg">📅</span><div><h3 class="font-bold text-sm sm:text-base flex items-center gap-2"><span>ปฏิทิน &amp; หมุดแผนงานบำรุงรักษา (PM)</span><span id="pmHeaderGroupBadge" class="bg-white/20 text-amber-200 text-[10px] font-extrabold px-2 py-0.5 rounded-md">-</span></h3><p class="text-[10px] text-blue-100">แนบรูปหน้างาน 3 รูป + วาดเรดาร์ &amp; ดูดชื่อสถานที่แจ้งดับไฟ FB/LINE</p></div></div>
                     <div class="flex flex-wrap items-center gap-1.5">
                         <div class="hidden lg:inline-flex items-center bg-slate-900/45 border border-white/20 rounded-xl p-0.5 mr-1"><button type="button" id="pmDesktopWBtn-65vw" onclick="setPmDesktopModalWidth('65vw')" class="px-2 py-0.5 rounded text-blue-100 hover:bg-white/15 font-semibold text-[10px]">65%</button><button type="button" id="pmDesktopWBtn-80vw" onclick="setPmDesktopModalWidth('80vw')" class="px-2 py-0.5 rounded bg-amber-400 text-slate-950 font-extrabold text-[10px]">80%</button><button type="button" id="pmDesktopWBtn-95vw" onclick="setPmDesktopModalWidth('95vw')" class="px-2 py-0.5 rounded text-blue-100 hover:bg-white/15 font-semibold text-[10px]">95%</button></div>
-                        <button type="button" id="pmNotifPermBtn" onclick="requestPmBrowserNotificationPermission()" class="bg-white/15 hover:bg-white/25 text-white px-2.5 py-1 rounded-xl text-[11px] font-bold">📲 แจ้งเตือนเครื่อง</button>
+                        <button type="button" id="pmNotifPermBtn" onclick="requestPmBrowserNotificationPermission()" class="bg-amber-400 hover:bg-amber-300 text-slate-950 px-2.5 py-1 rounded-xl text-[11px] font-extrabold shadow-sm">📲 เปิดแจ้งเตือน (แม้ปิดแอป)</button>
                         <button type="button" id="pmSoundToggleBtn" onclick="togglePmSoundSetting()" class="bg-white/15 hover:bg-white/25 text-white px-2.5 py-1 rounded-xl text-[11px] font-bold">🔔 เสียง: เปิด</button>
                         <button type="button" id="pmRepeatMinToggleBtn" onclick="togglePmRepeatEveryMinSetting()" class="bg-amber-400 hover:bg-amber-300 text-slate-950 px-2.5 py-1 rounded-xl text-[11px] font-extrabold shadow transition">🔁 เตือนซ้ำทุกนาที: เปิด</button>
                         <button type="button" onclick="exportPmPlansToExcel()" class="bg-emerald-500 hover:bg-emerald-600 text-white px-2.5 py-1 rounded-xl text-[11px] font-extrabold shadow">📊 Excel</button>
@@ -10327,7 +10327,13 @@ const popRepBtn = document.getElementById('pmPopupRepeatMinToggleBtn');
 if(popRepBtn){popRepBtn.textContent = isPmRepeatEveryMin?'🔁 เตือนซ้ำ: เปิด':'🔁 เตือนซ้ำ: ปิด';popRepBtn.className = isPmRepeatEveryMin?'shrink-0 bg-rose-600 hover:bg-rose-700 text-white px-2.5 py-1 rounded-lg font-extrabold text-[10.5px] shadow-sm transition':'shrink-0 bg-slate-200 hover:bg-slate-300 text-slate-700 px-2.5 py-1 rounded-lg font-bold text-[10.5px] transition';}
 const repHint = document.getElementById('pmAlertRepeatStatusHint');
 if(repHint){repHint.textContent = isPmRepeatEveryMin?'🔊 เตือนซ้ำทุก 1 นาที จนกว่าจะกดรับทราบ':'🔔 โหมดเตือนครั้งเดียวต่อรอบเวลา (ปิดเตือนซ้ำ)';repHint.className = isPmRepeatEveryMin?'font-extrabold text-rose-700':'font-semibold text-slate-600';}
-const permBtn = document.getElementById('pmNotifPermBtn');if(permBtn && 'Notification' in window)permBtn.textContent = Notification.permission === 'granted'?'📲 แจ้งเตือน: เปิดแล้ว':'📲 แจ้งเตือนเครื่อง';
+const permBtn = document.getElementById('pmNotifPermBtn');
+if(typeof window.updatePmPushButtonUI === 'function'){
+window.updatePmPushButtonUI();
+}else if(permBtn && 'Notification' in window){
+const hasBoundPushToken = Boolean(rawGet('elec_pm_fcm_token_v1'));
+permBtn.textContent =(Notification.permission === 'granted' && hasBoundPushToken)?'📲 แจ้งเตือนปิดแอป: เปิดแล้ว':'📲 เปิดแจ้งเตือน (แม้ปิดแอป)';
+}
 }
 function togglePmSoundSetting(){ensurePmAudioUnlocked();isPmSoundEnabled = !isPmSoundEnabled;rawSet(PM_SOUND_KEY,String(isPmSoundEnabled));updatePmSoundAndNotifButtonsUI();if(isPmSoundEnabled)playPmAlertChime(false);safeToast(isPmSoundEnabled?'🔔 เปิดเสียงเตือนแผนงานแล้ว':'🔕 ปิดเสียงเตือนแผนงานแล้ว');}
 function togglePmRepeatEveryMinSetting(){
@@ -10336,9 +10342,13 @@ if(isPmRepeatEveryMin){lastRepeatAlertMinuteKey = '';if(!isPmSoundEnabled){isPmS
 updatePmSoundAndNotifButtonsUI();safeToast(isPmRepeatEveryMin?'🔁 เปิดเสียงเตือนรัวซ้ำทุก 1 นาที (จนกว่าจะกดรับทราบ)':'🔕 ปิดการเตือนซ้ำทุกนาทีแล้ว (เตือนเฉพาะเมื่อถึงเวลา)');
 }
 async function requestPmBrowserNotificationPermission(){
-ensurePmAudioUnlocked();if(!('Notification' in window)){safeToast('⚠️ เบราว์เซอร์นี้ไม่รองรับ System Notification');return;}
+ensurePmAudioUnlocked();
+if(typeof window.enableBackgroundPushAlerts === 'function'){
+return window.enableBackgroundPushAlerts();
+}
+if(!('Notification' in window)){safeToast('⚠️ เบราว์เซอร์นี้ไม่รองรับ System Notification');return;}
 const perm = await Notification.requestPermission();updatePmSoundAndNotifButtonsUI();
-if(perm === 'granted'){safeToast('✅ เปิดแจ้งเตือนมุมจอเรียบร้อย (ทำงานได้แม้อยู่หน้าล็อกอิน)!');checkAndTriggerScheduledPmAlerts(true);}
+if(perm === 'granted'){safeToast('✅ เปิดแจ้งเตือนมุมจอเรียบร้อย!');checkAndTriggerScheduledPmAlerts(true);}
 }
 let isClockTickRunning = false;
 let lastWakeTriggerMs = 0;
@@ -10460,7 +10470,7 @@ onPmLineSummaryDayInputChange,stepPmLineSummaryDay,setPmLineSummaryDayPreset,
 onPmLineSummaryWeekStartChange,stepPmLineSummaryWeek,setPmLineSummaryWeekPreset,
 stepPmLineSummaryMonth,resetPmLineSummaryMonthPreset,copyPmLineSummaryTextOnly,confirmSendPmLineSummaryToLine,cyclePmLineSummaryPrepStatus,
 buildPmLineSummaryPayload,buildSinglePmPlanShareTexts,resolvePmSummaryLocationUrl,getActiveCalendarMapPinItems,getPlottablePmMapPins,
-exportPmPlansToExcel,togglePmSoundSetting,togglePmRepeatEveryMinSetting,requestPmBrowserNotificationPermission,acknowledgeCurrentPmAlertRound,
+exportPmPlansToExcel,togglePmSoundSetting,togglePmRepeatEveryMinSetting,requestPmBrowserNotificationPermission:(typeof window.enableBackgroundPushAlerts === 'function'?window.enableBackgroundPushAlerts:requestPmBrowserNotificationPermission),acknowledgeCurrentPmAlertRound,
 triggerPmPhotoInput,handlePmModalPhotoSelect,removePmModalPhotoAt,handlePmQuickPhotoSelect,removePmQuickPhotoAt,
 openPmPhotoLightbox,openPmRawPhotoLightbox,closePmPhotoLightbox,stepPmPhotoLightbox,shareFromPmPhotoLightbox,
 confirmPendingPmLineFileShare,sendPendingPmLineStep2Text,copyPendingPmLineTextOnly,

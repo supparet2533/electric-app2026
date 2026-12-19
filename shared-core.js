@@ -3420,6 +3420,9 @@ syncServerNodeRoutingMeta(parsedJson,false,fallbackGroupOpt);
 }
 if(!parsedJson || parsedJson.unauthorized !== true)return;
 if(rawStorageGet('elec_app_logged_in')!== 'true')return;
+if(typeof window.revokePeaBackgroundPushOnManualLogout === 'function'){
+try{window.revokePeaBackgroundPushOnManualLogout();}catch(e){}
+}
 ['elec_app_logged_in','elec_app_session_token',MQTT_SECRET_STORAGE_KEY,ASSIGNED_WORKER_API_KEY].forEach(k => localStorage.removeItem(k));
 recentLogoutAuthCache ={user:'',token:'',workerUrl:'',ts:0};
 scopeSyncStateMap.clear();
@@ -4492,7 +4495,8 @@ if(rawStorageGet('elec_app_logged_in')!== 'true')return;
 const lastAct = parseInt(rawStorageGet('elec_app_last_active')|| '0',10);
 if(lastAct > 0 &&(Date.now()- lastAct > INACTIVITY_TIMEOUT_MS)){
 if(typeof window.triggerAutoLogout === 'function')window.triggerAutoLogout();
-else if(typeof window.handleTechLogout === 'function')window.handleTechLogout();
+else if(typeof window.triggerTechAutoLogout === 'function')window.triggerTechAutoLogout();
+else if(typeof window.handleTechLogout === 'function')window.handleTechLogout(true);
 }
 },30000);
 window.PeaCore ={
