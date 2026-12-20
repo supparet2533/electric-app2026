@@ -18,6 +18,9 @@ const PUSH_CONNECTING_KEY = 'elec_pm_fcm_connecting_ts_v1';
 const PUSH_MANUAL_LOGOUT_KEY = 'elec_pm_fcm_manual_logout_ts_v1';
 const PENDING_UNREG_KEY = 'elec_pm_fcm_pending_unreg_v1';
 const PENDING_OPEN_PM_SESSION_KEY = 'elec_pm_pending_open_after_login_v1';
+const PUSH_BACKEND_HEALTH_KEY = 'elec_pm_push_backend_health_v1';
+const PUSH_SESSION_HEARTBEAT_KEY = 'elec_pm_push_hb_ts_v1';
+const SESSION_HEARTBEAT_TTL_MS = 20 * 60 * 1000;
 const SYNC_LEASE_KEY = 'elec_pm_push_sync_lease_v1';
 const SAVED_SCHED_SIG_LEGACY_KEY = 'elec_pm_push_sched_sig_v1';
 const SAVED_SCHED_SIG_MAP_KEY = 'elec_pm_push_sched_sig_map_v2';
@@ -99,6 +102,7 @@ let pendingExplicitGroupsSet = new Set();
 let pendingFollowUpDeferred = null;
 let deferredSyncDuringSim = false;
 let isEnablingPush = false;
+let isTestingDelayedPush = false;
 let isRebindingBranch = false;
 let isUnregisteringToken = false;
 let isUpdatingBtnDom = false;
@@ -218,6 +222,46 @@ return data.ok === true || data.status === 'ok';
 }
 function extractBackendError(data,fallbackMsg){
 return String(data?.error || data?.message || data?.detail || fallbackMsg || 'เซิร์ฟเวอร์ปฏิเสธคำขอ');
+}
+function readBackendPushHealth(){
+try{
+const parsed = JSON.parse(rawGetPush(PUSH_BACKEND_HEALTH_KEY)|| 'null');
+return(parsed && typeof parsed === 'object')?parsed:null;
+}catch(e){
+return null;
+}
+}
+function clearBackendPushHealth(){
+safeLocalRemove(PUSH_BACKEND_HEALTH_KEY);
+safeSessionRemove(PUSH_SESSION_HEARTBEAT_KEY);
+}
+function getBackendPushHealthIssue(healthObj = undefined){
+const h = healthObj !== undefined?healthObj:readBackendPushHealth();
+if(!h || typeof h !== 'object')return '';
+if(h.pushModuleMissing === true)return 'missing_module';
+if(h.serviceAccountValid === false)return 'missing_sa';
+if(h.cronTriggerReady === false && h.cronActiveOrRelayed !== true)return 'missing_cron';
+return '';
+}
+function ingestBackendPushHealth(data){
+if(!data || typeof data !== 'object' || data.beaconQueued || data.wrongNode)return;
+const hasModuleMissing = data.pushModuleMissing === true;
+const hasSaFlag = typeof data.serviceAccountValid === 'boolean';
+const hasCronFlag = typeof data.cronTriggerReady === 'boolean';
+const hasRelayCronFlag = typeof data.cronActiveOrRelayed === 'boolean';
+if(!hasModuleMissing && !hasSaFlag && !hasCronFlag && !hasRelayCronFlag)return;
+const prev = readBackendPushHealth()||{};
+const next ={
+pushModuleMissing:hasModuleMissing?true:((hasSaFlag || hasCronFlag || hasRelayCronFlag)?false:Boolean(prev.pushModuleMissing)),
+serviceAccountValid:hasSaFlag?data.serviceAccountValid:(typeof prev.serviceAccountValid === 'boolean'?prev.serviceAccountValid:undefined),
+cronTriggerReady:hasCronFlag?data.cronTriggerReady:(typeof prev.cronTriggerReady === 'boolean'?prev.cronTriggerReady:undefined),
+cronActiveOrRelayed:hasRelayCronFlag?data.cronActiveOrRelayed:(hasCronFlag && data.cronTriggerReady === true?true:(typeof prev.cronActiveOrRelayed === 'boolean'?prev.cronActiveOrRelayed:undefined)),
+lastCronRunAt:typeof data.lastCronRunAt === 'string'?data.lastCronRunAt:(prev.lastCronRunAt || ''),
+nodeMode:typeof data.nodeMode === 'string'?data.nodeMode:(prev.nodeMode || ''),
+updatedAt:Date.now()
+};
+safeLocalSet(PUSH_BACKEND_HEALTH_KEY,JSON.stringify(next));
+if(typeof updatePushBtnUI === 'function')updatePushBtnUI();
 }
 function normPushGrpRaw(raw){
 if(typeof window.normalizePeaGroupName === 'function'){
@@ -365,22 +409,45 @@ if(primaryApiUrl &&(u === primaryApiUrl || !areDifferentGasDeployments(u,primary
 const depKey = extractGasDeploymentId(u)|| u;
 if(!targets.has(depKey))targets.set(depKey,{group:g,apiUrl:u});
 };
-const Core = window.PeaCore;
-try{
-const routeMap =(typeof Core?.getGroupNodesMap === 'function'?Core.getGroupNodesMap():null)||
-JSON.parse(rawGetPush('elec_group_nodes_routing_cache_v1')|| '{}')||{};
-if(routeMap && typeof routeMap === 'object'){
+const ingestRouteMapObj =(routeMap)=>{
+if(!routeMap || typeof routeMap !== 'object')return;
 Object.entries(routeMap).forEach(([grpKey,info])=>{
-const wUrl = typeof info === 'string'?info:(info?.customWebAppUrl || info?.workerUrl || info?.apiUrl || '');
+const wUrl = typeof info === 'string'
+?info
+:(info?.customWebAppUrl || info?.workerUrl || info?.apiUrl || info?.url || '');
 addWorkerCandidate(grpKey,wUrl);
 });
+};
+const Core = window.PeaCore;
+try{
+if(typeof Core?.readCachedGroupNodesMap === 'function'){
+ingestRouteMapObj(Core.readCachedGroupNodesMap());
 }
 }catch(e){}
+try{
+if(typeof Core?.getGroupNodesMap === 'function'){
+ingestRouteMapObj(Core.getGroupNodesMap());
+}
+}catch(e){}
+for(const routeStorageKey of['elec_group_nodes_route_map','elec_group_nodes_map','elec_group_nodes_routing_cache_v1']){
+try{
+const rawMap = rawGetPush(routeStorageKey);
+if(rawMap)ingestRouteMapObj(JSON.parse(rawMap));
+}catch(e){}
+}
 try{
 const rawPlans = JSON.parse(rawGetPush(PM_STORAGE_KEY)|| '[]');
 if(Array.isArray(rawPlans)){
 rawPlans.forEach((p)=>{
 const pg = extractItemOwnerGroup(p);
+if(pg)addWorkerCandidate(pg,getCloudUrlForGroup(pg));
+});
+}
+}catch(e){}
+try{
+const shardInfo = inspectTechLocationsPmShards(rawGetPush(TECH_LOCATIONS_KEY));
+if(shardInfo && shardInfo.shardGroups){
+shardInfo.shardGroups.forEach((pg)=>{
 if(pg)addWorkerCandidate(pg,getCloudUrlForGroup(pg));
 });
 }
@@ -488,7 +555,8 @@ headers:{'Content-Type':'text/plain;charset=utf-8'},
 body:bodyStr
 };
 if(controller)fetchOpts.signal = controller.signal;
-if((useUnloadBeacon || payload?.action === 'pmPushSyncSchedule')&& utf8ByteLength(bodyStr)< 60000){
+const isDelayedClosedTest = payload?.action === 'pmPushTest' && Number(payload?.delaySec)> 0;
+if((useUnloadBeacon || payload?.action === 'pmPushSyncSchedule' || isDelayedClosedTest)&& utf8ByteLength(bodyStr)< 60000){
 fetchOpts.keepalive = true;
 }
 const res = await fetch(apiUrl,fetchOpts);
@@ -514,6 +582,9 @@ if(firstKey)learnedWrongNodeRedirects.delete(firstKey);
 }
 return postToGas(payload,targetGrp,nextNodeUrl,authOverride,false,false);
 }
+}
+if(!useUnloadBeacon && payload?.action !== 'pmPushUnregister'){
+ingestBackendPushHealth(data);
 }
 return{data,apiUrl};
 }
@@ -1355,7 +1426,15 @@ if(cg)targetGroups.add(cg);
 });
 }else{
 targetGroups.add(boundGrp);
+if(isAdminRolePush()){
+explicitTouchedGroups.forEach((g)=>{
+const cg = normPushGrpRaw(g);
+if(cg)targetGroups.add(cg);
+});
 }
+}
+const activeBoundTok = String(rawGetPush(PUSH_TOKEN_KEY)|| '').trim();
+const notifGrantedNow =('Notification' in window)&& Notification.permission === 'granted';
 const hasExplicitScope = explicitTouchedGroups.size > 0;
 for(const grp of targetGroups){
 if(navigator.onLine === false || window.PeaCore?.simSandbox?.active)break;
@@ -1379,6 +1458,9 @@ writeSyncLease();
 try{
 const syncPayload ={action:'pmPushSyncSchedule',group:grp,schedule:stripped};
 if(doneIds.length > 0)syncPayload.doneIds = doneIds;
+if(activeBoundTok &&(!adminGlobal || grp === boundGrp)){
+syncPayload.token = activeBoundTok;
+}
 const{data,apiUrl:usedApiUrl}= await postToGas(
 syncPayload,
 grp,
@@ -1389,11 +1471,25 @@ const finalSig =(usedApiUrl && usedApiUrl !== grpApiUrl)
 ?buildCompactScheduleSig(grp,todayDays,usedApiUrl,stripped,doneIds)
 :sig;
 saveSyncedSigForGroup(grp,finalSig);
+if(data && data.tokenRegistered === false && activeBoundTok && notifGrantedNow &&(!adminGlobal || grp === boundGrp)){
+rebindTokenToNewBranch(activeBoundTok,grp,grp,true,adminGlobal).catch(()=>{});
+}
 }else{
 anyShardFailed = true;
 }
 }catch(e){
 anyShardFailed = true;
+}
+}
+if(adminGlobal && activeBoundTok && notifGrantedNow && rawGetPush(PUSH_TOKEN_ALL_BRANCHES_KEY)=== 'true' && !isTokenMaintInFlight){
+const masterApi = String(rawGetPush(PUSH_TOKEN_API_KEY)|| getCloudUrlForGroup('')|| '').trim();
+const discoveredWorkers = collectAdminGlobalWorkerTargets(masterApi);
+if(discoveredWorkers.length > 0){
+const knownDeps = new Set(readSavedExtraWorkerUrls().map((u)=> extractGasDeploymentId(u)|| u));
+const hasMissingWorker = discoveredWorkers.some((wt)=> !knownDeps.has(extractGasDeploymentId(wt.apiUrl)|| wt.apiUrl));
+if(hasMissingWorker){
+syncAdminExtraWorkerRegistrations(activeBoundTok,masterApi,getCurrentPmPageTargetUrl()).catch(()=>{});
+}
 }
 }
 if(!anyShardFailed){
@@ -1524,6 +1620,7 @@ safeLocalRemove(PUSH_TOKEN_GRP_KEY);
 safeLocalRemove(PUSH_TOKEN_API_KEY);
 safeLocalRemove(PUSH_TOKEN_ALL_BRANCHES_KEY);
 safeLocalRemove(PUSH_TOKEN_EXTRA_URLS_KEY);
+clearBackendPushHealth();
 bgSessionInitStarted = false;
 resetMaintCooldowns();
 updatePushBtnUI();
@@ -1585,6 +1682,7 @@ lastBoundTokenSnapshot = null;
 if(rawGetPush('elec_app_logged_in')!== 'true'){
 lastActiveAuthSnapshot = null;
 }
+clearBackendPushHealth();
 wasLoggedInSession = false;
 bgSessionInitStarted = false;
 resetMaintCooldowns();
@@ -1759,7 +1857,12 @@ const isFirstAutoBind = !hadInitialSavedToken;
 const tokenRotated = hadInitialSavedToken && freshToken !== savedToken;
 const branchChanged = Boolean((explicitCurGrp && savedGrp !== explicitCurGrp)||(wantAllBranches !== prevAllBranches));
 const urlChanged = Boolean(curApiUrl && savedApiUrl !== curApiUrl);
-if(isFirstAutoBind || tokenRotated || branchChanged || urlChanged){
+const lastHbTs = Number(safeSessionGet(PUSH_SESSION_HEARTBEAT_KEY)|| 0);
+const needsSessionHeartbeat = Boolean(
+hadInitialSavedToken &&
+(!lastHbTs ||(Date.now()- lastHbTs)> SESSION_HEARTBEAT_TTL_MS || Boolean(getBackendPushHealthIssue()))
+);
+if(isFirstAutoBind || tokenRotated || branchChanged || urlChanged || needsSessionHeartbeat){
 const regPayload ={
 action:'pmPushRegister',
 token:freshToken,
@@ -1782,6 +1885,7 @@ false,
 if(isBackendResponseOk(data)){
 bgInitFailCount = 0;
 bgInitCooldownUntil = 0;
+safeSessionSet(PUSH_SESSION_HEARTBEAT_KEY,String(Date.now()));
 safeLocalRemove(PENDING_UNREG_KEY);
 safeLocalRemove(PUSH_MANUAL_LOGOUT_KEY);
 safeLocalSet(PUSH_TOKEN_KEY,freshToken);
@@ -1823,7 +1927,7 @@ false
 ).catch(()=>{});
 }
 updatePushBtnUI();
-scheduleDebouncedPushSync(Boolean(isFirstAutoBind || urlChanged),650,true,false);
+scheduleDebouncedPushSync(Boolean(isFirstAutoBind || urlChanged || needsSessionHeartbeat),650,true,false);
 }else{
 bgSessionInitStarted = false;
 bgInitFailCount = Math.min(6,bgInitFailCount + 1);
@@ -1994,6 +2098,7 @@ safeLocalRemove(PUSH_TOKEN_EXTRA_URLS_KEY);
 }
 }
 bgSessionInitStarted = true;
+safeSessionSet(PUSH_SESSION_HEARTBEAT_KEY,String(Date.now()));
 refreshCachedSnapshots();
 await syncStrippedScheduleToBackend(true,true);
 const testPayload ={action:'pmPushTest',token,group:grp,pageUrl:pageFile};
@@ -2003,7 +2108,14 @@ testPayload.localNodeOnly = true;
 }
 const{data:testRes}= await postToGas(testPayload,wantAllBranches?'':grp,boundApiUrl,null,false,!wantAllBranches);
 if(isBackendResponseOk(testRes)){
-if((testRes && testRes.cronTriggerReady === false)||(regRes && regRes.cronTriggerReady === false)){
+const cronHealthy = Boolean(
+testRes?.cronActiveOrRelayed === true ||
+testRes?.cronTriggerReady === true ||
+regRes?.cronActiveOrRelayed === true ||
+regRes?.cronTriggerReady === true
+);
+const cronMissing = !cronHealthy &&(testRes?.cronTriggerReady === false || regRes?.cronTriggerReady === false);
+if(cronMissing){
 notifyMsg('⚠️ ผูกเครื่องสำเร็จ (ใบงานรับแจ้งเตือนได้แล้ว) แต่ยังไม่ได้เปิดนาฬิกาปลุกแผน PM บน Apps Script — กรุณากด Run ฟังก์ชัน setupPmPushTrigger ใน Apps Script 1 ครั้ง');
 }else{
 notifyMsg(wantAllBranches
@@ -2019,6 +2131,79 @@ notifyMsg('❌ เปิดแจ้งเตือนไม่สำเร็�
 }finally{
 isEnablingPush = false;
 safeLocalRemove(PUSH_CONNECTING_KEY);
+updatePushBtnUI();
+}
+}
+async function runDelayedClosedAppPushTest(delaySec = 10){
+if(isTestingDelayedPush || isEnablingPush)return null;
+if(isEmbeddedFrame && window.top && window.top !== window.self){
+try{
+if(typeof window.top.runDelayedClosedAppPushTest === 'function'){
+return window.top.runDelayedClosedAppPushTest(delaySec);
+}
+}catch(e){}
+}
+if(rawGetPush('elec_app_logged_in')!== 'true'){
+notifyMsg('🔐 กรุณาเข้าสู่ระบบก่อนกดทดสอบแจ้งเตือนขณะปิดแอป');
+return null;
+}
+if(isViewerOnly()){
+notifyMsg('🔒 บัญชีผู้สำรวจไม่สามารถทดสอบส่งแจ้งเตือนหลังบ้านได้');
+return null;
+}
+const savedToken = String(rawGetPush(PUSH_TOKEN_KEY)|| '').trim();
+const permState =('Notification' in window)?Notification.permission:'default';
+if(!savedToken || permState !== 'granted'){
+await enableBackgroundPushAlerts();
+return null;
+}
+const cleanDelay = Math.max(0,Math.min(12,Math.round(Number(delaySec)|| 10)));
+const wantAllBranches = isAdminAllBranchesMode();
+const grp = getUserGroupForTokenBinding();
+const boundApiUrl = String(rawGetPush(PUSH_TOKEN_API_KEY)||(wantAllBranches?(getCloudUrlForGroup('')|| getCloudUrlForGroup(grp)):getCloudUrlForGroup(grp))|| '').trim();
+const pageFile = getCurrentPmPageTargetUrl();
+isTestingDelayedPush = true;
+updatePushBtnUI();
+try{
+await syncStrippedScheduleToBackend(true,true).catch(()=>{});
+if(cleanDelay > 0){
+notifyMsg(`⏳ ระบบจะยิงแจ้งเตือนจริงในอีก ${cleanDelay} วินาที — กดปุ่มโฮมหรือพับปิดหน้าแอปตอนนี้เลยครับ!`);
+}
+const testPayload ={
+action:'pmPushTest',
+token:savedToken,
+group:grp,
+pageUrl:pageFile,
+delaySec:cleanDelay
+};
+if(wantAllBranches){
+testPayload.allBranches = true;
+testPayload.localNodeOnly = true;
+}
+const{data:testRes}= await postToGas(
+testPayload,
+wantAllBranches?'':grp,
+boundApiUrl,
+null,
+false,
+!wantAllBranches
+);
+if(isBackendResponseOk(testRes)){
+const cronHealthy = Boolean(testRes?.cronActiveOrRelayed === true || testRes?.cronTriggerReady === true);
+if(testRes?.cronTriggerReady === false && !cronHealthy){
+notifyMsg('⚠️ ยิงแจ้งเตือนทดสอบสำเร็จ แต่โหนดหลักยังไม่ได้ตั้งเวลาปลุกแผน PM ทุก 5 นาที — กรุณากด Run ฟังก์ชัน setupPmPushTrigger ใน Apps Script 1 ครั้ง');
+}else{
+notifyMsg('✅ ยิงแจ้งเตือนทดสอบหลังบ้านเข้าเครื่องเรียบร้อยแล้ว!');
+}
+}else{
+notifyMsg('❌ ทดสอบส่งแจ้งเตือนไม่สำเร็จ: ' + extractBackendError(testRes,'ตรวจสอบ PushAlerts.gs และ FIREBASE_SERVICE_ACCOUNT_JSON ใน Apps Script'));
+}
+return testRes;
+}catch(err){
+notifyMsg('❌ ทดสอบส่งแจ้งเตือนไม่สำเร็จ: ' +(err?.message || err));
+return null;
+}finally{
+isTestingDelayedPush = false;
 updatePushBtnUI();
 }
 }
@@ -2055,6 +2240,7 @@ function updatePushBtnUI(){
 window.requestPmBrowserNotificationPermission = enableBackgroundPushAlerts;
 window.requestPmPushPermission = enableBackgroundPushAlerts;
 window.enablePeaBackgroundPushAlerts = enableBackgroundPushAlerts;
+window.runDelayedClosedAppPushTest = runDelayedClosedAppPushTest;
 hookOpenPmModalButtonSync();
 if(isUpdatingBtnDom)return;
 const btnEntries =[
@@ -2062,7 +2248,8 @@ const btnEntries =[
 {el:document.getElementById('techHeaderPushPermBtn'),isHeader:true},
 {el:document.getElementById('mainHeaderPushPermBtn'),isHeader:true}
 ].filter(x => Boolean(x.el));
-if(!btnEntries.length)return;
+const testClosedBtn = document.getElementById('pmTestClosedPushBtn');
+if(!btnEntries.length && !testClosedBtn)return;
 const pmModalBtn = document.getElementById('pmNotifPermBtn');
 if(pmModalBtn)attachPermBtnObserver(pmModalBtn);
 const viewer = isViewerOnly();
@@ -2070,8 +2257,23 @@ const connectingNow = isConnectingAcrossFrames();
 const savedToken = rawGetPush(PUSH_TOKEN_KEY);
 const permState =('Notification' in window)?Notification.permission:'default';
 const granted = permState === 'granted';
+const healthIssue =(savedToken && granted)?getBackendPushHealthIssue():'';
 isUpdatingBtnDom = true;
 try{
+if(testClosedBtn){
+const showTestBtn = Boolean(!viewer && savedToken && granted);
+testClosedBtn.classList.toggle('hidden',!showTestBtn);
+if(showTestBtn){
+testClosedBtn.onclick =()=> runDelayedClosedAppPushTest(10);
+testClosedBtn.disabled = Boolean(connectingNow || isTestingDelayedPush);
+const testTxt = isTestingDelayedPush?'⏳ นับถอยหลัง 10 วิ...':'🧪 ทดสอบปิดแอป (10 วิ)';
+const testCls = isTestingDelayedPush
+?'bg-cyan-200 text-slate-900 px-2.5 py-1 rounded-xl text-[11px] font-extrabold shadow-sm opacity-85'
+:'bg-cyan-300 hover:bg-cyan-200 text-slate-950 px-2.5 py-1 rounded-xl text-[11px] font-extrabold shadow-sm';
+if(testClosedBtn.textContent !== testTxt)testClosedBtn.textContent = testTxt;
+if(testClosedBtn.className !== testCls)testClosedBtn.className = testCls;
+}
+}
 btnEntries.forEach(({el,isHeader})=>{
 el.classList.toggle('hidden',viewer);
 if(viewer)return;
@@ -2090,11 +2292,22 @@ return;
 let targetText = isHeader?'📲 แจ้งเตือนปิดแอป':'📲 เปิดแจ้งเตือน (แม้ปิดแอป)';
 let targetCls = `bg-amber-400 hover:bg-amber-300 text-slate-950 ${padCls}`;
 if(savedToken && granted){
+if(healthIssue === 'missing_module'){
+targetText = isHeader?'⚠️ แจ้งเตือน: ขาด PushAlerts.gs':'⚠️ แจ้งเตือนปิดแอป: ขาดไฟล์ PushAlerts.gs';
+targetCls = `bg-amber-500 hover:bg-amber-400 text-slate-950 border border-amber-200 ${padCls}`;
+}else if(healthIssue === 'missing_sa'){
+targetText = isHeader?'⚠️ แจ้งเตือน: รอคีย์ Firebase':'⚠️ แจ้งเตือนปิดแอป: รอคีย์ Firebase หลังบ้าน';
+targetCls = `bg-amber-500 hover:bg-amber-400 text-slate-950 border border-amber-200 ${padCls}`;
+}else if(healthIssue === 'missing_cron'){
+targetText = isHeader?'⚠️ แจ้งเตือน: รอเปิด Trigger':'⚠️ แจ้งเตือนปิดแอป: รอเปิด Trigger หลังบ้าน';
+targetCls = `bg-amber-500 hover:bg-amber-400 text-slate-950 border border-amber-200 ${padCls}`;
+}else{
 const boundAll = isAdminAllBranchesMode()&& rawGetPush(PUSH_TOKEN_ALL_BRANCHES_KEY)=== 'true';
 targetText = isHeader
 ?(boundAll?'📲 แจ้งเตือน: เปิด (ทุกสาขา)':'📲 แจ้งเตือน: เปิด')
 :(boundAll?'📲 แจ้งเตือนปิดแอป: เปิดครบทุกสาขา':'📲 แจ้งเตือนปิดแอป: เปิดแล้ว');
 targetCls = `bg-emerald-500/95 hover:bg-emerald-600 text-white border border-emerald-200/60 ${padCls}`;
+}
 }else if(permState === 'denied'){
 targetText = isHeader?'🚫 แจ้งเตือนถูกบล็อก':'🚫 แจ้งเตือนถูกบล็อก (แตะดูวิธีแก้)';
 targetCls = `bg-rose-600/90 hover:bg-rose-500 text-white border border-rose-300/60 ${padCls}`;
@@ -2201,7 +2414,7 @@ bgSessionInitStarted = false;
 refreshCachedSnapshots();
 }
 }
-if(!e?.key ||[PUSH_TOKEN_KEY,PUSH_CONNECTING_KEY,PUSH_MANUAL_LOGOUT_KEY,'elec_app_logged_in','elec_app_current_role','elec_app_current_group'].includes(e.key)){
+if(!e?.key ||[PUSH_TOKEN_KEY,PUSH_CONNECTING_KEY,PUSH_MANUAL_LOGOUT_KEY,PUSH_BACKEND_HEALTH_KEY,'elec_app_logged_in','elec_app_current_role','elec_app_current_group'].includes(e.key)){
 updatePushBtnUI();
 }
 const clearedWhileLogged = e?.key === null && wasLoggedInSession && rawGetPush('elec_app_logged_in')!== 'true';
@@ -2306,7 +2519,7 @@ if(rawGetPush('elec_app_logged_in')=== 'true' && !isViewerOnly()){
 initExistingBoundPushSession();
 syncStrippedScheduleToBackend(false,false);
 }
-},4200);
+},1800);
 setInterval(()=>{
 updatePushBtnUI();
 const nowLogged = rawGetPush('elec_app_logged_in')=== 'true';
@@ -2377,6 +2590,7 @@ if(document.readyState === 'loading')window.addEventListener('DOMContentLoaded',
 else bootPmPushClient();
 Object.assign(window,{
 enableBackgroundPushAlerts,
+runDelayedClosedAppPushTest,
 revokePeaBackgroundPushOnManualLogout:revokeBackgroundPushOnManualLogout,
 requestPmBrowserNotificationPermission:enableBackgroundPushAlerts,
 requestPmPushPermission:enableBackgroundPushAlerts,
@@ -2400,6 +2614,11 @@ calcAlertPriorityScore,
 collectClosedOrDeletedIdsForGroup,
 buildStrippedScheduleForGroup,
 syncStrippedScheduleToBackend,
+collectAdminGlobalWorkerTargets,
+ingestBackendPushHealth,
+readBackendPushHealth,
+clearBackendPushHealth,
+runDelayedClosedAppPushTest,
 isRecentExplicitManualLogout,
 isManualLogoutOwnedByAnotherTab,
 getClientTabId:()=> clientTabId
