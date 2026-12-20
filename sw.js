@@ -1,4 +1,4 @@
-const CACHE_NAME = 'pea-smart-tools-v316';
+const CACHE_NAME = 'pea-smart-tools-v317';
 const TILE_CACHE_NAME = 'pea-map-tiles-v2';
 const FONT_CACHE_NAME = 'pea-fonts-v1';
 const MAX_TILE_CACHE_ENTRIES = 3000;
@@ -6,6 +6,7 @@ const MAX_FONT_CACHE_ENTRIES = 40;
 const INSTALL_CONCURRENCY = 4;
 const DEFERRED_WARM_CONCURRENCY = 2;
 const SHELL_TTFB_TIMEOUT_MS = 4500;
+const SHELL_NAV_FAST_TIMEOUT_MS = 1500;
 const SHELL_BODY_TIMEOUT_MS = 15000;
 const CORE_SHELL_ASSETS =[
 './',
@@ -17,7 +18,6 @@ const CORE_SHELL_ASSETS =[
 './pea-config.js',
 './pea-idb-store.js',
 './shared-core.js',
-'./node-balancer.js',
 './main-app.js',
 './tech-materials.js',
 './tech-jobs.js',
@@ -36,6 +36,7 @@ const CORE_SHELL_ASSETS =[
 'https://cdn.jsdelivr.net/npm/sortablejs@1.15.6/Sortable.min.js'
 ];
 const DEFERRED_FIELD_ASSETS =[
+'./node-balancer.js',
 './duty-roster.js',
 './scada-phase-filter.js',
 './scada-grid-ops-core.js',
@@ -87,7 +88,6 @@ const REQUIRED_LOCAL_SHELL = new Set([
 './pea-config.js',
 './pea-idb-store.js',
 './shared-core.js',
-'./node-balancer.js',
 './main-app.js',
 './tech-materials.js',
 './tech-jobs.js',
@@ -666,8 +666,10 @@ cachedFallback = await cache.match(cleanCacheKey,{ignoreSearch:true,ignoreVary:t
 await cache.match(req,{ignoreSearch:true,ignoreVary:true})||
 (mirrorKey?await cache.match(mirrorKey,{ignoreSearch:true,ignoreVary:true}):null);
 }catch(e){}
-const ctrl = cachedFallback && typeof AbortController !== 'undefined'?new AbortController():null;
-let timer = ctrl?setTimeout(()=> ctrl.abort(),SHELL_TTFB_TIMEOUT_MS):null;
+const isHtmlShellReq = req.mode === 'navigate' || /\.html$/i.test(url.pathname)|| url.pathname.endsWith('/');
+const fetchAndRefreshShellCache = async(ttfbTimeoutMs)=>{
+const ctrl = ttfbTimeoutMs > 0 && typeof AbortController !== 'undefined'?new AbortController():null;
+let timer = ctrl?setTimeout(()=> ctrl.abort(),ttfbTimeoutMs):null;
 try{
 let netRes;
 let verifyPathname = url.pathname;
@@ -676,7 +678,7 @@ netRes = await fetch(req.url,{cache:'no-store',signal:ctrl?ctrl.signal:undefined
 if(netRes && netRes.status === 404 && mirrorKey && mirrorKey !== cleanCacheKey && mirrorKey.endsWith('.html')){
 if(timer){
 clearTimeout(timer);
-timer = setTimeout(()=> ctrl.abort(),SHELL_TTFB_TIMEOUT_MS);
+timer = setTimeout(()=> ctrl.abort(),ttfbTimeoutMs);
 }
 const htmlFallbackRes = await fetch(mirrorKey + url.search,{
 cache:'no-store',
@@ -700,13 +702,13 @@ if(netRes && netRes.redirected && netRes.url){
 let resUrlObj = null;
 try{resUrlObj = new URL(netRes.url);}catch(e){}
 if(!resUrlObj || resUrlObj.origin !== self.location.origin){
-return cachedFallback ||(req.mode === 'navigate'?buildOfflineFallbackResponse():Response.error());
+return{kind:'blocked_redirect'};
 }
 if(req.mode === 'navigate' && resUrlObj.pathname !== verifyPathname){
 const redirectHref =(!resUrlObj.search && url.search)
 ?(resUrlObj.origin + resUrlObj.pathname + url.search)
 :resUrlObj.href;
-return Response.redirect(redirectHref,302);
+return{kind:'redirect',response:Response.redirect(redirectHref,302)};
 }
 }
 if(netRes && netRes.ok){
@@ -720,7 +722,7 @@ clearTimeout(timer);
 timer = null;
 }
 if(!validStream){
-return cachedFallback || Response.error();
+return{kind:'invalid_payload'};
 }
 finalRes = netRes;
 }else{
@@ -731,28 +733,52 @@ clearTimeout(timer);
 timer = null;
 }
 if(!isValidShellPayload(verifyPathname,netRes,buf,req.destination)){
-return cachedFallback ||(req.mode === 'navigate'?buildOfflineFallbackResponse():Response.error());
+return{kind:'invalid_payload'};
 }
 finalRes = await buildCleanResponseFromBuffer(netRes,buf);
 }
 if(cache && finalRes.status === 200){
 const copyMain = finalRes.clone();
 const copyMirror =(mirrorKey && mirrorKey !== cleanCacheKey)?finalRes.clone():null;
-event.waitUntil(
-Promise.all([
+const writePromise = Promise.all([
 cache.put(cleanCacheKey,copyMain).catch(()=>{}),
 copyMirror?cache.put(mirrorKey,copyMirror).catch(()=>{}):null
-])
-);
+]);
+event.waitUntil(writePromise);
 }
-return finalRes;
+return{kind:'ok',response:finalRes};
 }
+return{kind:'http_non_ok',response:netRes};
+}finally{
+if(timer)clearTimeout(timer);
+}
+};
+if(!isHtmlShellReq && cachedFallback && cachedFallback.status === 200){
+if(!self.navigator || self.navigator.onLine !== false){
+event.waitUntil(fetchAndRefreshShellCache(SHELL_TTFB_TIMEOUT_MS).catch(()=>{}));
+}
+return cachedFallback;
+}
+if(isHtmlShellReq && cachedFallback && self.navigator && self.navigator.onLine === false){
+return cachedFallback;
+}
+try{
+const activeTimeoutMs = cachedFallback
+?(isHtmlShellReq?SHELL_NAV_FAST_TIMEOUT_MS:SHELL_TTFB_TIMEOUT_MS)
+:0;
+const outcome = await fetchAndRefreshShellCache(activeTimeoutMs);
+if(outcome.kind === 'redirect' || outcome.kind === 'ok'){
+return outcome.response;
+}
+if(outcome.kind === 'blocked_redirect' || outcome.kind === 'invalid_payload'){
+return cachedFallback ||(req.mode === 'navigate'?buildOfflineFallbackResponse():Response.error());
+}
+const netRes = outcome.response;
 if(netRes &&(netRes.status >= 500 || netRes.status === 429 || netRes.status === 408 ||(netRes.status === 404 && mirrorKey))&& cachedFallback){
 return cachedFallback;
 }
 return netRes || cachedFallback ||(req.mode === 'navigate'?buildOfflineFallbackResponse():Response.error());
 }catch(err){
-if(timer)clearTimeout(timer);
 if(cachedFallback)return cachedFallback;
 if(req.mode === 'navigate' && cache){
 const resolveShellHref =(relPath)=> new URL(relPath,self.location.href).href;

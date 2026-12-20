@@ -2,11 +2,12 @@
 'use strict';
 const pathLower = String(window.location?.pathname || '').toLowerCase();
 if(/(?:outage-map|meter-form|tx-load-form)\.html$/i.test(pathLower))return;
-const ASSET_VER = 'v=311';
+const ASSET_VER = 'v=317';
 const PM_CALENDAR_SCRIPT_URL = `pm-calendar.js?${ASSET_VER}`;
 const GROUP_CALL_SCRIPT_URL = `pea-group-call.js?${ASSET_VER}`;
 const APPS_SCRIPT_STUDIO_URL = `apps-script-sync.js?${ASSET_VER}`;
 const DUTY_ROSTER_SCRIPT_URL = `duty-roster.js?${ASSET_VER}`;
+const NODE_BALANCER_SCRIPT_URL = `node-balancer.js?${ASSET_VER}`;
 const SCADA_PHASE_FILTER_URL = `scada-phase-filter.js?${ASSET_VER}`;
 const SCADA_GRID_OPS_CORE_URL = `scada-grid-ops-core.js?${ASSET_VER}`;
 const SCADA_ENGINE_URL = `scada-engine.js?${ASSET_VER}`;
@@ -29,6 +30,9 @@ let gasLoadPromise = null;
 let isGasStudioLoaded = false;
 let dutyRosterLoadPromise = null;
 let isDutyRosterLoaded = typeof window.openPeaDutyRosterModal === 'function' && !window.openPeaDutyRosterModal.__isPeaDutyLazyStub;
+let nodeBalancerLoadPromise = null;
+let isNodeBalancerLoaded = !isIndexMainPage || Boolean(window.PeaNodeBalancer && !window.PeaNodeBalancer.__isPeaNbLazyStub);
+const pendingNbServerMetadata =[];
 let techScadaCoreLoadPromise = null;
 let isTechScadaCoreLoaded = !isTechMainPage || Boolean(window.__peascadaTestHooks);
 let pendingCloudEquipRegistry = null;
@@ -253,9 +257,55 @@ isDutyRosterLoaded = true;
 if(window.__peaLazyModulesState){
 window.__peaLazyModulesState.dutyRosterLoaded = true;
 }
+if(isTechMainPage && typeof window.renderJobCards === 'function'){
+try{window.renderJobCards(true);}catch(e){}
+}
 return true;
 });
 return dutyRosterLoadPromise;
+}
+function ensureNodeBalancerLoaded(showLoadingHint = false){
+if(isNodeBalancerLoaded ||(window.PeaNodeBalancer && !window.PeaNodeBalancer.__isPeaNbLazyStub)){
+isNodeBalancerLoaded = true;
+if(window.__peaLazyModulesState){
+window.__peaLazyModulesState.nodeBalancerLoaded = true;
+window.__peaLazyModulesState.nodeBalancerLoading = false;
+}
+return Promise.resolve(true);
+}
+if(nodeBalancerLoadPromise)return nodeBalancerLoadPromise;
+if(window.__peaLazyModulesState){
+window.__peaLazyModulesState.nodeBalancerLoading = true;
+}
+if(showLoadingHint){
+notifyToast('⏳ กำลังเปิดระบบแบ่งโหนดคลาวด์อัตโนมัติ...');
+}
+nodeBalancerLoadPromise = loadScriptUrlOnce(NODE_BALANCER_SCRIPT_URL).then((ok)=>{
+if(window.__peaLazyModulesState){
+window.__peaLazyModulesState.nodeBalancerLoading = false;
+}
+if(!ok){
+nodeBalancerLoadPromise = null;
+if(showLoadingHint){
+notifyToast('⚠️ โหลดโมดูลแบ่งโหนดไม่สำเร็จ กรุณาตรวจสอบอินเทอร์เน็ต');
+}
+return false;
+}
+isNodeBalancerLoaded = true;
+if(window.__peaLazyModulesState){
+window.__peaLazyModulesState.nodeBalancerLoaded = true;
+}
+const realNb = window.PeaNodeBalancer;
+if(realNb && !realNb.__isPeaNbLazyStub){
+while(pendingNbServerMetadata.length > 0){
+const item = pendingNbServerMetadata.shift();
+try{realNb.ingestServerNodeMetadata?.(item);}catch(e){}
+}
+try{realNb.refreshUI?.();}catch(e){}
+}
+return true;
+});
+return nodeBalancerLoadPromise;
 }
 function ensureIndexPhaseFilterLoaded(){
 if(!hasDeferredScadaSuite || window.PeaScadaPhase)return Promise.resolve(true);
@@ -374,7 +424,9 @@ return ok;
 });
 }
 function isAllIndexScadaHydrated(){
-return isTechScadaCoreLoaded && isIndexFaultLoaded && isTechTieLoaded && isIndexSafetyLoaded && isIndexKytLoaded && isIndexOpsLoaded;
+const dutyOk = !isIndexMainPage || isDutyRosterLoaded;
+const nbOk = !isIndexMainPage || !isCurrentAdminUser()|| isNodeBalancerLoaded;
+return isTechScadaCoreLoaded && isIndexFaultLoaded && isTechTieLoaded && isIndexSafetyLoaded && isIndexKytLoaded && isIndexOpsLoaded && dutyOk && nbOk;
 }
 window.__peaLazyModulesState ={
 pmLoaded:false,
@@ -386,6 +438,12 @@ groupCallScriptUrl:GROUP_CALL_SCRIPT_URL,
 gasStudioLoaded:false,
 gasStudioLoading:false,
 gasStudioScriptUrl:APPS_SCRIPT_STUDIO_URL,
+dutyRosterLoaded:isDutyRosterLoaded,
+dutyRosterLoading:false,
+dutyRosterScriptUrl:DUTY_ROSTER_SCRIPT_URL,
+nodeBalancerLoaded:isNodeBalancerLoaded,
+nodeBalancerLoading:false,
+nodeBalancerScriptUrl:NODE_BALANCER_SCRIPT_URL,
 techScadaCoreLoaded:isTechScadaCoreLoaded,
 techScadaCoreLoading:false,
 techScadaCoreScriptUrl:SCADA_ENGINE_URL,
@@ -397,6 +455,8 @@ indexOpsLoaded:isIndexOpsLoaded,
 ensurePmCalendarLoaded,
 ensurePeaGroupCallLoaded,
 ensureAppsScriptStudioLoaded,
+ensureDutyRosterLoaded,
+ensureNodeBalancerLoaded,
 ensureTechScadaCoreLoaded,
 ensureIndexFaultLocatorLoaded,
 ensureTechTieAdvisorLoaded,
@@ -407,6 +467,8 @@ ensureIndexOpsSuiteLoaded
 window.ensurePmCalendarLoaded = ensurePmCalendarLoaded;
 window.ensurePeaGroupCallLoaded = ensurePeaGroupCallLoaded;
 window.ensureAppsScriptStudioLoaded = ensureAppsScriptStudioLoaded;
+window.ensureDutyRosterLoaded = ensureDutyRosterLoaded;
+window.ensureNodeBalancerLoaded = ensureNodeBalancerLoaded;
 window.ensureTechScadaCoreLoaded = ensureTechScadaCoreLoaded;
 window.ensureIndexFaultLocatorLoaded = ensureIndexFaultLocatorLoaded;
 window.ensureTechTieAdvisorLoaded = ensureTechTieAdvisorLoaded;
@@ -744,6 +806,68 @@ return false;
 };
 dutyOpenStub.__isPeaDutyLazyStub = true;
 window.openPeaDutyRosterModal = dutyOpenStub;
+}
+[
+['renderPeaDutyRosterCard',false],
+['refreshPeaDutyRosterCard',false],
+['refreshPeaDutyRoster',false],
+['selectPeaDutyRosterShift',true],
+['copyCurrentPeaDutyRosterLine',true],
+['sendCurrentPeaDutyRosterToLine',true],
+['copyAll3ShiftsDutyRosterLine',true],
+['sendAll3ShiftsDutyRosterToLine',true],
+['togglePeaDutyRosterPreview',false]
+].forEach(([fnName,hint])=>{
+if(typeof window[fnName]!== 'function'){
+window[fnName]= createGenericLazyStub(ensureDutyRosterLoaded,fnName,'__isPeaDutyLazyStub',hint);
+}
+});
+if(typeof window.closePeaDutyRosterModal !== 'function'){
+const closeDutyStub = function(){return undefined;};
+closeDutyStub.__isPeaDutyLazyStub = true;
+window.closePeaDutyRosterModal = closeDutyStub;
+}
+if(isIndexMainPage && !window.PeaNodeBalancer){
+const makeNbActionStub =(methodName,showHint)=> function(...args){
+return ensureNodeBalancerLoaded(showHint).then((ok)=>{
+if(!ok)return false;
+const realNb = window.PeaNodeBalancer;
+if(realNb && !realNb.__isPeaNbLazyStub && typeof realNb[methodName]=== 'function'){
+return realNb[methodName](...args);
+}
+return undefined;
+});
+};
+window.PeaNodeBalancer ={
+__isPeaNbLazyStub:true,
+ingestServerNodeMetadata(data){
+if(data && typeof data === 'object'){
+if(pendingNbServerMetadata.length >= 10)pendingNbServerMetadata.shift();
+pendingNbServerMetadata.push(data);
+}
+},
+getDraftExtraGroups(){return[];},
+getNodeLabelForGroup(){return '';},
+buildSaveUsersRoutingPayload(){return{};},
+refreshUI(){
+const modal = document.getElementById('userManageModal');
+if(modal && !modal.classList.contains('hidden'))ensureNodeBalancerLoaded(false);
+},
+refreshPreview(){
+const modal = document.getElementById('userManageModal');
+if(modal && !modal.classList.contains('hidden'))ensureNodeBalancerLoaded(false);
+},
+togglePanel:makeNbActionStub('togglePanel',true),
+openPanel:makeNbActionStub('openPanel',true),
+syncToMaster:makeNbActionStub('syncToMaster',true),
+runAutoBalance:makeNbActionStub('runAutoBalance',true),
+runClusterHealthCheck:makeNbActionStub('runClusterHealthCheck',true),
+submitAddWorker:makeNbActionStub('submitAddWorker',true),
+quickCreateGroups:makeNbActionStub('quickCreateGroups',true),
+setGroupNode:makeNbActionStub('setGroupNode',true),
+removeWorker:makeNbActionStub('removeWorker',true),
+setAutoAssign:makeNbActionStub('setAutoAssign',false)
+};
 }
 function injectInstantPlaceholderButtons(){
 syncPlaceholderAdminGasBtn();
@@ -1115,6 +1239,40 @@ try{window.organizeScadaToolbarCategories();}catch(e){}
 }
 function wireIndexFormEarlyPrewarmHooks(){
 if(!isIndexMainPage)return;
+const dutyCard = document.getElementById('peaDutyRosterCard');
+if(dutyCard && !isDutyRosterLoaded && !dutyCard.children.length){
+dutyCard.innerHTML =
+'<div class="p-3 rounded-xl bg-gradient-to-r from-violet-50 via-indigo-50 to-slate-50 border border-violet-200/80 flex items-center justify-between gap-2 shadow-sm">' +
+'<div class="text-xs font-bold text-violet-900 truncate">📅 ตารางเวรปฏิบัติงานแก้กระแสไฟฟ้าขัดข้อง</div>' +
+'<button type="button" onclick="window.openPeaDutyRosterModal(\'daily\')" class="shrink-0 bg-violet-600 hover:bg-violet-700 text-white px-3 py-1.5 rounded-lg text-[11px] font-bold shadow-sm transition">เปิดตารางเวร</button>' +
+'</div>';
+}
+if(typeof window.switchTab === 'function' && !window.switchTab.__peaDutyWrapped){
+const origSwitchTab = window.switchTab;
+const wrappedSwitchTab = function(tabId,...rest){
+const res = origSwitchTab.call(this,tabId,...rest);
+if(tabId === 'tab2' && !isDutyRosterLoaded){
+ensureDutyRosterLoaded(false);
+}
+return res;
+};
+wrappedSwitchTab.__peaDutyWrapped = true;
+window.switchTab = wrappedSwitchTab;
+}
+if(typeof window.openUserManageModal === 'function' && !window.openUserManageModal.__peaNbWrapped){
+const origOpenUserManage = window.openUserManageModal;
+const wrappedOpenUserManage = function(...args){
+if(isCurrentAdminUser()&& !isNodeBalancerLoaded){
+ensureNodeBalancerLoaded(false);
+}
+return origOpenUserManage.apply(this,args);
+};
+wrappedOpenUserManage.__peaNbWrapped = true;
+window.openUserManageModal = wrappedOpenUserManage;
+}
+if(!isDutyRosterLoaded && document.getElementById('tab2')?.classList.contains('active')&& isLoggedIn()){
+ensureDutyRosterLoaded(false);
+}
 const currField = document.getElementById('currentsField');
 if(currField && !currField.__peaLazyFaultPrewarmed){
 currField.__peaLazyFaultPrewarmed = true;
@@ -1161,6 +1319,8 @@ injectInstantPlaceholderButtons();
 function hydrateIndexScadaSuiteSequentially(){
 if(!hasDeferredScadaSuite || !isLoggedIn()|| isAllIndexScadaHydrated())return;
 const steps =[
+()=>(!isIndexMainPage || isDutyRosterLoaded?Promise.resolve(true):ensureDutyRosterLoaded(false)),
+()=>(!isIndexMainPage || !isCurrentAdminUser()|| isNodeBalancerLoaded?Promise.resolve(true):ensureNodeBalancerLoaded(false)),
 ()=>(isTechScadaCoreLoaded?Promise.resolve(true):ensureTechScadaCoreLoaded(false)),
 ()=>(isIndexSafetyLoaded?Promise.resolve(true):ensureIndexSafetyGuardLoaded(false)),
 ()=>(isIndexKytLoaded?Promise.resolve(true):ensureIndexKytGuardLoaded(false)),
@@ -1188,6 +1348,9 @@ function scheduleLoggedInBackgroundHydration(){
 if(!isLoggedIn())return;
 injectInstantPlaceholderButtons();
 wireIndexFormEarlyPrewarmHooks();
+if(isIndexMainPage && !isDutyRosterLoaded &&(document.getElementById('tab2')?.classList.contains('active')|| rawGet('last_active_tab')=== 'tab2')){
+ensureDutyRosterLoaded(false);
+}
 if(isTechMainPage && !isTechScadaCoreLoaded){
 let wantsMapNow = false;
 try{

@@ -636,6 +636,9 @@ function renderSceneToCanvas(ctx, state){
   }
 }
 
+const IDLE_FRAME_INTERVAL_MS = 66;
+const BURST_FRAME_INTERVAL_MS = 41;
+
 function mountPeaAiCartoonOverlay(canvasEl, options){
   if(!canvasEl || typeof canvasEl.getContext !== 'function') return null;
   const opts = options || {};
@@ -648,6 +651,8 @@ function mountPeaAiCartoonOverlay(canvasEl, options){
   let destroyed = false;
   let paused = false;
   let state = null;
+  let sizeDirty = true;
+  let resizeObserver = null;
 
   const prefersReducedMotion = () => {
     try{
@@ -658,10 +663,11 @@ function mountPeaAiCartoonOverlay(canvasEl, options){
   };
 
   function syncCanvasSize(forceResetActors){
+    sizeDirty = false;
     const rect = canvasEl.getBoundingClientRect();
     const cssW = Math.max(200, Math.round(rect.width || canvasEl.clientWidth || 320));
     const cssH = Math.max(72, Math.round(rect.height || canvasEl.clientHeight || 88));
-    const dpr = Math.min(2, window.devicePixelRatio || 1);
+    const dpr = Math.min(2, (typeof window !== 'undefined' && window.devicePixelRatio) || 1);
     const targetW = Math.round(cssW * dpr);
     const targetH = Math.round(cssH * dpr);
     if(canvasEl.width !== targetW || canvasEl.height !== targetH){
@@ -688,8 +694,20 @@ function mountPeaAiCartoonOverlay(canvasEl, options){
       rafId = null;
       return;
     }
-    syncCanvasSize(false);
-    const dt = lastTs ? (ts - lastTs) / 1000 : 0.016;
+    const hasActiveBursts = Boolean(state && state.bursts && state.bursts.length > 0);
+    const targetIntervalMs = hasActiveBursts ? BURST_FRAME_INTERVAL_MS : IDLE_FRAME_INTERVAL_MS;
+    if(lastTs > 0 && (ts - lastTs) < targetIntervalMs){
+      if(!prefersReducedMotion()){
+        rafId = requestAnimationFrame(renderOneFrame);
+      } else {
+        rafId = null;
+      }
+      return;
+    }
+    if(sizeDirty || !state){
+      syncCanvasSize(false);
+    }
+    const dt = lastTs ? Math.min(0.12, Math.max(0.008, (ts - lastTs) / 1000)) : (IDLE_FRAME_INTERVAL_MS / 1000);
     lastTs = ts;
     const speaking = typeof opts.isSpeaking === 'function' ? Boolean(opts.isSpeaking()) : false;
     stepSceneState(state, dt, { isSpeaking: speaking });
@@ -750,20 +768,34 @@ function mountPeaAiCartoonOverlay(canvasEl, options){
     if(document.hidden){
       stopRafOnly();
     } else if(!paused){
+      sizeDirty = true;
       start();
     }
   }
 
   function onWindowResize(){
+    sizeDirty = true;
     if(destroyed || paused || !isRenderable()) return;
     syncCanvasSize(false);
     renderSceneToCanvas(ctx, state);
   }
 
   canvasEl.addEventListener('pointerdown', onPointerDown, { passive: true });
-  document.addEventListener('visibilitychange', onVisChange);
+  if(typeof document !== 'undefined' && document.addEventListener){
+    document.addEventListener('visibilitychange', onVisChange);
+  }
   if(typeof window !== 'undefined' && window.addEventListener){
     window.addEventListener('resize', onWindowResize, { passive: true });
+  }
+  if(typeof ResizeObserver === 'function'){
+    try{
+      resizeObserver = new ResizeObserver(() => {
+        sizeDirty = true;
+      });
+      resizeObserver.observe(canvasEl);
+    }catch(e){
+      resizeObserver = null;
+    }
   }
 
   syncCanvasSize(true);
@@ -785,8 +817,14 @@ function mountPeaAiCartoonOverlay(canvasEl, options){
     destroy: () => {
       destroyed = true;
       pause();
+      if(resizeObserver){
+        try{ resizeObserver.disconnect(); }catch(e){}
+        resizeObserver = null;
+      }
       canvasEl.removeEventListener('pointerdown', onPointerDown);
-      document.removeEventListener('visibilitychange', onVisChange);
+      if(typeof document !== 'undefined' && document.removeEventListener){
+        document.removeEventListener('visibilitychange', onVisChange);
+      }
       if(typeof window !== 'undefined' && window.removeEventListener){
         window.removeEventListener('resize', onWindowResize);
       }
@@ -797,6 +835,8 @@ function mountPeaAiCartoonOverlay(canvasEl, options){
 const api = {
   CARTOON_HIDDEN_STORAGE_KEY,
   CARTOON_MODE_STORAGE_KEY,
+  IDLE_FRAME_INTERVAL_MS,
+  BURST_FRAME_INTERVAL_MS,
   VALID_MODES,
   LINEMAN_FRAMES,
   NONG_PR_FRAMES,
