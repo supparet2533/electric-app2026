@@ -2,7 +2,7 @@
 'use strict';
 const pathLower = String(window.location?.pathname || '').toLowerCase();
 if(/(?:outage-map|meter-form|tx-load-form)\.html$/i.test(pathLower))return;
-const ASSET_VER = 'v=317';
+const ASSET_VER = 'v=318';
 const PM_CALENDAR_SCRIPT_URL = `pm-calendar.js?${ASSET_VER}`;
 const GROUP_CALL_SCRIPT_URL = `pea-group-call.js?${ASSET_VER}`;
 const APPS_SCRIPT_STUDIO_URL = `apps-script-sync.js?${ASSET_VER}`;
@@ -1052,13 +1052,22 @@ const bar = document.createElement('div');
 bar.id = 'tab1FaultLocatorQuickBox';
 bar.className = 'mx-2 mt-2 px-2.5 py-2 rounded-xl bg-gradient-to-r from-emerald-50 via-slate-50 to-rose-50 border border-emerald-200/80 flex flex-wrap items-center justify-between gap-2';
 bar.innerHTML =
-'<div id="tab1QuickFaultPhaseSummary" class="text-[11px] font-medium text-slate-600 min-w-0 flex-1 truncate">🌿 กรอกกระแส A, B, C, G หรือระยะสาย (กม.) เพื่อชี้จุดฟอลต์จากวงจร CB/RC บนผัง SCADA</div>' +
+'<div id="tab1QuickFaultPhaseSummary" class="text-[11px] font-medium text-slate-600 min-w-0 flex-1 truncate">🌿 กรอกกระแส A, B, C, G หรือระยะสาย (กม.) เพื่อชี้จุดฟอลต์ (ใช้ค่ากระแสสูงสุด • ลงดิน 1 เฟส LG)</div>' +
 '<div class="flex items-center gap-1.5 shrink-0 flex-wrap">' +
 '<input type="number" id="tab1QuickFaultKmInput" step="0.01" min="0" inputmode="decimal" aria-label="ระยะสายหาฟอลต์ (กม.)" placeholder="📏 ระยะสาย (กม.)" oninput="onQuickFaultKmBarInput(this.value);syncMainFormFaultCurrentsToQuickBar();" class="w-28 px-2 py-1 text-[11px] font-semibold bg-white border border-emerald-300 rounded-lg text-slate-700 focus:outline-none focus:ring-2 focus:ring-emerald-500">' +
 '<button type="button" id="btnTab1LocateFaultOnScada" onclick="triggerFaultLocatorFromMainForm()" class="shrink-0 bg-rose-600 hover:bg-rose-700 text-white px-3 py-1.5 rounded-lg text-[11px] font-extrabold shadow-sm transition whitespace-nowrap">🎯 ชี้จุดฟอลต์บนผัง SCADA</button>' +
 '</div>';
 currBox.appendChild(bar);
 }
+['phaseSelect','currA','currB','currC','currG','distanceInput'].forEach((id)=>{
+const el = document.getElementById(id);
+if(el && !el.__peaLazyFaultInputBound){
+el.__peaLazyFaultInputBound = true;
+const onLazyFaultInp =()=>{if(!isIndexFaultLoaded)window.syncMainFormFaultCurrentsToQuickBar?.();};
+el.addEventListener('input',onLazyFaultInp);
+el.addEventListener('change',onLazyFaultInp);
+}
+});
 const distZoneBox = document.getElementById('distanceZoneField');
 if(distZoneBox && !document.getElementById('tab1FaultLocator115QuickBox')){
 const bar115 = document.createElement('div');

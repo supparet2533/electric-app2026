@@ -158,7 +158,7 @@ return{authUser,authToken:tokenVal,sessionToken:tokenVal};
 }
 function loadCalcPrefs(){
 const defaults ={
-faultType:'LL',
+faultType:'LG',
 cableKey:'SAC185',
 sourceKey:'SUB_50MVA',
 busKv:DEFAULT_BUS_KV,
@@ -173,6 +173,7 @@ const merged = Object.assign(defaults,legacy,cur);
 if(!PEA_22KV_CABLES[merged.cableKey]|| PEA_22KV_CABLES[merged.cableKey].is115Kv){
 merged.cableKey = 'SAC185';
 }
+merged.faultType = 'LG';
 merged.rfOhm = 0;
 return merged;
 }catch(e){
@@ -2117,6 +2118,14 @@ function onFaultConstraintChanged(){
 onFaultAmpParamsChanged(false);
 if(lastFaultResult)executeFaultDistanceSearch(0,'auto');
 }
+function updateFaultNonLgWarningUI(){
+const typeSel = document.getElementById('scadaFaultPhaseSelect');
+const badge = document.getElementById('scadaFaultNonLgWarnBadge');
+if(!badge)return;
+const curType = String(typeSel?.value || 'LG').trim().toUpperCase();
+const isNonLg = curType !== 'LG';
+badge.classList.toggle('hidden',!isNonLg);
+}
 function onFaultTargetPhaseChanged(){
 const PhaseMod = window.PeaScadaPhase;
 const targetSel = document.getElementById('scadaFaultTargetPhaseSelect');
@@ -2126,6 +2135,7 @@ const normTarget = PhaseMod.normalizeFaultTargetPhases(targetSel.value);
 const synced = PhaseMod.syncFaultTypeWithTargetPhases(typeSel.value,normTarget);
 if(synced?.faultType && typeSel.value !== synced.faultType)typeSel.value = synced.faultType;
 }
+updateFaultNonLgWarningUI();
 onFaultAmpParamsChanged(Boolean(lastFaultResult));
 }
 function onFaultPhaseTypeChanged(){
@@ -2136,6 +2146,7 @@ if(PhaseMod && targetSel && typeSel){
 const synced = PhaseMod.syncTargetPhasesWithFaultType(typeSel.value,targetSel.value);
 if(synced?.faultPhases && targetSel.value !== synced.faultPhases)targetSel.value = synced.faultPhases;
 }
+updateFaultNonLgWarningUI();
 onFaultAmpParamsChanged(true);
 }
 function resetFaultLocatorInputs(silent = false){
@@ -2158,10 +2169,11 @@ if(tripSel)tripSel.value = 'AUTO';
 const targetPhSel = document.getElementById('scadaFaultTargetPhaseSelect');
 if(targetPhSel)targetPhSel.value = 'ALL';
 const phSel = document.getElementById('scadaFaultPhaseSelect');
-if(phSel)phSel.value = 'LL';
+if(phSel)phSel.value = 'LG';
+updateFaultNonLgWarningUI();
 const tolSel = document.getElementById('scadaFaultTolSelect');
 if(tolSel)tolSel.value = '0.15';
-saveCalcPrefs({faultType:'LL'});
+saveCalcPrefs({faultType:'LG'});
 const hintEl = document.getElementById('scadaFaultAmpCalcBadge');
 if(hintEl){
 hintEl.textContent = DEFAULT_AMP_HINT_TEXT;
@@ -2521,7 +2533,7 @@ return computeUpstreamFilterAndVector(resolved.id,pins,pinMap,adj,fullPhysAdj,bu
 }
 function readPage2AmpCalcConfig(updateKmPreview = false){
 const ampRaw = parseFloat(document.getElementById('scadaFaultAmpInput')?.value || '');
-const faultType = document.getElementById('scadaFaultPhaseSelect')?.value || 'LL';
+const faultType = document.getElementById('scadaFaultPhaseSelect')?.value || 'LG';
 const rawTargetPh = document.getElementById('scadaFaultTargetPhaseSelect')?.value || 'ALL';
 const faultPhases = window.PeaScadaPhase?window.PeaScadaPhase.normalizeFaultTargetPhases(rawTargetPh):'ALL';
 const cableKey = document.getElementById('scadaFaultCableSelect')?.value || 'SAC185';
@@ -2530,7 +2542,8 @@ const busKv = parseFloat(document.getElementById('scadaFaultBusKvSelect')?.value
 const rfOhm = Math.max(0,parseFloat(document.getElementById('scadaFaultRfInput')?.value || '0')|| 0);
 const autoLateral = document.getElementById('scadaFaultAutoLateralChk')?.checked !== false;
 const stationUg = document.getElementById('scadaFaultStationUgChk')?.checked !== false;
-saveCalcPrefs({faultType,cableKey,sourceKey,busKv,autoLateral,stationUg});
+updateFaultNonLgWarningUI();
+saveCalcPrefs({faultType:'LG',cableKey,sourceKey,busKv,autoLateral,stationUg});
 const srcId = document.getElementById('scadaFaultSourceSelect')?.value || '';
 let calRec = getSourceCalibRecord(srcId);
 if(isNaN(ampRaw)|| ampRaw <= 0)return null;
@@ -3109,6 +3122,7 @@ openFaultLineShareSafe(msg);
 }
 async function toggleScadaFaultLocatorPanel(forceOpen){
 if(!document.getElementById('scadaFaultLocatorPanel'))injectPage2ToolbarLocatorUI();
+const wasOpen = panelOpen;
 panelOpen = typeof forceOpen === 'boolean'?forceOpen:!panelOpen;
 const tiePanelEl = document.getElementById('scadaTieAdvisorPanel');
 if(panelOpen && tiePanelEl && !tiePanelEl.classList.contains('hidden')&& typeof window.toggleScadaTieAdvisorPanel === 'function' && !window.toggleScadaTieAdvisorPanel.__isPeaTieLazyStub){
@@ -3120,6 +3134,11 @@ if(btn)btn.className = panelOpen
 ?'bg-rose-600 text-white border border-amber-300 px-2.5 py-1 rounded-xl text-[11px] font-extrabold shadow'
 :'bg-rose-900/90 hover:bg-rose-800 text-rose-100 border border-rose-400/50 px-2.5 py-1 rounded-xl text-[11px] font-extrabold shadow';
 if(panelOpen){
+if(!wasOpen && !lastFaultResult){
+const phSel = document.getElementById('scadaFaultPhaseSelect');
+if(phSel)phSel.value = 'LG';
+}
+updateFaultNonLgWarningUI();
 if(window.PeaIdbStore?.isHydrating?.())await window.PeaIdbStore.ready;
 pullCloudCalibIntoLocal();
 populateFaultSourceDropdown();
@@ -3164,16 +3183,19 @@ pnl.innerHTML =
 `<div class="grid grid-cols-2 sm:grid-cols-12 gap-1.5 items-center">` +
 `<input type="number" step="10" min="50" inputmode="numeric" id="scadaFaultAmpInput" aria-label="กระแสฟอลต์ (แอมป์)" placeholder="⚡ กระแสฟอลต์ (A)" oninput="onFaultAmpParamsChanged(false)" onkeydown="if(event.key==='Enter'&&!event.isComposing){event.preventDefault();onFaultAmpParamsChanged(true);}" class="col-span-1 sm:col-span-2 px-2 py-1.5 rounded-lg bg-slate-800 text-amber-300 border border-amber-400/50 text-xs font-extrabold placeholder:text-amber-200/50">` +
 `<select id="scadaFaultPhaseSelect" aria-label="ชนิดการลัดวงจร" onchange="onFaultPhaseTypeChanged()" class="col-span-1 sm:col-span-2 px-2 py-1.5 rounded-lg bg-slate-800 text-white border border-slate-600 text-[11px] font-bold">` +
-`<option value="LL"${prefs.faultType === 'LL'?' selected':''}>⚡ ช็อต 2 เฟส (LL)</option>` +
-`<option value="LLG"${prefs.faultType === 'LLG'?' selected':''}>⚡🌱 2 เฟสลงดิน (LLG)</option>` +
-`<option value="3P"${prefs.faultType === '3P'?' selected':''}>💥 ช็อต 3 เฟส (3P)</option>` +
-`<option value="LG"${prefs.faultType === 'LG'?' selected':''}>🌱 ลงดิน 1 เฟส (LG)</option></select>` +
+`<option value="LG" selected>🌱 ลงดิน 1 เฟส (LG)</option>` +
+`<option value="LL">⚡ ช็อต 2 เฟส (LL)</option>` +
+`<option value="LLG">⚡🌱 2 เฟสลงดิน (LLG)</option>` +
+`<option value="3P">💥 ช็อต 3 เฟส (3P)</option></select>` +
 `<select id="scadaFaultCableSelect" aria-label="สเปกสายเมน" onchange="onFaultAmpParamsChanged(true)" class="col-span-2 sm:col-span-3 px-2 py-1.5 rounded-lg bg-slate-800 text-slate-200 border border-slate-600 text-[11px] font-bold">${cableOpts}</select>` +
 `<select id="scadaFaultSubZSelect" aria-label="อิมพีแดนซ์หม้อแปลงสถานี" onchange="onFaultAmpParamsChanged(true)" class="col-span-1 sm:col-span-2 px-2 py-1.5 rounded-lg bg-slate-800 text-slate-200 border border-slate-600 text-[11px] font-bold">${subOpts}</select>` +
 `<select id="scadaFaultBusKvSelect" aria-label="แรงดันบัสสถานี" onchange="onFaultAmpParamsChanged(true)" class="col-span-1 sm:col-span-2 px-2 py-1.5 rounded-lg bg-slate-800 text-cyan-200 border border-slate-600 text-[11px] font-bold">${busKvOpts}</select>` +
 `<div class="col-span-2 sm:col-span-1 flex items-center bg-slate-800 border border-slate-600 rounded-lg px-1.5 py-1.5" title="ความต้านทานดิน/กิ่งไม้ (โอห์ม) ปกติช็อตตรงเว้นว่างเป็น 0">` +
 `<span class="text-[10px] text-amber-200/80 font-bold whitespace-nowrap mr-1">Ω:</span>` +
 `<input type="number" step="0.5" min="0" max="50" id="scadaFaultRfInput" aria-label="ความต้านทานดินโอห์ม" value="" onchange="onFaultAmpParamsChanged(true)" placeholder="0" class="w-full min-w-0 bg-transparent border-0 text-slate-100 text-[11px] font-extrabold text-center focus:outline-none"></div></div>` +
+`<div id="scadaFaultNonLgWarnBadge" role="status" aria-live="polite" class="hidden flex items-center justify-between gap-2 px-2.5 py-1.5 rounded-lg bg-amber-500/20 border border-amber-400 text-amber-200 text-[11.5px] font-extrabold shadow-sm">` +
+`<span>⚠️ 1 เฟสช๊อตจริงจากนั้นคือเบิร์น</span>` +
+`<span class="px-2 py-0.5 rounded-md bg-amber-400 text-slate-950 text-[11px] font-black shrink-0">SAM🥸</span></div>` +
 `<div class="grid grid-cols-1 sm:grid-cols-12 gap-1.5 items-center px-2 py-1.5 rounded-lg bg-emerald-950/40 border border-emerald-500/40">` +
 `<select id="scadaFaultTargetPhaseSelect" aria-label="เฟสที่เกิดเหตุ (ตัดกิ่งสายแยกคนละเฟส)" onchange="onFaultTargetPhaseChanged()" title="ระบุเฟสที่สถานีแจ้งเหตุเพื่อตัดซอยสายแยกย่อยคนละเฟสออกจากการค้นหาอัตโนมัติ" class="sm:col-span-6 px-2.5 py-1.5 rounded-lg bg-slate-900 text-emerald-300 border border-emerald-400/60 text-[11px] font-extrabold">` +
 `<option value="ALL">🌿 เฟสที่เกิดเหตุ: อัตโนมัติตามชนิดฟอลต์ (ไม่เจาะจง A/B/C)</option>` +
@@ -3218,58 +3240,48 @@ return true;
 function refreshFaultSourceOptions(){populateFaultSourceDropdown();}
 function extractTab1AutoCurrentAndType(){
 const phaseVal =(document.getElementById('phaseSelect')?.value || '').trim().toUpperCase();
-const cA = parseFloat(document.getElementById('currA')?.value || '')|| 0;
-const cB = parseFloat(document.getElementById('currB')?.value || '')|| 0;
-const cC = parseFloat(document.getElementById('currC')?.value || '')|| 0;
-const cG = parseFloat(document.getElementById('currG')?.value || '')|| 0;
-let faultType = 'LL';
+const parseAmpField =(id)=>{
+const raw = String(document.getElementById(id)?.value || '').replace(/,/g,'').trim();
+const num = parseFloat(raw);
+return(!isNaN(num)&& num > 0)?num:0;
+};
+const cA = parseAmpField('currA');
+const cB = parseAmpField('currB');
+const cC = parseAmpField('currC');
+const cG = parseAmpField('currG');
+const faultType = 'LG';
+const maxRaw = Math.max(0,cA,cB,cC,cG);
+const autoAmp = Number.isInteger(maxRaw)?maxRaw:Number(maxRaw.toFixed(2));
 let faultPhases = 'ALL';
-let autoAmp = 0;
 if(window.PeaScadaPhase?.inferFaultPhaseAndTypeFromCurrents){
 const inferred = window.PeaScadaPhase.inferFaultPhaseAndTypeFromCurrents({
 phaseVal,currA:cA,currB:cB,currC:cC,currG:cG
 });
-faultType = inferred.faultType || 'LL';
-faultPhases = inferred.faultPhases || 'ALL';
-autoAmp = Math.round(Number(inferred.autoAmp)|| 0);
+const synced = window.PeaScadaPhase.syncTargetPhasesWithFaultType
+?window.PeaScadaPhase.syncTargetPhasesWithFaultType('LG',inferred.faultPhases || 'ALL')
+:null;
+faultPhases = synced?.faultPhases || 'ALL';
 }else{
-if(phaseVal){
-faultType = normalizeFaultTypeCode(phaseVal);
-}else{
-const highPhases =[cA,cB,cC].filter((v)=> v >= 320).length;
-if(highPhases >= 3)faultType = '3P';
-else if(highPhases === 2)faultType = cG >= 180?'LLG':'LL';
-else if(highPhases === 1 || cG >= 150)faultType = 'LG';
-}
-if(faultType === '3P'){
-const vals =[cA,cB,cC].filter((v)=> v > 0);
-const maxP = Math.max(0,...vals);
-const active = vals.filter((v)=> v >= maxP * 0.72);
-autoAmp = active.length >= 2?Math.round(active.reduce((s,v)=> s + v,0)/ active.length):maxP;
-}else if(faultType === 'LL'){
-const vals =[cA,cB,cC].filter((v)=> v > 0).sort((a,b)=> b - a);
-autoAmp =(vals.length >= 2 && vals[1]>= vals[0]* 0.65)?Math.round((vals[0]+ vals[1])/ 2):(vals[0]|| 0);
-}else if(faultType === 'LLG'){
-autoAmp = Math.round(Math.max(cA,cB,cC,cG));
-}else{
-autoAmp = Math.round(Math.max(cA,cB,cC,cG));
-}
+const nonZeroPh =[
+{code:'A',val:cA},
+{code:'B',val:cB},
+{code:'C',val:cC}
+].filter((x)=> x.val > 0);
+if(nonZeroPh.length === 1)faultPhases = nonZeroPh[0].code;
 }
 const causeVal =(document.getElementById('causeSelect')?.value || '').toUpperCase();
 const tlVal =(document.getElementById('tlSelect')?.value || '').toUpperCase();
 const tripMode =(causeVal === 'T/L' || tlVal === 'T/L')?'TL':(causeVal === 'T/R'?'TR':'AUTO');
-return{autoAmp:Math.round(autoAmp),faultType,faultPhases,tripMode};
+return{autoAmp,faultType,faultPhases,tripMode};
 }
 function syncMainFormFaultCurrentsToQuickBar(){
 const ampInp = document.getElementById('tab1QuickFaultAmpInput');
 const sumEl = document.getElementById('tab1QuickFaultPhaseSummary');
 if(!ampInp && !sumEl)return;
 const{autoAmp,faultType,faultPhases}= extractTab1AutoCurrentAndType();
-const phDisp =(faultPhases !== 'ALL' && window.PeaScadaPhase?.formatFaultPhaseDisplayTh)
-?window.PeaScadaPhase.formatFaultPhaseDisplayTh(faultType,faultPhases)
-:getFaultTypeLabelThai(faultType);
+const phDisp = getFaultTypeLabelThai(faultType);
 if(ampInp){
-ampInp.placeholder = autoAmp > 0?`⚡ อัตโนมัติ ${autoAmp} A (${faultType})`:'⚡ กระแส (แอมป์)';
+ampInp.placeholder = autoAmp > 0?`⚡ สูงสุด ${autoAmp} A (${faultType})`:'⚡ กระแส (แอมป์)';
 }
 if(sumEl){
 const quickKmVal = parseFloat(String(document.getElementById('tab1QuickFaultKmInput')?.value || '').replace(/,/g,'.'));
@@ -3279,17 +3291,14 @@ const activeKm =(!isNaN(quickKmVal)&& quickKmVal > 0)?quickKmVal:((!isNaN(dist11
 if((!isNaN(activeKm)&& activeKm > 0)|| autoAmp > 0){
 const metricParts =[];
 if(!isNaN(activeKm)&& activeKm > 0)metricParts.push(`📏 ระยะสาย ${activeKm.toFixed(2)} กม.`);
-if(autoAmp > 0)metricParts.push(`⚡ ${autoAmp.toLocaleString()} A`);
-const pruneTxt = faultPhases !== 'ALL'
-?` • ✂️ ตัดซอยกิ่งคนละเฟสออกอัตโนมัติ`
+if(autoAmp > 0)metricParts.push(`⚡ สูงสุด ${autoAmp.toLocaleString()} A`);
+const pruneTxt =(faultPhases === 'A' || faultPhases === 'B' || faultPhases === 'C')
+?` (เฟส ${faultPhases}-G • ✂️ ตัดซอยกิ่งคนละเฟสอัตโนมัติ)`
 :'';
-sumEl.textContent = `${metricParts.join(' + ')} • ${phDisp}${pruneTxt}`;
+sumEl.textContent = `${metricParts.join(' + ')} • 🌱 ${phDisp}${pruneTxt}`;
 sumEl.className = 'text-[11px] font-bold text-emerald-700 min-w-0 truncate';
-}else if(faultPhases !== 'ALL'){
-sumEl.textContent = `✂️ โชว์เฟส: ${phDisp} — กรอกกระแส A, B, C, G หรือระยะสาย (กม.) เพื่อชี้จุดบนผัง`;
-sumEl.className = 'text-[11px] font-semibold text-indigo-700 min-w-0 truncate';
 }else{
-sumEl.textContent = '🌿 กรอกกระแส A, B, C, G หรือระยะสาย (กม.) เพื่อชี้จุดฟอลต์จากวงจร CB/RC บนผัง SCADA';
+sumEl.textContent = '🌿 กรอกกระแส A, B, C, G หรือระยะสาย (กม.) เพื่อชี้จุดฟอลต์ (ใช้ค่ากระแสสูงสุด • ลงดิน 1 เฟส LG)';
 sumEl.className = 'text-[11px] font-medium text-slate-600 min-w-0 truncate';
 }
 }
@@ -3336,17 +3345,23 @@ const kmInp = document.getElementById('scadaFaultKmInput');
 const phSel = document.getElementById('scadaFaultPhaseSelect');
 const targetPhSel = document.getElementById('scadaFaultTargetPhaseSelect');
 const tripSel = document.getElementById('scadaFaultTripModeSelect');
-if(pkt.faultType && phSel)phSel.value = normalizeFaultTypeCode(pkt.faultType);
+const resolvedFaultType = pkt.forceLgDefault?'LG':normalizeFaultTypeCode(pkt.faultType || 'LG');
+if(phSel)phSel.value = resolvedFaultType;
 if(targetPhSel){
-const normTarget = window.PeaScadaPhase
+const rawTarget = window.PeaScadaPhase
 ?window.PeaScadaPhase.normalizeFaultTargetPhases(pkt.faultPhases || 'ALL')
 :'ALL';
-targetPhSel.value = normTarget;
-if(normTarget !== 'ALL' && phSel && window.PeaScadaPhase){
-const synced = window.PeaScadaPhase.syncFaultTypeWithTargetPhases(phSel.value,normTarget);
+if(resolvedFaultType === 'LG' && window.PeaScadaPhase?.syncTargetPhasesWithFaultType){
+targetPhSel.value = window.PeaScadaPhase.syncTargetPhasesWithFaultType('LG',rawTarget)?.faultPhases || 'ALL';
+}else{
+targetPhSel.value = rawTarget;
+if(rawTarget !== 'ALL' && phSel && window.PeaScadaPhase){
+const synced = window.PeaScadaPhase.syncFaultTypeWithTargetPhases(phSel.value,rawTarget);
 if(synced?.faultType)phSel.value = synced.faultType;
 }
 }
+}
+updateFaultNonLgWarningUI();
 if(pkt.tripMode && tripSel)tripSel.value = pkt.tripMode;
 const hasExplicitKm = Boolean(pkt.hasExplicitRelayKm && Number(pkt.distanceKm)> 0);
 const hasAmp = Number(pkt.faultAmp)> 0;
@@ -3399,7 +3414,7 @@ bar.id = 'tab1FaultLocatorQuickBox';
 }
 bar.className = 'mx-2 mt-2 px-2.5 py-2 rounded-xl bg-gradient-to-r from-emerald-50 via-slate-50 to-rose-50 border border-emerald-200/80 flex flex-wrap items-center justify-between gap-2';
 bar.innerHTML =
-`<div id="tab1QuickFaultPhaseSummary" class="text-[11px] font-medium text-slate-600 min-w-0 flex-1 truncate">🌿 กรอกกระแส A, B, C, G หรือระยะสาย (กม.) เพื่อชี้จุดฟอลต์จากวงจร CB/RC บนผัง SCADA</div>` +
+`<div id="tab1QuickFaultPhaseSummary" class="text-[11px] font-medium text-slate-600 min-w-0 flex-1 truncate">🌿 กรอกกระแส A, B, C, G หรือระยะสาย (กม.) เพื่อชี้จุดฟอลต์ (ใช้ค่ากระแสสูงสุด • ลงดิน 1 เฟส LG)</div>` +
 `<div class="flex items-center gap-1.5 shrink-0 flex-wrap">` +
 `<input type="number" id="tab1QuickFaultKmInput" step="0.01" min="0" inputmode="decimal" aria-label="ระยะสายหาฟอลต์ (กม.)" placeholder="📏 ระยะสาย (กม.)" oninput="onQuickFaultKmBarInput(this.value);syncMainFormFaultCurrentsToQuickBar();" class="w-28 px-2 py-1 text-[11px] font-semibold bg-white border border-emerald-300 rounded-lg text-slate-700 focus:outline-none focus:ring-2 focus:ring-emerald-500">` +
 `<button type="button" id="btnTab1LocateFaultOnScada" onclick="triggerFaultLocatorFromMainForm()" class="shrink-0 bg-rose-600 hover:bg-rose-700 text-white px-3 py-1.5 rounded-lg text-[11px] font-extrabold shadow-sm transition whitespace-nowrap">🎯 ชี้จุดฟอลต์บนผัง SCADA</button>` +
@@ -3444,11 +3459,12 @@ const dist115Val =(dz && !dz.classList.contains('hidden'))?(document.getElementB
 const rawKm = document.getElementById('tab1QuickFaultKmInput')?.value || dist115Val;
 const explicitKm = parseFloat(String(rawKm).replace(/,/g,'.').replace(/[^0-9.]/g,''));
 const hasExplicitRelayKm = !isNaN(explicitKm)&& explicitKm > 0;
-const selMode = document.getElementById('tab1QuickFaultTypeSelect')?.value || 'AUTO';
-const faultType = selMode === 'AUTO'?autoExtracted.faultType:selMode;
-const faultPhases = selMode === 'AUTO'
-?autoExtracted.faultPhases
-:(window.PeaScadaPhase?(window.PeaScadaPhase.syncTargetPhasesWithFaultType(faultType,autoExtracted.faultPhases)?.faultPhases || 'ALL'):'ALL');
+const quickTypeEl = document.getElementById('tab1QuickFaultTypeSelect');
+if(quickTypeEl)quickTypeEl.value = 'LG';
+const faultType = 'LG';
+const faultPhases = window.PeaScadaPhase?.syncTargetPhasesWithFaultType
+?(window.PeaScadaPhase.syncTargetPhasesWithFaultType('LG',autoExtracted.faultPhases)?.faultPhases || 'ALL')
+:autoExtracted.faultPhases;
 let km = hasExplicitRelayKm?explicitKm:0;
 if(!hasExplicitRelayKm && amp > 0){
 const prefs = loadCalcPrefs();
@@ -3476,7 +3492,8 @@ deviceHint:document.getElementById('deviceInput')?.value || '',
 isolateHint:document.getElementById('disconnectDeviceInput')?.value || '',
 stationHint:document.getElementById('stationValue')?.value || '',
 faultAmp:amp > 0?amp:0,
-faultType,
+faultType:'LG',
+forceLgDefault:true,
 faultPhases,
 tripMode:autoExtracted.tripMode,
 distanceKm:km,
@@ -3540,7 +3557,17 @@ collectValidWiredPinIds,
 resolveWiredTwinSourcePin,
 extractFeederHintTokens,
 findExactOrTwinPinForCircuit,
-matchBestFaultSourceAndFilters
+matchBestFaultSourceAndFilters,
+extractTab1AutoCurrentAndType,
+syncMainFormFaultCurrentsToQuickBar,
+triggerFaultLocatorFromMainForm,
+applyIncomingFaultPacket,
+injectPage2ToolbarLocatorUI,
+onFaultPhaseTypeChanged,
+onFaultTargetPhaseChanged,
+resetFaultLocatorInputs,
+updateFaultNonLgWarningUI,
+loadCalcPrefs
 };
 if(typeof module === 'object' && module.exports){
 module.exports = _faultTestHooks;
@@ -3581,7 +3608,7 @@ zoomToFaultCandidate,navigateToFaultCandidate,dispatchFaultCandidateToBranchTech
 buildFaultLocatorReportText,copyFaultLocatorReport,shareFaultLocatorReportToLine,
 triggerFaultLocatorFromMainForm,refreshFaultSourceOptions,onQuickFaultKmBarInput,
 onFaultAmpParamsChanged,onFaultKmManualInput,onFaultFilterPinsChanged,onFaultConstraintChanged,
-onFaultTargetPhaseChanged,onFaultPhaseTypeChanged,
+onFaultTargetPhaseChanged,onFaultPhaseTypeChanged,updateFaultNonLgWarningUI,
 addFaultExcludedNotPassPin,removeFaultExcludedNotPassPin,clearAllFaultExcludedPins,
 openFaultCalibrateModal,saveFaultFeederCalibration,clearFaultFeederCalibration,
 syncMainFormFaultCurrentsToQuickBar,
