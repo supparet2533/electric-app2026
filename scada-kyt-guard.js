@@ -2031,9 +2031,13 @@ wrap.innerHTML = `
             <div class="grid grid-cols-1 md:grid-cols-12 gap-4 items-start">
                 <div class="md:col-span-4">
                     ${
-(record.photoThumbDataUrl || record.photoDriveUrl)
-?`<img src="${escapeHtmlSafe(record.photoThumbDataUrl || record.photoDriveUrl)}" alt="หลักฐานภาพถ่าย PPE หน้างาน" referrerPolicy="no-referrer" class="w-full rounded-xl border border-slate-300 object-cover max-h-56">`
-:`<div class="p-6 rounded-xl bg-slate-200/70 border border-slate-300 text-center text-slate-600 text-xs font-medium">บันทึกซิงค์จากคลาวด์ (ไม่มีภาพถ่ายแนบ)</div>`}
+(()=>{
+const rawImg = String(record.photoThumbDataUrl || record.photoDriveUrl || '').trim();
+const safeImg =(/^https:\/\/[^\s"'<>`\\]+$/i.test(rawImg)|| /^blob:[^\s"'<>`\\]+$/i.test(rawImg)|| /^data:image\/(?:jpeg|jpg|png|webp|gif);base64,[A-Za-z0-9+/=\s]+$/i.test(rawImg))?rawImg:'';
+return safeImg
+?`<img src="${escapeHtmlSafe(safeImg)}" alt="หลักฐานภาพถ่าย PPE หน้างาน" referrerPolicy="no-referrer" class="w-full rounded-xl border border-slate-300 object-cover max-h-56">`
+:`<div class="p-6 rounded-xl bg-slate-200/70 border border-slate-300 text-center text-slate-600 text-xs font-medium">บันทึกซิงค์จากคลาวด์ (ไม่มีภาพถ่ายแนบ)</div>`;
+})()}
                 </div>
                 <div class="md:col-span-8 space-y-2.5">
                     <div class="text-xs">
@@ -2115,9 +2119,13 @@ return `
                     <div class="p-3 rounded-xl bg-white border border-blue-200 hover:border-blue-400 flex flex-col sm:flex-row sm:items-center justify-between gap-3 transition">
                         <div class="flex items-start gap-3 min-w-0">
                             ${
-(r.photoThumbDataUrl || r.photoDriveUrl)
-?`<img src="${escapeHtmlSafe(r.photoThumbDataUrl || r.photoDriveUrl)}" alt="รูป PPE ช่าง ${escapeHtmlSafe(r.leaderName)}" referrerPolicy="no-referrer" class="w-14 h-14 rounded-lg object-cover border border-blue-200 shrink-0">`
-:`<div class="w-14 h-14 rounded-lg bg-blue-50 border border-blue-200 flex items-center justify-center text-[10px] font-extrabold text-blue-700 shrink-0">KYT</div>`}
+(()=>{
+const rawImg = String(r.photoThumbDataUrl || r.photoDriveUrl || '').trim();
+const safeImg =(/^https:\/\/[^\s"'<>`\\]+$/i.test(rawImg)|| /^blob:[^\s"'<>`\\]+$/i.test(rawImg)|| /^data:image\/(?:jpeg|jpg|png|webp|gif);base64,[A-Za-z0-9+/=\s]+$/i.test(rawImg))?rawImg:'';
+return safeImg
+?`<img src="${escapeHtmlSafe(safeImg)}" alt="รูป PPE ช่าง ${escapeHtmlSafe(r.leaderName)}" referrerPolicy="no-referrer" class="w-14 h-14 rounded-lg object-cover border border-blue-200 shrink-0">`
+:`<div class="w-14 h-14 rounded-lg bg-blue-50 border border-blue-200 flex items-center justify-center text-[10px] font-extrabold text-blue-700 shrink-0">KYT</div>`;
+})()}
                             <div class="min-w-0 space-y-0.5">
                                 <div class="font-bold text-xs sm:text-sm text-indigo-950 truncate">${escapeHtmlSafe(r.jobRef)}</div>
                                 <div class="text-[11px] text-blue-800/90 pea-kyt-tabular">

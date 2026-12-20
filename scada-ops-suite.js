@@ -1852,7 +1852,8 @@ const cardTone = checked
 ?'border-rose-200 bg-rose-50'
 :(d.urgency === 'medium'?'border-amber-200 bg-amber-50':'border-sky-200 bg-sky-50'));
 const sId = escJsAttr(d.id);
-const photoSrc = d.photoDataUrl || d.photoDriveUrl || '';
+const rawPhotoSrc = String(d.photoDataUrl || d.photoDriveUrl || '').trim();
+const photoSrc =(/^https:\/\/[^\s"'<>`\\]+$/i.test(rawPhotoSrc)|| /^blob:[^\s"'<>`\\]+$/i.test(rawPhotoSrc)|| /^data:image\/(?:jpeg|jpg|png|webp|gif);base64,[A-Za-z0-9+/=\s]+$/i.test(rawPhotoSrc))?rawPhotoSrc:'';
 const thumb = photoSrc
 ?`<img src="${escHtml(photoSrc)}" alt="${escHtml(tMeta.labelTh)}" referrerPolicy="no-referrer" class="pea-patrol-thumb rounded-lg object-cover border border-amber-200 shrink-0">`
 :'';
@@ -2034,7 +2035,7 @@ mk.bindPopup(`
                     <div class="font-extrabold text-slate-900">${escHtml(tMeta.labelTh)}</div>
                     <div class="text-[11px] text-slate-600 pea-ops-num">${d.feeder?`วงจร ${escHtml(d.feeder)} · `:''}${d.poleOrEquip?`${escHtml(d.poleOrEquip)} · `:''}${d.tempC?`${Number(d.tempC)}°C`:''}</div>
                     ${d.note?`<div class="text-[11px] text-slate-700">${escHtml(d.note)}</div>`:''}
-                    ${(d.photoDataUrl || d.photoDriveUrl)?`<img src="${escHtml(d.photoDataUrl || d.photoDriveUrl)}" alt="${escHtml(tMeta.labelTh)}" referrerPolicy="no-referrer" class="pea-patrol-popup-photo w-full object-cover rounded-lg border border-slate-200">`:''}
+                    ${(()=>{const rp = String(d.photoDataUrl || d.photoDriveUrl || '').trim();const sp =(/^https:\/\/[^\s"'<>`\\]+$/i.test(rp)|| /^blob:[^\s"'<>`\\]+$/i.test(rp)|| /^data:image\/(?:jpeg|jpg|png|webp|gif);base64,[A-Za-z0-9+/=\s]+$/i.test(rp))?rp:'';return sp?`<img src="${escHtml(sp)}" alt="${escHtml(tMeta.labelTh)}" referrerPolicy="no-referrer" class="pea-patrol-popup-photo w-full object-cover rounded-lg border border-slate-200">`:'';})()}
                     <div class="pt-1 flex gap-1.5">
                         <button type="button" onclick="openLinePatrolAndSelect('${sId}')" class="flex-1 py-1.5 px-2 bg-indigo-600 text-white rounded-lg font-extrabold text-[10.5px]">จัดเข้าแผนดับไฟ PM</button>
                     </div>

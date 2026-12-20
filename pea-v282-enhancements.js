@@ -2292,6 +2292,10 @@ if(cUrl)return cUrl.split('?')[0];
 }
 return String(rawGet('elec_master_cloud_api_url')|| window.PEA_FALLBACK_CLOUD_API_URL || '').trim().split('?')[0];
 }
+function sanitizeBackupHttpHref(raw){
+const s = String(raw || '').trim();
+return /^https?:\/\/[^\s"'<>`\\]+$/i.test(s)?s:'';
+}
 window.runPeaWeeklyDriveBackupNow = async function(){
 const url = getMasterGasUrl();
 const statusBox = document.getElementById('peaDriveBackupStatusBox');
@@ -2307,7 +2311,7 @@ body:JSON.stringify({action:'runDriveBackupNow',...auth})
 const data = await res.json();
 if(data &&(data.status === 'ok' || data.status === 'success')){
 const outName = data.fileName || data.createdFileName || 'Snapshot.json';
-const outUrl = data.fileUrl || data.createdFileUrl || '';
+const outUrl = sanitizeBackupHttpHref(data.fileUrl || data.createdFileUrl || '');
 if(statusBox){
 statusBox.innerHTML = `✅ สำรองสำเร็จ: <b>${escHtml(outName)}</b> (${data.branchCount || 0} สาขา)${
 outUrl?` — <a href="${escHtml(outUrl)}" target="_blank" rel="noopener noreferrer" class="underline font-bold text-indigo-700">เปิดไฟล์บน Drive ↗</a>`:''}`;
@@ -2359,12 +2363,15 @@ if(!data.snapshots.length){
 listBox.innerHTML = '<div class="text-slate-500">ยังไม่มีไฟล์สำรองรายสัปดาห์ในโฟลเดอร์ Google Drive</div>';
 return;
 }
-listBox.innerHTML = data.snapshots.map((f)=> `
+listBox.innerHTML = data.snapshots.map((f)=> {
+const safeSnapUrl = sanitizeBackupHttpHref(f?.url || '');
+return `
                         <div class="flex items-center justify-between gap-2 py-1 border-b border-slate-100 last:border-0">
                             <span class="truncate font-medium text-slate-700">${escHtml(f.name)}</span>
-                            <a href="${escHtml(f.url || '#')}" target="_blank" rel="noopener noreferrer" class="text-indigo-600 hover:underline font-bold shrink-0">ดาวน์โหลด ↗</a>
+                            ${safeSnapUrl?`<a href="${escHtml(safeSnapUrl)}" target="_blank" rel="noopener noreferrer" class="text-indigo-600 hover:underline font-bold shrink-0">ดาวน์โหลด ↗</a>`:'<span class="text-slate-400 shrink-0">-</span>'}
                         </div>
-                    `).join('');
+                    `;
+}).join('');
 }else{
 listBox.innerHTML = `<div class="text-slate-500">${escHtml(data?.message || 'เข้าสู่ระบบด้วยสิทธิ์ Admin เพื่อดูไฟล์สำรองบน Google Drive')}</div>`;
 }

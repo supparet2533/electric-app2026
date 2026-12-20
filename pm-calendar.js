@@ -1604,7 +1604,7 @@ if(Array.isArray(e.data.plans))mergeIncomingPmItems(e.data.plans);
 window.addEventListener('message',(e)=>{
 if(!e || e.data?.type !== 'PM_PLANS_SYNC' || !Array.isArray(e.data.plans))return;
 const myOrigin = window.location.origin || '';
-if(myOrigin && myOrigin !== 'null' && e.origin && e.origin !== myOrigin)return;
+if(myOrigin && myOrigin !== 'null' && e.origin !== myOrigin)return;
 const leftIframeWin = document.getElementById('leftBrowserIframe')?.contentWindow || null;
 const isTrustedFrameSource =(e.source === window || e.source === window.parent ||(leftIframeWin && e.source === leftIframeWin));
 if(!isTrustedFrameSource)return;

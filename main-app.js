@@ -4501,12 +4501,34 @@ if(!item)return 0;
 if(item.createdAtMs && Number(item.createdAtMs)> 0)return Number(item.createdAtMs);
 return parseMainDateMs(item.dateTimeSaved || item.reportDate);
 }
+function sanitizeMainHttpHref(rawUrl){
+if(typeof rawUrl !== 'string')return '';
+const s = rawUrl.trim();
+return /^https?:\/\/[^\s"'<>`\\]+$/i.test(s)?s:'';
+}
+function sanitizeMainPhotoSrc(rawUrl){
+if(typeof rawUrl !== 'string')return '';
+const s = rawUrl.trim();
+if(/^https:\/\/[^\s"'<>`\\]+$/i.test(s))return s;
+if(/^blob:[^\s"'<>`\\]+$/i.test(s))return s;
+if(/^data:image\/(?:jpeg|jpg|png|webp|gif);base64,[A-Za-z0-9+/=\s]+$/i.test(s))return s;
+return '';
+}
 function extractMainHistoryPhotos(item,jobKey){
 const closedReg = getClosedJobsRegistry();
 const tr = item?.techReport ||(jobKey?closedReg[jobKey]:null);
-if(Array.isArray(tr?.photos)&& tr.photos.length)return tr.photos.filter(p => p &&(p.viewUrl || p.thumbUrl));
+if(Array.isArray(tr?.photos)&& tr.photos.length){
+return tr.photos.map(p =>{
+if(!p || typeof p !== 'object')return null;
+const viewUrl = sanitizeMainHttpHref(p.viewUrl || '');
+const thumbUrl = sanitizeMainPhotoSrc(p.thumbUrl || '');
+const directUrl = sanitizeMainPhotoSrc(p.directUrl || '');
+if(!viewUrl && !thumbUrl && !directUrl)return null;
+return Object.assign({},p,{viewUrl,thumbUrl,directUrl});
+}).filter(Boolean);
+}
 if(Array.isArray(tr?.photoUrls)&& tr.photoUrls.length){
-return tr.photoUrls.filter(Boolean).map(u =>{
+return tr.photoUrls.map(u => sanitizeMainHttpHref(u)).filter(Boolean).map(u =>{
 const m = String(u).match(/\/d\/([A-Za-z0-9_-]{15,})|[?&]id=([A-Za-z0-9_-]{15,})/);
 const id = m?(m[1]|| m[2]):'';
 return{id,viewUrl:u,thumbUrl:id?`https://drive.google.com/thumbnail?id=${id}&sz=w1000`:u,directUrl:id?`https://lh3.googleusercontent.com/d/${id}=w1000`:''};
@@ -4515,7 +4537,9 @@ return{id,viewUrl:u,thumbUrl:id?`https://drive.google.com/thumbnail?id=${id}&sz=
 return[];
 }
 function openMainPhotoLightbox(imgSrc,driveUrl = ''){
-if(!imgSrc && !driveUrl)return;
+const safeImg = sanitizeMainPhotoSrc(imgSrc)|| sanitizeMainPhotoSrc(driveUrl);
+const safeDrive = sanitizeMainHttpHref(driveUrl);
+if(!safeImg && !safeDrive)return;
 let m = document.getElementById('peaMainPhotoLightbox');
 if(!m){
 m = document.createElement('div');m.id = 'peaMainPhotoLightbox';
@@ -4523,8 +4547,9 @@ m.className = 'fixed inset-0 z-[1490] hidden bg-slate-950/90 backdrop-blur-sm fl
 m.onclick = e =>{if(e.target === m)m.classList.add('hidden');};
 document.body.appendChild(m);
 }
-const drvBtn = driveUrl?`<a href="${escapeHtmlStr(driveUrl)}" target="_blank" rel="noopener noreferrer" class="bg-blue-600 hover:bg-blue-500 text-white px-3.5 py-2 rounded-xl text-xs font-extrabold shadow">🔗 เปิดไฟล์เต็มใน Google Drive ↗</a>`:'';
-m.innerHTML = `<div class="max-w-3xl w-full flex flex-col items-center gap-3"><img src="${escapeHtmlStr(imgSrc || driveUrl)}" class="max-h-[78dvh] w-auto max-w-full rounded-2xl shadow-2xl border border-white/20 object-contain bg-slate-900"><div class="flex items-center gap-2">${drvBtn}<button type="button" onclick="document.getElementById('peaMainPhotoLightbox').classList.add('hidden')" class="bg-rose-600 hover:bg-rose-700 text-white px-4 py-2 rounded-xl text-xs font-extrabold shadow">✕ ปิดรูปภาพ</button></div></div>`;
+const drvBtn = safeDrive?`<a href="${escapeHtmlStr(safeDrive)}" target="_blank" rel="noopener noreferrer" class="bg-blue-600 hover:bg-blue-500 text-white px-3.5 py-2 rounded-xl text-xs font-extrabold shadow">🔗 เปิดไฟล์เต็มใน Google Drive ↗</a>`:'';
+const imgHtml = safeImg?`<img src="${escapeHtmlStr(safeImg)}" class="max-h-[78dvh] w-auto max-w-full rounded-2xl shadow-2xl border border-white/20 object-contain bg-slate-900">`:'';
+m.innerHTML = `<div class="max-w-3xl w-full flex flex-col items-center gap-3">${imgHtml}<div class="flex items-center gap-2">${drvBtn}<button type="button" onclick="document.getElementById('peaMainPhotoLightbox').classList.add('hidden')" class="bg-rose-600 hover:bg-rose-700 text-white px-4 py-2 rounded-xl text-xs font-extrabold shadow">✕ ปิดรูปภาพ</button></div></div>`;
 m.classList.remove('hidden');
 }
 window.openMainPhotoLightbox = openMainPhotoLightbox;
@@ -5622,7 +5647,8 @@ const meta = Core.getBranchJobResetMeta?.(branch)|| null;
 if(noteEl){
 if(meta?.lastResetIso){
 const dtTxt = new Date(parseMainDateMs(meta.lastResetIso)|| Date.now()).toLocaleString('th-TH');
-const drvLink = meta.driveArchiveUrl?` • <a href="${escapeHtmlStr(meta.driveArchiveUrl)}" target="_blank" rel="noopener noreferrer" class="text-blue-600 underline font-bold">ไฟล์สำรอง Drive ล่าสุด ↗</a>`:'';
+const safeArchiveUrl = sanitizeMainHttpHref(meta.driveArchiveUrl || '');
+const drvLink = safeArchiveUrl?` • <a href="${escapeHtmlStr(safeArchiveUrl)}" target="_blank" rel="noopener noreferrer" class="text-blue-600 underline font-bold">ไฟล์สำรอง Drive ล่าสุด ↗</a>`:'';
 noteEl.innerHTML = `🕒 ล้างยอดครั้งล่าสุดเมื่อ: <b>${escapeHtmlStr(dtTxt)}</b> โดย ${escapeHtmlStr(meta.resetBy || '-')}${drvLink}`;
 }else{
 noteEl.textContent = `📌 เพดานความจำปัจจุบันรองรับสูงสุด ${MAX_MAIN_JOBS_CAP} ใบต่อประเภท`;

@@ -159,7 +159,6 @@
         const IS_LINE_IN_APP_BROWSER = /\bLine\//i.test(navigator.userAgent || '');
 
         let proxyAvailability = (/(?:\.github\.io|\.run\.app)$/i.test(location.hostname) || location.hostname === 'localhost' || location.hostname === '127.0.0.1' || location.protocol === 'file:') ? 'unavailable' : 'unknown';
-        let customSessionGasUrl = '';
         const learnedGroupNodeUrls = new Map();
         let activeGroup = 'กฟส.บึง';
         let pendingFocusPlanId = '';
@@ -843,10 +842,6 @@
             const cleanGrp = normalizeBranchName(branchName);
             const learned = learnedGroupNodeUrls.get(cleanGrp);
             if (learned && isValidGasExecUrl(learned)) return learned;
-
-            if (customSessionGasUrl && isValidGasExecUrl(customSessionGasUrl)) {
-                return customSessionGasUrl;
-            }
 
             try {
                 const rawMap = localStorage.getItem('elec_group_nodes_route_map') || localStorage.getItem('elec_group_nodes_map');
@@ -2087,11 +2082,6 @@
             const pParam = safeDecodeParam(mergedParams.get('p') || mergedParams.get('plan') || mergedParams.get('id') || '');
             if (pParam && pParam !== '__FORM_DRAFT__') {
                 pendingFocusPlanId = pParam;
-            }
-
-            const rawApi = safeDecodeParam(mergedParams.get('api') || mergedParams.get('u') || '');
-            if (isValidGasExecUrl(rawApi)) {
-                customSessionGasUrl = cleanGasBaseUrl(rawApi);
             }
 
             let startupCoords = null;

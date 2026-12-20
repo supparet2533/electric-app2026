@@ -3548,6 +3548,9 @@ module.exports = _faultTestHooks;
 if(typeof window !== 'undefined' && typeof document !== 'undefined'){
 window.addEventListener('message',(ev)=>{
 if(!ev ||(window.location.origin && window.location.origin !== 'null' && ev.origin !== window.location.origin))return;
+const leftIframeWin = document.getElementById('leftBrowserIframe')?.contentWindow || null;
+const isTrustedSource =(ev.source === window || ev.source === window.parent ||(window.opener && ev.source === window.opener)||(leftIframeWin && ev.source === leftIframeWin));
+if(!isTrustedSource)return;
 handleIncomingLocatorMessage(ev.data);
 });
 if(faultBc)faultBc.onmessage =(ev)=> handleIncomingLocatorMessage(ev?.data);
