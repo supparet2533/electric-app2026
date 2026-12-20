@@ -292,9 +292,41 @@ if(typeof window.isCurrentUserAdmin === 'function')return Boolean(window.isCurre
 return String(rawGetPush('elec_app_current_role')|| '').trim()=== 'admin';
 }
 function isAdminAllBranchesMode(){
-const rawStored = String(rawGetPush('elec_app_current_group')|| '').trim();
-const explicitGrp = normPushGrpRaw(rawStored);
-return isAdminRolePush()&& !explicitGrp;
+return Boolean(isAdminRolePush());
+}
+function getDistinctMasterMirrorApiUrl(targetApiUrl){
+const cleanTarget = String(targetApiUrl || '').trim();
+if(!cleanTarget)return '';
+let masterUrl = '';
+try{
+if(typeof window.PeaCore?.getMasterCloudApiUrl === 'function'){
+masterUrl = String(window.PeaCore.getMasterCloudApiUrl()|| '').trim();
+}else if(typeof window.getActiveCloudApiUrl === 'function'){
+masterUrl = String(window.getActiveCloudApiUrl(true)|| '').trim();
+}
+}catch(e){}
+if(!masterUrl || !isTrustedPushBackendUrl(masterUrl))return '';
+if(masterUrl === cleanTarget || !areDifferentGasDeployments(masterUrl,cleanTarget))return '';
+return masterUrl;
+}
+async function mirrorBranchTokenOnMasterQuietly(token,grp,workerApiUrl,pageFile){
+const masterMirrorUrl = getDistinctMasterMirrorApiUrl(workerApiUrl);
+if(!masterMirrorUrl || !token || !grp)return;
+await postToGas(
+{
+action:'pmPushRegister',
+token,
+group:grp,
+localNodeOnly:true,
+mirrorBackupOnly:true,
+pageUrl:pageFile
+},
+grp,
+masterMirrorUrl,
+null,
+false,
+false
+).catch(()=>{});
 }
 function getExplicitActiveBranch(){
 if(isAdminAllBranchesMode())return '';
@@ -1474,6 +1506,17 @@ saveSyncedSigForGroup(grp,finalSig);
 if(data && data.tokenRegistered === false && activeBoundTok && notifGrantedNow &&(!adminGlobal || grp === boundGrp)){
 rebindTokenToNewBranch(activeBoundTok,grp,grp,true,adminGlobal).catch(()=>{});
 }
+const masterMirrorUrl = getDistinctMasterMirrorApiUrl(usedApiUrl || grpApiUrl);
+if(masterMirrorUrl){
+const mirrorPayload ={
+action:'pmPushSyncSchedule',
+group:grp,
+schedule:stripped,
+localNodeOnly:true
+};
+if(doneIds.length > 0)mirrorPayload.doneIds = doneIds;
+await postToGas(mirrorPayload,grp,masterMirrorUrl,null,false,false).catch(()=>{});
+}
 }else{
 anyShardFailed = true;
 }
@@ -1488,7 +1531,7 @@ if(discoveredWorkers.length > 0){
 const knownDeps = new Set(readSavedExtraWorkerUrls().map((u)=> extractGasDeploymentId(u)|| u));
 const hasMissingWorker = discoveredWorkers.some((wt)=> !knownDeps.has(extractGasDeploymentId(wt.apiUrl)|| wt.apiUrl));
 if(hasMissingWorker){
-syncAdminExtraWorkerRegistrations(activeBoundTok,masterApi,getCurrentPmPageTargetUrl()).catch(()=>{});
+await syncAdminExtraWorkerRegistrations(activeBoundTok,masterApi,getCurrentPmPageTargetUrl()).catch(()=>{});
 }
 }
 }
@@ -1761,6 +1804,7 @@ const toClean = prevExtraUrls.filter((u)=> u !== apiUrl && areDifferentGasDeploy
 await unregisterExtraWorkerUrlsQuietly(savedToken,toClean);
 safeLocalRemove(PUSH_TOKEN_EXTRA_URLS_KEY);
 }
+await mirrorBranchTokenOnMasterQuietly(savedToken,newGrp,apiUrl,pageFile);
 }
 refreshCachedSnapshots();
 const shouldUnregPrevShard = Boolean(
@@ -1901,6 +1945,7 @@ const toClean = prevExtraUrls.filter((u)=> u !== apiUrl && areDifferentGasDeploy
 await unregisterExtraWorkerUrlsQuietly(tokenRotated?savedToken:freshToken,toClean);
 safeLocalRemove(PUSH_TOKEN_EXTRA_URLS_KEY);
 }
+await mirrorBranchTokenOnMasterQuietly(freshToken,targetGrp,apiUrl,pageFile);
 }
 refreshCachedSnapshots();
 if(tokenRotated){
@@ -2096,6 +2141,7 @@ const toClean = prevExtraUrls.filter((u)=> u !== boundApiUrl && areDifferentGasD
 await unregisterExtraWorkerUrlsQuietly(token,toClean);
 safeLocalRemove(PUSH_TOKEN_EXTRA_URLS_KEY);
 }
+await mirrorBranchTokenOnMasterQuietly(token,grp,boundApiUrl,pageFile);
 }
 bgSessionInitStarted = true;
 safeSessionSet(PUSH_SESSION_HEARTBEAT_KEY,String(Date.now()));
@@ -2165,9 +2211,18 @@ const pageFile = getCurrentPmPageTargetUrl();
 isTestingDelayedPush = true;
 updatePushBtnUI();
 try{
+if(wantAllBranches){
+safeLocalSet(PUSH_TOKEN_ALL_BRANCHES_KEY,'true');
+await syncAdminExtraWorkerRegistrations(savedToken,boundApiUrl,pageFile).catch(()=>{});
+}else{
+await mirrorBranchTokenOnMasterQuietly(savedToken,grp,boundApiUrl,pageFile);
+}
 await syncStrippedScheduleToBackend(true,true).catch(()=>{});
 if(cleanDelay > 0){
-notifyMsg(`⏳ ระบบจะยิงแจ้งเตือนจริงในอีก ${cleanDelay} วินาที — กดปุ่มโฮมหรือพับปิดหน้าแอปตอนนี้เลยครับ!`);
+const isMobileUa = /Android|iPhone|iPad|iPod|Mobile/i.test(String(navigator?.userAgent || ''));
+notifyMsg(isMobileUa
+?`⏳ ระบบจะยิงแจ้งเตือนจริงในอีก ${cleanDelay} วินาที — กดปุ่มโฮมหรือปัดปิดแอปตอนนี้เลยครับ!`
+:`⏳ ระบบจะยิงแจ้งเตือนจริงในอีก ${cleanDelay} วินาที — ปิดเฉพาะแท็บเว็บแอปหรือพับจอลงได้เลย (บนคอมอย่าปิดโปรแกรมเบราว์เซอร์ทั้งหมด เว้นแต่เปิดโหมดรันเบื้องหลังของ Chrome ไว้)`);
 }
 const testPayload ={
 action:'pmPushTest',
@@ -2191,7 +2246,7 @@ false,
 if(isBackendResponseOk(testRes)){
 const cronHealthy = Boolean(testRes?.cronActiveOrRelayed === true || testRes?.cronTriggerReady === true);
 if(testRes?.cronTriggerReady === false && !cronHealthy){
-notifyMsg('⚠️ ยิงแจ้งเตือนทดสอบสำเร็จ แต่โหนดหลักยังไม่ได้ตั้งเวลาปลุกแผน PM ทุก 5 นาที — กรุณากด Run ฟังก์ชัน setupPmPushTrigger ใน Apps Script 1 ครั้ง');
+notifyMsg('⚠️ ยิงแจ้งเตือนทดสอบสำเร็จ แต่โหนดหลักยังไม่ได้ตั้งเวลาปลุกแผน PM ทุก 1 นาที — กรุณากด Run ฟังก์ชัน setupPmPushTrigger ใน Apps Script 1 ครั้ง');
 }else{
 notifyMsg('✅ ยิงแจ้งเตือนทดสอบหลังบ้านเข้าเครื่องเรียบร้อยแล้ว!');
 }

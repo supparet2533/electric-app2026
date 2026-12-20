@@ -3502,7 +3502,7 @@ document.body.insertAdjacentHTML('beforeend',`
                             </div>
                         </div>
                         <div class="grid grid-cols-2 sm:grid-cols-4 gap-2"><div><label for="pmTimeSlotInput" class="block font-bold text-slate-700 mb-1">⏰ ช่วงเวลาทำ</label><input type="text" id="pmTimeSlotInput" value="09.00-12.00" class="w-full px-2 py-2 text-center font-semibold bg-white"></div><div><label for="pmRestoredTimeInput" class="block font-bold text-emerald-800 mb-1">⚡ เวลาจ่ายไฟกลับ</label><input type="text" id="pmRestoredTimeInput" placeholder="เช่น 18.30" class="w-full px-2 py-2 text-center font-bold text-emerald-900 bg-emerald-50/70 border-emerald-300"></div><div><label for="pmNotifyBeforeSelect" class="block font-bold text-amber-800 mb-1">📅 เตือนล่วงหน้า</label><select id="pmNotifyBeforeSelect" class="w-full px-2 py-2 font-bold text-amber-900 bg-amber-50 border-amber-300"><option value="0">เฉพาะวันจริง</option><option value="1">1 วัน</option><option value="2">2 วัน</option><option value="3" selected>3 วัน</option><option value="5">5 วัน</option><option value="7">7 วัน</option><option value="14">14 วัน</option><option value="30">30 วัน</option></select></div><div><label for="pmRepeatMonthsSelect" class="block font-bold text-indigo-800 mb-1">🔁 รอบทำซ้ำ</label><select id="pmRepeatMonthsSelect" class="w-full px-2 py-2 font-bold text-indigo-900 bg-indigo-50 border-indigo-200"><option value="0" selected>ครั้งเดียว</option><option value="1">ทุก 1 เดือน</option><option value="3">ทุก 3 เดือน</option><option value="6">ทุก 6 เดือน</option><option value="12">ทุก 1 ปี</option></select></div></div>
-                        <div class="p-3 bg-indigo-50/85 border border-indigo-200 rounded-xl space-y-2"><label class="block font-extrabold text-indigo-950">⏰ เงื่อนไขเวลาแจ้งเตือนของงานนี้</label><select id="pmAlertModeSelect" onchange="onPmAlertModeChange(this.value)" class="w-full px-2.5 py-2 bg-white font-bold text-indigo-900 border-indigo-300"><option value="standard">🔔 มาตรฐาน (เตือนรอบ 00:00 น. และ 07:00 น.)</option><option value="both">🔔+⏰ เตือนรอบมาตรฐาน + เวลาที่ตั้งเองด้านล่าง</option><option value="custom_only">⏰ เตือนเฉพาะเวลาที่ตั้งเองเท่านั้น</option><option value="off">🔕 ปิดเสียง/ปิดป๊อปอัปแจ้งเตือนสำหรับงานนี้</option></select><div id="pmCustomTimesSection" class="hidden space-y-2 pt-1"><div class="flex items-center gap-1.5"><input type="time" id="pmCustomTimePickerInput" value="08:30" class="flex-1 px-2.5 py-1.5 bg-white font-mono font-bold text-slate-800 border-indigo-300"><button type="button" onclick="addPmCustomTimeChip()" class="bg-indigo-600 hover:bg-indigo-700 text-white px-3 py-1.5 rounded-xl font-extrabold text-[11px] shadow-sm">➕ เพิ่มเวลาเตือน</button></div><div class="flex flex-wrap gap-1 items-center"><span class="text-[10px] text-slate-500 font-semibold">ด่วน:</span>${presetTimesBtns}</div><div id="pmCustomTimeChipsWrap" class="flex flex-wrap gap-1.5 pt-0.5"></div></div></div>
+                        <div class="p-3 bg-indigo-50/85 border border-indigo-200 rounded-xl space-y-2"><label class="block font-extrabold text-indigo-950">⏰ เงื่อนไขเวลาแจ้งเตือนของงานนี้</label><select id="pmAlertModeSelect" onchange="onPmAlertModeChange(this.value)" class="w-full px-2.5 py-2 bg-white font-bold text-indigo-900 border-indigo-300"><option value="standard">🔔 มาตรฐาน (เตือนรอบ 00:00 น. และ 07:00 น.)</option><option value="both">🔔+⏰ เตือนรอบมาตรฐาน + เวลาที่ตั้งเองด้านล่าง</option><option value="custom_only">⏰ เตือนเฉพาะเวลาที่ตั้งเองเท่านั้น</option><option value="off">🔕 ปิดเสียง/ปิดป๊อปอัปแจ้งเตือนสำหรับงานนี้</option></select><div id="pmCustomTimesSection" class="hidden space-y-2 pt-1"><div class="flex items-center gap-1.5"><input type="time" id="pmCustomTimePickerInput" value="08:30" oninput="this.dataset.dirty='1'" onchange="this.dataset.dirty='1'" class="flex-1 px-2.5 py-1.5 bg-white font-mono font-bold text-slate-800 border-indigo-300"><button type="button" onclick="addPmCustomTimeChip()" class="bg-indigo-600 hover:bg-indigo-700 text-white px-3 py-1.5 rounded-xl font-extrabold text-[11px] shadow-sm">➕ เพิ่มเวลาเตือน</button></div><div class="flex flex-wrap gap-1 items-center"><span class="text-[10px] text-slate-500 font-semibold">ด่วน:</span>${presetTimesBtns}</div><div id="pmCustomTimeChipsWrap" class="flex flex-wrap gap-1.5 pt-0.5"></div></div></div>
                         <div class="p-3 bg-teal-50/75 border border-teal-200 rounded-xl space-y-2.5">
                             <div class="flex flex-wrap items-center justify-between gap-1.5">
                                 <label class="font-extrabold text-teal-950 text-xs">⚡ ผูกกับหมุดอุปกรณ์ในผัง SCADA (ดึงพิกัดอัตโนมัติ)</label>
@@ -4311,8 +4311,10 @@ document.getElementById('pmCustomTimesSection')?.classList.toggle('hidden',!show
 if(showCustom)renderPmCustomTimeChips();
 }
 function addPmCustomTimeChip(presetTime = ''){
-const clean = normalizeTimeHHMM(presetTime ||(document.getElementById('pmCustomTimePickerInput')?.value || ''));
+const pickerEl = document.getElementById('pmCustomTimePickerInput');
+const clean = normalizeTimeHHMM(presetTime ||(pickerEl?.value || ''));
 if(!clean){safeToast('⚠️ กรุณาเลือกเวลาแจ้งเตือนในรูปแบบ HH:MM');return;}
+if(!presetTime && pickerEl?.dataset)pickerEl.dataset.dirty = '';
 const modeSel = document.getElementById('pmAlertModeSelect');
 if(modeSel &&(modeSel.value === 'standard' || modeSel.value === 'off')){modeSel.value = 'both';onPmAlertModeChange('both');}
 if(!tempFormCustomTimes.includes(clean)){tempFormCustomTimes.push(clean);tempFormCustomTimes = normalizeCustomTimesArray(tempFormCustomTimes);renderPmCustomTimeChips();}
@@ -8685,6 +8687,8 @@ const editRtEl = document.getElementById('pmRestoredTimeInput');
 if(editRtEl)editRtEl.value = normalizePmEtaTimeText(target.restoredTime)|| '';
 document.getElementById('pmNotifyBeforeSelect').value = String(target.notifyDaysBefore??3);document.getElementById('pmRepeatMonthsSelect').value = String(target.repeatMonths??0);
 tempFormCustomTimes = normalizeCustomTimesArray(target.customAlertTimes ||[]);
+const editPickerEl = document.getElementById('pmCustomTimePickerInput');
+if(editPickerEl?.dataset)editPickerEl.dataset.dirty = '';
 const effMode = target.alertMode ||(tempFormCustomTimes.length > 0?'both':'standard');
 if(modeSel)modeSel.value = effMode;onPmAlertModeChange(effMode);
 originalEditingPhotoIds = normalizePmPhotoIds(target);
@@ -8744,7 +8748,10 @@ document.getElementById('pmDateInput').value = normalizePmDateIso(presetDate)|| 
 const newRtEl = document.getElementById('pmRestoredTimeInput');
 if(newRtEl)newRtEl.value = '';
 document.getElementById('pmNotifyBeforeSelect').value = '3';document.getElementById('pmRepeatMonthsSelect').value = '0';
-tempFormCustomTimes =[];if(modeSel)modeSel.value = 'standard';onPmAlertModeChange('standard');
+tempFormCustomTimes =[];
+const newPickerEl = document.getElementById('pmCustomTimePickerInput');
+if(newPickerEl?.dataset)newPickerEl.dataset.dirty = '';
+if(modeSel)modeSel.value = 'standard';onPmAlertModeChange('standard');
 originalEditingPhotoIds =[];tempFormPhotoIds =[];
 renderPmModalPhotoPreviews();
 activeEquipGroupIdxByVolt ={'22kV':0,'115kV':0};
@@ -9093,7 +9100,14 @@ const pubPlaces = keptPlaces.join(', ');
 if(!title){safeToast('⚠️ กรุณาระบุชื่อหมุดแผนงาน / หัวข้องาน');return;}
 if(!dateVal){safeToast('⚠️ กรุณาเลือกวันที่กำหนดทำ');return;}
 let customAlertTimes = normalizeCustomTimesArray(tempFormCustomTimes);
-if((alertMode === 'custom_only' || alertMode === 'both')&& !customAlertTimes.length){const fb = normalizeTimeHHMM(document.getElementById('pmCustomTimePickerInput')?.value || '');if(fb)customAlertTimes =[fb];}
+if(alertMode === 'custom_only' || alertMode === 'both'){
+const pickerEl = document.getElementById('pmCustomTimePickerInput');
+const fb = normalizeTimeHHMM(pickerEl?.value || '');
+if(fb &&(!customAlertTimes.length || pickerEl?.dataset?.dirty === '1')){
+customAlertTimes = normalizeCustomTimesArray([...customAlertTimes,fb]);
+if(pickerEl?.dataset)pickerEl.dataset.dirty = '';
+}
+}
 if(alertMode === 'custom_only' && !customAlertTimes.length){safeToast('⚠️ กรุณากด ➕ เพิ่มเวลาเตือนอย่างน้อย 1 เวลา');return;}
 let parsedCoord = null;
 if(rawCoord){
