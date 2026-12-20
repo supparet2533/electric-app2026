@@ -35,6 +35,7 @@ const THAI_MONTHS =[
 'มกราคม','กุมภาพันธ์','มีนาคม','เมษายน','พฤษภาคม','มิถุนายน',
 'กรกฎาคม','สิงหาคม','กันยายน','ตุลาคม','พฤศจิกายน','ธันวาคม'
 ];
+const THAI_MONTHS_SHORT =['ม.ค.','ก.พ.','มี.ค.','เม.ย.','พ.ค.','มิ.ย.','ก.ค.','ส.ค.','ก.ย.','ต.ค.','พ.ย.','ธ.ค.'];
 const THAI_DAYS_SHORT =['อา.','จ.','อ.','พ.','พฤ.','ศ.','ส.'];
 const PM_CATEGORIES ={
 tree:{key:'tree',icon:'🌳',name:'ตัดรอนกิ่งไม้ใกล้แนวสาย',pillCls:'bg-emerald-100 text-emerald-800 border-emerald-300',barBg:'#10b981',defaultColor:'emerald'},
@@ -762,6 +763,13 @@ const clean = normalizePmDateIso(isoStr);
 if(!clean)return '';
 const[,m,d]= clean.split('-').map(Number);
 return `${String(d).padStart(2,'0')}/${String(m).padStart(2,'0')}`;
+}
+function formatThaiDayMonthBrief(isoStr){
+const clean = normalizePmDateIso(isoStr);
+if(!clean)return '';
+const[,m,d]= clean.split('-').map(Number);
+if(!m || !d || !THAI_MONTHS_SHORT[m - 1])return '';
+return `${d} ${THAI_MONTHS_SHORT[m - 1]}`;
 }
 function canManagePmSchedule(){
 return isUserCurrentlyLoggedIn()&& !safeIsViewer()&& safeCanEditScada()&& !(Core?.simSandbox?.active);
@@ -2442,6 +2450,47 @@ if(ctx.state === 'running')schedulePmChimeOscillators(ctx,isRepeatWave);
 }
 }catch(e){}
 }
+function resolvePmItemDaysLeft(item,todayIso){
+if(typeof item?.daysLeft === 'number' && !isNaN(item.daysLeft))return item.daysLeft;
+const refToday = normalizePmDateIso(todayIso)|| getTodayIso();
+return item?.date?calcDaysUntil(item.date,refToday):0;
+}
+function formatPmAlertNotificationBullet(item,todayIso){
+if(!item)return '';
+const dLeft = resolvePmItemDaysLeft(item,todayIso);
+const slotSuffix = item.latestSlot?` (${item.latestSlot} น.)`:'';
+if(dLeft > 0){
+const briefDate = formatThaiDayMonthBrief(item.date);
+const advTag = `[แจ้งเตือนล่วงหน้า ${dLeft} วัน${briefDate?` • กำหนด ${briefDate}`:''}] `;
+return `${advTag}${item.title || ''}${slotSuffix}`;
+}
+return `${item.title || ''}${slotSuffix}`;
+}
+function buildPmNotificationBodyText(scopeLabel,list,todayIso){
+const items = Array.isArray(list)?list:[];
+const scope = String(scopeLabel || getActivePmScopeLabel()|| '').trim();
+const advanceCount = items.filter(c => resolvePmItemDaysLeft(c,todayIso)> 0).length;
+const headerLine = advanceCount > 0 && advanceCount === items.length
+?`🏢 ${scope}: แจ้งเตือนล่วงหน้า ${items.length} งาน`
+:(advanceCount > 0
+?`🏢 ${scope}: แจ้งเตือน ${items.length} งาน (แจ้งเตือนล่วงหน้า ${advanceCount} งาน)`
+:`🏢 ${scope}: แจ้งเตือน ${items.length} งาน`);
+if(items.length === 0)return headerLine;
+const bullets = items.slice(0,2).map(c => `• ${formatPmAlertNotificationBullet(c,todayIso)}`);
+if(items.length > 2)bullets.push(`• ...และอีก ${items.length - 2} งาน`);
+return `${headerLine}\n${bullets.join('\n')}`;
+}
+function buildPmNotificationRoundTitle(topSlot,triggeredItems,isRepeatWave = false,todayIso = ''){
+const list = Array.isArray(triggeredItems)?triggeredItems:[];
+const isCloseJobReminderRound = topSlot === CLOSE_JOB_REMINDER_TIME && list.some(it => resolvePmItemDaysLeft(it,todayIso)<= 0);
+const isAllAdvanceOnly = list.length > 0 && list.every(it => resolvePmItemDaysLeft(it,todayIso)> 0);
+const advWord = isAllAdvanceOnly?'แจ้งเตือนล่วงหน้า':'แจ้งเตือน';
+const baseRoundTitle = topSlot === '00:00'?`🌙 ${advWord}แผนงานบำรุงรักษารอบเที่ยงคืน (00.00 น.)`
+:(topSlot === '07:00'?`🌅 ${advWord}แผนงานบำรุงรักษารอบเช้า (07.00 น.)`
+:(isCloseJobReminderRound?'🕘 แจ้งเตือนปิดงานประจำวัน/งานค้างที่เลยกำหนด (21.00 น.)'
+:(topSlot?`⏰ ${advWord}ตามเวลาแผนงาน (${topSlot} น.)`:`🔔 ${advWord}แผนงานบำรุงรักษา (PM)`)));
+return isRepeatWave?`🔁 [เตือนซ้ำ] ${baseRoundTitle}`:baseRoundTitle;
+}
 async function fireCornerSystemNotification(roundTitle,list,todayIso,topSlot){
 if((Core && Core.isEmbeddedIframe)|| !('Notification' in window)|| Notification.permission !== 'granted')return;
 const itemGroups = Array.from(new Set((Array.isArray(list)?list:[]).map(c => normPmGrp(c?.ownerGroup || getActivePmGroup())).filter(Boolean)));
@@ -2453,7 +2502,7 @@ const isTechPageRoute = /(?:^|\/)page2(?:\.html)?$/i.test(String(window.location
 const targetOpenUrl = isTechPageRoute?'./page2.html?openPm=1':'./index.html?openPm=1';
 const iconAsset = isTechPageRoute?'./icon-tech-192.png':'./icon-main-192.png';
 const opts ={
-body:`🏢 ${getActivePmScopeLabel()}: แจ้งเตือน ${list.length} งาน\n• ${list.slice(0,2).map(c => `${c.title}${c.latestSlot?` (${c.latestSlot} น.)`:''}`).join('\n• ')}`,
+body:buildPmNotificationBodyText(getActivePmScopeLabel(),list,todayIso),
 icon:iconAsset,
 badge:iconAsset,
 tag:unifiedTag,
@@ -2504,12 +2553,7 @@ lastRepeatAlertMinuteKey = curMinKey;lastActivePopupAckTokens = tokensToAck;last
 const isRepeatWave = !forceShow && !hasNewlyReachedSlot && shouldRepeatThisMinute;
 const sortedNew = normalizeCustomTimesArray(newlyFiredSlots),sortedUnacked = normalizeCustomTimesArray(allUnackedSlots);
 const topSlot = sortedNew[sortedNew.length - 1]|| sortedUnacked[sortedUnacked.length - 1]|| triggeredItems[0]?.latestSlot || '';
-const isCloseJobReminderRound = topSlot === CLOSE_JOB_REMINDER_TIME && triggeredItems.some(it => Number(it?.daysLeft)<= 0);
-const baseRoundTitle = topSlot === '00:00'?'🌙 แจ้งเตือนแผนงานบำรุงรักษารอบเที่ยงคืน (00.00 น.)'
-:(topSlot === '07:00'?'🌅 แจ้งเตือนแผนงานบำรุงรักษารอบเช้า (07.00 น.)'
-:(isCloseJobReminderRound?'🕘 แจ้งเตือนปิดงานประจำวัน/งานค้างที่เลยกำหนด (21.00 น.)'
-:(topSlot?`⏰ แจ้งเตือนตามเวลาแผนงาน (${topSlot} น.)`:'🔔 แจ้งเตือนแผนงานบำรุงรักษา (PM)')));
-const roundTitle = isRepeatWave?`🔁 [เตือนซ้ำ] ${baseRoundTitle}`:baseRoundTitle;
+const roundTitle = buildPmNotificationRoundTitle(topSlot,triggeredItems,isRepeatWave,todayIso);
 playPmAlertChime(isRepeatWave);
 fireCornerSystemNotification(roundTitle,triggeredItems,todayIso,topSlot || 'pm');
 if(typeof showPmAlertSummaryModal === 'function')showPmAlertSummaryModal(roundTitle,triggeredItems);
@@ -2769,16 +2813,23 @@ lastRenderedTechStripSig = '';return;
 stripWrap.classList.remove('hidden');
 const allowDone = canCompletePmTask(),allowEditStrip = canManagePmSchedule();
 const isGlobal = isPmAdminGlobalScope();
+const upcomingCnt = candidates.filter(c => c.daysLeft > 0).length;
+const stripHeaderText = upcomingCnt > 0 && upcomingCnt === candidates.length
+?`หมุดแผนบำรุงรักษา (PM): แจ้งเตือนล่วงหน้า ${candidates.length} รายการ`
+:(upcomingCnt > 0
+?`หมุดแผนบำรุงรักษา (PM): แจ้งเตือน ${candidates.length} รายการ (แจ้งเตือนล่วงหน้า ${upcomingCnt})`
+:`หมุดแผนบำรุงรักษา (PM): แจ้งเตือน ${candidates.length} รายการ`);
 const rowsHtml = isTechStripCollapsed?'':`<div class="p-2.5 space-y-1.5 bg-white max-h-56 overflow-y-auto">${candidates.slice(0,6).map(item =>{
 const cat = getCategoryMeta(item.category),alCfg = getPlanEffectiveAlertConfig(item),safeId = escPmJsAttr(item.id),hasCoord = Boolean(normalizeValidPmLatLonPairSync(item.lat,item.lon)),hasNav = hasCoord || Boolean(resolvePmSummaryLocationUrl(item)),pCount = normalizePmPhotoIds(item).length;
 const grpTag = isGlobal?`<span class="bg-teal-50 text-teal-800 border border-teal-200 text-[10px] font-bold px-1.5 py-0.5 rounded">🏢 ${safeEscHtml(normPmGrp(item.ownerGroup))}</span>`:'';
-const badge = item.daysLeft < 0?`<span class="bg-rose-100 text-rose-700 border border-rose-300 text-[10px] font-extrabold px-1.5 py-0.5 rounded">เลย ${Math.abs(item.daysLeft)} วัน</span>`:(item.daysLeft === 0?`<span class="bg-amber-100 text-amber-900 border border-amber-300 text-[10px] font-extrabold px-1.5 py-0.5 rounded">📌 วันนี้</span>`:`<span class="bg-sky-50 text-sky-700 border border-sky-200 text-[10px] font-bold px-1.5 py-0.5 rounded">อีก ${item.daysLeft} วัน</span>`);
+const briefDue = formatThaiDayMonthBrief(item.date);
+const badge = item.daysLeft < 0?`<span class="bg-rose-100 text-rose-700 border border-rose-300 text-[10px] font-extrabold px-1.5 py-0.5 rounded">เลย ${Math.abs(item.daysLeft)} วัน</span>`:(item.daysLeft === 0?`<span class="bg-amber-100 text-amber-900 border border-amber-300 text-[10px] font-extrabold px-1.5 py-0.5 rounded">📌 วันนี้</span>`:`<span class="bg-sky-50 text-sky-700 border border-sky-200 text-[10px] font-extrabold px-1.5 py-0.5 rounded">🔔 แจ้งเตือนล่วงหน้า ${item.daysLeft} วัน${briefDue?` (กำหนด ${briefDue})`:''}</span>`);
 const prepHtml = buildPmPrepStatusBadgesHtml(item,!item.isScadaPinDue &&(allowEditStrip || allowDone));
 const equipStripHtml = buildPmEquipOutageDisplayHtml(item,{compact:true,showSimBtn:false});
 const hasScadaSim = hasAnyPmScadaOutageEquip(item);
 return `<div class="p-2 rounded-xl border border-slate-200 bg-slate-50/70 flex flex-wrap items-center justify-between gap-2 text-xs"><div class="min-w-0 flex-1 space-y-1"><div class="flex items-center gap-1.5 flex-wrap">${grpTag}${badge}<span class="font-bold text-slate-800 truncate">${cat.icon} ${safeEscHtml(item.title)}</span><span class="text-[10px] text-indigo-700 font-semibold">${safeEscHtml(alCfg.badgeLabel)}</span></div>${prepHtml}${equipStripHtml}${pCount > 0?buildPmPhotoStripHtml(item,'banner'):''}</div><div class="flex items-center gap-1 shrink-0 flex-wrap">${hasScadaSim?`<button type="button" onclick="openPmPlanInScadaSimulation('${safeId}')" class="bg-amber-50 hover:bg-amber-100 text-amber-900 border border-amber-300 px-2 py-1 rounded-lg text-[10px] font-extrabold">🧪 ผังจำลอง</button>`:''}${pCount > 0?`<button type="button" onclick="openPmPhotoLightbox('${safeId}', 0)" class="bg-violet-50 hover:bg-violet-100 text-violet-700 border border-violet-200 px-2 py-1 rounded-lg text-[10px] font-bold">🖼️ รูป (${pCount})</button>`:''}${hasCoord?`<button type="button" onclick="focusPmPlanPinOnMap('${safeId}')" class="bg-indigo-50 hover:bg-indigo-100 text-indigo-700 border border-indigo-200 px-2 py-1 rounded-lg text-[10px] font-bold">📍 ดูหมุด</button>`:''}${hasNav?`<button type="button" onclick="navigatePmPlanGps('${safeId}')" class="bg-blue-600 hover:bg-blue-700 text-white px-2.5 py-1 rounded-lg text-[10px] font-bold">🗺️ นำทาง</button>`:''}${(!item.isScadaPinDue && allowDone)?`<button type="button" onclick="togglePmPlanCompleteStatus('${safeId}')" class="bg-emerald-600 hover:bg-emerald-700 text-white px-2 py-1 rounded-lg text-[10px] font-bold">✅ เสร็จ</button>`:''}</div></div>`;
 }).join('')}</div>`;
-const nextBannerHtml = `<div class="rounded-2xl border-2 border-indigo-400/80 overflow-hidden shadow-sm bg-white"><div class="bg-gradient-to-r from-indigo-900 via-blue-900 to-teal-800 px-3 py-2 text-white flex items-center justify-between gap-2"><div onclick="openPmCalendarModal()" class="cursor-pointer flex items-center gap-1.5 min-w-0 flex-1"><span>📅</span><span class="text-xs font-extrabold truncate">หมุดแผนบำรุงรักษา (PM): แจ้งเตือน ${candidates.length} รายการ</span></div><div class="flex items-center gap-1 shrink-0"><button type="button" onclick="openPmCalendarModal()" class="bg-white/20 hover:bg-white/30 text-white px-2 py-0.5 rounded-lg text-[10px] font-bold">ปฏิทิน/แมพ</button><button type="button" onclick="togglePmTechStripCollapse()" class="bg-white/15 hover:bg-white/25 text-white px-2 py-0.5 rounded-lg text-[10px] font-bold">${isTechStripCollapsed?'🔽 ขยาย':'🔼 ย่อ'}</button></div></div>${rowsHtml}</div>`;
+const nextBannerHtml = `<div class="rounded-2xl border-2 border-indigo-400/80 overflow-hidden shadow-sm bg-white"><div class="bg-gradient-to-r from-indigo-900 via-blue-900 to-teal-800 px-3 py-2 text-white flex items-center justify-between gap-2"><div onclick="openPmCalendarModal()" class="cursor-pointer flex items-center gap-1.5 min-w-0 flex-1"><span>📅</span><span class="text-xs font-extrabold truncate">${stripHeaderText}</span></div><div class="flex items-center gap-1 shrink-0"><button type="button" onclick="openPmCalendarModal()" class="bg-white/20 hover:bg-white/30 text-white px-2 py-0.5 rounded-lg text-[10px] font-bold">ปฏิทิน/แมพ</button><button type="button" onclick="togglePmTechStripCollapse()" class="bg-white/15 hover:bg-white/25 text-white px-2 py-0.5 rounded-lg text-[10px] font-bold">${isTechStripCollapsed?'🔽 ขยาย':'🔼 ย่อ'}</button></div></div>${rowsHtml}</div>`;
 if(nextBannerHtml !== lastRenderedTechStripSig || stripWrap.innerHTML === ''){stripWrap.innerHTML = nextBannerHtml;lastRenderedTechStripSig = nextBannerHtml;}
 }
 const PM_OFFSET_CANDIDATES =[
@@ -4137,7 +4188,7 @@ const liveRadarBadge = getPmLiveRadarBadgeHtml(item);
 const liveNoteLine =(canLiveRadar && item.pubLiveNote)?`<div class="text-[11px] text-amber-950 bg-amber-50/90 border border-amber-200 rounded-lg px-2 py-1 break-words">📡 <b>สถานะสดหน้างาน:</b> ${safeEscHtml(item.pubLiveNote)}</div>`:'';
 const dueBadge = isDone?'<span class="bg-emerald-100 text-emerald-800 border border-emerald-300 text-[10px] font-bold px-2 py-0.5 rounded-full">✅ เสร็จแล้ว</span>'
 :(daysLeft < 0?`<span class="bg-rose-100 text-rose-700 border border-rose-300 text-[10px] font-extrabold px-2 py-0.5 rounded-full">🚨 เลย ${Math.abs(daysLeft)} วัน</span>`
-:(daysLeft === 0?'<span class="bg-amber-100 text-amber-900 border border-amber-300 text-[10px] font-extrabold px-2 py-0.5 rounded-full">📌 วันนี้</span>':`<span class="bg-slate-100 text-slate-600 text-[10px] font-bold px-2 py-0.5 rounded-full">อีก ${daysLeft} วัน</span>`));
+:(daysLeft === 0?'<span class="bg-amber-100 text-amber-900 border border-amber-300 text-[10px] font-extrabold px-2 py-0.5 rounded-full">📌 วันนี้</span>':(daysLeft <= Number(item.notifyDaysBefore??3)?`<span class="bg-sky-100 text-sky-800 border border-sky-300 text-[10px] font-extrabold px-2 py-0.5 rounded-full">🔔 แจ้งเตือนล่วงหน้า ${daysLeft} วัน</span>`:`<span class="bg-slate-100 text-slate-600 text-[10px] font-bold px-2 py-0.5 rounded-full">อีก ${daysLeft} วัน</span>`)));
 const prepCardHtml = buildPmPrepStatusBadgesHtml(item,!item.isScadaPinDue &&(allowEdit || allowDone));
 const equipCardHtml = buildPmEquipOutageDisplayHtml(item,{showSimBtn:isUserCurrentlyLoggedIn()});
 return `<div class="p-3 rounded-2xl border ${isDone?'bg-slate-50 border-slate-200 opacity-75':'bg-white border-slate-200 shadow-sm'} space-y-1.5 text-xs"><div class="flex items-start justify-between gap-2"><div class="space-y-0.5 min-w-0 flex-1"><div class="flex items-center gap-1 flex-wrap">${grpBadge}<span class="border text-[10px] font-bold px-1.5 py-0.5 rounded ${cat.pillCls}">${cat.icon} ${cat.name}</span>${(hasCoord && !isDone)?'<span class="bg-indigo-50 text-indigo-700 border border-indigo-200 text-[10px] font-bold px-1.5 py-0.5 rounded">📍 มีหมุด</span>':''}${canLiveRadar?`<span onclick="openPublicOutageMapPage('${safeOwnerGrp}')" title="คลิกเปิดดูแมพเรดาร์ประชาชน (${safeEscHtml(ownerGrp)})" class="cursor-pointer bg-rose-50 hover:bg-rose-100 text-rose-700 border border-rose-200 text-[10px] font-extrabold px-1.5 py-0.5 rounded">📡 เรดาร์ประชาชน</span>`:''}${liveRadarBadge}${pCount > 0?`<span onclick="openPmPhotoLightbox('${safeId}', 0)" class="cursor-pointer bg-violet-50 hover:bg-violet-100 text-violet-700 border border-violet-200 text-[10px] font-bold px-1.5 py-0.5 rounded">📷 ${pCount} รูป</span>`:''}</div><div ${(!item.isScadaPinDue && allowEdit)?`onclick="quickEditPmPlanTitle('${safeId}')" title="คลิกเพื่อแก้ข้อความด่วน"`:''} class="font-extrabold text-slate-800 text-xs sm:text-sm break-words ${(!item.isScadaPinDue && allowEdit)?'cursor-pointer hover:text-indigo-700':''} ${isDone?'line-through':''}">${safeEscHtml(item.title)}</div></div><div class="shrink-0 flex items-center gap-1">${dueBadge}${(!item.isScadaPinDue && allowEdit)?`<button type="button" onclick="quickDeletePmPlanCard('${safeId}')" class="text-slate-300 hover:text-rose-600 font-bold text-sm px-1" title="ลบแผนงาน">&times;</button>`:''}</div></div><div class="flex flex-wrap items-center gap-1.5 text-[11px] text-slate-600"><span>📅 ${formatThaiDateShort(item.date)} (${safeEscHtml(item.timeSlot || '-')})</span><span>• เตือนล่วงหน้า ${Number(item.notifyDaysBefore??3)} วัน</span><span ${(!item.isScadaPinDue && allowEdit)?`onclick="openPmPlanFormModal('${safeId}')" title="คลิกเพื่อตั้งเวลาเตือนของงานนี้"`:''} class="bg-indigo-50 text-indigo-800 border border-indigo-200 px-1.5 py-0.5 rounded font-bold text-[10px] ${(!item.isScadaPinDue && allowEdit)?'cursor-pointer hover:bg-indigo-100':''}">${safeEscHtml(alCfg.badgeLabel)}</span></div>${prepCardHtml}${equipCardHtml}${item.note?`<div class="text-[11px] text-slate-600 whitespace-pre-line break-words">📝 ${safeEscHtml(item.note)}</div>`:''}${liveNoteLine}${item.pubPlaces?`<div class="text-[11px] text-rose-900 bg-rose-50/80 border border-rose-200 rounded-lg px-2 py-1 break-words">🏘️ <b>พื้นที่ไฟดับ:</b> ${safeEscHtml(item.pubPlaces)}</div>`:''}${pCount > 0?buildPmPhotoStripHtml(item,'card'):''}<div class="pt-1.5 border-t border-slate-100 flex flex-wrap items-center justify-between gap-1.5"><div class="flex flex-wrap gap-1">${(hasCoord && !isDone)?`<button type="button" onclick="focusPmPlanPinOnMap('${safeId}')" class="bg-indigo-50 hover:bg-indigo-100 text-indigo-700 border border-indigo-200 px-2 py-1 rounded-lg text-[10px] font-bold">📍 ดูหมุด</button>`:''}${hasNav?`<button type="button" onclick="navigatePmPlanGps('${safeId}')" class="bg-blue-600 hover:bg-blue-700 text-white px-2.5 py-1 rounded-lg text-[10px] font-bold">🗺️ นำทาง</button>`:''}<button type="button" onclick="shareSinglePmPlanToLine('${safeId}')" class="bg-[#00B900] hover:bg-[#009900] text-white px-2.5 py-1 rounded-lg text-[10px] font-bold">${pCount > 0?`💬 LINE (${pCount} รูป)`:'💬 LINE'}</button>${(!isDone &&(allowEdit || allowDone))?`<button type="button" onclick="window.openPeaKytForPmPlanById && window.openPeaKytForPmPlanById('${safeId}')" class="bg-teal-700 hover:bg-teal-800 text-white px-2.5 py-1 rounded-lg text-[10px] font-bold">เช็ก KYT 30 วิ</button>`:''}${hasPublicAnnounce?`<button type="button" onclick="openPmPublicAnnounceModal('${safeId}')" class="bg-rose-600 hover:bg-rose-700 text-white px-2.5 py-1 rounded-lg text-[10px] font-extrabold shadow-sm">📢 โพสต์ FB/LINE</button>`:''}${(canLiveRadar &&(allowEdit || allowDone))?`<button type="button" onclick="openPmLiveRadarStatusModal('${safeId}')" class="bg-amber-400 hover:bg-amber-500 text-slate-950 px-2.5 py-1 rounded-lg text-[10px] font-extrabold shadow-sm">📡 อัปเดตสถานะสด</button>`:''}${(!item.isScadaPinDue && allowEdit)?`<button type="button" onclick="openPmPlanFormModal('${safeId}')" class="bg-amber-50 hover:bg-amber-100 text-amber-800 border border-amber-200 px-2 py-1 rounded-lg text-[10px] font-bold">✏️ แก้ไข/รูป</button>`:''}</div>${(!item.isScadaPinDue && allowDone)?`<button type="button" onclick="togglePmPlanCompleteStatus('${safeId}')" class="${isDone?'bg-slate-200 text-slate-700':'bg-emerald-600 hover:bg-emerald-700 text-white'} px-2.5 py-1 rounded-lg text-[10px] font-extrabold shadow-sm">${isDone?'↩️ เปิดใหม่':'✅ เสร็จสิ้น'}</button>`:''}</div></div>`;
@@ -4159,10 +4210,11 @@ const pCount = normalizePmPhotoIds(c).length;
 const hasPublicAnnounce = !c.isScadaPinDue &&((c.pub && c.oz)|| Boolean(c.pubPlaces));
 const canLiveRadar = isLogged && !c.isScadaPinDue && c.status !== 'done' && Boolean(c.pub && c.oz)&&(canManagePmSchedule()|| canCompletePmTask());
 const grpTag = isGlobal?`<span class="bg-teal-50 text-teal-800 border border-teal-200 text-[10px] font-bold px-1.5 py-0.5 rounded mr-1">🏢 ${safeEscHtml(normPmGrp(c.ownerGroup))}</span>`:'';
-const badge = c.daysLeft < 0?`<span class="bg-rose-600 text-white text-[10px] font-extrabold px-2 py-0.5 rounded-full">เลยกำหนด ${Math.abs(c.daysLeft)} วัน</span>`:(c.daysLeft === 0?`<span class="bg-amber-500 text-slate-950 text-[10px] font-extrabold px-2 py-0.5 rounded-full">📌 วันนี้ (${safeEscHtml(c.timeSlot || '-')})</span>`:`<span class="bg-sky-600 text-white text-[10px] font-bold px-2 py-0.5 rounded-full">อีก ${c.daysLeft} วัน (${formatThaiDateShort(c.date)})</span>`);
+const badge = c.daysLeft < 0?`<span class="bg-rose-600 text-white text-[10px] font-extrabold px-2 py-0.5 rounded-full">เลยกำหนด ${Math.abs(c.daysLeft)} วัน</span>`:(c.daysLeft === 0?`<span class="bg-amber-500 text-slate-950 text-[10px] font-extrabold px-2 py-0.5 rounded-full">📌 วันนี้ (${safeEscHtml(c.timeSlot || '-')})</span>`:`<span class="bg-sky-600 text-white text-[10px] font-extrabold px-2 py-0.5 rounded-full">🔔 แจ้งเตือนล่วงหน้า ${c.daysLeft} วัน (กำหนด ${formatThaiDateShort(c.date)})</span>`);
+const advanceNoticeHtml = c.daysLeft > 0?`<div class="text-[11px] font-bold text-sky-800 bg-sky-50 border border-sky-200 rounded-lg px-2.5 py-1">📅 งานแจ้งเตือนล่วงหน้า (อีก ${c.daysLeft} วัน) • วันปฏิบัติงานจริง ${formatThaiDateFull(c.date)} (${safeEscHtml(c.timeSlot || '-')})</div>`:'';
 const prepAlertHtml = buildPmPrepStatusBadgesHtml(c,isLogged && !c.isScadaPinDue &&(canManagePmSchedule()|| canCompletePmTask()));
 const equipAlertHtml = buildPmEquipOutageDisplayHtml(c,{compact:true,showSimBtn:isLogged});
-return `<div class="p-3 bg-white rounded-2xl border border-slate-200 shadow-sm space-y-1.5"><div class="flex items-center justify-between gap-2 flex-wrap"><div>${grpTag}${badge} ${getPmLiveRadarBadgeHtml(c)}</div><span class="text-[10px] font-bold text-indigo-700">${safeEscHtml(alCfg.badgeLabel)}</span></div><div class="font-extrabold text-slate-800 text-xs sm:text-sm">${cat.icon} ${safeEscHtml(c.title)}</div>${prepAlertHtml}${equipAlertHtml}${pCount > 0?buildPmPhotoStripHtml(c,'popup'):''}<div class="pt-1 flex flex-wrap gap-1.5">${hasCoord && isLogged?`<button type="button" onclick="focusPmPlanPinOnMap('${safeId}')" class="bg-indigo-50 text-indigo-700 border border-indigo-200 px-2.5 py-1 rounded-lg text-[10px] font-bold">📍 ดูหมุดบนแมพ</button>`:''}${hasNav?`<button type="button" onclick="navigatePmPlanGps('${safeId}')" class="bg-blue-600 text-white px-2.5 py-1 rounded-lg text-[10px] font-bold">🗺️ นำทาง Maps</button>`:''}<button type="button" onclick="shareSinglePmPlanToLine('${safeId}')" class="bg-[#00B900] text-white px-2.5 py-1 rounded-lg text-[10px] font-bold">${pCount > 0?`💬 LINE (${pCount} รูป)`:'💬 LINE'}</button>${hasPublicAnnounce?`<button type="button" onclick="openPmPublicAnnounceModal('${safeId}')" class="bg-rose-600 text-white px-2.5 py-1 rounded-lg text-[10px] font-extrabold">📢 โพสต์ FB/LINE</button>`:''}${canLiveRadar?`<button type="button" onclick="openPmLiveRadarStatusModal('${safeId}')" class="bg-amber-400 text-slate-950 px-2.5 py-1 rounded-lg text-[10px] font-extrabold">📡 อัปเดตสถานะสด</button>`:''}</div></div>`;
+return `<div class="p-3 bg-white rounded-2xl border border-slate-200 shadow-sm space-y-1.5"><div class="flex items-center justify-between gap-2 flex-wrap"><div>${grpTag}${badge} ${getPmLiveRadarBadgeHtml(c)}</div><span class="text-[10px] font-bold text-indigo-700">${safeEscHtml(alCfg.badgeLabel)}</span></div><div class="font-extrabold text-slate-800 text-xs sm:text-sm">${cat.icon} ${safeEscHtml(c.title)}</div>${advanceNoticeHtml}${prepAlertHtml}${equipAlertHtml}${pCount > 0?buildPmPhotoStripHtml(c,'popup'):''}<div class="pt-1 flex flex-wrap gap-1.5">${hasCoord && isLogged?`<button type="button" onclick="focusPmPlanPinOnMap('${safeId}')" class="bg-indigo-50 text-indigo-700 border border-indigo-200 px-2.5 py-1 rounded-lg text-[10px] font-bold">📍 ดูหมุดบนแมพ</button>`:''}${hasNav?`<button type="button" onclick="navigatePmPlanGps('${safeId}')" class="bg-blue-600 text-white px-2.5 py-1 rounded-lg text-[10px] font-bold">🗺️ นำทาง Maps</button>`:''}<button type="button" onclick="shareSinglePmPlanToLine('${safeId}')" class="bg-[#00B900] text-white px-2.5 py-1 rounded-lg text-[10px] font-bold">${pCount > 0?`💬 LINE (${pCount} รูป)`:'💬 LINE'}</button>${hasPublicAnnounce?`<button type="button" onclick="openPmPublicAnnounceModal('${safeId}')" class="bg-rose-600 text-white px-2.5 py-1 rounded-lg text-[10px] font-extrabold">📢 โพสต์ FB/LINE</button>`:''}${canLiveRadar?`<button type="button" onclick="openPmLiveRadarStatusModal('${safeId}')" class="bg-amber-400 text-slate-950 px-2.5 py-1 rounded-lg text-[10px] font-extrabold">📡 อัปเดตสถานะสด</button>`:''}</div></div>`;
 }).join('');
 const calOrLoginBtn = document.getElementById('pmAlertModalCalOrLoginBtn');
 if(calOrLoginBtn){
@@ -10698,7 +10750,10 @@ window.addEventListener('focus',triggerWakeScheduleCheck);
 window.__peaPmCalendarTestHooks ={
 getPlanEffectiveAlertConfig,
 getAlertCandidatesForToday,
-savePmPlansAndSync
+savePmPlansAndSync,
+formatPmAlertNotificationBullet,
+buildPmNotificationBodyText,
+buildPmNotificationRoundTitle
 };
 if(document.readyState === 'loading')window.addEventListener('DOMContentLoaded',bootstrapPmCalendarModule);
 else bootstrapPmCalendarModule();

@@ -209,7 +209,7 @@ const doneStr = Array.isArray(doneIdsArr)&& doneIdsArr.length > 0?doneIdsArr.joi
 const hA = cyrb53Hash(jsonStr,0);
 const hB = cyrb53Hash(jsonStr + '|' + doneStr,7);
 const uHash = cyrb53Hash(String(apiUrl || '').split('?')[0],3);
-return `v310|${grp}|${todayDays}|${uHash}|${strippedArr.length}:${doneIdsArr.length}:${jsonStr.length}:${hA}${hB}`;
+return `v311|${grp}|${todayDays}|${uHash}|${strippedArr.length}:${doneIdsArr.length}:${jsonStr.length}:${hA}${hB}`;
 }
 function isBackendResponseOk(data){
 if(!data || typeof data !== 'object')return false;
