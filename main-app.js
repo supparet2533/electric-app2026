@@ -3834,7 +3834,8 @@ const showFd = Boolean(fdClean && fdClean.toUpperCase()!== entry.name.toUpperCas
 const opt ={
 value:entry.name,
 label:`■ ${entry.name}${showFd?` (${fdClean})`:''}${isGlobalAdminView && entry.groups.length?` [${entry.groups.join(', ')}]`:''}`,
-equipType:entry.equipType
+equipType:entry.equipType,
+fd:fdClean
 };
 if(entry.equipType === 'CB')cbItems.push(opt);
 else rcItems.push(opt);
@@ -3854,6 +3855,12 @@ let matched = '';
 for(const g of groups){
 const ex = g.options.find((o)=> o.value === cleanPreserve)|| g.options.find((o)=> o.value.toLowerCase()=== cleanPreserve.toLowerCase());
 if(ex){matched = ex.value;break;}
+}
+if(!matched){
+for(const g of groups){
+const fm = g.options.find((o)=> o.fd && o.fd.toLowerCase()=== cleanPreserve.toLowerCase());
+if(fm){matched = fm.value;break;}
+}
 }
 if(matched)selectedValue = matched;
 else{
@@ -3911,6 +3918,7 @@ grp.options.forEach((item)=>{
 const opt = document.createElement('option');
 opt.value = item.value;
 opt.textContent = item.label;
+if(item.fd)opt.dataset.fd = item.fd;
 og.appendChild(opt);
 });
 frag.appendChild(og);
@@ -4226,12 +4234,45 @@ return;
 }
 window.open(buildShortMeterUrl(dateTimeSaved,getJobGroupName(item),false,item.meterKey || ''),'_blank');
 }
+function getMainLabeledPinsSnapshot(){
+try{return JSON.parse(Core.rawStorageGet('elec_labeled_places_list')|| '[]');}catch(e){return[];}
+}
+function resolveFaultLineCircuitCode(rawCircuit,selOpt = null,pinsOpt = null){
+const rawPins = Array.isArray(pinsOpt)?pinsOpt:getMainLabeledPinsSnapshot();
+const fd = String(selOpt?.dataset?.fd || '').trim();
+const optionLabel = String(selOpt?.textContent || '').trim();
+if(window.PeaV282Core && typeof window.PeaV282Core.formatFaultCircuitForLine === 'function'){
+return window.PeaV282Core.formatFaultCircuitForLine(rawCircuit,{fd,optionLabel,rawPins});
+}
+if(fd && !/^[-–—]+$/.test(fd))return fd;
+const pm = optionLabel.match(/\(([^()]+)\)\s*(?:\[[^\]]*\])?\s*$/);
+if(pm && pm[1]&& !/^(?:CB|RC|VS|VR)$/i.test(pm[1].trim()))return pm[1].trim();
+const s = String(rawCircuit || '').trim();
+const sm = s.match(/^([A-Za-z]{2,6}\d{1,3})(?:(?:VS|VR|VC|CB|RC|LB|SW|DS|FCO|ABS|RMU)(?:$|[-_A-Za-z0-9]*)|[-_]\d{2,4})$/i);
+return sm && sm[1]?sm[1]:s;
+}
+function formatFaultTextForLineDisplay(formattedText,item = null,pinsOpt = null){
+const txt = String(formattedText || '');
+if(!txt)return '';
+const rawPins = Array.isArray(pinsOpt)?pinsOpt:getMainLabeledPinsSnapshot();
+const rawCir = String(item?.circuitPin || item?.circuit || '').trim();
+if(window.PeaV282Core && typeof window.PeaV282Core.normalizeFaultFormattedTextForLine === 'function'){
+return window.PeaV282Core.normalizeFaultFormattedTextForLine(txt,rawCir,{rawPins});
+}
+const cleanCir = resolveFaultLineCircuitCode(rawCir,null,rawPins);
+if(!cleanCir || cleanCir === '-')return txt;
+return txt.replace(/^(⚡\s*วงจร\s*:\s*)(.+)$/m,`$1${cleanCir}`);
+}
 function saveAndCopyFault(sendToLine = false){
 if(!guardNotViewer())return;
 if(!editingFaultId && !requireTargetBranchForAdminWrite('บันทึกรายงานเหตุ (TR/TL)'))return;
 Core.unlockCloudWrite(20000);
 const v = id =>(document.getElementById(id)?.value || '').trim();
-const time = v('timeInput')|| '-',system = v('systemSelect')|| '-',circuit = v('circuitSelect')|| '-',station = v('stationValue')|| '-';
+const cirSelEl = document.getElementById('circuitSelect');
+const rawCircuitPin = v('circuitSelect');
+const selCirOpt =(cirSelEl && cirSelEl.selectedIndex >= 0)?cirSelEl.options[cirSelEl.selectedIndex]:null;
+const cleanCircuit = resolveFaultLineCircuitCode(rawCircuitPin,selCirOpt)|| '-';
+const time = v('timeInput')|| '-',system = v('systemSelect')|| '-',circuit = cleanCircuit,station = v('stationValue')|| '-';
 const cause = v('causeSelect')|| '-',count = v('countSelect')|| '1',tlStatus = v('tlSelect'),phase = v('phaseSelect')|| '-';
 const currA = v('currA'),currB = v('currB'),currC = v('currC'),currG = v('currG');
 const currentDisplay =[currA && `A=${currA}`,currB && `B=${currB}`,currC && `C=${currC}`,currG && `G=${currG}`].filter(Boolean).join(', ')|| '-';
@@ -4253,7 +4294,7 @@ const curGroup = normGrp(getCurrentUserGroup()|| 'กฟส.บึง')|| 'ก�
 let targetSyncGroup = curGroup;
 const isEditing = Boolean(editingFaultId);
 const nowIso = new Date().toISOString();
-const baseFields ={time,system,circuit,station,cause,count,tlStatus,phase,currA,currB,currC,currG,distance,zone,weather,presentCurr,device,disconnectDevice,powerUpToDevice,reporter,gps};
+const baseFields ={time,system,circuit,circuitPin:rawCircuitPin || '',station,cause,count,tlStatus,phase,currA,currB,currC,currG,distance,zone,weather,presentCurr,device,disconnectDevice,powerUpToDevice,reporter,gps};
 if(editingFaultId){
 const idx = history.findIndex(h => h.timestamp === editingFaultId);
 if(idx !== -1){
@@ -4699,12 +4740,15 @@ historyList.innerHTML = '<p class="text-sm text-slate-500 text-center py-4">ไ�
 return;
 }
 historyList.innerHTML = '';
+const pinsSnap = getMainLabeledPinsSnapshot();
 const visibleSlice = history.slice(0,mainFaultVisibleLimit);
 visibleSlice.forEach(item =>{
 const safeKey = escJsAttr(item.timestamp || '');
 const photoHtml = buildMainHistoryPhotoStripHtml(item,item.timestamp);
 const tsMs = parseMainDateMs(item.timestamp);
 const tsLabel = tsMs > 0?new Date(tsMs).toLocaleString('th-TH'):String(item.timestamp || '-');
+const dispCir = resolveFaultLineCircuitCode(item.circuitPin || item.circuit,null,pinsSnap)|| item.circuit || '-';
+const dispFormatted = formatFaultTextForLineDisplay(item.formattedText,item,pinsSnap);
 const grpBadge = isAdminAll?`<span class="text-[10px] bg-indigo-100 text-indigo-800 px-1.5 py-0.5 rounded font-bold shrink-0">🏢 ${escapeHtmlStr(normGrp(getJobGroupName(item)|| 'กฟส.บึง'))}</span>`:'';
 const actionBtns = isViewer
 ?`<button type="button" onclick="copyFaultAgain('${safeKey}')" class="bg-blue-50 hover:bg-blue-100 text-blue-600 px-2 py-1 rounded font-medium">📋 คัดลอก</button>`
@@ -4712,7 +4756,7 @@ const actionBtns = isViewer
 const div = document.createElement('div');
 div.dataset.jobKey = item.timestamp || '';
 div.className = 'bg-white p-3 rounded-xl border border-slate-200 shadow-sm text-xs space-y-1.5 overflow-hidden max-w-full';
-div.innerHTML = `<div class="flex justify-between items-start gap-2 font-bold text-slate-700"><span class="min-w-0 break-words">⚡ ${escapeHtmlStr(item.circuit)} - 🏭 ${escapeHtmlStr(item.station)} (${escapeHtmlStr(item.system)})</span><div class="flex items-center gap-1 shrink-0">${grpBadge}<span class="text-slate-400 whitespace-nowrap">⏰ ${escapeHtmlStr(item.time)}</span></div></div><div class="text-slate-600 whitespace-pre-line break-all sm:break-words [overflow-wrap:anywhere] font-mono bg-slate-50 p-2.5 rounded-lg overflow-x-hidden max-w-full">${highlightMatch(item.formattedText,searchQ)}</div>${photoHtml}<div class="flex flex-wrap justify-between items-center pt-1.5 gap-1.5"><span class="text-[10px] text-slate-400 truncate">${escapeHtmlStr(tsLabel)}</span><div class="flex gap-1 shrink-0 ml-auto">${actionBtns}</div></div>`;
+div.innerHTML = `<div class="flex justify-between items-start gap-2 font-bold text-slate-700"><span class="min-w-0 break-words">⚡ ${escapeHtmlStr(dispCir)} - 🏭 ${escapeHtmlStr(item.station)} (${escapeHtmlStr(item.system)})</span><div class="flex items-center gap-1 shrink-0">${grpBadge}<span class="text-slate-400 whitespace-nowrap">⏰ ${escapeHtmlStr(item.time)}</span></div></div><div class="text-slate-600 whitespace-pre-line break-all sm:break-words [overflow-wrap:anywhere] font-mono bg-slate-50 p-2.5 rounded-lg overflow-x-hidden max-w-full">${highlightMatch(dispFormatted,searchQ)}</div>${photoHtml}<div class="flex flex-wrap justify-between items-center pt-1.5 gap-1.5"><span class="text-[10px] text-slate-400 truncate">${escapeHtmlStr(tsLabel)}</span><div class="flex gap-1 shrink-0 ml-auto">${actionBtns}</div></div>`;
 historyList.appendChild(div);
 });
 if(history.length > visibleSlice.length){
@@ -4735,7 +4779,7 @@ setEditingFaultId(ts);
 const cl = v =>(v && v !== '-')?v:'';
 document.getElementById('timeInput').value = cl(item.time);isTimeManuallyEdited = true;
 document.getElementById('systemSelect').value = cl(item.system);
-updateCircuitDropdown({targetValue:cl(item.circuit),preserveCustom:true});
+updateCircuitDropdown({targetValue:cl(item.circuitPin || item.circuit),preserveCustom:true});
 if(cl(item.station))selectStation(cl(item.station));
 ['causeSelect','countSelect','phaseSelect','currA','currB','currC','currG','distanceInput','zoneInput','presentCurrInput','deviceInput','disconnectDeviceInput','reporterInput','gpsInput'].forEach(id =>{
 const mapK ={causeSelect:'cause',countSelect:'count',phaseSelect:'phase',distanceInput:'distance',zoneInput:'zone',presentCurrInput:'presentCurr',deviceInput:'device',disconnectDeviceInput:'disconnectDevice',reporterInput:'reporter',gpsInput:'gps'}[id]|| id;
@@ -4751,11 +4795,11 @@ document.getElementById('powerUpToDeviceInput').value = sp[0]|| '';
 document.getElementById('powerUpTimeInput').value = sp.slice(1).join(' เวลา ')|| '';
 updateMapPreviewTab1(extractCoordsFromInput(cl(item.gps)));
 saveFaultDraft();
-showActiveEditBanner(1,item.circuit || 'TR/TL');
+showActiveEditBanner(1,resolveFaultLineCircuitCode(item.circuitPin || item.circuit)|| item.circuit || 'TR/TL');
 document.getElementById('sortable-tab1')?.scrollIntoView({behavior:'smooth',block:'start'});
 showToast('📝 โหมดแก้ไข: เมื่อบันทึกจะทับลงในรายการเดิมทันที');
 }
-function copyFaultAgain(ts){const it = JSON.parse(Core.rawStorageGet('fault_reports_all')|| '[]').find(h => h.timestamp === ts);if(it)copyTextToClipboard(it.formattedText,'คัดลอกข้อความสำเร็จ!');}
+function copyFaultAgain(ts){const it = JSON.parse(Core.rawStorageGet('fault_reports_all')|| '[]').find(h => h.timestamp === ts);if(it)copyTextToClipboard(formatFaultTextForLineDisplay(it.formattedText,it),'คัดลอกข้อความสำเร็จ!');}
 function deleteFaultItem(ts){
 if(!guardNotViewer())return;
 showCustomConfirm('คุณต้องการลบรายการนี้ใช่หรือไม่?',()=>{
@@ -4804,7 +4848,8 @@ jobType:jobType === 'fault'?'fault':'outage',
 updatedAt:safeIso,
 needsMainSync:true
 };
-const hdr = jobType === 'outage'?`📋 งานที่ ${item.jobNo || '-'} กะ ${item.shift || '-'}`:`📋 วงจร ${item.circuit || '-'} สถานี${item.station || '-'} (${item.system || '-'})`;
+const cleanFaultCir = jobType === 'fault'?(resolveFaultLineCircuitCode(item.circuitPin || item.circuit)|| item.circuit || '-'):'';
+const hdr = jobType === 'outage'?`📋 งานที่ ${item.jobNo || '-'} กะ ${item.shift || '-'}`:`📋 วงจร ${cleanFaultCir} สถานี${item.station || '-'} (${item.system || '-'})`;
 const gpsLine = rep.fieldGps && rep.fieldGps !== '-'?`\n📍 พิกัดหน้างาน : ${rep.fieldGps}`:'';
 const photoUrlsList = extractMainHistoryPhotos({...item,techReport:rep},jobKey).map(p => p.viewUrl).filter(Boolean);
 const photoLines = photoUrlsList.length === 0
@@ -4812,7 +4857,10 @@ const photoLines = photoUrlsList.length === 0
 :(photoUrlsList.length === 1
 ?`\n📷 ภาพหน้างาน : ${photoUrlsList[0]}`
 :photoUrlsList.map((u,pIdx)=> `\n📷 ภาพหน้างาน (${pIdx + 1}) : ${u}`).join(''));
-item.formattedText = `${(item.formattedText || '').split('\n\n--- 🛠️ ผลตรวจสอบหน้างาน ---')[0]}\n\n--- 🛠️ ผลตรวจสอบหน้างาน ---\n${hdr}\n🚦 สถานะ : ${rep.status}\n🔍 สาเหตุจริง : ${rep.realCause}\n🛠️ การแก้ไข : ${rep.actionTaken}\n⏰ เวลาเสร็จ : ${finStr}\n👷 ผู้ตรวจสอบ : ${insp}${gpsLine}${photoLines}`;
+const baseTopTxt = jobType === 'fault'
+?formatFaultTextForLineDisplay((item.formattedText || '').split('\n\n--- 🛠️ ผลตรวจสอบหน้างาน ---')[0],item)
+:(item.formattedText || '').split('\n\n--- 🛠️ ผลตรวจสอบหน้างาน ---')[0];
+item.formattedText = `${baseTopTxt}\n\n--- 🛠️ ผลตรวจสอบหน้างาน ---\n${hdr}\n🚦 สถานะ : ${rep.status}\n🔍 สาเหตุจริง : ${rep.realCause}\n🛠️ การแก้ไข : ${rep.actionTaken}\n⏰ เวลาเสร็จ : ${finStr}\n👷 ผู้ตรวจสอบ : ${insp}${gpsLine}${photoLines}`;
 if(rep.fieldGps && rep.fieldGps !== '-' &&(!item.gps || item.gps === '-'))item.gps = rep.fieldGps;
 item.ownerGroup = itemGrp;
 item.techReport = rep;

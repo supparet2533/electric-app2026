@@ -3750,6 +3750,67 @@ if(Number.isFinite(ms)&& ms > 0)return ms;
 const t = Date.parse(s);
 return Number.isFinite(t)?t:0;
 }
+function formatFaultCircuitForLine(rawCircuit,opts ={}){
+const isEquipTag =(t)=> /^(?:CB|RC|VS|VR|VC|LB|SW|DS|FCO|ABS|RMU)$/i.test(String(t || '').trim());
+const cleanToken =(t)=> String(t || '').replace(/^(?:■|📌)\s*/,'').replace(/\s*\[[^\]]*\]\s*$/,'').trim();
+const optFd = cleanToken(opts && opts.fd);
+if(optFd && !/^[-–—]+$/.test(optFd)&& !isEquipTag(optFd)){
+return optFd;
+}
+const extractParenCode =(str)=>{
+const base = cleanToken(str);
+if(!base)return '';
+const matches =[...base.matchAll(/\(([^()]+)\)/g)];
+for(let i = matches.length - 1;i >= 0;i--){
+const cand = String(matches[i][1]|| '').trim();
+if(cand && !/^[-–—]+$/.test(cand)&& !isEquipTag(cand))return cand;
+}
+return '';
+};
+const fromLabel = extractParenCode(opts && opts.optionLabel);
+if(fromLabel)return fromLabel;
+const fromRawParen = extractParenCode(rawCircuit);
+if(fromRawParen)return fromRawParen;
+const rawBase = cleanToken(rawCircuit).replace(/\s*\((?:CB|RC|VS|VR|VC|LB|SW|DS|FCO|ABS|RMU)\)\s*$/i,'').trim();
+if(!rawBase || rawBase === '-')return rawBase || '-';
+const pins = Array.isArray(opts && opts.rawPins)?opts.rawPins:null;
+if(pins && pins.length > 0){
+const upperTarget = rawBase.toUpperCase();
+let bestFd = '';
+let bestScore = -1;
+for(let i = 0;i < pins.length;i++){
+const p = pins[i];
+if(!p || typeof p !== 'object')continue;
+const pName = String(p.name || '').trim();
+if(!pName || pName.toUpperCase()!== upperTarget)continue;
+const fd = String(p.scadaNode?.fd || '').trim();
+if(!fd || /^[-–—]+$/.test(fd)|| isEquipTag(fd))continue;
+const eqT = String(p.scadaNode?.t || '').trim().toUpperCase();
+const score =(Array.isArray(p.scadaLines)&& p.scadaLines.length > 0?4:0)+(eqT === 'CB'?2:(eqT === 'RC'?1:0));
+if(score > bestScore){
+bestScore = score;
+bestFd = fd;
+}
+}
+if(bestFd)return bestFd;
+}
+const suffixMatch = rawBase.match(/^([A-Za-z]{2,6}\d{1,3})(?:(?:VS|VR|VC|CB|RC|LB|SW|DS|FCO|ABS|RMU)(?:$|[-_A-Za-z0-9]*)|[-_]\d{2,4})$/i);
+if(suffixMatch && suffixMatch[1]){
+return suffixMatch[1];
+}
+return rawBase;
+}
+function normalizeFaultFormattedTextForLine(formattedText,rawCircuit,opts ={}){
+const txt = String(formattedText || '');
+if(!txt)return '';
+const lineMatch = txt.match(/^⚡\s*วงจร\s*:\s*(.+)$/m);
+const sourceCir = String(rawCircuit ||(lineMatch?lineMatch[1]:'')|| '').trim();
+const cleanCir = formatFaultCircuitForLine(sourceCir,opts);
+if(!cleanCir || cleanCir === '-')return txt;
+let out = txt.replace(/^(⚡\s*วงจร\s*:\s*)(.+)$/m,`$1${cleanCir}`);
+out = out.replace(/((?:📋|🟢|🟡|🔴|⚪)\s*วงจร\s+)([^\s]+)(\s+สถานี)/g,`$1${cleanCir}$3`);
+return out;
+}
 function buildCbRcCircuitDropdownModel(rawPins,opts ={}){
 const list = Array.isArray(rawPins)?rawPins:[];
 const delMap =(opts && typeof opts.delMap === 'object' && opts.delMap)?opts.delMap:{};
@@ -3865,6 +3926,12 @@ if(exact){matchedOptVal = exact.value;break;}
 const ci = g.options.find((o)=> o.value.toLowerCase()=== cleanPreserve.toLowerCase());
 if(ci && !matchedOptVal)matchedOptVal = ci.value;
 }
+if(!matchedOptVal){
+for(const g of groups){
+const fdMatch = g.options.find((o)=> o.fd && o.fd.toLowerCase()=== cleanPreserve.toLowerCase());
+if(fdMatch){matchedOptVal = fdMatch.value;break;}
+}
+}
 if(matchedOptVal){
 selectedValue = matchedOptVal;
 }else{
@@ -3917,6 +3984,8 @@ canShowTechSecurityAuditButton,
 canShowTechResetArchiveButton,
 formatPmPrepStatusForLine,
 summarizePmPrepStatusCounts,
+formatFaultCircuitForLine,
+normalizeFaultFormattedTextForLine,
 buildCbRcCircuitDropdownModel
 };
 });

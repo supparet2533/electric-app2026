@@ -1665,9 +1665,34 @@ if(urls.length === 0)return '';
 if(urls.length === 1)return `\n📷 ภาพหน้างาน : ${urls[0]}`;
 return urls.map((u,idx)=> `\n📷 ภาพหน้างาน (${idx + 1}) : ${u}`).join('');
 }
+function getTechLabeledPinsSnapshot(){
+try{return JSON.parse(localStorage.getItem('elec_labeled_places_list')|| '[]');}catch(e){return[];}
+}
+function getCleanTechFaultCircuit(item,pinsOpt = null){
+const rawCir = String(item?.circuitPin || item?.circuit || '').trim();
+if(!rawCir || rawCir === '-')return rawCir || '-';
+const rawPins = Array.isArray(pinsOpt)?pinsOpt:getTechLabeledPinsSnapshot();
+if(window.PeaV282Core && typeof window.PeaV282Core.formatFaultCircuitForLine === 'function'){
+return window.PeaV282Core.formatFaultCircuitForLine(rawCir,{rawPins})|| '-';
+}
+const sm = rawCir.match(/^([A-Za-z]{2,6}\d{1,3})(?:(?:VS|VR|VC|CB|RC|LB|SW|DS|FCO|ABS|RMU)(?:$|[-_A-Za-z0-9]*)|[-_]\d{2,4})$/i);
+return sm && sm[1]?sm[1]:rawCir;
+}
+function getCleanTechFaultFormattedText(txt,item,pinsOpt = null){
+const s = String(txt || '');
+if(!s)return '';
+const rawPins = Array.isArray(pinsOpt)?pinsOpt:getTechLabeledPinsSnapshot();
+const rawCir = String(item?.circuitPin || item?.circuit || '').trim();
+if(window.PeaV282Core && typeof window.PeaV282Core.normalizeFaultFormattedTextForLine === 'function'){
+return window.PeaV282Core.normalizeFaultFormattedTextForLine(s,rawCir,{rawPins});
+}
+const cleanCir = getCleanTechFaultCircuit(item,rawPins);
+return(cleanCir && cleanCir !== '-')?s.replace(/^(⚡\s*วงจร\s*:\s*)(.+)$/m,`$1${cleanCir}`):s;
+}
 function normalizeJobGpsAndReportText(storageKey,isFault){
 try{
 const list = JSON.parse(localStorage.getItem(storageKey)|| '[]');
+const pinsSnap = isFault?getTechLabeledPinsSnapshot():null;
 let changed = false;
 list.forEach(item =>{
 if(!item)return;
@@ -1687,11 +1712,13 @@ item.gps = tr.fieldGps;changed = true;
 }
 }
 const urg = getJobUrgencyInfo(item,isFault?'fault':'outage');
-const hdr = !isFault?`${urg.dot} งานที่ ${item.jobNo || '-'} กะ ${item.shift || '-'} (${item.issueType || '-'})`:`${urg.dot} วงจร ${item.circuit || '-'} สถานี${item.station || '-'} (${item.system || '-'})`;
+const cleanCir = isFault?getCleanTechFaultCircuit(item,pinsSnap):'';
+const hdr = !isFault?`${urg.dot} งานที่ ${item.jobNo || '-'} กะ ${item.shift || '-'} (${item.issueType || '-'})`:`${urg.dot} วงจร ${cleanCir} สถานี${item.station || '-'} (${item.system || '-'})`;
 const gpsLine = tr.fieldGps?`\n📍 พิกัดหน้างาน : ${tr.fieldGps}`:'';
 const photoLines = formatTechPhotosTextLines(tr);
 const techText = `--- 🛠️ ผลตรวจสอบหน้างาน ---\n${hdr}\n🚦 สถานะ : ${tr.status}\n🔍 สาเหตุจริง : ${tr.realCause || '-'}\n🛠️ การแก้ไข : ${tr.actionTaken || '-'}\n⏰ เวลาเสร็จ : ${tr.finishTime || '-'}\n👷 ผู้ตรวจสอบ : ${tr.inspector || '-'}${gpsLine}${photoLines}`;
-const baseText =(item.formattedText || '').split('\n\n--- 🛠️ ผลตรวจสอบหน้างาน ---')[0];
+const rawBaseText =(item.formattedText || '').split('\n\n--- 🛠️ ผลตรวจสอบหน้างาน ---')[0];
+const baseText = isFault?getCleanTechFaultFormattedText(rawBaseText,item,pinsSnap):rawBaseText;
 const full = `${baseText}\n\n${techText}`;
 if(item.formattedText !== full){item.formattedText = full;changed = true;}
 }else if(item.formattedText && item.formattedText.includes('--- 🛠️ ผลตรวจสอบหน้างาน ---')){
@@ -3409,7 +3436,7 @@ const safeGpsAttr = escJsAttr(rawGpsUrl);
 const dialPhone = jobType === 'outage'?extractDialablePhone(item.phone):'';
 const titleHtml = jobType === 'outage'
 ?`${urg.dot} งานที่ ${escapeHtmlStr(item.jobNo || '-')} (กะ ${escapeHtmlStr(sh)}) — ${escapeHtmlStr(item.issueType || '-')}`
-:`${urg.dot} วงจร ${escapeHtmlStr(item.circuit || '-')} สถานี${escapeHtmlStr(item.station || '-')} (${escapeHtmlStr(item.system || '-')})`;
+:`${urg.dot} วงจร ${escapeHtmlStr(getCleanTechFaultCircuit(item))} สถานี${escapeHtmlStr(item.station || '-')} (${escapeHtmlStr(item.system || '-')})`;
 const nearTech =(!isDone && !isTraveling)?findNearestTechForJob(item):null;
 const nearBanner = nearTech
 ?`<div class="p-2 rounded-xl bg-purple-50 border border-purple-200 text-[11px] text-purple-900 font-semibold flex justify-between items-center"><span>🎯 ช่างใกล้จุดเกิดเหตุ: <b>${escapeHtmlStr(formatTechDisplayName(nearTech.techName))}</b>${nearTech.isMe?' (คุณ)':''}</span><span class="text-[10px] text-purple-700">~${nearTech.distanceKm} กม. (~${nearTech.durationMin} นาที)</span></div>`
@@ -3471,7 +3498,7 @@ return `<div class="bg-white rounded-2xl border border-slate-200 border-l-4 ${ur
                     <div class="flex items-center gap-1 shrink-0">${grpBadge}<span class="text-[10px] font-semibold text-slate-500 bg-slate-100 px-2 py-0.5 rounded-md whitespace-nowrap">📅 ${escapeHtmlStr(dateDisp)}</span></div>
                 </div>
                 ${extraInsightsBar}
-                <div class="text-xs text-slate-700 whitespace-pre-line break-words [overflow-wrap:anywhere] font-mono bg-slate-50 p-2.5 rounded-xl border border-slate-100">${escapeHtmlStr((item.formattedText || '').split('\n\n--- 🛠️ ผลตรวจสอบหน้างาน ---')[0])}</div>
+                <div class="text-xs text-slate-700 whitespace-pre-line break-words [overflow-wrap:anywhere] font-mono bg-slate-50 p-2.5 rounded-xl border border-slate-100">${escapeHtmlStr((jobType === 'fault'?getCleanTechFaultFormattedText(item.formattedText || '',item):(item.formattedText || '')).split('\n\n--- 🛠️ ผลตรวจสอบหน้างาน ---')[0])}</div>
                 ${nearBanner}
                 ${navBanner}
                 ${doneBanner}
@@ -3499,7 +3526,10 @@ container.innerHTML = cardsHtml + loadMoreHtml;
 function copyJobTextFromTech(key,jobType){
 const sk = jobType === 'fault'?'fault_reports_all':'elecReportsComplete_all';
 const item = JSON.parse(localStorage.getItem(sk)|| '[]').find(i =>(jobType === 'fault'?i?.timestamp:i?.dateTimeSaved)=== key);
-if(item?.formattedText)copyTextToClipboard(item.formattedText,'📋 คัดลอกรายละเอียดใบงานแล้ว!');
+if(item?.formattedText){
+const textToCopy = jobType === 'fault'?getCleanTechFaultFormattedText(item.formattedText,item):item.formattedText;
+copyTextToClipboard(textToCopy,'📋 คัดลอกรายละเอียดใบงานแล้ว!');
+}
 }
 let currentEditingJobBranch = '';
 function extractPhotoDriveId(photoObj){
@@ -5009,7 +5039,7 @@ const summaryEl = document.getElementById('modalJobSummary');
 if(summaryEl){
 summaryEl.innerHTML = jobType === 'outage'
 ?`<div class="font-bold text-slate-800">📋 งานที่ ${escapeHtmlStr(item.jobNo || '-')} (กะ ${escapeHtmlStr(getEffectiveJobShift(item))}) • วันที่ ${escapeHtmlStr(getJobDateDisplay(item))}</div><div>⚡ อาการรับแจ้ง: ${escapeHtmlStr(item.issueType || '-')}</div><div>🗺️ บริเวณ/ที่อยู่: ${escapeHtmlStr(item.area || '-')} ${escapeHtmlStr(item.address || '')}</div>`
-:`<div class="font-bold text-slate-800">⚡ วงจร ${escapeHtmlStr(item.circuit || '-')} สถานี${escapeHtmlStr(item.station || '-')} (${escapeHtmlStr(item.system || '-')})</div><div>🚨 เหตุ: ${escapeHtmlStr(item.cause || '-')} • โชว์เฟส: ${escapeHtmlStr(item.phase || '-')}</div>`;
+:`<div class="font-bold text-slate-800">⚡ วงจร ${escapeHtmlStr(getCleanTechFaultCircuit(item))} สถานี${escapeHtmlStr(item.station || '-')} (${escapeHtmlStr(item.system || '-')})</div><div>🚨 เหตุ: ${escapeHtmlStr(item.cause || '-')} • โชว์เฟส: ${escapeHtmlStr(item.phase || '-')}</div>`;
 }
 const rep = getEffectiveJobReport(item,key,readClosedReg());
 const now = new Date();
@@ -5392,9 +5422,10 @@ baseText += `\n\n📄***ใบแจ้งสับเปลี่ยนมิ�
 }
 }
 const urg = getJobUrgencyInfo(item,jobType);
+if(jobType === 'fault')baseText = getCleanTechFaultFormattedText(baseText,item);
 const hdr = jobType === 'outage'
 ?`${urg.dot} งานที่ ${item.jobNo || '-'} กะ ${getEffectiveJobShift(item)} (${item.issueType || '-'})`
-:`${urg.dot} วงจร ${item.circuit || '-'} สถานี${item.station || '-'} (${item.system || '-'})`;
+:`${urg.dot} วงจร ${getCleanTechFaultCircuit(item)} สถานี${item.station || '-'} (${item.system || '-'})`;
 const gpsLine = rep.fieldGps && rep.fieldGps !== '-'?`\n📍 พิกัดหน้างาน : ${rep.fieldGps}`:'';
 const photoLines = formatTechPhotosTextLines(rep);
 const fullText = `${baseText}\n\n--- 🛠️ ผลตรวจสอบหน้างาน ---\n${hdr}\n🚦 สถานะ : ${status}\n🔍 สาเหตุจริง : ${realCause}\n🛠️ การแก้ไข : ${actionTaken}\n⏰ เวลาเสร็จ : ${finishTime}\n👷 ผู้ตรวจสอบ : ${inspector}${gpsLine}${photoLines}`;
@@ -5423,11 +5454,12 @@ updatedAt:safeIso,
 needsMainSync:true
 };
 sibItem.techReport = sibRep;
-const sibBase =(sibItem.formattedText || '').split('\n\n--- 🛠️ ผลตรวจสอบหน้างาน ---')[0];
+const rawSibBase =(sibItem.formattedText || '').split('\n\n--- 🛠️ ผลตรวจสอบหน้างาน ---')[0];
+const sibBase = jobType === 'fault'?getCleanTechFaultFormattedText(rawSibBase,sibItem):rawSibBase;
 const sibUrg = getJobUrgencyInfo(sibItem,jobType);
 const sibHdr = jobType === 'outage'
 ?`${sibUrg.dot} งานที่ ${sibItem.jobNo || '-'} กะ ${getEffectiveJobShift(sibItem)} (${sibItem.issueType || '-'})`
-:`${sibUrg.dot} วงจร ${sibItem.circuit || '-'} สถานี${sibItem.station || '-'} (${sibItem.system || '-'})`;
+:`${sibUrg.dot} วงจร ${getCleanTechFaultCircuit(sibItem)} สถานี${sibItem.station || '-'} (${sibItem.system || '-'})`;
 const sibGpsLine = sibRep.fieldGps && sibRep.fieldGps !== '-'?`\n📍 พิกัดหน้างาน : ${sibRep.fieldGps}`:'';
 sibItem.formattedText = `${sibBase}\n\n--- 🛠️ ผลตรวจสอบหน้างาน ---\n${sibHdr}\n🚦 สถานะ : ${status}\n🔍 สาเหตุจริง : ${realCause}\n🛠️ การแก้ไข : ${actionTaken}\n⏰ เวลาเสร็จ : ${finishTime}\n👷 ผู้ตรวจสอบ : ${inspector}${sibGpsLine}${photoLines}`;
 const cleanClosedCopy ={...sibRep};
