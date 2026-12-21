@@ -2734,14 +2734,25 @@ if(!records.length)return;
 const pins = getLiveScadaPinsSafe();
 const pinMap = new Map(pins.map((p)=>[String(p.id),p]));
 let activeFeederFilter = 'ALL';
+let matchedFeederPinIds = null;
 try{
-const st = getScadaHooksSafe()?.getInternalState?.();
+const hooks = getScadaHooksSafe();
+const st = hooks?.getInternalState?.();
 if(st?.scadaSettings?.feederFilter)activeFeederFilter = st.scadaSettings.feederFilter;
+if(activeFeederFilter !== 'ALL' && typeof hooks?.getFeederMatchedPinIdsSet === 'function'){
+matchedFeederPinIds = hooks.getFeederMatchedPinIdsSet(pins,null,activeFeederFilter);
+}
 }catch(e){}
 const coordCountMap = new Map();
 for(const rec of records){
-if(activeFeederFilter !== 'ALL' && rec.feeder && !doesFeederMatch(rec.feeder,activeFeederFilter)){
+if(activeFeederFilter !== 'ALL'){
+if(rec.feeder){
+if(!doesFeederMatch(rec.feeder,activeFeederFilter))continue;
+}else if(rec.linkedPinId && matchedFeederPinIds){
+if(!matchedFeederPinIds.has(String(rec.linkedPinId)))continue;
+}else{
 continue;
+}
 }
 const baseCoords = resolveRecordCoordinates(rec,pinMap);
 if(!baseCoords)continue;

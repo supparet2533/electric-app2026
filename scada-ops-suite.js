@@ -2145,7 +2145,27 @@ if(!map.hasLayer(state.patrolLayerGroup)){
 state.patrolLayerGroup.addTo(map);
 }
 const Core = getCore();
-const defects = getScopedPatrolDefects(false).filter((d)=> d.status !== 'resolved');
+const activeFd = getActiveFeederFilter();
+let matchedFeederPinIds = null;
+if(activeFd && activeFd !== 'ALL'){
+try{
+const hooks = getScadaHooks();
+if(typeof hooks?.getFeederMatchedPinIdsSet === 'function'){
+matchedFeederPinIds = hooks.getFeederMatchedPinIdsSet(null,null,activeFd);
+}
+}catch(e){}
+}
+const normPatrolFd =(raw)=> String(raw || '').trim().toUpperCase().replace(/\s+/g,'');
+const defects = getScopedPatrolDefects(false).filter((d)=>{
+if(d.status === 'resolved')return false;
+if(activeFd && activeFd !== 'ALL'){
+const dFd = normPatrolFd(d.feeder);
+if(dFd)return dFd === normPatrolFd(activeFd);
+if(d.pinId && matchedFeederPinIds)return matchedFeederPinIds.has(String(d.pinId));
+return false;
+}
+return true;
+});
 defects.forEach((d)=>{
 const la = Number(d.lat),lo = Number(d.lon??d.lng);
 if(!isFinite(la)|| !isFinite(lo))return;
