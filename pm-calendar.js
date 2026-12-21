@@ -8594,6 +8594,12 @@ async function onPmCoordTextManualInput(rawVal){
 autoPulledCoordPinId = '';
 const reqSeq = ++miniMapSyncSeq,p = await parsePmCoordOrShortLink(rawVal);
 if(reqSeq !== miniMapSyncSeq)return;
+if(p && window.PeaCoordsKit?.looksLikeResolvableLinkOrSpecialCoord?.(rawVal)){
+const coordEl = document.getElementById('pmCoordInput');
+if(coordEl && String(coordEl.value || '').trim()=== String(rawVal || '').trim()){
+coordEl.value = `${p.lat.toFixed(6)}, ${p.lon.toFixed(6)}`;
+}
+}
 if(p && tempZoneType === 'c')tempCircleCenter =[Number(p.lat.toFixed(5)),Number(p.lon.toFixed(5))];
 if(!isFormMiniMapOpen || !formMiniMap)return;
 if(p){
@@ -8642,15 +8648,27 @@ safeToast('📍 ใช้พิกัดล่าสุดของเครื�
 async function parsePmCoordOrShortLink(rawStr){
 const txt = String(rawStr || '').trim();if(!txt)return null;
 let pair = null;
+const kit = window.PeaCoordsKit;
+const hasUrl = Boolean(kit?.extractMapUrlFromText?.(txt));
+if(kit?.parseAnyCoordSync){
+try{pair = kit.parseAnyCoordSync(txt,{allowPlainPair:!hasUrl});}catch(e){}
+}
+if(!pair){
 const m3d = txt.match(/!3d(-?\d+\.\d+)!4d(-?\d+\.\d+)/i);
 const mAt = !m3d?txt.match(/@(-?\d+\.\d+)\s*,\s*(-?\d+\.\d+)/):null;
 const mQ =(!m3d && !mAt)?txt.match(/[?&](?:q|ll|destination|query|center)=(-?\d+\.\d+)\s*(?:,|%2C)\s*(-?\d+\.\d+)/i):null;
 if(m3d)pair ={lat:m3d[1],lon:m3d[2]};else if(mAt)pair ={lat:mAt[1],lon:mAt[2]};else if(mQ)pair ={lat:mQ[1],lon:mQ[2]};
+}
 if(!pair && typeof window.deepParseCoords === 'function'){try{pair = window.deepParseCoords(txt,false);}catch(e){}}
-if(!pair && /(?:maps\.app\.goo\.gl|goo\.gl\/maps)/i.test(txt)&& typeof window.resolveGoogleShortLinkUniversal === 'function'){
+if(!pair &&(hasUrl || kit?.looksLikeResolvableLinkOrSpecialCoord?.(txt))){
+if(kit?.resolveAnyCoordInputAsync){
+try{pair = await kit.resolveAnyCoordInputAsync(txt);}catch(e){pair = null;}
+}
+if(!pair && typeof window.resolveGoogleShortLinkUniversal === 'function'){
 try{pair = await window.resolveGoogleShortLinkUniversal(txt);}catch(e){pair = null;}
 }
-if(!pair && !/^https?:\/\//i.test(txt)){
+}
+if(!pair && !hasUrl && !/^https?:\/\//i.test(txt)){
 const direct = txt.match(/^\s*(-?\d+\.\d+)\s*,\s*(-?\d+\.\d+)\s*$/),nums = !direct?txt.match(/-?\d+\.\d+/g):null;
 if(direct)pair ={lat:direct[1],lon:direct[2]};else if(nums?.length >= 2)pair ={lat:nums[0],lon:nums[1]};
 }

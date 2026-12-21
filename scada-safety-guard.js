@@ -211,12 +211,16 @@ lon:Number(lo.toFixed(6))
 function extractShortOrMapUrlCandidate(rawStr){
 const s = toAsciiDigitsAndSymbols(rawStr).trim();
 if(!s)return '';
+if(typeof window !== 'undefined' && window.PeaCoordsKit?.extractMapUrlFromText){
+const kitUrl = window.PeaCoordsKit.extractMapUrlFromText(s);
+if(kitUrl)return kitUrl;
+}
 const fullUrlMatch = s.match(/https?:\/\/[^\s<>"')]+/i);
 if(fullUrlMatch){
 return fullUrlMatch[0].replace(/[.,;]+$/,'');
 }
 const bareMapMatch = s.match(
-/(?:maps\.app\.goo\.gl|goo\.gl\/maps|g\.co\/kgs|(?:www\.|maps\.)?google\.(?:com|co\.th)\/maps|maps\.apple\.com|bit\.ly|tinyurl\.com|shorturl\.at|cutt\.ly|is\.gd)\/[^\s<>"')]*/i
+/(?:maps\.app\.goo\.gl|goo\.gl(?:\/maps)?|g\.co\/kgs|g\.page|(?:www\.|maps\.)?google\.(?:com|co\.th)\/maps|maps\.apple\.com|waze\.com|ul\.waze\.com|openstreetmap\.org|osm\.org|bing\.com\/maps|wego\.here\.com|here\.com|map\.longdo\.com|longdo\.com|bit\.ly|tinyurl\.com|shorturl\.at|cutt\.ly|is\.gd|t\.co|rb\.gy|rebrand\.ly)\/[^\s<>"')]*/i
 );
 if(bareMapMatch){
 return 'https://' + bareMapMatch[0].replace(/[.,;]+$/,'');
@@ -226,7 +230,10 @@ return '';
 function isLikelyUnresolvedMapLink(rawStr){
 const s = toAsciiDigitsAndSymbols(rawStr).trim();
 if(!s)return false;
-return /(?:https?:\/\/|maps\.app\.goo\.gl|goo\.gl\/maps|g\.co\/kgs|google\.(?:com|co\.th)\/maps|maps\.apple\.com|openstreetmap\.org|waze\.com|bit\.ly\/|tinyurl\.com\/|shorturl\.at\/|cutt\.ly\/|is\.gd\/)/i.test(s);
+if(typeof window !== 'undefined' && window.PeaCoordsKit?.looksLikeResolvableLinkOrSpecialCoord){
+if(window.PeaCoordsKit.looksLikeResolvableLinkOrSpecialCoord(s))return true;
+}
+return /(?:https?:\/\/|maps\.app\.goo\.gl|goo\.gl\/|g\.co\/kgs|g\.page\/|google\.(?:com|co\.th)\/maps|maps\.apple\.com|openstreetmap\.org|osm\.org|waze\.com|bing\.com\/maps|here\.com|longdo\.com|bit\.ly\/|tinyurl\.com\/|shorturl\.at\/|cutt\.ly\/|is\.gd\/|t\.co\/|rb\.gy\/|rebrand\.ly\/)/i.test(s);
 }
 function parseSingleCoordinateValue(rawVal,axis){
 const s = toAsciiDigitsAndSymbols(rawVal).trim();
@@ -273,6 +280,16 @@ return num;
 }
 function parseUniversalSafetyCoords(rawInput){
 if(rawInput === null || rawInput === undefined)return null;
+if(typeof window !== 'undefined' && window.PeaCoordsKit?.parseAnyCoordSync){
+try{
+const hasUrl = Boolean(window.PeaCoordsKit.extractMapUrlFromText?.(String(rawInput)));
+const kitParsed = window.PeaCoordsKit.parseAnyCoordSync(String(rawInput),{allowPlainPair:!hasUrl});
+if(kitParsed){
+const normKit = normalizeSafetyLatLonPair(kitParsed.lat,kitParsed.lon,true);
+if(normKit)return normKit;
+}
+}catch(e){}
+}
 const decoded = safeMultiDecodeUrlText(rawInput);
 if(!decoded || decoded === '-')return null;
 const exactPinMatches = Array.from(decoded.matchAll(/!3d([+-]?\d{1,3}\.\d+)!4d([+-]?\d{1,3}\.\d+)/gi));
@@ -1956,6 +1973,15 @@ return null;
 async function resolveSafetyCoordsUniversalAsync(rawText){
 const direct = parseUniversalSafetyCoords(rawText);
 if(direct)return direct;
+if(typeof window !== 'undefined' && window.PeaCoordsKit?.resolveAnyCoordInputAsync){
+try{
+const kitAsync = await window.PeaCoordsKit.resolveAnyCoordInputAsync(String(rawText || ''));
+if(kitAsync && Number.isFinite(Number(kitAsync.lat))&& Number.isFinite(Number(kitAsync.lon))){
+const normAsync = normalizeSafetyLatLonPair(kitAsync.lat,kitAsync.lon,true);
+if(normAsync)return normAsync;
+}
+}catch(e){}
+}
 const shortUrl = extractShortOrMapUrlCandidate(rawText);
 if(!shortUrl)return null;
 const cacheKey = shortUrl.split('?')[0];
@@ -1977,6 +2003,23 @@ localStorage.setItem(SAFETY_SHORT_URL_CACHE_KEY,JSON.stringify(trimmed));
 return pair;
 };
 let expandedPlaceQuery = extractPlaceNameFromMapsUrlPure(shortUrl);
+try{
+const apiRes = await fetch(`./api/resolve-map-url?url=${encodeURIComponent(shortUrl)}`);
+if(apiRes.ok){
+const apiJson = await apiRes.json().catch(()=> null);
+if(apiJson){
+const pair =
+(apiJson.lat !== undefined && apiJson.lon !== undefined
+?normalizeSafetyLatLonPair(apiJson.lat,apiJson.lon,true)
+:null)||
+parseUniversalSafetyCoords(apiJson.resolvedUrl || apiJson.url || '');
+if(pair)return saveCacheAndReturn(pair);
+if(!expandedPlaceQuery &&(apiJson.placeQuery || apiJson.resolvedUrl)){
+expandedPlaceQuery = apiJson.placeQuery || extractPlaceNameFromMapsUrlPure(apiJson.resolvedUrl);
+}
+}
+}
+}catch(e){}
 const coreResolver =
 typeof window.resolveGoogleShortLinkUniversal === 'function'
 ?window.resolveGoogleShortLinkUniversal

@@ -1066,6 +1066,7 @@ const activeLogoutEndpoint = logoutGrp
 cachedCloudJobs =[];
 cachedCloudJobsByScope.clear();
 resetModalRamSnapshots.clear();
+invalidateSharedCloudJobsSnapshot();
 let myOfflineDeltaMap = null;
 if(curUser){
 const locMap = getTechLocationsMap(),nowIso = new Date().toISOString();
@@ -1164,6 +1165,7 @@ Core.invalidateSheetCaches?.();
 cachedCloudJobs =[];
 cachedCloudJobsByScope.clear();
 resetModalRamSnapshots.clear();
+invalidateSharedCloudJobsSnapshot();
 mainOutageVisibleLimit = 100;
 mainFaultVisibleLimit = 100;
 if(typeof loadOutageHistory === 'function')loadOutageHistory();
@@ -2951,12 +2953,15 @@ function formatGpsInput(inputVal){
 if(!inputVal)return '-';
 const val = String(inputVal).trim();
 if(!val || val === '-')return '-';
+const coords = extractCoordsFromInput(val);
+if(coords?.lat && coords?.lon)return `https://www.google.com/maps?q=${coords.lat},${coords.lon}`;
 if(/^https?:\/\//i.test(val))return val;
+const kitUrl = window.PeaCoordsKit?.extractMapUrlFromText?.(val)|| '';
+if(kitUrl)return kitUrl;
 if(/^(?:maps\.app\.goo\.gl|goo\.gl\/maps|(?:www\.|maps\.)?google\.[a-z.]+\/maps)/i.test(val)){
 return 'https://' + val;
 }
-const coords = extractCoordsFromInput(val);
-return(coords?.lat && coords?.lon)?`https://www.google.com/maps?q=${coords.lat},${coords.lon}`:val;
+return val;
 }
 async function fetchPlaceNameFromCoords(lat,lon){
 try{
@@ -3576,6 +3581,32 @@ if(!q){
 searchDd?.classList.add('hidden');
 return;
 }
+const directCoord = extractCoordsFromInput(q);
+if(directCoord && includeRemote){
+searchDd?.classList.add('hidden');
+if(searchInp)searchInp.value = `${directCoord.lat.toFixed(6)}, ${directCoord.lon.toFixed(6)}`;
+placeOrMoveGpsPickerPin(directCoord.lat,directCoord.lon,true,17);
+return;
+}
+const kit = window.PeaCoordsKit;
+const isResolvableLink = Boolean((kit && kit.looksLikeResolvableLinkOrSpecialCoord(q))|| /^https?:\/\/|maps\.|goo\.gl|g\.co|g\.page|bit\.ly|tinyurl|cutt\.ly|waze|apple|bing|longdo|line\.me/i.test(q));
+if(includeRemote && isResolvableLink && typeof resolveGoogleShortLinkUniversal === 'function'){
+if(searchDd){
+searchDd.innerHTML = `<div class="px-3 py-2.5 text-amber-700 font-bold text-center">⏳ กำลังคลายลิงก์แผนที่เป็นพิกัด...</div>`;
+searchDd.classList.remove('hidden');
+}
+try{
+const resolved = await resolveGoogleShortLinkUniversal(q);
+if(resolved && Number.isFinite(Number(resolved.lat))&& Number.isFinite(Number(resolved.lon))){
+const la = Number(Number(resolved.lat).toFixed(6)),lo = Number(Number(resolved.lon).toFixed(6));
+searchDd?.classList.add('hidden');
+if(searchInp)searchInp.value = `${la.toFixed(6)}, ${lo.toFixed(6)}`;
+placeOrMoveGpsPickerPin(la,lo,true,17);
+showToast(`📍 คลายลิงก์สำเร็จ (${la.toFixed(6)}, ${lo.toFixed(6)})`);
+return;
+}
+}catch(e){}
+}
 const localItems = searchLocalPickerPlaces(q,getActiveBranchSavedPinsForPicker(),targetTambonCoordinates);
 if(!includeRemote){
 if(localItems.length > 0)renderSearchDropdownItems(localItems);
@@ -3603,6 +3634,16 @@ renderSearchDropdownItems(localItems);
 }
 };
 searchInp?.addEventListener('input',()=> runPickerPlaceSearch(false));
+searchInp?.addEventListener('paste',()=>{
+setTimeout(()=>{
+const val = String(searchInp?.value || '').trim();
+if(!val)return;
+const kit = window.PeaCoordsKit;
+if(extractCoordsFromInput(val)||(kit && kit.looksLikeResolvableLinkOrSpecialCoord(val))){
+runPickerPlaceSearch(true);
+}
+},45);
+});
 searchInp?.addEventListener('keydown',ev =>{
 if(ev.key === 'Enter'){
 ev.preventDefault();
@@ -4126,6 +4167,21 @@ function flushPendingFormDrafts(){
 if(faultDraftTimer)saveFaultDraft();
 if(outageDraftTimer)saveOutageDraft();
 }
+(function installDraftReadAutoFlushHook(){
+try{
+const proto =(typeof Storage !== 'undefined' && Storage.prototype)?Storage.prototype:Object.getPrototypeOf(localStorage);
+if(!proto || typeof proto.getItem !== 'function' || proto.__peaDraftFlushHookInstalled)return;
+const prevGetItem = proto.getItem;
+Object.defineProperty(proto,'__peaDraftFlushHookInstalled',{value:true,configurable:true});
+proto.getItem = function(key){
+if(this === localStorage){
+if(key === DRAFT_KEY_TAB1 && faultDraftTimer)saveFaultDraft();
+else if(key === DRAFT_KEY_TAB2 && outageDraftTimer)saveOutageDraft();
+}
+return prevGetItem.call(this,key);
+};
+}catch(e){}
+})();
 function restoreOutageDraft(){
 const saved = Core.rawStorageGet(DRAFT_KEY_TAB2);
 if(!saved){autoFillJobNo(true);return;}
@@ -4164,6 +4220,7 @@ const bkk = new Date(ms + 7 * 3600 * 1000);
 return `${bkk.getUTCFullYear()}-${String(bkk.getUTCMonth()+ 1).padStart(2,'0')}-${String(bkk.getUTCDate()).padStart(2,'0')}`;
 }
 function resetFaultForm(){
+if(faultDraftTimer){clearTimeout(faultDraftTimer);faultDraftTimer = null;}
 setEditingFaultId(null);
 document.getElementById('activeEditBannerTab1')?.remove();
 localStorage.removeItem(DRAFT_KEY_TAB1);
@@ -4180,6 +4237,7 @@ updateMapPreviewTab1(null);
 if(typeof checkAndRenderFormScadaWarnings === 'function')checkAndRenderFormScadaWarnings();
 }
 function resetOutageForm(){
+if(outageDraftTimer){clearTimeout(outageDraftTimer);outageDraftTimer = null;}
 setEditingOutageId(null);
 isManualShiftOverride = false;
 isManualJobNoOverride = false;
@@ -4726,6 +4784,7 @@ recordDeletedJobToRegistry(dt);
 const list = rawList.filter(h => h.dateTimeSaved !== dt);
 localStorage.setItem('elecReportsComplete_all',JSON.stringify(list));
 loadOutageHistory();autoFillJobNo(true);showToast('🗑️ ลบรายการประวัติเรียบร้อยแล้ว');
+invalidateSharedCloudJobsSnapshot();
 setTimeout(()=> syncJobsWithFieldPage(null,targetGrp),200);
 },'🗑️ ยืนยันการลบประวัติ');
 }
@@ -4828,6 +4887,7 @@ recordDeletedJobToRegistry(ts);
 const list = rawList.filter(h => h.timestamp !== ts);
 localStorage.setItem('fault_reports_all',JSON.stringify(list));
 loadFaultHistory();showToast('🗑️ ลบรายการเรียบร้อยแล้ว');
+invalidateSharedCloudJobsSnapshot();
 setTimeout(()=> syncJobsWithFieldPage(null,targetGrp),200);
 },'🗑️ ยืนยันการลบประวัติ');
 }
@@ -6030,8 +6090,8 @@ banner.classList.remove('hidden');
 function extractAndRemoveGoogleMapLinks(rawStr){
 if(!rawStr)return{cleanedText:'',extractedUrl:''};
 let foundUrl = '';
-const pat = /(?:(?:📌|📍)\s*)?(?:(?:Google\s*Maps?|Maps?|แผนที่|พิกัด(?:\s*GPS)?|GPS(?:\s*Link)?)\s*[:：=]?\s*)*(https?:\/\/(?:maps\.app\.goo\.gl|goo\.gl\/maps|maps\.google\.[a-z.]+|(?:www\.)?google\.[a-z.]+\/maps)[^\s"'<>]+)/gi;
-const cleaned = String(rawStr).replace(pat,(_,url)=>{if(!foundUrl && url)foundUrl = url.trim();return '';}).replace(/(?:📌|📍)?\s*(?:Google\s*Maps?)\s*[:：=]?/gi,'');
+const pat = /(?:(?:📌|📍)\s*)?(?:(?:Google\s*Maps?|Apple\s*Maps?|Waze|Maps?|แผนที่|พิกัด(?:\s*GPS)?|GPS(?:\s*Link)?)\s*[:：=]?\s*)*((?:https?:\/\/(?:maps\.app\.goo\.gl|goo\.gl(?:\/maps)?|g\.co(?:\/kgs)?|g\.page|maps\.google\.[a-z.]+|(?:www\.)?google\.[a-z.]+\/maps|maps\.apple\.com|(?:www\.|ul\.)?waze\.com|(?:www\.|th\.)?bing\.com\/maps|(?:www\.)?(?:openstreetmap|osm)\.org|map\.longdo\.com|(?:wego|share)\.here\.com|line\.me\/R\/nv\/location|liff\.line\.me|bit\.ly|tinyurl\.com|cutt\.ly|shorturl\.at|rebrand\.ly|is\.gd|v\.gd|rb\.gy|tiny\.cc|t\.co)|(?:maps\.app\.goo\.gl|goo\.gl\/maps|g\.co\/kgs|g\.page|maps\.apple\.com|ul\.waze\.com|map\.longdo\.com))\/[^\s"'<>)\]]*)/gi;
+const cleaned = String(rawStr).replace(pat,(_,url)=>{if(!foundUrl && url)foundUrl = url.replace(/[.,;!?)'"\]]+$/,'').trim();return '';}).replace(/(?:📌|📍)?\s*(?:Google\s*Maps?|Apple\s*Maps?)\s*[:：=]?/gi,'');
 return{cleanedText:cleaned,extractedUrl:foundUrl};
 }
 function processCustomerPasteData(rawText){
@@ -6724,7 +6784,13 @@ uploadingFromMainCount = Math.max(0,uploadingFromMainCount - 1);
 isUploadingFromMain = uploadingFromMainCount > 0;
 }
 }
+let sharedCloudSnapshotMutSeq = 0;
+function invalidateSharedCloudJobsSnapshot(){
+sharedCloudSnapshotMutSeq++;
+try{window.__peaSharedCloudJobsSnapshot = null;}catch(e){}
+}
 function syncJobsWithFieldPage(cloudSnapshot = null,explicitGroupOpt = ''){
+invalidateSharedCloudJobsSnapshot();
 const resolvedGrp = normGrp(explicitGroupOpt || getCurrentUserGroup()|| '');
 const qKey = resolvedGrp || '__ADMIN_MASTER__';
 if(!branchSyncQueues.has(qKey)){
@@ -6745,6 +6811,7 @@ renderNavEtaBadgesInMainHistory(true);
 return;
 }
 const myEpoch = authSessionEpochMain;
+const pullMutSeq = sharedCloudSnapshotMutSeq;
 lastMainCloudPullAtMs = Date.now();
 Core.forceCloudRead();
 try{
@@ -6754,19 +6821,22 @@ const scopeKey = isAdmin?(adminSelGrp || '__ADMIN_MASTER__'):(normGrp(getCurrent
 const apiUrl = getActiveCloudApiUrl();
 const sep = apiUrl.includes('?')?'&':'?';
 const res = await fetch(`${apiUrl}${sep}t=${Date.now()}`,{cache:'no-store'});
-const data = await res.json();
+const rawJsonText = typeof res.text === 'function'?await res.text():JSON.stringify(await res.json());
+const data = JSON.parse(rawJsonText);
 if(myEpoch !== authSessionEpochMain || Core.rawStorageGet('elec_app_logged_in')!== 'true')return;
 if(data?.groupNodes)Core.updateGroupNodesCache?.(data.groupNodes);
 if(Array.isArray(data?.users)&& data.users.length > 0){
 applyUsersFromServerResponse(data.users);
 }
 if(!Array.isArray(data?.jobs))return;
+if(pullMutSeq === sharedCloudSnapshotMutSeq){
 window.__peaSharedCloudJobsSnapshot ={
 cleanUrl:String(apiUrl || '').split('?')[0],
 scopeGrp:isAdmin?adminSelGrp:(normGrp(getCurrentUserGroup()|| 'กฟส.บึง')|| 'กฟส.บึง'),
 ts:Date.now(),
-data
+rawJson:rawJsonText
 };
+}
 cachedCloudJobs = data.jobs;
 cachedCloudJobsByScope.set(scopeKey,data.jobs);
 const locEntry = data.jobs.find(j => j.jobType === 'tech_loc');
@@ -7580,7 +7650,7 @@ openStripWordsModal,closeStripWordsModal,onChangeStripRule,toggleStripWholeLineM
 addTxRow,saveMultiplierSetting,calculateFuseCalc,toggleCustomDateFilter,loadAnalyticsData,exportData,exportAnalyticsToExcel,
 openMonthlyResetArchiveModal,closeMonthlyResetArchiveModal,refreshMonthlyResetModalStats,exportCombinedArchiveWorkbookOnly,executeExportAndResetCompletedJobs,dismissMonthlyResetBanner,
 openBackupModal,closeBackupModal,exportBackupJson,importBackupJson,restoreFromAutoBackup,
-quickCloseJobFromMainHistory,stopEquipNavFromMainPage,renderNavEtaBadgesInMainHistory,syncJobsWithFieldPage,pullFieldReportsFromCloud,
+quickCloseJobFromMainHistory,stopEquipNavFromMainPage,renderNavEtaBadgesInMainHistory,syncJobsWithFieldPage,pullFieldReportsFromCloud,invalidateSharedCloudJobsSnapshot,
 openScadaCadImportModal,closeScadaCadImportModal,processScadaCadBatchImport,applyScadaSwitchGpsToTab1,
 updateMapPreview,updateMapPreviewTab1,openPeaGpsMapPicker,closePeaGpsMapPicker,
 fetchPlaceNameFromCoords,handleAreaAutoFill,checkActiveAreaOutageClusterInTab2,saveFaultDraft,saveOutageDraft,scheduleFaultDraftSave,scheduleOutageDraftSave,flushPendingFormDrafts,
@@ -7705,8 +7775,42 @@ let gT2 = null,gT1 = null;
 document.getElementById('area')?.addEventListener('input',()=> checkActiveAreaOutageClusterInTab2());
 document.getElementById('area')?.addEventListener('change',()=> checkActiveAreaOutageClusterInTab2());
 document.getElementById('phone')?.addEventListener('input',()=> checkRepeatOutageHotspotInTab2Form());
-document.getElementById('gps')?.addEventListener('input',function(){checkRepeatOutageHotspotInTab2Form();clearTimeout(gT2);const v = this.value.trim();if(!v)return updateMapPreview(null);gT2 = setTimeout(async()=>{const c = extractCoordsFromInput(v)|| await resolveGoogleShortLinkUniversal(v);updateMapPreview(c);checkRepeatOutageHotspotInTab2Form();if(c){const pl = await fetchPlaceNameFromCoords(c.lat,c.lon);if(pl)handleAreaAutoFill(pl);}},600);});
-document.getElementById('gpsInput')?.addEventListener('input',function(){clearTimeout(gT1);const v = this.value.trim();if(!v)return updateMapPreviewTab1(null);gT1 = setTimeout(async()=> updateMapPreviewTab1(extractCoordsFromInput(v)|| await resolveGoogleShortLinkUniversal(v)),500);});
+document.getElementById('gps')?.addEventListener('input',function(){
+checkRepeatOutageHotspotInTab2Form();
+clearTimeout(gT2);
+const el = this;
+const v = el.value.trim();
+if(!v)return updateMapPreview(null);
+gT2 = setTimeout(async()=>{
+const direct = extractCoordsFromInput(v);
+const c = direct || await resolveGoogleShortLinkUniversal(v);
+if(c && !direct && el.value.trim()=== v){
+el.value = `${Number(c.lat).toFixed(6)}, ${Number(c.lon).toFixed(6)}`;
+scheduleOutageDraftSave();
+}
+updateMapPreview(c);
+checkRepeatOutageHotspotInTab2Form();
+if(c){
+const pl = await fetchPlaceNameFromCoords(c.lat,c.lon);
+if(pl)handleAreaAutoFill(pl);
+}
+},450);
+});
+document.getElementById('gpsInput')?.addEventListener('input',function(){
+clearTimeout(gT1);
+const el = this;
+const v = el.value.trim();
+if(!v)return updateMapPreviewTab1(null);
+gT1 = setTimeout(async()=>{
+const direct = extractCoordsFromInput(v);
+const c = direct || await resolveGoogleShortLinkUniversal(v);
+if(c && !direct && el.value.trim()=== v){
+el.value = `${Number(c.lat).toFixed(6)}, ${Number(c.lon).toFixed(6)}`;
+scheduleFaultDraftSave();
+}
+updateMapPreviewTab1(c);
+},400);
+});
 ['deviceInput','disconnectDeviceInput','powerUpToDeviceInput'].forEach(id => document.getElementById(id)?.addEventListener('input',checkAndRenderFormScadaWarnings));
 document.getElementById('timeInput')?.addEventListener('input',e =>{if(e.isTrusted)isTimeManuallyEdited = true;});
 document.getElementById('reportDate')?.addEventListener('input',e =>{if(e.isTrusted){isManualShiftOverride = true;isManualJobNoOverride = false;localStorage.setItem(LAST_SHIFT_STATE_KEY,getRealTimeShiftAndDate().shiftStateId);autoFillJobNo(true);scheduleOutageDraftSave();}});

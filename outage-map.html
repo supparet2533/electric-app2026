@@ -43,7 +43,7 @@
     <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
     <link rel="preconnect" href="https://mt0.google.com" crossorigin>
     <link rel="preconnect" href="https://mt1.google.com" crossorigin>
-    <link rel="stylesheet" href="./pea-tailwind.css?v=319">
+    <link rel="stylesheet" href="./pea-tailwind.css?v=323">
     <link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Prompt:wght@300;400;500;600;700;800&display=swap" media="print" onload="this.media='all'">
     <noscript><link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Prompt:wght@300;400;500;600;700;800&display=swap"></noscript>
     <link rel="stylesheet" href="https://cdn.jsdelivr.net/npm/leaflet@1.9.4/dist/leaflet.css" media="print" onload="this.media='all'" onerror="this.onerror=null;this.media='all';this.href='https://unpkg.com/leaflet@1.9.4/dist/leaflet.css';">
@@ -97,7 +97,7 @@
                     📍 ตรวจสอบตำแหน่งปัจจุบันของฉัน (GPS)
                 </button>
                 <div class="flex gap-1.5 flex-1">
-                    <input type="text" id="manualCoordInput" aria-label="พิมพ์ชื่อหมู่บ้าน ซอย หรือวางพิกัดบ้าน" onkeydown="if(event.key==='Enter' && !event.isComposing){ event.preventDefault(); checkManualCoordInput(); }" placeholder="พิมพ์ชื่อหมู่บ้าน / ซอย / สถานที่ หรือวางพิกัด Lat, Lon / ลิงก์ Maps..." class="flex-1 min-w-0 px-3 py-2 text-base sm:text-xs bg-slate-50 border border-slate-300 rounded-xl focus:outline-none focus:border-indigo-500">
+                    <input type="text" id="manualCoordInput" aria-label="พิมพ์ชื่อหมู่บ้าน ซอย หรือวางพิกัดบ้าน" onpaste="setTimeout(() => checkManualCoordInput(), 40)" onkeydown="if(event.key==='Enter' && !event.isComposing){ event.preventDefault(); checkManualCoordInput(); }" placeholder="พิมพ์ชื่อหมู่บ้าน / ซอย / สถานที่ หรือวางพิกัด Lat, Lon / ลิงก์แผนที่ทุกชนิด..." class="flex-1 min-w-0 px-3 py-2 text-base sm:text-xs bg-slate-50 border border-slate-300 rounded-xl focus:outline-none focus:border-indigo-500">
                     <button type="button" id="btnSearchManualCoord" onclick="checkManualCoordInput()" class="bg-slate-800 hover:bg-slate-900 text-amber-300 font-extrabold px-3.5 py-2 rounded-xl text-xs shrink-0">ค้นหา</button>
                 </div>
             </div>
@@ -153,8 +153,8 @@
         หมายเหตุ: เวลาจ่ายไฟอาจเร็วหรือช้ากว่ากำหนดขึ้นอยู่กับสภาพหน้างานและความปลอดภัยของระบบไฟฟ้า
     </footer>
 
-    <script src="pea-config.js?v=319"></script>
-    <script src="pea-idb-store.js?v=319"></script>
+    <script src="pea-config.js?v=323"></script>
+    <script src="pea-idb-store.js?v=323"></script>
     <script>
         // รองรับทั้ง Server Proxy (/api/public-radar) และการดึงตรงจาก Google Apps Script (สำหรับ GitHub Pages / Static Host / LINE In-App Browser)
         const PUBLIC_RADAR_PROXY_URL = './api/public-radar';
@@ -1004,6 +1004,20 @@
         }
 
         async function resolveShortUrlSmart(fullShortUrl, reqGroup, outerSignal) {
+            try {
+                const localRes = await fetchJsonWithAbort(
+                    `./api/resolve-map-url?url=${encodeURIComponent(fullShortUrl)}`,
+                    { method: 'GET' },
+                    6500,
+                    outerSignal
+                );
+                if (localRes && (localRes.lat !== undefined || localRes.resolvedUrl || localRes.placeQuery)) {
+                    return localRes;
+                }
+            } catch (e) {
+                if (outerSignal?.aborted) throw e;
+            }
+
             if (proxyAvailability !== 'unavailable') {
                 try {
                     const proxyBase = PUBLIC_RADAR_PROXY_URL.replace(/\/+$/, '');
@@ -1487,6 +1501,20 @@
 
         function extractCoordsFromDecodedString(rawText, includePlainPair = true) {
             if (!rawText) return null;
+            if (window.PeaCoordsKit?.parseAnyCoordSync) {
+                try {
+                    const anchor = getActiveBranchAnchor();
+                    const kitPair = window.PeaCoordsKit.parseAnyCoordSync(String(rawText), {
+                        allowPlainPair: includePlainPair,
+                        refLat: anchor[0],
+                        refLon: anchor[1]
+                    });
+                    if (kitPair) {
+                        const normKit = normalizeThaiLatLonPair(kitPair.lat, kitPair.lon);
+                        if (normKit) return normKit;
+                    }
+                } catch (e) {}
+            }
             let decoded = String(rawText).trim();
             try { decoded = decodeURIComponent(decoded); } catch (e) { decoded = decoded.replace(/%2C/gi, ',').replace(/%20/g, ' '); }
 
@@ -1657,38 +1685,63 @@
         }
 
         async function checkManualCoordInput() {
-            const raw = (document.getElementById('manualCoordInput')?.value || '').trim();
+            const inputEl = document.getElementById('manualCoordInput');
+            const raw = (inputEl?.value || '').trim();
             if (!raw) return;
 
-            // 1. ตรวจจับพิกัดจากลิงก์เต็มหรือรูปแบบองศา DMS ก่อน
+            const kit = window.PeaCoordsKit;
+            const extractedMapUrl = kit?.extractMapUrlFromText
+                ? kit.extractMapUrlFromText(raw)
+                : ((raw.match(/(?:https?:\/\/)?(?:maps\.app\.goo\.gl|goo\.gl\/maps)\/[^\s"<>)\]]+/i) || [])[0] || '');
+
+            // 1. ตรวจจับพิกัดจากลิงก์เต็ม, Plus Code เต็ม, UTM หรือรูปแบบองศา DMS ก่อน
             const directUrlOrDmsPair = extractCoordsFromDecodedString(raw, false);
             if (directUrlOrDmsPair) {
+                if (inputEl && (extractedMapUrl || kit?.looksLikeResolvableLinkOrSpecialCoord?.(raw))) {
+                    inputEl.value = `${directUrlOrDmsPair[0].toFixed(6)}, ${directUrlOrDmsPair[1].toFixed(6)}`;
+                }
                 inspectUserCoordinate(directUrlOrDmsPair[0], directUrlOrDmsPair[1], true, true);
                 return;
             }
 
-            // 2. ตรวจจับลิงก์สั้น Google Maps (ก่อนจับตัวเลขทั่วไป เพื่อไม่ให้เลขซอย/หมู่บ้านในแชท LINE มาแย่งจับคู่)
-            const shortLinkMatch = raw.match(/(?:https?:\/\/)?(?:maps\.app\.goo\.gl|goo\.gl\/maps)\/[^\s"<>)\]]+/i);
-            if (shortLinkMatch) {
-                const fullShortUrl = /^https?:\/\//i.test(shortLinkMatch[0]) ? shortLinkMatch[0] : `https://${shortLinkMatch[0]}`;
+            // 2. ตรวจจับลิงก์แผนที่/ลิงก์สั้นทุกชนิด หรือรหัสพิกัดพิเศษ (เช่น Short Plus Code + ชื่อเมือง)
+            if (extractedMapUrl || kit?.looksLikeResolvableLinkOrSpecialCoord?.(raw)) {
+                const fullShortUrl = extractedMapUrl
+                    ? (/^https?:\/\//i.test(extractedMapUrl) ? extractedMapUrl : `https://${extractedMapUrl}`)
+                    : '';
                 const sBtn = document.getElementById('btnSearchManualCoord');
                 if (sBtn) { sBtn.disabled = true; sBtn.textContent = '⏳...'; }
                 const sCtrl = typeof AbortController !== 'undefined' ? new AbortController() : null;
                 const sTimer = sCtrl ? setTimeout(() => sCtrl.abort(), 11000) : null;
                 let networkFailed = false;
-                let expandedUrlForPlace = '';
+                let expandedUrlForPlace = fullShortUrl;
+                let directPlaceQuery = '';
                 try {
-                    const r = await resolveShortUrlSmart(fullShortUrl, activeGroup, sCtrl ? sCtrl.signal : undefined);
-                    if (r && r.rateLimited) {
-                        showNoticeInBox('⏳ มีผู้ใช้งานแปลงลิงก์สั้นจำนวนมากในขณะนี้', r.message || 'กรุณาพิมพ์ชื่อหมู่บ้าน/ซอย หรือแตะเลือกจุดบนแผนที่ดาวเทียมโดยตรง');
-                        return;
+                    let pair = null;
+                    if (fullShortUrl) {
+                        const r = await resolveShortUrlSmart(fullShortUrl, activeGroup, sCtrl ? sCtrl.signal : undefined);
+                        if (r && r.rateLimited) {
+                            showNoticeInBox('⏳ มีผู้ใช้งานแปลงลิงก์สั้นจำนวนมากในขณะนี้', r.message || 'กรุณาพิมพ์ชื่อหมู่บ้าน/ซอย หรือแตะเลือกจุดบนแผนที่ดาวเทียมโดยตรง');
+                            return;
+                        }
+                        pair = r ? normalizeThaiLatLonPair(r.lat, r.lon) : null;
+                        if (r) {
+                            expandedUrlForPlace = r.resolvedUrl || r.finalUrl || r.locationUrl || r.url || expandedUrlForPlace;
+                            directPlaceQuery = r.placeQuery || '';
+                            if (!pair && expandedUrlForPlace) pair = extractCoordsFromDecodedString(expandedUrlForPlace, true);
+                        }
                     }
-                    let pair = r ? normalizeThaiLatLonPair(r.lat, r.lon) : null;
-                    if (!pair && r) {
-                        expandedUrlForPlace = r.resolvedUrl || r.finalUrl || r.locationUrl || r.url || '';
-                        if (expandedUrlForPlace) pair = extractCoordsFromDecodedString(expandedUrlForPlace, true);
+                    if (!pair && kit?.resolveAnyCoordInputAsync) {
+                        const anchor = getActiveBranchAnchor();
+                        const kRes = await kit.resolveAnyCoordInputAsync(raw, {
+                            refLat: anchor[0],
+                            refLon: anchor[1],
+                            signal: sCtrl ? sCtrl.signal : undefined
+                        });
+                        if (kRes) pair = normalizeThaiLatLonPair(kRes.lat, kRes.lon);
                     }
                     if (pair) {
+                        if (inputEl) inputEl.value = `${pair[0].toFixed(6)}, ${pair[1].toFixed(6)}`;
                         inspectUserCoordinate(pair[0], pair[1], true, true);
                         return;
                     }
@@ -1700,7 +1753,7 @@
                 }
 
                 // หากลิงก์สั้นคลายออกมาเป็นชื่อสถานที่ (ไม่มีตัวเลขพิกัด) ให้ค้นหาชื่อสถานที่ต่อให้อัตโนมัติ
-                const shortLinkPlaceName = extractPlaceQueryFromMapsUrl(expandedUrlForPlace);
+                const shortLinkPlaceName = directPlaceQuery || extractPlaceQueryFromMapsUrl(expandedUrlForPlace);
                 if (shortLinkPlaceName) {
                     const activePlans = allPlans.filter(p => calcDaysFromToday(p.date) >= 0 && p.zone);
                     const matched = searchPlansByPlaceKeyword(activePlans, shortLinkPlaceName);

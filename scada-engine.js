@@ -1090,7 +1090,7 @@ mainApp.insertBefore(mapSection,footerEl);
 }
 const modalColorBtns =[['green','from-emerald-500 to-teal-700','เขียว'],['yellow','from-amber-400 to-yellow-600','เหลือง'],['orange','from-orange-400 to-orange-600','ส้ม'],['red','from-rose-500 to-red-700','แดง'],['blue','from-sky-400 to-blue-600','ฟ้า'],['purple','from-purple-500 to-purple-800','ม่วง'],['brown','from-amber-700 to-yellow-950','น้ำตาล']].map(([k,g,lbl])=> `<button type="button" id="pinColorBtn-${k}" onclick="selectModalPinColor('${k}')" class="py-2 px-1.5 rounded-xl border-2 font-bold text-[11px] flex flex-col items-center gap-1 transition"><span class="w-6 h-6 rounded-full bg-gradient-to-br ${g} text-white flex items-center justify-center shadow-sm text-xs">⚡</span><span>${lbl}</span></button>`).join('');
 const modalsHtml =[
-['equipPinModal',`<div id="equipPinModal" class="fixed inset-0 bg-slate-900/65 hidden z-[1150] flex items-center justify-center p-3 backdrop-blur-sm"><div class="bg-white rounded-2xl shadow-2xl w-full max-w-md max-h-[90dvh] overflow-hidden flex flex-col"><div class="px-4 py-3 bg-gradient-to-r from-teal-700 to-emerald-600 text-white flex justify-between items-center"><h3 id="equipPinModalTitle" class="font-bold text-sm">⚡ เพิ่มข้อมูลอุปกรณ์ไฟฟ้า</h3><button type="button" onclick="closeEquipPinModal()" class="text-white/80 hover:text-white text-xl font-bold leading-none">&times;</button></div><div class="p-4 space-y-3.5 text-xs overflow-y-auto flex-1"><div class="p-2.5 bg-teal-50 border border-teal-200 rounded-xl text-teal-900 flex items-center justify-between"><span class="font-bold">🏢 กลุ่มผู้ใช้งานที่มีสิทธิ์เห็นข้อมูลนี้:</span><span id="equipModalGroupBadge" class="bg-teal-700 text-white font-extrabold px-2.5 py-0.5 rounded-lg text-[11px]">-</span></div><div><label class="block font-bold text-slate-700 mb-1">🏷️ ชื่อรหัส / ชื่ออุปกรณ์ไฟฟ้า <span class="text-rose-500">*</span></label><input type="text" id="equipCodeNameInput" placeholder="เช่น BNF05VS-107, TR-0125..." class="w-full px-3.5 py-2 text-sm font-semibold text-slate-800"></div><div><div class="flex flex-wrap items-center justify-between gap-1 mb-1"><label class="block font-bold text-slate-700">📍 พิกัด หรือ ลิงก์ GPS <span class="text-rose-500">*</span></label><div class="flex items-center gap-1"><button type="button" onclick="if(window.openUniversalPeaGpsPicker) window.openUniversalPeaGpsPicker({ inputId: 'equipCoordInput', title: 'เลือกพิกัดหมุดอุปกรณ์ไฟฟ้า' })" class="text-[11px] bg-teal-50 hover:bg-teal-100 text-teal-800 border border-teal-300 px-2 py-1 rounded-lg font-bold whitespace-nowrap shrink-0">🗺️ เลือกพิกัดในแมป</button><button type="button" onclick="fillEquipCurrentGps()" class="text-[11px] bg-blue-50 hover:bg-blue-100 text-blue-700 border border-blue-200 px-2 py-1 rounded-lg font-bold whitespace-nowrap shrink-0">📍 พิกัดฉัน</button></div></div><input type="text" id="equipCoordInput" placeholder="วางพิกัด เช่น 13.1361, 101.0322 หรือลิงก์ maps.app.goo.gl..." class="w-full px-3.5 py-2 text-xs font-medium text-slate-800"><p id="equipShortLinkStatus" class="text-[10px] text-slate-400 mt-1">รองรับทั้งพิกัดตัวเลข ลิงก์เต็ม ลิงก์สั้น และจิ้มเลือกจากแผนที่</p></div><div><label class="block font-bold text-slate-700 mb-1.5">🎨 เลือกสีหมุดสายฟ้า (7 สี • แยกจากสีสายไฟ)</label><input type="hidden" id="equipPinColorInput" value="green"><div class="grid grid-cols-4 sm:grid-cols-7 gap-1.5">${modalColorBtns}</div></div><div><label class="block font-bold text-slate-700 mb-1">📝 รายละเอียดเพิ่มเติม / บริเวณ</label><input type="text" id="equipNoteInput" placeholder="เช่น ขนาด 160 kVA, เสาต้นที่ 12..." class="w-full px-3.5 py-2 text-xs text-slate-700"></div><div class="p-3 bg-amber-50/90 border border-amber-200 rounded-xl space-y-2"><div class="flex items-center justify-between"><label class="font-bold text-amber-900 text-xs">⏰ ตั้งวันที่เปลี่ยนสีหมุดอัตโนมัติ (ถ้ามี)</label><button type="button" onclick="document.getElementById('equipDueDateInput').value='';" class="text-[10px] text-rose-600 hover:underline font-bold">✖ ล้างวันที่กำหนด</button></div><div class="grid grid-cols-2 gap-2"><div><label class="block text-[10px] font-semibold text-slate-600 mb-0.5">📅 เมื่อถึงวันที่</label><input type="date" id="equipDueDateInput" class="w-full px-2.5 py-1.5 text-xs bg-white font-semibold text-slate-800"></div><div><label class="block text-[10px] font-semibold text-slate-600 mb-0.5">🎨 ให้เปลี่ยนเป็น</label><select id="equipDueColorInput" class="w-full px-2.5 py-1.5 text-xs bg-white font-bold text-slate-800"><option value="red">🔴 สีแดง</option><option value="orange">🟠 สีส้ม</option><option value="yellow">🟡 สีเหลือง</option><option value="blue">🔵 สีฟ้า</option><option value="purple">🟣 สีม่วง</option><option value="brown">🟤 สีน้ำตาล</option><option value="green">🟢 สีเขียว</option></select></div></div></div></div><div class="p-3 bg-slate-50 border-t flex items-center gap-2"><button type="button" id="deleteEquipPinInModalBtn" onclick="deleteEquipPinFromModal()" class="hidden px-3.5 py-2.5 bg-rose-600 hover:bg-rose-700 text-white font-bold rounded-xl text-xs shadow">🗑️ ลบหมุด</button><button type="button" onclick="closeEquipPinModal()" class="px-3.5 py-2.5 bg-slate-200 hover:bg-slate-300 text-slate-700 font-bold rounded-xl text-xs">ยกเลิก</button><button type="button" id="saveEquipPinSubmitBtn" onclick="saveEquipPinModal()" class="flex-1 bg-teal-600 hover:bg-teal-700 text-white font-bold py-2.5 rounded-xl shadow text-xs sm:text-sm">💾 บันทึกข้อมูล</button></div></div></div>`],
+['equipPinModal',`<div id="equipPinModal" class="fixed inset-0 bg-slate-900/65 hidden z-[1150] flex items-center justify-center p-3 backdrop-blur-sm"><div class="bg-white rounded-2xl shadow-2xl w-full max-w-md max-h-[90dvh] overflow-hidden flex flex-col"><div class="px-4 py-3 bg-gradient-to-r from-teal-700 to-emerald-600 text-white flex justify-between items-center"><h3 id="equipPinModalTitle" class="font-bold text-sm">⚡ เพิ่มข้อมูลอุปกรณ์ไฟฟ้า</h3><button type="button" onclick="closeEquipPinModal()" class="text-white/80 hover:text-white text-xl font-bold leading-none">&times;</button></div><div class="p-4 space-y-3.5 text-xs overflow-y-auto flex-1"><div class="p-2.5 bg-teal-50 border border-teal-200 rounded-xl text-teal-900 flex items-center justify-between"><span class="font-bold">🏢 กลุ่มผู้ใช้งานที่มีสิทธิ์เห็นข้อมูลนี้:</span><span id="equipModalGroupBadge" class="bg-teal-700 text-white font-extrabold px-2.5 py-0.5 rounded-lg text-[11px]">-</span></div><div><label class="block font-bold text-slate-700 mb-1">🏷️ ชื่อรหัส / ชื่ออุปกรณ์ไฟฟ้า <span class="text-rose-500">*</span></label><input type="text" id="equipCodeNameInput" placeholder="เช่น BNF05VS-107, TR-0125..." class="w-full px-3.5 py-2 text-sm font-semibold text-slate-800"></div><div><div class="flex flex-wrap items-center justify-between gap-1 mb-1"><label class="block font-bold text-slate-700">📍 พิกัด หรือ ลิงก์ GPS <span class="text-rose-500">*</span></label><div class="flex items-center gap-1"><button type="button" onclick="if(window.openUniversalPeaGpsPicker) window.openUniversalPeaGpsPicker({ inputId: 'equipCoordInput', title: 'เลือกพิกัดหมุดอุปกรณ์ไฟฟ้า' })" class="text-[11px] bg-teal-50 hover:bg-teal-100 text-teal-800 border border-teal-300 px-2 py-1 rounded-lg font-bold whitespace-nowrap shrink-0">🗺️ เลือกพิกัดในแมป</button><button type="button" onclick="fillEquipCurrentGps()" class="text-[11px] bg-blue-50 hover:bg-blue-100 text-blue-700 border border-blue-200 px-2 py-1 rounded-lg font-bold whitespace-nowrap shrink-0">📍 พิกัดฉัน</button></div></div><input type="text" id="equipCoordInput" onpaste="onEquipCoordInputPaste()" onchange="resolveEquipCoordFieldIfNeeded()" placeholder="วางพิกัด เช่น 13.1361, 101.0322 หรือลิงก์แผนที่ทุกรูปแบบ..." class="w-full px-3.5 py-2 text-xs font-medium text-slate-800"><p id="equipShortLinkStatus" class="text-[10px] text-slate-400 mt-1">รองรับพิกัดทุกรูปแบบ ลิงก์สั้น/เต็มทุกค่าย Plus Code และ UTM</p></div><div><label class="block font-bold text-slate-700 mb-1.5">🎨 เลือกสีหมุดสายฟ้า (7 สี • แยกจากสีสายไฟ)</label><input type="hidden" id="equipPinColorInput" value="green"><div class="grid grid-cols-4 sm:grid-cols-7 gap-1.5">${modalColorBtns}</div></div><div><label class="block font-bold text-slate-700 mb-1">📝 รายละเอียดเพิ่มเติม / บริเวณ</label><input type="text" id="equipNoteInput" placeholder="เช่น ขนาด 160 kVA, เสาต้นที่ 12..." class="w-full px-3.5 py-2 text-xs text-slate-700"></div><div class="p-3 bg-amber-50/90 border border-amber-200 rounded-xl space-y-2"><div class="flex items-center justify-between"><label class="font-bold text-amber-900 text-xs">⏰ ตั้งวันที่เปลี่ยนสีหมุดอัตโนมัติ (ถ้ามี)</label><button type="button" onclick="document.getElementById('equipDueDateInput').value='';" class="text-[10px] text-rose-600 hover:underline font-bold">✖ ล้างวันที่กำหนด</button></div><div class="grid grid-cols-2 gap-2"><div><label class="block text-[10px] font-semibold text-slate-600 mb-0.5">📅 เมื่อถึงวันที่</label><input type="date" id="equipDueDateInput" class="w-full px-2.5 py-1.5 text-xs bg-white font-semibold text-slate-800"></div><div><label class="block text-[10px] font-semibold text-slate-600 mb-0.5">🎨 ให้เปลี่ยนเป็น</label><select id="equipDueColorInput" class="w-full px-2.5 py-1.5 text-xs bg-white font-bold text-slate-800"><option value="red">🔴 สีแดง</option><option value="orange">🟠 สีส้ม</option><option value="yellow">🟡 สีเหลือง</option><option value="blue">🔵 สีฟ้า</option><option value="purple">🟣 สีม่วง</option><option value="brown">🟤 สีน้ำตาล</option><option value="green">🟢 สีเขียว</option></select></div></div></div></div><div class="p-3 bg-slate-50 border-t flex items-center gap-2"><button type="button" id="deleteEquipPinInModalBtn" onclick="deleteEquipPinFromModal()" class="hidden px-3.5 py-2.5 bg-rose-600 hover:bg-rose-700 text-white font-bold rounded-xl text-xs shadow">🗑️ ลบหมุด</button><button type="button" onclick="closeEquipPinModal()" class="px-3.5 py-2.5 bg-slate-200 hover:bg-slate-300 text-slate-700 font-bold rounded-xl text-xs">ยกเลิก</button><button type="button" id="saveEquipPinSubmitBtn" onclick="saveEquipPinModal()" class="flex-1 bg-teal-600 hover:bg-teal-700 text-white font-bold py-2.5 rounded-xl shadow text-xs sm:text-sm">💾 บันทึกข้อมูล</button></div></div></div>`],
 ['deletedEquipAuditModal',`<div id="deletedEquipAuditModal" class="fixed inset-0 bg-slate-900/65 hidden z-[1150] flex items-center justify-center p-3 backdrop-blur-sm"><div class="bg-white rounded-2xl shadow-2xl w-full max-w-lg max-h-[88dvh] overflow-hidden flex flex-col"><div class="px-4 py-3 bg-gradient-to-r from-rose-700 to-slate-900 text-white flex justify-between items-center"><h3 class="font-bold text-sm">📜 ประวัติการลบหมุดอุปกรณ์ไฟฟ้า (เฉพาะ Admin)</h3><button type="button" onclick="closeDeletedEquipAuditModal()" class="text-white/80 hover:text-white text-xl font-bold leading-none">&times;</button></div><div class="px-4 py-2 bg-rose-50 border-b border-rose-200 flex justify-between items-center text-[11px] text-rose-900 font-semibold"><span id="deletedEquipAuditSummaryText">รายการที่ถูกลบทั้งหมด 0 รายการ</span><button type="button" onclick="clearDeletedEquipAuditLogs()" class="text-rose-700 hover:underline font-bold">🗑️ ล้างประวัติการลบ</button></div><div id="deletedEquipAuditListContainer" class="p-3.5 overflow-y-auto space-y-2 flex-1 bg-slate-50 text-xs"></div><div class="p-3 bg-white border-t flex justify-end"><button type="button" onclick="closeDeletedEquipAuditModal()" class="px-4 py-2 bg-slate-200 hover:bg-slate-300 text-slate-700 rounded-xl text-xs font-bold">ปิดหน้าต่าง</button></div></div></div>`],
 ['clearEquipPasswordModal',`<div id="clearEquipPasswordModal" class="fixed inset-0 bg-slate-900/65 hidden z-[1150] flex items-center justify-center p-3 backdrop-blur-sm"><div class="bg-white rounded-2xl shadow-2xl w-full max-w-sm overflow-hidden flex flex-col"><div class="px-4 py-3 bg-gradient-to-r from-rose-600 to-red-700 text-white flex justify-between items-center"><h3 class="font-bold text-sm">🗑️ ยืนยันการล้างข้อมูลอุปกรณ์ไฟฟ้า</h3><button type="button" onclick="closeClearEquipModal()" class="text-white/80 hover:text-white text-xl font-bold leading-none">&times;</button></div><div class="p-4 space-y-3 text-xs"><p id="clearEquipWarningText" class="text-slate-600 leading-relaxed font-medium"></p><div><label class="block font-bold text-slate-700 mb-1">🔑 รหัสผ่านเข้าใช้งานของคุณ</label><input type="password" id="clearEquipPasswordInput" placeholder="กรอกรหัสผ่าน..." class="w-full px-3.5 py-2 text-center text-base font-extrabold tracking-widest text-rose-700" onkeydown="if(event.key==='Enter' && !event.isComposing){ event.preventDefault(); confirmClearAllEquipPins(); }"></div></div><div class="p-3 bg-slate-50 border-t flex gap-2"><button type="button" onclick="closeClearEquipModal()" class="flex-1 py-2 bg-slate-200 hover:bg-slate-300 text-slate-700 font-bold rounded-xl text-xs">ยกเลิก</button><button type="button" id="confirmClearEquipSubmitBtn" onclick="confirmClearAllEquipPins()" class="flex-1 bg-rose-600 hover:bg-rose-700 text-white font-bold py-2 rounded-xl shadow text-xs">🗑️ ยืนยันล้างข้อมูล</button></div></div></div>`],
 ['scadaNodeConfigModal',`<div id="scadaNodeConfigModal" class="fixed inset-0 bg-slate-900/70 hidden z-[1250] flex items-center justify-center p-3 backdrop-blur-sm"><div class="bg-white rounded-2xl shadow-2xl w-full max-w-md overflow-hidden flex flex-col max-h-[90dvh]"><div class="px-4 py-3 bg-gradient-to-r from-slate-900 to-teal-800 text-white flex justify-between items-center"><h3 class="font-bold text-sm">⚡ ตั้งค่าสัญลักษณ์และข้อมูล SCADA</h3><button type="button" onclick="closeScadaNodeModal()" class="text-white/80 hover:text-white text-xl font-bold leading-none">&times;</button></div><div class="p-4 space-y-3 text-xs overflow-y-auto flex-1"><div class="flex items-center justify-between gap-2 p-2.5 bg-slate-100 rounded-xl border border-slate-200"><div id="scadaModalPinTitle" class="font-bold text-slate-800 text-sm truncate"></div><button type="button" onclick="autoDetectScadaFieldsFromTitle()" class="shrink-0 bg-teal-600 hover:bg-teal-700 text-white px-2.5 py-1 rounded-lg text-[10px] font-bold">✨ ดึงค่าจากชื่อรหัส</button></div><input type="hidden" id="scadaModalPinId" value=""><div class="grid grid-cols-2 gap-2.5"><div><label class="block font-bold text-slate-700 mb-1">🔣 ประเภทสัญลักษณ์ผัง</label><select id="scadaModalEquipType" class="w-full px-3 py-2 font-bold text-slate-800 bg-white"><option value="PIN">⚡ หมุดสายฟ้า (ทั่วไป)</option><option value="TAP">• หมุดแทปกลมเล็ก (T-Tap)</option><option value="DDE">╣╠ จุดปลายสายชนกันไม่ต่อกัน (DDE)</option><option value="TR">☋ หม้อแปลงจำหน่าย (TR)</option><option value="VS">◆ สวิตช์ SCADA (VS / LBS)</option><option value="VSC">● สวิตช์ SCADA กลม (VSC)</option><option value="S">_/  _ สวิตช์ใบมีด Manual (S)</option><option value="DF">&amp; ดร็อปเอาต์ฟิวส์ (DF / FCO)</option><option value="CB">■ เบรกเกอร์สถานีต้นทาง (CB)</option><option value="RC">■ รีคลอสเซอร์ต้นทาง/กลางสาย (RC)</option><option value="VB">▣ เบรกเกอร์กลางสาย (VB)</option><option value="GEN">Ⓖ ผู้ผลิตไฟฟ้ารายเล็ก (GEN)</option></select></div><div><label class="block font-bold text-slate-700 mb-1">📟 เลข SCADA ID</label><input type="text" id="scadaModalIdInput" placeholder="เช่น 3419, 513" class="w-full px-3 py-2 font-mono font-bold text-slate-800 bg-white"></div></div><div class="grid grid-cols-2 gap-2.5"><div><label class="block font-bold text-slate-700 mb-1">🚦 สถานะสวิตช์ปัจจุบัน</label><select id="scadaModalStateSelect" class="w-full px-3 py-2 font-bold text-slate-800 bg-white"><option value="C">🟢 สับจ่ายไฟปกติ (NC)</option><option value="O">⚪ ปลด / จุดแบ่งเขต (N.O.)</option><option value="F">🔴 ทริป / ชำรุดห้ามสับ</option></select></div><div><label class="block font-bold text-slate-700 mb-1">🔌 รหัสวงจร / ฟีดเดอร์</label><input type="text" id="scadaModalFeederInput" placeholder="เช่น BNG6, BNF06" class="w-full px-3 py-2 font-bold text-slate-800 bg-white uppercase"></div></div><div class="p-2.5 rounded-xl bg-amber-50/70 border border-amber-200 space-y-2"><div class="flex flex-wrap items-center justify-between gap-1.5"><label for="scadaModalFuseInput" class="font-bold text-amber-950">🧨 พิกัดฟิวส์ลิ้งประจำจุด</label><button type="button" id="btnOpenScadaModalFuseCalc" onclick="if(window.openPinMainlineFuseCalcModal) window.openPinMainlineFuseCalcModal(document.getElementById('scadaModalPinId')?.value, true)" class="px-2.5 py-1 rounded-lg bg-amber-600 hover:bg-amber-700 text-white font-extrabold text-[10.5px] shadow-sm whitespace-nowrap shrink-0 transition">🧮 คำนวณหม้อแปลง</button></div><div class="grid grid-cols-3 gap-2"><div><input type="text" id="scadaModalFuseInput" placeholder="เช่น 15K, 25K" class="w-full px-2.5 py-1.5 font-bold text-slate-900 bg-white border border-amber-300 rounded-lg uppercase tabular-nums"></div><div><select id="scadaModalKvaSelect" aria-label="ขนาดหม้อแปลง kVA" class="w-full px-2 py-1.5 font-bold text-slate-800 bg-white border border-amber-300 rounded-lg"><option value="">☋ หม้อแปลง (kVA)</option><option value="30">30 kVA (2K)</option><option value="50">50 kVA (3K)</option><option value="100">100 kVA (5K)</option><option value="160">160 kVA (6K)</option><option value="250">250 kVA (10K)</option><option value="315">315 kVA (12K)</option><option value="400">400 kVA (15K)</option><option value="500">500 kVA (20K)</option><option value="630">630 kVA (25K)</option><option value="800">800 kVA (30K)</option><option value="1000">1000 kVA (40K)</option><option value="1250">1250 kVA (50K)</option><option value="1500">1500 kVA (65K)</option><option value="2000">2000 kVA (80K)</option></select></div><div><select id="scadaModalNormalStateSelect" aria-label="สถานะผังปกติ" class="w-full px-2 py-1.5 font-bold text-slate-800 bg-white border border-amber-300 rounded-lg"><option value="">📌 ผังปกติ: อัตโนมัติ</option><option value="C">ปกติสับ (N.C.)</option><option value="O">ปกติปลด (N.O. Tie)</option></select></div></div><div id="scadaModalAutoFuseHint" class="hidden text-[10.5px] font-semibold text-teal-800 bg-teal-50 border border-teal-200 rounded-lg px-2 py-1 tabular-nums"></div></div><div><label class="block font-bold text-indigo-800 mb-1">🌿 เฟสประจำจุด / กิ่งสายแยกย่อย (ใช้ตัดซอยคนละเฟสตอนฟอลต์ลงดิน)</label><select id="scadaModalPhaseSelect" class="w-full px-3 py-2 font-bold text-slate-800 bg-indigo-50 border-indigo-200"><option value="ABC">⚡ ครบ 3 เฟส (A-B-C • สายหลัก/ค่าเริ่มต้น)</option><option value="A">🔴 สายแยก 1 เฟส — เฉพาะเฟส A</option><option value="B">🟡 สายแยก 1 เฟส — เฉพาะเฟส B</option><option value="C">🔵 สายแยก 1 เฟส — เฉพาะเฟส C</option><option value="AB">🟠 สายแยก 2 เฟส — คู่เฟส A-B</option><option value="BC">🟢 สายแยก 2 เฟส — คู่เฟส B-C</option><option value="AC">🟣 สายแยก 2 เฟส — คู่เฟส A-C</option></select></div><div><label class="block font-bold text-slate-700 mb-1.5">🎨 สีประจำหมุด / สัญลักษณ์ (แยกจากสีสายไฟ)</label><div class="flex flex-wrap items-center gap-2" id="scadaModalColorSwatches"></div><input type="hidden" id="scadaModalColorInput" value="#10b981"></div><div><label class="block font-bold text-amber-800 mb-1">⚠️ คำเตือน Interlock / สภาพชำรุดหน้างาน</label><input type="text" id="scadaModalWarnInput" placeholder="เช่น OFF 87L ก่อนสับขนาน, ใบมีดชำรุดเฟส A" class="w-full px-3 py-2 text-amber-950 font-semibold bg-amber-50/60 border-amber-200"></div><div><label class="block font-bold text-red-700 mb-1">🔒 ป้ายล็อกห้ามสับไฟ (LOTO • เว้นว่างถ้าไม่ได้ล็อก)</label><input type="text" id="scadaModalLotoInput" placeholder="เช่น ทีมช่างกำลังซ่อมสายแรงสูง ห้ามสับเด็ดขาด" class="w-full px-3 py-2 text-red-800 font-bold bg-red-50/70 border-red-300"></div></div><div class="p-3 bg-slate-50 border-t flex items-center justify-between gap-2"><button type="button" onclick="resetScadaNodeToDefaultPin()" class="px-3 py-2 bg-rose-50 hover:bg-rose-100 text-rose-600 border border-rose-200 font-bold rounded-xl text-xs">รีเซ็ตเป็นหมุดปกติ</button><div class="flex gap-2"><button type="button" onclick="closeScadaNodeModal()" class="px-4 py-2 bg-slate-200 hover:bg-slate-300 text-slate-700 font-bold rounded-xl text-xs">ยกเลิก</button><button type="button" onclick="saveScadaNodeModal()" class="px-5 py-2 bg-teal-600 hover:bg-teal-700 text-white font-bold rounded-xl text-xs shadow">💾 บันทึก</button></div></div></div></div>`],
@@ -2852,6 +2852,15 @@ return null;
 }
 function parseCoordsFromEquipString(rawStr){
 if(!rawStr || isCorruptedBinaryOrPdfPinText(rawStr))return null;
+const kit = typeof window !== 'undefined'?window.PeaCoordsKit:globalThis.PeaCoordsKit;
+if(kit && typeof kit.parseAnyCoordSync === 'function'){
+const hasUrl = Boolean(kit.extractMapUrlFromText(rawStr));
+const kc = kit.parseAnyCoordSync(rawStr,{allowPlainPair:!hasUrl});
+if(kc){
+return normalizeThaiLatLon(kc.lat,kc.lon)||{lat:Number(kc.lat.toFixed(6)),lon:Number(kc.lon.toFixed(6))};
+}
+if(hasUrl)return null;
+}
 const dp = typeof deepParseCoords === 'function'
 ?deepParseCoords(rawStr,false)
 :(typeof Core?.deepParseCoords === 'function'?Core.deepParseCoords(rawStr,false):null);
@@ -2863,8 +2872,20 @@ function parseScadaMapCoordDirect(rawStr){
 if(!rawStr || isCorruptedBinaryOrPdfPinText(rawStr))return null;
 let s = String(rawStr).trim();
 if(!s)return null;
+const kit = typeof window !== 'undefined'?window.PeaCoordsKit:globalThis.PeaCoordsKit;
+if(kit && typeof kit.parseAnyCoordSync === 'function'){
+const hasUrl = Boolean(kit.extractMapUrlFromText(s));
+const kc = kit.parseAnyCoordSync(s,{allowPlainPair:!hasUrl});
+if(kc){
+const th = normalizeThaiLatLon(kc.lat,kc.lon);
+return th
+?{lat:Number(th.lat.toFixed(6)),lon:Number(th.lon.toFixed(6)),source:kc.source || 'coord'}
+:{lat:Number(kc.lat.toFixed(6)),lon:Number(kc.lon.toFixed(6)),source:kc.source || 'coord'};
+}
+if(hasUrl)return null;
+}
 try{s = decodeURIComponent(s);}catch(e){}
-const dms = s.match(/(\d{1,2})\s*(?:°|deg|\s)\s*(\d{1,2})\s*(?:['′’]|\s)\s*(\d{1,2}(?:\.\d+)?)\s*(?:["″”]?\s*)([NSns])\s*[,;/\s]+\s*(\d{1,3})\s*(?:°|deg|\s)\s*(\d{1,2})\s*(?:['′’]|\s)\s*(\d{1,2}(?:\.\d+)?)\s*(?:["″”]?\s*)([EWew])/);
+const dms = s.match(/(\d{1,2})\s*(?:°|deg|\s)\s*(\d{1,2})\s*(?:['′’]|\s)\s*(\d{1,2}(?:\.\d+)?)\s*(?:["″”]?\s*)([NSns])\s*[,;/+\s]+\s*(\d{1,3})\s*(?:°|deg|\s)\s*(\d{1,2})\s*(?:['′’]|\s)\s*(\d{1,2}(?:\.\d+)?)\s*(?:["″”]?\s*)([EWew])/);
 if(dms){
 const la =(Number(dms[1])+ Number(dms[2])/ 60 + Number(dms[3])/ 3600)*(/s/i.test(dms[4])?-1:1);
 const lo =(Number(dms[5])+ Number(dms[6])/ 60 + Number(dms[7])/ 3600)*(/w/i.test(dms[8])?-1:1);
@@ -2874,8 +2895,8 @@ return normDms?{lat:normDms.lat,lon:normDms.lon,source:'dms'}:null;
 }
 const urlMatch = s.match(/!3d(-?\d+\.\d+)!4d(-?\d+\.\d+)/i)
 || s.match(/!2d(-?\d+\.\d+)!3d(-?\d+\.\d+)/i)
-|| s.match(/[?&](?:q|ll|destination|query|center|daddr|sll)=(-?\d+\.\d+)\s*[,+\s]\s*\+?(-?\d+\.\d+)/i)
-|| s.match(/\/(?:place|dir|search)\/(?:[^/]*\/)?(-?\d{1,3}\.\d{3,})\s*,\s*\+?(-?\d{1,3}\.\d{3,})/i)
+|| s.match(/[?&](?:q|ll|destination|query|center|daddr|sll)=(-?\d+\.\d+)\s*(?:,|%2C|[+\s])\s*\+?(-?\d+\.\d+)/i)
+|| s.match(/\/(?:place|dir|search)\/(?:[^/]*\/)?(-?\d{1,3}\.\d{3,})\s*(?:,|%2C|\+)\s*\+?(-?\d{1,3}\.\d{3,})/i)
 || s.match(/@(-?\d+\.\d+)\s*,\s*(-?\d+\.\d+)/)
 || s.match(/geo:\s*(-?\d+\.\d+)\s*,\s*(-?\d+\.\d+)/i);
 if(urlMatch){
@@ -2900,13 +2921,22 @@ return null;
 async function parseOrResolveScadaMapCoordInput(rawInput,customResolverFn = null){
 const raw = String(rawInput || '').trim();
 if(!raw)return null;
+const kit = typeof window !== 'undefined'?window.PeaCoordsKit:globalThis.PeaCoordsKit;
+const hasUrl = kit?Boolean(kit.extractMapUrlFromText(raw)):/^https?:\/\/|maps\.|goo\.gl|g\.co|g\.page|bit\.ly|tinyurl|cutt\.ly|waze|apple|bing|longdo|openstreetmap|line\.me/i.test(raw);
 const direct = parseScadaMapCoordDirect(raw);
-if(direct)return{ok:true,...direct,convertedFromLink:/^https?:\/\/|maps\.|goo\.gl/i.test(raw)|| direct.source === 'url'};
-const shortM = raw.match(/(?:https?:\/\/)?(?:maps\.app\.goo\.gl|goo\.gl\/maps|g\.co\/kgs)\/[A-Za-z0-9_-]+(?:\?[^\s"']*)?/i)
-|| raw.match(/https?:\/\/(?:www\.)?google\.[a-z.]+\/maps[^\s"']*/i);
-if(!shortM)return null;
-const linkUrl = /^https?:\/\//i.test(shortM[0])?shortM[0]:`https://${shortM[0]}`;
-if(typeof customResolverFn === 'function'){
+if(direct){
+return{
+ok:true,
+...direct,
+convertedFromLink:hasUrl || direct.source === 'url' || direct.source === 'pluscode' || direct.source === 'utm'
+};
+}
+const linkUrl =(kit?kit.extractMapUrlFromText(raw):'')||(()=>{
+const m = raw.match(/(?:https?:\/\/[^\s"'<>)\]]+|(?:maps\.app\.goo\.gl|goo\.gl(?:\/maps)?|g\.co(?:\/kgs)?|g\.page|(?:www\.|maps\.)?google\.[a-z.]+\/maps|maps\.apple\.com|(?:www\.|ul\.)?waze\.com|map\.longdo\.com|bit\.ly|tinyurl\.com|cutt\.ly|shorturl\.at)\/[^\s"'<>)\]]*)/i);
+if(!m)return '';
+return /^https?:\/\//i.test(m[0])?m[0]:`https://${m[0]}`;
+})();
+if(typeof customResolverFn === 'function' && linkUrl){
 const customRes = await customResolverFn(linkUrl);
 if(customRes?.lat != null && customRes?.lon != null){
 return{ok:true,lat:Number(Number(customRes.lat).toFixed(6)),lon:Number(Number(customRes.lon).toFixed(6)),source:'resolved',convertedFromLink:true};
@@ -2914,22 +2944,43 @@ return{ok:true,lat:Number(Number(customRes.lat).toFixed(6)),lon:Number(Number(cu
 const parsedCustom = typeof customRes === 'string'?parseScadaMapCoordDirect(customRes):null;
 if(parsedCustom)return{ok:true,...parsedCustom,convertedFromLink:true};
 }
-if(typeof fetch === 'function'){
-try{
-const apiRes = await fetch(`/api/resolve-map-url?url=${encodeURIComponent(linkUrl)}`);
-if(apiRes.ok){
-const data = await apiRes.json();
-const fromResolved = parseScadaMapCoordDirect(data?.resolvedUrl || data?.finalUrl || '')|| parseScadaMapCoordDirect(data?.html || '');
-if(fromResolved)return{ok:true,...fromResolved,convertedFromLink:true};
-}
-}catch(e){}
-}
-if(typeof Core?.resolveGoogleShortLinkUniversal === 'function'){
+if(typeof Core?.resolveGoogleShortLinkUniversal === 'function' && linkUrl){
 try{
 const uni = await Core.resolveGoogleShortLinkUniversal(linkUrl);
 if(uni?.lat != null && uni?.lon != null){
 const norm = normalizeThaiLatLon(uni.lat,uni.lon)||{lat:Number(uni.lat),lon:Number(uni.lon)};
 return{ok:true,lat:Number(norm.lat.toFixed(6)),lon:Number(norm.lon.toFixed(6)),source:'resolved',convertedFromLink:true};
+}
+}catch(e){}
+}
+if(kit && typeof kit.resolveAnyCoordInputAsync === 'function'){
+try{
+const mapCenter = leafletMap && typeof leafletMap.getCenter === 'function'?leafletMap.getCenter():null;
+const resolvedKit = await kit.resolveAnyCoordInputAsync(raw,{
+customResolverFn,
+group:typeof getActiveEquipUserGroup === 'function'?getActiveEquipUserGroup():'',
+refLat:mapCenter?mapCenter.lat:13.1361,
+refLon:mapCenter?mapCenter.lng:101.0322
+});
+if(resolvedKit && Number.isFinite(resolvedKit.lat)&& Number.isFinite(resolvedKit.lon)){
+return{
+ok:true,
+lat:Number(resolvedKit.lat.toFixed(6)),
+lon:Number(resolvedKit.lon.toFixed(6)),
+source:resolvedKit.source || 'resolved',
+convertedFromLink:Boolean(resolvedKit.convertedFromLink || hasUrl)
+};
+}
+}catch(e){}
+}
+if(linkUrl && typeof fetch === 'function'){
+try{
+const apiRes = await fetch(`./api/resolve-map-url?url=${encodeURIComponent(linkUrl)}`);
+if(apiRes.ok){
+const data = await apiRes.json();
+const fromDirect =(data?.lat != null && data?.lon != null)?parseScadaMapCoordDirect(`${data.lat}, ${data.lon}`):null;
+const fromResolved = fromDirect || parseScadaMapCoordDirect(data?.resolvedUrl || data?.finalUrl || '')|| parseScadaMapCoordDirect(data?.html || '');
+if(fromResolved)return{ok:true,...fromResolved,convertedFromLink:true};
 }
 }catch(e){}
 }
@@ -2993,7 +3044,10 @@ setScadaCoordSearchStatusUI('⚠️ กรุณาวางพิกัด ห�
 inp?.focus();
 return null;
 }
-const looksLikeShortLink =(typeof customResolverFn === 'function' || /(?:maps\.app\.goo\.gl|goo\.gl\/maps|g\.co\/kgs)/i.test(raw))&& !parseScadaMapCoordDirect(raw);
+const kit = typeof window !== 'undefined'?window.PeaCoordsKit:globalThis.PeaCoordsKit;
+const looksLikeShortLink =(typeof customResolverFn === 'function'
+||(kit?kit.looksLikeResolvableLinkOrSpecialCoord(raw):/^https?:\/\/|maps\.|goo\.gl|g\.co|g\.page|bit\.ly|tinyurl|cutt\.ly|waze|apple|bing|longdo|line\.me/i.test(raw)))
+&& !parseScadaMapCoordDirect(raw);
 const goBtn = document.getElementById('btnScadaCoordSearchGo');
 if(looksLikeShortLink){
 setScadaCoordSearchStatusUI('⏳ กำลังแปลงลิงก์แผนที่เป็นพิกัด...','wait');
@@ -3065,9 +3119,61 @@ setTimeout(()=>{
 const val = String(document.getElementById('scadaMapCoordSearchInput')?.value || '').trim();
 document.getElementById('btnScadaCoordSearchClear')?.classList.toggle('hidden',!val);
 if(!val)return;
-if(/^https?:\/\/|maps\.app\.goo\.gl|goo\.gl\/maps|google\.[a-z.]+\/maps/i.test(val)|| parseScadaMapCoordDirect(val)){
+const kit = typeof window !== 'undefined'?window.PeaCoordsKit:globalThis.PeaCoordsKit;
+const isLinkOrCoord =(kit && kit.looksLikeResolvableLinkOrSpecialCoord(val))
+|| /^https?:\/\/|maps\.|goo\.gl|g\.co|g\.page|bit\.ly|tinyurl|cutt\.ly|waze|apple|bing|longdo|line\.me/i.test(val)
+|| Boolean(parseScadaMapCoordDirect(val));
+if(isLinkOrCoord){
 searchCoordOnScadaMap(val);
 }
+},45);
+}
+let equipCoordResolveSeq = 0;
+async function resolveEquipCoordFieldIfNeeded(rawOpt){
+const inp = document.getElementById('equipCoordInput');
+const hint = document.getElementById('equipShortLinkStatus');
+const raw = String(rawOpt !== undefined?rawOpt:(inp?.value || '')).trim();
+if(!raw)return null;
+if(/^\s*-?\d{1,2}\.\d+\s*,\s*-?\d{2,3}\.\d+\s*$/.test(raw))return parseCoordsFromEquipString(raw);
+const direct = parseScadaMapCoordDirect(raw);
+if(direct){
+const fmt = `${direct.lat.toFixed(6)}, ${direct.lon.toFixed(6)}`;
+if(inp)inp.value = fmt;
+if(hint){
+hint.textContent = `✅ แปลงพิกัดสำเร็จ: ${fmt}`;
+hint.className = 'text-[10px] text-emerald-600 font-bold mt-1';
+}
+return direct;
+}
+const kit = typeof window !== 'undefined'?window.PeaCoordsKit:globalThis.PeaCoordsKit;
+const shouldResolve = kit?kit.looksLikeResolvableLinkOrSpecialCoord(raw):/^https?:\/\/|maps\.|goo\.gl|g\.co|g\.page|bit\.ly|tinyurl|cutt\.ly|waze|apple|bing|longdo|line\.me/i.test(raw);
+if(!shouldResolve)return null;
+const seq = ++equipCoordResolveSeq;
+const mySession = equipModalSessionSeq;
+if(hint){
+hint.textContent = '⏳ กำลังคลายลิงก์แผนที่เป็นพิกัด...';
+hint.className = 'text-[10px] text-amber-600 font-bold mt-1';
+}
+const resolved = await parseOrResolveScadaMapCoordInput(raw);
+if(seq !== equipCoordResolveSeq || mySession !== equipModalSessionSeq)return resolved;
+if(resolved && Number.isFinite(resolved.lat)&& Number.isFinite(resolved.lon)){
+const fmt = `${resolved.lat.toFixed(6)}, ${resolved.lon.toFixed(6)}`;
+if(inp)inp.value = fmt;
+if(hint){
+hint.textContent = `✅ คลายลิงก์สำเร็จ: ${fmt}`;
+hint.className = 'text-[10px] text-emerald-600 font-bold mt-1';
+}
+return resolved;
+}
+if(hint){
+hint.textContent = '⚠️ ไม่พบตัวเลขพิกัดในลิงก์นี้ กรุณาตรวจสอบลิงก์หรือเลือกพิกัดในแมป';
+hint.className = 'text-[10px] text-rose-600 font-bold mt-1';
+}
+return null;
+}
+function onEquipCoordInputPaste(){
+setTimeout(()=>{
+resolveEquipCoordFieldIfNeeded(document.getElementById('equipCoordInput')?.value || '');
 },45);
 }
 function openEquipPinModal(pinId = null,presetLat = null,presetLon = null){
@@ -3178,11 +3284,15 @@ const didTouchColor = equipModalColorTouched;
 isSavingEquipPin = true;
 try{
 let pair = parseCoordsFromEquipString(rawCoord);
-if(!pair && /(?:maps\.app\.goo\.gl|goo\.gl\/maps)/i.test(rawCoord)){
-if(saveBtn){saveBtn.disabled = true;saveBtn.textContent = '⏳ กำลังคลายลิงก์สั้น...';}
+if(!pair){
+if(saveBtn){saveBtn.disabled = true;saveBtn.textContent = '⏳ กำลังคลายลิงก์พิกัด...';}
 try{
-const resolved = await resolveGoogleShortLinkUniversal(rawCoord);
-if(resolved)pair = normalizeThaiLatLon(resolved.lat,resolved.lon);
+const resolved = await parseOrResolveScadaMapCoordInput(rawCoord);
+if(resolved && Number.isFinite(resolved.lat)&& Number.isFinite(resolved.lon)){
+pair = normalizeThaiLatLon(resolved.lat,resolved.lon)||{lat:resolved.lat,lon:resolved.lon};
+const cInp = document.getElementById('equipCoordInput');
+if(cInp && pair)cInp.value = `${Number(pair.lat).toFixed(6)}, ${Number(pair.lon).toFixed(6)}`;
+}
 }catch(e){}
 const modalEl = document.getElementById('equipPinModal');
 if(mySession !== equipModalSessionSeq || !modalEl || modalEl.classList.contains('hidden'))return;
@@ -8904,7 +9014,7 @@ openDeletedEquipAuditModal,closeDeletedEquipAuditModal,restoreDeletedPinFromAudi
 selectEquipPinColorFilter,switchTechMainTab,onSearchEquipInputChange,onSearchEquipKeyDown,clearSearchEquipInput,selectSearchEquipSuggestion,
 searchCoordOnScadaMap,clearScadaMapCoordSearch,onScadaMapCoordSearchKeyDown,onScadaMapCoordSearchPaste,copyScadaSearchedCoord,openEquipPinModalFromCoordSearch,
 copyEquipPinToClipboard,shareEquipPinToLine,copyActiveNavPinToClipboard,shareActiveNavPinToLine,
-selectModalPinColor,quickChangeSinglePinColor,bulkChangeAllPinsColor,openEquipPinModal,closeEquipPinModal,fillEquipCurrentGps,saveEquipPinModal,
+selectModalPinColor,quickChangeSinglePinColor,bulkChangeAllPinsColor,openEquipPinModal,closeEquipPinModal,fillEquipCurrentGps,onEquipCoordInputPaste,resolveEquipCoordFieldIfNeeded,saveEquipPinModal,
 deleteEquipPinFromModal,deleteSingleLabeledPin,openClearEquipModal,closeClearEquipModal,confirmClearAllEquipPins,
 exportLabeledPinsToJson,exportLabeledPinsToExcel,handleImportLabeledFile,
 startLabeledPlaceNavigation,openExternalGoogleMapsForActiveNav,zoomToActiveNavRoute,stopLabeledPlaceNavigation,

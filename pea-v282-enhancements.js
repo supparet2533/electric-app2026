@@ -209,6 +209,14 @@ recommendedActionTh:actions.join(' และ ')
 function parseLatLonPair(rawStr){
 const s = String(rawStr || '');
 if(!s)return null;
+if(root.PeaCoordsKit && typeof root.PeaCoordsKit.parseAnyCoordSync === 'function'){
+const hasUrl = Boolean(root.PeaCoordsKit.extractMapUrlFromText(s));
+const kc = root.PeaCoordsKit.parseAnyCoordSync(s,{allowPlainPair:!hasUrl});
+if(kc && Number.isFinite(kc.lat)&& Number.isFinite(kc.lon)){
+return{lat:Number(kc.lat.toFixed(6)),lon:Number(kc.lon.toFixed(6))};
+}
+if(hasUrl)return null;
+}
 if(root.PeaCore && typeof root.PeaCore.deepParseCoords === 'function'){
 const c = root.PeaCore.deepParseCoords(s);
 if(c && Number.isFinite(c.lat)&& Number.isFinite(c.lon))return{lat:Number(c.lat.toFixed(6)),lon:Number(c.lon.toFixed(6))};
@@ -595,6 +603,138 @@ const escHtml =(s)=> String(s??'')
 const notify =(msg)=>{
 if(typeof window.showToast === 'function')window.showToast(msg);
 };
+const SINGLE_COORD_FIELD_IDS = new Set([
+'gpsInput',
+'gps',
+'techGpsInput',
+'pmCoordInput',
+'pmQuickCoordInput'
+]);
+const SPLIT_COORD_FIELD_MAP = Object.freeze({
+newTambonLatInput:{latId:'newTambonLatInput',lonId:'newTambonLonInput',decimals:6},
+newTambonLonInput:{latId:'newTambonLatInput',lonId:'newTambonLonInput',decimals:6},
+editTambonLatInput:{latId:'editTambonLatInput',lonId:'editTambonLonInput',decimals:6},
+editTambonLonInput:{latId:'editTambonLatInput',lonId:'editTambonLonInput',decimals:6},
+peaOfflineMapLatInput:{latId:'peaOfflineMapLatInput',lonId:'peaOfflineMapLonInput',decimals:6},
+peaOfflineMapLonInput:{latId:'peaOfflineMapLatInput',lonId:'peaOfflineMapLonInput',decimals:6}
+});
+const coordFieldSeqMap = new WeakMap();
+
+async function resolveUniversalCoordValueAsync(rawText){
+const txt = String(rawText || '').trim();
+if(!txt)return null;
+const kit = window.PeaCoordsKit;
+if(typeof window.resolveGoogleShortLinkUniversal === 'function'){
+try{
+const viaCore = await window.resolveGoogleShortLinkUniversal(txt);
+if(viaCore && Number.isFinite(Number(viaCore.lat))&& Number.isFinite(Number(viaCore.lon))){
+return{lat:Number(Number(viaCore.lat).toFixed(6)),lon:Number(Number(viaCore.lon).toFixed(6))};
+}
+}catch(_e){}
+}
+if(kit && typeof kit.resolveAnyCoordInputAsync === 'function'){
+try{
+const viaKit = await kit.resolveAnyCoordInputAsync(txt);
+if(viaKit && Number.isFinite(viaKit.lat)&& Number.isFinite(viaKit.lon)){
+return{lat:Number(viaKit.lat.toFixed(6)),lon:Number(viaKit.lon.toFixed(6))};
+}
+}catch(_e){}
+}
+return parseLatLonPair(txt);
+}
+
+async function resolveAndApplyCoordToInput(el){
+if(!el || typeof el.value !== 'string' || el.readOnly || el.disabled)return null;
+const id = String(el.id || '');
+const raw = String(el.value || '').trim();
+if(!raw)return null;
+const kit = window.PeaCoordsKit;
+
+if(id === 'peaUniGpsSearchInput'){
+if((kit && kit.looksLikeResolvableLinkOrSpecialCoord(raw))|| parseLatLonPair(raw)){
+if(typeof window.searchUniversalPeaGpsPlace === 'function'){
+await window.searchUniversalPeaGpsPlace();
+}
+}
+return null;
+}
+
+if(id === 'locationNoteInput'){
+const linkInNote = kit?kit.extractMapUrlFromText(raw):'';
+if(!linkInNote)return null;
+const seq =(coordFieldSeqMap.get(el)|| 0)+ 1;
+coordFieldSeqMap.set(el,seq);
+const resolved = await resolveUniversalCoordValueAsync(linkInNote);
+if(coordFieldSeqMap.get(el)!== seq || !resolved)return null;
+const fmt = `${resolved.lat.toFixed(6)}, ${resolved.lon.toFixed(6)}`;
+const curNow = String(el.value || '');
+let replaced = curNow;
+const rawLinkToken = curNow.match(/(?:https?:\/\/[^\s"'<>)\]]+|(?:maps\.app\.goo\.gl|goo\.gl(?:\/maps)?|g\.co(?:\/kgs)?|g\.page|(?:www\.|maps\.)?google\.[a-z.]{2,6}\/maps|maps\.apple\.com|(?:www\.|ul\.)?waze\.com|(?:www\.|th\.)?bing\.com\/maps|(?:www\.)?(?:openstreetmap|osm)\.org|map\.longdo\.com|line\.me\/R\/nv\/location|bit\.ly|tinyurl\.com|cutt\.ly|shorturl\.at)\/[^\s"'<>)\]]*)/i);
+if(rawLinkToken && rawLinkToken[0]){
+const withoutLink = curNow.replace(rawLinkToken[0],'').trim();
+replaced = withoutLink?`${withoutLink} (${fmt})`:fmt;
+}else{
+replaced = `${curNow.trim()} (${fmt})`.trim();
+}
+el.value = replaced;
+el.dispatchEvent(new Event('input',{bubbles:true}));
+notify(`📍 คลายลิงก์เป็นพิกัด ${fmt} เรียบร้อยแล้ว`);
+return resolved;
+}
+
+const splitCfg = SPLIT_COORD_FIELD_MAP[id];
+if(splitCfg){
+if(/^-?\d{1,3}(?:\.\d+)?$/.test(raw))return null;
+const seq =(coordFieldSeqMap.get(el)|| 0)+ 1;
+coordFieldSeqMap.set(el,seq);
+const resolved = await resolveUniversalCoordValueAsync(raw);
+if(coordFieldSeqMap.get(el)!== seq || !resolved)return null;
+const latEl = document.getElementById(splitCfg.latId);
+const lonEl = document.getElementById(splitCfg.lonId);
+if(latEl)latEl.value = resolved.lat.toFixed(splitCfg.decimals);
+if(lonEl)lonEl.value = resolved.lon.toFixed(splitCfg.decimals);
+latEl?.dispatchEvent(new Event('input',{bubbles:true}));
+lonEl?.dispatchEvent(new Event('input',{bubbles:true}));
+if(typeof window.recalcPeaOfflineMapEstimate === 'function' && splitCfg.latId === 'peaOfflineMapLatInput'){
+window.recalcPeaOfflineMapEstimate();
+}
+notify(`📍 แยกพิกัด Lat/Lon (${resolved.lat.toFixed(4)}, ${resolved.lon.toFixed(4)}) เรียบร้อยแล้ว`);
+return resolved;
+}
+
+const isSingleCoordField = SINGLE_COORD_FIELD_IDS.has(id)|| el.hasAttribute('data-pea-coord-input');
+if(!isSingleCoordField)return null;
+if(/^\s*-?\d{1,2}\.\d{3,}\s*,\s*-?\d{2,3}\.\d{3,}\s*$/.test(raw))return parseLatLonPair(raw);
+const needsConvert =(kit && kit.looksLikeResolvableLinkOrSpecialCoord(raw))
+|| Boolean(parseLatLonPair(raw))
+|| /^https?:\/\/|maps\.|goo\.gl|g\.co|g\.page|bit\.ly|tinyurl|cutt\.ly|waze|apple|bing|longdo|line\.me/i.test(raw);
+if(!needsConvert)return null;
+const seq =(coordFieldSeqMap.get(el)|| 0)+ 1;
+coordFieldSeqMap.set(el,seq);
+const resolved = await resolveUniversalCoordValueAsync(raw);
+if(coordFieldSeqMap.get(el)!== seq || !resolved)return null;
+if(String(el.value || '').trim()!== raw)return resolved;
+const fmt = `${resolved.lat.toFixed(6)}, ${resolved.lon.toFixed(6)}`;
+el.value = fmt;
+el.dispatchEvent(new Event('input',{bubbles:true}));
+notify(`📍 คลายลิงก์พิกัดสำเร็จ (${fmt})`);
+return resolved;
+}
+
+window.resolveAndApplyCoordToInput = resolveAndApplyCoordToInput;
+document.addEventListener('paste',(ev)=>{
+const target = ev?.target;
+if(!target || !(target instanceof HTMLElement))return;
+if(target.tagName !== 'INPUT' && target.tagName !== 'TEXTAREA')return;
+setTimeout(()=>{resolveAndApplyCoordToInput(target);},45);
+},true);
+document.addEventListener('change',(ev)=>{
+const target = ev?.target;
+if(!target || !(target instanceof HTMLElement))return;
+if(target.tagName !== 'INPUT' && target.tagName !== 'TEXTAREA')return;
+resolveAndApplyCoordToInput(target);
+},true);
+
 function runPasswordMigrationPass(){
 try{
 const raw = localStorage.getItem('elec_user_accounts');
@@ -1499,8 +1639,24 @@ if(!q){box.classList.add('hidden');return;}
 const direct = parseLatLonPair(q);
 if(direct){
 box.classList.add('hidden');
+inp.value = `${direct.lat.toFixed(6)}, ${direct.lon.toFixed(6)}`;
 setUniPickerMarker(direct.lat,direct.lon,true);
 return;
+}
+const kit = window.PeaCoordsKit;
+if(kit && kit.looksLikeResolvableLinkOrSpecialCoord(q)){
+box.innerHTML = '<div class="px-3 py-2 text-amber-700 font-bold">⏳ กำลังคลายลิงก์แผนที่เป็นพิกัด...</div>';
+box.classList.remove('hidden');
+try{
+const resolved = await kit.resolveAnyCoordInputAsync(q);
+if(resolved && Number.isFinite(resolved.lat)&& Number.isFinite(resolved.lon)){
+box.classList.add('hidden');
+inp.value = `${resolved.lat.toFixed(6)}, ${resolved.lon.toFixed(6)}`;
+setUniPickerMarker(resolved.lat,resolved.lon,true);
+notify(`📍 คลายลิงก์สำเร็จ (${resolved.lat.toFixed(6)}, ${resolved.lon.toFixed(6)})`);
+return;
+}
+}catch(_e){}
 }
 const matches =[];
 const qLower = q.toLowerCase();

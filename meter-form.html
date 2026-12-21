@@ -1175,8 +1175,8 @@
 </div>
 
 <!-- โหลดค่าคงที่กลาง & IndexedDB Engine รองรับข้อมูลใบงานออฟไลน์ (เข้ากันได้กับ sw.js v180+) -->
-<script src="pea-config.js?v=319"></script>
-<script src="pea-idb-store.js?v=319"></script>
+<script src="pea-config.js?v=323"></script>
+<script src="pea-idb-store.js?v=323"></script>
 <!-- sw-integrity-marker: shared-core.js -->
 <script>
   const THAI_MONTHS_SHORT = ['ม.ค.', 'ก.พ.', 'มี.ค.', 'เม.ย.', 'พ.ค.', 'มิ.ย.', 'ก.ค.', 'ส.ค.', 'ก.ย.', 'ต.ค.', 'พ.ย.', 'ธ.ค.'];
@@ -2571,8 +2571,18 @@
   function normalizeGpsNavUrl(rawGps) {
     const s = String(rawGps || '').trim();
     if (!s || s === '-') return '';
+    if (window.PeaCoordsKit) {
+      const urlInText = window.PeaCoordsKit.extractMapUrlFromText ? window.PeaCoordsKit.extractMapUrlFromText(s) : '';
+      const parsed = window.PeaCoordsKit.parseAnyCoordSync
+        ? window.PeaCoordsKit.parseAnyCoordSync(s, { allowPlainPair: !urlInText })
+        : null;
+      if (parsed && Number.isFinite(parsed.lat) && Number.isFinite(parsed.lon)) {
+        return `https://www.google.com/maps?q=${parsed.lat.toFixed(6)},${parsed.lon.toFixed(6)}`;
+      }
+      if (urlInText) return urlInText;
+    }
     if (/^https?:\/\//i.test(s)) return s;
-    if (/^(?:maps\.app\.goo\.gl|goo\.gl\/maps|(?:www\.|maps\.)?google\.[a-z.]+\/maps)/i.test(s)) return 'https://' + s;
+    if (/^(?:maps\.app\.goo\.gl|goo\.gl\/|g\.co\/kgs|g\.page\/|(?:www\.|maps\.)?google\.[a-z.]+\/maps|maps\.apple\.com|waze\.com|openstreetmap\.org|bing\.com\/maps|map\.longdo\.com)/i.test(s)) return 'https://' + s;
     const m = s.match(/(?:lat(?:itude)?|ละติจูด)\s*[:：=]?\s*(-?\d{1,3}\.\d{3,})[\s,;\/|]*(?:long(?:itude)?|lon|lng|ลองจิจูด)\s*[:：=]?\s*\+?(-?\d{1,3}\.\d{3,})/i) ||
               s.match(/(-?\d{1,3}\.\d{3,})\s*(?:,|\s+)\s*\+?(-?\d{1,3}\.\d{3,})/);
     if (m) {
@@ -3939,6 +3949,6 @@
     });
   }
 </script>
-<script src="pea-v282-enhancements.js?v=319"></script>
+<script src="pea-v282-enhancements.js?v=323"></script>
 </body>
 </html>

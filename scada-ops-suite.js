@@ -1435,25 +1435,33 @@ modal.innerHTML = `
                                     <button type="button" id="btnStartPatrolMapPick" onclick="startPatrolMapPickMode()" class="px-2 py-1 rounded-lg bg-amber-500 hover:bg-amber-600 text-slate-950 shadow-sm text-[10.5px] font-extrabold whitespace-nowrap shrink-0 transition">แตะเลือกบนผัง</button>
                                 </div>
                             </div>
-                            <input type="text" id="peaPatrolCoordInput" placeholder="เช่น 13.136500, 101.032400" class="w-full px-3 py-2 rounded-xl border border-amber-300 bg-white font-mono text-slate-800 pea-ops-num">
+                            <input type="text" id="peaPatrolCoordInput" onpaste="onPatrolCoordInputPaste()" onchange="resolvePatrolCoordFieldIfNeeded(this.value)" placeholder="วางพิกัด Lat, Lon หรือลิงก์แผนที่ทุกรูปแบบ..." class="w-full px-3 py-2 rounded-xl border border-amber-300 bg-white font-mono text-slate-800 pea-ops-num">
+                            <div id="peaPatrolCoordResolveStatus" class="hidden text-[10.5px] font-bold mt-1"></div>
                             <input type="hidden" id="peaPatrolLinkedPinIdInput" value="">
                         </div>
                         <div>
                             <label for="peaPatrolNoteInput" class="block font-bold text-amber-950 mb-1">อาการที่พบ / รายละเอียดหน้างาน</label>
                             <textarea id="peaPatrolNoteInput" rows="2" placeholder="เช่น กิ่งยูคาลิปตัสพาดใกล้เฟส C ระยะ 30 ซม. ต้องใช้รถกระเช้า..." class="w-full px-3 py-2 rounded-xl border border-amber-300 bg-white text-slate-800"></textarea>
                         </div>
-                        <div class="pea-patrol-upload-box flex items-center justify-between gap-2 p-2.5 rounded-xl">
-                            <div class="flex items-center gap-2.5 min-w-0">
+                        <div class="pea-patrol-upload-box flex flex-wrap items-center justify-between gap-2 p-2.5 rounded-xl">
+                            <div class="flex items-center gap-2.5 min-w-0 flex-1">
                                 <div id="peaPatrolPhotoPreviewBox" class="w-11 h-11 rounded-lg bg-white border border-amber-300 flex items-center justify-center overflow-hidden shrink-0 text-[10px] font-semibold text-amber-700">ไม่มีรูป</div>
                                 <div class="min-w-0">
                                     <div class="font-extrabold text-amber-950 truncate">ถ่ายรูปหน้างาน / ภาพความร้อน</div>
-                                    <div id="peaPatrolPhotoStatusText" class="text-[10.5px] text-amber-800 truncate">แนบรูปประกอบให้ทีม PM ดูจุดก่อนเข้าทำ</div>
+                                    <div id="peaPatrolPhotoStatusText" class="text-[10.5px] text-amber-800 truncate">ถ่ายรูปใหม่ หรือเลือกรูปภาพความร้อนจากคลัง</div>
                                 </div>
                             </div>
-                            <label class="pea-patrol-photo-btn px-3 py-1.5 rounded-xl text-[11px] font-extrabold cursor-pointer whitespace-nowrap shrink-0 flex items-center transition">
-                                เลือกรูปถ่าย
-                                <input type="file" id="peaPatrolPhotoFileInput" accept="image/*" capture="environment" class="hidden" onchange="onPatrolPhotoFileSelected(event)">
-                            </label>
+                            <div class="flex flex-wrap items-center gap-1.5 shrink-0">
+                                <label class="pea-patrol-photo-btn px-2.5 py-1.5 rounded-xl text-[11px] font-extrabold cursor-pointer whitespace-nowrap shrink-0 flex items-center gap-1 transition" title="เปิดกล้องถ่ายรูปหน้างาน">
+                                    <span>📸 ถ่ายรูป</span>
+                                    <input type="file" id="peaPatrolCameraFileInput" accept="image/*" capture="environment" class="hidden" onchange="onPatrolPhotoFileSelected(event)">
+                                </label>
+                                <label class="px-2.5 py-1.5 rounded-xl bg-white hover:bg-amber-50 text-amber-950 border border-amber-400 shadow-sm text-[11px] font-extrabold cursor-pointer whitespace-nowrap shrink-0 flex items-center gap-1 transition" title="เลือกรูปถ่ายหรือภาพกล้องความร้อนจากคลังรูปภาพ">
+                                    <span>🖼️ เลือกจากคลัง</span>
+                                    <input type="file" id="peaPatrolPhotoFileInput" accept="image/*" class="hidden" onchange="onPatrolPhotoFileSelected(event)">
+                                </label>
+                                <button type="button" id="btnClearPatrolPhoto" onclick="clearPatrolSelectedPhoto()" aria-label="ลบรูปที่แนบไว้" title="ลบรูปที่แนบไว้" class="hidden px-2 py-1.5 rounded-xl bg-rose-50 hover:bg-rose-100 text-rose-700 border border-rose-300 text-[11px] font-extrabold shrink-0 transition">✕</button>
+                            </div>
                         </div>
                         <button type="button" id="btnSavePatrolDefect" onclick="saveLinePatrolDefect()" class="pea-patrol-save-btn w-full py-2.5 font-extrabold rounded-xl text-xs whitespace-nowrap transition">บันทึกปักหมุดจุดเสี่ยง</button>
                     </div>
@@ -1575,7 +1583,7 @@ async function onPatrolPhotoFileSelected(ev){
 const file = ev?.target?.files?.[0];
 if(!file)return;
 const statusEl = document.getElementById('peaPatrolPhotoStatusText');
-if(statusEl)statusEl.textContent = 'กำลังย่อขนาดรูปถ่าย...';
+if(statusEl)statusEl.textContent = 'กำลังย่อขนาดรูปภาพ...';
 const dataUrl = await compressPatrolPhotoFile(file);
 state.patrolPendingPhotoDataUrl = dataUrl;
 const box = document.getElementById('peaPatrolPhotoPreviewBox');
@@ -1584,7 +1592,37 @@ box.innerHTML = dataUrl
 ?`<img src="${dataUrl}" alt="รูปจุดเสี่ยงลาดตระเวน" referrerPolicy="no-referrer" class="w-full h-full object-cover">`
 :'ไม่มีรูป';
 }
-if(statusEl)statusEl.textContent = dataUrl?'แนบรูปถ่ายจุดเสี่ยงเรียบร้อยแล้ว':'ไม่สามารถอ่านไฟล์รูปได้';
+document.getElementById('btnClearPatrolPhoto')?.classList.toggle('hidden',!dataUrl);
+if(ev?.target)ev.target.value = '';
+if(statusEl)statusEl.textContent = dataUrl?'แนบรูปภาพจุดเสี่ยงเรียบร้อยแล้ว':'ไม่สามารถอ่านไฟล์รูปได้';
+}
+function clearPatrolSelectedPhoto(){
+state.patrolPendingPhotoDataUrl = '';
+const fInp = document.getElementById('peaPatrolPhotoFileInput');
+if(fInp)fInp.value = '';
+const cInp = document.getElementById('peaPatrolCameraFileInput');
+if(cInp)cInp.value = '';
+const box = document.getElementById('peaPatrolPhotoPreviewBox');
+if(box)box.textContent = 'ไม่มีรูป';
+document.getElementById('btnClearPatrolPhoto')?.classList.add('hidden');
+const stTxt = document.getElementById('peaPatrolPhotoStatusText');
+if(stTxt)stTxt.textContent = 'ถ่ายรูปใหม่ หรือเลือกรูปภาพความร้อนจากคลัง';
+}
+function setPatrolCoordResolveStatusUI(msg,tone = 'ok'){
+const el = document.getElementById('peaPatrolCoordResolveStatus');
+if(!el)return;
+if(!msg){
+el.textContent = '';
+el.classList.add('hidden');
+return;
+}
+el.textContent = msg;
+el.classList.remove('hidden');
+el.className = tone === 'err'
+?'text-[10.5px] font-bold mt-1 text-rose-700'
+:(tone === 'wait'
+?'text-[10.5px] font-bold mt-1 text-amber-800'
+:'text-[10.5px] font-bold mt-1 text-emerald-700');
 }
 function resetLinePatrolForm(){
 state.patrolEditingId = '';
@@ -1598,12 +1636,8 @@ setVal('peaPatrolTempInput','');
 setVal('peaPatrolCoordInput','');
 setVal('peaPatrolLinkedPinIdInput','');
 setVal('peaPatrolNoteInput','');
-const fInp = document.getElementById('peaPatrolPhotoFileInput');
-if(fInp)fInp.value = '';
-const box = document.getElementById('peaPatrolPhotoPreviewBox');
-if(box)box.textContent = 'ไม่มีรูป';
-const stTxt = document.getElementById('peaPatrolPhotoStatusText');
-if(stTxt)stTxt.textContent = 'แนบรูปประกอบเพื่อให้ทีมงาน PM ดูจุดก่อนเข้าทำ';
+setPatrolCoordResolveStatusUI('');
+clearPatrolSelectedPhoto();
 const head = document.getElementById('peaPatrolFormHeading');
 if(head)head.textContent = 'บันทึกหมุดจุดเสี่ยงใหม่';
 }
@@ -1671,29 +1705,118 @@ renderLinePatrolList();
 state.patrolPickHandler = onceClick;
 map.once('click',onceClick);
 }
+let patrolCoordResolveSeq = 0;
 function parseLatLonInput(rawStr){
 const s = String(rawStr || '').trim();
 if(!s)return null;
+const kit = window.PeaCoordsKit;
+if(kit && typeof kit.parseAnyCoordSync === 'function'){
+const hasUrl = Boolean(kit.extractMapUrlFromText(s));
+const c = kit.parseAnyCoordSync(s,{allowPlainPair:!hasUrl});
+if(c && isFinite(c.lat)&& isFinite(c.lon))return{lat:Number(c.lat.toFixed(6)),lon:Number(c.lon.toFixed(6))};
+if(hasUrl)return null;
+}
 if(typeof window.deepParseCoords === 'function'){
 const c = window.deepParseCoords(s);
 if(c && isFinite(c.lat)&& isFinite(c.lon))return{lat:Number(c.lat.toFixed(6)),lon:Number(c.lon.toFixed(6))};
 }
-const m = s.match(/(-?\d{1,2}\.\d+)\s*[,\s]\s*(-?\d{2,3}\.\d+)/);
+const m = s.match(/(-?\d{1,3}\.\d+)\s*[,\s/]\s*\+?(-?\d{1,3}\.\d+)/);
 if(!m)return null;
-const la = parseFloat(m[1]),lo = parseFloat(m[2]);
+let la = parseFloat(m[1]),lo = parseFloat(m[2]);
+if(la >= 95 && la <= 108 && lo >= 4 && lo <= 23){const t = la;la = lo;lo = t;}
 if(!isFinite(la)|| !isFinite(lo)|| Math.abs(la)> 90 || Math.abs(lo)> 180)return null;
 return{lat:Number(la.toFixed(6)),lon:Number(lo.toFixed(6))};
+}
+async function resolvePatrolCoordInputAsync(rawStr){
+const s = String(rawStr || '').trim();
+if(!s)return null;
+const direct = parseLatLonInput(s);
+if(direct)return direct;
+const kit = window.PeaCoordsKit;
+if(kit && typeof kit.resolveAnyCoordInputAsync === 'function'){
+try{
+const resolved = await kit.resolveAnyCoordInputAsync(s,{group:getWriteBranchGroup()});
+if(resolved && isFinite(resolved.lat)&& isFinite(resolved.lon)){
+return{lat:Number(resolved.lat.toFixed(6)),lon:Number(resolved.lon.toFixed(6))};
+}
+}catch(_e){}
+}
+if(typeof window.resolveGoogleShortLinkUniversal === 'function'){
+try{
+const r2 = await window.resolveGoogleShortLinkUniversal(s);
+if(r2 && isFinite(Number(r2.lat))&& isFinite(Number(r2.lon))){
+return{lat:Number(Number(r2.lat).toFixed(6)),lon:Number(Number(r2.lon).toFixed(6))};
+}
+}catch(_e){}
+}
+return null;
+}
+async function resolvePatrolCoordFieldIfNeeded(rawOpt){
+const inp = document.getElementById('peaPatrolCoordInput');
+const raw = String(rawOpt !== undefined?rawOpt:(inp?.value || '')).trim();
+if(!raw){
+setPatrolCoordResolveStatusUI('');
+return null;
+}
+if(/^\s*-?\d{1,2}\.\d+\s*,\s*-?\d{2,3}\.\d+\s*$/.test(raw)){
+setPatrolCoordResolveStatusUI('');
+return parseLatLonInput(raw);
+}
+const kit = window.PeaCoordsKit;
+const direct = parseLatLonInput(raw);
+if(direct){
+const fmt = `${direct.lat.toFixed(6)}, ${direct.lon.toFixed(6)}`;
+if(inp)inp.value = fmt;
+setPatrolCoordResolveStatusUI(`✅ แปลงพิกัดสำเร็จ: ${fmt}`,'ok');
+return direct;
+}
+const shouldResolve = kit?kit.looksLikeResolvableLinkOrSpecialCoord(raw):/^https?:\/\/|maps\.|goo\.gl|g\.co|bit\.ly|waze|apple|bing|longdo|line\.me/i.test(raw);
+if(!shouldResolve)return null;
+const seq = ++patrolCoordResolveSeq;
+setPatrolCoordResolveStatusUI('⏳ กำลังคลายลิงก์แผนที่เป็นพิกัด...','wait');
+const resolved = await resolvePatrolCoordInputAsync(raw);
+if(seq !== patrolCoordResolveSeq)return resolved;
+if(resolved){
+const fmt = `${resolved.lat.toFixed(6)}, ${resolved.lon.toFixed(6)}`;
+if(inp)inp.value = fmt;
+setPatrolCoordResolveStatusUI(`✅ คลายลิงก์สำเร็จ: ${fmt}`,'ok');
+return resolved;
+}
+setPatrolCoordResolveStatusUI('⚠️ ไม่พบตัวเลขพิกัดในลิงก์นี้ กรุณาตรวจสอบลิงก์หรือเลือกพิกัดในแมป','err');
+return null;
+}
+function onPatrolCoordInputPaste(){
+setTimeout(()=>{
+const val = document.getElementById('peaPatrolCoordInput')?.value || '';
+resolvePatrolCoordFieldIfNeeded(val);
+},45);
 }
 async function saveLinePatrolDefect(){
 if(isViewerReadOnly()){
 showToastSafe('บัญชีผู้ชม (Viewer) ไม่สามารถบันทึกหมุดจุดเสี่ยงได้');
 return;
 }
-const coordRaw = document.getElementById('peaPatrolCoordInput')?.value || '';
-const coord = parseLatLonInput(coordRaw);
+const coordInp = document.getElementById('peaPatrolCoordInput');
+const coordRaw = String(coordInp?.value || '').trim();
+let coord = parseLatLonInput(coordRaw);
+if(!coord && coordRaw){
+const saveBtn = document.getElementById('btnSavePatrolDefect');
+const prevTxt = saveBtn?saveBtn.textContent:'';
+if(saveBtn){saveBtn.disabled = true;saveBtn.textContent = '⏳ กำลังคลายลิงก์พิกัด...';}
+try{
+coord = await resolvePatrolCoordInputAsync(coordRaw);
+if(coord && coordInp){
+const fmt = `${coord.lat.toFixed(6)}, ${coord.lon.toFixed(6)}`;
+coordInp.value = fmt;
+setPatrolCoordResolveStatusUI(`✅ คลายลิงก์สำเร็จ: ${fmt}`,'ok');
+}
+}finally{
+if(saveBtn){saveBtn.disabled = false;saveBtn.textContent = prevTxt || 'บันทึกปักหมุดจุดเสี่ยง';}
+}
+}
 if(!coord){
-showToastSafe('กรุณาระบุพิกัดจุดเสี่ยง (Lat, Lon) หรือกดปุ่มดึง GPS / แตะเลือกบนผัง');
-document.getElementById('peaPatrolCoordInput')?.focus();
+showToastSafe('กรุณาระบุพิกัดจุดเสี่ยง (Lat, Lon) หรือวางลิงก์แผนที่ / ดึง GPS / แตะเลือกบนผัง');
+coordInp?.focus();
 return;
 }
 const defectType = document.getElementById('peaPatrolTypeSelect')?.value || 'tree';
@@ -3028,6 +3151,9 @@ openLinePatrolAndSelect,
 closeLinePatrolModal,
 onPatrolTypeSelectChange,
 onPatrolPhotoFileSelected,
+clearPatrolSelectedPhoto,
+onPatrolCoordInputPaste,
+resolvePatrolCoordFieldIfNeeded,
 resetLinePatrolForm,
 fillPatrolCurrentGps,
 startPatrolMapPickMode,

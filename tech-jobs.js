@@ -476,7 +476,19 @@ return fallbackMatch?fallbackMatch[0].replace(/[^\d+]/g,''):'';
 function normalizeCoordPairToMapsUrl(rawVal){
 const s = String(rawVal || '').trim();
 if(!s || s === '-')return s;
+const kit = typeof window !== 'undefined'?window.PeaCoordsKit:null;
+const hasUrl = kit?Boolean(kit.extractMapUrlFromText(s)):/^https?:\/\//i.test(s);
+if(typeof deepParseCoords === 'function'){
+const parsed = deepParseCoords(s,!hasUrl);
+if(parsed && Number.isFinite(Number(parsed.lat))&& Number.isFinite(Number(parsed.lon))){
+return `https://www.google.com/maps?q=${Number(parsed.lat).toFixed(6)},${Number(parsed.lon).toFixed(6)}`;
+}
+}
 if(/^https?:\/\//i.test(s))return s;
+if(kit){
+const extracted = kit.extractMapUrlFromText(s);
+if(extracted)return extracted;
+}
 if(/^(?:maps\.app\.goo\.gl|goo\.gl\/maps|(?:www\.|maps\.)?google\.[a-z.]+\/maps)/i.test(s)){
 return 'https://' + s;
 }
@@ -566,11 +578,22 @@ Object.keys(gMap ||{}).forEach(g =>{const ng = normTechGrp(g);if(ng)set.add(ng);
 }catch(e){}
 return Array.from(set).sort((a,b)=> a.localeCompare(b,'th'));
 }
+function invalidateParentSharedCloudJobsSnapshot(){
+try{
+if(window.parent && window.parent !== window.self){
+if(typeof window.parent.invalidateSharedCloudJobsSnapshot === 'function'){
+window.parent.invalidateSharedCloudJobsSnapshot();
+}
+window.parent.__peaSharedCloudJobsSnapshot = null;
+}
+}catch(e){}
+}
 function onTechAdminBranchChange(selectedGrp){
 if(!isCurrentUserAdmin())return;
 const clean = normTechGrp(selectedGrp || '');
 localStorage.setItem('elec_app_current_group',clean);
 Core.invalidateSheetCaches?.();
+invalidateParentSharedCloudJobsSnapshot();
 cachedCloudJobs =[];
 hasLoadedCloudBaseline = false;
 knownPendingJobKeys.clear();
@@ -824,6 +847,7 @@ stopRealtimeGpsWatch();
 releaseScreenWakeLockIfIdle(true);
 if(techGpsIntervalId){clearInterval(techGpsIntervalId);techGpsIntervalId = null;}
 ['elec_app_logged_in','elec_app_current_user','elec_app_current_group','elec_app_current_role','elec_app_session_token','elec_app_last_active'].forEach(k => localStorage.removeItem(k));
+invalidateParentSharedCloudJobsSnapshot();
 lastKnownTechCoords = null;
 cachedCloudJobs =[];
 hasLoadedCloudBaseline = false;
@@ -1103,13 +1127,15 @@ let la = parseFloat(mLbl[1]),lo = parseFloat(mLbl[2]);
 if(la >= 95 && la <= 108 && lo >= 4 && lo <= 23){const t = la;la = lo;lo = t;}
 return{lat:la,lon:lo,isApproxTambon:false};
 }
-const shortMatch = textBlob.match(/(?:https?:\/\/)?(?:maps\.app\.goo\.gl|goo\.gl\/maps)\/[A-Za-z0-9_-]+/i);
+const kitUrl = window.PeaCoordsKit?.extractMapUrlFromText?.(textBlob)|| '';
+const shortMatch = kitUrl?[kitUrl]:textBlob.match(/(?:https?:\/\/)?(?:maps\.app\.goo\.gl|goo\.gl\/maps)\/[A-Za-z0-9_-]+/i);
 if(shortMatch){
 try{
-const cleanShort =(/^https?:\/\//i.test(shortMatch[0])?shortMatch[0]:'https://' + shortMatch[0]).split('?')[0];
+const cleanShort =(/^https?:\/\//i.test(shortMatch[0])?shortMatch[0]:'https://' + shortMatch[0]).split('#')[0];
 const masterCache = JSON.parse(localStorage.getItem(SHORTLINK_MASTER_CACHE_KEY)|| '{}');
-if(masterCache[cleanShort]?.lat && masterCache[cleanShort]?.lon){
-return{lat:parseFloat(masterCache[cleanShort].lat),lon:parseFloat(masterCache[cleanShort].lon),isApproxTambon:false};
+const cachedHit = masterCache[cleanShort]|| masterCache[cleanShort.split('?')[0]];
+if(cachedHit?.lat && cachedHit?.lon){
+return{lat:parseFloat(cachedHit.lat),lon:parseFloat(cachedHit.lon),isApproxTambon:false};
 }
 }catch(e){}
 }
@@ -1855,6 +1881,7 @@ localStorage.getItem('elec_cleared_audit_logs_ts')|| '0'
 }
 pushAllJobsToCloud = Core.createTrailingAsyncQueue(async function(forceWrite = false){
 if(localStorage.getItem('elec_app_logged_in')!== 'true' || isViewerRole()|| !navigator.onLine)return false;
+invalidateParentSharedCloudJobsSnapshot();
 const myEpoch = authSessionEpoch;
 const isAdmin = isCurrentUserAdmin();
 const curUser =(localStorage.getItem('elec_app_current_user')|| '').trim();
@@ -2094,7 +2121,10 @@ localStorage.getItem('fault_reports_all')|| '',
 localStorage.getItem('elec_closed_jobs_registry')|| '',
 localStorage.getItem('elec_deleted_jobs_registry')|| '',
 localStorage.getItem('elec_cancelled_job_nav_map')|| '',
-localStorage.getItem('elec_pea_material_catalog_v1')|| ''
+localStorage.getItem('elec_pea_material_catalog_v1')|| '',
+localStorage.getItem('elec_user_accounts')|| '',
+localStorage.getItem('elec_app_current_role')|| '',
+localStorage.getItem('elec_app_current_group')|| ''
 ].join('\x1f');
 let data = null;
 if(isSilent && window.parent && window.parent !== window.self){
@@ -2103,13 +2133,14 @@ const pSnap = window.parent.__peaSharedCloudJobsSnapshot;
 const cleanReqBase = String(reqUrl || '').split('?')[0];
 if(
 pSnap &&
-pSnap.data &&
-Array.isArray(pSnap.data.jobs)&&
-(Date.now()- Number(pSnap.ts || 0)< 16000)&&
+typeof pSnap.rawJson === 'string' &&
+pSnap.rawJson.length > 2 &&
+(Date.now()- Number(pSnap.ts || 0)< 10000)&&
 pSnap.cleanUrl === cleanReqBase &&
 String(pSnap.scopeGrp || '')=== String(targetGrp || '')
 ){
-data = pSnap.data;
+const parsedSnap = JSON.parse(pSnap.rawJson);
+if(Array.isArray(parsedSnap?.jobs))data = parsedSnap;
 }
 }catch(e){}
 }
@@ -2134,6 +2165,7 @@ const prevUsersStr = localStorage.getItem('elec_user_accounts')|| '';
 const nextUsersStr = JSON.stringify(data.users.map(parseAccountRecord));
 if(nextUsersStr !== prevUsersStr){
 localStorage.setItem('elec_user_accounts',nextUsersStr);
+lastRenderedCardsSignature = '';
 updateRoleNavigationUI();
 }
 }
@@ -2274,7 +2306,10 @@ localStorage.getItem('fault_reports_all')|| '',
 localStorage.getItem('elec_closed_jobs_registry')|| '',
 localStorage.getItem('elec_deleted_jobs_registry')|| '',
 localStorage.getItem('elec_cancelled_job_nav_map')|| '',
-localStorage.getItem('elec_pea_material_catalog_v1')|| ''
+localStorage.getItem('elec_pea_material_catalog_v1')|| '',
+localStorage.getItem('elec_user_accounts')|| '',
+localStorage.getItem('elec_app_current_role')|| '',
+localStorage.getItem('elec_app_current_group')|| ''
 ].join('\x1f');
 const hasRenderedJobCardsOnce = Boolean(document.getElementById('jobCardsContainer')?.children?.length);
 if(!isSilent || jobsMutated || postSyncStorageSig !== preSyncStorageSig || !hasRenderedJobCardsOnce){
@@ -2763,12 +2798,13 @@ for(const[jk,item]of allPairs){
 if(!jk || !item || jobShortCache[jk])continue;
 const raw = `${item.gps || ''} ${item.address || ''}`;
 if(deepParseCoords(raw,false))continue;
-const m = raw.match(/(?:https?:\/\/)?(?:maps\.app\.goo\.gl|goo\.gl\/maps)\/[A-Za-z0-9_-]+/i);
-if(!m)continue;
+const candidateUrl = window.PeaCoordsKit?.extractMapUrlFromText?.(raw)
+||(raw.match(/(?:https?:\/\/)?(?:maps\.app\.goo\.gl|goo\.gl\/maps)\/[A-Za-z0-9_-]+/i)?.[0]|| '');
+if(!candidateUrl)continue;
 const lastTry = shortLinkAttemptMap.get(jk)|| 0;
 if(Date.now()- lastTry < 120000)continue;
 shortLinkAttemptMap.set(jk,Date.now());
-const resolved = await resolveGoogleShortLinkUniversal(m[0]);
+const resolved = await resolveGoogleShortLinkUniversal(candidateUrl);
 if(resolved?.lat && resolved?.lon){
 jobShortCache[jk]={lat:Number(resolved.lat),lon:Number(resolved.lon),updatedAt:Date.now()};
 cacheDirty = true;

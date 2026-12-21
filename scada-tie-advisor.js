@@ -197,7 +197,7 @@ lotoMap.delete(p.id);
 };
 try{
 const rawStr = Core?.rawStorageGet?Core.rawStorageGet(STORAGE_KEY_LABELS):localStorage.getItem(STORAGE_KEY_LABELS);
-const parsedPins =(Core?.readJsonCached?Core.readJsonCached(STORAGE_KEY_LABELS,[]):null)??JSON.parse(rawStr || '[]');
+const parsedPins =(Core?.readJsonCached?Core.readJsonCached(STORAGE_KEY_LABELS,[],{raw:true,readonly:true}):null)??JSON.parse(rawStr || '[]');
 collectFromList(parsedPins);
 }catch(e){}
 try{
@@ -239,7 +239,7 @@ if(cachedTxLoadMemo.map && cachedTxLoadMemo.rawTx === rawTx && cachedTxLoadMemo.
 return cachedTxLoadMemo.map;
 }
 const map = new Map();
-const list =(Core?.readJsonCached?Core.readJsonCached(TX_STORAGE_KEY,[]):null)??JSON.parse(rawTx);
+const list =(Core?.readJsonCached?Core.readJsonCached(TX_STORAGE_KEY,[],{raw:true,readonly:true}):null)??JSON.parse(rawTx);
 (Array.isArray(list)?list:[]).forEach((r)=>{
 if(!r || r.deleted || !r.peaNo)return;
 const rGrp = normGrpRaw(r.ownerGroup)|| 'กฟส.บึง';

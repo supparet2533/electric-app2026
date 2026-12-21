@@ -16,7 +16,7 @@ const MAX_STALE_LOC_AGE_MS = 14 * 24 * 60 * 60 * 1000;
 const ONLINE_THRESHOLD_MS = 180 * 1000;
 const CHANNEL_NAME = 'pea_smart_grid_hyper_v4';
 const SHORT_LINK_CACHE_KEY = 'elec_resolved_shortlinks_cache_v2';
-const SHORT_URL_REGEX = /(?:https?:\/\/)?(?:maps\.app\.goo\.gl|goo\.gl\/maps)\/[A-Za-z0-9_-]+(?:\?[^\s"'<>]*)?/i;
+const SHORT_URL_REGEX = /(?:https?:\/\/[^\s"'<>)\]]+|(?:maps\.app\.goo\.gl|goo\.gl(?:\/maps)?|g\.co(?:\/kgs)?|g\.page|(?:www\.|maps\.)?google\.[a-z.]{2,6}\/maps|maps\.google\.[a-z.]{2,6}|maps\.apple\.com|(?:www\.|ul\.)?waze\.com|(?:www\.|th\.)?bing\.com\/maps|(?:www\.)?(?:openstreetmap|osm)\.org|map\.longdo\.com|(?:wego|share)\.here\.com|line\.me\/R\/nv\/location|liff\.line\.me|bit\.ly|tinyurl\.com|cutt\.ly|shorturl\.at|rebrand\.ly|is\.gd|v\.gd|rb\.gy|tiny\.cc|t\.co)\/[^\s"'<>)\]]*)/i;
 const LAST_GROUP_SESSION_KEY = 'elec_last_logged_group_name';
 const SHEET_CACHE_STORAGE_KEY = 'elec_sheet_cache_by_group_v3';
 const REGISTRY_LOC_KEY = '__NAV_CANCEL_REGISTRY__';
@@ -476,11 +476,22 @@ document.head.appendChild(st);
 }
 injectCoreModalZIndexFixes();
 const zeroStaleJsonCache = new Map();
-function readJsonCached(key,fallbackVal = null){
-const raw = rawStorageGet(key);
+function cloneCachedJsonValue(val){
+if(val === null || typeof val !== 'object')return val;
+if(typeof structuredClone === 'function'){
+try{return structuredClone(val);}catch(e){}
+}
+try{return JSON.parse(JSON.stringify(val));}catch(e){return val;}
+}
+function readJsonCached(key,fallbackVal = null,options = null){
+const useRaw = Boolean(options && options.raw);
+const isReadonly = Boolean(options && options.readonly);
+const raw = useRaw?rawStorageGet(key):localStorage.getItem(key);
 if(raw === null || raw === undefined || raw === '')return fallbackVal;
 const hit = zeroStaleJsonCache.get(key);
-if(hit && hit.raw === raw)return hit.parsed;
+if(hit && hit.raw === raw){
+return isReadonly?hit.parsed:cloneCachedJsonValue(hit.parsed);
+}
 try{
 const parsed = JSON.parse(raw);
 if(zeroStaleJsonCache.size >= 64){
@@ -488,7 +499,7 @@ const firstK = zeroStaleJsonCache.keys().next().value;
 if(firstK !== undefined)zeroStaleJsonCache.delete(firstK);
 }
 zeroStaleJsonCache.set(key,{raw,parsed});
-return parsed;
+return isReadonly?parsed:cloneCachedJsonValue(parsed);
 }catch(e){
 return fallbackVal;
 }
@@ -4461,18 +4472,32 @@ const dLat =(parseFloat(lat2)- parseFloat(lat1))* toRad,dLon =(parseFloat(lon2)-
 const a = Math.sin(dLat / 2)** 2 + Math.cos(parseFloat(lat1)* toRad)* Math.cos(parseFloat(lat2)* toRad)* Math.sin(dLon / 2)** 2;
 return 2 * R * Math.asin(Math.min(1,Math.sqrt(a)));
 }
-function deepParseCoords(rawStr){
+function deepParseCoords(rawStr,allowPlainPair = true){
 if(!rawStr)return null;
+const kit = typeof window !== 'undefined'?window.PeaCoordsKit:globalThis.PeaCoordsKit;
+if(kit && typeof kit.parseAnyCoordSync === 'function'){
+const parsed = kit.parseAnyCoordSync(rawStr,{allowPlainPair:allowPlainPair !== false});
+if(parsed)return{lat:Number(parsed.lat.toFixed(6)),lon:Number(parsed.lon.toFixed(6))};
+if(allowPlainPair === false && !kit.extractMapUrlFromText(rawStr)){
+const sSafe = kit.safePercentDecode(String(rawStr));
+const commaPair = sSafe.match(/(?:^|[^\d.-])(-?\d{1,3}\.\d{3,})\s*,\s*\+?(-?\d{1,3}\.\d{3,})(?=$|[^\d.])/);
+if(commaPair){
+const norm = kit.normalizeLatLonCandidate(commaPair[1],commaPair[2]);
+if(norm)return{lat:norm.lat,lon:norm.lon};
+}
+}
+return null;
+}
 let s = String(rawStr).trim();
 try{s = decodeURIComponent(s);}catch(e){}
-const dms = s.match(/(\d{1,2})°\s*(\d{1,2})['′]\s*(\d{1,2}(?:\.\d+)?)["″]?\s*([NSns])\s*[,\s]+\s*(\d{1,3})°\s*(\d{1,2})['′]\s*(\d{1,2}(?:\.\d+)?)["″]?\s*([EWew])/);
+const dms = s.match(/(\d{1,2})°\s*(\d{1,2})['′]\s*(\d{1,2}(?:\.\d+)?)["″]?\s*([NSns])\s*[,+\s]+\s*(\d{1,3})°\s*(\d{1,2})['′]\s*(\d{1,2}(?:\.\d+)?)["″]?\s*([EWew])/);
 if(dms){
 const la =(Number(dms[1])+ Number(dms[2])/ 60 + Number(dms[3])/ 3600)*(/s/i.test(dms[4])?-1:1);
 const lo =(Number(dms[5])+ Number(dms[6])/ 60 + Number(dms[7])/ 3600)*(/w/i.test(dms[8])?-1:1);
 return{lat:Number(la.toFixed(6)),lon:Number(lo.toFixed(6))};
 }
 const m = s.match(/!3d(-?\d+\.\d+)!4d(-?\d+\.\d+)/i)||
-s.match(/[?&](?:q|ll|destination|query|center|daddr)=(-?\d+\.\d+)\s*,\s*\+?(-?\d+\.\d+)/i)||
+s.match(/[?&](?:q|ll|destination|query|center|daddr)=(-?\d+\.\d+)\s*(?:,|%2C|\s)\s*\+?(-?\d+\.\d+)/i)||
 s.match(/@(-?\d+\.\d+)\s*,\s*(-?\d+\.\d+)/)||
 s.match(/(?:lat(?:itude)?|ละติจูด)\s*[:：=]?\s*(-?\d{1,3}\.\d{3,})[\s,;\/|]*(?:long(?:itude)?|lon|lng|ลองจิจูด)\s*[:：=]?\s*\+?(-?\d{1,3}\.\d{3,})/i)||
 s.match(/(-?\d{1,3}\.\d{3,})\s*,\s*\+?(-?\d{1,3}\.\d{3,})/);
@@ -4483,19 +4508,45 @@ if(la >= 95 && la <= 108 && lo >= 4 && lo <= 23){const t = la;la = lo;lo = t;}
 return(Math.abs(la)<= 90 && Math.abs(lo)<= 180)?{lat:Number(la.toFixed(6)),lon:Number(lo.toFixed(6))}:null;
 }
 async function resolveGoogleShortLinkUniversal(rawInput){
-const direct = deepParseCoords(rawInput);
+const sRaw = String(rawInput || '').trim();
+if(!sRaw)return null;
+const kit = typeof window !== 'undefined'?window.PeaCoordsKit:globalThis.PeaCoordsKit;
+const hasLink = kit?Boolean(kit.extractMapUrlFromText(sRaw)):SHORT_URL_REGEX.test(sRaw);
+const direct = deepParseCoords(sRaw,!hasLink);
 if(direct)return direct;
-const m = String(rawInput || '').match(SHORT_URL_REGEX);
+const m = sRaw.match(SHORT_URL_REGEX);
+if(!m && kit && typeof kit.resolveAnyCoordInputAsync === 'function'){
+const special = await kit.resolveAnyCoordInputAsync(sRaw,{
+fetchFn:nativeFetch.bind(window),
+group:getCurrentUserGroup()
+});
+return special?{lat:Number(special.lat.toFixed(6)),lon:Number(special.lon.toFixed(6))}:null;
+}
 if(!m)return null;
-const shortUrl =(/^https?:\/\//i.test(m[0])?m[0]:'https://' + m[0]).trim();
-const cacheKey = shortUrl.split('?')[0];
+const shortUrl =(kit?kit.extractMapUrlFromText(sRaw):'')||(/^https?:\/\//i.test(m[0])?m[0]:'https://' + m[0]).replace(/[.,;!?)'"\]]+$/,'').trim();
+const cacheKey = shortUrl.split('#')[0];
 let cache ={};
 try{cache = JSON.parse(rawStorageGet(SHORT_LINK_CACHE_KEY)|| '{}')||{};}catch(e){}
 if(cache[cacheKey]?.lat && cache[cacheKey]?.lon)return cache[cacheKey];
 let found = null;
+let expandedUrl = '';
 try{
-const reqBody = JSON.stringify({action:'resolveShortUrl',url:shortUrl});
+const localRes = await nativeFetch.call(window,`./api/resolve-map-url?url=${encodeURIComponent(shortUrl)}`,{
+method:'GET',
+headers:{'Accept':'application/json'}
+});
+if(localRes && localRes.ok){
+const ld = await localRes.json().catch(()=> null);
+if(ld){
+expandedUrl = String(ld.resolvedUrl || ld.url || '').trim();
+found =(ld.lat != null && ld.lon != null)?deepParseCoords(`${ld.lat},${ld.lon}`):deepParseCoords(expandedUrl || ld.html || '',false);
+}
+}
+}catch(e){}
+if(!found){
+try{
 const curGrp = getCurrentUserGroup();
+const reqBody = JSON.stringify({action:'resolveShortUrl',group:curGrp || 'กฟส.บึง',url:shortUrl});
 let res = await nativeFetch.call(window,buildScopedSheetUrl(getActiveCloudApiUrl(false),undefined,true),{
 method:'POST',headers:{'Content-Type':'text/plain;charset=utf-8'},
 body:reqBody
@@ -4510,13 +4561,27 @@ body:reqBody
 d = await res.json();
 }
 handleServerUnauthorizedIfNeeded(d,curGrp);
-found =(d?.lat && d?.lon)?deepParseCoords(`${d.lat},${d.lon}`):deepParseCoords(d?.resolvedUrl || d?.url || d?.html || '');
+if(d?.resolvedUrl && !expandedUrl)expandedUrl = String(d.resolvedUrl).trim();
+found =(d?.lat != null && d?.lon != null)?deepParseCoords(`${d.lat},${d.lon}`):deepParseCoords(d?.resolvedUrl || d?.url || d?.html || '',false);
 }catch(e){}
+}
 if(!found){
 try{
 const r2 = await nativeFetch.call(window,`https://unshorten.me/json/${encodeURIComponent(shortUrl)}`);
 const d2 = await r2.json();
-found = deepParseCoords(d2?.resolved_url || '');
+if(d2?.resolved_url && !expandedUrl)expandedUrl = String(d2.resolved_url).trim();
+found = deepParseCoords(d2?.resolved_url || '',false);
+}catch(e){}
+}
+if(!found && kit && typeof kit.resolveAnyCoordInputAsync === 'function' && expandedUrl){
+try{
+const placeFallback = await kit.resolveAnyCoordInputAsync(expandedUrl,{
+fetchFn:nativeFetch.bind(window),
+group:getCurrentUserGroup()
+});
+if(placeFallback?.lat != null && placeFallback?.lon != null){
+found ={lat:Number(placeFallback.lat.toFixed(6)),lon:Number(placeFallback.lon.toFixed(6))};
+}
 }catch(e){}
 }
 if(found){
