@@ -5202,6 +5202,7 @@ const dLon = toRad(lon2 - lon1);
 const a = Math.sin(dLat / 2)** 2 + Math.cos(toRad(lat1))* Math.cos(toRad(lat2))* Math.sin(dLon / 2)** 2;
 return 2 * R * Math.atan2(Math.sqrt(a),Math.sqrt(1 - a));
 }
+let lastInspectRosterContext = null;
 function resolveOnDutyStaffNamesForInspect(item,jobType){
 const branch = currentEditingJobBranch || normTechGrp(getCurrentUserGroup()|| 'กฟส.บึง')|| 'กฟส.บึง';
 const jobShift = String(jobType === 'outage'?getEffectiveJobShift(item):'').trim();
@@ -5222,18 +5223,23 @@ return{shift:targetShift,names:res.allNames,swapNote:res.swapNote || ''};
 }catch(e){}
 }
 try{
-let branchObj = null;
+let localBranchObj = null;
+let cloudBranchObj = null;
 const localAll = JSON.parse(localStorage.getItem('elec_duty_roster_schedules_v1')|| '{}');
 if(localAll && typeof localAll === 'object' && localAll[branch]){
-branchObj = localAll[branch];
+localBranchObj = localAll[branch];
 }
-if(!branchObj){
 const locMap = getTechLocationsMap();
 const shard = locMap?.[`__SYSTEM_DUTY_ROSTER__${branch}`];
 const rawJson = shard?.recordsJson || shard?.rosterJson || '';
-if(rawJson)branchObj = JSON.parse(rawJson);
+if(rawJson){
+try{cloudBranchObj = JSON.parse(rawJson);}catch(e2){}
 }
-const shObj = branchObj?.days?.[todayIso]?.[targetShift];
+const localTs = Date.parse(localBranchObj?.updatedAt || '')|| 0;
+const cloudTs = Date.parse(cloudBranchObj?.updatedAt || shard?.updatedAt || '')|| 0;
+const primaryObj = cloudTs > localTs?cloudBranchObj:(localBranchObj || cloudBranchObj);
+const secondaryObj = primaryObj === cloudBranchObj?localBranchObj:cloudBranchObj;
+const shObj = primaryObj?.days?.[todayIso]?.[targetShift]|| secondaryObj?.days?.[todayIso]?.[targetShift];
 if(shObj && typeof shObj === 'object'){
 const merged =[
 ...(Array.isArray(shObj.repairNames)?shObj.repairNames:[]),
@@ -5249,12 +5255,26 @@ return{shift:targetShift,names:uniq,swapNote:String(shObj.swapNote || '')};
 return{shift:targetShift,names:[],swapNote:''};
 }
 function renderInspectRosterQuickChips(item,jobType){
+lastInspectRosterContext ={item,jobType};
 const box = document.getElementById('inspectRosterQuickChips');
 if(!box)return;
 const{shift,names,swapNote}= resolveOnDutyStaffNamesForInspect(item,jobType);
 if(!names.length){
+if(typeof isViewerRole === 'function' && isViewerRole()){
 box.classList.add('hidden');
 box.innerHTML = '';
+return;
+}
+box.innerHTML = `
+            <div class="flex flex-wrap items-center justify-between gap-1.5">
+                <span class="text-[11px] font-bold text-slate-600">📅 ยังไม่มีรายชื่อเวรกะ ${escapeHtmlStr(shift)} วันนี้</span>
+                <div class="flex items-center gap-2">
+                    <button type="button" onclick="if(typeof openPeaDutyRosterModal==='function') openPeaDutyRosterModal('monthly')" class="text-[10.5px] font-bold text-emerald-700 underline shrink-0">ดูทั้งเดือน</button>
+                    <button type="button" onclick="if(typeof openPeaDutyRosterModal==='function') openPeaDutyRosterModal('daily')" class="text-[10.5px] font-bold text-violet-700 underline shrink-0">ลงชื่อเวร</button>
+                </div>
+            </div>
+        `;
+box.classList.remove('hidden');
 return;
 }
 const chipsHtml = names.map(name =>{
@@ -5263,15 +5283,24 @@ return `<button type="button" onclick="toggleInspectRosterNameChip('${enc}')" cl
 }).join('');
 const swapHtml = swapNote?`<div class="text-[10.5px] font-bold text-amber-800">🔄 ${escapeHtmlStr(swapNote)}</div>`:'';
 box.innerHTML = `
-            <div class="flex items-center justify-between gap-1">
+            <div class="flex flex-wrap items-center justify-between gap-1">
                 <span class="text-[11px] font-extrabold text-violet-950">👷 แตะเลือกชื่อช่างเวรกะ ${escapeHtmlStr(shift)} (ไม่ต้องพิมพ์เอง):</span>
-                <button type="button" onclick="if(typeof openPeaDutyRosterModal==='function') openPeaDutyRosterModal('daily')" class="text-[10.5px] font-bold text-violet-700 underline shrink-0">ดูตารางเวร</button>
+                <div class="flex items-center gap-2 shrink-0">
+                    <button type="button" onclick="if(typeof openPeaDutyRosterModal==='function') openPeaDutyRosterModal('monthly')" class="text-[10.5px] font-bold text-emerald-700 underline">ดูทั้งเดือน</button>
+                    <button type="button" onclick="if(typeof openPeaDutyRosterModal==='function') openPeaDutyRosterModal('daily')" class="text-[10.5px] font-bold text-violet-700 underline">แก้ไขเวร</button>
+                </div>
             </div>
             ${swapHtml}
             <div class="flex flex-wrap gap-1.5">${chipsHtml}</div>
         `;
 box.classList.remove('hidden');
 }
+window.addEventListener('pea:duty-roster-updated',()=>{
+const modal = document.getElementById('inspectModal');
+if(modal && !modal.classList.contains('hidden')&& lastInspectRosterContext){
+renderInspectRosterQuickChips(lastInspectRosterContext.item,lastInspectRosterContext.jobType);
+}
+});
 function toggleInspectRosterNameChip(encodedName){
 cancelVoiceAutoSubmit();
 let name = '';

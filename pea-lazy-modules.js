@@ -833,6 +833,8 @@ window.openPeaDutyRosterModal = dutyOpenStub;
 ['selectPeaDutyRosterShift',true],
 ['copyCurrentPeaDutyRosterLine',true],
 ['sendCurrentPeaDutyRosterToLine',true],
+['copySingleShiftDutyRosterLine',true],
+['sendSingleShiftDutyRosterToLine',true],
 ['copyAll3ShiftsDutyRosterLine',true],
 ['sendAll3ShiftsDutyRosterToLine',true],
 ['togglePeaDutyRosterPreview',false]

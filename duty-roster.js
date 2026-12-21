@@ -961,18 +961,40 @@ return;
 let activeModalTab = 'daily';
 let modalEditingDateIso = '';
 let modalMonthlyYm = '';
+let modalReturnToMonthly = false;
+let modalMonthlyPendingScrollIso = '';
+let modalAdminBranchOverride = '';
 let cardLinePreviewExpanded = false;
 let stagedImportResult = null;
 let stagedImportFileName = '';
 let isAiParsingFile = false;
 let lastSyncedFormSignature = '';
 let rosterBroadcast = null;
+const THAI_WEEKDAY_SHORT =['อา.','จ.','อ.','พ.','พฤ.','ศ.','ส.'];
+function getThaiWeekdayShortFromIso(iso){
+const m = String(iso || '').match(/^(\d{4})-(\d{2})-(\d{2})$/);
+if(!m)return '';
+const dt = new Date(Date.UTC(Number(m[1]),Number(m[2])- 1,Number(m[3])));
+return THAI_WEEKDAY_SHORT[dt.getUTCDay()]|| '';
+}
 try{
 if(typeof BroadcastChannel !== 'undefined'){
 rosterBroadcast = new BroadcastChannel(BROADCAST_CHANNEL_NAME);
 }
 }catch(e){}
+function isAdminUserSafe(){
+try{
+if(typeof window.isCurrentUserAdmin === 'function' && window.isCurrentUserAdmin())return true;
+if(typeof window.PeaCore?.isCurrentUserAdmin === 'function' && window.PeaCore.isCurrentUserAdmin())return true;
+}catch(e){}
+const logged = String(localStorage.getItem('elec_app_logged_in')|| '').trim()=== 'true';
+const role = String(localStorage.getItem('elec_app_current_role')|| '').split('::')[0].trim().toLowerCase();
+return logged && role === 'admin';
+}
 function getCurrentBranchSafe(){
+if(isAdminUserSafe()&& modalAdminBranchOverride && modalAdminBranchOverride !== '__ADMIN_ALL__'){
+return modalAdminBranchOverride;
+}
 try{
 if(typeof window.PeaCore?.getCurrentUserGroup === 'function'){
 const g = window.PeaCore.getCurrentUserGroup();
@@ -991,6 +1013,27 @@ localStorage.getItem('elec_app_last_group_session')||
 ).trim();
 return !raw || raw === '__ADMIN_ALL__'?'กฟส.บึง':raw;
 }
+function getAvailableRosterBranches(){
+const set = new Set(['กฟส.บึง']);
+try{
+const sysSet = window.PeaCore?.getValidSystemGroupsSet?.();
+if(sysSet && typeof sysSet.forEach === 'function'){
+sysSet.forEach((g)=>{
+const clean = String(g || '').trim();
+if(clean && clean !== '__ADMIN_ALL__')set.add(clean);
+});
+}
+}catch(e){}
+try{
+Object.keys(readAllBranchesRosterMap()||{}).forEach((g)=>{
+const clean = String(g || '').trim();
+if(clean && clean !== '__ADMIN_ALL__')set.add(clean);
+});
+}catch(e){}
+const cur = getCurrentBranchSafe();
+if(cur)set.add(cur);
+return Array.from(set);
+}
 function isViewerReadonlySafe(){
 try{
 if(typeof window.isViewerRole === 'function' && window.isViewerRole())return true;
@@ -998,6 +1041,27 @@ if(typeof window.PeaCore?.isViewerRole === 'function' && window.PeaCore.isViewer
 }catch(e){}
 const role = String(localStorage.getItem('elec_app_current_role')|| '').split('::')[0].trim().toLowerCase();
 return role === 'viewer';
+}
+function isTechPageContext(){
+try{
+const pathName = String(window.location?.pathname || '').trim().toLowerCase();
+const hrefStr = String(window.location?.href || '').trim().toLowerCase();
+if(/(?:^|\/)page2(?:\.html)?$/i.test(pathName)|| /(?:^|\/)page2(?:\.html)?(?:[?#]|$)/i.test(hrefStr)){
+return true;
+}
+if(document.getElementById('peaDutyRosterCard')){
+return false;
+}
+if(document.getElementById('openDutyRosterTechBtn')|| document.getElementById('jobsTab')|| document.getElementById('inspectModal')){
+return true;
+}
+}catch(e){}
+return false;
+}
+function emitDutyRosterDomUpdated(branchGroup){
+try{
+window.dispatchEvent(new CustomEvent('pea:duty-roster-updated',{detail:{branch:branchGroup || getCurrentBranchSafe()}}));
+}catch(e){}
 }
 function notifyDutyToast(msg){
 if(typeof window.showToast === 'function'){
@@ -1244,10 +1308,12 @@ localStorage.getItem('elec_app_auth_token')||
 localStorage.getItem('elec_tech_session_token')||
 ''
 ).trim();
+const roleVal =(localStorage.getItem('elec_app_current_role')|| 'user').split('::')[0].trim()|| 'user';
 const bodyStr = JSON.stringify({
 authUser,
 authToken:tokenVal,
 sessionToken:tokenVal,
+role:roleVal,
 action:'patchDelta',
 group:safeGrp,
 _pmDirectShardSync:true,
@@ -1313,6 +1379,7 @@ pushDutyRosterShardToCloud(safeGrp,normalized).catch(()=>{});
 try{
 rosterBroadcast?.postMessage({type:'DUTY_ROSTER_UPDATED',branch:safeGrp,ts:Date.now()});
 }catch(e){}
+emitDutyRosterDomUpdated(safeGrp);
 }
 function getFormSyncedDateAndShift(){
 const rt = getRealtimeThailandShiftAndIso();
@@ -1603,6 +1670,27 @@ st.textContent = `
                 #peaDutyRosterModal .duty-modal-shifts-grid {
                     grid-template-columns: repeat(3, minmax(0, 1fr));
                 }
+            }
+            #peaDutyRosterModal .pea-duty-modal-tablist {
+                display: grid;
+                grid-template-columns: repeat(3, minmax(0, 1fr));
+                gap: 0.375rem;
+            }
+            #peaDutyRosterModal .pea-duty-modal-tablist[data-readonly="true"],
+            #peaDutyRosterModal .pea-duty-modal-tablist[data-two-tabs="true"] {
+                grid-template-columns: repeat(2, minmax(0, 1fr));
+            }
+            #peaDutyRosterModal .pea-duty-tab-lbl-short { display: inline; }
+            #peaDutyRosterModal .pea-duty-tab-lbl-full { display: none; }
+            @media (min-width: 640px) {
+                #peaDutyRosterModal .pea-duty-tab-lbl-short { display: none; }
+                #peaDutyRosterModal .pea-duty-tab-lbl-full { display: inline; }
+            }
+            #peaDutyRosterModal .pea-duty-monthly-mobile { display: block; }
+            #peaDutyRosterModal .pea-duty-monthly-desktop { display: none; }
+            @media (min-width: 768px) {
+                #peaDutyRosterModal .pea-duty-monthly-mobile { display: none; }
+                #peaDutyRosterModal .pea-duty-monthly-desktop { display: block; }
             }
             .pea-duty-modal-tab-active {
                 background: linear-gradient(135deg, #4338ca 0%, #1d4ed8 100%);
@@ -1933,25 +2021,88 @@ if(ev.target === modal)closePeaDutyRosterModal();
 document.body.appendChild(modal);
 return modal;
 }
-function openPeaDutyRosterModal(initialTab,targetDateIso){
+function buildModalOrStoredSingleShiftLineReport(targetDateIsoOpt,targetShiftOpt){
+const synced = getFormSyncedDateAndShift();
+const dateIso = parseAnyDateToIso(targetDateIsoOpt)|| modalEditingDateIso || synced.dateIso;
+const shift = SHIFT_META[targetShiftOpt]?targetShiftOpt:(normalizeShiftId(targetShiftOpt)|| synced.shift || '2');
+const branchRoster = getActiveBranchRoster();
+const isLiveModalDay = Boolean(
+activeModalTab === 'daily' &&
+dateIso === modalEditingDateIso &&
+document.getElementById(`dutyEditEo_${shift}`)
+);
+if(isLiveModalDay){
+const eoNames = splitCleanStaffNames(document.getElementById(`dutyEditEo_${shift}`)?.value || '');
+const repairNames = splitCleanStaffNames(document.getElementById(`dutyEditRepair_${shift}`)?.value || '');
+const supervisorNames = splitCleanStaffNames(document.getElementById(`dutyEditSup_${shift}`)?.value || '');
+const swapNote = String(document.getElementById(`dutyEditSwap_${shift}`)?.value || '').replace(/[\r\n]+/g,' ').trim().slice(0,140);
+const phoneStatus =(document.getElementById('dutyEditPhoneStatus')?.value || '').trim()|| branchRoster.phoneStatus;
+const radioStatus =(document.getElementById('dutyEditRadioStatus')?.value || '').trim()|| branchRoster.radioStatus;
+return{
+dateIso,
+shift,
+msg:buildDutyRosterLineReport({dateIso,shift,eoNames,repairNames,supervisorNames,swapNote,phoneStatus,radioStatus})
+};
+}
+const dayEntry = branchRoster.days[dateIso]|| createEmptyDayEntry();
+const cur = dayEntry[shift]|| createEmptyShiftEntry(shift);
+return{
+dateIso,
+shift,
+msg:buildDutyRosterLineReport({
+dateIso,
+shift,
+eoNames:cur.eoNames,
+repairNames:cur.repairNames,
+supervisorNames:cur.supervisorNames,
+swapNote:cur.swapNote,
+phoneStatus:branchRoster.phoneStatus,
+radioStatus:branchRoster.radioStatus
+})
+};
+}
+function copySingleShiftDutyRosterLine(targetDateIsoOpt,targetShiftOpt){
+const{dateIso,shift,msg}= buildModalOrStoredSingleShiftLineReport(targetDateIsoOpt,targetShiftOpt);
+copyDutyTextWithFallback(msg,`คัดลอกรายงานเวร ${SHIFT_META[shift]?.label || ''} (${isoToShortLineDate(dateIso)}) สำเร็จ`);
+}
+function sendSingleShiftDutyRosterToLine(targetDateIsoOpt,targetShiftOpt){
+const{msg}= buildModalOrStoredSingleShiftLineReport(targetDateIsoOpt,targetShiftOpt);
+shareDutyTextToLine(msg);
+}
+function openPeaDutyRosterModal(initialTab,targetDateIso,fromMonthlyOpt){
 ensureDutyRosterStyles();
 const modal = ensureDutyRosterModalDom();
 const synced = getFormSyncedDateAndShift();
 modalEditingDateIso = parseAnyDateToIso(targetDateIso)|| synced.dateIso;
 modalMonthlyYm = modalEditingDateIso.slice(0,7);
 activeModalTab =['daily','import','monthly'].includes(initialTab)?initialTab:'daily';
+modalReturnToMonthly = Boolean(fromMonthlyOpt && activeModalTab === 'daily');
 if(isViewerReadonlySafe()&& activeModalTab === 'import'){
 activeModalTab = 'monthly';
+}else if(isTechPageContext()&& activeModalTab === 'import'){
+activeModalTab = 'daily';
+}
+if(activeModalTab === 'monthly'){
+modalMonthlyPendingScrollIso = modalEditingDateIso;
 }
 modal.classList.remove('hidden');
 renderDutyRosterModalContent();
 }
+function openDayEditorFromMonthly(targetDateIso){
+openPeaDutyRosterModal('daily',targetDateIso,true);
+}
 function closePeaDutyRosterModal(){
 const modal = document.getElementById('peaDutyRosterModal');
 if(modal)modal.classList.add('hidden');
+modalReturnToMonthly = false;
 }
 function switchPeaDutyRosterModalTab(nextTab){
 if(!['daily','import','monthly'].includes(nextTab))return;
+if(nextTab === 'import' &&(isViewerReadonlySafe()|| isTechPageContext()))return;
+if(nextTab !== 'daily')modalReturnToMonthly = false;
+if(nextTab === 'monthly'){
+modalMonthlyPendingScrollIso = modalEditingDateIso || getFormSyncedDateAndShift().dateIso;
+}
 activeModalTab = nextTab;
 renderDutyRosterModalContent();
 }
@@ -2006,7 +2157,7 @@ if(el)el.value = val;
 updateModalDailyLivePreview();
 notifyDutyToast('ใช้ชื่อ ชชง. เดียวกันครบทั้ง 3 กะแล้ว');
 }
-function saveModalDailySchedule(){
+function saveModalDailySchedule(returnToMonthlyAfterSave){
 if(isViewerReadonlySafe()){
 notifyDutyToast('บัญชีผู้สำรวจข้อมูลไม่สามารถแก้ไขตารางเวรได้');
 return;
@@ -2043,6 +2194,12 @@ radioStatus,
 days:nextDaysMap
 });
 modalEditingDateIso = iso;
+modalMonthlyYm = iso.slice(0,7);
+if(returnToMonthlyAfterSave){
+activeModalTab = 'monthly';
+modalReturnToMonthly = false;
+modalMonthlyPendingScrollIso = iso;
+}
 renderDutyRosterCard();
 renderDutyRosterModalContent();
 notifyDutyToast(`บันทึกตารางเวรวันที่ ${isoToShortLineDate(iso)} เรียบร้อยแล้ว`);
@@ -2608,15 +2765,72 @@ a.click();
 a.remove();
 setTimeout(()=> URL.revokeObjectURL(url),1500);
 }
+function exportMonthlyDutyRosterCsv(){
+const ym = modalMonthlyYm || getFormSyncedDateAndShift().dateIso.slice(0,7);
+const[yStr,mStr]= ym.split('-');
+const yearCe = Number(yStr)|| 2026;
+const monthNum = Number(mStr)|| 12;
+const daysInMonth = new Date(Date.UTC(yearCe,monthNum,0)).getUTCDate();
+const branch = getCurrentBranchSafe();
+const branchRoster = getActiveBranchRoster();
+const escCsv =(v)=>{
+const s = String(v??'');
+return /[",\r\n]/.test(s)?`"${s.replace(/"/g,'""')}"`:s;
+};
+const lines =[
+'วันที่,กะ 1 E/O,กะ 1 พนักงานซ่อมไฟ,กะ 1 ชชง.,กะ 1 สลับเวร,กะ 2 E/O,กะ 2 พนักงานซ่อมไฟ,กะ 2 ชชง.,กะ 2 สลับเวร,กะ 3 E/O,กะ 3 พนักงานซ่อมไฟ,กะ 3 ชชง.,กะ 3 สลับเวร'
+];
+for(let d = 1;d <= daysInMonth;d++){
+const iso = `${yearCe}-${String(monthNum).padStart(2,'0')}-${String(d).padStart(2,'0')}`;
+const entry = branchRoster.days[iso]|| createEmptyDayEntry();
+const cols =[iso];
+['1','2','3'].forEach((sh)=>{
+const sObj = entry[sh]|| createEmptyShiftEntry(sh);
+cols.push((sObj.eoNames ||[]).join(' / '));
+cols.push((sObj.repairNames ||[]).join(' / '));
+cols.push((sObj.supervisorNames ||[]).join(' / '));
+cols.push(sObj.swapNote || '');
+});
+lines.push(cols.map(escCsv).join(','));
+}
+const csvContent = '\uFEFF' + lines.join('\n');
+const blob = new Blob([csvContent],{type:'text/csv;charset=utf-8;'});
+const url = URL.createObjectURL(blob);
+const a = document.createElement('a');
+a.href = url;
+a.download = `ตารางเวร_${branch}_${ym}.csv`;
+document.body.appendChild(a);
+a.click();
+a.remove();
+setTimeout(()=> URL.revokeObjectURL(url),1500);
+notifyDutyToast(`ส่งออกตารางเวรเดือน ${THAI_MONTH_NAMES[monthNum - 1]|| ''} ${yearCe + 543} (.csv) เรียบร้อยแล้ว`);
+}
 function renderDutyRosterModalContent(){
 const modal = document.getElementById('peaDutyRosterModal');
 if(!modal || modal.classList.contains('hidden'))return;
 const branch = getCurrentBranchSafe();
 const branchRoster = getActiveBranchRoster();
 const readonly = isViewerReadonlySafe();
+const hideImport = readonly || isTechPageContext();
+if(hideImport && activeModalTab === 'import'){
+activeModalTab = readonly?'monthly':'daily';
+}
+const isAdmin = isAdminUserSafe();
+const availableBranches = isAdmin?getAvailableRosterBranches():[branch];
 const synced = getFormSyncedDateAndShift();
 if(!modalEditingDateIso)modalEditingDateIso = synced.dateIso;
 if(!modalMonthlyYm)modalMonthlyYm = modalEditingDateIso.slice(0,7);
+const activeBadgeYm = activeModalTab === 'monthly'?modalMonthlyYm:modalEditingDateIso.slice(0,7);
+const[badgeYStr,badgeMStr]= String(activeBadgeYm || '2026-12').split('-');
+const badgeYearCe = Number(badgeYStr)|| 2026;
+const badgeMonthNum = Number(badgeMStr)|| 12;
+const badgeTotalDays = new Date(Date.UTC(badgeYearCe,badgeMonthNum,0)).getUTCDate();
+let badgePopulatedDays = 0;
+for(let d = 1;d <= badgeTotalDays;d++){
+const isoCheck = `${badgeYearCe}-${String(badgeMonthNum).padStart(2,'0')}-${String(d).padStart(2,'0')}`;
+const dayCheck = branchRoster.days[isoCheck];
+if(dayCheck &&['1','2','3'].some((s)=> hasAnyNamesInShift(dayCheck[s])))badgePopulatedDays++;
+}
 let bodyHtml = '';
 if(activeModalTab === 'daily'){
 const dayEntry = branchRoster.days[modalEditingDateIso]|| createEmptyDayEntry();
@@ -2639,9 +2853,25 @@ const shData = dayEntry[sh]|| createEmptyShiftEntry(sh);
 const shTitleClass = sh === '1'?'pea-duty-modal-shift-title-1':(sh === '2'?'pea-duty-modal-shift-title-2':'pea-duty-modal-shift-title-3');
 return `
                         <div class="p-3.5 rounded-xl border pea-duty-modal-shift-${sh} space-y-2.5">
-                            <div class="flex items-center justify-between gap-2 border-b border-slate-200 pb-2">
-                                <span class="text-sm font-bold ${shTitleClass}">${escapeHtmlSafe(meta.label)}</span>
-                                <span class="text-xs font-semibold text-slate-600 pea-duty-tabular">เวลา ${escapeHtmlSafe(meta.timeRange)}</span>
+                            <div class="flex flex-wrap items-center justify-between gap-1.5 border-b border-slate-200 pb-2">
+                                <div class="flex items-center gap-1.5">
+                                    <span class="text-sm font-bold ${shTitleClass}">${escapeHtmlSafe(meta.label)}</span>
+                                    <span class="text-xs font-semibold text-slate-600 pea-duty-tabular">(${escapeHtmlSafe(meta.timeRange)})</span>
+                                </div>
+                                <div class="flex items-center gap-1">
+                                    <button
+                                        type="button"
+                                        onclick="window.copySingleShiftDutyRosterLine('${escapeHtmlSafe(modalEditingDateIso)}', '${sh}')"
+                                        title="คัดลอกรายงานเวรเฉพาะ${escapeHtmlSafe(meta.label)}"
+                                        class="px-2 py-1 rounded-md bg-white hover:bg-blue-50 text-blue-800 border border-blue-200 text-[11px] font-bold whitespace-nowrap shrink-0"
+                                    >📋 คัดลอก</button>
+                                    <button
+                                        type="button"
+                                        onclick="window.sendSingleShiftDutyRosterToLine('${escapeHtmlSafe(modalEditingDateIso)}', '${sh}')"
+                                        title="ส่งรายงานเวรเฉพาะ${escapeHtmlSafe(meta.label)}เข้า LINE"
+                                        class="px-2 py-1 rounded-md bg-[#00B900] hover:bg-[#009900] text-white text-[11px] font-bold whitespace-nowrap shrink-0"
+                                    >💬 LINE</button>
+                                </div>
                             </div>
                             <div>
                                 <label for="dutyEditEo_${sh}" class="block text-xs font-bold text-slate-700 mb-1">⚡ พนักงาน E/O ${escapeHtmlSafe(meta.label)}</label>
@@ -2699,24 +2929,36 @@ return `
                     `;
 })
 .join('');
+const weekdayShort = getThaiWeekdayShortFromIso(modalEditingDateIso);
 bodyHtml = `
                 <div class="space-y-4">
-                    <div class="p-3 rounded-xl bg-slate-50 border border-slate-200 flex flex-wrap items-center justify-between gap-2">
-                        <div class="flex flex-wrap items-center gap-1.5">
-                            <button type="button" onclick="window.__peaDutyStepModalDay(-1)" class="px-2.5 py-1.5 rounded-lg bg-white hover:bg-slate-100 border border-slate-300 text-xs font-semibold text-slate-700 whitespace-nowrap shrink-0">◀ วันก่อนหน้า</button>
-                            <input
-                                type="date"
-                                id="dutyModalDateInput"
-                                aria-label="เลือกวันที่ต้องการแก้ไขตารางเวร"
-                                value="${escapeHtmlSafe(modalEditingDateIso)}"
-                                onchange="window.__peaDutyOnModalDateChange(this.value)"
-                                class="px-3 py-1.5 rounded-lg bg-white border border-slate-300 text-xs sm:text-sm font-bold text-slate-900 pea-duty-tabular"
-                            >
-                            <button type="button" onclick="window.__peaDutyStepModalDay(1)" class="px-2.5 py-1.5 rounded-lg bg-white hover:bg-slate-100 border border-slate-300 text-xs font-semibold text-slate-700 whitespace-nowrap shrink-0">วันถัดไป ▶</button>
-                            <button type="button" onclick="window.__peaDutyOnModalDateChange('${escapeHtmlSafe(synced.dateIso)}')" class="px-2.5 py-1.5 rounded-lg bg-slate-200/80 hover:bg-slate-300/80 text-xs font-semibold text-slate-800 whitespace-nowrap shrink-0">วันนี้ตามหน้าฟอร์ม</button>
+                    <div class="p-3 rounded-xl bg-slate-50 border border-slate-200 space-y-2.5">
+                        <div class="flex flex-wrap items-center justify-between gap-2">
+                            <div class="flex flex-wrap items-center gap-1.5">
+                                ${
+modalReturnToMonthly
+?`<button type="button" onclick="window.switchPeaDutyRosterModalTab('monthly')" class="px-2.5 py-1.5 rounded-lg bg-indigo-50 hover:bg-indigo-100 text-indigo-900 border border-indigo-300 text-xs font-bold whitespace-nowrap shrink-0">⬅️ กลับตารางทั้งเดือน</button>`
+:''}
+                                <button type="button" onclick="window.__peaDutyStepModalDay(-1)" class="px-2.5 py-1.5 rounded-lg bg-white hover:bg-slate-100 border border-slate-300 text-xs font-semibold text-slate-700 whitespace-nowrap shrink-0">◀ วันก่อนหน้า</button>
+                                <input
+                                    type="date"
+                                    id="dutyModalDateInput"
+                                    aria-label="เลือกวันที่ต้องการแก้ไขตารางเวร"
+                                    value="${escapeHtmlSafe(modalEditingDateIso)}"
+                                    onchange="window.__peaDutyOnModalDateChange(this.value)"
+                                    class="px-2.5 py-1.5 rounded-lg bg-white border border-slate-300 text-xs sm:text-sm font-bold text-slate-900 pea-duty-tabular"
+                                >
+                                <button type="button" onclick="window.__peaDutyStepModalDay(1)" class="px-2.5 py-1.5 rounded-lg bg-white hover:bg-slate-100 border border-slate-300 text-xs font-semibold text-slate-700 whitespace-nowrap shrink-0">วันถัดไป ▶</button>
+                                <button type="button" onclick="window.__peaDutyOnModalDateChange('${escapeHtmlSafe(synced.dateIso)}')" class="px-2.5 py-1.5 rounded-lg bg-slate-200/80 hover:bg-slate-300/80 text-xs font-semibold text-slate-800 whitespace-nowrap shrink-0">วันนี้</button>
+                            </div>
+                            <button
+                                type="button"
+                                onclick="window.switchPeaDutyRosterModalTab('monthly')"
+                                class="px-3 py-1.5 rounded-lg bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-bold shadow-sm whitespace-nowrap shrink-0 pea-duty-tabular"
+                            >📅 ดูตารางเวรทั้งเดือน (${badgePopulatedDays}/${badgeTotalDays} วัน)</button>
                         </div>
-                        <div class="flex items-center gap-2">
-                            <span class="text-xs font-bold text-slate-700 pea-duty-tabular">วันที่ ${escapeHtmlSafe(isoToShortLineDate(modalEditingDateIso))} (${escapeHtmlSafe(isoToReadableThaiDate(modalEditingDateIso))})</span>
+                        <div class="flex flex-wrap items-center justify-between gap-2 pt-1 border-t border-slate-200/80">
+                            <span class="text-xs font-bold text-slate-800 pea-duty-tabular">${weekdayShort?`${escapeHtmlSafe(weekdayShort)} `:''}วันที่ ${escapeHtmlSafe(isoToShortLineDate(modalEditingDateIso))} (${escapeHtmlSafe(isoToReadableThaiDate(modalEditingDateIso))})</span>
                             ${
 !readonly
 ?`<button type="button" onclick="window.__peaDutyCopyPrevDay()" class="px-2.5 py-1.5 rounded-lg bg-white hover:bg-blue-50 text-blue-700 border border-blue-200 text-xs font-semibold whitespace-nowrap shrink-0">คัดลอกรายชื่อจากเมื่อวาน</button>`
@@ -2915,60 +3157,144 @@ bodyHtml = `
 const[ymYStr,ymMStr]= modalMonthlyYm.split('-');
 const yearCe = Number(ymYStr)|| 2026;
 const monthNum = Number(ymMStr)|| 12;
+const curYearBe = yearCe + 543;
 const daysInMonth = new Date(Date.UTC(yearCe,monthNum,0)).getUTCDate();
-const monthLabelThai = `${THAI_MONTH_NAMES[monthNum - 1]|| ''} ${yearCe + 543}`;
+const monthSelectHtml = THAI_MONTH_NAMES.map((mName,idx)=>{
+const mVal = String(idx + 1).padStart(2,'0');
+return `<option value="${mVal}" ${idx + 1 === monthNum?'selected':''}>${mName}</option>`;
+}).join('');
+const yearSelectHtml =[curYearBe - 1,curYearBe,curYearBe + 1,curYearBe + 2]
+.map((yBe)=> `<option value="${yBe}" ${yBe === curYearBe?'selected':''}>พ.ศ. ${yBe}</option>`)
+.join('');
 const rowsHtml =[];
+const mobileCardsHtml =[];
 let populatedDayCount = 0;
+const summarizeShift =(shObj)=>{
+if(!hasAnyNamesInShift(shObj))return '<span class="text-slate-400">- ยังไม่ได้ระบุรายชื่อ</span>';
+const parts =[];
+if(shObj.eoNames.length)parts.push(`<div><span class="text-blue-700 font-semibold">E/O:</span> <span class="font-semibold text-slate-900">${escapeHtmlSafe(shObj.eoNames.join(', '))}</span></div>`);
+if(shObj.repairNames.length)parts.push(`<div><span class="text-amber-800 font-semibold">ซ่อมไฟ:</span> <span class="font-semibold text-slate-800">${escapeHtmlSafe(shObj.repairNames.join(', '))}</span></div>`);
+if(shObj.supervisorNames.length)parts.push(`<div><span class="text-violet-700 font-semibold">ชชง.:</span> <span class="text-slate-700 font-medium">${escapeHtmlSafe(shObj.supervisorNames.join(', '))}</span></div>`);
+if(shObj.swapNote)parts.push(`<div class="text-amber-800 font-bold">🔄 ${escapeHtmlSafe(shObj.swapNote)}</div>`);
+return parts.join('');
+};
 for(let d = 1;d <= daysInMonth;d++){
 const iso = `${yearCe}-${String(monthNum).padStart(2,'0')}-${String(d).padStart(2,'0')}`;
 const entry = branchRoster.days[iso]|| createEmptyDayEntry();
 const hasAny =['1','2','3'].some((s)=> hasAnyNamesInShift(entry[s]));
 if(hasAny)populatedDayCount++;
 const isSyncedDay = iso === synced.dateIso;
-const summarizeShift =(shObj)=>{
-if(!hasAnyNamesInShift(shObj))return '<span class="text-slate-300">-</span>';
-const parts =[];
-if(shObj.eoNames.length)parts.push(`<div><span class="text-slate-500">E/O:</span> <span class="font-semibold text-slate-900">${escapeHtmlSafe(shObj.eoNames.join(', '))}</span></div>`);
-if(shObj.repairNames.length)parts.push(`<div><span class="text-slate-500">ซ่อมไฟ:</span> <span class="font-semibold text-slate-800">${escapeHtmlSafe(shObj.repairNames.join(', '))}</span></div>`);
-if(shObj.supervisorNames.length)parts.push(`<div><span class="text-slate-500">ชชง.:</span> <span class="text-slate-700">${escapeHtmlSafe(shObj.supervisorNames.join(', '))}</span></div>`);
-if(shObj.swapNote)parts.push(`<div class="text-amber-800 font-bold">🔄 ${escapeHtmlSafe(shObj.swapNote)}</div>`);
-return parts.join('');
-};
+const wk = getThaiWeekdayShortFromIso(iso);
+const shortDt = isoToShortLineDate(iso);
 rowsHtml.push(`
-                    <tr class="border-b border-slate-100 hover:bg-slate-50 align-top ${isSyncedDay?'bg-amber-50/50':''}">
-                        <td class="py-2 px-2.5 font-bold text-slate-900 whitespace-nowrap pea-duty-tabular">
-                            ${escapeHtmlSafe(isoToShortLineDate(iso))}
-                            ${isSyncedDay?'<div class="text-[10px] font-semibold text-amber-700">วันที่หน้าฟอร์ม</div>':''}
+                    <tr data-monthly-row-iso="${iso}" class="border-b border-slate-100 hover:bg-slate-50 align-top ${isSyncedDay?'bg-amber-50/70':''}">
+                        <td class="py-2.5 px-2.5 font-bold text-slate-900 whitespace-nowrap pea-duty-tabular">
+                            <div>${wk?`<span class="text-slate-500 mr-1">${escapeHtmlSafe(wk)}</span>`:''}${escapeHtmlSafe(shortDt)}</div>
+                            ${isSyncedDay?'<span class="inline-block mt-0.5 px-1.5 py-0.5 rounded bg-amber-200/80 text-[10px] font-bold text-amber-900">วันนี้</span>':''}
                         </td>
-                        <td class="py-2 px-2.5 text-xs space-y-0.5">${summarizeShift(entry['1'])}</td>
-                        <td class="py-2 px-2.5 text-xs space-y-0.5">${summarizeShift(entry['2'])}</td>
-                        <td class="py-2 px-2.5 text-xs space-y-0.5">${summarizeShift(entry['3'])}</td>
-                        <td class="py-2 px-2.5 text-right whitespace-nowrap">
-                            <button
-                                type="button"
-                                onclick="window.openPeaDutyRosterModal('daily', '${iso}')"
-                                class="px-2.5 py-1 rounded-lg bg-white hover:bg-slate-100 border border-slate-300 text-xs font-semibold text-slate-700 whitespace-nowrap shrink-0"
-                            >
-                                ${readonly?'ดูรายละเอียด':'แก้ไข'}
-                            </button>
+                        <td class="py-2.5 px-2.5 text-xs space-y-0.5">${summarizeShift(entry['1'])}</td>
+                        <td class="py-2.5 px-2.5 text-xs space-y-0.5">${summarizeShift(entry['2'])}</td>
+                        <td class="py-2.5 px-2.5 text-xs space-y-0.5">${summarizeShift(entry['3'])}</td>
+                        <td class="py-2.5 px-2.5 text-right whitespace-nowrap">
+                            <div class="inline-flex items-center gap-1">
+                                ${hasAny?`<button type="button" onclick="window.copyAll3ShiftsDutyRosterLine('${iso}')" title="คัดลอกสรุปครบ 3 กะ (${escapeHtmlSafe(shortDt)})" class="px-2 py-1 rounded-lg bg-blue-50 hover:bg-blue-100 text-blue-800 border border-blue-200 text-[11px] font-bold">📋</button><button type="button" onclick="window.sendAll3ShiftsDutyRosterToLine('${iso}')" title="ส่งสรุปครบ 3 กะ (${escapeHtmlSafe(shortDt)}) เข้า LINE" class="px-2 py-1 rounded-lg bg-[#00B900] hover:bg-[#009900] text-white text-[11px] font-bold">💬</button>`:''}
+                                <button
+                                    type="button"
+                                    onclick="window.__peaDutyEditDayFromMonthly('${iso}')"
+                                    aria-label="${readonly?'ดูรายละเอียดเวร':'แก้ไขตารางเวร'}วันที่ ${escapeHtmlSafe(shortDt)}"
+                                    class="px-2.5 py-1 rounded-lg ${readonly?'bg-white hover:bg-slate-100 text-slate-700 border border-slate-300':'bg-indigo-600 hover:bg-indigo-700 text-white shadow-sm'} text-xs font-bold whitespace-nowrap shrink-0"
+                                >
+                                    ${readonly?'ดูรายละเอียด':'✏️ แก้ไข'}
+                                </button>
+                            </div>
                         </td>
                     </tr>
+                `);
+const mobileShiftsHtml =['1','2','3'].map((sId)=>{
+const sMeta = SHIFT_META[sId];
+const sBg = sId === '1'?'bg-blue-50/55 border-blue-200/80':(sId === '2'?'bg-amber-50/55 border-amber-200/80':'bg-violet-50/55 border-violet-200/80');
+const sTitleCol = sId === '1'?'text-blue-900':(sId === '2'?'text-amber-900':'text-violet-900');
+return `
+                        <div class="p-2 rounded-lg border ${sBg} text-xs space-y-0.5">
+                            <div class="flex items-center justify-between gap-1 font-bold ${sTitleCol} pea-duty-tabular">
+                                <span>${escapeHtmlSafe(sMeta.label)} (${escapeHtmlSafe(sMeta.shortRange)} น.)</span>
+                            </div>
+                            <div class="leading-snug">${summarizeShift(entry[sId])}</div>
+                        </div>
+                    `;
+}).join('');
+mobileCardsHtml.push(`
+                    <article data-monthly-card-iso="${iso}" class="rounded-xl border ${isSyncedDay?'border-amber-400 bg-amber-50/40 shadow-sm':'border-slate-200 bg-white'} p-2.5 space-y-2">
+                        <div class="flex items-center justify-between gap-2 pb-1.5 border-b border-slate-100">
+                            <div class="flex items-center gap-1.5 min-w-0 pea-duty-tabular">
+                                <span class="text-xs sm:text-sm font-extrabold text-slate-900">${wk?`${escapeHtmlSafe(wk)} `:''}${escapeHtmlSafe(shortDt)}</span>
+                                ${isSyncedDay?'<span class="px-1.5 py-0.5 rounded bg-amber-200 text-[10px] font-extrabold text-amber-950 shrink-0">วันนี้</span>':''}
+                            </div>
+                            <div class="flex items-center gap-1 shrink-0">
+                                ${hasAny?`<button type="button" onclick="window.copyAll3ShiftsDutyRosterLine('${iso}')" aria-label="คัดลอกเวรวันที่ ${escapeHtmlSafe(shortDt)}" class="px-2 py-1 rounded-lg bg-blue-50 hover:bg-blue-100 text-blue-800 border border-blue-200 text-[11px] font-bold">📋</button><button type="button" onclick="window.sendAll3ShiftsDutyRosterToLine('${iso}')" aria-label="ส่งเวรวันที่ ${escapeHtmlSafe(shortDt)} เข้า LINE" class="px-2 py-1 rounded-lg bg-[#00B900] hover:bg-[#009900] text-white text-[11px] font-bold">💬</button>`:''}
+                                <button
+                                    type="button"
+                                    onclick="window.__peaDutyEditDayFromMonthly('${iso}')"
+                                    aria-label="${readonly?'ดูรายละเอียดเวร':'แก้ไขตารางเวร'}วันที่ ${escapeHtmlSafe(shortDt)}"
+                                    class="px-2.5 py-1 rounded-lg ${readonly?'bg-white text-slate-700 border border-slate-300':'bg-indigo-600 hover:bg-indigo-700 text-white shadow-sm'} text-xs font-bold whitespace-nowrap"
+                                >${readonly?'ดูรายละเอียด':'✏️ แก้ไข'}</button>
+                            </div>
+                        </div>
+                        <div class="space-y-1.5">
+                            ${mobileShiftsHtml}
+                        </div>
+                    </article>
                 `);
 }
 bodyHtml = `
                 <div class="space-y-3">
-                    <div class="flex flex-wrap items-center justify-between gap-2 p-3 rounded-xl bg-slate-50 border border-slate-200">
-                        <div class="flex items-center gap-2">
-                            <button type="button" onclick="window.__peaDutyStepMonthly(-1)" class="px-2.5 py-1.5 rounded-lg bg-white hover:bg-slate-100 border border-slate-300 text-xs font-semibold text-slate-700 whitespace-nowrap shrink-0">◀ เดือนก่อน</button>
-                            <span class="text-sm font-bold text-slate-900 pea-duty-tabular">${escapeHtmlSafe(monthLabelThai)}</span>
-                            <button type="button" onclick="window.__peaDutyStepMonthly(1)" class="px-2.5 py-1.5 rounded-lg bg-white hover:bg-slate-100 border border-slate-300 text-xs font-semibold text-slate-700 whitespace-nowrap shrink-0">เดือนถัดไป ▶</button>
+                    <div class="p-3 rounded-xl bg-slate-50 border border-slate-200 space-y-2.5">
+                        <div class="flex flex-wrap items-center justify-between gap-2">
+                            <div class="flex flex-wrap items-center gap-1.5">
+                                <button type="button" onclick="window.__peaDutyStepMonthly(-1)" aria-label="เดือนก่อนหน้า" class="px-2.5 py-1.5 rounded-lg bg-white hover:bg-slate-100 border border-slate-300 text-xs font-bold text-slate-700 whitespace-nowrap shrink-0">◀ เดือนก่อน</button>
+                                <select
+                                    id="dutyMonthlyMonthSelect"
+                                    aria-label="เลือกเดือนตารางเวร"
+                                    onchange="window.__peaDutySetMonthlyYm(this.value, document.getElementById('dutyMonthlyYearBeSelect').value)"
+                                    class="px-2.5 py-1.5 rounded-lg bg-white border border-slate-300 text-xs font-bold text-slate-900"
+                                >${monthSelectHtml}</select>
+                                <select
+                                    id="dutyMonthlyYearBeSelect"
+                                    aria-label="เลือกปี พ.ศ. ตารางเวร"
+                                    onchange="window.__peaDutySetMonthlyYm(document.getElementById('dutyMonthlyMonthSelect').value, this.value)"
+                                    class="px-2.5 py-1.5 rounded-lg bg-white border border-slate-300 text-xs font-bold text-slate-900 pea-duty-tabular"
+                                >${yearSelectHtml}</select>
+                                <button type="button" onclick="window.__peaDutyStepMonthly(1)" aria-label="เดือนถัดไป" class="px-2.5 py-1.5 rounded-lg bg-white hover:bg-slate-100 border border-slate-300 text-xs font-bold text-slate-700 whitespace-nowrap shrink-0">เดือนถัดไป ▶</button>
+                                <button type="button" onclick="window.__peaDutyJumpMonthlyToday()" class="px-2.5 py-1.5 rounded-lg bg-amber-100 hover:bg-amber-200 text-amber-950 border border-amber-300 text-xs font-bold whitespace-nowrap shrink-0">วันนี้</button>
+                            </div>
+                            <div class="flex flex-wrap items-center gap-1.5">
+                                <span class="px-2.5 py-1 rounded-lg bg-emerald-50 border border-emerald-200 text-emerald-900 text-xs font-bold pea-duty-tabular">
+                                    ลงข้อมูลเวรแล้ว ${populatedDayCount} / ${daysInMonth} วัน
+                                </span>
+                                <button
+                                    type="button"
+                                    onclick="window.__peaDutyExportMonthCsv()"
+                                    class="px-2.5 py-1 rounded-lg bg-white hover:bg-slate-100 border border-slate-300 text-slate-700 text-xs font-semibold whitespace-nowrap shrink-0"
+                                >📥 ส่งออก .CSV</button>
+                            </div>
                         </div>
-                        <div class="text-xs text-slate-600 pea-duty-tabular">
-                            ลงข้อมูลเวรแล้ว ${populatedDayCount} / ${daysInMonth} วัน
-                        </div>
+                        ${
+!readonly
+?`<div class="flex flex-wrap items-center justify-between gap-2 pt-2 border-t border-slate-200/80 text-[11px] text-slate-600">
+                                <span>แตะปุ่ม <strong class="text-indigo-700">✏️ แก้ไข</strong> ในวันใดก็ได้เพื่อแก้ไขรายชื่อทั้ง 3 กะ${!hideImport?' หรืออัปโหลดไฟล์ตารางทั้งเดือน':''}</span>
+                                <div class="flex flex-wrap items-center gap-1.5">
+                                    <button type="button" onclick="window.__peaDutyEditDayFromMonthly('${escapeHtmlSafe(synced.dateIso)}')" class="px-2.5 py-1 rounded-lg bg-indigo-50 hover:bg-indigo-100 text-indigo-900 border border-indigo-200 text-xs font-bold whitespace-nowrap">✏️ แก้ไขเวรวันนี้ (${escapeHtmlSafe(isoToShortLineDate(synced.dateIso))})</button>
+                                    ${!hideImport?`<button type="button" onclick="window.switchPeaDutyRosterModalTab('import')" class="px-2.5 py-1 rounded-lg bg-amber-100/90 hover:bg-amber-200 text-amber-950 border border-amber-300 text-xs font-bold whitespace-nowrap">📄 นำเข้า PDF / Excel ทั้งเดือน</button>`:''}
+                                </div>
+                            </div>`
+:''}
                     </div>
 
-                    <div class="max-h-[58vh] overflow-auto rounded-xl border border-slate-200 bg-white">
+                    <div id="peaDutyMonthlyMobileList" class="pea-duty-monthly-mobile space-y-2.5">
+                        ${mobileCardsHtml.join('')}
+                    </div>
+
+                    <div id="peaDutyMonthlyDesktopTableWrap" class="pea-duty-monthly-desktop max-h-[58vh] overflow-auto rounded-xl border border-slate-200 bg-white">
                         <table class="w-full text-left border-collapse text-xs">
                             <thead class="bg-slate-100 text-slate-700 sticky top-0 z-10">
                                 <tr>
@@ -2987,12 +3313,22 @@ bodyHtml = `
                 </div>
             `;
 }
+const branchHeaderHtml = isAdmin && availableBranches.length > 1
+?`<select
+                        aria-label="เลือกสาขาที่ต้องการจัดการตารางเวร"
+                        onchange="window.__peaDutySetAdminBranch(this.value)"
+                        class="ml-1 px-2 py-0.5 rounded-lg bg-white/20 text-white border border-white/40 text-xs font-bold focus:outline-none"
+                    >${availableBranches.map((g)=> `<option value="${escapeHtmlSafe(g)}" class="text-slate-900" ${g === branch?'selected':''}>${escapeHtmlSafe(g)}</option>`).join('')}</select>`
+:`<span>${escapeHtmlSafe(branch)}</span>`;
 modal.innerHTML = `
             <div class="bg-white rounded-2xl shadow-2xl border border-slate-200 w-full max-w-5xl max-h-[92dvh] flex flex-col overflow-hidden">
-                <div class="pea-duty-header px-4 py-3.5 flex items-center justify-between gap-3 shrink-0">
+                <div class="pea-duty-header px-3.5 py-3 flex items-center justify-between gap-2.5 shrink-0">
                     <div class="min-w-0">
-                        <h3 id="peaDutyRosterModalTitle" class="text-base font-bold text-white truncate">จัดการตารางเวรแก้กระแสไฟฟ้าขัดข้อง · ${escapeHtmlSafe(branch)}</h3>
-                        <p class="text-xs text-blue-100 truncate">ซิงค์รายชื่ออัตโนมัติตามวันและกะในหน้ารับแจ้งไฟฟ้าขัดข้อง</p>
+                        <h3 id="peaDutyRosterModalTitle" class="text-base font-bold text-white flex flex-wrap items-center gap-1 leading-snug">
+                            <span>จัดการตารางเวรแก้กระแสไฟฟ้าขัดข้อง ·</span>
+                            ${branchHeaderHtml}
+                        </h3>
+                        <p class="text-xs text-blue-100 truncate mt-0.5">ซิงค์รายชื่ออัตโนมัติทั้งหน้ารับแจ้งไฟฟ้าขัดข้องและหน้าช่างหน้างาน</p>
                     </div>
                     <button
                         type="button"
@@ -3002,92 +3338,142 @@ modal.innerHTML = `
                     >&times;</button>
                 </div>
 
-                <div class="px-4 pt-3 pb-2 border-b border-slate-200 bg-slate-50 flex items-center gap-1.5 overflow-x-auto shrink-0">
+                <div class="px-3 pt-2.5 pb-2 border-b border-slate-200 bg-slate-50 pea-duty-modal-tablist shrink-0" data-readonly="${readonly?'true':'false'}" data-two-tabs="${hideImport?'true':'false'}" role="tablist" aria-label="มุมมองจัดการตารางเวร">
                     <button
                         type="button"
+                        role="tab"
+                        aria-selected="${activeModalTab === 'daily'?'true':'false'}"
                         onclick="window.switchPeaDutyRosterModalTab('daily')"
-                        class="px-3 py-1.5 rounded-lg text-xs font-bold transition-colors whitespace-nowrap shrink-0 ${
+                        class="min-w-0 px-2 py-2 rounded-lg text-xs font-bold transition-colors text-center leading-tight ${
 activeModalTab === 'daily'
 ?'pea-duty-modal-tab-active'
 :'bg-white text-slate-700 border border-slate-200 hover:bg-slate-100'}"
                     >
-                        ✏️ แก้ไขรายชื่อรายวัน / รายกะ
+                        <span class="pea-duty-tab-lbl-short">✏️ รายวัน / กะ</span>
+                        <span class="pea-duty-tab-lbl-full">✏️ แก้ไขรายชื่อรายวัน / รายกะ</span>
                     </button>
-                    ${
-!readonly
-?`
-                        <button
-                            type="button"
-                            onclick="window.switchPeaDutyRosterModalTab('import')"
-                            class="px-3 py-1.5 rounded-lg text-xs font-bold transition-colors whitespace-nowrap shrink-0 ${
-activeModalTab === 'import'
-?'pea-duty-modal-tab-active'
-:'bg-white text-slate-700 border border-slate-200 hover:bg-slate-100'}"
-                        >
-                            📄 นำเข้า PDF / Excel ด้วย AI
-                        </button>
-                    `
-:''}
                     <button
                         type="button"
+                        role="tab"
+                        aria-selected="${activeModalTab === 'monthly'?'true':'false'}"
                         onclick="window.switchPeaDutyRosterModalTab('monthly')"
-                        class="px-3 py-1.5 rounded-lg text-xs font-bold transition-colors whitespace-nowrap shrink-0 ${
+                        class="min-w-0 px-2 py-2 rounded-lg text-xs font-bold transition-colors text-center leading-tight pea-duty-tabular ${
 activeModalTab === 'monthly'
 ?'pea-duty-modal-tab-active'
 :'bg-white text-slate-700 border border-slate-200 hover:bg-slate-100'}"
                     >
-                        📅 ตารางเวรทั้งเดือน
+                        <span class="pea-duty-tab-lbl-short">📅 ทั้งเดือน (${badgePopulatedDays}/${badgeTotalDays})</span>
+                        <span class="pea-duty-tab-lbl-full">📅 ตารางเวรทั้งเดือน (${badgePopulatedDays}/${badgeTotalDays} วัน)</span>
                     </button>
+                    ${
+!hideImport
+?`
+                        <button
+                            type="button"
+                            role="tab"
+                            aria-selected="${activeModalTab === 'import'?'true':'false'}"
+                            onclick="window.switchPeaDutyRosterModalTab('import')"
+                            class="min-w-0 px-2 py-2 rounded-lg text-xs font-bold transition-colors text-center leading-tight ${
+activeModalTab === 'import'
+?'pea-duty-modal-tab-active'
+:'bg-white text-slate-700 border border-slate-200 hover:bg-slate-100'}"
+                        >
+                            <span class="pea-duty-tab-lbl-short">📄 นำเข้าไฟล์</span>
+                            <span class="pea-duty-tab-lbl-full">📄 นำเข้า PDF / Excel ด้วย AI</span>
+                        </button>
+                    `
+:''}
                 </div>
 
-                <div class="p-4 overflow-y-auto flex-1">
+                <div id="peaDutyRosterModalBodyScroll" class="p-3 sm:p-4 overflow-y-auto flex-1">
                     ${bodyHtml}
                 </div>
 
-                <div class="px-4 py-3 border-t border-slate-200 bg-slate-50 flex flex-wrap items-center justify-between gap-2 shrink-0">
-                    <button
-                        type="button"
-                        onclick="window.closePeaDutyRosterModal()"
-                        class="px-3.5 py-2 rounded-lg bg-white hover:bg-slate-100 border border-slate-300 text-xs font-semibold text-slate-700 whitespace-nowrap shrink-0"
-                    >
-                        ปิดหน้าต่าง
-                    </button>
-                    <div class="flex flex-wrap items-center gap-2">
+                <div class="px-3 sm:px-4 py-2.5 border-t border-slate-200 bg-slate-50 flex flex-wrap items-center justify-between gap-1.5 shrink-0">
+                    <div class="flex items-center gap-1.5">
+                        <button
+                            type="button"
+                            onclick="window.closePeaDutyRosterModal()"
+                            class="px-3 py-1.5 sm:py-2 rounded-lg bg-white hover:bg-slate-100 border border-slate-300 text-xs font-semibold text-slate-700 whitespace-nowrap shrink-0"
+                        >
+                            ปิดหน้าต่าง
+                        </button>
+                    </div>
+                    <div class="flex flex-wrap items-center gap-1.5">
                         ${
 activeModalTab === 'daily'
 ?`<button
                                     type="button"
                                     onclick="window.copyAll3ShiftsDutyRosterLine('${escapeHtmlSafe(modalEditingDateIso)}')"
-                                    class="px-3 py-2 rounded-lg bg-blue-50 hover:bg-blue-100 text-blue-800 border border-blue-200 text-xs font-bold whitespace-nowrap shrink-0"
-                                >📋 คัดลอกครบ 3 กะ</button>
+                                    class="px-2.5 sm:px-3 py-1.5 sm:py-2 rounded-lg bg-blue-50 hover:bg-blue-100 text-blue-800 border border-blue-200 text-xs font-bold whitespace-nowrap shrink-0"
+                                >📋 คัดลอก 3 กะ</button>
                                 <button
                                     type="button"
                                     onclick="window.sendAll3ShiftsDutyRosterToLine('${escapeHtmlSafe(modalEditingDateIso)}')"
-                                    class="px-3 py-2 rounded-lg bg-[#00B900] hover:bg-[#009900] text-white text-xs font-bold shadow-sm whitespace-nowrap shrink-0"
-                                >💬 ส่งครบ 3 กะเข้า LINE</button>`
+                                    class="px-2.5 sm:px-3 py-1.5 sm:py-2 rounded-lg bg-[#00B900] hover:bg-[#009900] text-white text-xs font-bold shadow-sm whitespace-nowrap shrink-0"
+                                >💬 ส่ง 3 กะเข้า LINE</button>`
 :''}
                         ${
 activeModalTab === 'daily' && !readonly
-?`
-                            <button
-                                type="button"
-                                id="btnSaveModalDailyDutyRoster"
-                                onclick="window.savePeaDutyRosterDailyModal()"
-                                class="px-4 py-2 rounded-lg bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-bold shadow-sm whitespace-nowrap shrink-0"
-                            >
-                                บันทึกตารางเวรวันนี้
-                            </button>
-                        `
+?(modalReturnToMonthly
+?`<button
+                                    type="button"
+                                    id="btnSaveModalDailyDutyRoster"
+                                    onclick="window.savePeaDutyRosterDailyModal(true)"
+                                    class="px-3.5 py-1.5 sm:py-2 rounded-lg bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-bold shadow-sm whitespace-nowrap shrink-0"
+                                >💾 บันทึก & กลับดูทั้งเดือน</button>`
+:`<button
+                                    type="button"
+                                    id="btnSaveModalDailyDutyRoster"
+                                    onclick="window.savePeaDutyRosterDailyModal(false)"
+                                    class="px-3.5 py-1.5 sm:py-2 rounded-lg bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-bold shadow-sm whitespace-nowrap shrink-0"
+                                >บันทึกตารางเวรวันนี้</button>`)
+:''}
+                        ${
+activeModalTab === 'monthly' && !readonly
+?`<button
+                                    type="button"
+                                    onclick="window.__peaDutyEditDayFromMonthly('${escapeHtmlSafe(synced.dateIso)}')"
+                                    class="px-3 py-1.5 sm:py-2 rounded-lg bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-bold shadow-sm whitespace-nowrap shrink-0 pea-duty-tabular"
+                                >✏️ แก้ไขเวรวันนี้ (${escapeHtmlSafe(isoToShortLineDate(synced.dateIso))})</button>`
 :''}
                     </div>
                 </div>
             </div>
         `;
+if(activeModalTab === 'monthly' && modalMonthlyPendingScrollIso){
+const targetIso = modalMonthlyPendingScrollIso;
+modalMonthlyPendingScrollIso = '';
+requestAnimationFrame(()=>{
+try{
+const mobileCard = modal.querySelector(`[data-monthly-card-iso="${targetIso}"]`);
+const desktopRow = modal.querySelector(`[data-monthly-row-iso="${targetIso}"]`);
+const visibleEl =(mobileCard && mobileCard.offsetParent !== null)?mobileCard:((desktopRow && desktopRow.offsetParent !== null)?desktopRow:null);
+if(visibleEl && typeof visibleEl.scrollIntoView === 'function'){
+visibleEl.scrollIntoView({block:'center',behavior:'auto'});
+}
+}catch(e){}
+});
+}
 }
 function stepMonthlyOverview(deltaMonths){
 const[yStr,mStr]= String(modalMonthlyYm || '').split('-');
 const dt = new Date(Date.UTC(Number(yStr)|| 2026,(Number(mStr)|| 12)- 1 + deltaMonths,1));
 modalMonthlyYm = `${dt.getUTCFullYear()}-${String(dt.getUTCMonth()+ 1).padStart(2,'0')}`;
+renderDutyRosterModalContent();
+}
+function setMonthlyOverviewYearMonth(monthVal,yearBeOrCe){
+const mo = Math.min(12,Math.max(1,Number(monthVal)|| 12));
+const rawYr = Number(yearBeOrCe)|| 2569;
+const yrCe = rawYr >= 2400?rawYr - 543:rawYr;
+modalMonthlyYm = `${yrCe}-${String(mo).padStart(2,'0')}`;
+renderDutyRosterModalContent();
+}
+function jumpMonthlyToToday(){
+const synced = getFormSyncedDateAndShift();
+modalEditingDateIso = synced.dateIso;
+modalMonthlyYm = synced.dateIso.slice(0,7);
+modalMonthlyPendingScrollIso = synced.dateIso;
 renderDutyRosterModalContent();
 }
 function bindFormAndStorageWatchers(){
@@ -3155,6 +3541,7 @@ refreshMonthlyModalIfSafe();
 document.addEventListener('change',(ev)=>{
 const target = ev.target;
 if(target && typeof target.closest === 'function' && target.closest('#adminBranchScopeBar')){
+modalAdminBranchOverride = '';
 setTimeout(()=>{
 lastSyncedFormSignature = '';
 renderDutyRosterCard();
@@ -3188,6 +3575,8 @@ window.refreshPeaDutyRoster = renderDutyRosterCard;
 window.selectPeaDutyRosterShift = setFormShiftFromRosterCard;
 window.copyCurrentPeaDutyRosterLine = copyCurrentPeaDutyRosterLine;
 window.sendCurrentPeaDutyRosterToLine = sendCurrentPeaDutyRosterToLine;
+window.copySingleShiftDutyRosterLine = copySingleShiftDutyRosterLine;
+window.sendSingleShiftDutyRosterToLine = sendSingleShiftDutyRosterToLine;
 window.copyAll3ShiftsDutyRosterLine = copyAll3ShiftsDutyRosterLine;
 window.sendAll3ShiftsDutyRosterToLine = sendAll3ShiftsDutyRosterToLine;
 window.getPeaDutyRosterShiftStaffList = getPeaDutyRosterShiftStaffList;
@@ -3199,6 +3588,15 @@ window.openPeaDutyRosterModal = openPeaDutyRosterModal;
 window.closePeaDutyRosterModal = closePeaDutyRosterModal;
 window.switchPeaDutyRosterModalTab = switchPeaDutyRosterModalTab;
 window.savePeaDutyRosterDailyModal = saveModalDailySchedule;
+window.__peaDutyEditDayFromMonthly = openDayEditorFromMonthly;
+window.__peaDutySetAdminBranch = function(val){
+const clean = String(val || '').trim();
+if(clean && clean !== '__ADMIN_ALL__'){
+modalAdminBranchOverride = clean;
+renderDutyRosterCard();
+renderDutyRosterModalContent();
+}
+};
 window.__peaDutyFillWorkerDecode = function(encoded){
 try{
 fillWorkerNameInOutageForm(decodeURIComponent(encoded));
@@ -3219,7 +3617,10 @@ window.__peaDutyUpdateModalPreview = updateModalDailyLivePreview;
 window.__peaDutyHandleFileInput = handleDutyRosterFileSelected;
 window.__peaDutyApplyImport = applyStagedImportToSchedule;
 window.__peaDutyDownloadSampleCsv = downloadSampleDutyRosterCsvFile;
+window.__peaDutyExportMonthCsv = exportMonthlyDutyRosterCsv;
 window.__peaDutyStepMonthly = stepMonthlyOverview;
+window.__peaDutySetMonthlyYm = setMonthlyOverviewYearMonth;
+window.__peaDutyJumpMonthlyToday = jumpMonthlyToToday;
 if(document.readyState === 'loading'){
 document.addEventListener('DOMContentLoaded',initDutyRosterModule);
 }else{
