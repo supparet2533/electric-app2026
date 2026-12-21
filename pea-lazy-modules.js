@@ -2,7 +2,7 @@
 'use strict';
 const pathLower = String(window.location?.pathname || '').toLowerCase();
 if(/(?:outage-map|meter-form|tx-load-form)\.html$/i.test(pathLower))return;
-const ASSET_VER = 'v=318';
+const ASSET_VER = 'v=319';
 const PM_CALENDAR_SCRIPT_URL = `pm-calendar.js?${ASSET_VER}`;
 const GROUP_CALL_SCRIPT_URL = `pea-group-call.js?${ASSET_VER}`;
 const APPS_SCRIPT_STUDIO_URL = `apps-script-sync.js?${ASSET_VER}`;
@@ -116,12 +116,31 @@ if(typeof window.showToast === 'function'){
 window.showToast(msg);
 }
 }
+let lastUserBusyAtMs = 0;
+['keydown','input','touchmove','wheel'].forEach((evName)=>{
+window.addEventListener(evName,()=>{lastUserBusyAtMs = Date.now();},{passive:true});
+});
 function runWhenIdle(fn,timeoutMs){
 if(typeof window.requestIdleCallback === 'function'){
 window.requestIdleCallback(()=> fn(),{timeout:timeoutMs || 2200});
 }else{
 setTimeout(fn,120);
 }
+}
+function runWhenUserQuietIdle(fn,quietMs = 850,timeoutMs = 1500){
+const attempt =()=>{
+if(document.hidden){
+setTimeout(attempt,900);
+return;
+}
+const elapsed = Date.now()- lastUserBusyAtMs;
+if(lastUserBusyAtMs > 0 && elapsed < quietMs){
+setTimeout(attempt,Math.max(180,quietMs - elapsed));
+return;
+}
+runWhenIdle(fn,timeoutMs);
+};
+attempt();
 }
 function loadScriptUrlOnce(scriptUrl){
 if(sharedScriptPromises.has(scriptUrl)){
@@ -1344,14 +1363,14 @@ if(isLoggedIn())scheduleServiceWorkerDeferredCacheWarm();
 return;
 }
 const task = steps[idx++];
-runWhenIdle(()=>{
+runWhenUserQuietIdle(()=>{
 if(!isLoggedIn())return;
 task().finally(()=>{
-setTimeout(runNext,60);
+setTimeout(runNext,180);
 });
-},400);
+},850,1500);
 };
-setTimeout(runNext,60);
+setTimeout(runNext,150);
 }
 function scheduleLoggedInBackgroundHydration(){
 if(!isLoggedIn())return;
@@ -1385,19 +1404,21 @@ if(hasAutoOnlineGc && !isGcLoaded && !isNestedAppSubframe()){
 ensurePeaGroupCallLoaded(false);
 }
 const nestedSubframe = isNestedAppSubframe();
-if(idleHydrationScheduled ||(isPmLoaded &&(isGcLoaded || nestedSubframe)&& isAllIndexScadaHydrated()))return;
+const pmSatisfied = isPmLoaded ||(nestedSubframe && !hasOpenPmUrl && !hasPendingOpenPm);
+if(idleHydrationScheduled ||(pmSatisfied &&(isGcLoaded || nestedSubframe)&& isAllIndexScadaHydrated()))return;
 idleHydrationScheduled = true;
 const startSequentialIdleLoad =()=>{
 if(!isLoggedIn()){
 idleHydrationScheduled = false;
 return;
 }
-runWhenIdle(()=>{
+runWhenUserQuietIdle(()=>{
 if(!isLoggedIn()){
 idleHydrationScheduled = false;
 return;
 }
-const p1 = isPmLoaded?Promise.resolve(true):ensurePmCalendarLoaded(false);
+const subNow = isNestedAppSubframe();
+const p1 =(isPmLoaded ||(subNow && !hasOpenPmUrl && !hasPendingOpenPm))?Promise.resolve(true):ensurePmCalendarLoaded(false);
 p1.finally(()=>{
 if(!isLoggedIn())return;
 if(isGcLoaded || isNestedAppSubframe()){
@@ -1407,17 +1428,17 @@ return;
 }
 setTimeout(()=>{
 if(!isLoggedIn())return;
-runWhenIdle(()=>{
+runWhenUserQuietIdle(()=>{
 ensurePeaGroupCallLoaded(false).finally(()=>{
 hydrateIndexScadaSuiteSequentially();
 if(!hasDeferredScadaSuite)scheduleServiceWorkerDeferredCacheWarm();
 });
-},450);
-},80);
+},850,1500);
+},180);
 });
-},450);
+},850,1500);
 };
-idleHydrationTimer = setTimeout(startSequentialIdleLoad,650);
+idleHydrationTimer = setTimeout(startSequentialIdleLoad,1600);
 }
 function bootPeaLazyModules(){
 const nestedSubframe = isNestedAppSubframe();
@@ -1443,8 +1464,9 @@ if(isLoggedIn())scheduleLoggedInBackgroundHydration();
 },{passive:true});
 const watchTimer = setInterval(()=>{
 syncPlaceholderAdminGasBtn();
+const pmReady = isPmLoaded || nestedSubframe;
 const gcReady = isGcLoaded || nestedSubframe;
-if(isPmLoaded && gcReady && isAllIndexScadaHydrated()){
+if(pmReady && gcReady && isAllIndexScadaHydrated()){
 clearInterval(watchTimer);
 if(idleHydrationTimer){
 clearTimeout(idleHydrationTimer);

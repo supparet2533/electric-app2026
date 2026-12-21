@@ -23,7 +23,7 @@
     <link id="favIconPng" rel="icon" type="image/png" sizes="192x192" href="./icon-main-192.png?v=304">
     <link id="appleTouchIconPng" rel="apple-touch-icon" sizes="192x192" href="./icon-main-maskable-192.png?v=304">
     <link id="webManifestLink" rel="manifest" href="./manifest-main.json?v=304">
-    <link rel="stylesheet" href="./pea-tailwind.css?v=318">
+    <link rel="stylesheet" href="./pea-tailwind.css?v=319">
     <link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Prompt:wght@300;400;500;600;700&display=swap" media="print" onload="this.media='all'">
     <noscript><link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Prompt:wght@300;400;500;600;700&display=swap"></noscript>
 
@@ -634,7 +634,7 @@
                         <h2 class="text-sm sm:text-base font-bold text-slate-800">📜 ประวัติ (รายงานเหตุ)</h2>
                         <div class="flex gap-1.5 items-center"><input type="date" id="exportDateTab1" onchange="loadFaultHistory()" class="text-[11px] px-2 py-1.5"><button type="button" onclick="exportData('fault')" class="bg-emerald-600 hover:bg-emerald-700 text-white px-2.5 py-1.5 rounded-lg text-xs font-semibold shadow-sm">📊 ส่งออก Excel</button></div>
                     </div>
-                    <input type="text" id="searchFaultInput" oninput="loadFaultHistory()" placeholder="🔍 ค้นหา (วงจร, สถานี, ระบบ, ผู้แจ้ง ฯลฯ)..." class="w-full text-xs px-3 py-2 bg-white">
+                    <input type="text" id="searchFaultInput" oninput="debouncedLoadFaultHistory()" placeholder="🔍 ค้นหา (วงจร, สถานี, ระบบ, ผู้แจ้ง ฯลฯ)..." class="w-full text-xs px-3 py-2 bg-white">
                     <div id="historyListFault" class="space-y-3 max-h-80 overflow-y-auto"><p class="text-sm text-slate-500 text-center py-4">ยังไม่มีประวัติการบันทึก</p></div>
                 </div>
             </div>
@@ -759,7 +759,7 @@
                         <div class="flex gap-1.5 items-center"><input type="date" id="exportDateTab2" onchange="loadOutageHistory()" class="text-[11px] px-2 py-1.5"><button type="button" onclick="exportData('outage')" class="bg-emerald-600 hover:bg-emerald-700 text-white px-2.5 py-1.5 rounded-lg text-xs font-semibold shadow-sm">📊 ส่งออก Excel</button></div>
                     </div>
                     <div class="grid grid-cols-2 gap-2">
-                        <input type="text" id="searchOutageInput" oninput="loadOutageHistory()" placeholder="🔍 ค้นหา (อาการ, บริเวณ, ที่อยู่...)" class="w-full text-xs px-3 py-2 bg-white">
+                        <input type="text" id="searchOutageInput" oninput="debouncedLoadOutageHistory()" placeholder="🔍 ค้นหา (อาการ, บริเวณ, ที่อยู่...)" class="w-full text-xs px-3 py-2 bg-white">
                         <select id="filterPrioritySelect" onchange="loadOutageHistory()" class="w-full text-xs px-2.5 py-2 bg-white font-semibold text-slate-700"><option value="all">🎯 ความเร่งด่วน: ทั้งหมด</option><option value="critical">🔴 วิกฤต/อันตรายมาก</option><option value="urgent">🟡 เร่งด่วน</option><option value="normal">🟢 ปกติ</option></select>
                     </div>
                     <div id="historyListOutage" class="space-y-3 max-h-80 overflow-y-auto"><p class="text-sm text-slate-500 text-center py-4">ยังไม่มีประวัติการบันทึก</p></div>
@@ -934,7 +934,7 @@
             <div class="px-4 py-3 bg-gradient-to-r from-rose-600 to-red-700 text-white flex justify-between items-center"><h3 class="font-bold text-sm">💳 ฐานข้อมูล CA ค้างจ่าย (12 หลัก)</h3><button type="button" onclick="closeCaManageModal()" class="text-xl font-bold">&times;</button></div>
             <div class="p-3 bg-white border-b space-y-2">
                 <div class="flex gap-2"><input type="text" id="newCaInput" placeholder="วางเลข CA 12 หลัก (หลายชุดได้)..." onkeydown="if(event.key==='Enter' && !event.isComposing){ event.preventDefault(); addCaNumber(); }" class="flex-1 px-3 py-2 text-sm font-mono bg-white"><button type="button" onclick="addCaNumber()" class="bg-rose-600 text-white px-4 py-2 rounded-lg text-sm font-semibold">เพิ่ม</button></div>
-                <input type="text" id="searchCaInput" oninput="renderCaModalList()" placeholder="🔍 ค้นหาเลข CA..." class="w-full px-3 py-1.5 text-xs font-mono bg-slate-50">
+                <input type="text" id="searchCaInput" oninput="debouncedRenderCaModalList()" placeholder="🔍 ค้นหาเลข CA..." class="w-full px-3 py-1.5 text-xs font-mono bg-slate-50">
             </div>
             <div class="p-3 flex-1 overflow-y-auto space-y-1.5 bg-slate-50" id="caListContainer"></div>
             <div class="p-3 border-t bg-white flex justify-between items-center"><button type="button" onclick="clearAllCaNumbers()" class="text-xs text-rose-600 hover:underline font-semibold">🗑️ ล้างทั้งหมด</button><button type="button" onclick="closeCaManageModal()" class="px-4 py-1.5 text-xs font-semibold bg-slate-100 text-slate-700 rounded-lg">ปิดหน้าต่าง</button></div>
@@ -962,15 +962,15 @@
     <!-- 📦 โหลด MQTT & Sortable แบบไม่บล็อกหน้าจอ พร้อม IndexedDB Engine และโมดูลหลัก (สำหรับหน้าหลัก index.html) -->
     <script async src="https://cdn.jsdelivr.net/npm/mqtt@5.3.4/dist/mqtt.min.js" onload="window.postMessage({type:'PEA_MQTT_KEY_SYNC',sender:'pea_async_mqtt_ready'},window.location.origin||'*');window.dispatchEvent(new Event('online'));" onerror="var s=document.createElement('script');s.async=true;s.src='https://unpkg.com/mqtt@5.3.4/dist/mqtt.min.js';s.onload=function(){window.postMessage({type:'PEA_MQTT_KEY_SYNC',sender:'pea_async_mqtt_ready'},window.location.origin||'*');window.dispatchEvent(new Event('online'));};document.head.appendChild(s);"></script>
     <script async src="https://cdn.jsdelivr.net/npm/sortablejs@1.15.6/Sortable.min.js" onload="if(window.__peaInitSortable)window.__peaInitSortable();" onerror="var s=document.createElement('script');s.async=true;s.src='https://unpkg.com/sortablejs@1.15.6/Sortable.min.js';s.onload=function(){if(window.__peaInitSortable)window.__peaInitSortable();};document.head.appendChild(s);"></script>
-    <script src="pea-config.js?v=318"></script>
-    <script src="pea-idb-store.js?v=318"></script>
-    <script src="shared-core.js?v=318"></script>
-    <script src="main-app.js?v=318"></script>
-    <script src="pea-lazy-modules.js?v=318"></script>
-    <script src="pm-push.js?v=318"></script>
-    <script src="pea-v282-enhancements.js?v=318"></script>
-    <script src="pea-ai-cartoon-scene.js?v=318"></script>
-    <script src="pea-live-voice-loader.js?v=318"></script>
+    <script src="pea-config.js?v=319"></script>
+    <script src="pea-idb-store.js?v=319"></script>
+    <script src="shared-core.js?v=319"></script>
+    <script src="main-app.js?v=319"></script>
+    <script src="pea-lazy-modules.js?v=319"></script>
+    <script src="pm-push.js?v=319"></script>
+    <script src="pea-v282-enhancements.js?v=319"></script>
+    <script src="pea-ai-cartoon-scene.js?v=319"></script>
+    <script src="pea-live-voice-loader.js?v=319"></script>
 
     <!-- 🛡️ ระบบเฟดปิดหน้าเปิดตัวสายฟ้าสีทองอัตโนมัติ + ป้องกันลูกกลิ้งเมาส์เพี้ยน + ลงทะเบียน SW -->
     <script>

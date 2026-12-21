@@ -1,6 +1,6 @@
 (function(root){
 'use strict';
-const SYSTEM_VERSION = 'v318';
+const SYSTEM_VERSION = 'v319';
 const FALLBACK_CLOUD_API_URL =
 'https://script.google.com/macros/s/AKfycbzLEIlMtJ2u9U8XsSCAbta_Df2mmhzlNN-O2ZKrxH4RiN8-DTyw8bIIn2PCzl9eokpI/exec';
 const DEFAULT_MQTT_BROKERS = Object.freeze([

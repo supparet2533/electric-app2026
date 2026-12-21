@@ -43,10 +43,11 @@
     <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
     <link rel="preconnect" href="https://mt0.google.com" crossorigin>
     <link rel="preconnect" href="https://mt1.google.com" crossorigin>
-    <link rel="stylesheet" href="./pea-tailwind.css?v=318">
+    <link rel="stylesheet" href="./pea-tailwind.css?v=319">
     <link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Prompt:wght@300;400;500;600;700;800&display=swap" media="print" onload="this.media='all'">
     <noscript><link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Prompt:wght@300;400;500;600;700;800&display=swap"></noscript>
-    <link rel="stylesheet" href="https://cdn.jsdelivr.net/npm/leaflet@1.9.4/dist/leaflet.css" onerror="this.onerror=null;this.href='https://unpkg.com/leaflet@1.9.4/dist/leaflet.css';">
+    <link rel="stylesheet" href="https://cdn.jsdelivr.net/npm/leaflet@1.9.4/dist/leaflet.css" media="print" onload="this.media='all'" onerror="this.onerror=null;this.media='all';this.href='https://unpkg.com/leaflet@1.9.4/dist/leaflet.css';">
+    <noscript><link rel="stylesheet" href="https://cdn.jsdelivr.net/npm/leaflet@1.9.4/dist/leaflet.css"></noscript>
     <style>
         body { font-family: 'Prompt', sans-serif; background: #0f172a; color: #1e293b; min-height: 100vh; min-height: 100dvh; overflow-x: clip; touch-action: manipulation; }
         #outageRadarMap { min-height: 360px; height: 54vh; height: 54dvh; }
@@ -152,8 +153,8 @@
         หมายเหตุ: เวลาจ่ายไฟอาจเร็วหรือช้ากว่ากำหนดขึ้นอยู่กับสภาพหน้างานและความปลอดภัยของระบบไฟฟ้า
     </footer>
 
-    <script src="pea-config.js?v=304"></script>
-    <script src="pea-idb-store.js?v=304"></script>
+    <script src="pea-config.js?v=319"></script>
+    <script src="pea-idb-store.js?v=319"></script>
     <script>
         // รองรับทั้ง Server Proxy (/api/public-radar) และการดึงตรงจาก Google Apps Script (สำหรับ GitHub Pages / Static Host / LINE In-App Browser)
         const PUBLIC_RADAR_PROXY_URL = './api/public-radar';

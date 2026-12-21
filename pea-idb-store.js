@@ -1294,6 +1294,23 @@ return;
 }
 if(hydratingOffloadedKeys.has(key)&&(valStr === '[]' || valStr === '{}' || valStr === ''))return;
 if((key === 'elec_auto_backup_snapshot' || key === 'elec_app_auto_backup_snapshot')&& hydratingOffloadedKeys.size > 0)return;
+if(
+!isSandboxProtectedPinKey &&
+isDbReady &&
+hydratedKeys.has(key)&&
+!hydratingOffloadedKeys.has(key)&&
+!pendingPreReadyOps.has(key)&&
+!dirtyWriteQueue.has(key)&&
+!inFlightJobMap.has(key)&&
+ramCache.has(key)&&
+ramCache.get(key)=== valStr &&
+!(key === 'overdue_ca_list' &&(ramCache.has('elec_ca_overdue_list')|| physGet('elec_ca_overdue_list')!== null))
+){
+const curPhysExact = physGet(key);
+if(curPhysExact === valStr || isOffloadMarker(curPhysExact)){
+return;
+}
+}
 if(corePreloaded && !isRunningCoreChain && !isBypassingSandboxWrite && !isSandboxProtectedPinKey){
 isRunningCoreChain = true;
 try{

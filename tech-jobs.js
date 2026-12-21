@@ -1832,12 +1832,18 @@ const cappedOutages = Core.capJobsListPreservePending
 const cappedFaults = Core.capJobsListPreservePending
 ?Core.capJobsListPreservePending(faults,true,closedMap,MAX_TECH_JOBS_CAP)
 :faults.sort((a,b)=> getJobCreatedTimeMs(b)- getJobCreatedTimeMs(a)).slice(0,MAX_TECH_JOBS_CAP);
-localStorage.setItem('elecReportsComplete_all',JSON.stringify(cappedOutages));
-localStorage.setItem('fault_reports_all',JSON.stringify(cappedFaults));
+const prevOutStr = localStorage.getItem('elecReportsComplete_all')|| '[]';
+const prevFltStr = localStorage.getItem('fault_reports_all')|| '[]';
+const nextOutStr = JSON.stringify(cappedOutages);
+const nextFltStr = JSON.stringify(cappedFaults);
+if(nextOutStr !== prevOutStr)localStorage.setItem('elecReportsComplete_all',nextOutStr);
+if(nextFltStr !== prevFltStr)localStorage.setItem('fault_reports_all',nextFltStr);
 Core.cleanReopenedAndCancelledJobsInStorage();
 normalizeJobGpsAndReportText('elecReportsComplete_all',false);
 normalizeJobGpsAndReportText('fault_reports_all',true);
 verifyActiveJobNavWatchStillValid();
+return(localStorage.getItem('elecReportsComplete_all')|| '[]')!== prevOutStr ||
+(localStorage.getItem('fault_reports_all')|| '[]')!== prevFltStr;
 }
 function computeLocalPinsSignature(){
 return[
@@ -2082,8 +2088,34 @@ if(!isSilent)Core.forceCloudRead();
 isSyncingNow = true;
 const myEpoch = authSessionEpoch;
 try{
+const preSyncStorageSig =[
+localStorage.getItem('elecReportsComplete_all')|| '',
+localStorage.getItem('fault_reports_all')|| '',
+localStorage.getItem('elec_closed_jobs_registry')|| '',
+localStorage.getItem('elec_deleted_jobs_registry')|| '',
+localStorage.getItem('elec_cancelled_job_nav_map')|| '',
+localStorage.getItem('elec_pea_material_catalog_v1')|| ''
+].join('\x1f');
+let data = null;
+if(isSilent && window.parent && window.parent !== window.self){
+try{
+const pSnap = window.parent.__peaSharedCloudJobsSnapshot;
+const cleanReqBase = String(reqUrl || '').split('?')[0];
+if(
+pSnap &&
+pSnap.data &&
+Array.isArray(pSnap.data.jobs)&&
+(Date.now()- Number(pSnap.ts || 0)< 16000)&&
+pSnap.cleanUrl === cleanReqBase &&
+String(pSnap.scopeGrp || '')=== String(targetGrp || '')
+){
+data = pSnap.data;
+}
+}catch(e){}
+}
+if(!data){
 let res = await fetch(reqUrl,{cache:'no-store'});
-let data = await res.json();
+data = await res.json();
 if(myEpoch !== authSessionEpoch || localStorage.getItem('elec_app_logged_in')!== 'true')return false;
 const routeSig = handleCloudNodeRoutingSignals(data,targetGrp);
 if(routeSig === 'unauthorized' || routeSig === 'busy')return false;
@@ -2093,10 +2125,17 @@ res = await fetch(reqUrl,{cache:'no-store'});
 data = await res.json();
 if(handleCloudNodeRoutingSignals(data,targetGrp)!== 'ok')return false;
 }
+}else if(myEpoch !== authSessionEpoch || localStorage.getItem('elec_app_logged_in')!== 'true'){
+return false;
+}
 lastCloudSyncDoneAtMs = Date.now();
 if(Array.isArray(data?.users)&& data.users.length > 0){
-localStorage.setItem('elec_user_accounts',JSON.stringify(data.users.map(parseAccountRecord)));
+const prevUsersStr = localStorage.getItem('elec_user_accounts')|| '';
+const nextUsersStr = JSON.stringify(data.users.map(parseAccountRecord));
+if(nextUsersStr !== prevUsersStr){
+localStorage.setItem('elec_user_accounts',nextUsersStr);
 updateRoleNavigationUI();
+}
 }
 if(Array.isArray(data?.jobs)){
 cachedCloudJobs = data.jobs;
@@ -2228,12 +2267,23 @@ localStorage.setItem('elec_deleted_equip_audit_logs',JSON.stringify(Array.from(l
 window.__mergeCloudEquipRegistry(locEntry);
 }
 }
-mergeCloudJobsToLocal(data.jobs,!data.partialWorkerFailure);
+const jobsMutated = mergeCloudJobsToLocal(data.jobs,!data.partialWorkerFailure);
+const postSyncStorageSig =[
+localStorage.getItem('elecReportsComplete_all')|| '',
+localStorage.getItem('fault_reports_all')|| '',
+localStorage.getItem('elec_closed_jobs_registry')|| '',
+localStorage.getItem('elec_deleted_jobs_registry')|| '',
+localStorage.getItem('elec_cancelled_job_nav_map')|| '',
+localStorage.getItem('elec_pea_material_catalog_v1')|| ''
+].join('\x1f');
+const hasRenderedJobCardsOnce = Boolean(document.getElementById('jobCardsContainer')?.children?.length);
+if(!isSilent || jobsMutated || postSyncStorageSig !== preSyncStorageSig || !hasRenderedJobCardsOnce){
 checkNewIncomingPendingJobs();
 renderJobCards();
+setTimeout(upgradeRepairJobsShortLinks,400);
+}
 updateEquipNavFloatingBanner();
 updateTechOnlineCountUI();
-setTimeout(upgradeRepairJobsShortLinks,400);
 if(statusEl){
 const tNow = new Date().toLocaleTimeString('th-TH',{hour:'2-digit',minute:'2-digit'});
 statusEl.textContent = `🟢 ซิงค์ข้อมูลล่าสุดเรียบร้อย (${tNow} น.)`;
@@ -4114,7 +4164,7 @@ modal.innerHTML = `
 
                     <div class="flex flex-wrap items-center justify-between gap-2">
                         <div class="flex-1 min-w-[180px]">
-                            <input type="text" id="matCatFilterInput" oninput="renderMaterialCatalogList()" aria-label="ค้นหารหัสพัสดุในคลัง" placeholder="🔍 ค้นหารหัสพัสดุ หรือ ชื่ออุปกรณ์ในคลัง..." class="w-full px-3 py-1.5 text-xs bg-white border border-slate-300 rounded-xl">
+                            <input type="text" id="matCatFilterInput" oninput="debouncedRenderMaterialCatalogList()" aria-label="ค้นหารหัสพัสดุในคลัง" placeholder="🔍 ค้นหารหัสพัสดุ หรือ ชื่ออุปกรณ์ในคลัง..." class="w-full px-3 py-1.5 text-xs bg-white border border-slate-300 rounded-xl">
                         </div>
                         <div class="flex items-center gap-1.5">
                             <span id="matCatTotalCountBadge" class="text-[11px] font-bold text-slate-700 bg-white border border-slate-200 px-2.5 py-1 rounded-xl">0 รายการ</span>
@@ -4414,7 +4464,7 @@ modal.innerHTML = `
                         </select>
                     </div>
 
-                    <input type="text" id="matSumKeywordInput" oninput="refreshMaterialSummaryView()" aria-label="ค้นหารหัสพัสดุในหน้าสรุป" placeholder="🔍 ค้นหารหัสพัสดุ, ชื่ออุปกรณ์, เลขงาน หรือชื่อช่าง..." class="w-full px-3 py-1.5 text-xs bg-white border border-slate-200 rounded-xl">
+                    <input type="text" id="matSumKeywordInput" oninput="debouncedRefreshMaterialSummaryView()" aria-label="ค้นหารหัสพัสดุในหน้าสรุป" placeholder="🔍 ค้นหารหัสพัสดุ, ชื่ออุปกรณ์, เลขงาน หรือชื่อช่าง..." class="w-full px-3 py-1.5 text-xs bg-white border border-slate-200 rounded-xl">
 
                     <div class="grid grid-cols-3 gap-2 text-center">
                         <div class="p-2.5 bg-white border border-indigo-200 rounded-xl shadow-sm">
@@ -6057,6 +6107,18 @@ const cleanType = jobType === 'fault'?'fault':'outage';
 switchJobTabFromOmnibox(cleanType);
 if(rawKey)openInspectModal(rawKey,cleanType);
 }
+function createTechSearchDebouncer(inputId,fn,delayMs = 120){
+let timerId = null;
+return function(){
+if(timerId){clearTimeout(timerId);timerId = null;}
+const val = String(document.getElementById(inputId)?.value || '');
+if(!val.trim()){fn();return;}
+timerId = setTimeout(()=>{timerId = null;fn();},delayMs);
+};
+}
+const debouncedRenderJobCards = createTechSearchDebouncer('searchJobKeyword',()=> renderJobCards(),120);
+const debouncedRenderMaterialCatalogList = createTechSearchDebouncer('matCatFilterInput',()=> renderMaterialCatalogList(),120);
+const debouncedRefreshMaterialSummaryView = createTechSearchDebouncer('matSumKeywordInput',()=> refreshMaterialSummaryView(),120);
 Object.assign(window,{
 switchJobTab:switchJobTabFromOmnibox,
 openInspectModalByRawKey,
@@ -6067,6 +6129,9 @@ removeCustomMaterialKitUI,
 toggleInspectRosterNameChip,
 refreshShiftHandoverAlertBanner,
 acknowledgeShiftHandoverFromTechBar,
+debouncedRenderJobCards,
+debouncedRenderMaterialCatalogList,
+debouncedRefreshMaterialSummaryView,
 __peaTechJobsTestHooks:{
 detectRepeatOutageHotspot,
 formatJobSlaElapsedInfo,

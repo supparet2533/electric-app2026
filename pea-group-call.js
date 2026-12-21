@@ -659,7 +659,16 @@ window.parent.openPeaGroupCallModal();
 }catch(e){}
 };
 window.openPeaGroupCallModal = delegateOpenToParent;
-const syncSubframeGroupCallButtons = function(){
+const isSubframeVisiblyHidden = function(){
+if(document.hidden)return true;
+try{
+const fe = window.frameElement;
+if(fe && fe.closest && fe.closest('.hidden'))return true;
+}catch(e){}
+return false;
+};
+const syncSubframeGroupCallButtons = function(forceRun){
+if(!forceRun && isSubframeVisiblyHidden())return;
 const scadaBar = document.getElementById('scadaControlToolbar');
 const rightGroup = scadaBar?scadaBar.querySelector('.flex.items-center.gap-1\\.5.flex-wrap:last-child'):null;
 if(rightGroup && !document.getElementById('btnScadaToolbarGroupCall')){
@@ -676,8 +685,11 @@ parentState = window.parent?window.parent.__peaGroupCallState:null;
 applyTriggerButtonVisual(document.getElementById('peaGroupCallTechBtn'),false,parentState);
 applyTriggerButtonVisual(document.getElementById('btnScadaToolbarGroupCall'),true,parentState);
 };
-syncSubframeGroupCallButtons();
+syncSubframeGroupCallButtons(true);
 setInterval(syncSubframeGroupCallButtons,1000);
+document.addEventListener('visibilitychange',function(){
+if(!document.hidden)syncSubframeGroupCallButtons(true);
+});
 return;
 }
 const MQTT_BROKERS =

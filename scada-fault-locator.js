@@ -3625,7 +3625,15 @@ if(!injectPage2ToolbarLocatorUI()){
 const obs = new MutationObserver(()=>{hookLeafletInstance();hookRoleChangeCleanup();if(injectPage2ToolbarLocatorUI())obs.disconnect();});
 obs.observe(document.getElementById('techMainApp'),{childList:true,subtree:true});
 }
-setInterval(()=>{hookLeafletInstance();hookRoleChangeCleanup();syncAuthScopeState();},2500);
+const runFaultWatchTick =(forceRun = false)=>{
+if(!forceRun){
+if(document.hidden)return;
+try{if(window.frameElement?.closest?.('.hidden'))return;}catch(e){}
+}
+hookLeafletInstance();hookRoleChangeCleanup();syncAuthScopeState();
+};
+setInterval(()=> runFaultWatchTick(false),2500);
+document.addEventListener('visibilitychange',()=>{if(!document.hidden)runFaultWatchTick(true);});
 if(lastKnownLoggedState)checkPendingFaultPacket();
 }
 }

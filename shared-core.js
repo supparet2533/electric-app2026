@@ -475,6 +475,24 @@ st.textContent = `
 document.head.appendChild(st);
 }
 injectCoreModalZIndexFixes();
+const zeroStaleJsonCache = new Map();
+function readJsonCached(key,fallbackVal = null){
+const raw = rawStorageGet(key);
+if(raw === null || raw === undefined || raw === '')return fallbackVal;
+const hit = zeroStaleJsonCache.get(key);
+if(hit && hit.raw === raw)return hit.parsed;
+try{
+const parsed = JSON.parse(raw);
+if(zeroStaleJsonCache.size >= 64){
+const firstK = zeroStaleJsonCache.keys().next().value;
+if(firstK !== undefined)zeroStaleJsonCache.delete(firstK);
+}
+zeroStaleJsonCache.set(key,{raw,parsed});
+return parsed;
+}catch(e){
+return fallbackVal;
+}
+}
 function rawStorageGet(key){
 return nativeGetItem.call(localStorage,key);
 }
@@ -1741,9 +1759,19 @@ return !(rMs > 0 && rMs >= t);
 entries.sort((a,b)=> parseThaiOrIsoDateMs(b[1]?.updatedAt)- parseThaiOrIsoDateMs(a[1]?.updatedAt));
 return Object.fromEntries(entries.slice(0,MAX_CLOSED_REGISTRY_ENTRIES));
 }
+let closedRegMemo ={rawA:null,rawB:null,minBucket:-1,pruned:{}};
 function getClosedJobsRegistry(){
-try{return pruneClosedRegistryMap({...JSON.parse(rawStorageGet('elec_closed_jobs_registry')|| '{}'),...JSON.parse(rawStorageGet('elec_closed_reports_map')|| '{}')});}
-catch(e){return{};}
+try{
+const rawA = rawStorageGet('elec_closed_jobs_registry')|| '{}';
+const rawB = rawStorageGet('elec_closed_reports_map')|| '{}';
+const minBucket = Math.floor(Date.now()/ 60000);
+if(rawA === closedRegMemo.rawA && rawB === closedRegMemo.rawB && minBucket === closedRegMemo.minBucket){
+return{...closedRegMemo.pruned};
+}
+const pruned = pruneClosedRegistryMap({...JSON.parse(rawA),...JSON.parse(rawB)});
+closedRegMemo ={rawA,rawB,minBucket,pruned};
+return{...pruned};
+}catch(e){return{};}
 }
 function syncClosedRegistryObject(mapObj){
 if(!mapObj || typeof mapObj !== 'object')return;
@@ -1767,8 +1795,18 @@ updatedAt:new Date().toISOString()
 };
 syncClosedRegistryObject(reg);
 }
+let deletedRegMemo ={raw:null,minBucket:-1,pruned:{}};
 function getDeletedJobsRegistry(){
-try{return pruneDeletedJobsMap(JSON.parse(rawStorageGet('elec_deleted_jobs_registry')|| '{}'));}catch(e){return{};}
+try{
+const raw = rawStorageGet('elec_deleted_jobs_registry')|| '{}';
+const minBucket = Math.floor(Date.now()/ 60000);
+if(raw === deletedRegMemo.raw && minBucket === deletedRegMemo.minBucket){
+return{...deletedRegMemo.pruned};
+}
+const pruned = pruneDeletedJobsMap(JSON.parse(raw));
+deletedRegMemo ={raw,minBucket,pruned};
+return{...pruned};
+}catch(e){return{};}
 }
 function recordDeletedJobToRegistry(jobKey){
 if(!jobKey)return;
@@ -4502,7 +4540,7 @@ else if(typeof window.handleTechLogout === 'function')window.handleTechLogout(tr
 window.PeaCore ={
 REGISTRY_LOC_KEY,JOB_RESET_META_PREFIX,MAX_JOBS_PER_TYPE,
 isEmbeddedIframe,simSandbox,ramIndex,
-rawStorageGet,rawStorageSet,refreshRamPinsIndex,refreshRamDelPinsIndex,
+rawStorageGet,rawStorageSet,readJsonCached,refreshRamPinsIndex,refreshRamDelPinsIndex,
 unlockCloudWrite,isCloudWriteUnlocked,enqueueCloudWrite:enqueueSharedCloudWrite,
 forceCloudRead,invalidateSheetCaches,onRealtimeChange,notifyStorageUpdated,
 createTrailingAsyncQueue,enterSimSandbox,exitSimSandbox,

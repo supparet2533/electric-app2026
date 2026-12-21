@@ -10746,7 +10746,8 @@ if(isUserCurrentlyLoggedIn())refreshPmAllViews();
 }
 let lastKnownLoginState = isUserCurrentlyLoggedIn();
 let lastKnownScopeKey = isPmAdminGlobalScope()?'__ALL__':getActivePmGroup();
-setInterval(()=>{
+const syncPmAuthScopeTick =(forceRun = false)=>{
+if(!forceRun && document.hidden && isUserCurrentlyLoggedIn()=== lastKnownLoginState)return;
 ensureSwitchTechTabWrapped();
 const nowLogged = isUserCurrentlyLoggedIn();
 const nowScopeKey = isPmAdminGlobalScope()?'__ALL__':getActivePmGroup();
@@ -10763,11 +10764,12 @@ updateGroupAiKeyButtonsUI();
 if(nowLogged){rememberActiveAuthForLoggedOutAlerts();syncPmPlansFromLocationsMap();refreshPmAllViews();}
 else{closePmPlanFormModal();closePmCalendarModal();closePmPhotoLightbox();closePmLineShareReadyModal();closePmLineSummaryModal();closePmPublicAnnounceModal();closePmAiKeyModal();closePmLiveRadarStatusModal();document.getElementById('pmFallbackPromptModal')?.classList.add('hidden');const alBtn = document.getElementById('pmAlertModalCalOrLoginBtn');if(alBtn)alBtn.textContent = '🔐 ล็อกอินเพื่อจัดการ';updatePmHeaderBadgesAndStrip();}
 }
-},1200);
+};
+setInterval(()=> syncPmAuthScopeTick(false),1200);
 setTimeout(async()=>{ensureSwitchTechTabWrapped();rememberActiveAuthForLoggedOutAlerts();if(!isUserCurrentlyLoggedIn())await pullPmPlansWhileLoggedOut();else syncPmPlansFromLocationsMap();if(isUserCurrentlyLoggedIn())refreshPmAllViews();checkAndTriggerScheduledPmAlerts(false);},1400);
 setInterval(checkExactScheduleClockTick,15000);
 setInterval(()=>{rememberActiveAuthForLoggedOutAlerts();if(!document.hidden && isUserCurrentlyLoggedIn()){syncPmPlansFromLocationsMap();updatePmHeaderBadgesAndStrip();}},10000);
-document.addEventListener('visibilitychange',triggerWakeScheduleCheck);
+document.addEventListener('visibilitychange',()=>{if(!document.hidden)syncPmAuthScopeTick(true);triggerWakeScheduleCheck();});
 window.addEventListener('focus',triggerWakeScheduleCheck);
 }
 window.__peaPmCalendarTestHooks ={

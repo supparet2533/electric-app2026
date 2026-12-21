@@ -4552,7 +4552,24 @@ if(!mapContainer.classList.contains('hide-pin-tooltips'))refreshScadaTooltipPosi
 },60);
 });
 leafletMap.on('moveend',()=>{scheduleLodViewportSync();maybeRefreshViewportLinesOnPan();});
-leafletMap.on('mousemove',(e)=> renderLiveDrawCrossoverPreview(e.latlng));
+let liveDrawMoveRaf = 0;
+let pendingLiveDrawCursorLL = null;
+leafletMap.on('mousemove',(e)=>{
+if(!scadaSettings.drawActive || !scadaSettings.fromPinId){
+if(hasActiveJumperPreviewLayers){
+hasActiveJumperPreviewLayers = false;
+jumperPreviewLayer?.clearLayers();
+}
+return;
+}
+pendingLiveDrawCursorLL = e.latlng;
+if(!liveDrawMoveRaf){
+liveDrawMoveRaf = requestAnimationFrame(()=>{
+liveDrawMoveRaf = 0;
+renderLiveDrawCrossoverPreview(pendingLiveDrawCursorLL);
+});
+}
+});
 leafletMap.on('click',(e)=> handleMapClickForScada(e));
 leafletMap.on('popupopen',(e)=>{
 if(isAnyEditModeActive()){
@@ -6619,8 +6636,12 @@ L.polyline([[src.lat,src.lon],...scadaSettings.tempWaypoints],{pane:'scadaPrevie
 scadaSettings.tempWaypoints.forEach(wp => L.circleMarker(wp,{pane:'scadaPreviewPane',radius:4,color:'#fff',weight:1.5,fillColor:'#f59e0b',fillOpacity:1,interactive:false}).addTo(drawPreviewLayer));
 }
 }
+let hasActiveJumperPreviewLayers = false;
 function renderLiveDrawCrossoverPreview(cursorLL){
+if(hasActiveJumperPreviewLayers){
 jumperPreviewLayer?.clearLayers();
+hasActiveJumperPreviewLayers = false;
+}
 if(!leafletMap || !jumperPreviewLayer || !scadaSettings.drawActive || !scadaSettings.fromPinId || !scadaSettings.autoJumper || !cachedUnderPolylinesPx.length)return;
 const src = labeledPlaces.find(p => p?.id === scadaSettings.fromPinId);if(!src)return;
 const pathLL =[L.latLng(src.lat,src.lon),...scadaSettings.tempWaypoints.map(w => L.latLng(w[0],w[1])),...(cursorLL?[cursorLL]:[])];
@@ -6631,6 +6652,7 @@ pj.bridges.forEach(arc =>{
 const ll = arc.map(pt =>{const u = leafletMap.unproject(L.point(pt.x,pt.y),z);return[u.lat,u.lng];});
 L.polyline(ll,{pane:'scadaPreviewPane',color:'#0f172a',weight:scadaSettings.lineWeight + 3.8,opacity:0.9,interactive:false}).addTo(jumperPreviewLayer);
 L.polyline(ll,{pane:'scadaPreviewPane',color:scadaSettings.activeColor,weight:scadaSettings.lineWeight + 0.8,opacity:1,interactive:false}).addTo(jumperPreviewLayer);
+hasActiveJumperPreviewLayers = true;
 });
 }
 function toggleScadaDrawMode(forceState,anchorPinIdOpt = null){

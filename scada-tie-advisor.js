@@ -197,7 +197,8 @@ lotoMap.delete(p.id);
 };
 try{
 const rawStr = Core?.rawStorageGet?Core.rawStorageGet(STORAGE_KEY_LABELS):localStorage.getItem(STORAGE_KEY_LABELS);
-collectFromList(JSON.parse(rawStr || '[]'));
+const parsedPins =(Core?.readJsonCached?Core.readJsonCached(STORAGE_KEY_LABELS,[]):null)??JSON.parse(rawStr || '[]');
+collectFromList(parsedPins);
 }catch(e){}
 try{
 const deferredPins = Core?.simSandbox?.deferredCloudLocReg?.electricEquipmentPins;
@@ -205,21 +206,40 @@ if(Array.isArray(deferredPins))collectFromList(deferredPins);
 }catch(e){}
 return lotoMap;
 }
+let cachedLotoSigState ={rawStr:undefined,deferredRef:undefined,sig:''};
 function buildLiveLotoSignature(lotoMapOpt = null){
-const mp = lotoMapOpt || getLiveCommittedLotoMap();
+if(!lotoMapOpt){
+const Core = window.PeaCore;
+const curRaw = Core?.rawStorageGet?Core.rawStorageGet(STORAGE_KEY_LABELS):localStorage.getItem(STORAGE_KEY_LABELS);
+const curDef = Core?.simSandbox?.deferredCloudLocReg?.electricEquipmentPins;
+if(curRaw === cachedLotoSigState.rawStr && curDef === cachedLotoSigState.deferredRef){
+return cachedLotoSigState.sig;
+}
+const mp = getLiveCommittedLotoMap();
+const sig =(!mp || mp.size === 0)
+?''
+:Array.from(mp.entries()).sort((a,b)=> a[0].localeCompare(b[0])).map(([id,m])=> `${id}:${m.loto}:${m.lotoBy}`).join('|');
+cachedLotoSigState ={rawStr:curRaw,deferredRef:curDef,sig};
+return sig;
+}
+const mp = lotoMapOpt;
 if(!mp || mp.size === 0)return '';
 return Array.from(mp.entries())
 .sort((a,b)=> a[0].localeCompare(b[0]))
 .map(([id,m])=> `${id}:${m.loto}:${m.lotoBy}`)
 .join('|');
 }
+let cachedTxLoadMemo ={rawTx:undefined,scopeKey:'',map:null};
 function loadTxLoadMapByBranchAndPeaNo(){
-const map = new Map();
 try{
 const Core = window.PeaCore;
-const rawTx = Core?.rawStorageGet?Core.rawStorageGet(TX_STORAGE_KEY):localStorage.getItem(TX_STORAGE_KEY);
-const list = JSON.parse(rawTx || '[]');
+const rawTx =(Core?.rawStorageGet?Core.rawStorageGet(TX_STORAGE_KEY):localStorage.getItem(TX_STORAGE_KEY))|| '[]';
 const scopeKey = getCurrentScopeKey();
+if(cachedTxLoadMemo.map && cachedTxLoadMemo.rawTx === rawTx && cachedTxLoadMemo.scopeKey === scopeKey){
+return cachedTxLoadMemo.map;
+}
+const map = new Map();
+const list =(Core?.readJsonCached?Core.readJsonCached(TX_STORAGE_KEY,[]):null)??JSON.parse(rawTx);
 (Array.isArray(list)?list:[]).forEach((r)=>{
 if(!r || r.deleted || !r.peaNo)return;
 const rGrp = normGrpRaw(r.ownerGroup)|| 'กฟส.บึง';
@@ -229,8 +249,9 @@ const scopedKey = `${rGrp}::${cleanPea}`;
 if(!map.has(scopedKey))map.set(scopedKey,r);
 if(!map.has(cleanPea))map.set(cleanPea,r);
 });
-}catch(e){}
+cachedTxLoadMemo ={rawTx,scopeKey,map};
 return map;
+}catch(e){return new Map();}
 }
 function copyTextWithBtnFeedback(text,toastMsg,btnEl = null){
 const done =()=>{
@@ -2522,7 +2543,12 @@ if(injectTieAdvisorToolbarUI())obs.disconnect();
 });
 obs.observe(document.getElementById('techMainApp'),{childList:true,subtree:true});
 }
-setInterval(()=>{
+const isTieFrameHidden =()=>{
+if(document.hidden)return true;
+try{return Boolean(window.frameElement?.closest?.('.hidden'));}catch(e){return false;}
+};
+const runTieAdvisorWatchTick =(forceRun = false)=>{
+if(!forceRun && isTieFrameHidden())return;
 hookLeafletMap();
 hookFaultPanelAccordion();
 hookRoleChangeCleanup();
@@ -2538,7 +2564,9 @@ if(!isLogged && panelOpen)toggleScadaTieAdvisorPanel(false);
 if(isLogged && panelOpen)populateTieTargetDropdowns();
 }
 lastActiveScopeKey = curScope;
-},2000);
+};
+setInterval(()=> runTieAdvisorWatchTick(false),2000);
+document.addEventListener('visibilitychange',()=>{if(!document.hidden)runTieAdvisorWatchTick(true);});
 }
 if(document.readyState === 'loading')window.addEventListener('DOMContentLoaded',initTieAdvisorModule);
 else initTieAdvisorModule();

@@ -1277,7 +1277,7 @@ modal.innerHTML = `
                             </select>
                         </div>
                         <div class="flex gap-1.5 items-center">
-                            <input type="text" id="searchUserAccountInput" oninput="renderUserAccountList()" placeholder="🔍 ค้นหารหัสพนักงาน, ชื่อช่าง, หรือกลุ่ม..." class="flex-1 px-3 py-1.5 border border-slate-300 rounded-lg text-xs bg-white focus:outline-none">
+                            <input type="text" id="searchUserAccountInput" oninput="debouncedRenderUserAccountList()" placeholder="🔍 ค้นหารหัสพนักงาน, ชื่อช่าง, หรือกลุ่ม..." class="flex-1 px-3 py-1.5 border border-slate-300 rounded-lg text-xs bg-white focus:outline-none">
                             <button type="button" onclick="toggleCollapseAllUserGroups()" class="shrink-0 bg-white hover:bg-slate-50 text-slate-600 border border-slate-300 px-2.5 py-1.5 rounded-lg text-[11px] font-bold transition">📂 ย่อ/ขยาย</button>
                         </div>
                     </div>
@@ -4083,11 +4083,18 @@ bar.className = 'p-2.5 mb-3 bg-amber-50 border-2 border-amber-400 rounded-xl fle
 bar.innerHTML = `<span class="truncate">📝 กำลังแก้ไขรายการเดิม (${escapeHtmlStr(labelText)})</span><button type="button" onclick="${tabNum === 1?'resetFaultForm()':'resetOutageForm()'}" class="shrink-0 bg-amber-600 hover:bg-amber-700 text-white px-2.5 py-1 rounded-lg text-[11px] font-extrabold">❌ ยกเลิกแก้ไข</button>`;
 targetForm.insertAdjacentElement('beforebegin',bar);
 }
+let faultDraftTimer = null;
+let outageDraftTimer = null;
 function saveFaultDraft(){
+if(faultDraftTimer){clearTimeout(faultDraftTimer);faultDraftTimer = null;}
 const fields =['timeInput','systemSelect','circuitSelect','stationValue','causeSelect','countSelect','tlSelect','phaseSelect','currA','currB','currC','currG','distanceInput','zoneInput','tambonSelect','weatherSelect','presentCurrInput','deviceInput','disconnectDeviceInput','powerUpToDeviceInput','powerUpTimeInput','reporterInput','gpsInput'];
 const draft ={};
 fields.forEach(k =>{draft[k]= document.getElementById(k)?.value || '';});
 localStorage.setItem(DRAFT_KEY_TAB1,JSON.stringify(draft));
+}
+function scheduleFaultDraftSave(){
+if(faultDraftTimer)clearTimeout(faultDraftTimer);
+faultDraftTimer = setTimeout(()=>{faultDraftTimer = null;saveFaultDraft();},250);
 }
 function restoreFaultDraft(){
 const saved = Core.rawStorageGet(DRAFT_KEY_TAB1);
@@ -4106,9 +4113,18 @@ if(d.gpsInput)updateMapPreviewTab1(extractCoordsFromInput(d.gpsInput));
 }catch(e){}
 }
 function saveOutageDraft(){
+if(outageDraftTimer){clearTimeout(outageDraftTimer);outageDraftTimer = null;}
 const draft ={_meterMeta:lastPastedCustomerMeta};
 ['reportDate','jobNo','shift','issueType','workerName','area','address','phone','gps'].forEach(k =>{draft[k]= document.getElementById(k)?.value || '';});
 localStorage.setItem(DRAFT_KEY_TAB2,JSON.stringify(draft));
+}
+function scheduleOutageDraftSave(){
+if(outageDraftTimer)clearTimeout(outageDraftTimer);
+outageDraftTimer = setTimeout(()=>{outageDraftTimer = null;saveOutageDraft();},250);
+}
+function flushPendingFormDrafts(){
+if(faultDraftTimer)saveFaultDraft();
+if(outageDraftTimer)saveOutageDraft();
 }
 function restoreOutageDraft(){
 const saved = Core.rawStorageGet(DRAFT_KEY_TAB2);
@@ -6091,7 +6107,7 @@ if(!guardNotViewer())return;
 let modal = document.getElementById('stripWordsModal');
 if(!modal){
 modal = document.createElement('div');modal.id = 'stripWordsModal';modal.className = 'fixed inset-0 bg-slate-900/55 hidden z-[1260] flex items-center justify-center p-4 backdrop-blur-sm';
-modal.innerHTML = `<div class="bg-white rounded-2xl shadow-2xl w-full max-w-md overflow-hidden flex flex-col max-h-[90vh]"><div class="px-4 py-3 bg-gradient-to-r from-blue-600 to-indigo-700 text-white flex justify-between items-center"><h3 class="font-bold text-sm">✂️ ตั้งค่าตัดข้อความออกอัตโนมัติ</h3><button type="button" onclick="closeStripWordsModal()" class="text-xl font-bold">&times;</button></div><div class="p-3.5 bg-white border-b space-y-2 text-xs"><label class="flex items-center gap-2"><input type="checkbox" id="ruleStripCustName" onchange="onChangeStripRule('stripCustomerName',this.checked)"><span>ตัด "ชื่อผู้ใช้ไฟฟ้า" และชื่อคนออก</span></label><label class="flex items-center gap-2"><input type="checkbox" id="ruleStripPhone" onchange="onChangeStripRule('stripPhoneTextAndNum',this.checked)"><span>ตัดเบอร์โทรออก</span></label><label class="flex items-center gap-2"><input type="checkbox" id="ruleStripStandaloneNum" onchange="onChangeStripRule('stripStandaloneNumbers',this.checked)"><span>ตัดตัวเลขลอยๆ ที่ไม่เกี่ยวข้องออก</span></label><label class="flex items-center gap-2 text-rose-700"><input type="checkbox" id="ruleStripAllDigits" onchange="onChangeStripRule('stripAllDigits',this.checked)"><span>ตัดตัวเลข 0-9 ทั้งหมด</span></label><div class="flex gap-2 pt-1"><input type="text" id="newStripWordInput" placeholder="พิมพ์คำที่ต้องการตัดออก..." onkeypress="if(event.key==='Enter')addStripWordItem()" class="flex-1 px-3 py-1.5 border rounded-lg"><button type="button" onclick="addStripWordItem()" class="bg-blue-600 text-white px-3 py-1.5 rounded-lg font-bold">เพิ่มคำ</button></div><div class="flex justify-between items-center pt-1"><label class="flex items-center gap-1.5 text-[11px]"><input type="checkbox" id="stripWholeLineToggle" onchange="toggleStripWholeLineMode(this.checked)"><span>ตัดทั้งบรรทัดเมื่อพบคำ</span></label><input type="text" id="searchStripWordInput" oninput="renderStripWordsList()" placeholder="🔍 ค้นหาคำ..." class="w-28 px-2 py-1 border rounded text-[11px]"></div></div><div id="stripWordsListContainer" class="p-3 flex-1 overflow-y-auto space-y-1.5 bg-slate-50"></div><div class="p-3 border-t bg-white flex justify-between"><button type="button" onclick="clearAllStripWords()" class="text-xs text-rose-600 font-semibold">🗑️ ล้างคำทั้งหมด</button><button type="button" onclick="closeStripWordsModal()" class="px-4 py-1.5 text-xs font-bold bg-slate-100 rounded-lg">ปิดหน้าต่าง</button></div></div>`;
+modal.innerHTML = `<div class="bg-white rounded-2xl shadow-2xl w-full max-w-md overflow-hidden flex flex-col max-h-[90vh]"><div class="px-4 py-3 bg-gradient-to-r from-blue-600 to-indigo-700 text-white flex justify-between items-center"><h3 class="font-bold text-sm">✂️ ตั้งค่าตัดข้อความออกอัตโนมัติ</h3><button type="button" onclick="closeStripWordsModal()" class="text-xl font-bold">&times;</button></div><div class="p-3.5 bg-white border-b space-y-2 text-xs"><label class="flex items-center gap-2"><input type="checkbox" id="ruleStripCustName" onchange="onChangeStripRule('stripCustomerName',this.checked)"><span>ตัด "ชื่อผู้ใช้ไฟฟ้า" และชื่อคนออก</span></label><label class="flex items-center gap-2"><input type="checkbox" id="ruleStripPhone" onchange="onChangeStripRule('stripPhoneTextAndNum',this.checked)"><span>ตัดเบอร์โทรออก</span></label><label class="flex items-center gap-2"><input type="checkbox" id="ruleStripStandaloneNum" onchange="onChangeStripRule('stripStandaloneNumbers',this.checked)"><span>ตัดตัวเลขลอยๆ ที่ไม่เกี่ยวข้องออก</span></label><label class="flex items-center gap-2 text-rose-700"><input type="checkbox" id="ruleStripAllDigits" onchange="onChangeStripRule('stripAllDigits',this.checked)"><span>ตัดตัวเลข 0-9 ทั้งหมด</span></label><div class="flex gap-2 pt-1"><input type="text" id="newStripWordInput" placeholder="พิมพ์คำที่ต้องการตัดออก..." onkeypress="if(event.key==='Enter')addStripWordItem()" class="flex-1 px-3 py-1.5 border rounded-lg"><button type="button" onclick="addStripWordItem()" class="bg-blue-600 text-white px-3 py-1.5 rounded-lg font-bold">เพิ่มคำ</button></div><div class="flex justify-between items-center pt-1"><label class="flex items-center gap-1.5 text-[11px]"><input type="checkbox" id="stripWholeLineToggle" onchange="toggleStripWholeLineMode(this.checked)"><span>ตัดทั้งบรรทัดเมื่อพบคำ</span></label><input type="text" id="searchStripWordInput" oninput="debouncedRenderStripWordsList()" placeholder="🔍 ค้นหาคำ..." class="w-28 px-2 py-1 border rounded text-[11px]"></div></div><div id="stripWordsListContainer" class="p-3 flex-1 overflow-y-auto space-y-1.5 bg-slate-50"></div><div class="p-3 border-t bg-white flex justify-between"><button type="button" onclick="clearAllStripWords()" class="text-xs text-rose-600 font-semibold">🗑️ ล้างคำทั้งหมด</button><button type="button" onclick="closeStripWordsModal()" class="px-4 py-1.5 text-xs font-bold bg-slate-100 rounded-lg">ปิดหน้าต่าง</button></div></div>`;
 document.body.appendChild(modal);
 }
 document.getElementById('stripWholeLineToggle').checked = Core.rawStorageGet(STRIP_LINE_MODE_KEY)=== 'true';
@@ -6118,23 +6134,27 @@ function getCachedNavRenderData(){
 const outRaw = Core.rawStorageGet('elecReportsComplete_all')|| '[]';
 if(outRaw !== navRenderCache.outRaw){
 navRenderCache.outRaw = outRaw;
+navRenderCache.outRawLen = outRaw.length;
 try{navRenderCache.outList = JSON.parse(outRaw)||[];}catch(e){navRenderCache.outList =[];}
 navRenderCache.outMap = new Map(navRenderCache.outList.filter(Boolean).map(o =>[o.dateTimeSaved,o]));
 }
 const fltRaw = Core.rawStorageGet('fault_reports_all')|| '[]';
 if(fltRaw !== navRenderCache.fltRaw){
 navRenderCache.fltRaw = fltRaw;
+navRenderCache.fltRawLen = fltRaw.length;
 try{navRenderCache.fltList = JSON.parse(fltRaw)||[];}catch(e){navRenderCache.fltList =[];}
 navRenderCache.fltMap = new Map(navRenderCache.fltList.filter(Boolean).map(f =>[f.timestamp,f]));
 }
 const closedRaw = `${Core.rawStorageGet('elec_closed_jobs_registry')|| '{}'}|${Core.rawStorageGet('elec_closed_reports_map')|| ''}`;
 if(closedRaw !== navRenderCache.closedRaw){
 navRenderCache.closedRaw = closedRaw;
+navRenderCache.closedRawLen = closedRaw.length;
 navRenderCache.closedObj = getClosedJobsRegistry();
 }
 const locRaw = Core.rawStorageGet('elec_tech_locations_map')|| '{}';
 if(locRaw !== navRenderCache.locRaw){
 navRenderCache.locRaw = locRaw;
+navRenderCache.locRawLen = locRaw.length;
 try{navRenderCache.locObj = JSON.parse(locRaw)||{};}catch(e){navRenderCache.locObj ={};}
 }
 const eqNavRaw = Core.rawStorageGet('elec_active_equip_nav_map_v2')|| '{}';
@@ -6741,6 +6761,12 @@ if(Array.isArray(data?.users)&& data.users.length > 0){
 applyUsersFromServerResponse(data.users);
 }
 if(!Array.isArray(data?.jobs))return;
+window.__peaSharedCloudJobsSnapshot ={
+cleanUrl:String(apiUrl || '').split('?')[0],
+scopeGrp:isAdmin?adminSelGrp:(normGrp(getCurrentUserGroup()|| 'กฟส.บึง')|| 'กฟส.บึง'),
+ts:Date.now(),
+data
+};
 cachedCloudJobs = data.jobs;
 cachedCloudJobsByScope.set(scopeKey,data.jobs);
 const locEntry = data.jobs.find(j => j.jobType === 'tech_loc');
@@ -7520,6 +7546,20 @@ localStorage.setItem('elec_labeled_places_list',JSON.stringify(pins));
 syncScadaPinsIntoAutocomplete();closeScadaCadImportModal();document.getElementById('scadaCadRawTextInput').value = '';
 await syncJobsWithFieldPage(null,myGrp);showToast(`✅ นำเข้าผัง SCADA สำเร็จ (ใหม่ ${added}, อัปเดต ${updated})`);
 }
+function createSearchInputDebouncer(inputId,renderFn,delayMs = 120){
+let tId = null;
+return function(){
+if(tId){clearTimeout(tId);tId = null;}
+const v = String(document.getElementById(inputId)?.value || '');
+if(!v.trim()){renderFn();return;}
+tId = setTimeout(()=>{tId = null;renderFn();},delayMs);
+};
+}
+const debouncedLoadFaultHistory = createSearchInputDebouncer('searchFaultInput',()=> loadFaultHistory(),120);
+const debouncedLoadOutageHistory = createSearchInputDebouncer('searchOutageInput',()=> loadOutageHistory(),120);
+const debouncedRenderCaModalList = createSearchInputDebouncer('searchCaInput',()=> renderCaModalList(),120);
+const debouncedRenderUserAccountList = createSearchInputDebouncer('searchUserAccountInput',()=> renderUserAccountList(),120);
+const debouncedRenderStripWordsList = createSearchInputDebouncer('searchStripWordInput',()=> renderStripWordsList(),120);
 Object.assign(window,{
 handleLogin,handleLogout,triggerAutoLogout,checkLoginStatus,verifyActiveSessionRole,onAdminBranchScopeChange,
 openLeftWebBrowser,closeLeftWebBrowser,navigateLeftBrowser,reloadLeftBrowser,pasteClipboardToLeftBrowser,
@@ -7543,7 +7583,8 @@ openBackupModal,closeBackupModal,exportBackupJson,importBackupJson,restoreFromAu
 quickCloseJobFromMainHistory,stopEquipNavFromMainPage,renderNavEtaBadgesInMainHistory,syncJobsWithFieldPage,pullFieldReportsFromCloud,
 openScadaCadImportModal,closeScadaCadImportModal,processScadaCadBatchImport,applyScadaSwitchGpsToTab1,
 updateMapPreview,updateMapPreviewTab1,openPeaGpsMapPicker,closePeaGpsMapPicker,
-fetchPlaceNameFromCoords,handleAreaAutoFill,checkActiveAreaOutageClusterInTab2,saveFaultDraft,saveOutageDraft,
+fetchPlaceNameFromCoords,handleAreaAutoFill,checkActiveAreaOutageClusterInTab2,saveFaultDraft,saveOutageDraft,scheduleFaultDraftSave,scheduleOutageDraftSave,flushPendingFormDrafts,
+debouncedLoadFaultHistory,debouncedLoadOutageHistory,debouncedRenderCaModalList,debouncedRenderUserAccountList,debouncedRenderStripWordsList,
 refreshUserGroupSelectOptions,injectAdminBranchScopeBar,openLineAppWithFallback,checkAndRenderFormScadaWarnings,
 __peaMainGpsPickerTestHooks:{
 formatPickedGpsUrl,
@@ -7641,11 +7682,24 @@ const savedMult = Core.rawStorageGet('fuse_multiplier');
 if(savedMult && document.getElementById('multiplier-input'))document.getElementById('multiplier-input').value = savedMult;
 const pasteEl = document.getElementById('rawCustomerPasteInput');
 if(pasteEl)pasteEl.addEventListener('input',function(){this.style.height = 'auto';this.style.height = Math.max(76,this.scrollHeight)+ 'px';processCustomerPasteData(this.value);});
+window.addEventListener('pagehide',flushPendingFormDrafts);
+window.addEventListener('beforeunload',flushPendingFormDrafts);
+document.addEventListener('visibilitychange',()=>{if(document.hidden)flushPendingFormDrafts();});
+let addrResizeRaf = 0;
 const addrEl = document.getElementById('address');
 if(addrEl)addrEl.addEventListener('input',function(){
 const r = extractAndRemoveGoogleMapLinks(this.value);
 if(r.extractedUrl){const g = document.getElementById('gps');g.value = r.extractedUrl;g.dispatchEvent(new Event('input',{bubbles:true}));this.value = r.cleanedText.trim();}
-checkCaOverdueEnhanced(false);this.style.height = 'auto';this.style.height = this.scrollHeight + 'px';saveOutageDraft();
+checkCaOverdueEnhanced(false);
+if(!addrResizeRaf){
+const targetEl = this;
+addrResizeRaf = requestAnimationFrame(()=>{
+addrResizeRaf = 0;
+targetEl.style.height = 'auto';
+targetEl.style.height = targetEl.scrollHeight + 'px';
+});
+}
+scheduleOutageDraftSave();
 });
 let gT2 = null,gT1 = null;
 document.getElementById('area')?.addEventListener('input',()=> checkActiveAreaOutageClusterInTab2());
@@ -7655,11 +7709,11 @@ document.getElementById('gps')?.addEventListener('input',function(){checkRepeatO
 document.getElementById('gpsInput')?.addEventListener('input',function(){clearTimeout(gT1);const v = this.value.trim();if(!v)return updateMapPreviewTab1(null);gT1 = setTimeout(async()=> updateMapPreviewTab1(extractCoordsFromInput(v)|| await resolveGoogleShortLinkUniversal(v)),500);});
 ['deviceInput','disconnectDeviceInput','powerUpToDeviceInput'].forEach(id => document.getElementById(id)?.addEventListener('input',checkAndRenderFormScadaWarnings));
 document.getElementById('timeInput')?.addEventListener('input',e =>{if(e.isTrusted)isTimeManuallyEdited = true;});
-document.getElementById('reportDate')?.addEventListener('input',e =>{if(e.isTrusted){isManualShiftOverride = true;isManualJobNoOverride = false;localStorage.setItem(LAST_SHIFT_STATE_KEY,getRealTimeShiftAndDate().shiftStateId);autoFillJobNo(true);saveOutageDraft();}});
-document.getElementById('shift')?.addEventListener('input',e =>{if(e.isTrusted){isManualShiftOverride = true;isManualJobNoOverride = false;localStorage.setItem(LAST_SHIFT_STATE_KEY,getRealTimeShiftAndDate().shiftStateId);autoFillJobNo(true);saveOutageDraft();}});
-document.getElementById('jobNo')?.addEventListener('input',e =>{if(e.isTrusted){isManualJobNoOverride = Boolean(String(e.target.value || '').trim());if(e.target.value)localStorage.removeItem(RESET_LOCK_KEY);saveOutageDraft();}});
-document.getElementById('sortable-tab1')?.addEventListener('input',saveFaultDraft);
-document.getElementById('sortable-tab2')?.addEventListener('input',saveOutageDraft);
+document.getElementById('reportDate')?.addEventListener('input',e =>{if(e.isTrusted){isManualShiftOverride = true;isManualJobNoOverride = false;localStorage.setItem(LAST_SHIFT_STATE_KEY,getRealTimeShiftAndDate().shiftStateId);autoFillJobNo(true);scheduleOutageDraftSave();}});
+document.getElementById('shift')?.addEventListener('input',e =>{if(e.isTrusted){isManualShiftOverride = true;isManualJobNoOverride = false;localStorage.setItem(LAST_SHIFT_STATE_KEY,getRealTimeShiftAndDate().shiftStateId);autoFillJobNo(true);scheduleOutageDraftSave();}});
+document.getElementById('jobNo')?.addEventListener('input',e =>{if(e.isTrusted){isManualJobNoOverride = Boolean(String(e.target.value || '').trim());if(e.target.value)localStorage.removeItem(RESET_LOCK_KEY);scheduleOutageDraftSave();}});
+document.getElementById('sortable-tab1')?.addEventListener('input',scheduleFaultDraftSave);
+document.getElementById('sortable-tab2')?.addEventListener('input',scheduleOutageDraftSave);
 ['searchOutageInput','filterPrioritySelect','exportDateTab2'].forEach(id =>{
 const el = document.getElementById(id);
 el?.addEventListener('input',()=>{mainOutageVisibleLimit = 100;});
