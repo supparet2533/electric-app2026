@@ -686,7 +686,11 @@ applyTriggerButtonVisual(document.getElementById('peaGroupCallTechBtn'),false,pa
 applyTriggerButtonVisual(document.getElementById('btnScadaToolbarGroupCall'),true,parentState);
 };
 syncSubframeGroupCallButtons(true);
-setInterval(syncSubframeGroupCallButtons,1000);
+setInterval(function(){
+if(document.hidden)return;
+try{if(window.frameElement && window.frameElement.closest && window.frameElement.closest('.hidden'))return;}catch(e){}
+syncSubframeGroupCallButtons();
+},1000);
 document.addEventListener('visibilitychange',function(){
 if(!document.hidden)syncSubframeGroupCallButtons(true);
 });

@@ -1295,18 +1295,27 @@ _keepAuditLogs:true,
 updatedAt:nowIso
 }
 });
-let res = await fetch(sheetUrl,{
+function safetyFetchWithTimeout(url,opts ={},timeoutMs = 22000){
+if(window.PeaCore && typeof window.PeaCore.fetchWithTimeout === 'function'){
+return window.PeaCore.fetchWithTimeout(url,opts,timeoutMs);
+}
+if(typeof AbortController === 'undefined' || opts?.signal)return fetch(url,opts);
+const ctrl = new AbortController();
+const timer = setTimeout(()=> ctrl.abort(new Error(`SafetyFetchTimeout:${timeoutMs}ms`)),timeoutMs);
+return fetch(url,Object.assign({},opts,{signal:ctrl.signal})).finally(()=> clearTimeout(timer));
+}
+let res = await safetyFetchWithTimeout(sheetUrl,{
 method:'POST',
 headers:{'Content-Type':'text/plain;charset=utf-8'},
 body:bodyStr
-});
+},22000);
 let json = await res.json().catch(()=> null);
 if(json && json.wrongNode && json.targetApiUrl){
-res = await fetch(String(json.targetApiUrl).trim(),{
+res = await safetyFetchWithTimeout(String(json.targetApiUrl).trim(),{
 method:'POST',
 headers:{'Content-Type':'text/plain;charset=utf-8'},
 body:bodyStr
-});
+},22000);
 json = await res.json().catch(()=> null);
 }
 if(isConfirmedGasShardSuccess(res,json)){
@@ -2004,7 +2013,7 @@ return pair;
 };
 let expandedPlaceQuery = extractPlaceNameFromMapsUrlPure(shortUrl);
 try{
-const apiRes = await fetch(`./api/resolve-map-url?url=${encodeURIComponent(shortUrl)}`);
+const apiRes = await safetyFetchWithTimeout(`./api/resolve-map-url?url=${encodeURIComponent(shortUrl)}`,{},7000);
 if(apiRes.ok){
 const apiJson = await apiRes.json().catch(()=> null);
 if(apiJson){
@@ -2038,11 +2047,11 @@ if(pair)return saveCacheAndReturn(pair);
 const activeGroup = getCurrentBranchGroupSafe();
 const reqGroup = activeGroup === '__ADMIN_ALL__'?'กฟส.บึง':activeGroup;
 try{
-const pRes = await fetch('./api/public-radar',{
+const pRes = await safetyFetchWithTimeout('./api/public-radar',{
 method:'POST',
 headers:{'Content-Type':'text/plain;charset=utf-8'},
 body:JSON.stringify({action:'resolveShortUrl',group:reqGroup,url:shortUrl})
-});
+},8000);
 if(pRes.ok){
 const pJson = await pRes.json().catch(()=> null);
 if(pJson){
@@ -2061,12 +2070,12 @@ expandedPlaceQuery = extractPlaceNameFromMapsUrlPure(pJson.resolvedUrl || pJson.
 try{
 const gasUrl = typeof resolveSafetyCloudApiUrl === 'function'?resolveSafetyCloudApiUrl(reqGroup):'';
 if(gasUrl){
-const gRes = await fetch(gasUrl,{
+const gRes = await safetyFetchWithTimeout(gasUrl,{
 method:'POST',
 redirect:'follow',
 headers:{'Content-Type':'text/plain;charset=utf-8'},
 body:JSON.stringify({action:'resolveShortUrl',group:reqGroup,url:shortUrl})
-});
+},9000);
 if(gRes.ok){
 const gJson = await gRes.json().catch(()=> null);
 if(gJson){
@@ -2084,7 +2093,7 @@ expandedPlaceQuery = extractPlaceNameFromMapsUrlPure(gJson.resolvedUrl || gJson.
 }
 }catch(e){}
 try{
-const uRes = await fetch(`https://unshorten.me/json/${encodeURIComponent(shortUrl)}`);
+const uRes = await safetyFetchWithTimeout(`https://unshorten.me/json/${encodeURIComponent(shortUrl)}`,{},7000);
 if(uRes.ok){
 const uJson = await uRes.json().catch(()=> null);
 const resolvedUrl = uJson?.resolved_url || '';
@@ -2099,8 +2108,10 @@ expandedPlaceQuery = extractPlaceNameFromMapsUrlPure(resolvedUrl);
 }catch(e){}
 if(expandedPlaceQuery){
 try{
-const nRes = await fetch(
-`https://nominatim.openstreetmap.org/search?format=json&limit=1&countrycodes=th&accept-language=th&q=${encodeURIComponent(expandedPlaceQuery)}`
+const nRes = await safetyFetchWithTimeout(
+`https://nominatim.openstreetmap.org/search?format=json&limit=1&countrycodes=th&accept-language=th&q=${encodeURIComponent(expandedPlaceQuery)}`,
+{},
+7000
 );
 if(nRes.ok){
 const nArr = await nRes.json().catch(()=>[]);

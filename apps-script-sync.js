@@ -900,9 +900,18 @@ try{
 localStorage.setItem(LAST_MASTER_SHEET_STORAGE_KEY,clean);
 }catch(e){}
 }
+function gasSyncFetchWithTimeout(url,opts ={},timeoutMs = 25000){
+if(window.PeaCore && typeof window.PeaCore.fetchWithTimeout === 'function'){
+return window.PeaCore.fetchWithTimeout(url,opts,timeoutMs);
+}
+if(typeof AbortController === 'undefined' || opts?.signal)return fetch(url,opts);
+const ctrl = new AbortController();
+const timer = setTimeout(()=> ctrl.abort(new Error(`GasSyncTimeout:${timeoutMs}ms`)),timeoutMs);
+return fetch(url,Object.assign({},opts,{signal:ctrl.signal})).finally(()=> clearTimeout(timer));
+}
 async function loadAppletFirebaseConfig(){
 try{
-const res = await fetch('./firebase-applet-config.json',{cache:'no-store'});
+const res = await gasSyncFetchWithTimeout('./firebase-applet-config.json',{cache:'no-store'},6000);
 if(res.ok){
 const cfg = await res.json();
 if(cfg && cfg.apiKey && cfg.authDomain && cfg.projectId){
@@ -1146,7 +1155,7 @@ if(retryDelaysMs[attempt]> 0){
 await new Promise((r)=> setTimeout(r,retryDelaysMs[attempt]));
 }
 try{
-resp = await fetch(url,fetchOpts);
+resp = await gasSyncFetchWithTimeout(url,fetchOpts,25000);
 lastNetErr = null;
 break;
 }catch(netErr){
@@ -2193,7 +2202,12 @@ if(cachedAccessToken)handleGoogleOAuthLogout();
 }
 }
 });
-setInterval(syncAdminGasHeaderButtonVisibility,2500);
+setInterval(()=>{
+if(!document.hidden)syncAdminGasHeaderButtonVisibility();
+},2500);
+document.addEventListener('visibilitychange',()=>{
+if(!document.hidden)syncAdminGasHeaderButtonVisibility();
+});
 }
 Object.assign(exportedApi,{
 openModal:openAppsScriptStudioModal,

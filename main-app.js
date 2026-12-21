@@ -1,6 +1,26 @@
 (function(){
 'use strict';
 const Core = window.PeaCore;
+function readMainJsonCached(key,fallbackVal,readonly = false,raw = false){
+if(Core && typeof Core.readJsonCached === 'function'){
+return Core.readJsonCached(key,fallbackVal,{readonly:Boolean(readonly),raw:Boolean(raw)});
+}
+try{
+const str = raw && Core?.rawStorageGet?Core.rawStorageGet(key):localStorage.getItem(key);
+return str?JSON.parse(str):fallbackVal;
+}catch(e){
+return fallbackVal;
+}
+}
+function mainFetchWithTimeout(url,opts ={},timeoutMs = 22000){
+if(Core && typeof Core.fetchWithTimeout === 'function'){
+return Core.fetchWithTimeout(url,opts,timeoutMs);
+}
+if(typeof AbortController === 'undefined' || opts?.signal)return fetch(url,opts);
+const ctrl = new AbortController();
+const timer = setTimeout(()=> ctrl.abort(new Error(`MainFetchTimeout:${timeoutMs}ms`)),timeoutMs);
+return fetch(url,Object.assign({},opts,{signal:ctrl.signal})).finally(()=> clearTimeout(timer));
+}
 const MAX_MAIN_JOBS_CAP = Number(Core?.MAX_JOBS_PER_TYPE)|| 500;
 const NEAR_CAP_ALERT_THRESHOLD = 450;
 const MONTHLY_BANNER_DISMISS_PREFIX = 'elec_monthly_reset_dismiss_';
@@ -300,7 +320,7 @@ return Array.from(arr,b => chars[b % chars.length]).join('');
 }
 function ensureMainOutageItemMeterKey(dateTimeSaved){
 if(!dateTimeSaved)return null;
-const list = JSON.parse(Core.rawStorageGet('elecReportsComplete_all')|| '[]');
+const list = readMainJsonCached('elecReportsComplete_all',[],false,true);
 const idx = list.findIndex(h => h?.dateTimeSaved === dateTimeSaved);
 if(idx === -1)return null;
 const item = list[idx];
@@ -316,7 +336,7 @@ const cleanJob ={...item,jobType:'outage',ownerGroup:ownerGrp};
 delete cleanJob.pendingInitialUpload;
 const apiUrl = typeof window.getApiUrlForGroup === 'function'?window.getApiUrlForGroup(ownerGrp):getActiveCloudApiUrl();
 if(apiUrl){
-fetch(apiUrl,{
+mainFetchWithTimeout(apiUrl,{
 method:'POST',
 headers:{'Content-Type':'text/plain;charset=utf-8'},
 body:JSON.stringify({
@@ -824,7 +844,7 @@ isFetchingUsersFromCloud = true;
 try{
 if(!silent || forceFetch)Core.forceCloudRead();
 const masterUrl = typeof window.getMasterCloudApiUrl === 'function'?window.getMasterCloudApiUrl():getActiveCloudApiUrl(true);
-const res = await fetch(masterUrl +(masterUrl.includes('?')?'&':'?')+ 'action=getUsers&group=&t=' + Date.now(),{method:'GET',cache:'no-store'});
+const res = await mainFetchWithTimeout(masterUrl +(masterUrl.includes('?')?'&':'?')+ 'action=getUsers&group=&t=' + Date.now(),{method:'GET',cache:'no-store'},20000);
 const data = await res.json();
 if(data?.groupNodes)Core.updateGroupNodesCache?.(data.groupNodes);
 const appliedUsers = Boolean(data?.status === 'ok' && applyUsersFromServerResponse(data.users));
@@ -857,13 +877,12 @@ role:`${u.role || 'user'}::${u.sessionToken || ''}::${(u.displayName || '').repl
 }));
 const routingMeta = window.PeaNodeBalancer?.buildSaveUsersRoutingPayload?.()||{};
 const masterUrl = typeof window.getMasterCloudApiUrl === 'function'?window.getMasterCloudApiUrl():getActiveCloudApiUrl(true);
-const res = await fetch(masterUrl,{
+const res = await mainFetchWithTimeout(masterUrl,{
 method:'POST',
 headers:{'Content-Type':'text/plain;charset=utf-8'},
 body:JSON.stringify({action:'saveUsers',users:payloadUsers,...routingMeta})
-});
+},25000);
 const data = await res.json();
-isSavingUsersToCloud = false;
 lastCloudSaveTimestamp = Date.now();
 if(data?.status === 'ok'){
 if(data.groupNodes)Core.updateGroupNodesCache?.(data.groupNodes);
@@ -873,8 +892,9 @@ if(statusEl)statusEl.textContent = '🟢 บันทึกบัญชีสำ
 return true;
 }
 }catch(err){
-isSavingUsersToCloud = false;
 if(statusEl)statusEl.textContent = '⚠️ เกิดข้อผิดพลาดในการส่งข้อมูลขึ้น Google Sheets';
+}finally{
+isSavingUsersToCloud = false;
 }
 return false;
 }
@@ -1089,7 +1109,7 @@ const nowIso = new Date().toISOString();
 const sep = activeLogoutEndpoint.includes('?')?'&':'?';
 const targetUrl = `${activeLogoutEndpoint}${sep}group=${encodeURIComponent(logoutGrp)}&role=${encodeURIComponent(wasRole)}&authUser=${encodeURIComponent(curUser)}&authToken=${encodeURIComponent(wasToken)}`;
 Core.unlockCloudWrite(15000);
-fetch(targetUrl,{
+mainFetchWithTimeout(targetUrl,{
 method:'POST',
 keepalive:true,
 headers:{'Content-Type':'text/plain;charset=utf-8'},
@@ -2058,7 +2078,7 @@ weatherSelect.disabled = true;
 statusEl.innerHTML = `<span class="animate-pulse">⏳ กำลังวัดปริมาณน้ำฝนจริง (${escapeHtmlStr(label)})...</span>`;
 }
 try{
-const res = await fetch(`https://api.open-meteo.com/v1/forecast?latitude=${coord.lat}&longitude=${coord.lon}&current=precipitation,rain,showers,weather_code,cloud_cover,wind_gusts_10m&timezone=Asia%2FBangkok`);
+const res = await mainFetchWithTimeout(`https://api.open-meteo.com/v1/forecast?latitude=${coord.lat}&longitude=${coord.lon}&current=precipitation,rain,showers,weather_code,cloud_cover,wind_gusts_10m&timezone=Asia%2FBangkok`,{},10000);
 if(!res.ok)throw new Error('Weather API');
 const cur =(await res.json())?.current ||{};
 const wmo = cur.weather_code??0;
@@ -2965,7 +2985,7 @@ return val;
 }
 async function fetchPlaceNameFromCoords(lat,lon){
 try{
-const res = await fetch(`https://nominatim.openstreetmap.org/reverse?lat=${lat}&lon=${lon}&format=json&accept-language=th`);
+const res = await mainFetchWithTimeout(`https://nominatim.openstreetmap.org/reverse?lat=${lat}&lon=${lon}&format=json&accept-language=th`,{},8000);
 if(!res.ok)return null;
 const data = await res.json(),a = data?.address ||{};
 return a.village || a.suburb || a.town || a.city_district || a.county ||(data?.display_name?data.display_name.split(',')[0]:null);
@@ -3176,8 +3196,8 @@ return mainGpsPickerLeafletPromise;
 }
 function getActiveBranchSavedPinsForPicker(){
 try{
-const rawPins = JSON.parse(localStorage.getItem('elec_labeled_places_list')|| '[]');
-const delMap = JSON.parse(localStorage.getItem('elec_deleted_labeled_places_map')|| '{}');
+const rawPins = readMainJsonCached('elec_labeled_places_list',[],true);
+const delMap = readMainJsonCached('elec_deleted_labeled_places_map',{},true);
 const isAdmin = isCurrentUserAdmin();
 const myGrp = normGrp(
 isAdmin
@@ -3619,7 +3639,7 @@ placeOrMoveGpsPickerPin(localItems[0].lat,localItems[0].lon,true,17);
 return;
 }
 try{
-const res = await fetch(`https://nominatim.openstreetmap.org/search?format=json&limit=6&countrycodes=th&accept-language=th&q=${encodeURIComponent(q)}`);
+const res = await mainFetchWithTimeout(`https://nominatim.openstreetmap.org/search?format=json&limit=6&countrycodes=th&accept-language=th&q=${encodeURIComponent(q)}`,{},8000);
 const remoteJson = res.ok?await res.json():[];
 const remoteItems =(Array.isArray(remoteJson)?remoteJson:[]).map(r =>({
 label:`📍 ${(r.display_name || '').split(',')[0]|| q}`,
@@ -4536,14 +4556,14 @@ removedJobKeys:[]
 });
 const bodyBytes = new Blob([quickBodyStr]).size;
 if(bodyBytes < 55000){
-fetch(apiUrl,{
+mainFetchWithTimeout(apiUrl,{
 method:'POST',
 keepalive:bodyBytes < 12000,
 headers:{'Content-Type':'text/plain;charset=utf-8'},
 body:quickBodyStr
-}).then(r => r.json()).then(resData =>{
+},20000).then(r => r.json()).then(resData =>{
 if(resData?.status === 'ok' && resData?.patched !== false && !resData?.skippedBusyRam){
-const curList = JSON.parse(Core.rawStorageGet('elecReportsComplete_all')|| '[]');
+const curList = readMainJsonCached('elecReportsComplete_all',[],false,true);
 let cleared = false;
 curList.forEach(it =>{
 if(it && it.dateTimeSaved === cleanJob.dateTimeSaved && it.pendingInitialUpload &&(it.editedAt || '')===(cleanJob.editedAt || '')){
@@ -4586,21 +4606,21 @@ jobType:opts.jobType === 'fault'?'fault':'outage',
 title:String(opts.title || '').slice(0,120),
 body:String(opts.body || '').slice(0,220)
 });
-fetch(apiUrl,{
+mainFetchWithTimeout(apiUrl,{
 method:'POST',
 keepalive:true,
 headers:{'Content-Type':'text/plain;charset=utf-8'},
 body:payloadStr
-})
+},20000)
 .then(r => r.json())
 .then(resData =>{
 if(resData?.wrongNode && resData?.targetApiUrl && String(resData.targetApiUrl).includes('script.google.com')){
-return fetch(String(resData.targetApiUrl).trim(),{
+return mainFetchWithTimeout(String(resData.targetApiUrl).trim(),{
 method:'POST',
 keepalive:true,
 headers:{'Content-Type':'text/plain;charset=utf-8'},
 body:payloadStr
-});
+},20000);
 }
 })
 .catch(()=>{});
@@ -4699,7 +4719,7 @@ if(!historyList)return;
 const searchQ =(document.getElementById('searchOutageInput')?.value || '').toLowerCase().trim();
 const prioFilter = document.getElementById('filterPrioritySelect')?.value || 'all';
 const selDate = document.getElementById('exportDateTab2')?.value || '';
-const allHistory = JSON.parse(localStorage.getItem('elecReportsComplete_all')|| '[]')
+const allHistory = readMainJsonCached('elecReportsComplete_all',[],true)
 .filter(it => it && !(it.dateTimeSaved && delReg[it.dateTimeSaved]))
 .sort((a,b)=> parseOutageDateTimeToMs(b)- parseOutageDateTimeToMs(a));
 const{dateStr:cycleDateStr,calendarDateStr}= getRealTimeShiftAndDate();
@@ -4718,11 +4738,28 @@ return rd === cycleDateStr || rd === calendarDateStr;
 }).length);
 document.getElementById('statOutageFiltered').textContent = String(history.length);
 if(!history.length){
+const emptySig = `EMPTY:${searchQ}:${prioFilter}:${selDate}:${isViewer}:${isAdminAll}`;
+if(historyList.dataset.renderSig !== emptySig || historyList.children.length === 0){
 historyList.innerHTML = '<p class="text-sm text-slate-500 text-center py-4">ไม่พบประวัติการรับแจ้งที่ค้นหา</p>';
+historyList.dataset.renderSig = emptySig;
+}
 return;
 }
-historyList.innerHTML = '';
 const visibleSlice = history.slice(0,mainOutageVisibleLimit);
+const closedSnapForSig = getClosedJobsRegistry();
+const nextRenderSig = JSON.stringify([
+searchQ,prioFilter,selDate,isViewer,isAdminAll,mainOutageVisibleLimit,history.length,
+visibleSlice.map(it =>{
+const jk = it.dateTimeSaved || '';
+const tr = it.techReport || closedSnapForSig?.[jk];
+return[jk,it.editedAt || '',it.formattedText || '',tr?.updatedAt || '',extractMainHistoryPhotos(it,jk).length];
+})
+]);
+if(historyList.dataset.renderSig === nextRenderSig && historyList.children.length > 0){
+return;
+}
+historyList.dataset.renderSig = nextRenderSig;
+historyList.innerHTML = '';
 visibleSlice.forEach(item =>{
 const pLevel = item.priorityLevel || getIssuePriority(item.issueType).level;
 const emoji = pLevel === 'critical'?'🔴':(pLevel === 'urgent'?'🟡':'🟢');
@@ -4799,7 +4836,7 @@ const historyList = document.getElementById('historyListFault');
 if(!historyList)return;
 const searchQ =(document.getElementById('searchFaultInput')?.value || '').toLowerCase().trim();
 const selDate = document.getElementById('exportDateTab1')?.value || '';
-const allHistory = JSON.parse(localStorage.getItem('fault_reports_all')|| '[]')
+const allHistory = readMainJsonCached('fault_reports_all',[],true)
 .filter(it => it && !(it.timestamp && delReg[it.timestamp]))
 .sort((a,b)=> parseMainDateMs(b.timestamp)- parseMainDateMs(a.timestamp));
 document.getElementById('statFaultTotal').textContent = String(allHistory.length);
@@ -4811,12 +4848,29 @@ history = history.filter(it => formatEpochToBkkIsoDate(parseMainDateMs(it.timest
 }
 if(searchQ)history = history.filter(it => JSON.stringify(it).toLowerCase().includes(searchQ));
 if(!history.length){
+const emptySig = `EMPTY:${searchQ}:${selDate}:${isViewer}:${isAdminAll}`;
+if(historyList.dataset.renderSig !== emptySig || historyList.children.length === 0){
 historyList.innerHTML = '<p class="text-sm text-slate-500 text-center py-4">ไม่พบประวัติการบันทึกที่ค้นหา</p>';
+historyList.dataset.renderSig = emptySig;
+}
 return;
 }
-historyList.innerHTML = '';
 const pinsSnap = getMainLabeledPinsSnapshot();
 const visibleSlice = history.slice(0,mainFaultVisibleLimit);
+const closedSnapForSig = getClosedJobsRegistry();
+const nextRenderSig = JSON.stringify([
+searchQ,selDate,isViewer,isAdminAll,mainFaultVisibleLimit,history.length,pinsSnap.length,
+visibleSlice.map(it =>{
+const jk = it.timestamp || '';
+const tr = it.techReport || closedSnapForSig?.[jk];
+return[jk,it.editedAt || '',it.formattedText || '',tr?.updatedAt || '',extractMainHistoryPhotos(it,jk).length];
+})
+]);
+if(historyList.dataset.renderSig === nextRenderSig && historyList.children.length > 0){
+return;
+}
+historyList.dataset.renderSig = nextRenderSig;
+historyList.innerHTML = '';
 visibleSlice.forEach(item =>{
 const safeKey = escJsAttr(item.timestamp || '');
 const photoHtml = buildMainHistoryPhotoStripHtml(item,item.timestamp);
@@ -5059,8 +5113,8 @@ tagUntaggedLocalJobsWithCurrentGroup();
 const delReg = getDeletedJobsRegistry();
 const closedReg = getClosedJobsRegistry();
 Core.runWithGroupViewFilter(()=>{
-const faults = JSON.parse(localStorage.getItem('fault_reports_all')|| '[]').filter(f => f && !(f.timestamp && delReg[f.timestamp]));
-const outages = JSON.parse(localStorage.getItem('elecReportsComplete_all')|| '[]').filter(o => o && !(o.dateTimeSaved && delReg[o.dateTimeSaved]));
+const faults = readMainJsonCached('fault_reports_all',[],true).filter(f => f && !(f.timestamp && delReg[f.timestamp]));
+const outages = readMainJsonCached('elecReportsComplete_all',[],true).filter(o => o && !(o.dateTimeSaved && delReg[o.dateTimeSaved]));
 const dF = document.getElementById('dashboardDateFilter')?.value || 'all',sysF = document.getElementById('dashboardSystemFilter')?.value || 'all',shF = document.getElementById('dashboardShiftFilter')?.value || 'all';
 const nowBkk = new Date(Date.now()+ 7 * 3600 * 1000);
 const bY = nowBkk.getUTCFullYear(),bM = nowBkk.getUTCMonth(),bD = nowBkk.getUTCDate();
@@ -5330,7 +5384,7 @@ const closedReg = getClosedJobsRegistry();
 let headers =[],rows =[],hotspotRows =[],filename = '',sheetName = '';
 if(type === 'fault'){
 const sd = document.getElementById('exportDateTab1')?.value || '';
-let list = JSON.parse(localStorage.getItem('fault_reports_all')|| '[]').filter(f => f && !(f.timestamp && delReg[f.timestamp]));
+let list = readMainJsonCached('fault_reports_all',[],true).filter(f => f && !(f.timestamp && delReg[f.timestamp]));
 if(sd)list = list.filter(i => formatEpochToBkkIsoDate(parseMainDateMs(i.timestamp))=== sd);
 if(!list.length)return showToast('ไม่มีข้อมูลสำหรับวันที่เลือก');
 const tbl = buildFaultExportTableRows(list,closedReg);
@@ -5338,7 +5392,7 @@ headers = tbl.headers;rows = tbl.rows;hotspotRows = tbl.hotspotRows ||[];
 filename = `Fault_Report_${sd || 'All'}.xlsx`;sheetName = 'รายงานเหตุ_TR_TL';
 }else{
 const sd = document.getElementById('exportDateTab2')?.value || '';
-let list = JSON.parse(localStorage.getItem('elecReportsComplete_all')|| '[]').filter(o => o && !(o.dateTimeSaved && delReg[o.dateTimeSaved]));
+let list = readMainJsonCached('elecReportsComplete_all',[],true).filter(o => o && !(o.dateTimeSaved && delReg[o.dateTimeSaved]));
 if(sd){
 const[y,m,d]= sd.split('-');
 const targetTh = `${d}/${m}/${parseInt(y,10)+ 543}`;
@@ -5434,8 +5488,8 @@ const snap = directSnapshot || resetModalRamSnapshots.get(targetGrp)|| null;
 const delReg = snap?.delReg || getDeletedJobsRegistry();
 const closedReg = snap?.closedReg || getClosedJobsRegistry();
 const curYm = getThaiYearMonthKeyMain();
-const srcOutages = snap?.outages || JSON.parse(Core.rawStorageGet('elecReportsComplete_all')|| '[]');
-const srcFaults = snap?.faults || JSON.parse(Core.rawStorageGet('fault_reports_all')|| '[]');
+const srcOutages = snap?.outages || readMainJsonCached('elecReportsComplete_all',[],true,true);
+const srcFaults = snap?.faults || readMainJsonCached('fault_reports_all',[],true,true);
 const rawOutages = srcOutages
 .filter(o => o?.dateTimeSaved && !delReg[o.dateTimeSaved]&& normGrp(getJobGroupName(o)|| 'กฟส.บึง')=== targetGrp)
 .sort((a,b)=> parseOutageDateTimeToMs(b)- parseOutageDateTimeToMs(a));
@@ -5563,7 +5617,7 @@ const branchEndpoint = typeof Core.getApiUrlForGroup === 'function'
 ?Core.getApiUrlForGroup(cleanGrp)
 :(Core.getWorkerUrlForGroupFromCache?.(cleanGrp)|| getActiveCloudApiUrl(false));
 const sep = branchEndpoint.includes('?')?'&':'?';
-const res = await fetch(`${branchEndpoint}${sep}group=${encodeURIComponent(cleanGrp)}&t=${Date.now()}`,{cache:'no-store'});
+const res = await mainFetchWithTimeout(`${branchEndpoint}${sep}group=${encodeURIComponent(cleanGrp)}&t=${Date.now()}`,{cache:'no-store'},22000);
 const data = await res.json();
 if(data?.status !== 'ok' || !Array.isArray(data.jobs))return null;
 const locEntry = data.jobs.find(j => j && j.jobType === 'tech_loc');
@@ -6571,7 +6625,7 @@ const sep = apiUrl.includes('?')?'&':'?';
 const preUrl = targetGrp
 ?`${apiUrl}${sep}group=${encodeURIComponent(targetGrp)}&t=${Date.now()}`
 :`${apiUrl}${sep}t=${Date.now()}`;
-const preRes = await fetch(preUrl,{cache:'no-store'});
+const preRes = await mainFetchWithTimeout(preUrl,{cache:'no-store'},22000);
 const preData = await preRes.json();
 if(myEpoch !== authSessionEpochMain || Core.rawStorageGet('elec_app_logged_in')!== 'true')return false;
 if(Array.isArray(preData?.users)&& preData.users.length > 0)applyUsersFromServerResponse(preData.users);
@@ -6591,9 +6645,9 @@ if(prevLocEntry.techLocations)mergeTechLocationsMap(prevLocEntry.techLocations);
 if(prevLocEntry.closedJobsMap || prevLocEntry.closedReports)syncClosedRegistryObject({...getClosedJobsRegistry(),...(prevLocEntry.closedJobsMap ||{}),...(prevLocEntry.closedReports ||{})});
 const delReg ={...getDeletedJobsRegistry(),...(prevLocEntry.deletedJobsMap ||{})};
 const closedReg = getClosedJobsRegistry();
-const cancelJobMap = JSON.parse(Core.rawStorageGet('elec_cancelled_job_nav_map')|| '{}');
-const localOutList = dedupeJobsByKey(JSON.parse(Core.rawStorageGet('elecReportsComplete_all')|| '[]'),'dateTimeSaved',delReg);
-const localFltList = dedupeJobsByKey(JSON.parse(Core.rawStorageGet('fault_reports_all')|| '[]'),'timestamp',delReg);
+const cancelJobMap = readMainJsonCached('elec_cancelled_job_nav_map',{},true,true);
+const localOutList = dedupeJobsByKey(readMainJsonCached('elecReportsComplete_all',[],false,true),'dateTimeSaved',delReg);
+const localFltList = dedupeJobsByKey(readMainJsonCached('fault_reports_all',[],false,true),'timestamp',delReg);
 const combined = new Map(),pushedMeta = new Map();
 const baseCloudRawKeySet = new Set();
 const changedUpserts =[];
@@ -6750,11 +6804,11 @@ updatedAt:new Date().toISOString()
 }
 }
 :{action:'saveJobs',group:targetGrp,jobs:finalJobs};
-const postRes = await fetch(apiUrl,{
+const postRes = await mainFetchWithTimeout(apiUrl,{
 method:'POST',
 headers:{'Content-Type':'text/plain;charset=utf-8'},
 body:JSON.stringify(postBodyObj)
-});
+},25000);
 const postData = await postRes.json();
 let mainOk = false;
 if(myEpoch === authSessionEpochMain && postData?.status === 'ok' && postData?.ok !== false && !postData?.skippedQuota && !postData?.skippedBusyRam && postData?.patched !== false){
@@ -6820,7 +6874,7 @@ const adminSelGrp = isAdmin?normGrp(Core.rawStorageGet('elec_app_current_group')
 const scopeKey = isAdmin?(adminSelGrp || '__ADMIN_MASTER__'):(normGrp(getCurrentUserGroup()|| 'กฟส.บึง')|| 'กฟส.บึง');
 const apiUrl = getActiveCloudApiUrl();
 const sep = apiUrl.includes('?')?'&':'?';
-const res = await fetch(`${apiUrl}${sep}t=${Date.now()}`,{cache:'no-store'});
+const res = await mainFetchWithTimeout(`${apiUrl}${sep}t=${Date.now()}`,{cache:'no-store'},22000);
 const rawJsonText = typeof res.text === 'function'?await res.text():JSON.stringify(await res.json());
 const data = JSON.parse(rawJsonText);
 if(myEpoch !== authSessionEpochMain || Core.rawStorageGet('elec_app_logged_in')!== 'true')return;
@@ -7863,10 +7917,14 @@ pullFieldReportsFromCloud(true);
 const rawPkt = Core.rawStorageGet('elec_scada_form_bridge_pkt');
 if(rawPkt){localStorage.removeItem('elec_scada_form_bridge_pkt');try{const p = JSON.parse(rawPkt);if(Date.now()- Number(p.ts || 0)< 120000)handleIncomingScadaFormFill(p);}catch(e){}}
 setInterval(()=>{
+if(document.hidden)return;
 if(!isTimeManuallyEdited && !editingFaultId && document.activeElement !== document.getElementById('timeInput'))setTimeInputToNow(false);
-if(!document.hidden)checkShiftTransition(false);
+checkShiftTransition(false);
 },5000);
-setInterval(()=> renderNavEtaBadgesInMainHistory(false),1000);
+setInterval(()=>{
+if(document.hidden)return;
+renderNavEtaBadgesInMainHistory(false);
+},1000);
 const scheduleNextMainCloudPoll =()=>{
 const jitterMs = 18000 + Math.floor(Math.random()* 5000);
 setTimeout(async()=>{
@@ -7878,10 +7936,14 @@ scheduleNextMainCloudPoll();
 };
 scheduleNextMainCloudPoll();
 document.addEventListener('visibilitychange',()=>{
-if(document.visibilityState === 'visible' && Core.rawStorageGet('elec_app_logged_in')=== 'true'){
+if(document.visibilityState === 'visible'){
+if(!isTimeManuallyEdited && !editingFaultId && document.activeElement !== document.getElementById('timeInput'))setTimeInputToNow(false);
+checkShiftTransition(false);
+if(Core.rawStorageGet('elec_app_logged_in')=== 'true'){
 renderNavEtaBadgesInMainHistory(true);
 if(Date.now()- lastMainCloudPullAtMs >= 8000){
 pullFieldReportsFromCloud(true);
+}
 }
 }
 });

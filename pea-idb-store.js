@@ -53,9 +53,9 @@ elec_tech_locations_map:2,
 elec_pea_material_catalog_v1:3,
 elec_grid_safety_registry_v1:3,
 elec_duty_roster_schedules_v1:3,
-elec_pm_calendar_plans_v1:3,
 elecReportsComplete_all:3,
 fault_reports_all:3,
+elec_pm_calendar_plans_v1:4,
 elec_labeled_places_list:4,
 elec_deleted_labeled_places_map:4
 };
@@ -1738,6 +1738,7 @@ const v = physGet(key);
 return isOffloadMarker(v)?(getEmptyFallback(key)??null):v;
 },
 resyncNow:resyncStaleKeysFromDiskAndIdb,
+emergencyFreeSpace:(excludeKey,requiredChars)=> emergencyOffloadHeavyManagedKeys(excludeKey,requiredChars),
 enqueueOfflinePhotos,
 getOfflinePhotoQueue,
 removeOfflinePhotosByIds,

@@ -5,7 +5,7 @@
 <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=5.0, user-scalable=yes">
 <meta name="referrer" content="strict-origin-when-cross-origin">
 <title>รายงานเหตุการณ์มิเตอร์ชำรุด - กฟส.บึง</title>
-<link rel="icon" type="image/png" sizes="192x192" href="./icon-main-192.png?v=304">
+<link rel="icon" type="image/png" sizes="192x192" href="./icon-main-192.png?v=323">
 <link rel="preconnect" href="https://script.google.com" crossorigin>
 <link rel="preconnect" href="https://script.googleusercontent.com" crossorigin>
 <link rel="preconnect" href="https://fonts.googleapis.com">
@@ -1779,15 +1779,11 @@
         try {
           const grpQuery = strictGroup ? `group=${encodeURIComponent(strictGroup)}` : 'group=';
           const postUrl = `${baseUrl}?${grpQuery}${getStoredStaffAuthQuery()}`;
-          const ctrl = typeof AbortController !== 'undefined' ? new AbortController() : null;
-          const timer = ctrl ? setTimeout(() => ctrl.abort(), 14000) : null;
-          const res = await fetch(postUrl, {
+          const res = await meterFetchWithTimeout(postUrl, {
             method: 'POST',
             headers: { 'Content-Type': 'text/plain;charset=utf-8' },
-            body: payloadStr,
-            signal: ctrl ? ctrl.signal : undefined
-          });
-          if (timer) clearTimeout(timer);
+            body: payloadStr
+          }, 16000);
           const upData = await res.json().catch(() => null);
           if (upData?.wrongNode === true && hop === 0) {
             const redirected = rememberWrongNodeRedirect(upData, strictGroup);
@@ -1812,6 +1808,16 @@
       saveLocalHdMeterPhotos();
     }
     return uploadedAny;
+  }
+
+  function meterFetchWithTimeout(url, opts = {}, timeoutMs = 22000) {
+    if (window.PeaCore && typeof window.PeaCore.fetchWithTimeout === 'function') {
+      return window.PeaCore.fetchWithTimeout(url, opts, timeoutMs);
+    }
+    if (typeof AbortController === 'undefined' || opts?.signal) return fetch(url, opts);
+    const ctrl = new AbortController();
+    const timer = setTimeout(() => ctrl.abort(new Error(`MeterFetchTimeout:${timeoutMs}ms`)), timeoutMs);
+    return fetch(url, Object.assign({}, opts, { signal: ctrl.signal })).finally(() => clearTimeout(timer));
   }
 
   // --- ซิงค์ข้อมูลใบมิเตอร์และลายเซ็นขึ้น Google Sheets (รองรับ Cross-Node & wrongNode Auto-Retry) ---
@@ -1893,12 +1899,12 @@
           try {
             const grpQuery = strictGroup ? `group=${encodeURIComponent(strictGroup)}` : 'group=';
             const postUrl = `${baseUrl}?${grpQuery}${getStoredStaffAuthQuery()}`;
-            const res = await fetch(postUrl, {
+            const res = await meterFetchWithTimeout(postUrl, {
               method: 'POST',
               keepalive: new Blob([bodyStr]).size < 55000,
               headers: { 'Content-Type': 'text/plain;charset=utf-8' },
               body: bodyStr
-            });
+            }, 22000);
             let data = null;
             try { data = await res.json(); } catch (e) {}
 
@@ -2005,7 +2011,7 @@
         const keyParam = activeMeterKey ? `&k=${encodeURIComponent(activeMeterKey)}` : '';
         const grpParam = activeOfficeGroup ? `&group=${encodeURIComponent(activeOfficeGroup)}` : '';
         const url = `${baseUrl}?action=getJob&i=${encodeURIComponent(shortId)}${keyParam}${grpParam}${getStoredStaffAuthQuery()}&t=${Date.now()}`;
-        const res = await fetch(url, { cache: 'no-store' });
+        const res = await meterFetchWithTimeout(url, { cache: 'no-store' }, 20000);
         const data = await res.json();
 
         if (data?.wrongNode === true) {
@@ -2109,7 +2115,7 @@
       if (!baseUrl) return;
       const keyParam = activeMeterKey ? `&k=${encodeURIComponent(activeMeterKey)}` : '';
       const grpParam = strictGroup ? `&group=${encodeURIComponent(strictGroup)}` : '';
-      const res = await fetch(`${baseUrl}?action=getJob&i=${encodeURIComponent(activeShortJobId)}${keyParam}${grpParam}${getStoredStaffAuthQuery()}&t=${Date.now()}`, { cache: 'no-store' });
+      const res = await meterFetchWithTimeout(`${baseUrl}?action=getJob&i=${encodeURIComponent(activeShortJobId)}${keyParam}${grpParam}${getStoredStaffAuthQuery()}&t=${Date.now()}`, { cache: 'no-store' }, 18000);
       const data = await res.json();
       if (data?.job?.meterFormState) {
         loadedRawJobRecord = data.job;

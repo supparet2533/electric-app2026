@@ -41,6 +41,17 @@ IDEAL_ZERO:{label:'ไม่คิดอิมพีแดนซ์สถาน�
 const DEFAULT_AMP_HINT_TEXT = '💡 กรอกกระแส (A) หรือระยะรีเลย์ (กม.) • คิดรวมสาย UG ในสถานี 150 ม. ให้ทุกวงจรจ่ายไฟอัตโนมัติ';
 const safeSessionGet =(k)=>{try{return window.sessionStorage.getItem(k);}catch(e){return null;}};
 const safeSessionSet =(k,v)=>{try{window.sessionStorage.setItem(k,v);}catch(e){}};
+const readFaultJsonCached =(k,fb,readonly = false)=>{
+try{
+if(window.PeaCore && typeof window.PeaCore.readJsonCached === 'function'){
+return window.PeaCore.readJsonCached(k,fb,readonly?{readonly:true}:null);
+}
+const raw = localStorage.getItem(k);
+return raw?JSON.parse(raw):fb;
+}catch(e){
+return fb;
+}
+};
 const escapeRe =(s)=> String(s??'').replace(/[.*+?^${}()|[\]\\]/g,'\\$&');
 const escHtml =(s)=> String(s??'')
 .replace(/&/g,'&amp;')
@@ -167,8 +178,8 @@ autoLateral:true,
 stationUg:true
 };
 try{
-const legacy = JSON.parse(localStorage.getItem('elec_scada_22kv_fault_calc_prefs_v1')|| '{}')||{};
-const cur = JSON.parse(localStorage.getItem(FAULT_PREF_KEY)|| '{}')||{};
+const legacy = readFaultJsonCached('elec_scada_22kv_fault_calc_prefs_v1',{},true)||{};
+const cur = readFaultJsonCached(FAULT_PREF_KEY,{},true)||{};
 const merged = Object.assign(defaults,legacy,cur);
 if(!PEA_22KV_CABLES[merged.cableKey]|| PEA_22KV_CABLES[merged.cableKey].is115Kv){
 merged.cableKey = 'SAC185';
@@ -212,8 +223,8 @@ const remainMeters = Math.max(0,DEFAULT_STATION_UG_METERS - explicitUgMeters);
 return getStationExitUgVector(remainMeters);
 }
 function loadLocalCalibMap(){
-try{return JSON.parse(localStorage.getItem(FEEDER_CALIB_KEY)|| '{}')||{};}
-catch(e){return{};}
+const obj = readFaultJsonCached(FEEDER_CALIB_KEY,{},false);
+return(obj && typeof obj === 'object')?obj:{};
 }
 function mergeCalibMaps(mapA,mapB){
 const merged = Object.assign({},mapA ||{});
@@ -3393,7 +3404,7 @@ await new Promise((r)=> setTimeout(r,200));
 function checkPendingFaultPacket(){
 if(!document.getElementById('techMainApp'))return;
 try{
-const pkt = JSON.parse(localStorage.getItem(FAULT_PKT_KEY)|| 'null');
+const pkt = readFaultJsonCached(FAULT_PKT_KEY,null,true);
 if(pkt && Date.now()-(pkt.ts || 0)< 25000 && pkt.ts > lastHandledPktTs)applyIncomingFaultPacket(pkt);
 }catch(e){}
 }

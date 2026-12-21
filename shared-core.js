@@ -410,12 +410,20 @@ const SYNC_KEYS = new Set([
 const LOCAL_WATCHED_KEYS = new Set([...SYNC_KEYS,'elec_user_accounts']);
 const THEME_RGB_LIST =[
 {key:'green',hex:'#10b981',r:16,g:185,b:129},
+{key:'lime',hex:'#65a30d',r:101,g:163,b:13},
+{key:'teal',hex:'#0d9488',r:13,g:148,b:136},
 {key:'yellow',hex:'#eab308',r:234,g:179,b:8},
 {key:'orange',hex:'#f97316',r:249,g:115,b:22},
 {key:'red',hex:'#ef4444',r:239,g:68,b:68},
-{key:'blue',hex:'#0ea5e9',r:14,g:165,b:233},
+{key:'crimson',hex:'#9f1239',r:159,g:18,b:57},
+{key:'pink',hex:'#ec4899',r:236,g:72,b:153},
+{key:'magenta',hex:'#c026d3',r:192,g:38,b:211},
 {key:'purple',hex:'#8b5cf6',r:139,g:92,b:246},
-{key:'brown',hex:'#a16207',r:161,g:98,b:7}
+{key:'blue',hex:'#0ea5e9',r:14,g:165,b:233},
+{key:'navy',hex:'#1d4ed8',r:29,g:78,b:216},
+{key:'brown',hex:'#a16207',r:161,g:98,b:7},
+{key:'gray',hex:'#64748b',r:100,g:116,b:139},
+{key:'black',hex:'#1e293b',r:30,g:41,b:59}
 ];
 const nativeGetItem = Storage.prototype.getItem;
 const nativeSetItem = Storage.prototype.setItem;
@@ -507,18 +515,43 @@ return fallbackVal;
 function rawStorageGet(key){
 return nativeGetItem.call(localStorage,key);
 }
+function isPmOrAuthProtectedStorageKey(k){
+const s = String(k || '');
+return s === 'elec_pm_calendar_plans_v1' ||
+s.startsWith('elec_pm_')||
+s.startsWith('elec_app_')&& s !== 'elec_app_auto_backup_snapshot' ||
+s.startsWith('elec_cloud_')&& s !== 'elec_cloud_group_backups_map';
+}
 function rawStorageSet(key,val){
+const sVal = String(val??'');
 try{
-nativeSetItem.call(localStorage,key,val);
+nativeSetItem.call(localStorage,key,sVal);
 }catch(err){
 try{
-nativeRemoveItem.call(localStorage,'elec_closed_reports_map');
-nativeRemoveItem.call(localStorage,'elec_sheet_cache_2k');
-nativeRemoveItem.call(localStorage,SHEET_CACHE_STORAGE_KEY);
-nativeRemoveItem.call(localStorage,SHORT_LINK_CACHE_KEY);
+const disposableKeys =[
+'elec_closed_reports_map',
+'elec_sheet_cache_2k',
+SHEET_CACHE_STORAGE_KEY,
+SHORT_LINK_CACHE_KEY,
+'elec_job_shortlink_coords_cache_v1',
+'elec_auto_backup_snapshot',
+'elec_app_auto_backup_snapshot'
+];
+disposableKeys.forEach((dk)=>{
+if(dk && dk !== key && !isPmOrAuthProtectedStorageKey(dk)){
+try{nativeRemoveItem.call(localStorage,dk);}catch(e2){}
+}
+});
+if(key !== 'elec_closed_jobs_registry'){
+try{
 const reg = JSON.parse(rawStorageGet('elec_closed_jobs_registry')|| '{}');
 nativeSetItem.call(localStorage,'elec_closed_jobs_registry',JSON.stringify(pruneClosedRegistryMap(reg)));
-nativeSetItem.call(localStorage,key,val);
+}catch(e2){}
+}
+try{
+window.PeaIdbStore?.emergencyFreeSpace?.(key,sVal.length + 16384);
+}catch(e2){}
+nativeSetItem.call(localStorage,key,sVal);
 }catch(e){
 if(typeof showToast === 'function'){
 showToast('⚠️ ความจำเบราว์เซอร์เต็ม กรุณาส่งออก Excel หรือสำรองข้อมูล');
@@ -4602,10 +4635,39 @@ else if(typeof window.triggerTechAutoLogout === 'function')window.triggerTechAut
 else if(typeof window.handleTechLogout === 'function')window.handleTechLogout(true);
 }
 },30000);
+function fetchWithTimeout(input,init ={},timeoutMs = 22000){
+const urlStr = typeof input === 'string'?input:String(input?.url || input || '');
+const bodyStr = typeof init?.body === 'string'?init.body:'';
+const isPmPushReq = /pmPush/i.test(urlStr)|| /pmPush/i.test(bodyStr);
+const baseMs = Number(timeoutMs)> 0?Number(timeoutMs):22000;
+const effectiveMs = isPmPushReq?Math.max(baseMs,35000):baseMs;
+if(typeof AbortController !== 'function'){
+return window.fetch(input,init);
+}
+const callerSignal = init && init.signal;
+if(callerSignal && callerSignal.aborted){
+return window.fetch(input,init);
+}
+const ctrl = new AbortController();
+let onCallerAbort = null;
+if(callerSignal && typeof callerSignal.addEventListener === 'function'){
+onCallerAbort =()=> ctrl.abort(callerSignal.reason);
+callerSignal.addEventListener('abort',onCallerAbort,{once:true});
+}
+const timer = setTimeout(()=> ctrl.abort(new Error(`FetchTimeout:${effectiveMs}ms`)),effectiveMs);
+const mergedInit = Object.assign({},init ||{},{signal:ctrl.signal});
+return window.fetch(input,mergedInit).finally(()=>{
+clearTimeout(timer);
+if(callerSignal && onCallerAbort && typeof callerSignal.removeEventListener === 'function'){
+try{callerSignal.removeEventListener('abort',onCallerAbort);}catch(e){}
+}
+});
+}
 window.PeaCore ={
 REGISTRY_LOC_KEY,JOB_RESET_META_PREFIX,MAX_JOBS_PER_TYPE,
 isEmbeddedIframe,simSandbox,ramIndex,
 rawStorageGet,rawStorageSet,readJsonCached,refreshRamPinsIndex,refreshRamDelPinsIndex,
+fetchWithTimeout,escapeHtml:escapeHtmlStr,resolveCloudUrlForGroup:getApiUrlForGroup,
 unlockCloudWrite,isCloudWriteUnlocked,enqueueCloudWrite:enqueueSharedCloudWrite,
 forceCloudRead,invalidateSheetCaches,onRealtimeChange,notifyStorageUpdated,
 createTrailingAsyncQueue,enterSimSandbox,exitSimSandbox,
@@ -4622,7 +4684,7 @@ normalizePeaGroupName,stripPeaGroupSuffix,formatTechDisplayName,getUserGroupName
 getCurrentUserGroup,isCurrentUserAdmin,isViewerRole,canCurrentUserEditScada
 };
 Object.assign(window,{
-CLOUD_USER_API_URL,MAX_JOBS_PER_TYPE,
+CLOUD_USER_API_URL,MAX_JOBS_PER_TYPE,fetchWithTimeout,
 getActiveCloudApiUrl,getMasterCloudApiUrl,getApiUrlForGroup,updateGroupNodesCache,
 normalizePeaGroupName,stripPeaGroupSuffix,
 getUserGroupName,getUserBaseId,normalizeUsernameFormat,isUsernameMatchingAccount,

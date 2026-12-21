@@ -7,6 +7,18 @@ const TECH_LOC_MAP_KEY = 'elec_tech_locations_map';
 const SHARD_PREFIX_PATROL = '__LINE_PATROL_V1__';
 const SHARD_PREFIX_HANDOVER = '__SHIFT_HANDOVER_V1__';
 const RAINVIEWER_API_URL = 'https://api.rainviewer.com/public/weather-maps.json';
+function readOpsJsonCached(key,fallbackVal,readonly = false){
+try{
+if(window.PeaCore && typeof window.PeaCore.readJsonCached === 'function'){
+return window.PeaCore.readJsonCached(key,fallbackVal,readonly?{readonly:true}:null);
+}
+const raw = localStorage.getItem(key);
+if(!raw)return fallbackVal;
+return JSON.parse(raw);
+}catch(e){
+return fallbackVal;
+}
+}
 const state ={
 auditTab:'phase',
 auditSearch:'',
@@ -241,12 +253,12 @@ return Array.from(map.values());
 function readShardedRecords(localStorageKey,shardPrefix){
 let localArr =[];
 try{
-const parsed = JSON.parse(localStorage.getItem(localStorageKey)|| '[]');
+const parsed = readOpsJsonCached(localStorageKey,[],true);
 if(Array.isArray(parsed))localArr = parsed;
 }catch(e){}
 let cloudArr =[];
 try{
-const locMap = JSON.parse(localStorage.getItem(TECH_LOC_MAP_KEY)|| '{}');
+const locMap = readOpsJsonCached(TECH_LOC_MAP_KEY,{},true);
 if(locMap && typeof locMap === 'object'){
 Object.keys(locMap).forEach((k)=>{
 if(!k.startsWith(shardPrefix))return;
@@ -450,7 +462,7 @@ isFlushingPendingOpsShards = true;
 try{
 let locMap ={};
 try{
-locMap = JSON.parse(localStorage.getItem(TECH_LOC_MAP_KEY)|| '{}')||{};
+locMap = readOpsJsonCached(TECH_LOC_MAP_KEY,{},true)||{};
 }catch(e){
 locMap ={};
 }
@@ -462,7 +474,7 @@ const safeGrp = String(meta.safeGrp || 'กฟส.บึง').trim()|| 'กฟ�
 let shardPayload = locMap[shardKey];
 if(!shardPayload && meta.localStorageKey){
 try{
-const rawArr = JSON.parse(localStorage.getItem(meta.localStorageKey)|| '[]');
+const rawArr = readOpsJsonCached(meta.localStorageKey,[],true);
 const subset =(Array.isArray(rawArr)?rawArr:[])
 .filter((r)=> r &&(!r.ownerGroup || r.ownerGroup === safeGrp))
 .slice(-120)
@@ -867,11 +879,8 @@ return[];
 }
 }
 function readRegistryObjSafe(key){
-try{
-return JSON.parse(localStorage.getItem(key)|| '{}')||{};
-}catch(e){
-return{};
-}
+const obj = readOpsJsonCached(key,{},true);
+return(obj && typeof obj === 'object')?obj:{};
 }
 function computeCurrentGridSummary(){
 const Core = getCore();

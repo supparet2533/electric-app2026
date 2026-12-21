@@ -1,6 +1,26 @@
 (function(){
 'use strict';
 const Core = window.PeaCore;
+function readTechJsonCached(key,fallbackVal,readonly = false){
+if(Core && typeof Core.readJsonCached === 'function'){
+return Core.readJsonCached(key,fallbackVal,{readonly:Boolean(readonly)});
+}
+try{
+const raw = localStorage.getItem(key);
+return raw?JSON.parse(raw):fallbackVal;
+}catch(e){
+return fallbackVal;
+}
+}
+function techFetchWithTimeout(url,opts ={},timeoutMs = 22000){
+if(Core && typeof Core.fetchWithTimeout === 'function'){
+return Core.fetchWithTimeout(url,opts,timeoutMs);
+}
+if(typeof AbortController === 'undefined' || opts?.signal)return fetch(url,opts);
+const ctrl = new AbortController();
+const timer = setTimeout(()=> ctrl.abort(new Error(`TechFetchTimeout:${timeoutMs}ms`)),timeoutMs);
+return fetch(url,Object.assign({},opts,{signal:ctrl.signal})).finally(()=> clearTimeout(timer));
+}
 const MAX_TECH_JOBS_CAP = Number(Core?.MAX_JOBS_PER_TYPE)|| 500;
 const TECH_CARDS_PAGE_SIZE = 80;
 const VIEWER_LOCK_MSG = '🔒 สิทธิ์ผู้สำรวจ: ดูข้อมูลอย่างเดียว ไม่สามารถเพิ่ม แก้ไข หรือลบข้อมูลได้';
@@ -48,6 +68,7 @@ let lastCloudSyncDoneAtMs = 0;
 let busyRetryTimerId = null;
 let lastObservedTechResetMs = 0;
 let lastRenderedCardsSignature = '';
+let lastRenderedCardsHtml = '';
 let techVisibleCardLimit = TECH_CARDS_PAGE_SIZE;
 let lastPushedPinsSignature = '';
 const dirtyJobKeysForDelta = new Set();
@@ -855,6 +876,7 @@ techVisibleCardLimit = TECH_CARDS_PAGE_SIZE;
 knownPendingJobKeys.clear();
 hasInitializedPendingBaseline = false;
 lastRenderedCardsSignature = '';
+lastRenderedCardsHtml = '';
 lastRepairJobsSignature = '';
 lastAutoFittedCoordsSig = '';
 const logoutOnlyLocs ={};
@@ -877,7 +899,7 @@ const nowIso = new Date().toISOString();
 const sep = activeLogoutEndpoint.includes('?')?'&':'?';
 const targetUrl = `${activeLogoutEndpoint}${sep}group=${encodeURIComponent(curGrp)}&role=${encodeURIComponent(wasRole)}&authUser=${encodeURIComponent(curUser)}&authToken=${encodeURIComponent(wasToken)}`;
 Core.unlockCloudWrite(15000);
-fetch(targetUrl,{
+techFetchWithTimeout(targetUrl,{
 method:'POST',
 keepalive:true,
 headers:{'Content-Type':'text/plain;charset=utf-8'},
@@ -960,8 +982,8 @@ function checkNewIncomingPendingJobs(){
 if(localStorage.getItem('elec_app_logged_in')!== 'true')return;
 if(!hasInitializedPendingBaseline && !hasLoadedCloudBaseline && navigator.onLine)return;
 const delReg = getDeletedJobsRegistry(),closedReg = readClosedReg();
-const outages = JSON.parse(localStorage.getItem('elecReportsComplete_all')|| '[]');
-const faults = JSON.parse(localStorage.getItem('fault_reports_all')|| '[]');
+const outages = readTechJsonCached('elecReportsComplete_all',[],true);
+const faults = readTechJsonCached('fault_reports_all',[],true);
 const currentKeys = new Set();
 let foundNewOutage = false,foundNewFault = false,foundCritical = false;
 outages.forEach(item =>{
@@ -1236,7 +1258,7 @@ return;
 const delReg = getDeletedJobsRegistry();
 if(delReg[activeNavJobKey]){stopRealtimeGpsWatch();return;}
 const storageKey = activeNavJobType === 'fault'?'fault_reports_all':'elecReportsComplete_all';
-const item = JSON.parse(localStorage.getItem(storageKey)|| '[]').find(i =>(activeNavJobType === 'fault'?i?.timestamp:i?.dateTimeSaved)=== activeNavJobKey);
+const item = readTechJsonCached(storageKey,[],true).find(i =>(activeNavJobType === 'fault'?i?.timestamp:i?.dateTimeSaved)=== activeNavJobKey);
 if(!item){stopRealtimeGpsWatch();return;}
 const rep = getEffectiveJobReport(item,activeNavJobKey,readClosedReg());
 const cancelIso = getCancelledJobNavMap()[activeNavJobKey]|| item.navCancelledAt || '';
@@ -1256,7 +1278,7 @@ const curUser =(localStorage.getItem('elec_app_current_user')|| '').trim();
 if(!curUser)return;
 const delReg = getDeletedJobsRegistry(),closedReg = readClosedReg(),now = Date.now();
 for(const[sk,jType]of[['elecReportsComplete_all','outage'],['fault_reports_all','fault']]){
-const list = JSON.parse(localStorage.getItem(sk)|| '[]');
+const list = readTechJsonCached(sk,[],true);
 for(const item of list){
 const jk = jType === 'fault'?item?.timestamp:item?.dateTimeSaved;
 if(!jk || delReg[jk]|| !canCurrentUserSeeJob(item))continue;
@@ -1274,7 +1296,7 @@ if(dest){startRealtimeGpsWatch(jk,jType,dest);return;}
 function readClosedReg(){
 if(typeof getClosedReportsRegistry === 'function')return getClosedReportsRegistry();
 if(typeof getClosedJobsRegistry === 'function')return getClosedJobsRegistry();
-try{return JSON.parse(localStorage.getItem('elec_closed_jobs_registry')|| '{}');}catch(e){return{};}
+return readTechJsonCached('elec_closed_jobs_registry',{},false);
 }
 function writeClosedReg(mapObj){
 if(typeof saveClosedReportsRegistry === 'function')return saveClosedReportsRegistry(mapObj);
@@ -1282,7 +1304,7 @@ if(typeof syncClosedRegistryObject === 'function')return syncClosedRegistryObjec
 localStorage.setItem('elec_closed_jobs_registry',JSON.stringify(mapObj ||{}));
 }
 function getCancelledJobNavMap(){
-try{return pruneNavCancelMap(JSON.parse(localStorage.getItem(CANCELLED_JOB_NAV_KEY)|| '{}'),true);}catch(e){return{};}
+try{return pruneNavCancelMap(readTechJsonCached(CANCELLED_JOB_NAV_KEY,{},false),true);}catch(e){return{};}
 }
 function saveCancelledJobNavMap(m){
 localStorage.setItem(CANCELLED_JOB_NAV_KEY,JSON.stringify(pruneNavCancelMap(m,true)));
@@ -2040,13 +2062,13 @@ const rawG = String(p?.ownerGroup ||(p?.ownerUser?getUserGroupName(p.ownerUser):
 return(typeof normalizePeaGroupName === 'function'?normalizePeaGroupName(rawG):rawG)|| 'กฟส.บึง';
 };
 if(shouldSendPins){
-const allLocalPins = JSON.parse(localStorage.getItem('elec_labeled_places_list')|| '[]');
+const allLocalPins = readTechJsonCached('elec_labeled_places_list',[],true);
 const normTarget =(typeof normalizePeaGroupName === 'function'?normalizePeaGroupName(targetGrp):String(targetGrp || '').trim())|| 'กฟส.บึง';
 techLocDelta.electricEquipmentPins = Array.isArray(allLocalPins)
 ?allLocalPins.filter(p => isCleanScadaPinForSync(p)&& resolvePinBranchForSync(p)=== normTarget)
 :[];
-techLocDelta.deletedElectricEquipmentMap = JSON.parse(localStorage.getItem('elec_deleted_labeled_places_map')|| '{}');
-techLocDelta.deletedEquipAuditLogs = JSON.parse(localStorage.getItem('elec_deleted_equip_audit_logs')|| '[]');
+techLocDelta.deletedElectricEquipmentMap = readTechJsonCached('elec_deleted_labeled_places_map',{},false);
+techLocDelta.deletedEquipAuditLogs = readTechJsonCached('elec_deleted_equip_audit_logs',[],false);
 techLocDelta.clearedAuditLogsTimestamp = parseInt(localStorage.getItem('elec_cleared_audit_logs_ts')|| '0',10)|| 0;
 }
 if(forceWrite || upsertedJobs.length > 0 || shouldSendPins)Core.unlockCloudWrite(20000);
@@ -2062,22 +2084,22 @@ removedJobKeys:recentDeletedKeys,
 techLocDelta
 });
 const useKeepalive = Boolean(!shouldSendPins && upsertedJobs.length <= 3 && new Blob([bodyPayloadStr]).size < 55000);
-let res = await fetch(apiUrl,{
+let res = await techFetchWithTimeout(apiUrl,{
 method:'POST',
 keepalive:useKeepalive,
 headers:{'Content-Type':'text/plain;charset=utf-8'},
 body:bodyPayloadStr
-});
+},22000);
 let data = await res.json();
 const routeSig = handleCloudNodeRoutingSignals(data,targetGrp);
 if(routeSig === 'wrongNode' && data?.targetApiUrl){
 apiUrl = buildAuthedTechRequestUrl(targetGrp,false);
-res = await fetch(apiUrl,{
+res = await techFetchWithTimeout(apiUrl,{
 method:'POST',
 keepalive:useKeepalive,
 headers:{'Content-Type':'text/plain;charset=utf-8'},
 body:bodyPayloadStr
-});
+},22000);
 data = await res.json();
 handleCloudNodeRoutingSignals(data,targetGrp);
 }
@@ -2145,14 +2167,14 @@ if(Array.isArray(parsedSnap?.jobs))data = parsedSnap;
 }catch(e){}
 }
 if(!data){
-let res = await fetch(reqUrl,{cache:'no-store'});
+let res = await techFetchWithTimeout(reqUrl,{cache:'no-store'},22000);
 data = await res.json();
 if(myEpoch !== authSessionEpoch || localStorage.getItem('elec_app_logged_in')!== 'true')return false;
 const routeSig = handleCloudNodeRoutingSignals(data,targetGrp);
 if(routeSig === 'unauthorized' || routeSig === 'busy')return false;
 if(routeSig === 'wrongNode' && data?.targetApiUrl){
 reqUrl = buildAuthedTechRequestUrl(targetGrp,true);
-res = await fetch(reqUrl,{cache:'no-store'});
+res = await techFetchWithTimeout(reqUrl,{cache:'no-store'},22000);
 data = await res.json();
 if(handleCloudNodeRoutingSignals(data,targetGrp)!== 'ok')return false;
 }
@@ -2343,7 +2365,7 @@ const g = normTechGrp(grpOpt || getUserGroupName(name)|| getCurrentUserGroup()||
 return b?`equip_nav_${g}_${b.replace(/\s+/g,'_')}`:`equip_nav_${g}_guest`;
 }
 function getEquipCancelMap(){
-try{return pruneNavCancelMap(JSON.parse(localStorage.getItem(CANCELLED_EQUIP_NAV_KEY)|| '{}'),false);}catch(e){return{};}
+try{return pruneNavCancelMap(readTechJsonCached(CANCELLED_EQUIP_NAV_KEY,{},false),false);}catch(e){return{};}
 }
 function saveEquipCancelMap(m){
 localStorage.setItem(CANCELLED_EQUIP_NAV_KEY,JSON.stringify(pruneNavCancelMap(m,false)));
@@ -2355,7 +2377,7 @@ return Math.max(Number(nv.departTimestamp || 0)|| 0,parseTechDateTimeMs(nv.updat
 function syncEquipNavFromTechLocations(locsObj){
 if(!locsObj || typeof locsObj !== 'object' || isStoppingEquipNavInternal)return;
 if(Date.now()- lastLocalEquipNavStartMs < 4000)return;
-const navMap = JSON.parse(localStorage.getItem(EQUIP_NAV_STORAGE_KEY)|| '{}');
+const navMap = readTechJsonCached(EQUIP_NAV_STORAGE_KEY,{},false);
 const cancelMap = getEquipCancelMap();
 let changed = false;
 Object.entries(locsObj).forEach(([uK,loc])=>{
@@ -2384,7 +2406,7 @@ return Boolean(curUser && techName && isSameTechPerson(curUser,techName));
 }
 function getActiveEquipmentNavItems(){
 const locMap = getTechLocationsMap();
-const navMap = JSON.parse(localStorage.getItem(EQUIP_NAV_STORAGE_KEY)|| '{}');
+const navMap = readTechJsonCached(EQUIP_NAV_STORAGE_KEY,{},false);
 const cancelMap ={...getEquipCancelMap(),...(locMap[Core.REGISTRY_LOC_KEY]?.equipCancelMap ||{})};
 const myGrp = normTechGrp(getCurrentUserGroup()|| 'กฟส.บึง');
 const admin = isCurrentUserAdmin();
@@ -2776,7 +2798,7 @@ async function upgradeRepairJobsShortLinks(){
 if(isUpgradingShortLinks || !navigator.onLine || typeof resolveGoogleShortLinkUniversal !== 'function')return;
 isUpgradingShortLinks = true;
 try{
-const jobShortCache = JSON.parse(localStorage.getItem(SHORT_URL_COORD_CACHE_KEY)|| '{}');
+const jobShortCache = readTechJsonCached(SHORT_URL_COORD_CACHE_KEY,{},false);
 const closedReg = readClosedReg();
 let cacheDirty = false;
 const prioritizePendingFirst =(list,kf)=>{
@@ -2791,8 +2813,8 @@ else pend.push([jk,it]);
 return[...pend,...done];
 };
 const allPairs =[
-...prioritizePendingFirst(JSON.parse(localStorage.getItem('elecReportsComplete_all')|| '[]'),'dateTimeSaved').slice(0,45),
-...prioritizePendingFirst(JSON.parse(localStorage.getItem('fault_reports_all')|| '[]'),'timestamp').slice(0,20)
+...prioritizePendingFirst(readTechJsonCached('elecReportsComplete_all',[],true),'dateTimeSaved').slice(0,45),
+...prioritizePendingFirst(readTechJsonCached('fault_reports_all',[],true),'timestamp').slice(0,20)
 ];
 for(const[jk,item]of allPairs){
 if(!jk || !item || jobShortCache[jk])continue;
@@ -3026,10 +3048,10 @@ const delReg = getDeletedJobsRegistry();
 const closedReg = readClosedReg();
 const bkkNow = getBkkDatePartsFromEpoch();
 const curYm = `${bkkNow.year + 543}-${String(bkkNow.month).padStart(2,'0')}`;
-const rawOutages = JSON.parse(localStorage.getItem('elecReportsComplete_all')|| '[]')
+const rawOutages = readTechJsonCached('elecReportsComplete_all',[],true)
 .filter(o => o?.dateTimeSaved && !delReg[o.dateTimeSaved]&& normTechGrp(getJobGroupName(o)|| 'กฟส.บึง')=== targetGrp)
 .sort((a,b)=> getJobCreatedTimeMs(b)- getJobCreatedTimeMs(a));
-const rawFaults = JSON.parse(localStorage.getItem('fault_reports_all')|| '[]')
+const rawFaults = readTechJsonCached('fault_reports_all',[],true)
 .filter(f => f?.timestamp && !delReg[f.timestamp]&& normTechGrp(getJobGroupName(f)|| 'กฟส.บึง')=== targetGrp)
 .sort((a,b)=> getJobCreatedTimeMs(b)- getJobCreatedTimeMs(a));
 const doneOutages =[],pendingOutages =[];
@@ -3407,8 +3429,8 @@ if(y && m && d)filterThaiDate = `${d}/${m}/${parseInt(y,10)+ 543}`;
 }
 const delReg = getDeletedJobsRegistry();
 const closedReg = readClosedReg();
-const rawOutages = JSON.parse(localStorage.getItem('elecReportsComplete_all')|| '[]').filter(i => i?.dateTimeSaved && !delReg[i.dateTimeSaved]&& isJobVisibleInCurrentTechView(i));
-const rawFaults = JSON.parse(localStorage.getItem('fault_reports_all')|| '[]').filter(i => i?.timestamp && !delReg[i.timestamp]&& isJobVisibleInCurrentTechView(i));
+const rawOutages = readTechJsonCached('elecReportsComplete_all',[],true).filter(i => i?.dateTimeSaved && !delReg[i.dateTimeSaved]&& isJobVisibleInCurrentTechView(i));
+const rawFaults = readTechJsonCached('fault_reports_all',[],true).filter(i => i?.timestamp && !delReg[i.timestamp]&& isJobVisibleInCurrentTechView(i));
 const otherList = jobType === 'outage'?rawFaults:rawOutages;
 const otherKf = jobType === 'outage'?'timestamp':'dateTimeSaved';
 const otherPendingCount = otherList.filter(it =>{
@@ -3497,13 +3519,19 @@ const jk = it[kf],rep = getEffectiveJobReport(it,jk,closedReg);
 return[jk,it.editedAt || '',rep?.updatedAt || '',rep?.actionTaken || '',it.techNav?.updatedAt || '',it.gps || '',getNormalizedReportPhotos(rep).length,Array.isArray(rep?.materialsUsed)?rep.materialsUsed.length:0];
 })
 });
-if(!forceRender && renderSig === lastRenderedCardsSignature){
+const activeEl = document.activeElement;
+const hasFocusedFieldInCards = Boolean(!forceRender && activeEl && container.contains(activeEl)&& /^(INPUT|TEXTAREA|SELECT)$/i.test(activeEl.tagName || ''));
+if(hasFocusedFieldInCards ||(!forceRender && renderSig === lastRenderedCardsSignature && container.children.length > 0)){
 updateLiveNavDomElements();
 return;
 }
 lastRenderedCardsSignature = renderSig;
 if(filtered.length === 0){
-container.innerHTML = `<div class="text-center py-10 bg-slate-50 rounded-2xl border border-dashed border-slate-300 text-slate-500 text-xs space-y-1"><div class="text-2xl">📭</div><div class="font-bold">ไม่พบรายการใบงานในหมวดที่เลือก</div></div>`;
+const emptyHtml = `<div class="text-center py-10 bg-slate-50 rounded-2xl border border-dashed border-slate-300 text-slate-500 text-xs space-y-1"><div class="text-2xl">📭</div><div class="font-bold">ไม่พบรายการใบงานในหมวดที่เลือก</div></div>`;
+if(emptyHtml !== lastRenderedCardsHtml || container.children.length === 0){
+container.innerHTML = emptyHtml;
+lastRenderedCardsHtml = emptyHtml;
+}
 return;
 }
 const cardsHtml = visibleItems.map(item =>{
@@ -3607,11 +3635,23 @@ const remainCount = filtered.length - visibleItems.length;
 const loadMoreHtml = remainCount > 0
 ?`<div class="pt-2 pb-4"><button type="button" onclick="loadMoreTechJobCards()" class="w-full py-3 bg-teal-50 hover:bg-teal-100 text-teal-800 border-2 border-teal-300 rounded-2xl text-xs font-extrabold shadow-sm transition">🔽 แสดงใบงานเพิ่มเติมอีก ${Math.min(TECH_CARDS_PAGE_SIZE,remainCount)} รายการ (กำลังแสดง ${visibleItems.length} / ${filtered.length})</button></div>`
 :'';
-container.innerHTML = cardsHtml + loadMoreHtml;
+const nextFullHtml = cardsHtml + loadMoreHtml;
+if(nextFullHtml === lastRenderedCardsHtml && container.children.length > 0){
+updateLiveNavDomElements();
+return;
+}
+const prevScrollY = typeof window.scrollY === 'number'?window.scrollY:0;
+container.innerHTML = nextFullHtml;
+lastRenderedCardsHtml = nextFullHtml;
+if(prevScrollY > 0 &&(!document.activeElement || document.activeElement === document.body)){
+try{
+if(Math.abs((window.scrollY || 0)- prevScrollY)> 4)window.scrollTo(0,prevScrollY);
+}catch(e){}
+}
 }
 function copyJobTextFromTech(key,jobType){
 const sk = jobType === 'fault'?'fault_reports_all':'elecReportsComplete_all';
-const item = JSON.parse(localStorage.getItem(sk)|| '[]').find(i =>(jobType === 'fault'?i?.timestamp:i?.dateTimeSaved)=== key);
+const item = readTechJsonCached(sk,[],true).find(i =>(jobType === 'fault'?i?.timestamp:i?.dateTimeSaved)=== key);
 if(item?.formattedText){
 const textToCopy = jobType === 'fault'?getCleanTechFaultFormattedText(item.formattedText,item):item.formattedText;
 copyTextToClipboard(textToCopy,'📋 คัดลอกรายละเอียดใบงานแล้ว!');
@@ -3642,21 +3682,21 @@ authToken,
 fileIds:cleanIds
 });
 try{
-let res = await fetch(apiUrl,{
+let res = await techFetchWithTimeout(apiUrl,{
 method:'POST',
 keepalive:true,
 headers:{'Content-Type':'text/plain;charset=utf-8'},
 body:bodyStr
-});
+},18000);
 let data = await res.json();
 if(handleCloudNodeRoutingSignals(data,targetGrp)=== 'wrongNode' && data?.targetApiUrl){
 apiUrl = buildAuthedTechRequestUrl(targetGrp,false);
-await fetch(apiUrl,{
+await techFetchWithTimeout(apiUrl,{
 method:'POST',
 keepalive:true,
 headers:{'Content-Type':'text/plain;charset=utf-8'},
 body:bodyStr
-});
+},18000);
 }
 }catch(e){}
 }
@@ -4382,7 +4422,7 @@ if(!Mat)return[];
 const delReg = getDeletedJobsRegistry();
 const closedReg = readClosedReg();
 const records =[];
-const rawOutages = JSON.parse(localStorage.getItem('elecReportsComplete_all')|| '[]')
+const rawOutages = readTechJsonCached('elecReportsComplete_all',[],true)
 .filter(i => i?.dateTimeSaved && !delReg[i.dateTimeSaved]&& isJobVisibleInCurrentTechView(i));
 rawOutages.forEach(item =>{
 const rep = getEffectiveJobReport(item,item.dateTimeSaved,closedReg);
@@ -4404,7 +4444,7 @@ status:rep.status || '',
 materials:ext.materials
 });
 });
-const rawFaults = JSON.parse(localStorage.getItem('fault_reports_all')|| '[]')
+const rawFaults = readTechJsonCached('fault_reports_all',[],true)
 .filter(i => i?.timestamp && !delReg[i.timestamp]&& isJobVisibleInCurrentTechView(i));
 rawFaults.forEach(item =>{
 const rep = getEffectiveJobReport(item,item.timestamp,closedReg);
@@ -4942,20 +4982,20 @@ jobLabel:photoEntry.jobLabel || 'Job',
 mimeType:photoEntry.mimeType || 'image/jpeg',
 base64Data:photoEntry.rawBase64
 });
-let res = await fetch(apiUrl,{
+let res = await techFetchWithTimeout(apiUrl,{
 method:'POST',
 headers:{'Content-Type':'text/plain;charset=utf-8'},
 body:payloadStr
-});
+},30000);
 let data = await res.json();
 const routeSig = handleCloudNodeRoutingSignals(data,targetGrp);
 if(routeSig === 'wrongNode' && data?.targetApiUrl){
 apiUrl = buildAuthedTechRequestUrl(targetGrp,false);
-res = await fetch(apiUrl,{
+res = await techFetchWithTimeout(apiUrl,{
 method:'POST',
 headers:{'Content-Type':'text/plain;charset=utf-8'},
 body:payloadStr
-});
+},30000);
 data = await res.json();
 handleCloudNodeRoutingSignals(data,targetGrp);
 }
@@ -5656,27 +5696,27 @@ jobLabel:qItem.jobLabel || 'OfflineJob',
 mimeType:qItem.mimeType || 'image/jpeg',
 base64Data:qItem.rawBase64
 });
-let res = await fetch(apiUrl,{
+let res = await techFetchWithTimeout(apiUrl,{
 method:'POST',
 headers:{'Content-Type':'text/plain;charset=utf-8'},
 body:payloadStr
-});
+},30000);
 let data = await res.json();
 const routeSig = handleCloudNodeRoutingSignals(data,targetGrp);
 if(routeSig === 'wrongNode' && data?.targetApiUrl){
 apiUrl = buildAuthedTechRequestUrl(targetGrp,false);
-res = await fetch(apiUrl,{
+res = await techFetchWithTimeout(apiUrl,{
 method:'POST',
 headers:{'Content-Type':'text/plain;charset=utf-8'},
 body:payloadStr
-});
+},30000);
 data = await res.json();
 handleCloudNodeRoutingSignals(data,targetGrp);
 }
 if(data?.status === 'ok' && data.viewUrl){
 const sk = qItem.storageKey ||(qItem.jobType === 'fault'?'fault_reports_all':'elecReportsComplete_all');
 const isFault = sk === 'fault_reports_all';
-const list = JSON.parse(localStorage.getItem(sk)|| '[]');
+const list = readTechJsonCached(sk,[],false);
 const jIdx = list.findIndex(i =>(isFault?i?.timestamp:i?.dateTimeSaved)=== qItem.jobKey);
 const newPhotoObj ={
 id:data.fileId || '',
@@ -5740,7 +5780,7 @@ let dirtyJobsCount = 0;
 const delReg = getDeletedJobsRegistry();
 const scanKey =(storageKey,isF)=>{
 try{
-const arr = JSON.parse(localStorage.getItem(storageKey)|| '[]');
+const arr = readTechJsonCached(storageKey,[],true);
 arr.forEach(it =>{
 const rk = it?.[isF?'timestamp':'dateTimeSaved'];
 if(!rk || delReg[rk]|| !canCurrentUserSeeJob(it))return;
@@ -6051,12 +6091,12 @@ headers:{'Content-Type':'text/plain;charset=utf-8'},
 body:bodyStr,
 keepalive:bodyStr.length < 60000
 };
-const res = await fetch(apiUrl,reqOpts);
+const res = await techFetchWithTimeout(apiUrl,reqOpts,20000);
 const resData = await res.json().catch(()=> null);
 if(resData && handleCloudNodeRoutingSignals(resData,targetGrp)=== 'wrongNode' && resData.targetApiUrl){
 const retryUrl = String(resData.targetApiUrl).trim();
 if(retryUrl && retryUrl !== apiUrl && /^https:\/\/(?:script\.google\.com\/(?:a\/macros\/[^/]+\/|macros\/)s\/[a-zA-Z0-9_-]{20,}|[a-z0-9-]+(?:\.[a-z0-9-]+)*\.workers\.dev(?:\/|$))/i.test(retryUrl)){
-await fetch(retryUrl,reqOpts);
+await techFetchWithTimeout(retryUrl,reqOpts,20000);
 }
 }
 }catch(e){}

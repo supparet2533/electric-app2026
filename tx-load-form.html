@@ -6,7 +6,7 @@
     <title>ระบบวัดโหลดหม้อแปลง — PEA Smart Grid</title>
     <meta name="theme-color" content="#1e3a8a">
     <meta name="referrer" content="strict-origin-when-cross-origin">
-    <link rel="icon" type="image/png" sizes="192x192" href="./icon-main-192.png?v=304">
+    <link rel="icon" type="image/png" sizes="192x192" href="./icon-main-192.png?v=323">
 
     <link rel="preconnect" href="https://script.google.com" crossorigin>
     <link rel="preconnect" href="https://script.googleusercontent.com" crossorigin>
@@ -175,11 +175,11 @@
             <div id="wiringGuideBody" class="p-3 sm:p-4 border-t border-slate-200 grid grid-cols-1 md:grid-cols-2 gap-3 bg-slate-50/60">
                 <div class="bg-white p-3 rounded-xl border border-slate-200 shadow-sm">
                     <div class="text-xs font-bold text-slate-700 mb-2">วงจรหม้อแปลง (แบบนั่งร้าน / เสาคู่)</div>
-                    <img src="./tx-circuit-1.jpg?v=304" alt="วงจรหม้อแปลงแบบเสาคู่" onclick="openDiagramZoom(this.src)" onerror="this.outerHTML='<div class=\'py-8 text-center text-xs text-rose-600 bg-rose-50 rounded-lg border border-dashed border-rose-300\'>⚠️ กรุณาวางไฟล์รูปชื่อ <b>tx-circuit-1.jpg</b> ในโฟลเดอร์โปรเจกต์</div>'" class="w-full h-auto rounded-lg cursor-zoom-in">
+                    <img src="./tx-circuit-1.jpg?v=323" alt="วงจรหม้อแปลงแบบเสาคู่" onclick="openDiagramZoom(this.src)" onerror="this.outerHTML='<div class=\'py-8 text-center text-xs text-rose-600 bg-rose-50 rounded-lg border border-dashed border-rose-300\'>⚠️ กรุณาวางไฟล์รูปชื่อ <b>tx-circuit-1.jpg</b> ในโฟลเดอร์โปรเจกต์</div>'" class="w-full h-auto rounded-lg cursor-zoom-in">
                 </div>
                 <div class="bg-white p-3 rounded-xl border border-slate-200 shadow-sm">
                     <div class="text-xs font-bold text-slate-700 mb-2">วงจรหม้อแปลง (แบบแขวนเสาเดี่ยว)</div>
-                    <img src="./tx-circuit-2.jpg?v=304" alt="วงจรหม้อแปลงแบบเสาเดี่ยว" onclick="openDiagramZoom(this.src)" onerror="this.outerHTML='<div class=\'py-8 text-center text-xs text-rose-600 bg-rose-50 rounded-lg border border-dashed border-rose-300\'>⚠️ กรุณาวางไฟล์รูปชื่อ <b>tx-circuit-2.jpg</b> ในโฟลเดอร์โปรเจกต์</div>'" class="w-full h-auto rounded-lg cursor-zoom-in">
+                    <img src="./tx-circuit-2.jpg?v=323" alt="วงจรหม้อแปลงแบบเสาเดี่ยว" onclick="openDiagramZoom(this.src)" onerror="this.outerHTML='<div class=\'py-8 text-center text-xs text-rose-600 bg-rose-50 rounded-lg border border-dashed border-rose-300\'>⚠️ กรุณาวางไฟล์รูปชื่อ <b>tx-circuit-2.jpg</b> ในโฟลเดอร์โปรเจกต์</div>'" class="w-full h-auto rounded-lg cursor-zoom-in">
                 </div>
             </div>
         </div>
@@ -1592,6 +1592,16 @@
             }
         }
 
+        function txFetchWithTimeout(url, opts = {}, timeoutMs = 22000) {
+            if (window.PeaCore && typeof window.PeaCore.fetchWithTimeout === 'function') {
+                return window.PeaCore.fetchWithTimeout(url, opts, timeoutMs);
+            }
+            if (typeof AbortController === 'undefined' || opts?.signal) return fetch(url, opts);
+            const ctrl = new AbortController();
+            const timer = setTimeout(() => ctrl.abort(new Error(`TxFetchTimeout:${timeoutMs}ms`)), timeoutMs);
+            return fetch(url, Object.assign({}, opts, { signal: ctrl.signal })).finally(() => clearTimeout(timer));
+        }
+
         async function requestCloudDeletePdf({ id = '', group = '', fileId = '', pdfUrl = '', updatedRecord = null }) {
             if (window.PeaCore?.simSandbox?.active) return false;
             const targetGroup = normGrp(group || getEffectiveFormBranch());
@@ -1603,7 +1613,7 @@
             let cloudConfirmed = false;
             try {
                 window.PeaCore?.unlockCloudWrite?.(20000);
-                const res = await fetch(apiUrl, {
+                const res = await txFetchWithTimeout(apiUrl, {
                     method: 'POST',
                     headers: { 'Content-Type': 'text/plain;charset=utf-8' },
                     body: JSON.stringify({
@@ -1614,7 +1624,7 @@
                         fileId: fileId || extractDriveFileId(pdfUrl),
                         pdfUrl: pdfUrl || ''
                     })
-                });
+                }, 22000);
                 const data = await res.json().catch(() => ({}));
                 if (res.ok && data && (data.status === 'ok' || data.status === 'success') && !data.busy && !data.wrongNode) {
                     cloudConfirmed = true;
@@ -1622,7 +1632,7 @@
                     const cleanRec = { ...updatedRecord };
                     delete cleanRec.pendingCloudSync;
                     window.PeaCore?.unlockCloudWrite?.(15000);
-                    const fbRes = await fetch(apiUrl, {
+                    const fbRes = await txFetchWithTimeout(apiUrl, {
                         method: 'POST',
                         headers: { 'Content-Type': 'text/plain;charset=utf-8' },
                         body: JSON.stringify({
@@ -1631,7 +1641,7 @@
                             group: targetGroup,
                             record: cleanRec
                         })
-                    });
+                    }, 22000);
                     const fbData = await fbRes.json().catch(() => ({}));
                     if (fbRes.ok && fbData && (fbData.status === 'ok' || fbData.status === 'success') && !fbData.busy) {
                         cloudConfirmed = true;
@@ -1825,7 +1835,7 @@
                         const cleanPayload = { ...record };
                         delete cleanPayload.pendingCloudSync;
                         window.PeaCore?.unlockCloudWrite?.(15000);
-                        const res = await fetch(apiUrl, {
+                        const res = await txFetchWithTimeout(apiUrl, {
                             method: 'POST',
                             headers: { 'Content-Type': 'text/plain;charset=utf-8' },
                             body: JSON.stringify({
@@ -1834,7 +1844,7 @@
                                 group: record.ownerGroup,
                                 record: cleanPayload
                             })
-                        });
+                        }, 22000);
                         const resJson = await res.json().catch(() => ({}));
                         if (resJson?.status === 'ok') {
                             loadLocalTxRecords();
@@ -1888,7 +1898,7 @@
                             const cleanUr = { ...ur, ownerGroup: recGrp };
                             delete cleanUr.pendingCloudSync;
                             window.PeaCore?.unlockCloudWrite?.(15000);
-                            const pRes = await fetch(recUrl, {
+                            const pRes = await txFetchWithTimeout(recUrl, {
                                 method: 'POST',
                                 headers: { 'Content-Type': 'text/plain;charset=utf-8' },
                                 body: JSON.stringify({
@@ -1897,7 +1907,7 @@
                                     group: recGrp,
                                     record: cleanUr
                                 })
-                            });
+                            }, 22000);
                             const pJson = await pRes.json().catch(() => ({}));
                             if (pJson?.status === 'ok') {
                                 delete ur.pendingCloudSync;
@@ -1916,7 +1926,7 @@
                                 await requestCloudDeletePdf({ id: '', group: recGrp, fileId: dr.pdfFileId, pdfUrl: dr.pdfUrl || '' });
                             }
                             window.PeaCore?.unlockCloudWrite?.(15000);
-                            const dRes = await fetch(recUrl, {
+                            const dRes = await txFetchWithTimeout(recUrl, {
                                 method: 'POST',
                                 headers: { 'Content-Type': 'text/plain;charset=utf-8' },
                                 body: JSON.stringify({
@@ -1927,7 +1937,7 @@
                                     fileId: dr.pdfFileId || '',
                                     pdfUrl: dr.pdfUrl || ''
                                 })
-                            });
+                            }, 22000);
                             const dJson = await dRes.json().catch(() => ({}));
                             if (dJson?.status === 'ok') {
                                 delete dr.pendingCloudDelete;
@@ -1958,7 +1968,7 @@
                 const responses = await Promise.allSettled(fetchTargets.map(async ({ url, groupParam }) => {
                     const grpQuery = groupParam ? `&group=${encodeURIComponent(groupParam)}` : '';
                     const fullGetUrl = `${url}${url.includes('?') ? '&' : '?'}action=listTxLoads${grpQuery}&t=${Date.now()}`;
-                    const r = await fetch(fullGetUrl);
+                    const r = await txFetchWithTimeout(fullGetUrl, {}, 22000);
                     const json = await r.json();
                     return { url: cleanBaseUrl(url), groupParam, json };
                 }));
@@ -2138,7 +2148,7 @@
                     }
                     try {
                         window.PeaCore?.unlockCloudWrite?.(15000);
-                        const res = await fetch(apiUrl, {
+                        const res = await txFetchWithTimeout(apiUrl, {
                             method: 'POST',
                             headers: { 'Content-Type': 'text/plain;charset=utf-8' },
                             body: JSON.stringify({
@@ -2149,7 +2159,7 @@
                                 fileId: oldFileId,
                                 pdfUrl: oldUrl
                             })
-                        });
+                        }, 22000);
                         const resJson = await res.json().catch(() => ({}));
                         if (resJson?.status === 'ok') {
                             loadLocalTxRecords();
@@ -2631,7 +2641,7 @@
                     const pdfDataUri = pdfObj.output('datauristring');
 
                     window.PeaCore?.unlockCloudWrite?.(25000);
-                    const res = await fetch(apiUrl, {
+                    const res = await txFetchWithTimeout(apiUrl, {
                         method: 'POST',
                         headers: { 'Content-Type': 'text/plain;charset=utf-8' },
                         body: JSON.stringify({
@@ -2642,7 +2652,7 @@
                             mimeType: 'application/pdf',
                             base64Data: pdfDataUri
                         })
-                    });
+                    }, 30000);
                     const resJson = await res.json();
                     if (resJson?.status === 'ok' && isRealCloudPdfUrl(resJson.viewUrl)) {
                         const uploadedFileId = resJson.fileId || extractDriveFileId(resJson.viewUrl);
@@ -2671,7 +2681,7 @@
                                 const recApiUrl = getTxApiUrlForGroup(recGrp);
                                 if (recApiUrl) {
                                     window.PeaCore?.unlockCloudWrite?.(15000);
-                                    fetch(recApiUrl, {
+                                    txFetchWithTimeout(recApiUrl, {
                                         method: 'POST',
                                         headers: { 'Content-Type': 'text/plain;charset=utf-8' },
                                         body: JSON.stringify({
@@ -2680,7 +2690,7 @@
                                             group: recGrp,
                                             record: cleanRec
                                         })
-                                    }).catch(() => {});
+                                    }, 22000).catch(() => {});
                                 }
                             }
                         }

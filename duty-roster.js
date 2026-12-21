@@ -15,6 +15,15 @@ const STATIC_HOST_ROSTER_AI_MODELS =[
 ];
 const resolvedRosterModelsByKeyCache = new Map();
 const unsupportedRosterModels = new Set();
+function dutyFetchWithTimeout(url,opts ={},timeoutMs = 22000){
+if(window.PeaCore && typeof window.PeaCore.fetchWithTimeout === 'function'){
+return window.PeaCore.fetchWithTimeout(url,opts,timeoutMs);
+}
+if(typeof AbortController === 'undefined' || opts?.signal)return fetch(url,opts);
+const ctrl = new AbortController();
+const timer = setTimeout(()=> ctrl.abort(new Error(`DutyFetchTimeout:${timeoutMs}ms`)),timeoutMs);
+return fetch(url,Object.assign({},opts,{signal:ctrl.signal})).finally(()=> clearTimeout(timer));
+}
 async function resolveAvailableRosterModels(apiKey){
 const keyTag = String(apiKey || '').slice(-10);
 const filterUnsupported =(list)=> list.filter((m)=> !unsupportedRosterModels.has(`${keyTag}:${m}`));
@@ -1332,18 +1341,18 @@ _keepAuditLogs:true,
 updatedAt:nowIso
 }
 });
-let res = await fetch(sheetUrl,{
+let res = await dutyFetchWithTimeout(sheetUrl,{
 method:'POST',
 headers:{'Content-Type':'text/plain;charset=utf-8'},
 body:bodyStr
-});
+},22000);
 let json = await res.json().catch(()=> null);
 if(json && json.wrongNode && json.targetApiUrl){
-res = await fetch(String(json.targetApiUrl).trim(),{
+res = await dutyFetchWithTimeout(String(json.targetApiUrl).trim(),{
 method:'POST',
 headers:{'Content-Type':'text/plain;charset=utf-8'},
 body:bodyStr
-});
+},22000);
 json = await res.json().catch(()=> null);
 }
 if(isConfirmedDutyGasSuccess(res,json)){
@@ -2678,11 +2687,11 @@ if(sharedKey)headers['x-pea-group-ai-key']= sharedKey;
 let shouldFallbackToClientKey = false;
 let staticHostMissingRoute = false;
 try{
-const res = await fetch('./api/duty-roster-parse',{
+const res = await dutyFetchWithTimeout('./api/duty-roster-parse',{
 method:'POST',
 headers,
 body:JSON.stringify(reqPayload)
-});
+},35000);
 const body = await res.json().catch(()=>({}));
 if(res.ok && body?.status === 'ok' && body?.result){
 parsedResult = normalizeClientParsedResult(body.result,targetYearMonth);
@@ -3507,10 +3516,13 @@ renderDutyRosterCard();
 });
 }
 });
-setInterval(checkAndSync,2500);
+setInterval(()=>{
+if(!document.hidden)checkAndSync();
+},2500);
 document.addEventListener('visibilitychange',()=>{
 if(document.visibilityState === 'visible'){
 lastSyncedFormSignature = '';
+checkAndSync();
 renderDutyRosterCard();
 }
 });

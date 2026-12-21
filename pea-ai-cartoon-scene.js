@@ -680,11 +680,26 @@ function mountPeaAiCartoonOverlay(canvasEl, options){
     }
   }
 
+  let loginObserver = null;
+
+  function isLoginOverlayBlocking(){
+    if(typeof document === 'undefined' || typeof document.getElementById !== 'function') return false;
+    const ids = ['loginScreen', 'techLoginScreen'];
+    for(let i = 0; i < ids.length; i++){
+      const el = document.getElementById(ids[i]);
+      if(el && el.classList && !el.classList.contains('hidden') && el.offsetParent !== null){
+        return true;
+      }
+    }
+    return false;
+  }
+
   function isRenderable(){
     if(destroyed || paused) return false;
     if(typeof document !== 'undefined' && document.hidden) return false;
     if(!canvasEl.isConnected) return false;
     if(canvasEl.offsetParent === null) return false;
+    if(isLoginOverlayBlocking()) return false;
     return true;
   }
 
@@ -732,7 +747,7 @@ function mountPeaAiCartoonOverlay(canvasEl, options){
     syncCanvasSize(false);
     renderSceneToCanvas(ctx, state);
     if(prefersReducedMotion()) return;
-    if(typeof document !== 'undefined' && document.hidden) return;
+    if(!isRenderable()) return;
     if(!rafId){
       lastTs = 0;
       rafId = requestAnimationFrame(renderOneFrame);
@@ -798,6 +813,27 @@ function mountPeaAiCartoonOverlay(canvasEl, options){
     }
   }
 
+  if(typeof MutationObserver === 'function' && typeof document !== 'undefined' && typeof document.getElementById === 'function'){
+    try{
+      const loginTargets = ['loginScreen', 'techLoginScreen']
+        .map((id) => document.getElementById(id))
+        .filter(Boolean);
+      if(loginTargets.length > 0){
+        loginObserver = new MutationObserver(() => {
+          if(destroyed || paused) return;
+          if(isLoginOverlayBlocking()){
+            stopRafOnly();
+          } else if(!rafId && isRenderable()){
+            start();
+          }
+        });
+        loginTargets.forEach((el) => loginObserver.observe(el, { attributes: true, attributeFilter: ['class', 'style'] }));
+      }
+    }catch(e){
+      loginObserver = null;
+    }
+  }
+
   syncCanvasSize(true);
   renderSceneToCanvas(ctx, state);
   if(opts.autoStart !== false) start();
@@ -817,6 +853,10 @@ function mountPeaAiCartoonOverlay(canvasEl, options){
     destroy: () => {
       destroyed = true;
       pause();
+      if(loginObserver){
+        try{ loginObserver.disconnect(); }catch(e){}
+        loginObserver = null;
+      }
       if(resizeObserver){
         try{ resizeObserver.disconnect(); }catch(e){}
         resizeObserver = null;
