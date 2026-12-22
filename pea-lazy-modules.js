@@ -16,6 +16,7 @@ const SCADA_TIE_ADVISOR_URL = `scada-tie-advisor.js?${ASSET_VER}`;
 const SCADA_SAFETY_GUARD_URL = `scada-safety-guard.js?${ASSET_VER}`;
 const SCADA_KYT_GUARD_URL = `scada-kyt-guard.js?${ASSET_VER}`;
 const SCADA_OPS_SUITE_URL = `scada-ops-suite.js?${ASSET_VER}`;
+const INCIDENT_REPORT_SCRIPT_URL = 'incident-report.js?v=324';
 const PENDING_OPEN_PM_SESSION_KEY = 'elec_pm_pending_open_after_login_v1';
 const AUTO_ONLINE_GC_SESSION_KEY = 'pea_group_call_auto_online_v1';
 const LEGACY_AUTO_ONLINE_GC_SESSION_KEY = 'elec_pea_gc_auto_online_v1';
@@ -30,6 +31,8 @@ let gasLoadPromise = null;
 let isGasStudioLoaded = false;
 let dutyRosterLoadPromise = null;
 let isDutyRosterLoaded = typeof window.openPeaDutyRosterModal === 'function' && !window.openPeaDutyRosterModal.__isPeaDutyLazyStub;
+let incidentReportLoadPromise = null;
+let isIncidentReportLoaded = Boolean(window.PeaIncidentReport && !window.PeaIncidentReport.__isPeaIrLazyStub);
 let nodeBalancerLoadPromise = null;
 let isNodeBalancerLoaded = !isIndexMainPage || Boolean(window.PeaNodeBalancer && !window.PeaNodeBalancer.__isPeaNbLazyStub);
 const pendingNbServerMetadata =[];
@@ -283,6 +286,56 @@ return true;
 });
 return dutyRosterLoadPromise;
 }
+function ensureIncidentReportLoaded(showLoadingHint = true){
+if(isIncidentReportLoaded ||(window.PeaIncidentReport && !window.PeaIncidentReport.__isPeaIrLazyStub)){
+isIncidentReportLoaded = true;
+if(window.__peaLazyModulesState){
+window.__peaLazyModulesState.incidentReportLoaded = true;
+window.__peaLazyModulesState.incidentReportLoading = false;
+}
+return Promise.resolve(true);
+}
+if(incidentReportLoadPromise)return incidentReportLoadPromise;
+if(window.__peaLazyModulesState){
+window.__peaLazyModulesState.incidentReportLoading = true;
+}
+const mountEl = document.getElementById('peaIncidentReportMount');
+if(mountEl && !mountEl.children.length){
+mountEl.innerHTML =
+'<div class="p-6 rounded-xl border border-slate-200 bg-slate-50 text-center text-xs font-semibold text-slate-600">' +
+'⏳ กำลังเปิดโมดูลใบรายงานเหตุการณ์...' +
+'</div>';
+}
+if(showLoadingHint){
+notifyToast('⏳ กำลังเปิดใบรายงานเหตุการณ์...');
+}
+incidentReportLoadPromise = loadScriptUrlOnce(INCIDENT_REPORT_SCRIPT_URL).then((ok)=>{
+if(window.__peaLazyModulesState){
+window.__peaLazyModulesState.incidentReportLoading = false;
+}
+if(!ok){
+incidentReportLoadPromise = null;
+if(mountEl){
+mountEl.innerHTML =
+'<div class="p-5 rounded-xl border border-rose-200 bg-rose-50 text-center space-y-2">' +
+'<div class="text-xs font-bold text-rose-700">⚠️ โหลดโมดูลใบรายงานเหตุการณ์ไม่สำเร็จ</div>' +
+'<button type="button" onclick="window.ensureIncidentReportLoaded && window.ensureIncidentReportLoaded(true)" class="px-3 py-1.5 rounded-lg bg-rose-600 text-white text-xs font-bold">ลองโหลดใหม่</button>' +
+'</div>';
+}
+if(showLoadingHint){
+notifyToast('⚠️ โหลดโมดูลใบรายงานเหตุการณ์ไม่สำเร็จ กรุณาลองใหม่');
+}
+return false;
+}
+isIncidentReportLoaded = true;
+if(window.__peaLazyModulesState){
+window.__peaLazyModulesState.incidentReportLoaded = true;
+}
+try{window.PeaIncidentReport?.onTabActivated?.();}catch(e){}
+return true;
+});
+return incidentReportLoadPromise;
+}
 function ensureNodeBalancerLoaded(showLoadingHint = false){
 if(isNodeBalancerLoaded ||(window.PeaNodeBalancer && !window.PeaNodeBalancer.__isPeaNbLazyStub)){
 isNodeBalancerLoaded = true;
@@ -460,6 +513,9 @@ gasStudioScriptUrl:APPS_SCRIPT_STUDIO_URL,
 dutyRosterLoaded:isDutyRosterLoaded,
 dutyRosterLoading:false,
 dutyRosterScriptUrl:DUTY_ROSTER_SCRIPT_URL,
+incidentReportLoaded:isIncidentReportLoaded,
+incidentReportLoading:false,
+incidentReportScriptUrl:INCIDENT_REPORT_SCRIPT_URL,
 nodeBalancerLoaded:isNodeBalancerLoaded,
 nodeBalancerLoading:false,
 nodeBalancerScriptUrl:NODE_BALANCER_SCRIPT_URL,
@@ -475,6 +531,7 @@ ensurePmCalendarLoaded,
 ensurePeaGroupCallLoaded,
 ensureAppsScriptStudioLoaded,
 ensureDutyRosterLoaded,
+ensureIncidentReportLoaded,
 ensureNodeBalancerLoaded,
 ensureTechScadaCoreLoaded,
 ensureIndexFaultLocatorLoaded,
@@ -487,6 +544,7 @@ window.ensurePmCalendarLoaded = ensurePmCalendarLoaded;
 window.ensurePeaGroupCallLoaded = ensurePeaGroupCallLoaded;
 window.ensureAppsScriptStudioLoaded = ensureAppsScriptStudioLoaded;
 window.ensureDutyRosterLoaded = ensureDutyRosterLoaded;
+window.ensureIncidentReportLoaded = ensureIncidentReportLoaded;
 window.ensureNodeBalancerLoaded = ensureNodeBalancerLoaded;
 window.ensureTechScadaCoreLoaded = ensureTechScadaCoreLoaded;
 window.ensureIndexFaultLocatorLoaded = ensureIndexFaultLocatorLoaded;
@@ -1277,12 +1335,26 @@ dutyCard.innerHTML =
 '<button type="button" onclick="window.openPeaDutyRosterModal(\'daily\')" class="shrink-0 bg-violet-600 hover:bg-violet-700 text-white px-3 py-1.5 rounded-lg text-[11px] font-bold shadow-sm transition">เปิดตารางเวร</button>' +
 '</div>';
 }
+if(typeof window.openIncidentReportTab !== 'function'){
+const irStub = function(){
+if(typeof window.switchTab === 'function')window.switchTab('tab5');
+return ensureIncidentReportLoaded(true);
+};
+irStub.__isPeaIrLazyStub = true;
+window.openIncidentReportTab = irStub;
+}
 if(typeof window.switchTab === 'function' && !window.switchTab.__peaDutyWrapped){
 const origSwitchTab = window.switchTab;
 const wrappedSwitchTab = function(tabId,...rest){
 const res = origSwitchTab.call(this,tabId,...rest);
 if(tabId === 'tab2' && !isDutyRosterLoaded){
 ensureDutyRosterLoaded(false);
+}else if(tabId === 'tab5'){
+if(!isIncidentReportLoaded){
+ensureIncidentReportLoaded(true);
+}else{
+try{window.PeaIncidentReport?.onTabActivated?.();}catch(e){}
+}
 }
 return res;
 };
@@ -1302,6 +1374,9 @@ window.openUserManageModal = wrappedOpenUserManage;
 }
 if(!isDutyRosterLoaded && document.getElementById('tab2')?.classList.contains('active')&& isLoggedIn()){
 ensureDutyRosterLoaded(false);
+}
+if(!isIncidentReportLoaded && document.getElementById('tab5')?.classList.contains('active')&& isLoggedIn()){
+ensureIncidentReportLoaded(false);
 }
 const currField = document.getElementById('currentsField');
 if(currField && !currField.__peaLazyFaultPrewarmed){
