@@ -66,6 +66,10 @@
   let isCloudPullInFlight = false;
   let lastCloudPullAtMs = 0;
   let lastCloudSyncPromise = Promise.resolve(true);
+  let mountWorkspacePromise = null;
+  let activeSaveReportPromise = null;
+  let activeGpsPromise = null;
+  let isResolvingMapLink = false;
   let irBroadcastChannel = null;
 
   try {
@@ -327,12 +331,67 @@
       workDate: String(raw.workDate ?? base.workDate).trim(),
       workTimeRange: String(raw.workTimeRange ?? base.workTimeRange).trim(),
       causeText: String(raw.causeText ?? '').replace(/\r\n/g, '\n'),
-      locationText: String(raw.locationText ?? '').replace(/\r\n/g, '\n'),
+      locationText: dedupeLocationCoordLines(String(raw.locationText ?? '')),
       actionText: String(raw.actionText ?? '').replace(/\r\n/g, '\n'),
       reporterName: String(raw.reporterName ?? base.reporterName).trim(),
       reporterRole: String(raw.reporterRole ?? DEFAULT_REPORTER_ROLE).trim() || DEFAULT_REPORTER_ROLE,
       endorseToText: String(raw.endorseToText ?? '').trim()
     };
+  }
+
+  function dedupeLocationCoordLines(rawText) {
+    const src = String(rawText ?? '').replace(/\r\n/g, '\n');
+    if (!src) return '';
+    // Collapse inline repeated identical "พิกัด lat, lon พิกัด lat, lon" on the same line
+    const inlineCleaned = src.replace(
+      /(พิกัด\s*:?\s*-?\d{1,2}\.\d{3,}\s*,\s*\d{2,3}\.\d{3,})(?:[ \t]+\1)+/g,
+      '$1'
+    );
+    const lines = inlineCleaned.split('\n');
+    if (lines.length <= 1) return inlineCleaned;
+
+    const seenCoordKeys = new Set();
+    const pureCoordLineRe = /^\s*พิกัด\s*:?\s*(-?\d{1,2}\.\d{3,})\s*,\s*(\d{2,3}\.\d{3,})\s*$/;
+    const anyCoordInLineRe = /(-?\d{1,2}\.\d{3,})\s*,\s*(\d{2,3}\.\d{3,})/g;
+    const outLines = [];
+
+    for (let i = 0; i < lines.length; i++) {
+      const line = lines[i];
+      const pureMatch = line.match(pureCoordLineRe);
+      if (pureMatch) {
+        const key = `${Number(pureMatch[1]).toFixed(6)},${Number(pureMatch[2]).toFixed(6)}`;
+        if (seenCoordKeys.has(key)) {
+          continue;
+        }
+        seenCoordKeys.add(key);
+        outLines.push(line);
+        continue;
+      }
+      let m;
+      anyCoordInLineRe.lastIndex = 0;
+      while ((m = anyCoordInLineRe.exec(line)) !== null) {
+        const latNum = Number(m[1]);
+        const lonNum = Number(m[2]);
+        if (Number.isFinite(latNum) && Number.isFinite(lonNum)) {
+          seenCoordKeys.add(`${latNum.toFixed(6)},${lonNum.toFixed(6)}`);
+        }
+      }
+      outLines.push(line);
+    }
+    return outLines.join('\n');
+  }
+
+  function upsertCoordIntoLocationText(existingText, latStr, lonStr) {
+    const cleaned = dedupeLocationCoordLines(existingText).trim();
+    const freshTag = `พิกัด ${latStr}, ${lonStr}`;
+    if (!cleaned) {
+      return `บริเวณ \n${freshTag}`;
+    }
+    const existingTagRe = /พิกัด\s*:?\s*-?\d{1,2}\.\d{3,}\s*,\s*\d{2,3}\.\d{3,}/;
+    if (existingTagRe.test(cleaned)) {
+      return dedupeLocationCoordLines(cleaned.replace(existingTagRe, freshTag));
+    }
+    return dedupeLocationCoordLines(`${cleaned}\n${freshTag}`);
   }
 
   function normalizePhotoList(rawPhotos) {
@@ -901,9 +960,145 @@
     ingest(listA);
     ingest(listB);
 
-    return Array.from(byId.values()).sort(
+    const collapsed = collapseAccidentalDuplicateTwins(Array.from(byId.values()));
+    return collapsed.sort(
       (a, b) => (Number(b.updatedAtMs || b.createdAtMs || 0) || 0) - (Number(a.updatedAtMs || a.createdAtMs || 0) || 0)
     );
+  }
+
+  function buildReportContentFingerprint(rec) {
+    const grp = normalizeOfficeBranchName(rec?.ownerGroup) || inferBranchFromRecipientText(rec?.toText) || 'กฟส.บึง';
+    const norm = (s) => String(s || '').replace(/\r\n/g, '\n').replace(/\s+/g, ' ').trim();
+    const cleanLoc = norm(dedupeLocationCoordLines(rec?.locationText || ''));
+    const pCount = Number(
+      rec?.photoCount != null ? rec.photoCount : Array.isArray(rec?.photoCaptions) ? rec.photoCaptions.length : 0
+    ) || 0;
+    return [
+      grp,
+      norm(rec?.docDate),
+      norm(rec?.workDate),
+      norm(rec?.workTimeRange),
+      norm(rec?.causeText),
+      cleanLoc,
+      norm(rec?.actionText),
+      norm(rec?.reporterName),
+      pCount
+    ].join('||');
+  }
+
+  function countPopulatedDriveIds(rec) {
+    if (!Array.isArray(rec?.photoCaptions)) return 0;
+    return rec.photoCaptions.filter((p) => p && String(p.driveFileId || '').trim()).length;
+  }
+
+  function collapseAccidentalDuplicateTwins(records) {
+    if (!Array.isArray(records) || !records.length) return [];
+    const TWIN_WINDOW_MS = 30000;
+    const nowMs = Date.now();
+
+    const cloned = records.map((r) => {
+      if (!r || typeof r !== 'object' || r._deleted) return r;
+      const fixedLoc = dedupeLocationCoordLines(r.locationText || '');
+      return fixedLoc !== r.locationText ? { ...r, locationText: fixedLoc } : { ...r };
+    });
+
+    // Rank active candidates so the best survivor is chosen first
+    const activeIndices = [];
+    for (let i = 0; i < cloned.length; i++) {
+      if (cloned[i] && !cloned[i]._deleted && !cloned[i].isIntentionalClone) {
+        activeIndices.push(i);
+      }
+    }
+
+    activeIndices.sort((ia, ib) => {
+      const a = cloned[ia];
+      const b = cloned[ib];
+      const aActiveEdit = state.editingReportId && a.id === state.editingReportId ? 1 : 0;
+      const bActiveEdit = state.editingReportId && b.id === state.editingReportId ? 1 : 0;
+      if (aActiveEdit !== bActiveEdit) return bActiveEdit - aActiveEdit;
+      const aDrive = countPopulatedDriveIds(a);
+      const bDrive = countPopulatedDriveIds(b);
+      if (aDrive !== bDrive) return bDrive - aDrive;
+      return (Number(b.updatedAtMs || b.createdAtMs || 0) || 0) - (Number(a.updatedAtMs || a.createdAtMs || 0) || 0);
+    });
+
+    const keepersByFp = new Map();
+    for (let k = 0; k < activeIndices.length; k++) {
+      const idx = activeIndices[k];
+      const rec = cloned[idx];
+      const hasContent = Boolean(
+        String(rec.causeText || '').trim() ||
+          String(rec.locationText || '').trim() ||
+          String(rec.actionText || '').trim()
+      );
+      if (!hasContent) continue;
+
+      const fp = buildReportContentFingerprint(rec);
+      const recCreated = Number(rec.createdAtMs || rec.updatedAtMs || 0) || 0;
+      const existingKeepers = keepersByFp.get(fp) || [];
+      const matchedKeeper = existingKeepers.find((kp) => {
+        const kpCreated = Number(kp.createdAtMs || kp.updatedAtMs || 0) || 0;
+        return kpCreated > 0 && recCreated > 0 && Math.abs(kpCreated - recCreated) <= TWIN_WINDOW_MS;
+      });
+
+      if (!matchedKeeper) {
+        existingKeepers.push(rec);
+        keepersByFp.set(fp, existingKeepers);
+      } else {
+        // Preserve any Drive photo metadata onto the surviving keeper before tombstoning the accidental twin
+        if (Array.isArray(rec.photoCaptions) && Array.isArray(matchedKeeper.photoCaptions)) {
+          matchedKeeper.photoCaptions = matchedKeeper.photoCaptions.map((pc, pIdx) => {
+            const twinPc = rec.photoCaptions[pIdx];
+            if (!pc || !twinPc) return pc;
+            return {
+              ...pc,
+              driveFileId: pc.driveFileId || twinPc.driveFileId || '',
+              driveUrl: pc.driveUrl || twinPc.driveUrl || '',
+              thumbDataUrl: pc.thumbDataUrl || twinPc.thumbDataUrl || ''
+            };
+          });
+        }
+        const safeBranch =
+          normalizeOfficeBranchName(rec.ownerGroup) || inferBranchFromRecipientText(rec.toText) || 'กฟส.บึง';
+        cloned[idx] = {
+          id: rec.id,
+          ownerGroup: safeBranch,
+          _deleted: true,
+          updatedAtMs: Math.max(
+            nowMs,
+            (Number(rec.updatedAtMs || 0) || 0) + 1,
+            (Number(matchedKeeper.updatedAtMs || 0) || 0) + 1
+          )
+        };
+      }
+    }
+
+    return cloned;
+  }
+
+  function healSavedReportsTwinsAndCoordsLocal() {
+    try {
+      const prevRaw = readAllSavedReportsMetaRaw();
+      if (!prevRaw.length) return false;
+      const healed = mergeIncidentReportRecords(prevRaw, []);
+      if (JSON.stringify(prevRaw) !== JSON.stringify(healed)) {
+        writeAllSavedReportsMeta(healed);
+        const touchedBranches = new Set();
+        healed.forEach((r) => {
+          if (r && r._deleted && r.ownerGroup) {
+            const prevItem = prevRaw.find((p) => p && p.id === r.id);
+            if (prevItem && !prevItem._deleted) {
+              touchedBranches.add(normalizeOfficeBranchName(r.ownerGroup) || 'กฟส.บึง');
+            }
+          }
+        });
+        touchedBranches.forEach((b) => {
+          lastCloudSyncPromise = pushBranchIncidentReportsShardToCloud(b).catch(() => false);
+        });
+        return true;
+      }
+    } catch (_e) {}
+    return false;
   }
 
   function compactBranchRecordsForCloudQuota(records, branchName) {
@@ -2830,120 +3025,170 @@
   }
 
   async function saveCurrentReport(saveAsNew) {
-    if (isViewerReadOnly()) {
-      notify('⚠️ บัญชีผู้สำรวจ (Viewer) ไม่สามารถบันทึกหรือแก้ไขข้อมูลได้');
-      return null;
+    if (activeSaveReportPromise) {
+      return activeSaveReportPromise;
     }
-    syncFormStateFromInputs();
-    const f = normalizeFormPayload(state.form);
-    if (!f.causeText.trim() && !f.locationText.trim() && !f.actionText.trim()) {
-      notify('⚠️ กรุณากรอกรายละเอียด สาเหตุ สถานที่เกิดเหตุ หรือการแก้ไข อย่างน้อย 1 ช่อง');
-      root.document?.getElementById('peaIrCauseInput')?.focus?.();
-      return null;
-    }
+    const saveBtnEl = root.document?.getElementById('peaIrBtnPrimarySave');
+    if (saveBtnEl) saveBtnEl.disabled = true;
 
-    rememberSignerDefaults(f.reporterName, f.reporterRole);
-    ingestIncidentReportsFromTechLocMap();
-
-    const nowMs = Date.now();
-    const nowDisplay = formatThaiShortDate(new Date()) + ' ' + new Date().toTimeString().slice(0, 5) + ' น.';
-    const allRaw = readAllSavedReportsMetaRaw();
-    const isUpdatingExisting = !saveAsNew && Boolean(state.editingReportId);
-    const targetId = isUpdatingExisting
-      ? state.editingReportId
-      : `ir_${nowMs}_${Math.random().toString(36).slice(2, 7)}`;
-
-    const normalizedPhotos = normalizePhotoList(state.photos);
-    const photoMetaWithThumbs = [];
-    for (let i = 0; i < normalizedPhotos.length; i++) {
-      const p = normalizedPhotos[i];
-      const thumb = p.thumbDataUrl || (await createCompactThumbDataUrl(p.dataUrl));
-      p.thumbDataUrl = thumb;
-      photoMetaWithThumbs.push({
-        id: p.id,
-        caption: p.caption || '',
-        driveFileId: p.driveFileId || '',
-        driveUrl: p.driveUrl || '',
-        thumbDataUrl: thumb
-      });
-    }
-
-    const editorUser = getCurrentUsernameDisplay() || f.reporterName || 'ผู้ใช้งานทั่วไป';
-    const targetBranch =
-      normalizeOfficeBranchName(f.ownerGroup) ||
-      inferBranchFromRecipientText(f.toText || f.dearText) ||
-      getActiveOfficeBranch();
-
-    const recordMeta = {
-      id: targetId,
-      ownerGroup: targetBranch,
-      createdAtMs: nowMs,
-      updatedAtMs: nowMs,
-      savedAtLabel: nowDisplay,
-      updatedBy: editorUser,
-      ...f,
-      ownerGroup: targetBranch,
-      photoCount: normalizedPhotos.length,
-      photoCaptions: photoMetaWithThumbs
-    };
-
-    const existingIdx = allRaw.findIndex((r) => r && r.id === targetId);
-    const existedActive = existingIdx >= 0 && !allRaw[existingIdx]._deleted;
-    if (existingIdx >= 0) {
-      recordMeta.createdAtMs = allRaw[existingIdx].createdAtMs || nowMs;
-      recordMeta.createdBy = allRaw[existingIdx].createdBy || editorUser;
-      allRaw[existingIdx] = recordMeta;
-    } else {
-      recordMeta.createdBy = editorUser;
-      allRaw.unshift(recordMeta);
-    }
-
-    writeAllSavedReportsMeta(allRaw);
-    await savePhotosForRecord(targetId, normalizedPhotos);
-
-    state.editingReportId = targetId;
-    state.editingSavedAt = nowDisplay;
-    state.photos = normalizedPhotos.map((p) => ({ ...p }));
-    await persistActiveDraftNow();
-
-    renderEditingBanner();
-    renderHistorySection();
-
-    // Write local shard to elec_tech_locations_map + pending queue immediately (0ms MQTT broadcast & tab-close safety),
-    // then upload any new photos to Drive/Vault and push the updated shard to Google Sheets in background
-    markBranchPendingCloudSync(targetBranch);
-    try {
-      const shardKeyImmediate = CLOUD_SHARD_PREFIX + targetBranch;
-      const nowIsoImmediate = new Date().toISOString();
-      const rawLoc = rawStorageGet(TECH_LOC_MAP_KEY);
-      const locMap = rawLoc ? JSON.parse(rawLoc) : {};
-      if (locMap && typeof locMap === 'object') {
-        locMap[shardKeyImmediate] = {
-          name: shardKeyImmediate,
-          username: '',
-          group: targetBranch,
-          isSystemRegistry: true,
-          isSystemShard: true,
-          isOnline: false,
-          gpsDisabled: true,
-          lat: null,
-          lon: null,
-          lastSeenAt: nowIsoImmediate,
-          updatedAt: nowIsoImmediate,
-          recordsJson: JSON.stringify(compactBranchRecordsForCloudQuota(allRaw, targetBranch))
-        };
-        root.localStorage?.setItem(TECH_LOC_MAP_KEY, JSON.stringify(locMap));
+    activeSaveReportPromise = (async () => {
+      if (isViewerReadOnly()) {
+        notify('⚠️ บัญชีผู้สำรวจ (Viewer) ไม่สามารถบันทึกหรือแก้ไขข้อมูลได้');
+        return null;
       }
-    } catch (_e) {}
+      syncFormStateFromInputs();
+      state.form.locationText = dedupeLocationCoordLines(state.form.locationText);
+      const f = normalizeFormPayload(state.form);
+      if (!f.causeText.trim() && !f.locationText.trim() && !f.actionText.trim()) {
+        notify('⚠️ กรุณากรอกรายละเอียด สาเหตุ สถานที่เกิดเหตุ หรือการแก้ไข อย่างน้อย 1 ช่อง');
+        root.document?.getElementById('peaIrCauseInput')?.focus?.();
+        return null;
+      }
 
-    lastCloudSyncPromise = syncSavedReportMediaAndShardInBackground(targetId, targetBranch, f.docDate || f.workDate);
+      rememberSignerDefaults(f.reporterName, f.reporterRole);
+      ingestIncidentReportsFromTechLocMap();
+      healSavedReportsTwinsAndCoordsLocal();
 
-    notify(
-      existedActive
-        ? '✅ บันทึกการแก้ไขและซิงค์ประวัติให้ผู้ใช้งานทั่วไปทุกคนเรียบร้อยแล้ว'
-        : '✅ บันทึกใบรายงานลงประวัติกลางเรียบร้อย (ผู้ใช้งานทั่วไปทุกคนเปิดดูและแก้ไขได้)'
-    );
-    return recordMeta;
+      const nowMs = Date.now();
+      const nowDisplay = formatThaiShortDate(new Date()) + ' ' + new Date().toTimeString().slice(0, 5) + ' น.';
+      const allRaw = readAllSavedReportsMetaRaw();
+      const normalizedPhotos = normalizePhotoList(state.photos);
+
+      const targetBranch =
+        normalizeOfficeBranchName(f.ownerGroup) ||
+        inferBranchFromRecipientText(f.toText || f.dearText) ||
+        getActiveOfficeBranch();
+
+      // Guard against rapid double-tap creating a second identical record when editingReportId was empty
+      let isUpdatingExisting = !saveAsNew && Boolean(state.editingReportId);
+      let targetId = isUpdatingExisting ? state.editingReportId : '';
+      if (!targetId && !saveAsNew) {
+        const candidateFp = buildReportContentFingerprint({
+          ...f,
+          ownerGroup: targetBranch,
+          photoCount: normalizedPhotos.length
+        });
+        const recentIdentical = allRaw.find(
+          (r) =>
+            r &&
+            !r._deleted &&
+            !r.isIntentionalClone &&
+            Math.abs(nowMs - (Number(r.updatedAtMs || r.createdAtMs || 0) || 0)) <= 12000 &&
+            buildReportContentFingerprint(r) === candidateFp
+        );
+        if (recentIdentical) {
+          targetId = recentIdentical.id;
+          isUpdatingExisting = true;
+        }
+      }
+      if (!targetId) {
+        targetId = `ir_${nowMs}_${Math.random().toString(36).slice(2, 7)}`;
+      }
+
+      // Lock editingReportId synchronously BEFORE any await so concurrent triggers update the same record
+      state.editingReportId = targetId;
+      state.editingSavedAt = nowDisplay;
+
+      const photoMetaWithThumbs = [];
+      for (let i = 0; i < normalizedPhotos.length; i++) {
+        const p = normalizedPhotos[i];
+        const thumb = p.thumbDataUrl || (await createCompactThumbDataUrl(p.dataUrl));
+        p.thumbDataUrl = thumb;
+        photoMetaWithThumbs.push({
+          id: p.id,
+          caption: p.caption || '',
+          driveFileId: p.driveFileId || '',
+          driveUrl: p.driveUrl || '',
+          thumbDataUrl: thumb
+        });
+      }
+
+      const editorUser = getCurrentUsernameDisplay() || f.reporterName || 'ผู้ใช้งานทั่วไป';
+
+      const recordMeta = {
+        id: targetId,
+        ownerGroup: targetBranch,
+        createdAtMs: nowMs,
+        updatedAtMs: nowMs,
+        savedAtLabel: nowDisplay,
+        updatedBy: editorUser,
+        ...(saveAsNew ? { isIntentionalClone: true } : {}),
+        ...f,
+        ownerGroup: targetBranch,
+        photoCount: normalizedPhotos.length,
+        photoCaptions: photoMetaWithThumbs
+      };
+
+      const latestAllRaw = readAllSavedReportsMetaRaw();
+      const existingIdx = latestAllRaw.findIndex((r) => r && r.id === targetId);
+      const existedActive = existingIdx >= 0 && !latestAllRaw[existingIdx]._deleted;
+      if (existingIdx >= 0) {
+        recordMeta.createdAtMs = latestAllRaw[existingIdx].createdAtMs || nowMs;
+        recordMeta.createdBy = latestAllRaw[existingIdx].createdBy || editorUser;
+        if (latestAllRaw[existingIdx].isIntentionalClone) {
+          recordMeta.isIntentionalClone = true;
+        }
+        latestAllRaw[existingIdx] = recordMeta;
+      } else {
+        recordMeta.createdBy = editorUser;
+        latestAllRaw.unshift(recordMeta);
+      }
+
+      const deduplicatedAll = collapseAccidentalDuplicateTwins(latestAllRaw);
+      writeAllSavedReportsMeta(deduplicatedAll);
+      await savePhotosForRecord(targetId, normalizedPhotos);
+
+      state.photos = normalizedPhotos.map((p) => ({ ...p }));
+      populateInputsFromState();
+      await persistActiveDraftNow();
+
+      renderEditingBanner();
+      renderHistorySection();
+
+      // Write local shard to elec_tech_locations_map + pending queue immediately (0ms MQTT broadcast & tab-close safety),
+      // then upload any new photos to Drive/Vault and push the updated shard to Google Sheets in background
+      markBranchPendingCloudSync(targetBranch);
+      try {
+        const shardKeyImmediate = CLOUD_SHARD_PREFIX + targetBranch;
+        const nowIsoImmediate = new Date().toISOString();
+        const rawLoc = rawStorageGet(TECH_LOC_MAP_KEY);
+        const locMap = rawLoc ? JSON.parse(rawLoc) : {};
+        if (locMap && typeof locMap === 'object') {
+          locMap[shardKeyImmediate] = {
+            name: shardKeyImmediate,
+            username: '',
+            group: targetBranch,
+            isSystemRegistry: true,
+            isSystemShard: true,
+            isOnline: false,
+            gpsDisabled: true,
+            lat: null,
+            lon: null,
+            lastSeenAt: nowIsoImmediate,
+            updatedAt: nowIsoImmediate,
+            recordsJson: JSON.stringify(compactBranchRecordsForCloudQuota(deduplicatedAll, targetBranch))
+          };
+          root.localStorage?.setItem(TECH_LOC_MAP_KEY, JSON.stringify(locMap));
+        }
+      } catch (_e) {}
+
+      lastCloudSyncPromise = syncSavedReportMediaAndShardInBackground(targetId, targetBranch, f.docDate || f.workDate);
+
+      notify(
+        existedActive
+          ? '✅ บันทึกการแก้ไขและซิงค์ประวัติให้ผู้ใช้งานทั่วไปทุกคนเรียบร้อยแล้ว'
+          : '✅ บันทึกใบรายงานลงประวัติกลางเรียบร้อย (ผู้ใช้งานทั่วไปทุกคนเปิดดูและแก้ไขได้)'
+      );
+      return recordMeta;
+    })();
+
+    try {
+      return await activeSaveReportPromise;
+    } finally {
+      activeSaveReportPromise = null;
+      const btnAfter = root.document?.getElementById('peaIrBtnPrimarySave');
+      if (btnAfter) btnAfter.disabled = false;
+    }
   }
 
   async function loadSavedReportForEdit(reportId) {
@@ -3211,35 +3456,52 @@
   }
 
   async function fillCurrentDeviceGpsIntoLocation() {
+    if (activeGpsPromise) {
+      return activeGpsPromise;
+    }
     if (!root.navigator?.geolocation) {
       notify('⚠️ อุปกรณ์นี้ไม่รองรับการดึงพิกัด GPS');
-      return;
+      return false;
     }
     notify('📍 กำลังดึงพิกัด GPS ปัจจุบัน...');
-    root.navigator.geolocation.getCurrentPosition(
-      (pos) => {
-        const lat = Number(pos.coords.latitude).toFixed(6);
-        const lon = Number(pos.coords.longitude).toFixed(6);
-        const cur = String(state.form.locationText || '').trim();
-        state.form.locationText = cur ? `${cur}\nพิกัด ${lat}, ${lon}` : `บริเวณ \nพิกัด ${lat}, ${lon}`;
-        populateInputsFromState();
-        renderLivePreview();
-        scheduleDraftSave();
-        notify(`📍 เพิ่มพิกัด ${lat}, ${lon} ลงช่องสถานที่เกิดเหตุแล้ว`);
-      },
-      () => {
-        notify('⚠️ ไม่สามารถเข้าถึงพิกัด GPS ได้ กรุณาอนุญาตตำแหน่งที่ตั้ง');
-      },
-      { enableHighAccuracy: true, timeout: 9000 }
-    );
+    activeGpsPromise = new Promise((resolve) => {
+      try {
+        root.navigator.geolocation.getCurrentPosition(
+          (pos) => {
+            syncFormStateFromInputs();
+            const lat = Number(pos.coords.latitude).toFixed(6);
+            const lon = Number(pos.coords.longitude).toFixed(6);
+            state.form.locationText = upsertCoordIntoLocationText(state.form.locationText, lat, lon);
+            populateInputsFromState();
+            renderLivePreview();
+            scheduleDraftSave();
+            notify(`📍 เพิ่มพิกัด ${lat}, ${lon} ลงช่องสถานที่เกิดเหตุแล้ว`);
+            resolve(true);
+          },
+          () => {
+            notify('⚠️ ไม่สามารถเข้าถึงพิกัด GPS ได้ กรุณาอนุญาตตำแหน่งที่ตั้ง');
+            resolve(false);
+          },
+          { enableHighAccuracy: true, timeout: 9000 }
+        );
+      } catch (_e) {
+        resolve(false);
+      }
+    }).finally(() => {
+      activeGpsPromise = null;
+    });
+    return activeGpsPromise;
   }
 
   async function resolveShortMapLinkInLocation() {
-    const raw = String(state.form.locationText || '').trim();
+    if (isResolvingMapLink) return false;
+    syncFormStateFromInputs();
+    const raw = dedupeLocationCoordLines(String(state.form.locationText || '')).trim();
     if (!raw) {
       notify('ℹ️ วางลิงก์ Google Maps ในช่องสถานที่เกิดเหตุก่อนกดแปลงพิกัด');
-      return;
+      return false;
     }
+    isResolvingMapLink = true;
     try {
       let resolved = null;
       if (root.PeaCoordsKit && typeof root.PeaCoordsKit.resolveAnyCoordInputAsync === 'function') {
@@ -3248,20 +3510,26 @@
         resolved = await root.resolveGoogleShortLinkUniversal(raw);
       }
       if (resolved && Number.isFinite(Number(resolved.lat)) && Number.isFinite(Number(resolved.lon))) {
-        const coordText = `${Number(resolved.lat).toFixed(6)}, ${Number(resolved.lon).toFixed(6)}`;
+        const latStr = Number(resolved.lat).toFixed(6);
+        const lonStr = Number(resolved.lon).toFixed(6);
         const urlRe = /https?:\/\/[^\s]+/gi;
-        state.form.locationText = urlRe.test(raw)
-          ? raw.replace(urlRe, `พิกัด ${coordText}`)
-          : `${raw}\nพิกัด ${coordText}`;
+        const replaced = urlRe.test(raw)
+          ? dedupeLocationCoordLines(raw.replace(urlRe, `พิกัด ${latStr}, ${lonStr}`))
+          : upsertCoordIntoLocationText(raw, latStr, lonStr);
+        state.form.locationText = replaced;
         populateInputsFromState();
         renderLivePreview();
         scheduleDraftSave();
-        notify(`📍 แปลงลิงก์เป็นพิกัด ${coordText} เรียบร้อยแล้ว`);
-      } else {
-        notify('⚠️ ไม่พบพิกัดจากข้อความหรือลิงก์ที่วาง');
+        notify(`📍 แปลงลิงก์เป็นพิกัด ${latStr}, ${lonStr} เรียบร้อยแล้ว`);
+        return true;
       }
+      notify('⚠️ ไม่พบพิกัดจากข้อความหรือลิงก์ที่วาง');
+      return false;
     } catch (_e) {
       notify('⚠️ แปลงลิงก์พิกัดไม่สำเร็จ');
+      return false;
+    } finally {
+      isResolvingMapLink = false;
     }
   }
 
@@ -3573,11 +3841,16 @@
       updatePreviewScaleToFit();
       return true;
     }
+    if (mountWorkspacePromise) {
+      return mountWorkspacePromise;
+    }
 
-    injectStylesOnce();
-    warmLogoDataUrlCache();
-    ingestIncidentReportsFromTechLocMap();
-    await restoreDraftIfPresent();
+    mountWorkspacePromise = (async () => {
+      injectStylesOnce();
+      warmLogoDataUrlCache();
+      ingestIncidentReportsFromTechLocMap();
+      healSavedReportsTwinsAndCoordsLocal();
+      await restoreDraftIfPresent();
 
     mountEl.innerHTML =
       '<div class="pea-ir-wrap space-y-4">' +
@@ -3777,10 +4050,17 @@
       root.addEventListener?.('resize', updatePreviewScaleToFit, { passive: true });
     }
 
-    flushPendingIncidentReportShards().catch(() => {});
-    pullLatestIncidentReportsFromCloud(false).catch(() => {});
+      flushPendingIncidentReportShards().catch(() => {});
+      pullLatestIncidentReportsFromCloud(false).catch(() => {});
 
-    return true;
+      return true;
+    })();
+
+    try {
+      return await mountWorkspacePromise;
+    } finally {
+      mountWorkspacePromise = null;
+    }
   }
 
   function bindWorkspaceEvents(mountEl) {
@@ -3887,6 +4167,10 @@
       });
     }
 
+    // Bind delegated mountEl listeners strictly ONCE even if mountEl.innerHTML is ever rebuilt
+    if (mountEl.__peaIrDelegatedBound) return;
+    mountEl.__peaIrDelegatedBound = true;
+
     mountEl.addEventListener('paste', async (ev) => {
       if (isViewerReadOnly()) return;
       const items = Array.from(ev.clipboardData?.items || []);
@@ -3923,12 +4207,12 @@
       const act = actEl.getAttribute('data-ir-act');
 
       if (act === 'pick-photos') {
-        multiInput?.click();
+        doc.getElementById('peaIrPhotoMultiInput')?.click();
       } else if (act === 'take-photo') {
-        camInput?.click();
+        doc.getElementById('peaIrPhotoCameraInput')?.click();
       } else if (act === 'replace-photo') {
         replacePhotoIndexTarget = parseInt(actEl.getAttribute('data-idx'), 10);
-        repInput?.click();
+        doc.getElementById('peaIrPhotoReplaceInput')?.click();
       } else if (act === 'remove-photo') {
         removePhotoSlot(parseInt(actEl.getAttribute('data-idx'), 10));
       } else if (act === 'move-photo-prev') {
@@ -4049,6 +4333,11 @@
     convertIsoDateToThaiShort,
     convertSlashThaiDateToShort,
     extractCoordinatesFromText,
+    dedupeLocationCoordLines,
+    upsertCoordIntoLocationText,
+    collapseAccidentalDuplicateTwins,
+    healSavedReportsTwinsAndCoordsLocal,
+    fillCurrentDeviceGpsIntoLocation,
     buildLineReportText,
     buildOfficialMemoPage1Html,
     buildPhotoAttachmentPage2Html,
