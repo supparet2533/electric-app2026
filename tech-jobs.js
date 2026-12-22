@@ -42,6 +42,7 @@ const SHIFT_HANDOVER_LOC_PREFIX = '__SHIFT_HANDOVER_V1__';
 const BRANCH_PREFS_LOC_PREFIX = '__BRANCH_PREFS_V1__';
 const AUDIT_TRAIL_LOC_PREFIX = '__SYS_AUDIT_TRAIL__';
 const PRIV_MQTT_LOC_PREFIX = '__SYS_PRIV_MQTT__';
+const METER_LINK_SHARD_PREFIX = '__SYSTEM_METER_LINK__';
 const PHOTO_WATERMARK_PREF_KEY = 'elec_tech_photo_watermark_pref_v1';
 const REPEAT_HOTSPOT_WINDOW_MS = 7 * 24 * 60 * 60 * 1000;
 const MAX_CANCEL_NAV_AGE_MS = 7 * 24 * 60 * 60 * 1000;
@@ -262,6 +263,7 @@ s.startsWith(SHIFT_HANDOVER_LOC_PREFIX)||
 s.startsWith(BRANCH_PREFS_LOC_PREFIX)||
 s.startsWith(AUDIT_TRAIL_LOC_PREFIX)||
 s.startsWith(PRIV_MQTT_LOC_PREFIX)||
+s.startsWith(METER_LINK_SHARD_PREFIX)||
 Boolean(loc &&(loc.isSystemRegistry || loc.isSystemShard));
 }
 function formatBkkTimeThai(epochMs){
@@ -306,13 +308,24 @@ return firstToken;
 }
 function getTechMeterFormBaseUrl(){
 try{
-const saved = String(localStorage.getItem('meter_form_link')|| '').trim();
-if(saved && saved !== LEGACY_GOOGLE_METER_LINK && !/^(?:\.\/|\/)?meter-form(?:\.html)?$/i.test(saved)){
-if(window.location && window.location.origin && window.location.origin !== 'null'){
-const parsed = new URL(saved,window.location.origin);
-const protoOk = parsed.protocol === 'https:' ||(parsed.protocol === 'http:' && window.location.protocol === 'http:');
-if(protoOk && parsed.origin === window.location.origin && /\/meter-form(?:\.html)?$/i.test(parsed.pathname)){
+let saved = String(localStorage.getItem('meter_form_link')|| '').trim();
+const isCustomConfirmed = localStorage.getItem('meter_form_link_custom_v1')=== '1';
+if(saved &&(saved !== LEGACY_GOOGLE_METER_LINK || isCustomConfirmed)&& !/^(?:\.\/|\/)?meter-form(?:\.html)?$/i.test(saved)){
+if(!/^[a-zA-Z][a-zA-Z0-9+.-]*:/.test(saved)&& /^[a-z0-9.-]+\.[a-z]{2,}(?:\/|\?|#|$)/i.test(saved)){
+saved = 'https://' + saved;
+}
+const hasOrigin = Boolean(window.location && window.location.origin && window.location.origin !== 'null');
+const baseOrigin = hasOrigin?window.location.origin:'https://localhost';
+const parsed = new URL(saved,baseOrigin);
+const allowHttp = parsed.protocol === 'http:' &&((window.location && window.location.protocol === 'http:')|| isCustomConfirmed);
+const protoOk = parsed.protocol === 'https:' || allowHttp;
+const noAuth = !parsed.username && !parsed.password;
+if(protoOk && noAuth){
+if(hasOrigin && parsed.origin === window.location.origin && /\/meter-form(?:\.html)?$/i.test(parsed.pathname)&& !parsed.search && !parsed.hash){
 return `${parsed.origin}${parsed.pathname}`;
+}
+if(isCustomConfirmed && parsed.hostname &&(parsed.hostname === 'localhost' || parsed.hostname === '127.0.0.1' || parsed.hostname.includes('.'))){
+return parsed.href;
 }
 }
 }
@@ -322,6 +335,36 @@ return `${window.location.origin}${baseDir}meter-form.html`;
 }
 }catch(e){}
 return 'meter-form.html';
+}
+function isTechPeaMeterFormEndpointUrl(urlStr){
+const s = String(urlStr || '').trim();
+if(!s)return false;
+if(/^(?:\.\/|\/)?meter-form(?:\.html)?(?:\?.*)?$/i.test(s))return true;
+try{
+const baseOrigin =(window.location && window.location.origin && window.location.origin !== 'null')?window.location.origin:'https://localhost';
+const parsed = new URL(s,baseOrigin);
+return /\/meter-form(?:\.html)?$/i.test(parsed.pathname);
+}catch(e){
+return false;
+}
+}
+function syncMeterFormLinkFromLocationsMapTech(){
+try{
+const activeBr = isCurrentUserAdmin()
+?normTechGrp(localStorage.getItem('elec_app_current_group')|| '')
+:normTechGrp(getCurrentUserGroup()|| 'กฟส.บึง');
+if(!activeBr)return;
+const locMap = JSON.parse(localStorage.getItem('elec_tech_locations_map')|| '{}')||{};
+const shard = locMap?.[METER_LINK_SHARD_PREFIX + activeBr];
+if(!shard || typeof shard !== 'object' || !shard.meterFormLink)return;
+const incMs = parseTechDateTimeMs(shard.updatedAt || shard.lastSeenAt)|| 0;
+const locMs = parseTechDateTimeMs(localStorage.getItem('meter_form_link_updated_at'))|| 0;
+if(incMs <= 0 || incMs <= locMs)return;
+if(shard.isCustomLink)localStorage.setItem('meter_form_link_custom_v1','1');
+else localStorage.removeItem('meter_form_link_custom_v1');
+localStorage.setItem('meter_form_link',String(shard.meterFormLink).trim());
+localStorage.setItem('meter_form_link_updated_at',String(shard.updatedAt || shard.lastSeenAt));
+}catch(e){}
 }
 function encodeTechBase64UrlJson(obj){
 try{
@@ -394,8 +437,8 @@ return item;
 }
 function buildTechMeterFormUrl(item,jobKey,liveOverrides = null,forExternalLine = false){
 const baseUrl = getTechMeterFormBaseUrl();
-if(!baseUrl || /docs\.google\.com\/forms/i.test(baseUrl))return baseUrl || 'meter-form.html';
-const cleanBase = baseUrl.split('?')[0];
+if(!baseUrl || !isTechPeaMeterFormEndpointUrl(baseUrl))return baseUrl || 'meter-form.html';
+const cleanBase = baseUrl.split('?')[0].split('#')[0];
 const shortId = makeTechShortJobId(jobKey || item?.dateTimeSaved);
 const grp = normTechGrp(getJobGroupName(item)|| getCurrentUserGroup()|| 'กฟส.บึง')|| 'กฟส.บึง';
 const mKey =(item?.meterKey && item.meterKey !== '-')?String(item.meterKey).trim():'';
@@ -450,7 +493,7 @@ item = ensureOutageJobHasMeterKey(key);
 item = JSON.parse(localStorage.getItem('fault_reports_all')|| '[]').find(i => i?.timestamp === key);
 }
 if(!item){showToast('⚠️ ไม่พบข้อมูลใบงานนี้');return;}
-window.open(buildTechMeterFormUrl(item,key,null),'_blank');
+window.open(buildTechMeterFormUrl(item,key,null),'_blank','noopener,noreferrer');
 }
 function openTechMeterFormFromModal(){
 if(isViewerRole()){showToast(VIEWER_LOCK_MSG);return;}
@@ -468,7 +511,7 @@ actionTaken:composeModalLiveActionTaken(),
 fieldGps:(document.getElementById('techGpsInput')?.value || '').trim(),
 inspector:(document.getElementById('techInspectorInput')?.value || '').trim()
 };
-window.open(buildTechMeterFormUrl(item,currentEditingJobKey,liveOverrides),'_blank');
+window.open(buildTechMeterFormUrl(item,currentEditingJobKey,liveOverrides),'_blank','noopener,noreferrer');
 }
 function pruneNavCancelMap(rawObj,keepIso = false){
 if(!rawObj || typeof rawObj !== 'object')return{};
@@ -6256,6 +6299,7 @@ if(keys.some(k => k === 'elec_tech_locations_map' || k.includes('equip_nav')|| k
 updateEquipNavFloatingBanner();
 updateTechOnlineCountUI();
 syncMaterialCatalogFromLocationsMap();
+syncMeterFormLinkFromLocationsMapTech();
 refreshShiftHandoverAlertBanner();
 const activeBr = isCurrentUserAdmin()
 ?normTechGrp(localStorage.getItem('elec_app_current_group')|| '')
@@ -6287,7 +6331,7 @@ const ng = normTechGrp(g);
 if(ng && info?.customWebAppUrl)runtimeWorkerUrlOverrides[ng]= String(info.customWebAppUrl).trim();
 });
 }catch(e){}
-if(localStorage.getItem('meter_form_link')=== LEGACY_GOOGLE_METER_LINK){
+if(localStorage.getItem('meter_form_link')=== LEGACY_GOOGLE_METER_LINK && localStorage.getItem('meter_form_link_custom_v1')!== '1'){
 localStorage.setItem('meter_form_link',getTechMeterFormBaseUrl());
 }
 ['searchJobKeyword','filterJobType','sortJobOrder'].forEach(id =>{
@@ -6300,6 +6344,7 @@ syncDateFilterButtonsUI();
 checkTechAuth();
 ensureInspectModalExtrasInjected();
 syncMaterialCatalogFromLocationsMap();
+syncMeterFormLinkFromLocationsMapTech();
 refreshShiftHandoverAlertBanner();
 try{
 const urlParams = new URLSearchParams(window.location.search || '');
