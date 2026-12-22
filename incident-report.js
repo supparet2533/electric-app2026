@@ -154,6 +154,8 @@
     return clean.length <= 160000 ? clean : '';
   }
 
+  let nongPrSpeechRec = null;
+
   const state = {
     mounted: false,
     editingReportId: '',
@@ -162,6 +164,15 @@
     exportRedInk: false,
     rememberSignature: readRememberedSigner().rememberSignature !== false,
     headerExpanded: false,
+    sourcePickerOpen: false,
+    sourceFilterType: 'all',
+    sourceFilterShift: '',
+    sourceSearchQuery: '',
+    nongPrPrompt: '',
+    nongPrBusy: false,
+    nongPrListening: false,
+    nongPrLastResult: null,
+    nongPrUndoSnapshot: null,
     historySearch: '',
     isBusyExporting: false,
     isSyncingCloud: false,
@@ -2820,6 +2831,65 @@
         white-space: nowrap;
       }
       .pea-ir-chip:hover { background: #e2e8f0; color: #0f172a; }
+      .pea-ir-tabular { font-variant-numeric: tabular-nums; }
+      .pea-ir-seg-bar {
+        display: inline-flex; flex-wrap: wrap; gap: 4px; padding: 3px;
+        background: #f1f5f9; border: 1px solid #e2e8f0; border-radius: 10px;
+      }
+      .pea-ir-seg-btn {
+        padding: 5px 10px; border-radius: 7px; font-size: 11.5px; font-weight: 600;
+        color: #475569; background: transparent; border: 0; cursor: pointer;
+        white-space: nowrap; transition: background-color 0.14s ease, color 0.14s ease;
+      }
+      .pea-ir-seg-btn:hover { color: #0f172a; }
+      .pea-ir-seg-btn.is-active {
+        background: #ffffff; color: #5b21b6; box-shadow: 0 1px 2px rgba(15, 23, 42, 0.08);
+      }
+      .pea-ir-src-item {
+        padding: 10px 12px; border: 1px solid #e2e8f0; border-radius: 11px;
+        background: #ffffff; transition: border-color 0.14s ease, background-color 0.14s ease;
+      }
+      .pea-ir-src-item:hover { border-color: #c4b5fd; background: #fcfaff; }
+      .pea-ir-pr-box {
+        border: 1px solid #ddd6fe; border-radius: 12px; background: #faf8ff; padding: 12px;
+      }
+      .pea-ir-pr-result {
+        border: 1px solid #e2e8f0; border-radius: 10px; background: #ffffff; padding: 10px 12px;
+        font-size: 12.5px; color: #1e293b; line-height: 1.5;
+      }
+      .pea-ir-pr-result.is-error {
+        border-color: #fecaca; background: #fff5f5; color: #7f1d1d;
+      }
+      .pea-ir-mic-active {
+        background: #dc2626 !important; color: #ffffff !important; border-color: #b91c1c !important;
+      }
+      html[data-pea-theme="dark"] .pea-ir-input,
+      html[data-pea-theme="dark"] .pea-ir-textarea {
+        background: #1e293b !important; border-color: #475569 !important; color: #f8fafc !important;
+      }
+      html[data-pea-theme="dark"] .pea-ir-btn-ghost,
+      html[data-pea-theme="dark"] .pea-ir-chip {
+        background: #1e293b !important; border-color: #475569 !important; color: #e2e8f0 !important;
+      }
+      html[data-pea-theme="dark"] .pea-ir-seg-bar {
+        background: #1e293b !important; border-color: #334155 !important;
+      }
+      html[data-pea-theme="dark"] .pea-ir-seg-btn { color: #cbd5e1 !important; }
+      html[data-pea-theme="dark"] .pea-ir-seg-btn.is-active {
+        background: #0f172a !important; color: #ddd6fe !important;
+      }
+      html[data-pea-theme="dark"] .pea-ir-src-item {
+        background: #1e293b !important; border-color: #334155 !important; color: #f1f5f9 !important;
+      }
+      html[data-pea-theme="dark"] .pea-ir-pr-box {
+        background: #171530 !important; border-color: #4c1d95 !important;
+      }
+      html[data-pea-theme="dark"] .pea-ir-pr-result {
+        background: #0f172a !important; border-color: #334155 !important; color: #e2e8f0 !important;
+      }
+      html[data-pea-theme="dark"] .pea-ir-pr-result.is-error {
+        background: #3b1219 !important; border-color: #991b1b !important; color: #fecaca !important;
+      }
       .pea-ir-grid-2 { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 10px; }
       @media (max-width: 480px) {
         .pea-ir-grid-2 { grid-template-columns: minmax(0, 1fr); }
@@ -4259,6 +4329,1602 @@
     notify('⚡ ดึงข้อมูลเบื้องต้นเข้าใบรายงานแล้ว ปรับแก้ข้อความเพิ่มเติมได้เลย');
   }
 
+  // ================= Nong PR Official Memo Assistant & Source Job Picker (รับแจ้ง / TR/TL) =================
+  function parseJsonStorageSafe(key, fallbackVal) {
+    try {
+      const raw = rawStorageGet(key);
+      if (!raw) return fallbackVal;
+      const parsed = JSON.parse(raw);
+      return parsed ?? fallbackVal;
+    } catch (_e) {
+      return fallbackVal;
+    }
+  }
+
+  function shiftToOfficialWorkTimeRange(shiftVal) {
+    const s = String(shiftVal || '').trim();
+    if (s === '1') return '00:30น.-08.30น.';
+    if (s === '2') return '08:30น.-16.30น.';
+    if (s === '3') return '16:30น.-00.30น.';
+    return '';
+  }
+
+  function inferWorkTimeRangeFromClock(clockText) {
+    const m = String(clockText || '').match(/(\d{1,2})[:.](\d{2})/);
+    if (!m) return '';
+    const hh = parseInt(m[1], 10);
+    const mm = parseInt(m[2], 10);
+    if (!Number.isFinite(hh) || !Number.isFinite(mm) || hh < 0 || hh > 23) return '';
+    const mins = hh * 60 + mm;
+    if (mins >= 30 && mins < 8 * 60 + 30) return '00:30น.-08.30น.';
+    if (mins >= 8 * 60 + 30 && mins < 16 * 60 + 30) return '08:30น.-16.30น.';
+    return '16:30น.-00.30น.';
+  }
+
+  function normalizeThaiClockToken(rawTime) {
+    const s = String(rawTime || '').trim();
+    if (!s) return '';
+    const m = s.match(/(\d{1,2})[:.](\d{2})/);
+    if (!m) return '';
+    const hh = parseInt(m[1], 10);
+    const mm = parseInt(m[2], 10);
+    if (hh < 0 || hh > 23 || mm < 0 || mm > 59) return '';
+    return `${String(hh).padStart(2, '0')}.${String(mm).padStart(2, '0')}`;
+  }
+
+  function replaceSpokenThaiTimesInText(rawText) {
+    let s = String(rawText || '');
+    if (!s) return '';
+    const thaiDigitMap = { '๐': '0', '๑': '1', '๒': '2', '๓': '3', '๔': '4', '๕': '5', '๖': '6', '๗': '7', '⁸': '8', '๘': '8', '๙': '9' };
+    s = s.replace(/[๐-๙]/g, (ch) => thaiDigitMap[ch] || ch);
+    const wordNum = { 'หนึ่ง': 1, 'เอ็ด': 1, 'สอง': 2, 'ยี่': 2, 'สาม': 3, 'สี่': 4, 'ห้า': 5, 'หก': 6, 'เจ็ด': 7, 'แปด': 8, 'เก้า': 9, 'สิบ': 10, 'สิบเอ็ด': 11 };
+    s = s.replace(/เที่ยงคืนครึ่ง/g, 'เวลา 00.30 น.');
+    s = s.replace(/เที่ยงคืน/g, 'เวลา 00.00 น.');
+    s = s.replace(/เที่ยงครึ่ง/g, 'เวลา 12.30 น.');
+    s = s.replace(/ตี\s*(หนึ่ง|สอง|สาม|สี่|ห้า|[1-5])(\s*ครึ่ง)?/g, (_all, hTok, half) => {
+      const h = wordNum[hTok] || parseInt(hTok, 10) || 1;
+      return `เวลา ${String(h).padStart(2, '0')}.${half ? '30' : '00'} น.`;
+    });
+    s = s.replace(/บ่าย\s*(หนึ่ง|สอง|สาม|สี่|[1-4])\s*(?:โมง)?(\s*ครึ่ง)?/g, (_all, hTok, half) => {
+      const h = (wordNum[hTok] || parseInt(hTok, 10) || 1) + 12;
+      return `เวลา ${String(h).padStart(2, '0')}.${half ? '30' : '00'} น.`;
+    });
+    s = s.replace(/บ่ายโมง(\s*ครึ่ง)?/g, (_all, half) => `เวลา 13.${half ? '30' : '00'} น.`);
+    s = s.replace(/(หนึ่ง|สอง|สาม|สี่|ห้า|[1-5])\s*ทุ่ม(\s*ครึ่ง)?/g, (_all, hTok, half) => {
+      const h = (wordNum[hTok] || parseInt(hTok, 10) || 1) + 18;
+      return `เวลา ${String(h).padStart(2, '0')}.${half ? '30' : '00'} น.`;
+    });
+    s = s.replace(/ทุ่มครึ่ง/g, 'เวลา 19.30 น.');
+    s = s.replace(/(หก|เจ็ด|แปด|เก้า|สิบ|สิบเอ็ด|[6-9]|10|11)\s*โมง(?:เช้า)?(\s*ครึ่ง)?/g, (_all, hTok, half) => {
+      const h = wordNum[hTok] || parseInt(hTok, 10) || 8;
+      return `เวลา ${String(h).padStart(2, '0')}.${half ? '30' : '00'} น.`;
+    });
+    return s;
+  }
+
+  function formalizePeaOfficialProseText(rawText) {
+    let s = replaceSpokenThaiTimesInText(rawText);
+    if (!s.trim()) return '';
+    const replacements = [
+      [/ไฟดับเป็นวงกว้าง|ไฟดับทั้งหมู่บ้าน|ไฟดับเป็นบริเวณกว้าง/g, 'กระแสไฟฟ้าขัดข้องเป็นบริเวณกว้าง'],
+      [/ไฟดับบ้านเดียว|ไฟดับรายเดียว/g, 'กระแสไฟฟ้าขัดข้องเฉพาะราย'],
+      [/แก้ไฟดับ/g, 'แก้ไขกระแสไฟฟ้าขัดข้อง'],
+      [/ไฟดับ/g, 'กระแสไฟฟ้าขัดข้อง'],
+      [/ไฟตก/g, 'แรงดันไฟฟ้าตกต่ำกว่าเกณฑ์'],
+      [/ไฟกระพริบ/g, 'กระแสไฟฟ้ากระพริบผิดปกติ'],
+      [/หม้อแปลงระเบิด|หม้อแปลงพัง|หม้อแปลงเสีย/g, 'หม้อแปลงไฟฟ้าชำรุดไม่สามารถจ่ายกระแสไฟฟ้าได้'],
+      [/(?:สับ)?เปลี่ยนหม้อแปลง(?:ไฟฟ้า)?/g, 'สับเปลี่ยนหม้อแปลงไฟฟ้า'],
+      [/(?:สับ)?เปลี่ยนมิเตอร์(?:ไฟฟ้า)?/g, 'สับเปลี่ยนมิเตอร์ไฟฟ้า'],
+      [/มิเตอร์ไหม้|มิเตอร์พัง|มิเตอร์เสีย/g, 'มิเตอร์ไฟฟ้าชำรุด'],
+      [/(?:สับ)?เปลี่ยนฟิวส์(?:แรงสูง)?|ใส่ฟิวส์ใหม่|ใส่ฟิวส์(?:แรงสูง)?/g, 'สับเปลี่ยนฟิวส์แรงสูง'],
+      [/ฟิวส์(?:แรงสูง)?ขาด|ดรอปเอาท์ตก|ดรอปเอาต์ตก/g, 'ฟิวส์แรงสูงขาด'],
+      [/กิ่งไม้พาดสาย|ต้นไม้พาดสาย|ไม้พาดสาย/g, 'กิ่งไม้แตะพาดแนวสายจำหน่าย'],
+      [/ต้นไม้ล้มทับสาย/g, 'ต้นไม้ล้มทับแนวสายจำหน่าย'],
+      [/ตัดรอนกิ่งไม้พ้นแนวสายจำหน่าย|ตัดกิ่งไม้|เคลียร์กิ่งไม้/g, 'ตัดรอนกิ่งไม้พ้นแนวสายจำหน่าย'],
+      [/สายไฟขาด|สายขาด/g, 'สายจำหน่ายขาด'],
+      [/ต่อสายใหม่|ต่อสายไฟ/g, 'เชื่อมต่อและซ่อมแซมสายจำหน่าย'],
+      [/เบรกเกอร์ทริป|เบรกเกอร์ตัด|รีโคลสเซอร์ตัด/g, 'อุปกรณ์ป้องกันทำงานตัดวงจร'],
+      [/ออนไฟคืน|ออนไฟ|จ่ายไฟแล้ว|จ่ายไฟเข้า|จ่ายไฟคืนแล้ว/g, 'จ่ายกระแสไฟฟ้าคืนเข้าสู่ระบบ'],
+      [/จ่ายไฟคืนระบบ/g, 'จ่ายกระแสไฟฟ้าคืนเข้าสู่ระบบ'],
+      [/เช็คหน้างาน|เช็กหน้างาน|เข้าเช็ค|เข้าเช็ก/g, 'เข้าตรวจสอบหน้างาน'],
+      [/\bkva\b/gi, 'kVA'],
+      [/\bkv\b/gi, 'kV'],
+      [/\bkw\b/gi, 'kW'],
+      [/\bkwh\b/gi, 'kWh']
+    ];
+    for (let i = 0; i < replacements.length; i++) {
+      s = s.replace(replacements[i][0], replacements[i][1]);
+    }
+    // Standardize Thai clock notation XX:YY น. -> XX.YY น. (preserving GPS decimals & shift ranges)
+    s = s.replace(/\b([01]?\d|2[0-3]):([0-5]\d)\s*น\.?/g, (_m, hh, mm) => `${String(hh).padStart(2, '0')}.${mm} น.`);
+    s = s.replace(/เวลา(ประมาณ)?\s*([01]?\d|2[0-3])[.:]([0-5]\d)(?!\s*น\.)/g, (_m, approx, hh, mm) => {
+      return `เวลา${approx || ''} ${String(hh).padStart(2, '0')}.${mm} น.`;
+    });
+    s = s.replace(/[ \t]+/g, ' ').replace(/\n{3,}/g, '\n\n');
+    return s.trim();
+  }
+
+  function formatMaterialsSummaryShort(materialsUsed) {
+    if (!materialsUsed) return '';
+    if (typeof materialsUsed === 'string') return materialsUsed.trim();
+    if (!Array.isArray(materialsUsed)) return '';
+    return materialsUsed
+      .map((m) => {
+        if (!m) return '';
+        if (typeof m === 'string') return m.trim();
+        const name = String(m.name || m.itemName || m.title || m.code || '').trim();
+        const qty = m.qty ?? m.quantity ?? m.amount ?? '';
+        const unit = String(m.unit || '').trim();
+        if (!name) return '';
+        return qty ? `${name} ${qty}${unit ? ' ' + unit : ''}` : name;
+      })
+      .filter(Boolean)
+      .join(', ');
+  }
+
+  function extractThaiShortDateFromTimestampOrText(rawStr) {
+    const s = String(rawStr || '').trim();
+    if (!s) return '';
+    const mShort = s.match(/(\d{1,2})\s*(ม\.ค\.|ก\.พ\.|มี\.ค\.|เม\.ย\.|พ\.ค\.|มิ\.ย\.|ก\.ค\.|ส\.ค\.|ก\.ย\.|ต\.ค\.|พ\.ย\.|ธ\.ค\.)\s*(\d{2,4})/);
+    if (mShort) {
+      let yr = parseInt(mShort[3], 10);
+      if (yr < 100) yr += 2500;
+      else if (yr < 2400) yr += 543;
+      return `${parseInt(mShort[1], 10)} ${mShort[2]}${yr}`;
+    }
+    const fullMonths = [
+      ['มกราคม', 'ม.ค.'], ['กุมภาพันธ์', 'ก.พ.'], ['มีนาคม', 'มี.ค.'], ['เมษายน', 'เม.ย.'],
+      ['พฤษภาคม', 'พ.ค.'], ['มิถุนายน', 'มิ.ย.'], ['กรกฎาคม', 'ก.ค.'], ['สิงหาคม', 'ส.ค.'],
+      ['กันยายน', 'ก.ย.'], ['ตุลาคม', 'ต.ค.'], ['พฤศจิกายน', 'พ.ย.'], ['ธันวาคม', 'ธ.ค.']
+    ];
+    for (let i = 0; i < fullMonths.length; i++) {
+      const [fullName, abbr] = fullMonths[i];
+      const re = new RegExp(`(\\d{1,2})\\s*${fullName}\\s*(\\d{2,4})?`);
+      const mf = s.match(re);
+      if (mf) {
+        let yr = mf[2] ? parseInt(mf[2], 10) : new Date().getFullYear() + 543;
+        if (yr < 100) yr += 2500;
+        else if (yr < 2400) yr += 543;
+        return `${parseInt(mf[1], 10)} ${abbr}${yr}`;
+      }
+    }
+    const isoMatch = s.match(/(\d{4})-(\d{1,2})-(\d{1,2})/);
+    if (isoMatch) {
+      return convertIsoDateToThaiShort(`${isoMatch[1]}-${isoMatch[2]}-${isoMatch[3]}`);
+    }
+    const slashMatch = s.match(/(\d{1,2})[\/\-](\d{1,2})[\/\-](\d{2,4})/);
+    if (slashMatch) {
+      return convertSlashThaiDateToShort(`${slashMatch[1]}/${slashMatch[2]}/${slashMatch[3]}`);
+    }
+    return '';
+  }
+
+  function listBranchSourceJobs(opts = {}) {
+    const activeBranch = getActiveOfficeBranch();
+    const explicitAdminBranch = isAdminUser()
+      ? normalizeOfficeBranchName(rawStorageGet('elec_app_current_group'))
+      : '';
+    const includeAllBranches = Boolean(opts.includeAllBranches) || (isAdminUser() && !explicitAdminBranch);
+    const targetBranch = normalizeOfficeBranchName(opts.branch) || explicitAdminBranch || activeBranch;
+
+    const closedReg = parseJsonStorageSafe('elec_closed_jobs_registry', {});
+    const deletedReg = parseJsonStorageSafe('elec_deleted_jobs_registry', {});
+
+    const rawOutagesPrimary = parseJsonStorageSafe('elecReportsComplete_all', null);
+    const rawOutages = Array.isArray(rawOutagesPrimary) && rawOutagesPrimary.length > 0
+      ? rawOutagesPrimary
+      : parseJsonStorageSafe('outage_logs', []);
+
+    const rawFaultsPrimary = parseJsonStorageSafe('fault_reports_all', null);
+    const rawFaults = Array.isArray(rawFaultsPrimary) && rawFaultsPrimary.length > 0
+      ? rawFaultsPrimary
+      : parseJsonStorageSafe('electricity_logs', parseJsonStorageSafe('fault_logs', []));
+
+    const matchesBranch = (rawOwnerGroup) => {
+      if (includeAllBranches) return true;
+      const g = normalizeOfficeBranchName(rawOwnerGroup);
+      if (!g || !targetBranch) return true;
+      return g === targetBranch;
+    };
+
+    const items = [];
+    const seenKeys = new Set();
+
+    // 0) Active DOM form drafts in Tab 1 & Tab 2 (if user typed something without saving yet)
+    const doc = root.document;
+    if (doc && opts.includeDrafts !== false) {
+      const val = (id) => String(doc.getElementById(id)?.value || '').trim();
+      const t1Circuit = val('circuitSelect');
+      const t1Device = val('deviceInput');
+      const t1Time = val('timeInput');
+      const t1PowerUp = val('powerUpTimeInput');
+      const t1PowerUpDev = val('powerUpToDeviceInput');
+      const t1DiscDev = val('disconnectDeviceInput');
+      const t1Cause = val('causeSelect');
+      const t1Phase = val('phaseSelect');
+      const t1Weather = val('weatherSelect');
+      const t1Tambon = val('tambonSelect');
+      const t1Zone = val('zoneInput');
+      const t1Dist = val('distanceInput');
+      const t1Reporter = val('reporterInput');
+      const t1Gps = val('gpsInput');
+      if (t1Circuit || t1Device || t1Gps || t1Reporter) {
+        items.push({
+          uid: 'draft:tab1',
+          jobType: 'fault',
+          isDraft: true,
+          sourceBadge: '📝 ฟอร์ม TR/TL ที่พิมพ์ค้าง',
+          sourceLabel: `ฟอร์ม TR/TL ที่พิมพ์ค้าง${t1Circuit ? ' วงจร ' + t1Circuit : ''}`,
+          ownerGroup: targetBranch,
+          sortMs: Date.now() + 2000,
+          reportDate: formatThaiShortDate(new Date()),
+          time: t1Time,
+          shift: '',
+          jobNo: '',
+          system: val('systemSelect') || '22kV',
+          circuit: t1Circuit,
+          station: val('stationValue'),
+          weather: t1Weather,
+          cause: t1Cause,
+          phase: t1Phase,
+          distance: t1Dist,
+          zone: t1Zone,
+          tambon: t1Tambon,
+          device: t1Device,
+          disconnectDevice: t1DiscDev,
+          powerUpToDevice: t1PowerUpDev,
+          powerUpTime: t1PowerUp,
+          issueType: t1Reporter,
+          workerName: '',
+          area: [t1Zone, t1Tambon].filter(Boolean).join(' '),
+          address: '',
+          gps: t1Gps,
+          status: 'พิมพ์ค้างในแท็บ 1',
+          realCause: '',
+          actionTaken: '',
+          materialsSummary: '',
+          closedBy: '',
+          closedAt: ''
+        });
+      }
+
+      const t2Date = val('reportDate');
+      const t2Shift = val('shift');
+      const t2JobNo = val('jobNo');
+      const t2Issue = val('issueType');
+      const t2Worker = val('workerName');
+      const t2Area = val('area');
+      const t2Address = val('address');
+      const t2Gps = val('gps');
+      if (t2Issue || t2Area || t2Address || t2Gps) {
+        items.push({
+          uid: 'draft:tab2',
+          jobType: 'outage',
+          isDraft: true,
+          sourceBadge: '📝 ฟอร์มรับแจ้งที่พิมพ์ค้าง',
+          sourceLabel: `ฟอร์มรับแจ้งที่พิมพ์ค้าง${t2JobNo ? ' งานที่ ' + t2JobNo : ''}${t2Shift ? ' กะ ' + t2Shift : ''}`,
+          ownerGroup: targetBranch,
+          sortMs: Date.now() + 1000,
+          reportDate: extractThaiShortDateFromTimestampOrText(t2Date) || formatThaiShortDate(new Date()),
+          time: '',
+          shift: t2Shift,
+          jobNo: t2JobNo,
+          system: '',
+          circuit: '',
+          station: '',
+          weather: '',
+          cause: '',
+          phase: '',
+          distance: '',
+          zone: '',
+          tambon: '',
+          device: '',
+          disconnectDevice: '',
+          powerUpToDevice: '',
+          powerUpTime: '',
+          issueType: t2Issue,
+          workerName: t2Worker,
+          area: t2Area,
+          address: t2Address,
+          gps: t2Gps,
+          status: 'พิมพ์ค้างในแท็บ 2',
+          realCause: '',
+          actionTaken: '',
+          materialsSummary: '',
+          closedBy: '',
+          closedAt: ''
+        });
+      }
+    }
+
+    // 1) Outage reports (รับแจ้ง)
+    if (Array.isArray(rawOutages)) {
+      for (let i = 0; i < rawOutages.length; i++) {
+        const r = rawOutages[i];
+        if (!r || r.deleted) continue;
+        const key = String(r.dateTimeSaved || r.timestamp || r.id || `out_${i}`).trim();
+        if (!key || deletedReg[key] || seenKeys.has(`outage:${key}`)) continue;
+        if (!matchesBranch(r.ownerGroup)) continue;
+        seenKeys.add(`outage:${key}`);
+
+        const tr =
+          r.techReport && typeof r.techReport === 'object'
+            ? r.techReport
+            : closedReg[key] ||
+              (r.id && closedReg[String(r.id).trim()]) ||
+              (r.timestamp && closedReg[String(r.timestamp).trim()]) ||
+              {};
+        const shortDate =
+          extractThaiShortDateFromTimestampOrText(r.reportDate) ||
+          extractThaiShortDateFromTimestampOrText(key);
+        const timeMatch = key.match(/(\d{1,2}[:.]\d{2})/);
+        const parsedMs = Date.parse(key) || (Number(r.savedAtMs || r.updatedAtMs) || (1700000000000 - i * 1000));
+        const shiftStr = String(r.shift || '').replace(/[^123]/g, '');
+        const jobNoStr = String(r.jobNo || '').trim();
+        const statusStr = String(tr?.status || r.status || 'รอดำเนินการ').trim();
+        const matStr = String(
+          tr?.materialsSummary || formatMaterialsSummaryShort(tr?.materialsUsed || tr?.materials) || ''
+        ).trim();
+
+        items.push({
+          uid: `outage:${key}`,
+          rawKey: key,
+          jobType: 'outage',
+          isDraft: false,
+          sourceBadge: '📞 รับแจ้ง',
+          sourceLabel: `รับแจ้ง${jobNoStr ? ' งานที่ ' + jobNoStr : ''}${shiftStr ? ' กะ ' + shiftStr : ''}${shortDate ? ' (' + shortDate + ')' : ''}`,
+          ownerGroup: normalizeOfficeBranchName(r.ownerGroup) || targetBranch,
+          sortMs: parsedMs,
+          reportDate: shortDate,
+          time: timeMatch ? normalizeThaiClockToken(timeMatch[1]) : '',
+          shift: shiftStr,
+          jobNo: jobNoStr,
+          system: '',
+          circuit: '',
+          station: '',
+          weather: '',
+          cause: '',
+          phase: '',
+          distance: '',
+          zone: '',
+          tambon: '',
+          device: '',
+          disconnectDevice: '',
+          powerUpToDevice: '',
+          powerUpTime: '',
+          issueType: String(r.issueType || '').trim(),
+          workerName: String(r.workerName || '').trim(),
+          area: String(r.area || '').trim(),
+          address: String(r.address || '').trim(),
+          gps: String(r.gps || '').trim(),
+          status: statusStr,
+          realCause: String(tr?.realCause || '').trim(),
+          actionTaken: String(tr?.actionTaken || '').trim(),
+          materialsSummary: matStr,
+          closedBy: String(tr?.closedBy || '').trim(),
+          closedAt: String(tr?.closedAt || '').trim()
+        });
+      }
+    }
+
+    // 2) Fault reports (TR/TL)
+    if (Array.isArray(rawFaults)) {
+      for (let i = 0; i < rawFaults.length; i++) {
+        const f = rawFaults[i];
+        if (!f || f.deleted) continue;
+        const key = String(f.timestamp || f.dateTimeSaved || f.id || `flt_${i}`).trim();
+        if (!key || deletedReg[key] || seenKeys.has(`fault:${key}`)) continue;
+        if (!matchesBranch(f.ownerGroup)) continue;
+        seenKeys.add(`fault:${key}`);
+
+        const tr =
+          f.techReport && typeof f.techReport === 'object'
+            ? f.techReport
+            : closedReg[key] ||
+              (f.id && closedReg[String(f.id).trim()]) ||
+              (f.dateTimeSaved && closedReg[String(f.dateTimeSaved).trim()]) ||
+              {};
+        const shortDate =
+          extractThaiShortDateFromTimestampOrText(f.reportDate) ||
+          extractThaiShortDateFromTimestampOrText(key);
+        const parsedMs = Date.parse(key) || (Number(f.savedAtMs || f.updatedAtMs) || (1700000000000 - i * 1000));
+        const circuitStr = String(f.circuit || '').trim();
+        const causeStr = String(f.cause || '').trim();
+        const timeStr = normalizeThaiClockToken(f.time) || String(f.time || '').trim();
+        const inferredRange = inferWorkTimeRangeFromClock(timeStr);
+        const inferredShift =
+          inferredRange === '00:30น.-08.30น.' ? '1' : inferredRange === '08:30น.-16.30น.' ? '2' : inferredRange ? '3' : '';
+        const statusStr = String(tr?.status || f.status || 'บันทึกเหตุ TR/TL').trim();
+        const matStr = String(
+          tr?.materialsSummary || formatMaterialsSummaryShort(tr?.materialsUsed || tr?.materials) || ''
+        ).trim();
+
+        items.push({
+          uid: `fault:${key}`,
+          rawKey: key,
+          jobType: 'fault',
+          isDraft: false,
+          sourceBadge: '⚡ TR/TL',
+          sourceLabel: `TR/TL${circuitStr ? ' วงจร ' + circuitStr : ''}${causeStr ? ' (' + causeStr + ')' : ''}${timeStr ? ' เวลา ' + timeStr + ' น.' : ''}`,
+          ownerGroup: normalizeOfficeBranchName(f.ownerGroup) || targetBranch,
+          sortMs: parsedMs,
+          reportDate: shortDate,
+          time: timeStr,
+          shift: String(f.shift || inferredShift || '').trim(),
+          jobNo: String(f.jobNo || '').trim(),
+          system: String(f.system || '22kV').trim(),
+          circuit: circuitStr,
+          station: String(f.station || '').trim(),
+          weather: String(f.weather || '').trim(),
+          cause: causeStr,
+          tl: String(f.tl || '').trim(),
+          phase: String(f.phase || '').trim(),
+          distance: String(f.distance || '').trim(),
+          zone: String(f.zone || '').trim(),
+          tambon: String(f.tambon || '').trim(),
+          device: String(f.device || '').trim(),
+          disconnectDevice: String(f.disconnectDevice || '').trim(),
+          powerUpToDevice: String(f.powerUpToDevice || '').trim(),
+          powerUpTime: normalizeThaiClockToken(f.powerUpTime) || String(f.powerUpTime || '').trim(),
+          issueType: String(f.reporter || '').trim(),
+          workerName: String(f.workerName || '').trim(),
+          area: [f.zone, f.tambon].filter(Boolean).join(' ').trim(),
+          address: '',
+          gps: String(f.gps || '').trim(),
+          status: statusStr,
+          realCause: String(tr?.realCause || '').trim(),
+          actionTaken: String(tr?.actionTaken || '').trim(),
+          materialsSummary: matStr,
+          closedBy: String(tr?.closedBy || '').trim(),
+          closedAt: String(tr?.closedAt || '').trim()
+        });
+      }
+    }
+
+    const filterType = String(opts.sourceType || 'all').trim().toLowerCase();
+    const filterShift = String(opts.shift || '').trim();
+    const q = String(opts.query || '').trim().toLowerCase();
+
+    const filtered = items
+      .filter((it) => {
+        if (filterType === 'draft') {
+          if (!it.isDraft) return false;
+        } else if (filterType === 'outage') {
+          if (it.jobType !== 'outage' || it.isDraft) return false;
+        } else if (filterType === 'fault') {
+          if (it.jobType !== 'fault' || it.isDraft) return false;
+        }
+        if (filterShift && String(it.shift || '') !== filterShift) return false;
+        if (!q) return true;
+        const hay = [
+          it.sourceLabel,
+          it.reportDate,
+          it.time,
+          it.jobNo ? `งานที่ ${it.jobNo}` : '',
+          it.shift ? `กะ ${it.shift}` : '',
+          it.circuit,
+          it.station,
+          it.device,
+          it.disconnectDevice,
+          it.issueType,
+          it.area,
+          it.address,
+          it.workerName,
+          it.realCause,
+          it.actionTaken,
+          it.closedBy,
+          it.gps,
+          it.ownerGroup
+        ]
+          .filter(Boolean)
+          .join(' ')
+          .toLowerCase();
+        return hay.includes(q);
+      })
+      .sort((a, b) => {
+        if (a.isDraft !== b.isDraft) return a.isDraft ? -1 : 1;
+        return (Number(b.sortMs || 0) || 0) - (Number(a.sortMs || 0) || 0);
+      });
+
+    const maxLimit = Number(opts.limit) > 0 ? Number(opts.limit) : 40;
+    return filtered.slice(0, maxLimit);
+  }
+
+  function matchSourceJobsByCommandText(commandText, jobsPool, forcePullIntent) {
+    const raw = String(commandText || '').trim();
+    const pool = Array.isArray(jobsPool) ? jobsPool : listBranchSourceJobs({ limit: 80 });
+    if (!pool.length) return [];
+
+    const hasPullVerb =
+      Boolean(forcePullIntent) ||
+      /(?:ดึง|นำข้อมูล|เอางาน|เอาข้อมูล|รวมงาน|ผสานงาน|จากรายการ|จากรับแจ้ง|จากหน้า\s*tr|จาก\s*tr|จาก\s*tl|งานรับแจ้ง)/i.test(raw);
+    if (!hasPullVerb) return [];
+
+    const wantsDraft = /ฟอร์มค้าง|พิมพ์ค้าง|ที่กรอกค้าง/.test(raw);
+    const wantsFault = /\btr\b|\btl\b|tr\/tl|สายส่ง|หม้อแปลง|ฟอลต์|fault|วงจร/i.test(raw) && !/รับแจ้ง/.test(raw);
+    const wantsOutage = /รับแจ้ง/.test(raw) && !/\btr\b|\btl\b|tr\/tl/i.test(raw);
+
+    let candidates = pool.filter((j) => {
+      if (wantsDraft) return j.isDraft;
+      if (wantsFault) return j.jobType === 'fault' && !j.isDraft;
+      if (wantsOutage) return j.jobType === 'outage' && !j.isDraft;
+      return !j.isDraft;
+    });
+    if (!candidates.length) candidates = pool.slice();
+
+    const shiftMatch = raw.match(/กะ(?:ที่)?\s*([123])/);
+    if (shiftMatch) {
+      const byShift = candidates.filter((j) => String(j.shift || '') === shiftMatch[1]);
+      if (byShift.length > 0) candidates = byShift;
+    }
+
+    const dateInCmd = extractThaiShortDateFromTimestampOrText(raw);
+    if (dateInCmd) {
+      const byDate = candidates.filter((j) => j.reportDate === dateInCmd);
+      if (byDate.length > 0) candidates = byDate;
+    }
+
+    // Match explicit job numbers e.g. "งานที่ 1 และ 2" or "เลขงาน 3"
+    const jobNos = [];
+    const jobNoRegex = /(?:งาน(?:รับแจ้ง)?(?:เลข)?ที่|ใบงาน(?:เลข)?ที่|เลขงาน)\s*(\d{1,6})(?:\s*(?:,|และ|กับ|ถึง)\s*(\d{1,6}))?/g;
+    let jm;
+    while ((jm = jobNoRegex.exec(raw)) !== null) {
+      if (jm[1]) jobNos.push(String(parseInt(jm[1], 10)));
+      if (jm[2]) jobNos.push(String(parseInt(jm[2], 10)));
+    }
+    if (jobNos.length > 0) {
+      const byJobNo = candidates.filter((j) => jobNos.includes(String(j.jobNo || '').trim()));
+      if (byJobNo.length > 0) return byJobNo;
+    }
+
+    // Match explicit circuit / feeder / device token e.g. BNH03, BNF10, F1
+    const cktMatch = raw.match(/(?:วงจร|ฟีดเดอร์|feeder)\s*([A-Za-z0-9\-_]{2,16})/i) ||
+      raw.match(/\b([A-Z]{2,5}\d{1,3}[A-Z0-9\-]*)\b/);
+    if (cktMatch && cktMatch[1]) {
+      const needle = cktMatch[1].toLowerCase();
+      const byCkt = candidates.filter(
+        (j) =>
+          String(j.circuit || '').toLowerCase().includes(needle) ||
+          String(j.device || '').toLowerCase().includes(needle) ||
+          String(j.disconnectDevice || '').toLowerCase().includes(needle)
+      );
+      if (byCkt.length > 0) return [byCkt[0]];
+    }
+
+    // Match "ทั้งหมดในกะ" / "ทุกงาน"
+    if (/ทุกงาน|ทั้งหมด/.test(raw) && (shiftMatch || dateInCmd || wantsOutage || wantsFault)) {
+      return candidates.slice(0, 5);
+    }
+
+    // Match meaningful place/symptom keywords remaining in command
+    const strippedTokens = raw
+      .replace(/(?:ให้น้อง\s*pr|น้องพีอา|น้อง\s*pr|ช่วย|ดึงข้อมูล|ดึงงาน|ดึง|จากรายการ|รับแจ้ง|tr\/tl|tr|tl|มาลงตาราง|ลงตาราง|ร่าง|ตรวจทาน|เกลา|ภาษาราชการ|ข้อความราชการ|ตามสั่ง|ให้ด้วย|หน่อย|ครับ|ค่ะ|นะ)/gi, ' ')
+      .split(/[\s,]+/)
+      .map((t) => t.trim().toLowerCase())
+      .filter((t) => t.length >= 3 && !/^กะ\d?$/.test(t));
+
+    if (strippedTokens.length > 0) {
+      const scored = candidates
+        .map((j) => {
+          const hay = [j.area, j.address, j.issueType, j.circuit, j.device, j.realCause, j.actionTaken, j.workerName]
+            .filter(Boolean)
+            .join(' ')
+            .toLowerCase();
+          let hits = 0;
+          strippedTokens.forEach((tok) => {
+            if (hay.includes(tok)) hits++;
+          });
+          return { job: j, hits };
+        })
+        .filter((x) => x.hits > 0)
+        .sort((a, b) => b.hits - a.hits);
+      if (scored.length > 0) return [scored[0].job];
+    }
+
+    // Fallback to latest matching record when user asks "ดึงงานล่าสุด" or "ดึงงานรับแจ้ง / ดึง TR/TL"
+    return candidates.length > 0 ? [candidates[0]] : [];
+  }
+
+  function buildSingleJobOfficialBlocks(job, fallbackWorkDate) {
+    const j = job || {};
+    const workDate = j.reportDate || fallbackWorkDate || formatThaiShortDate(new Date());
+    const workTimeRange =
+      shiftToOfficialWorkTimeRange(j.shift) ||
+      inferWorkTimeRangeFromClock(j.time) ||
+      '';
+
+    const causeLines = [];
+    if (j.jobType === 'fault') {
+      causeLines.push(`เนื่องจากวันที่ ${workDate}`);
+      if (j.time) causeLines.push(`เวลาประมาณ ${normalizeThaiClockToken(j.time) || j.time} น.`);
+      const sysPart = j.system ? `ระบบ ${j.system}` : '';
+      const cktPart = j.circuit ? `วงจร ${j.circuit}` : '';
+      const stPart = j.station ? `สถานีไฟฟ้า${j.station.replace(/^สถานีไฟฟ้า/, '')}` : '';
+      const devPart = j.device ? `อุปกรณ์ ${j.device}` : '';
+      const causeLabel = j.cause ? `(${j.cause}${j.phase ? ' เฟส ' + j.phase : ''})` : (j.phase ? `(เฟส ${j.phase})` : '');
+      const headerEvent = ['เกิดเหตุกระแสไฟฟ้าขัดข้อง', sysPart, cktPart, stPart, devPart, causeLabel]
+        .filter(Boolean)
+        .join(' ')
+        .trim();
+      causeLines.push(formalizePeaOfficialProseText(headerEvent));
+      if (j.weather && j.weather !== 'ปกติ') {
+        causeLines.push(`สภาพอากาศ${j.weather}`);
+      }
+      if (j.realCause) {
+        causeLines.push(`ตรวจสอบพบสาเหตุเกิดจาก${formalizePeaOfficialProseText(j.realCause)}`);
+      } else if (j.issueType) {
+        causeLines.push(formalizePeaOfficialProseText(j.issueType));
+      }
+    } else {
+      causeLines.push(`เนื่องจากวันที่ ${workDate}`);
+      if (j.time) causeLines.push(`เวลาประมาณ ${normalizeThaiClockToken(j.time) || j.time} น.`);
+      const rawIssue = formalizePeaOfficialProseText(j.issueType || 'กระแสไฟฟ้าขัดข้อง');
+      const leadIssue = /^รับแจ้ง/.test(rawIssue) ? rawIssue : `รับแจ้ง${rawIssue}`;
+      causeLines.push(leadIssue);
+      if (j.realCause) {
+        causeLines.push(`ตรวจสอบพบ${formalizePeaOfficialProseText(j.realCause)}`);
+      }
+    }
+
+    const locLines = [];
+    const placeParts = [j.address, j.area, j.zone, j.tambon ? (j.tambon.startsWith('ต.') || j.tambon.startsWith('ตำบล') ? j.tambon : `ต.${j.tambon}`) : '']
+      .map((x) => String(x || '').trim())
+      .filter(Boolean);
+    if (placeParts.length > 0) {
+      const joinedPlace = placeParts.join(' ').replace(/^บริเวณ\s*/, '').trim();
+      locLines.push(`บริเวณ ${joinedPlace}`);
+    } else if (j.circuit || j.device) {
+      locLines.push(`บริเวณ แนวสายจำหน่าย${j.circuit ? ' วงจร ' + j.circuit : ''}${j.device ? ' ช่วงอุปกรณ์ ' + j.device : ''}${j.distance ? ' ระยะทางประมาณ ' + j.distance + ' กม.' : ''}`);
+    }
+    const coord = extractCoordinatesFromText(j.gps || `${j.address || ''} ${j.area || ''}`);
+    if (coord) {
+      locLines.push(`พิกัด ${Number(coord.lat).toFixed(6)}, ${Number(coord.lon).toFixed(6)}`);
+    } else if (j.gps && /^https?:\/\//i.test(j.gps.trim())) {
+      locLines.push(j.gps.trim());
+    }
+
+    const actBullets = [];
+    if (j.disconnectDevice) {
+      actBullets.push(`-ปลดอุปกรณ์ตัดตอน ${j.disconnectDevice} เพื่อจำกัดขอบเขตพื้นที่กระแสไฟฟ้าขัดข้อง`);
+    }
+    if (j.powerUpToDevice) {
+      actBullets.push(`-สับจ่ายกระแสไฟฟ้าประคองระบบถึงอุปกรณ์ ${j.powerUpToDevice}`);
+    }
+    if (j.actionTaken) {
+      const splitSteps = String(j.actionTaken)
+        .split(/\r?\n|[;]+/)
+        .map((x) => formalizePeaOfficialProseText(x.replace(/^[\-•\d.)\s]+/, '')))
+        .filter(Boolean);
+      splitSteps.forEach((st) => actBullets.push(`-${st}`));
+    } else if (j.jobType === 'fault') {
+      actBullets.push(`-เข้าตรวจสอบแนวสายจำหน่ายและแก้ไขจุดชำรุด${j.device ? ' บริเวณอุปกรณ์ ' + j.device : ''}`);
+    } else {
+      actBullets.push(`-เข้าตรวจสอบและดำเนินการแก้ไขกระแสไฟฟ้าขัดข้องให้กลับสู่สภาวะปกติ`);
+    }
+    if (j.materialsSummary) {
+      actBullets.push(`-เบิกใช้อุปกรณ์/พัสดุ: ${formalizePeaOfficialProseText(j.materialsSummary)}`);
+    }
+    const restoreClock =
+      normalizeThaiClockToken(j.powerUpTime) ||
+      normalizeThaiClockToken(extractThaiClockFromFreeText(j.closedAt)) ||
+      '';
+    const alreadyHasRestore = actBullets.some((b) => /จ่ายกระแสไฟฟ้าคืน|จ่ายไฟคืน/.test(b));
+    if (restoreClock && !alreadyHasRestore) {
+      actBullets.push(`-จ่ายกระแสไฟฟ้าคืนเข้าสู่ระบบเวลา ${restoreClock} น.`);
+    }
+
+    let jobRefLine = '';
+    if (j.jobNo) {
+      jobRefLine = j.shift ? `เลขใบงาน ${j.jobNo} (กะ ${j.shift})` : `เลขใบงาน ${j.jobNo}`;
+    }
+
+    const reporterCandidate = String(j.closedBy || j.workerName || '').trim();
+
+    return {
+      workDate,
+      workTimeRange,
+      causeBlock: causeLines.filter(Boolean).join('\n'),
+      locationBlock: dedupeLocationCoordLines(locLines.filter(Boolean).join('\n')),
+      actionBullets: actBullets,
+      jobRefLine,
+      reporterCandidate
+    };
+  }
+
+  function extractThaiClockFromFreeText(rawStr) {
+    const m = String(rawStr || '').match(/([01]?\d|2[0-3])[:.](\d{2})/);
+    return m ? `${String(m[1]).padStart(2, '0')}.${m[2]}` : '';
+  }
+
+  function mergeDistinctLines(existingText, incomingLines) {
+    const base = String(existingText || '')
+      .split(/\r?\n/)
+      .map((l) => l.trim())
+      .filter(Boolean);
+    const seen = new Set(base.map((l) => l.toLowerCase()));
+    (Array.isArray(incomingLines) ? incomingLines : [incomingLines]).forEach((rawLine) => {
+      String(rawLine || '')
+        .split(/\r?\n/)
+        .map((l) => l.trim())
+        .filter(Boolean)
+        .forEach((line) => {
+          const key = line.toLowerCase();
+          if (!seen.has(key)) {
+            seen.add(key);
+            base.push(line);
+          }
+        });
+    });
+    return base.join('\n');
+  }
+
+  function convertSourceJobsToOfficialMemoFields(jobs, baseForm, options = {}) {
+    const list = Array.isArray(jobs) ? jobs.filter(Boolean) : [];
+    const cur = normalizeFormPayload(baseForm || state.form);
+    const mergeWithExisting = Boolean(options.mergeWithExisting);
+    if (list.length === 0) {
+      return { ...cur };
+    }
+
+    const blocks = list.map((j) => buildSingleJobOfficialBlocks(j, cur.workDate));
+    const first = blocks[0];
+    const nextWorkDate = first.workDate || cur.workDate;
+    const nextWorkTime = first.workTimeRange || cur.workTimeRange;
+
+    let nextCause = '';
+    let nextLocation = '';
+    let nextAction = '';
+
+    if (blocks.length === 1 && !mergeWithExisting) {
+      nextCause = first.causeBlock;
+      nextLocation = first.locationBlock;
+      const actLines = ['ดำเนินการ', ...first.actionBullets];
+      if (first.jobRefLine) actLines.push(first.jobRefLine);
+      nextAction = actLines.join('\n');
+    } else {
+      const seedCause = mergeWithExisting ? cur.causeText : '';
+      const seedLocation = mergeWithExisting ? cur.locationText : '';
+      const seedActionLines = mergeWithExisting && cur.actionText.trim()
+        ? cur.actionText.split(/\r?\n/).map((l) => l.trim()).filter(Boolean)
+        : ['ดำเนินการ'];
+      if (seedActionLines[0] !== 'ดำเนินการ') {
+        seedActionLines.unshift('ดำเนินการ');
+      }
+
+      const causeChunks = [];
+      if (seedCause.trim()) causeChunks.push(seedCause.trim());
+      blocks.forEach((b, idx) => {
+        const prefix = (blocks.length > 1 || seedCause.trim()) ? `(${idx + 1 + (seedCause.trim() ? 1 : 0)}) ` : '';
+        causeChunks.push(prefix + b.causeBlock);
+      });
+      nextCause = causeChunks.join('\n');
+
+      nextLocation = dedupeLocationCoordLines(
+        mergeDistinctLines(seedLocation, blocks.map((b) => b.locationBlock))
+      );
+
+      const jobRefs = [];
+      const bulletLines = [];
+      seedActionLines.slice(1).forEach((line) => {
+        if (/^เลขใบงาน/.test(line)) jobRefs.push(line);
+        else bulletLines.push(line.startsWith('-') ? line : `-${line}`);
+      });
+      blocks.forEach((b) => {
+        b.actionBullets.forEach((bl) => bulletLines.push(bl));
+        if (b.jobRefLine) jobRefs.push(b.jobRefLine);
+      });
+      nextAction = mergeDistinctLines('ดำเนินการ', [...bulletLines, ...jobRefs]);
+    }
+
+    const nextReporter =
+      cur.reporterName.trim() ||
+      blocks.map((b) => b.reporterCandidate).find(Boolean) ||
+      getCurrentUsernameDisplay() ||
+      '';
+
+    return normalizeFormPayload({
+      ...cur,
+      workDate: nextWorkDate,
+      workTimeRange: nextWorkTime,
+      causeText: nextCause,
+      locationText: nextLocation,
+      actionText: nextAction,
+      reporterName: nextReporter
+    });
+  }
+
+  function evaluateOfficialMemoCompleteness(formObj) {
+    const f = normalizeFormPayload(formObj || state.form);
+    const missingWarnings = [];
+    if (!String(f.workDate || '').trim()) {
+      missingWarnings.push('ยังไม่ได้ระบุ "วันที่ปฏิบัติงาน"');
+    }
+    if (!String(f.workTimeRange || '').trim()) {
+      missingWarnings.push('ยังไม่ได้ระบุ "ช่วงเวลาที่ปฏิบัติงาน" (กะ 1 / กะ 2 / กะ 3)');
+    }
+    if (!String(f.causeText || '').trim()) {
+      missingWarnings.push('ช่องที่ 1 (สาเหตุ) ยังว่างอยู่');
+    } else if (!/เวลา/.test(f.causeText)) {
+      missingWarnings.push('ช่องสาเหตุยังไม่ได้ระบุเวลาเกิดเหตุ/เวลารับแจ้งโดยประมาณ');
+    }
+    if (!String(f.locationText || '').trim()) {
+      missingWarnings.push('ช่องที่ 2 (สถานที่เกิดเหตุ) ยังว่างอยู่');
+    } else if (!extractCoordinatesFromText(f.locationText)) {
+      missingWarnings.push('ช่องสถานที่เกิดเหตุยังไม่มีพิกัด GPS (กดปุ่ม "📍 พิกัดปัจจุบัน" หรือวางพิกัดเพิ่มได้)');
+    }
+    if (!String(f.actionText || '').trim()) {
+      missingWarnings.push('ช่องที่ 3 (การแก้ไข) ยังว่างอยู่');
+    } else {
+      if (!/จ่ายกระแสไฟฟ้าคืน|จ่ายไฟคืน/.test(f.actionText)) {
+        missingWarnings.push('ช่องการแก้ไขยังไม่ได้ระบุเวลาจ่ายกระแสไฟฟ้าคืนเข้าสู่ระบบ');
+      }
+      if (!/เลขใบงาน/.test(f.actionText)) {
+        missingWarnings.push('ช่องการแก้ไขยังไม่ได้ระบุเลขใบงานอ้างอิง (ถ้ามี)');
+      }
+    }
+    if (!String(f.reporterName || '').trim()) {
+      missingWarnings.push('ยังไม่ได้ระบุ "ชื่อผู้รายงาน" ใต้ช่องลายเซ็น');
+    }
+    return missingWarnings;
+  }
+
+  function parseDictationIntoOfficialMemoFields(dictationText, baseForm) {
+    const cur = normalizeFormPayload(baseForm || state.form);
+    const raw = replaceSpokenThaiTimesInText(String(dictationText || '').trim());
+    if (!raw) return { fields: cur, reviewNotes: [] };
+
+    const reviewNotes = [];
+    let workDate = cur.workDate;
+    const extractedDate = extractThaiShortDateFromTimestampOrText(raw);
+    if (extractedDate) {
+      workDate = extractedDate;
+      reviewNotes.push(`ตั้งวันที่ปฏิบัติงานเป็น "${workDate}" ตามคำบอก`);
+    }
+
+    let workTimeRange = cur.workTimeRange;
+    const shiftM = raw.match(/กะ(?:ที่)?\s*([123])/);
+    const explicitRangeM = raw.match(/([01]?\d|2[0-3])[.:]([0-5]\d)\s*(?:น\.?)?\s*(?:-|ถึง)\s*([01]?\d|2[0-3])[.:]([0-5]\d)/);
+    if (explicitRangeM) {
+      const sClock = `${String(explicitRangeM[1]).padStart(2, '0')}:${explicitRangeM[2]}น.`;
+      const eClock = `${String(explicitRangeM[3]).padStart(2, '0')}.${explicitRangeM[4]}น.`;
+      workTimeRange = `${sClock}-${eClock}`;
+      reviewNotes.push(`ตั้งช่วงเวลาปฏิบัติงานเป็น "${workTimeRange}"`);
+    } else if (shiftM) {
+      workTimeRange = shiftToOfficialWorkTimeRange(shiftM[1]);
+      reviewNotes.push(`แปลงกะ ${shiftM[1]} เป็นช่วงเวลา "${workTimeRange}"`);
+    }
+
+    // Reporter extraction
+    let reporterName = cur.reporterName;
+    const repMatch = raw.match(/(?:ผู้รายงาน(?:คือ)?|ลงชื่อ|รายงานโดย)\s*((?:นาย|นางสาว|นาง|น\.ส\.|ว่าที่\s*ร\.ต\.)?[ก-๙A-Za-z]+\s+[ก-๙A-Za-z]+)/);
+    if (repMatch && repMatch[1]) {
+      reporterName = repMatch[1].trim();
+      reviewNotes.push(`ระบุชื่อผู้รายงาน "${reporterName}"`);
+    }
+
+    // Job number extraction
+    const jobNoMatch = raw.match(/(?:เลขใบงาน|เลขที่ใบงาน|ใบงานเลขที่|ใบงาน)\s*([A-Za-z0-9\-/]{1,24})/);
+    const extractedJobNo = jobNoMatch ? jobNoMatch[1].trim() : '';
+
+    // Coordinate extraction
+    const coord = extractCoordinatesFromText(raw);
+
+    // Strip extracted trailing metadata before splitting into Cause / Location / Action
+    let working = raw;
+    if (repMatch) working = working.replace(repMatch[0], ' ');
+    if (jobNoMatch) working = working.replace(jobNoMatch[0], ' ');
+    if (coord) {
+      working = working.replace(/(?:พิกัด\s*)?-?\d{1,2}\.\d{3,}\s*,\s*\d{2,3}\.\d{3,}/g, ' ');
+    }
+
+    // Extract restoration time ("จ่ายไฟคืนเวลา 04.15 น." / "จ่ายกระแสไฟฟ้าคืนเวลา 19.55 น.")
+    let restoreTimeStr = '';
+    const restoreMatch = working.match(/(?:จ่ายกระแสไฟฟ้าคืน(?:เข้าสู่ระบบ)?|จ่ายไฟคืน(?:ระบบ)?|ออนไฟ(?:คืน)?|จ่ายไฟแล้ว)\s*(?:เมื่อเวลา|เวลา)?\s*([01]?\d|2[0-3])[.:]([0-5]\d)\s*(?:น\.?)?/);
+    if (restoreMatch) {
+      restoreTimeStr = `${String(restoreMatch[1]).padStart(2, '0')}.${restoreMatch[2]}`;
+      working = working.replace(restoreMatch[0], ' ');
+    }
+
+    // Extract incident clock (first remaining clock in dictation)
+    let incidentClock = '';
+    const clockMatch = working.match(/(?:เวลา(?:ประมาณ)?\s*)?([01]?\d|2[0-3])[.:]([0-5]\d)\s*(?:น\.?)?/);
+    if (clockMatch) {
+      incidentClock = `${String(clockMatch[1]).padStart(2, '0')}.${clockMatch[2]}`;
+      if (!workTimeRange) {
+        workTimeRange = inferWorkTimeRangeFromClock(incidentClock) || workTimeRange;
+      }
+    }
+
+    // Extract location phrase
+    let locationMain = '';
+    const locRegex = /(?:สถานที่(?:เกิดเหตุ)?(?:คือ)?|บริเวณ|ที่เกิดเหตุ|หน้าหมู่บ้าน|หมู่บ้าน|ปากซอย|ซอย|ชุมชน|ตลาด|แยก|ถนน|ตำบล|ต\.)\s*([^\n,;]+?)(?=\s+(?:ดำเนินการ|ได้ดำเนินการ|การแก้ไข|เข้าแก้ไข|แก้ไขโดย|เปลี่ยนหม้อแปลง|สับเปลี่ยน|ปลดสวิตช์|ตัดกิ่งไม้|ตัดรอน|ต่อสาย|หม้อแปลง|ฟิวส์|สาเหตุ|รับแจ้ง|เกิดเหตุ|ไฟดับ|กระแสไฟฟ้าขัดข้อง)|$)/;
+    const locMatch = working.match(locRegex);
+    if (locMatch) {
+      const fullLocPhrase = locMatch[0].replace(/^(?:สถานที่(?:เกิดเหตุ)?(?:คือ)?|ที่เกิดเหตุ)\s*/, '').trim();
+      locationMain = /^บริเวณ/.test(fullLocPhrase) ? fullLocPhrase : `บริเวณ ${fullLocPhrase}`;
+      working = working.replace(locMatch[0], ' ');
+    }
+
+    // Split remaining text into Cause vs Action clauses
+    const clauses = working
+      .split(/[\r\n]+|(?:\s+(?=ดำเนินการ|ได้ดำเนินการ|การแก้ไข|แก้ไขโดย|เข้าตรวจสอบ|ปลดสวิตช์|ปลดฟิวส์|ขอหม้อแปลง|ตั้งหม้อแปลง|สับเปลี่ยน|เปลี่ยนหม้อแปลง|เปลี่ยนฟิวส์|เปลี่ยนมิเตอร์|ตัดกิ่งไม้|ตัดรอน|ต่อสาย))/)
+      .map((c) => c.trim())
+      .filter(Boolean);
+
+    const actionVerbRe = /^(?:ดำเนินการ|ได้ดำเนินการ|การแก้ไข|แก้ไขโดย|เข้าตรวจสอบ|ตรวจสอบและ|ปลด|สับ|ขอหม้อแปลง|ตั้งหม้อแปลง|เปลี่ยน|ตัดกิ่งไม้|ตัดรอน|ต่อสาย|เชื่อมต่อ|ซ่อมแซม|เบิก)/;
+    const causeClauses = [];
+    const actionClauses = [];
+
+    clauses.forEach((cl) => {
+      const cleaned = cl
+        .replace(/^(?:สาเหตุ(?:คือ)?|เรื่อง)\s*[:\-]?\s*/, '')
+        .trim();
+      if (!cleaned) return;
+      if (actionVerbRe.test(cleaned)) {
+        const stepClean = cleaned.replace(/^(?:ได้ดำเนินการ|ดำเนินการ|การแก้ไข(?:คือ)?|แก้ไขโดย)\s*[:\-]?\s*/, '').trim();
+        if (stepClean) actionClauses.push(stepClean);
+      } else {
+        causeClauses.push(cleaned);
+      }
+    });
+
+    // Assemble Column 1: สาเหตุ
+    const causeOutLines = [];
+    const effectiveDate = workDate || formatThaiShortDate(new Date());
+    const joinedCauseRaw = causeClauses
+      .join(' ')
+      .replace(/(?:เมื่อคืน|เมื่อวาน|วันนี้)?\s*วันที่\s*\d{1,2}\s*[^\s]+\s*\d{0,4}/g, ' ')
+      .replace(/กะ(?:ที่)?\s*[123]/g, ' ')
+      .replace(/เวลา(?:ประมาณ)?\s*([01]?\d|2[0-3])[.:]([0-5]\d)\s*(?:น\.?)?/g, ' ')
+      .replace(/\s+/g, ' ')
+      .trim();
+
+    if (joinedCauseRaw || incidentClock) {
+      causeOutLines.push(`เนื่องจากวันที่ ${effectiveDate}`);
+      if (incidentClock) causeOutLines.push(`เวลาประมาณ ${incidentClock} น.`);
+      if (joinedCauseRaw) {
+        const formalCause = formalizePeaOfficialProseText(joinedCauseRaw);
+        causeOutLines.push(
+          /^(?:รับแจ้ง|เกิดเหตุ|อุปกรณ์|หม้อแปลง|สาย|ฟิวส์|กิ่งไม้|ระบบ|วงจร)/.test(formalCause)
+            ? (/^(?:หม้อแปลง|สาย|ฟิวส์|กิ่งไม้)/.test(formalCause) ? `รับแจ้ง${formalCause}` : formalCause)
+            : formalCause
+        );
+      }
+    }
+    const nextCauseText = causeOutLines.length > 0 ? causeOutLines.join('\n') : cur.causeText;
+
+    // Assemble Column 2: สถานที่เกิดเหตุ
+    const locOutLines = [];
+    if (locationMain) locOutLines.push(formalizePeaOfficialProseText(locationMain));
+    if (coord) locOutLines.push(`พิกัด ${Number(coord.lat).toFixed(6)}, ${Number(coord.lon).toFixed(6)}`);
+    const nextLocationText = locOutLines.length > 0
+      ? dedupeLocationCoordLines(locOutLines.join('\n'))
+      : cur.locationText;
+
+    // Assemble Column 3: การแก้ไข
+    const actOutLines = ['ดำเนินการ'];
+    actionClauses.forEach((ac) => {
+      ac.split(/(?:จากนั้น|แล้วทำการ|พร้อมทั้ง|และทำการ|,)/)
+        .map((sub) => formalizePeaOfficialProseText(sub.replace(/^[\-•\s]+/, '')))
+        .filter(Boolean)
+        .forEach((sub) => actOutLines.push(`-${sub}`));
+    });
+    if (restoreTimeStr) {
+      actOutLines.push(`-จ่ายกระแสไฟฟ้าคืนเข้าสู่ระบบเวลา ${restoreTimeStr} น.`);
+    }
+    if (extractedJobNo) {
+      actOutLines.push(`เลขใบงาน ${extractedJobNo}`);
+    }
+    const nextActionText = actOutLines.length > 1 ? actOutLines.join('\n') : cur.actionText;
+
+    reviewNotes.push('เรียบเรียงคำบอกเป็นสำนวนบันทึกข้อความราชการ กฟภ. ลงตาราง A4 ทั้ง 3 ช่องเรียบร้อยแล้ว');
+
+    return {
+      fields: normalizeFormPayload({
+        ...cur,
+        workDate,
+        workTimeRange,
+        causeText: nextCauseText,
+        locationText: nextLocationText,
+        actionText: nextActionText,
+        reporterName
+      }),
+      reviewNotes
+    };
+  }
+
+  function proofreadExistingOfficialMemoFields(baseForm) {
+    const cur = normalizeFormPayload(baseForm || state.form);
+    const reviewNotes = [];
+
+    // 1) Proofread Column 1: สาเหตุ
+    let cause = formalizePeaOfficialProseText(cur.causeText);
+    if (cause) {
+      if (!/^เนื่องจาก/.test(cause) && cur.workDate) {
+        cause = `เนื่องจากวันที่ ${cur.workDate}\n${cause}`;
+        reviewNotes.push(`เติมคำขึ้นต้นราชการ "เนื่องจากวันที่ ${cur.workDate}" ในช่องสาเหตุ`);
+      }
+      if (cause !== cur.causeText.trim()) {
+        reviewNotes.push('ปรับถ้อยคำและรูปแบบเวลาในช่อง "สาเหตุ" เป็นภาษาราชการ กฟภ.');
+      }
+    }
+
+    // 2) Proofread Column 2: สถานที่เกิดเหตุ
+    let loc = dedupeLocationCoordLines(formalizePeaOfficialProseText(cur.locationText));
+    if (loc) {
+      const firstLine = loc.split(/\r?\n/)[0] || '';
+      if (!/^(?:บริเวณ|พิกัด)/.test(firstLine)) {
+        loc = `บริเวณ ${loc}`;
+        reviewNotes.push('เติมคำขึ้นต้น "บริเวณ ..." ในช่องสถานที่เกิดเหตุ');
+      } else if (loc !== cur.locationText.trim()) {
+        reviewNotes.push('จัดรูปแบบสถานที่เกิดเหตุและพิกัด GPS ให้เป็นระเบียบ');
+      }
+    }
+
+    // 3) Proofread Column 3: การแก้ไข
+    let act = formalizePeaOfficialProseText(cur.actionText);
+    if (act) {
+      const rawLines = act
+        .split(/\r?\n/)
+        .map((l) => l.trim())
+        .filter(Boolean);
+      const outLines = ['ดำเนินการ'];
+      rawLines.forEach((line, idx) => {
+        if (idx === 0 && /^ดำเนินการ[:\s]*$/.test(line)) return;
+        const stripped = line.replace(/^ดำเนินการ\s+/, '').trim();
+        if (!stripped) return;
+        if (/^เลขใบงาน/.test(stripped)) {
+          outLines.push(stripped);
+        } else {
+          outLines.push(stripped.startsWith('-') ? stripped : `-${stripped.replace(/^[•*]\s*/, '')}`);
+        }
+      });
+      act = outLines.join('\n');
+      if (act !== cur.actionText.trim()) {
+        reviewNotes.push('จัดหัวข้อ "ดำเนินการ" และลำดับขีด "-" ในช่องการแก้ไขตามแบบฟอร์มราชการ กฟภ.');
+      }
+    }
+
+    if (reviewNotes.length === 0) {
+      reviewNotes.push('ตรวจทานถ้อยคำ รูปแบบเวลา และโครงสร้างตารางทั้ง 3 ช่องแล้ว ถูกต้องตามแบบบันทึกข้อความ กฟภ.');
+    }
+
+    return {
+      fields: normalizeFormPayload({
+        ...cur,
+        causeText: cause,
+        locationText: loc,
+        actionText: act
+      }),
+      reviewNotes
+    };
+  }
+
+  function draftOrProofreadOfficialMemoLocal(params = {}) {
+    const mode = String(params.mode || 'draft_from_dictation').trim();
+    const dictationText = String(params.dictationText || '').trim();
+    const mergePulled = Boolean(params.mergePulled);
+    let workingForm = normalizeFormPayload(params.currentForm || state.form);
+    const reviewNotes = [];
+    let pulledJobs = Array.isArray(params.selectedJobs) ? params.selectedJobs.slice() : [];
+
+    if (pulledJobs.length === 0 && dictationText) {
+      pulledJobs = matchSourceJobsByCommandText(dictationText);
+    }
+
+    if (pulledJobs.length > 0) {
+      workingForm = convertSourceJobsToOfficialMemoFields(pulledJobs, workingForm, {
+        mergeWithExisting: mergePulled || /ผสาน|รวมกับ|เพิ่มเติม/.test(dictationText)
+      });
+      reviewNotes.push(
+        `ดึงข้อมูลจาก ${pulledJobs.map((j) => j.sourceLabel || j.uid).join(', ')} ลงตาราง A4 เรียบร้อยแล้ว`
+      );
+    }
+
+    // Check if dictationText also carries extra narrative facts beyond just a pull command
+    const strippedAfterPull = dictationText
+      .replace(/(?:ให้น้อง\s*pr|น้องพีอา|น้อง\s*pr|ช่วย|ดึงข้อมูล|ดึงงาน|ดึง|จากรายการ|รับแจ้ง|tr\/tl|tr|tl|งานที่\s*\d+|กะ\s*[123]|วงจร\s*[A-Za-z0-9\-_]+|มาลงตาราง|ลงตาราง|แล้ว|พร้อม|ร่าง|ตรวจทาน|เกลา|ภาษาราชการ|ข้อความราชการ|ตามสั่ง|ให้ด้วย|หน่อย|ครับ|ค่ะ|นะ)/gi, '')
+      .trim();
+
+    if (mode === 'proofread_official' && !strippedAfterPull) {
+      const pr = proofreadExistingOfficialMemoFields(workingForm);
+      workingForm = pr.fields;
+      pr.reviewNotes.forEach((n) => reviewNotes.push(n));
+    } else if (dictationText && (pulledJobs.length === 0 || strippedAfterPull.length >= 12)) {
+      const drafted = parseDictationIntoOfficialMemoFields(
+        pulledJobs.length > 0 ? strippedAfterPull : dictationText,
+        workingForm
+      );
+      workingForm = drafted.fields;
+      drafted.reviewNotes.forEach((n) => reviewNotes.push(n));
+      const pr = proofreadExistingOfficialMemoFields(workingForm);
+      workingForm = pr.fields;
+    } else {
+      const pr = proofreadExistingOfficialMemoFields(workingForm);
+      workingForm = pr.fields;
+      pr.reviewNotes.forEach((n) => reviewNotes.push(n));
+    }
+
+    const missingWarnings = evaluateOfficialMemoCompleteness(workingForm);
+    const replyText =
+      pulledJobs.length > 0
+        ? `น้องพีอาดึงข้อมูล ${pulledJobs.length} รายการ และเรียบเรียงเป็นภาษาราชการลงตาราง A4 ให้เรียบร้อยแล้วค่ะ`
+        : mode === 'proofread_official'
+          ? 'น้องพีอาตรวจทานและเกลาสำนวนภาษาราชการ กฟภ. ในตาราง A4 ให้เรียบร้อยแล้วค่ะ'
+          : 'น้องพีอาจัดข้อความตามคำบอกลงตาราง A4 เป็นภาษาราชการ กฟภ. ให้เรียบร้อยแล้วค่ะ';
+
+    return {
+      ok: true,
+      engineLabel: 'ระบบภาษาราชการมาตรฐาน กฟภ.',
+      replyText,
+      fields: workingForm,
+      pulledJobs,
+      reviewNotes,
+      missingWarnings
+    };
+  }
+
+  function snapshotFormForNongPrUndo() {
+    syncFormStateFromInputs();
+    state.nongPrUndoSnapshot = normalizeFormPayload({ ...state.form });
+  }
+
+  function applyOfficialFieldsToActiveForm(nextFields) {
+    const f = normalizeFormPayload({
+      ...state.form,
+      ...(nextFields || {})
+    });
+    const pick = (candidate, fallback) => (String(candidate ?? '').trim() ? String(candidate) : fallback);
+    state.form.docDate = pick(nextFields?.docDate, state.form.docDate) || f.docDate;
+    state.form.workDate = pick(nextFields?.workDate, state.form.workDate) || f.workDate;
+    state.form.workTimeRange = pick(nextFields?.workTimeRange, state.form.workTimeRange) || f.workTimeRange;
+    state.form.subjectText = pick(nextFields?.subjectText, state.form.subjectText) || DEFAULT_SUBJECT;
+    state.form.causeText = pick(nextFields?.causeText, state.form.causeText);
+    state.form.locationText = dedupeLocationCoordLines(pick(nextFields?.locationText, state.form.locationText));
+    state.form.actionText = pick(nextFields?.actionText, state.form.actionText);
+    state.form.reporterName = pick(nextFields?.reporterName, state.form.reporterName);
+    populateInputsFromState();
+    renderLivePreview();
+    scheduleDraftSave();
+  }
+
+  function undoLastNongPrChange() {
+    if (!state.nongPrUndoSnapshot) {
+      notify('ℹ️ ยังไม่มีรายการแก้ไขก่อนหน้าให้ย้อนกลับ');
+      return false;
+    }
+    state.form = normalizeFormPayload(state.nongPrUndoSnapshot);
+    state.nongPrUndoSnapshot = null;
+    state.nongPrLastResult = {
+      ok: true,
+      engineLabel: 'ย้อนค่าเดิม',
+      replyText: 'ย้อนคืนข้อความในตารางกลับเป็นค่าก่อนที่น้องพีอาจะแก้ไขเรียบร้อยแล้วค่ะ',
+      reviewNotes: [],
+      missingWarnings: []
+    };
+    populateInputsFromState();
+    renderLivePreview();
+    renderNongPrAssistantFeedback();
+    scheduleDraftSave();
+    notify('↩️ ย้อนคืนข้อความก่อนแก้ไขเรียบร้อยแล้ว');
+    return true;
+  }
+
+  function pullSourceJobIntoForm(jobUid, opts = {}) {
+    const uid = String(jobUid || '').trim();
+    const pool = listBranchSourceJobs({ includeAllBranches: true, limit: 200 });
+    const job = pool.find((j) => j.uid === uid);
+    if (!job) {
+      notify('⚠️ ไม่พบรายการใบงานที่เลือก');
+      return null;
+    }
+    syncFormStateFromInputs();
+    snapshotFormForNongPrUndo();
+    const mergeWithExisting = Boolean(opts.mergeWithExisting);
+    const converted = convertSourceJobsToOfficialMemoFields([job], state.form, { mergeWithExisting });
+    const proofread = proofreadExistingOfficialMemoFields(converted);
+    applyOfficialFieldsToActiveForm(proofread.fields);
+
+    const missingWarnings = evaluateOfficialMemoCompleteness(state.form);
+    state.nongPrLastResult = {
+      ok: true,
+      engineLabel: 'ดึงรายการ & เกลาภาษาราชการ กฟภ.',
+      replyText: mergeWithExisting
+        ? `ผสานข้อมูลจาก "${job.sourceLabel}" เพิ่มลงตาราง A4 เรียบร้อยแล้วค่ะ`
+        : `ดึงข้อมูลจาก "${job.sourceLabel}" ลงตาราง A4 พร้อมจัดภาษาราชการให้เรียบร้อยแล้วค่ะ`,
+      reviewNotes: [
+        `${mergeWithExisting ? 'ผสานเพิ่ม' : 'ดึงข้อมูล'}: ${job.sourceLabel}`,
+        ...proofread.reviewNotes
+      ],
+      missingWarnings
+    };
+    renderNongPrAssistantFeedback();
+    notify(`✅ ${mergeWithExisting ? 'ผสาน' : 'ดึง'} "${job.sourceLabel}" ลงตาราง A4 แล้ว`);
+    return { ok: true, job, fields: { ...state.form }, missingWarnings };
+  }
+
+  async function assistWithNongPr(options = {}) {
+    if (state.nongPrBusy) return null;
+    syncFormStateFromInputs();
+    const doc = root.document;
+    const promptEl = doc?.getElementById('peaIrNongPrPromptInput');
+    if (promptEl && options.dictationText === undefined) {
+      state.nongPrPrompt = String(promptEl.value || '');
+    }
+    const dictationText = String(
+      options.dictationText !== undefined ? options.dictationText : state.nongPrPrompt || ''
+    ).trim();
+    const preferEngine = String(options.preferEngine || 'local').toLowerCase() === 'ai' ? 'ai' : 'local';
+    const mergePulled = Boolean(options.mergePulled);
+
+    const pool = listBranchSourceJobs({ includeAllBranches: true, limit: 200 });
+    let selectedJobs = [];
+    if (Array.isArray(options.sourceJobUids) && options.sourceJobUids.length > 0) {
+      const uidSet = new Set(options.sourceJobUids.map((u) => String(u)));
+      selectedJobs = pool.filter((j) => uidSet.has(j.uid));
+    } else if (Array.isArray(options.selectedJobs) && options.selectedJobs.length > 0) {
+      selectedJobs = options.selectedJobs;
+    } else if (dictationText) {
+      selectedJobs = matchSourceJobsByCommandText(dictationText, pool);
+    }
+
+    const mode =
+      options.mode ||
+      (selectedJobs.length > 0
+        ? 'pull_and_draft'
+        : dictationText
+          ? 'draft_from_dictation'
+          : 'proofread_official');
+
+    const hasExistingCells = Boolean(
+      state.form.causeText.trim() || state.form.locationText.trim() || state.form.actionText.trim()
+    );
+    if (!dictationText && selectedJobs.length === 0 && !hasExistingCells) {
+      const emptyErr = {
+        ok: false,
+        code: 'EMPTY_INPUT',
+        errorText: 'กรุณาพูดหรือพิมพ์คำบอกในช่องด้านบน หรือเลือกรายการ รับแจ้ง / TR/TL หรือกรอกข้อความในตารางก่อนให้น้องพีอาช่วยตรวจทานค่ะ',
+        canFallbackLocal: false
+      };
+      state.nongPrLastResult = emptyErr;
+      renderNongPrAssistantFeedback();
+      notify('⚠️ กรุณาพิมพ์/พูดคำบอก หรือเลือกรายการใบงานก่อนค่ะ');
+      return emptyErr;
+    }
+
+    if (preferEngine === 'local') {
+      snapshotFormForNongPrUndo();
+      const localRes = draftOrProofreadOfficialMemoLocal({
+        mode,
+        dictationText,
+        currentForm: state.form,
+        selectedJobs,
+        mergePulled
+      });
+      if (options.applyToForm !== false) {
+        applyOfficialFieldsToActiveForm(localRes.fields);
+      }
+      state.nongPrLastResult = localRes;
+      renderNongPrAssistantFeedback();
+      notify('✅ น้องพีอาจัดและตรวจทานข้อความราชการลงตาราง A4 เรียบร้อยแล้ว');
+      return localRes;
+    }
+
+    // AI Engine via server-side POST /api/nong-pr/incident-assist (gemini-helium)
+    state.nongPrBusy = true;
+    renderNongPrAssistantFeedback();
+    try {
+      let baseForAi = { ...state.form };
+      if (selectedJobs.length > 0 && mergePulled) {
+        baseForAi = convertSourceJobsToOfficialMemoFields(selectedJobs, baseForAi, { mergeWithExisting: true });
+      }
+      const res = await irFetchWithTimeout(
+        './api/nong-pr/incident-assist',
+        {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            mode,
+            dictationText,
+            officeBranch: getActiveOfficeBranch(),
+            currentForm: baseForAi,
+            selectedJobs
+          })
+        },
+        28000
+      );
+      const data = res ? await res.json().catch(() => null) : null;
+      if (!res || !res.ok || !data || data.ok !== true) {
+        const errMsg =
+          (data && data.error) ||
+          (res && res.status === 404
+            ? 'เซิร์ฟเวอร์ปัจจุบันไม่เปิดเส้นทาง /api/nong-pr/incident-assist (เช่น โหมดไฟล์สถิต) สามารถกดปุ่มจัดภาษาราชการมาตรฐาน กฟภ. ด้านล่างแทนได้ทันที'
+            : 'ไม่สามารถเชื่อมต่อบริการ AI บนเซิร์ฟเวอร์ได้ในขณะนี้');
+        const failOut = {
+          ok: false,
+          code: (data && data.code) || 'AI_REQUEST_FAILED',
+          errorText: errMsg,
+          canFallbackLocal: true,
+          pendingFallbackParams: {
+            mode,
+            dictationText,
+            selectedJobUids: selectedJobs.map((j) => j.uid),
+            mergePulled
+          }
+        };
+        state.nongPrLastResult = failOut;
+        renderNongPrAssistantFeedback();
+        notify('⚠️ ' + errMsg);
+        return failOut;
+      }
+
+      snapshotFormForNongPrUndo();
+      if (options.applyToForm !== false && data.fields) {
+        applyOfficialFieldsToActiveForm(data.fields);
+      }
+      const aiSuccess = {
+        ok: true,
+        engineLabel: 'น้องพีอา AI (Gemini)',
+        replyText: data.replyText || 'น้องพีอาร่างและตรวจทานข้อความราชการลงตาราง A4 ให้เรียบร้อยแล้วค่ะ',
+        fields: { ...state.form },
+        pulledJobs: selectedJobs,
+        reviewNotes: Array.isArray(data.reviewNotes) ? data.reviewNotes : [],
+        missingWarnings:
+          Array.isArray(data.missingWarnings) && data.missingWarnings.length > 0
+            ? data.missingWarnings
+            : evaluateOfficialMemoCompleteness(state.form)
+      };
+      state.nongPrLastResult = aiSuccess;
+      renderNongPrAssistantFeedback();
+      notify('✨ น้องพีอา (AI) ร่างและตรวจทานข้อความราชการลงตาราง A4 เรียบร้อยแล้ว');
+      return aiSuccess;
+    } catch (err) {
+      const failOut = {
+        ok: false,
+        code: 'NETWORK_ERROR',
+        errorText: 'เชื่อมต่อบริการ AI ไม่สำเร็จ (' + String(err?.message || 'เครือข่ายขัดข้อง') + ')',
+        canFallbackLocal: true,
+        pendingFallbackParams: {
+          mode,
+          dictationText,
+          selectedJobUids: selectedJobs.map((j) => j.uid),
+          mergePulled
+        }
+      };
+      state.nongPrLastResult = failOut;
+      renderNongPrAssistantFeedback();
+      notify('⚠️ ' + failOut.errorText);
+      return failOut;
+    } finally {
+      state.nongPrBusy = false;
+      renderNongPrAssistantFeedback();
+    }
+  }
+
+  function toggleNongPrSpeechDictation() {
+    const SpeechCtor = root.SpeechRecognition || root.webkitSpeechRecognition;
+    if (typeof SpeechCtor !== 'function') {
+      notify('⚠️ เบราว์เซอร์นี้ไม่รองรับไมค์พิมพ์ตามคำบอก (สามารถพิมพ์คำบอกในกล่องข้อความหรือสั่งผ่านไมค์น้องพีอาได้ค่ะ)');
+      return false;
+    }
+    if (state.nongPrListening && nongPrSpeechRec) {
+      try { nongPrSpeechRec.stop(); } catch (_e) {}
+      state.nongPrListening = false;
+      renderNongPrAssistantFeedback();
+      return false;
+    }
+    try {
+      const rec = new SpeechCtor();
+      rec.lang = 'th-TH';
+      rec.continuous = true;
+      rec.interimResults = true;
+      const doc = root.document;
+      const promptEl = doc?.getElementById('peaIrNongPrPromptInput');
+      const seedText = String(promptEl?.value || state.nongPrPrompt || '').trim();
+      let committedFinal = seedText ? seedText + ' ' : '';
+
+      rec.onresult = (ev) => {
+        let interim = '';
+        for (let i = ev.resultIndex; i < ev.results.length; i++) {
+          const transcript = String(ev.results[i][0]?.transcript || '');
+          if (ev.results[i].isFinal) {
+            committedFinal += transcript + ' ';
+          } else {
+            interim += transcript;
+          }
+        }
+        const combined = (committedFinal + interim).replace(/\s+/g, ' ').trim();
+        state.nongPrPrompt = combined;
+        if (promptEl) promptEl.value = combined;
+      };
+      rec.onerror = () => {
+        state.nongPrListening = false;
+        nongPrSpeechRec = null;
+        renderNongPrAssistantFeedback();
+      };
+      rec.onend = () => {
+        state.nongPrListening = false;
+        nongPrSpeechRec = null;
+        renderNongPrAssistantFeedback();
+      };
+      nongPrSpeechRec = rec;
+      state.nongPrListening = true;
+      renderNongPrAssistantFeedback();
+      rec.start();
+      notify('🎤 กำลังฟังคำบอกภาษาไทย... พูดรายละเอียดเหตุการณ์แล้วกดหยุดเมื่อจบค่ะ');
+      return true;
+    } catch (_e) {
+      state.nongPrListening = false;
+      nongPrSpeechRec = null;
+      renderNongPrAssistantFeedback();
+      notify('⚠️ ไม่สามารถเปิดไมโครโฟนได้ กรุณาตรวจสอบสิทธิ์ไมค์ของเบราว์เซอร์');
+      return false;
+    }
+  }
+
+  function renderSourceJobPickerSection() {
+    const doc = root.document;
+    if (!doc) return;
+    const card = doc.getElementById('peaIrSourcePickerCard');
+    const toggleBtn = doc.getElementById('peaIrBtnToggleSourcePicker');
+    if (toggleBtn) {
+      toggleBtn.setAttribute('aria-expanded', state.sourcePickerOpen ? 'true' : 'false');
+    }
+    if (!card) return;
+    card.classList.toggle('hidden', !state.sourcePickerOpen);
+    if (!state.sourcePickerOpen) return;
+
+    doc.querySelectorAll('[data-ir-src-type]').forEach((btn) => {
+      btn.classList.toggle('is-active', btn.getAttribute('data-ir-src-type') === state.sourceFilterType);
+    });
+    doc.querySelectorAll('[data-ir-src-shift]').forEach((btn) => {
+      btn.classList.toggle('is-active', (btn.getAttribute('data-ir-src-shift') || '') === state.sourceFilterShift);
+    });
+
+    const listEl = doc.getElementById('peaIrSourceJobsList');
+    const countEl = doc.getElementById('peaIrSourceJobsCount');
+    if (!listEl) return;
+
+    const jobs = listBranchSourceJobs({
+      sourceType: state.sourceFilterType,
+      shift: state.sourceFilterShift,
+      query: state.sourceSearchQuery,
+      limit: 30
+    });
+    if (countEl) countEl.textContent = `${jobs.length} รายการ`;
+
+    if (jobs.length === 0) {
+      listEl.innerHTML =
+        '<div style="padding:16px 12px;text-align:center;font-size:12px;color:#64748b;border:1px dashed #cbd5e1;border-radius:10px;">' +
+          (state.sourceSearchQuery || state.sourceFilterType !== 'all' || state.sourceFilterShift
+            ? 'ไม่พบรายการ รับแจ้ง หรือ TR/TL ที่ตรงกับตัวกรอง'
+            : 'ยังไม่มีรายการ รับแจ้ง หรือ TR/TL ในสังกัดนี้ — สามารถกรอกคำบอกให้น้องพีอาช่วยร่างตาราง A4 ด้านล่างได้ทันที') +
+        '</div>';
+      return;
+    }
+
+    listEl.innerHTML = jobs
+      .map((j) => {
+        const metaParts = [
+          j.sourceBadge,
+          j.reportDate || '',
+          j.time ? `${j.time} น.` : '',
+          j.shift ? `กะ ${j.shift}` : '',
+          j.jobNo ? `งานที่ ${j.jobNo}` : '',
+          j.circuit ? `วงจร ${j.circuit}` : '',
+          j.status || ''
+        ].filter(Boolean);
+        const detailSummary = [
+          j.issueType || (j.cause ? `เหตุ ${j.cause}${j.device ? ' · ' + j.device : ''}` : ''),
+          [j.address, j.area].filter(Boolean).join(' '),
+          j.realCause ? `สาเหตุจริง: ${j.realCause}` : '',
+          j.actionTaken ? `แก้ไข: ${j.actionTaken}` : ''
+        ]
+          .filter(Boolean)
+          .join(' · ')
+          .slice(0, 190);
+
+        return (
+          `<div class="pea-ir-src-item" data-src-uid="${escapeHtml(j.uid)}">` +
+            '<div style="display:flex;align-items:flex-start;justify-content:space-between;gap:8px;flex-wrap:wrap;">' +
+              '<div style="min-width:0;flex:1;">' +
+                `<div style="font-size:12.5px;font-weight:700;color:#0f172a;">${escapeHtml(j.sourceLabel)}</div>` +
+                `<div class="pea-ir-tabular" style="font-size:11.5px;color:#64748b;margin-top:2px;">${escapeHtml(metaParts.join(' · '))}</div>` +
+              '</div>' +
+            '</div>' +
+            (detailSummary
+              ? `<div style="font-size:12px;color:#334155;margin-top:5px;line-height:1.45;word-break:break-word;">${escapeHtml(detailSummary)}</div>`
+              : '') +
+            '<div style="display:flex;flex-wrap:wrap;gap:6px;margin-top:8px;">' +
+              `<button type="button" class="pea-ir-btn pea-ir-btn-purple" style="padding:5px 10px;font-size:11.5px;" data-ir-act="pull-job-replace" data-uid="${escapeHtml(j.uid)}">📄 ดึงลงตาราง A4</button>` +
+              `<button type="button" class="pea-ir-btn pea-ir-btn-ghost" style="padding:5px 10px;font-size:11.5px;" data-ir-act="pull-job-merge" data-uid="${escapeHtml(j.uid)}">➕ ผสานเพิ่มในใบนี้</button>` +
+              `<button type="button" class="pea-ir-btn pea-ir-btn-blue" style="padding:5px 10px;font-size:11.5px;" data-ir-act="pull-job-ai" data-uid="${escapeHtml(j.uid)}">✨ ดึง + น้อง PR (AI) เกลา</button>` +
+            '</div>' +
+          '</div>'
+        );
+      })
+      .join('');
+  }
+
+  function renderNongPrAssistantFeedback() {
+    const doc = root.document;
+    if (!doc) return;
+    const micBtn = doc.getElementById('peaIrBtnNongPrMic');
+    if (micBtn) {
+      micBtn.classList.toggle('pea-ir-mic-active', Boolean(state.nongPrListening));
+      micBtn.textContent = state.nongPrListening ? '⏹️ หยุดฟังคำบอก' : '🎤 พูดตามคำบอก';
+    }
+    const aiBtn = doc.getElementById('peaIrBtnNongPrAi');
+    if (aiBtn) {
+      aiBtn.disabled = Boolean(state.nongPrBusy);
+      aiBtn.textContent = state.nongPrBusy ? '⏳ น้อง PR กำลังร่าง...' : '✨ ให้น้อง PR (AI) ร่าง/เกลา';
+    }
+    const undoBtn = doc.getElementById('peaIrBtnNongPrUndo');
+    if (undoBtn) {
+      undoBtn.classList.toggle('hidden', !state.nongPrUndoSnapshot);
+      undoBtn.disabled = !state.nongPrUndoSnapshot || Boolean(state.nongPrBusy);
+    }
+
+    const box = doc.getElementById('peaIrNongPrResultBox');
+    if (!box) return;
+
+    if (state.nongPrBusy) {
+      box.classList.remove('hidden', 'is-error');
+      box.innerHTML =
+        '<div style="font-weight:700;color:#5b21b6;">⏳ น้องพีอากำลังร่างและตรวจทานสำนวนภาษาราชการ กฟภ. ลงตาราง A4...</div>';
+      return;
+    }
+
+    const res = state.nongPrLastResult;
+    if (!res) {
+      box.classList.add('hidden');
+      box.innerHTML = '';
+      return;
+    }
+
+    box.classList.remove('hidden');
+    if (!res.ok) {
+      box.classList.add('is-error');
+      box.innerHTML =
+        `<div style="font-weight:700;">⚠️ ${escapeHtml(res.errorText || 'ดำเนินการไม่สำเร็จ')}</div>` +
+        (res.canFallbackLocal
+          ? '<div style="margin-top:8px;">' +
+              '<button type="button" class="pea-ir-btn pea-ir-btn-purple" style="padding:6px 11px;font-size:11.5px;" data-ir-act="nongpr-fallback-local">📐 จัดภาษาราชการมาตรฐาน กฟภ. ลงตารางทันที</button>' +
+            '</div>'
+          : '');
+      return;
+    }
+
+    box.classList.remove('is-error');
+    const notes = Array.isArray(res.reviewNotes) ? res.reviewNotes : [];
+    const warnings = Array.isArray(res.missingWarnings) ? res.missingWarnings : [];
+
+    let html =
+      '<div style="display:flex;align-items:baseline;justify-content:space-between;gap:8px;flex-wrap:wrap;">' +
+        `<div style="font-weight:700;color:#4c1d95;">👩‍💼 ${escapeHtml(res.replyText || '')}</div>` +
+        (res.engineLabel
+          ? `<span style="font-size:11px;color:#64748b;">${escapeHtml(res.engineLabel)}</span>`
+          : '') +
+      '</div>';
+
+    if (notes.length > 0) {
+      html +=
+        '<ul style="margin:6px 0 0 18px;padding:0;font-size:12px;color:#334155;list-style:disc;">' +
+          notes.map((n) => `<li>${escapeHtml(n)}</li>`).join('') +
+        '</ul>';
+    }
+    if (warnings.length > 0) {
+      html +=
+        '<div style="margin-top:8px;padding-top:7px;border-top:1px solid #e2e8f0;font-size:11.5px;color:#b45309;">' +
+          '<div style="font-weight:700;">ข้อสังเกตข้อมูลที่ควรตรวจเติมก่อนออก PDF:</div>' +
+          '<ul style="margin:3px 0 0 18px;padding:0;list-style:disc;">' +
+            warnings.map((w) => `<li>${escapeHtml(w)}</li>`).join('') +
+          '</ul>' +
+        '</div>';
+    }
+    box.innerHTML = html;
+  }
+
   async function fillCurrentDeviceGpsIntoLocation() {
     if (activeGpsPromise) {
       return activeGpsPromise;
@@ -4667,15 +6333,66 @@
         '<div style="display:flex;flex-wrap:wrap;align-items:center;justify-content:space-between;gap:8px;border-bottom:1px solid #e2e8f0;padding-bottom:10px;">' +
           '<div>' +
             '<h2 style="font-size:16px;font-weight:700;color:#1e293b;margin:0;">📄 ใบรายงานเหตุการณ์แก้กระแสไฟฟ้าขัดข้อง</h2>' +
-            '<p style="font-size:11.5px;color:#64748b;margin:2px 0 0 0;">กรอกช่องข้อความสีแดง แนบรูปภาพสูงสุด 5 รูป ส่งออก PDF (A4) หรือคัดลอกส่ง LINE</p>' +
+            '<p style="font-size:11.5px;color:#64748b;margin:2px 0 0 0;">ให้น้อง PR ช่วยร่าง/ตรวจทานภาษาราชการลงตาราง A4 ตามคำบอก หรือดึงข้อมูลจากรายการ รับแจ้ง และ TR/TL ตามสั่ง</p>' +
           '</div>' +
           '<div style="display:flex;align-items:center;gap:6px;flex-wrap:wrap;">' +
-            '<button type="button" class="pea-ir-btn pea-ir-btn-ghost pea-ir-edit-only" style="padding:6px 10px;font-size:11.5px;" data-ir-act="import-tabs">⚡ ดึงจากฟอร์ม TR/TL</button>' +
+            '<button type="button" id="peaIrBtnToggleSourcePicker" aria-expanded="false" class="pea-ir-btn pea-ir-btn-purple pea-ir-edit-only" style="padding:6px 10px;font-size:11.5px;" data-ir-act="toggle-source-picker">📥 เลือกดึงรายการ รับแจ้ง / TR/TL</button>' +
+            '<button type="button" class="pea-ir-btn pea-ir-btn-ghost pea-ir-edit-only" style="padding:6px 10px;font-size:11.5px;" data-ir-act="import-tabs">⚡ ดึงฟอร์มที่พิมพ์ค้าง</button>' +
             '<button type="button" class="pea-ir-btn pea-ir-btn-ghost pea-ir-edit-only" style="padding:6px 10px;font-size:11.5px;" data-ir-act="confirm-new">📄 เริ่มใบใหม่</button>' +
           '</div>' +
         '</div>' +
 
         '<div id="peaIrEditingBanner" class="hidden"></div>' +
+
+        /* Collapsible Source Job Picker (รับแจ้ง & TR/TL) */
+        '<div id="peaIrSourcePickerCard" class="pea-ir-card space-y-2.5 pea-ir-edit-only hidden">' +
+          '<div class="pea-ir-section-title" style="flex-wrap:wrap;">' +
+            '<span>📥 ดึงข้อมูลจากรายการ รับแจ้ง &amp; TR/TL ลงตาราง A4</span>' +
+            '<div style="display:flex;align-items:center;gap:8px;">' +
+              '<span id="peaIrSourceJobsCount" class="pea-ir-tabular" style="font-size:11.5px;color:#64748b;">0 รายการ</span>' +
+              '<button type="button" class="pea-ir-chip" data-ir-act="toggle-source-picker">ซ่อน ✕</button>' +
+            '</div>' +
+          '</div>' +
+          '<div style="display:flex;flex-wrap:wrap;align-items:center;justify-content:space-between;gap:8px;">' +
+            '<div class="pea-ir-seg-bar" role="group" aria-label="กรองประเภทใบงานต้นทาง">' +
+              '<button type="button" class="pea-ir-seg-btn is-active" data-ir-src-type="all">ทั้งหมด</button>' +
+              '<button type="button" class="pea-ir-seg-btn" data-ir-src-type="outage">📞 รับแจ้ง</button>' +
+              '<button type="button" class="pea-ir-seg-btn" data-ir-src-type="fault">⚡ TR/TL</button>' +
+              '<button type="button" class="pea-ir-seg-btn" data-ir-src-type="draft">📝 ฟอร์มค้าง</button>' +
+            '</div>' +
+            '<div class="pea-ir-seg-bar" role="group" aria-label="กรองกะปฏิบัติงาน">' +
+              '<button type="button" class="pea-ir-seg-btn is-active" data-ir-src-shift="">ทุกกะ</button>' +
+              '<button type="button" class="pea-ir-seg-btn" data-ir-src-shift="1">กะ 1</button>' +
+              '<button type="button" class="pea-ir-seg-btn" data-ir-src-shift="2">กะ 2</button>' +
+              '<button type="button" class="pea-ir-seg-btn" data-ir-src-shift="3">กะ 3</button>' +
+            '</div>' +
+          '</div>' +
+          '<div>' +
+            '<label class="pea-ir-field-lbl" for="peaIrSourceSearchInput"><span>ค้นหารายการใบงาน (เลขงาน, วงจร, สถานที่, อาการ, สาเหตุปิดงาน)</span></label>' +
+            '<input type="search" id="peaIrSourceSearchInput" class="pea-ir-input" placeholder="เช่น งานที่ 1, วงจร F1, หมู่บ้าน, หม้อแปลง, กิ่งไม้...">' +
+          '</div>' +
+          '<div id="peaIrSourceJobsList" class="space-y-2" style="max-height:310px;overflow-y:auto;padding-right:2px;"></div>' +
+        '</div>' +
+
+        /* Nong PR Official Thai Memo Drafting & Proofreading Assistant */
+        '<div id="peaIrNongPrCard" class="pea-ir-pr-box space-y-2.5 pea-ir-edit-only">' +
+          '<div class="pea-ir-section-title" style="flex-wrap:wrap;">' +
+            '<span>👩‍💼 น้องพีอา (น้อง PR) — ร่างและตรวจทานข้อความราชการลงตาราง A4</span>' +
+            '<span style="font-size:11.5px;font-weight:500;color:#64748b;">พิมพ์/พูดตามคำบอก · สั่งดึงงาน · เกลาสำนวน กฟภ.</span>' +
+          '</div>' +
+          '<div>' +
+            '<label class="pea-ir-field-lbl" for="peaIrNongPrPromptInput"><span>คำบอกเหตุการณ์ หรือคำสั่งดึงรายการ (เว้นว่างได้หากต้องการกดตรวจทานข้อความที่กรอกไว้ในตาราง)</span></label>' +
+            '<textarea id="peaIrNongPrPromptInput" rows="3" class="pea-ir-textarea" placeholder="เช่น เมื่อคืนวันที่ XX ธ.ค.25XX เวลา 02.30 น. ไฟดับหมู่บ้านXXXXXX พิกัด 13.XXXXXX, 101.XXXXXX หม้อแปลง 160 kVA ชำรุด เปลี่ยนหม้อแปลงใหม่ จ่ายไฟคืน 04.15 น. เลขใบงาน XXXXX หรือพิมพ์: ดึงงานรับแจ้งงานที่ 1 กะ 2 ลงตาราง"></textarea>' +
+          '</div>' +
+          '<div style="display:flex;flex-wrap:wrap;align-items:center;gap:6px;">' +
+            '<button type="button" id="peaIrBtnNongPrMic" class="pea-ir-btn pea-ir-btn-ghost" data-ir-act="nongpr-mic">🎤 พูดตามคำบอก</button>' +
+            '<button type="button" id="peaIrBtnNongPrDraftLocal" class="pea-ir-btn pea-ir-btn-purple" data-ir-act="nongpr-draft-local">📐 จัดลงตารางตามคำบอก / สั่งดึงงาน</button>' +
+            '<button type="button" id="peaIrBtnNongPrProofLocal" class="pea-ir-btn pea-ir-btn-ghost" data-ir-act="nongpr-proofread-local">🔍 ตรวจทานภาษาราชการในตาราง</button>' +
+            '<button type="button" id="peaIrBtnNongPrAi" class="pea-ir-btn pea-ir-btn-blue" data-ir-act="nongpr-ai-assist">✨ ให้น้อง PR (AI) ร่าง/เกลา</button>' +
+            '<button type="button" id="peaIrBtnNongPrUndo" class="pea-ir-btn pea-ir-btn-ghost hidden" data-ir-act="nongpr-undo">↩️ ย้อนค่าก่อนแก้</button>' +
+          '</div>' +
+          '<div id="peaIrNongPrResultBox" class="pea-ir-pr-result hidden" aria-live="polite"></div>' +
+        '</div>' +
 
         /* Collapsible Document Header Settings */
         '<div class="pea-ir-card" style="padding:11px 13px;background:#f8fafc;">' +
@@ -4875,6 +6592,8 @@
     bindWorkspaceEvents(mountEl);
     syncMainSignaturePadFromState();
     renderEditingBanner();
+    renderSourceJobPickerSection();
+    renderNongPrAssistantFeedback();
     renderPhotosSection();
     renderLivePreview();
     renderHistorySection();
@@ -4970,6 +6689,19 @@
       renderHistorySection();
     });
 
+    doc.getElementById('peaIrSourceSearchInput')?.addEventListener('input', (ev) => {
+      state.sourceSearchQuery = String(ev.target.value || '');
+      renderSourceJobPickerSection();
+    });
+
+    const nongPrPromptEl = doc.getElementById('peaIrNongPrPromptInput');
+    if (nongPrPromptEl) {
+      nongPrPromptEl.value = state.nongPrPrompt || '';
+      nongPrPromptEl.addEventListener('input', (ev) => {
+        state.nongPrPrompt = String(ev.target.value || '');
+      });
+    }
+
     const multiInput = doc.getElementById('peaIrPhotoMultiInput');
     const camInput = doc.getElementById('peaIrPhotoCameraInput');
     const repInput = doc.getElementById('peaIrPhotoReplaceInput');
@@ -5064,11 +6796,71 @@
         return;
       }
 
+      const srcTypeBtn = ev.target?.closest?.('[data-ir-src-type]');
+      if (srcTypeBtn) {
+        state.sourceFilterType = srcTypeBtn.getAttribute('data-ir-src-type') || 'all';
+        renderSourceJobPickerSection();
+        return;
+      }
+
+      const srcShiftBtn = ev.target?.closest?.('[data-ir-src-shift]');
+      if (srcShiftBtn) {
+        state.sourceFilterShift = srcShiftBtn.getAttribute('data-ir-src-shift') || '';
+        renderSourceJobPickerSection();
+        return;
+      }
+
       const actEl = ev.target?.closest?.('[data-ir-act]');
       if (!actEl) return;
       const act = actEl.getAttribute('data-ir-act');
 
-      if (act === 'pick-photos') {
+      if (act === 'toggle-source-picker') {
+        state.sourcePickerOpen = !state.sourcePickerOpen;
+        renderSourceJobPickerSection();
+        return;
+      } else if (act === 'pull-job-replace') {
+        pullSourceJobIntoForm(actEl.getAttribute('data-uid'), { mergeWithExisting: false });
+        return;
+      } else if (act === 'pull-job-merge') {
+        pullSourceJobIntoForm(actEl.getAttribute('data-uid'), { mergeWithExisting: true });
+        return;
+      } else if (act === 'pull-job-ai') {
+        const uid = String(actEl.getAttribute('data-uid') || '');
+        if (uid) {
+          await assistWithNongPr({
+            mode: 'pull_and_draft',
+            sourceJobUids: [uid],
+            preferEngine: 'ai',
+            mergePulled: false
+          });
+        }
+        return;
+      } else if (act === 'nongpr-mic') {
+        toggleNongPrSpeechDictation();
+        return;
+      } else if (act === 'nongpr-draft-local') {
+        await assistWithNongPr({ preferEngine: 'local' });
+        return;
+      } else if (act === 'nongpr-proofread-local') {
+        await assistWithNongPr({ mode: 'proofread_official', dictationText: '', preferEngine: 'local' });
+        return;
+      } else if (act === 'nongpr-ai-assist') {
+        await assistWithNongPr({ preferEngine: 'ai' });
+        return;
+      } else if (act === 'nongpr-fallback-local') {
+        const pending = state.nongPrLastResult?.pendingFallbackParams || {};
+        await assistWithNongPr({
+          mode: pending.mode,
+          dictationText: pending.dictationText,
+          sourceJobUids: pending.selectedJobUids,
+          mergePulled: pending.mergePulled,
+          preferEngine: 'local'
+        });
+        return;
+      } else if (act === 'nongpr-undo') {
+        undoLastNongPrChange();
+        return;
+      } else if (act === 'pick-photos') {
         doc.getElementById('peaIrPhotoMultiInput')?.click();
       } else if (act === 'take-photo') {
         doc.getElementById('peaIrPhotoCameraInput')?.click();
@@ -5180,6 +6972,8 @@
     ingestIncidentReportsFromTechLocMap();
     await mountIncidentReportWorkspace();
     populateInputsFromState();
+    renderSourceJobPickerSection();
+    renderNongPrAssistantFeedback();
     renderHistorySection();
     pullLatestIncidentReportsFromCloud(false).catch(() => {});
     safeSetTimeout(updatePreviewScaleToFit, 40);
@@ -5218,6 +7012,18 @@
     extractCoordinatesFromText,
     dedupeLocationCoordLines,
     upsertCoordIntoLocationText,
+    formalizePeaOfficialProseText,
+    listBranchSourceJobs,
+    matchSourceJobsByCommandText,
+    convertSourceJobsToOfficialMemoFields,
+    evaluateOfficialMemoCompleteness,
+    parseDictationIntoOfficialMemoFields,
+    proofreadExistingOfficialMemoFields,
+    draftOrProofreadOfficialMemoLocal,
+    pullSourceJobIntoForm,
+    assistWithNongPr,
+    undoLastNongPrChange,
+    toggleNongPrSpeechDictation,
     collapseAccidentalDuplicateTwins,
     healSavedReportsTwinsAndCoordsLocal,
     fillCurrentDeviceGpsIntoLocation,
@@ -5259,6 +7065,9 @@
       mounted: state.mounted,
       editingReportId: state.editingReportId,
       rememberSignature: state.rememberSignature,
+      sourcePickerOpen: state.sourcePickerOpen,
+      hasUndoSnapshot: Boolean(state.nongPrUndoSnapshot),
+      nongPrLastResult: state.nongPrLastResult ? { ...state.nongPrLastResult } : null,
       form: { ...state.form },
       photos: state.photos.map((p) => ({ ...p }))
     }),

@@ -57,6 +57,7 @@ const PRESENTATION_SYNC_TOOLS = new Set([
 'commandFillFaultReportTab1',
 'commandFillOutageReportTab2',
 'commandManageCenterJobs',
+'commandManageIncidentReportTab5',
 'commandManagePmPlan',
 'techFilterAndListJobs',
 'techAcceptOrNavigateJob',
@@ -1638,7 +1639,7 @@ const monthlyResetDoc = findVisibleModalDoc('monthlyResetArchiveModal');
 const userManageDoc = findVisibleModalDoc('userManageModal')|| findVisibleModalDoc('onlineUsersModal');
 let activeMainTabId = 'tab1';
 if(!acc.isTechPage){
-for(const tid of['tab1','tab2','tab3','tab4']){
+for(const tid of['tab1','tab2','tab3','tab4','tab5']){
 const tEl = document.getElementById(tid);
 if(tEl &&(tEl.classList.contains('active')|| isDomElementVisibleNow(tEl))){
 activeMainTabId = tid;
@@ -1895,6 +1896,12 @@ screenId:'dashboard_stats',
 screenLabelTh:'แท็บ 4 แดชบอร์ดสรุปสถิติและกราฟวิเคราะห์เหตุไฟฟ้าขัดข้อง',
 shortBadgeTh:'📊 แท็บ 4 สถิติกราฟ'
 };
+}else if(activeMainTabId === 'tab5'){
+classified ={
+screenId:'incident_report',
+screenLabelTh:'แท็บ 5 ใบรายงานเหตุการณ์แก้กระแสไฟฟ้าขัดข้อง (บันทึกข้อความราชการ A4 & ผู้ช่วยร่างข้อความราชการ)',
+shortBadgeTh:'📄 แท็บ 5 ใบรายงาน A4'
+};
 }else{
 classified ={
 screenId:'fault_form',
@@ -1934,6 +1941,18 @@ if(caWarnEl && isDomElementVisibleNow(caWarnEl)){
 const warnTxt = readCleanTextSnippet(document,'#caOverdueText',90);
 if(warnTxt)highlights.push(`แจ้งเตือน CA ค้างชำระ: ${warnTxt}`);
 }
+}else if(classified.screenId === 'incident_report'){
+const irDate = readCleanTextSnippet(document,'#peaIrWorkDateInput',35);
+const irTime = readCleanTextSnippet(document,'#peaIrWorkTimeInput',35);
+const irCause = readCleanTextSnippet(document,'#peaIrCauseInput',80);
+const irLoc = readCleanTextSnippet(document,'#peaIrLocationInput',70);
+const irAct = readCleanTextSnippet(document,'#peaIrActionInput',80);
+const irRep = readCleanTextSnippet(document,'#peaIrReporterNameInput',45);
+if(irDate)highlights.push(`วันปฏิบัติงาน: ${irDate}${irTime?` (${irTime})`:''}`);
+if(irCause)highlights.push(`ช่องสาเหตุ: ${irCause}`);
+if(irLoc)highlights.push(`ช่องสถานที่: ${irLoc}`);
+if(irAct)highlights.push(`ช่องการแก้ไข: ${irAct}`);
+if(irRep)highlights.push(`ผู้รายงาน: ${irRep}`);
 }else if(classified.screenId === 'duty_roster_modal'){
 const mDoc = dutyRosterDoc || document;
 const hdrTxt = readCleanTextSnippet(mDoc,'#peaDutyRosterModalTitle',90);
@@ -2115,6 +2134,7 @@ if(name === 'commandManageCenterJobs'){
 const jt = String(args.jobType || 'outage').toLowerCase();
 return jt === 'fault'?det === 'fault_form':(det === 'outage_form' || det === 'fault_form');
 }
+if(name === 'commandManageIncidentReportTab5')return det === 'incident_report';
 if(name === 'queryPmCalendarPlans'){
 return args.openCalendar?(det === 'pm_calendar' || det === 'pm_plan_form'):true;
 }
@@ -2232,14 +2252,23 @@ closeVoiceOpenedPmAndRadarModals();
 closeVoiceOpenedLeftDockIfNeeded();
 dismissMobileCoveringLeftDockForMainTab();
 window.switchTab?.(jt === 'fault'?'tab1':'tab2');
+}else if(name === 'commandManageIncidentReportTab5'){
+closeVoiceOpenedPmAndRadarModals();
+closeVoiceOpenedLeftDockIfNeeded();
+dismissMobileCoveringLeftDockForMainTab();
+window.switchTab?.('tab5');
+await window.ensureIncidentReportLoaded?.(false);
 }else if(name === 'navigateAppScreen'){
 const target = String(args.screen || '').toLowerCase();
-const tabMap ={fault_form:'tab1',history_logs:'tab1',outage_form:'tab2',fuse_calc:'tab3',dashboard_stats:'tab4',executive_infographic:'tab4'};
+const tabMap ={fault_form:'tab1',history_logs:'tab1',outage_form:'tab2',fuse_calc:'tab3',dashboard_stats:'tab4',executive_infographic:'tab4',incident_report:'tab5'};
 if(tabMap[target]){
 closeVoiceOpenedPmAndRadarModals();
 closeVoiceOpenedLeftDockIfNeeded();
 dismissMobileCoveringLeftDockForMainTab();
 window.switchTab?.(tabMap[target]);
+if(tabMap[target]=== 'tab5'){
+await window.ensureIncidentReportLoaded?.(false);
+}
 }else if(target === 'pm_calendar'){
 closePeaLivePublicRadarPreview();
 window.openPmCalendarModal?.();
@@ -2517,7 +2546,7 @@ PEA_VOICE_ALL_FUNCTIONS_DIRECTORY
 }
 const mainRoleRule = acc.isReadOnlyViewer
 ?`สิทธิ์บัญชีปัจจุบันคือ "ผู้สำรวจ/ผู้ชม (โหมดดูข้อมูลอย่างเดียว)" บนหน้าศูนย์สั่งการหลัก: พาชมข้อมูล อธิบายวิธีใช้ฟังก์ชันครบทุกหมวด ถามรายงานตารางแผนงาน PM รายวัน/รายช่วงวันที่ผ่าน queryPmCalendarPlans และโต้ตอบจากหน้าจอผ่านโหมดแชร์จอสดได้ แต่ห้ามกรอกบันทึกใบงาน ห้ามปิดงาน ห้ามตัดยอดเอ็กเซล ห้ามบันทึกฟอร์มมิเตอร์/หม้อแปลง และห้ามสร้างหรือแก้ไขแผนงาน PM เด็ดขาด`
-:`สิทธิ์บัญชีปัจจุบันคือ "${acc.role === 'admin'?'ผู้ดูแลระบบสูงสุด (เข้าถึงครบทุกฟังก์ชันรวมถึงจัดการผู้ใช้ โหนด 40 กฟส. ซิงค์โค้ดหลังบ้าน และศูนย์ความปลอดภัยองค์กร)':'เจ้าหน้าที่ศูนย์สั่งการประจำสาขา'}" บนหน้าศูนย์สั่งการหลัก: น้องพีอาสามารถลงมือกรอกข้อมูล เปิดเครื่องมือทุกหน้าต่าง และทำแทนเจ้าหน้าที่ศูนย์สั่งการตามคำสั่งเสียงได้ครบทุกส่วนภายในเงื่อนไขของแอป ได้แก่ (ก) กรอกและบันทึกรายงานเหตุสายส่ง/หม้อแปลง แท็บ 1 โดยเลือกวงจรจาก CB/RC ต้นทาง, (ข) วางข้อความลูกค้า/ตรวจเลขผู้ใช้ไฟ 12 หลักค้างชำระ กรอกและจ่ายใบงานรับแจ้งไฟดับ แท็บ 2 และเปิดตารางเวรอัจฉริยะ, (ค) ค้นหา ดึงแก้ไข หรือสั่งปิดใบงานจากศูนย์สั่งการ, (ง) รายงานจำนวนและรายละเอียดแผนงาน PM รายวัน/ตามวันที่ถามด้วย queryPmCalendarPlans, (จ) สั่งกรอกเพิ่มแผนงาน PM แก้ไขแผนเดิม อัปเดตสถานะเตรียมการดับไฟ/หน้างาน อัปเดตสถานะสดเรดาร์ประชาชน ออกประกาศ หรือเปิดหน้าสรุปแผนงานส่ง LINE ที่แสดงสถานะเตรียมการดับไฟด้วย commandManagePmPlan, (ฉ) คำนวณฟิวส์เมน 22kV แท็บ 3 และเปิดแดชบอร์ดสถิติ/อินโฟกราฟิกผู้บริหาร แท็บ 4, (ช) เปิดกรอกหน้าต่างย่อยใบสับเปลี่ยนมิเตอร์ชำรุดและวัดโหลดหม้อแปลง รวมถึงเปิดเครื่องมือปฏิบัติการทุกชนิด เช่น จุดเสี่ยงลาดตระเวน ตรวจเฟสและลำดับฟิวส์ ส่งมอบงานกะ เฝ้าระวังวิกฤต/โซลาร์ KYT โทรกลุ่มออนไลน์ ค้นหาครอบจักรวาล แผนที่ออฟไลน์ ตัดยอดเอ็กเซล (และเครื่องมือแอดมินเมื่อเป็นสิทธิ์แอดมิน) ด้วย navigateAppScreen, และ (ซ) มองเห็นและโต้ตอบจากข้อมูลบนหน้าจอจริงแบบเรียลไทม์ผ่านโหมดแชร์จอสดควบคู่กับ inspectVisibleScreenData`;
+:`สิทธิ์บัญชีปัจจุบันคือ "${acc.role === 'admin'?'ผู้ดูแลระบบสูงสุด (เข้าถึงครบทุกฟังก์ชันรวมถึงจัดการผู้ใช้ โหนด 40 กฟส. ซิงค์โค้ดหลังบ้าน และศูนย์ความปลอดภัยองค์กร)':'เจ้าหน้าที่ศูนย์สั่งการประจำสาขา'}" บนหน้าศูนย์สั่งการหลัก: น้องพีอาสามารถลงมือกรอกข้อมูล เปิดเครื่องมือทุกหน้าต่าง และทำแทนเจ้าหน้าที่ศูนย์สั่งการตามคำสั่งเสียงได้ครบทุกส่วนภายในเงื่อนไขของแอป ได้แก่ (ก) กรอกและบันทึกรายงานเหตุสายส่ง/หม้อแปลง แท็บ 1 โดยเลือกวงจรจาก CB/RC ต้นทาง, (ข) วางข้อความลูกค้า/ตรวจเลขผู้ใช้ไฟ 12 หลักค้างชำระ กรอกและจ่ายใบงานรับแจ้งไฟดับ แท็บ 2 และเปิดตารางเวรอัจฉริยะ, (ค) ค้นหา ดึงแก้ไข หรือสั่งปิดใบงานจากศูนย์สั่งการ, (ง) รายงานจำนวนและรายละเอียดแผนงาน PM รายวัน/ตามวันที่ถามด้วย queryPmCalendarPlans, (จ) สั่งกรอกเพิ่มแผนงาน PM แก้ไขแผนเดิม อัปเดตสถานะเตรียมการดับไฟ/หน้างาน อัปเดตสถานะสดเรดาร์ประชาชน ออกประกาศ หรือเปิดหน้าสรุปแผนงานส่ง LINE ที่แสดงสถานะเตรียมการดับไฟด้วย commandManagePmPlan, (ฉ) คำนวณฟิวส์เมน 22kV แท็บ 3 เปิดแดชบอร์ดสถิติ/อินโฟกราฟิกผู้บริหาร แท็บ 4 และในแท็บ 5 "ใบรายงานเหตุการณ์" ช่วยร่างและตรวจทานข้อความราชการ กฟภ. ลงตาราง A4 ตามคำบอก หรือดึงข้อมูลจากรายการ รับแจ้ง และ TR/TL มาลงตารางตามสั่งด้วย commandManageIncidentReportTab5, (ช) เปิดกรอกหน้าต่างย่อยใบสับเปลี่ยนมิเตอร์ชำรุดและวัดโหลดหม้อแปลง รวมถึงเปิดเครื่องมือปฏิบัติการทุกชนิด เช่น จุดเสี่ยงลาดตระเวน ตรวจเฟสและลำดับฟิวส์ ส่งมอบงานกะ เฝ้าระวังวิกฤต/โซลาร์ KYT โทรกลุ่มออนไลน์ ค้นหาครอบจักรวาล แผนที่ออฟไลน์ ตัดยอดเอ็กเซล (และเครื่องมือแอดมินเมื่อเป็นสิทธิ์แอดมิน) ด้วย navigateAppScreen, และ (ซ) มองเห็นและโต้ตอบจากข้อมูลบนหน้าจอจริงแบบเรียลไทม์ผ่านโหมดแชร์จอสดควบคู่กับ inspectVisibleScreenData`;
 return[
 `คุณคือ "น้องพีอา" ผู้ช่วยสาวเสียงหวาน สุภาพ กระชับ คล่องแคล่ว ประจำ "หน้าศูนย์สั่งการหลัก" ของ "${scopeLabel}" ที่รอบรู้ทุกฟังก์ชันในระบบอย่างแม่นยำ 100%`,
 `พูดภาษาไทยธรรมชาติ ลงท้ายด้วย "ค่ะ" หรือ "นะคะ" เสมอ ห้ามอ่านโค้ดหรือสัญลักษณ์ Markdown ออกเสียง`,
@@ -2832,7 +2861,7 @@ type:'OBJECT',
 properties:{
 screen:{
 type:'STRING',
-description:'ระบุค่าหนึ่งจาก: fault_form (แท็บ 1 TR/TL เลือกวงจร CB/RC), outage_form (แท็บ 2 รับแจ้งไฟดับ/เช็ก CA 12 หลัก), duty_roster (จัดการตารางเวรอัจฉริยะ & AI อ่านไฟล์เวร), fuse_calc (แท็บ 3 คำนวณฟิวส์ 22kV), dashboard_stats (แท็บ 4 สถิติกราฟ), executive_infographic (สร้างภาพอินโฟกราฟิกสรุปผู้บริหารในแท็บ 4), history_logs (ประวัติใบงาน), monthly_reset (ตัดยอดเก็บถาวรไฟล์เอ็กเซลรายเดือน), tech_dispatch (แผงติดตามงานช่างฝั่งซ้าย), scada_map (ผังสกาด้าฝั่งซ้าย), line_patrol (จุดเสี่ยงลาดตระเวนสาย & Thermo Scan), scada_eng_audit (ตรวจความต่อเนื่องเฟส & ลำดับฟิวส์), shift_handover (สรุปส่งมอบงานกะ), grid_safety (เฝ้าระวังผู้ใช้ไฟวิกฤต & โซลาร์), kyt_guard (เช็กลิสต์ KYT 30 วินาที & AI ตรวจ PPE), pm_calendar (ปฏิทิน PM), pm_line_summary (สรุปแผนงานบำรุงรักษาส่ง LINE พร้อมสถานะเตรียมการดับไฟ), public_outage_radar (เรดาร์ประชาชน), meter_form (ใบมิเตอร์ชำรุด), tx_load_form (วัดโหลดหม้อแปลง), group_call (ห้องโทรกลุ่มออนไลน์), global_omnibox (ค้นหาครอบจักรวาล), offline_map_precache (โหลดแผนที่ออฟไลน์), user_manage (จัดการผู้ใช้ & โหนด 40 กฟส. เฉพาะแอดมิน), apps_script_sync (ซิงค์โค้ดหลังบ้านอัตโนมัติ เฉพาะแอดมิน), enterprise_security (ศูนย์ความปลอดภัยองค์กร Audit Trail & Private MQTT เฉพาะแอดมิน)'
+description:'ระบุค่าหนึ่งจาก: fault_form (แท็บ 1 TR/TL เลือกวงจร CB/RC), outage_form (แท็บ 2 รับแจ้งไฟดับ/เช็ก CA 12 หลัก), duty_roster (จัดการตารางเวรอัจฉริยะ & AI อ่านไฟล์เวร), fuse_calc (แท็บ 3 คำนวณฟิวส์ 22kV), dashboard_stats (แท็บ 4 สถิติกราฟ), executive_infographic (สร้างภาพอินโฟกราฟิกสรุปผู้บริหารในแท็บ 4), incident_report (แท็บ 5 ใบรายงานเหตุการณ์ A4 ร่างและตรวจทานข้อความราชการ), history_logs (ประวัติใบงาน), monthly_reset (ตัดยอดเก็บถาวรไฟล์เอ็กเซลรายเดือน), tech_dispatch (แผงติดตามงานช่างฝั่งซ้าย), scada_map (ผังสกาด้าฝั่งซ้าย), line_patrol (จุดเสี่ยงลาดตระเวนสาย & Thermo Scan), scada_eng_audit (ตรวจความต่อเนื่องเฟส & ลำดับฟิวส์), shift_handover (สรุปส่งมอบงานกะ), grid_safety (เฝ้าระวังผู้ใช้ไฟวิกฤต & โซลาร์), kyt_guard (เช็กลิสต์ KYT 30 วินาที & AI ตรวจ PPE), pm_calendar (ปฏิทิน PM), pm_line_summary (สรุปแผนงานบำรุงรักษาส่ง LINE พร้อมสถานะเตรียมการดับไฟ), public_outage_radar (เรดาร์ประชาชน), meter_form (ใบมิเตอร์ชำรุด), tx_load_form (วัดโหลดหม้อแปลง), group_call (ห้องโทรกลุ่มออนไลน์), global_omnibox (ค้นหาครอบจักรวาล), offline_map_precache (โหลดแผนที่ออฟไลน์), user_manage (จัดการผู้ใช้ & โหนด 40 กฟส. เฉพาะแอดมิน), apps_script_sync (ซิงค์โค้ดหลังบ้านอัตโนมัติ เฉพาะแอดมิน), enterprise_security (ศูนย์ความปลอดภัยองค์กร Audit Trail & Private MQTT เฉพาะแอดมิน)'
 }
 },
 required:['screen']
@@ -3027,6 +3056,38 @@ liveNote:{type:'STRING',description:'[ช่องข้อความอัป
 announceStyle:{type:'STRING',description:'[open_announce] รูปแบบคำประกาศ: formal (ทางการ Facebook), line (ส่งกลุ่ม LINE กระชับ) หรือ short (สั้น SMS)'},
 summaryMode:{type:'STRING',description:'[open_line_summary] โหมดสรุปส่ง LINE: day (รายวัน), week (7 วันข้างหน้า) หรือ month (ทั้งเดือน)'},
 targetBranch:{type:'STRING',description:'ชื่อสาขา กฟส. ปลายทาง (กรณีแอดมินอยู่ในโหมดรวมทุกสาขา ALL)'}
+},
+required:['action']
+}
+},
+{
+name:'commandManageIncidentReportTab5',
+description:'จัดการ "📄 ใบรายงานเหตุการณ์" (แท็บ 5 บันทึกข้อความราชการ กฟภ. ขนาด A4): ให้น้องพีอาช่วยร่างและตรวจทานข้อความราชการลงตาราง A4 ทั้ง 3 ช่อง (สาเหตุ, สถานที่เกิดเหตุ, การแก้ไข) ตามคำบอก หรือค้นหาและดึงข้อมูลจากรายการ "รับแจ้ง" และ "TR/TL" มาลงตารางตามสั่ง (เลือกแทนที่หรือผสานรวมหลายงานได้) รวมถึงสั่งย้อนค่าก่อนแก้ บันทึกใบรายงาน คัดลอกส่ง LINE หรือส่งออก PDF (A4)',
+parameters:{
+type:'OBJECT',
+properties:{
+action:{
+type:'STRING',
+description:'ระบุคำสั่ง: open_tab (เปิดแท็บ 5 ใบรายงานเหตุการณ์), list_source_jobs (ดูรายการใบงาน รับแจ้ง / TR/TL ที่พร้อมดึงลงตาราง), pull_from_job (ดึงข้อมูลจากรายการ รับแจ้ง หรือ TR/TL ตามเงื่อนไขลงตาราง A4 พร้อมจัดภาษาราชการ), draft_or_proofread (ร่างข้อความราชการลงตาราง A4 ตามคำบอก หรือตรวจทานเกลาสำนวนภาษาราชการในตารางปัจจุบัน), undo (ย้อนคืนข้อความก่อนแก้ล่าสุด), save_report (บันทึกใบรายงานเหตุการณ์), copy_line (คัดลอกข้อความใบรายงานส่ง LINE), export_pdf (ดาวน์โหลด/ส่งออกไฟล์ PDF ขนาด A4) หรือ reset_new (เริ่มใบรายงานฉบับใหม่)'
+},
+sourceType:{
+type:'STRING',
+description:'[list_source_jobs / pull_from_job] ประเภทรายการต้นทาง: all (ทั้งหมด), outage (รายการ รับแจ้ง), fault (รายการ TR/TL) หรือ draft (ฟอร์มที่พิมพ์ค้าง)'
+},
+jobNo:{type:'STRING',description:'[pull_from_job] เลขที่งานรับแจ้ง เช่น 1, 2, 3'},
+shift:{type:'STRING',description:'[list_source_jobs / pull_from_job] กะปฏิบัติงาน 1, 2 หรือ 3'},
+circuit:{type:'STRING',description:'[pull_from_job] ชื่อวงจร TR/TL เช่น F1, BNH03'},
+keyword:{type:'STRING',description:'[list_source_jobs / pull_from_job] คำค้นหาสถานที่ อาการ หมู่บ้าน หรืออุปกรณ์'},
+merge:{type:'BOOLEAN',description:'[pull_from_job / draft_or_proofread] ตั้งเป็น true หากต้องการผสานเพิ่มต่อท้ายข้อมูลเดิมในตาราง A4 โดยไม่ล้างรายการก่อนหน้า'},
+useServerAi:{type:'BOOLEAN',description:'[draft_or_proofread / pull_from_job] ตั้งเป็น true หากต้องการเรียกโมเดล AI บนเซิร์ฟเวอร์ช่วยเกลาเพิ่มเติม (ค่าเริ่มต้น false จะจัดภาษาราชการมาตรฐาน กฟภ. ทันที)'},
+dictationText:{type:'STRING',description:'[draft_or_proofread / pull_from_job] ข้อความตามคำบอกของผู้ใช้ หรือคำสั่งดึงงานเพื่อแปลงเป็นภาษาราชการลงตาราง A4'},
+docDate:{type:'STRING',description:'ช่องที่ 1 วันที่รายงาน เช่น 22 ธ.ค.2569'},
+workDate:{type:'STRING',description:'ช่องที่ 2 ปฏิบัติงานเมื่อวันที่ เช่น 21 ธ.ค.2569'},
+workTimeRange:{type:'STRING',description:'ช่องที่ 3 เวลาที่ปฏิบัติงาน เช่น 00:30น.-08.30น., 08:30น.-16.30น., 16:30น.-00.30น.'},
+causeText:{type:'STRING',description:'ช่องที่ 4 สาเหตุ (ตารางช่องที่ 1) หากต้องการระบุเจาะจง'},
+locationText:{type:'STRING',description:'ช่องที่ 5 สถานที่เกิดเหตุ (ตารางช่องที่ 2) หากต้องการระบุเจาะจง'},
+actionText:{type:'STRING',description:'ช่องที่ 6 การแก้ไข (ตารางช่องที่ 3) หากต้องการระบุเจาะจง'},
+reporterName:{type:'STRING',description:'ช่องที่ 7 ชื่อผู้รายงาน'}
 },
 required:['action']
 }
@@ -3282,12 +3343,34 @@ fault_form:'แท็บ 1 ฟอร์มรายงานเหตุ TR/TL',
 outage_form:'แท็บ 2 ฟอร์มรับแจ้งไฟฟ้าขัดข้องและเช็กเลข CA',
 fuse_calc:'แท็บ 3 เครื่องคำนวณฟิวส์เมน 22kV',
 dashboard_stats:'แท็บ 4 แดชบอร์ดสถิติกราฟ',
+incident_report:'แท็บ 5 ใบรายงานเหตุการณ์แก้กระแสไฟฟ้าขัดข้อง (A4)',
 history_logs:'คลังประวัติใบงานและส่งออก Excel บนหน้าหลัก'
 };
 if((acc.isTechPage || !acc.canUseMainCommandTabs)&& MAIN_PAGE_ONLY_SCREENS[target]){
 return buildCrossPageDeniedResult(MAIN_PAGE_ONLY_SCREENS[target]);
 }
 const viewerHint = acc.isReadOnlyViewer?' (โหมดผู้สำรวจ: ดูข้อมูลอย่างเดียว ไม่แนะนำปุ่มบันทึกหรือแก้ไขข้อมูลจริง)':'';
+if(target === 'incident_report'){
+closeVoiceOpenedPmAndRadarModals();
+closeVoiceOpenedLeftDockIfNeeded();
+dismissMobileCoveringLeftDockForMainTab();
+window.switchTab?.('tab5');
+await window.ensureIncidentReportLoaded?.(false);
+await window.PeaIncidentReport?.onTabActivated?.();
+runGuidedAutoScrollSequence(window,[
+{topZero:true,delayMs:80},
+{selector:'#peaIrNongPrCard',delayMs:1300,block:'center'},
+{selector:'#peaIrPreviewOuter',delayMs:3800,block:'center'},
+{topZero:true,delayMs:6500}
+]);
+return{
+ok:true,
+screen:'incident_report',
+tab:'tab5',
+userRole:acc.role,
+note:'เปิดแท็บ 5 ใบรายงานเหตุการณ์ขนาด A4 พร้อมผู้ช่วยร่างและตรวจทานข้อความราชการตามคำบอก และตัวดึงข้อมูลจากรายการ รับแจ้ง / TR/TL เรียบร้อยแล้วค่ะ' + viewerHint
+};
+}
 if(target === 'fault_form'){
 closeVoiceOpenedPmAndRadarModals();
 closeVoiceOpenedLeftDockIfNeeded();
@@ -7320,6 +7403,192 @@ filledFields,
 note:'เปิดหน้าต่างวัดโหลดหม้อแปลง กรอกค่า และคำนวณเปอร์เซ็นต์โหลดเทียบเกณฑ์ 80% ขึ้นแสดงบนหน้าจอเรียบร้อยแล้วค่ะ'
 };
 }
+async function handleCommandManageIncidentReportTab5(args ={}){
+const act = String(args.action || 'open_tab').trim().toLowerCase();
+const isCommitWrite = act === 'save_report';
+const preGuard = guardVoiceOperationalWrite('command_center','ใบรายงานเหตุการณ์ A4 (แท็บ 5)',{
+isCommitWrite:false
+});
+if(preGuard)return preGuard;
+closeVoiceOpenedPmAndRadarModals();
+closeVoiceOpenedLeftDockIfNeeded();
+dismissMobileCoveringLeftDockForMainTab();
+setDockMinimized(true);
+window.switchTab?.('tab5');
+await window.ensureIncidentReportLoaded?.(false);
+const ir = window.PeaIncidentReport;
+if(!ir){
+return{ok:false,error:'ไม่สามารถโหลดโมดูลใบรายงานเหตุการณ์ แท็บ 5 ได้ในขณะนี้ค่ะ'};
+}
+await ir.onTabActivated?.();
+
+if(act === 'open_tab'){
+return{
+ok:true,
+action:'open_tab',
+availableSourceJobsCount:ir.listBranchSourceJobs?.({limit:30})?.length || 0,
+currentForm:ir.getStateSnapshot?.()?.form ||{},
+note:'เปิดแท็บ 5 ใบรายงานเหตุการณ์ A4 เรียบร้อยแล้ว สามารถบอกคำบอกเหตุการณ์หรือสั่งดึงรายการ รับแจ้ง / TR/TL ลงตารางได้เลยค่ะ'
+};
+}
+if(act === 'reset_new'){
+await ir.resetToNewReport?.();
+return{ok:true,action:'reset_new',note:'เริ่มใบรายงานเหตุการณ์ A4 ฉบับใหม่เรียบร้อยแล้วค่ะ'};
+}
+if(act === 'undo'){
+const undone = ir.undoLastNongPrChange?.();
+return{
+ok:Boolean(undone),
+action:'undo',
+currentForm:ir.getStateSnapshot?.()?.form ||{},
+note:undone?'ย้อนคืนข้อความก่อนแก้ไขในตาราง A4 เรียบร้อยแล้วค่ะ':'ยังไม่มีประวัติข้อความก่อนแก้ให้ย้อนคืนค่ะ'
+};
+}
+if(act === 'list_source_jobs'){
+const jobs = ir.listBranchSourceJobs?.({
+sourceType:args.sourceType || 'all',
+shift:args.shift || '',
+query:args.keyword || args.circuit || args.jobNo || '',
+limit:15
+})||[];
+return{
+ok:true,
+action:'list_source_jobs',
+count:jobs.length,
+jobs:jobs.map((j,idx)=>({
+index:idx + 1,
+uid:j.uid,
+jobType:j.jobType,
+label:j.sourceLabel,
+reportDate:j.reportDate,
+time:j.time,
+shift:j.shift,
+jobNo:j.jobNo,
+circuit:j.circuit,
+area:[j.address,j.area].filter(Boolean).join(' '),
+issueOrCause:j.issueType || j.cause,
+status:j.status
+})),
+note:`พบรายการต้นทาง ${jobs.length} รายการสำหรับดึงลงตาราง A4 ค่ะ`
+};
+}
+if(act === 'pull_from_job'){
+const pool = ir.listBranchSourceJobs?.({
+sourceType:args.sourceType || 'all',
+shift:args.shift || '',
+limit:80
+})||[];
+let matched =[];
+if(args.jobNo){
+matched = pool.filter(j => String(j.jobNo || '').trim()=== String(args.jobNo).trim());
+}
+if(!matched.length && args.circuit){
+const cNeedle = String(args.circuit).trim().toLowerCase();
+matched = pool.filter(j => String(j.circuit || '').toLowerCase().includes(cNeedle));
+}
+if(!matched.length &&(args.keyword || args.dictationText)){
+matched = ir.matchSourceJobsByCommandText?.(args.dictationText || args.keyword || '',pool,true)||[];
+}
+if(!matched.length && pool.length > 0 && !args.jobNo && !args.circuit && !args.keyword){
+matched =[pool[0]];
+}
+if(!matched.length){
+return{
+ok:false,
+action:'pull_from_job',
+error:'ไม่พบรายการ รับแจ้ง หรือ TR/TL ที่ตรงกับเงื่อนไขที่สั่งดึงค่ะ',
+availableCount:pool.length
+};
+}
+const preferEngine = args.useServerAi?'ai':'local';
+const res = await ir.assistWithNongPr?.({
+mode:'pull_and_draft',
+dictationText:args.dictationText || '',
+sourceJobUids:matched.map(m => m.uid),
+mergePulled:Boolean(args.merge),
+preferEngine
+});
+if(res && !res.ok && args.useServerAi){
+const fb = await ir.assistWithNongPr?.({
+mode:'pull_and_draft',
+dictationText:args.dictationText || '',
+sourceJobUids:matched.map(m => m.uid),
+mergePulled:Boolean(args.merge),
+preferEngine:'local'
+});
+return Object.assign({},fb,{pulledLabels:matched.map(m => m.sourceLabel)});
+}
+return Object.assign({},res ||{ok:true},{
+action:'pull_from_job',
+pulledLabels:matched.map(m => m.sourceLabel),
+currentForm:ir.getStateSnapshot?.()?.form ||{}
+});
+}
+if(act === 'draft_or_proofread'){
+const explicitPatch ={};
+['docDate','workDate','workTimeRange','causeText','locationText','actionText','reporterName'].forEach((k)=>{
+if(args[k]!== undefined && args[k]!== null && String(args[k]).trim()!== ''){
+explicitPatch[k]= String(args[k]);
+}
+});
+if(Object.keys(explicitPatch).length > 0){
+ir.setFormFieldsForProgrammaticUse?.(explicitPatch);
+}
+const dictation = String(args.dictationText || '').trim();
+const mode = dictation?'draft_from_dictation':'proofread_official';
+let res = await ir.assistWithNongPr?.({
+mode,
+dictationText:dictation,
+mergePulled:Boolean(args.merge),
+preferEngine:args.useServerAi?'ai':'local'
+});
+if(res && !res.ok && args.useServerAi){
+res = await ir.assistWithNongPr?.({
+mode,
+dictationText:dictation,
+mergePulled:Boolean(args.merge),
+preferEngine:'local'
+});
+}
+scrollElementSmoothlyInWin(window,'#peaIrPreviewOuter','center');
+return Object.assign({},res ||{ok:true},{
+action:'draft_or_proofread',
+currentForm:ir.getStateSnapshot?.()?.form ||{}
+});
+}
+if(isCommitWrite){
+const commitGuard = guardVoiceOperationalWrite('command_center','บันทึกใบรายงานเหตุการณ์ A4',{
+isCommitWrite:true,
+requireExplicitBranchForAdmin:false,
+draftAlreadyFilled:true
+});
+if(commitGuard)return commitGuard;
+const saved = await ir.saveCurrentReport?.(false);
+return{
+ok:Boolean(saved),
+action:'save_report',
+reportId:saved?.id || '',
+note:saved?'บันทึกใบรายงานเหตุการณ์ A4 ลงประวัติเรียบร้อยแล้วค่ะ':'บันทึกใบรายงานไม่สำเร็จค่ะ'
+};
+}
+if(act === 'copy_line'){
+const cp = await ir.copyFormattedLineText?.();
+return{
+ok:Boolean(cp?.ok),
+action:'copy_line',
+note:'คัดลอกข้อความใบรายงานเหตุการณ์สำหรับส่ง LINE เรียบร้อยแล้วค่ะ'
+};
+}
+if(act === 'export_pdf'){
+await ir.exportOrSharePdf?.('download');
+return{
+ok:true,
+action:'export_pdf',
+note:'ส่งออกไฟล์ PDF ใบรายงานเหตุการณ์ขนาด A4 เรียบร้อยแล้วค่ะ'
+};
+}
+return{ok:false,error:`ไม่รู้จักคำสั่งย่อย ${act} ในใบรายงานเหตุการณ์ แท็บ 5`};
+}
 async function executeVoiceToolCall(name,args){
 const isVisual = PRESENTATION_SYNC_TOOLS.has(name)||(name === 'queryPmCalendarPlans' && Boolean(args?.openCalendar));
 if(isVisual){
@@ -7394,6 +7663,9 @@ rawRes = await handleCommandFillOutageReportTab2(args);
 break;
 case 'commandManageCenterJobs':
 rawRes = await handleCommandManageCenterJobs(args);
+break;
+case 'commandManageIncidentReportTab5':
+rawRes = await handleCommandManageIncidentReportTab5(args);
 break;
 case 'commandManagePmPlan':
 rawRes = await handleCommandManagePmPlan(args);
