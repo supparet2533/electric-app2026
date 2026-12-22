@@ -2,6 +2,9 @@
   'use strict';
 
   const MAX_PHOTOS = 5;
+  const PHOTOS_PER_A4_PAGE = 2;
+  const MEMO_FONT_PT = 16;
+  const MEMO_FONT_PX = 21.33;
   const META_STORAGE_KEY = 'elec_incident_reports_meta_v1';
   const DRAFT_STORAGE_KEY = 'elec_incident_report_draft_v1';
   const REPORTER_DEFAULT_KEY = 'elec_incident_report_default_signer_v1';
@@ -1610,7 +1613,7 @@
     ensureLogoDataUrlReady().catch(() => {});
   }
 
-  // ================= Official A4 Page 1 + Page 2 HTML Builders (Live Screen Preview & Print) =================
+  // ================= Official A4 Page 1 + Paginated Photo Pages HTML Builders (Live Screen Preview & Print) =================
   function computeAdaptiveTableMetrics(f) {
     const maxLen = Math.max(
       String(f.causeText || '').length,
@@ -1622,13 +1625,34 @@
       String(f.locationText || '').split('\n').length,
       String(f.actionText || '').split('\n').length
     );
-    if (maxLen > 620 || maxLines > 16) {
-      return { fontSizePx: 12.5, lineHeight: 1.42, minHeightPx: 230, topSpacingScale: 0.82 };
+    if (maxLen > 520 || maxLines > 15) {
+      return { fontSizePx: 16.5, lineHeight: 1.38, minHeightPx: 265, topSpacingScale: 0.86 };
     }
-    if (maxLen > 380 || maxLines > 11) {
-      return { fontSizePx: 13.8, lineHeight: 1.5, minHeightPx: 245, topSpacingScale: 0.9 };
+    if (maxLen > 320 || maxLines > 11) {
+      return { fontSizePx: 18.8, lineHeight: 1.42, minHeightPx: 290, topSpacingScale: 0.92 };
     }
-    return { fontSizePx: 15, lineHeight: 1.62, minHeightPx: 272, topSpacingScale: 1 };
+    return { fontSizePx: MEMO_FONT_PX, lineHeight: 1.46, minHeightPx: 320, topSpacingScale: 1 };
+  }
+
+  function chunkPhotosForA4Pages(photosArr, perPage) {
+    const photos = normalizePhotoList(photosArr).filter((p) => p && p.dataUrl);
+    const limit = Math.max(1, parseInt(perPage, 10) || PHOTOS_PER_A4_PAGE);
+    if (photos.length === 0) return [];
+    const totalPhotoPages = Math.ceil(photos.length / limit);
+    const chunks = [];
+    for (let i = 0; i < photos.length; i += limit) {
+      const items = photos.slice(i, i + limit);
+      chunks.push({
+        pageIndex: chunks.length,
+        sheetNumber: chunks.length + 2,
+        totalPhotoPages,
+        startPhotoNumber: i + 1,
+        endPhotoNumber: i + items.length,
+        totalPhotos: photos.length,
+        items
+      });
+    }
+    return chunks;
   }
 
   function buildOfficialMemoPage1Html(formObj, options) {
@@ -1647,7 +1671,7 @@
     const reporterNameDisp = f.reporterName ? escapeHtml(f.reporterName) : '&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;';
 
     return (
-      '<div class="pea-ir-a4-sheet pea-report-paper" data-ir-page="1">' +
+      '<div class="pea-ir-a4-sheet pea-report-paper" data-ir-page="1" data-memo-font-pt="' + MEMO_FONT_PT + '">' +
         '<div class="pea-ir-logo-wrap">' +
           `<img src="${logoSrc}" alt="การไฟฟ้าส่วนภูมิภาค" class="pea-ir-logo-img" onerror="this.onerror=null;this.src='${fallbackSvg}';">` +
         '</div>' +
@@ -1666,16 +1690,16 @@
           '</div>' +
         '</div>' +
 
-        `<div class="pea-ir-dear-row" style="margin-top:${gapTop(16)}px;">` +
+        `<div class="pea-ir-dear-row" style="margin-top:${gapTop(14)}px;">` +
           '<span class="pea-ir-lbl">เรียน</span><span class="pea-ir-val">' + escapeHtml(f.dearText || f.toText) + '</span>' +
         '</div>' +
 
-        `<div class="pea-ir-intro" style="margin-top:${gapTop(14)}px;">` +
+        `<div class="pea-ir-intro" style="margin-top:${gapTop(12)}px;">` +
           `<div class="pea-ir-intro-indent">ตามที่ข้าพเจ้าได้ปฏิบัติงานแก้กระแสไฟฟ้าขัดข้องเมื่อวันที่ <span class="${varClass}">${workDateDisp}</span> เวลา <span class="${varClass}">${workTimeDisp}</span></div>` +
           '<div>ขอรายงานเหตุการณ์ดัง ต่อไปนี้ เพื่อให้ส่วนที่เกี่ยวข้อง ดำเนินการต่อไป</div>' +
         '</div>' +
 
-        `<table class="pea-ir-official-table" style="margin-top:${gapTop(18)}px;">` +
+        `<table class="pea-ir-official-table" style="margin-top:${gapTop(16)}px;">` +
           '<colgroup>' +
             '<col style="width:31%;">' +
             '<col style="width:27%;">' +
@@ -1697,14 +1721,14 @@
           '</tbody>' +
         '</table>' +
 
-        `<div class="pea-ir-closing" style="margin-top:${gapTop(22)}px;">จึงเรียนมาเพื่อโปรดพิจารณาอนุมัติและดำเนินการต่อไป</div>` +
+        `<div class="pea-ir-closing" style="margin-top:${gapTop(20)}px;">จึงเรียนมาเพื่อโปรดพิจารณาอนุมัติและดำเนินการต่อไป</div>` +
 
-        `<div class="pea-ir-signer-block" style="margin-top:${gapTop(42)}px;">` +
+        `<div class="pea-ir-signer-block" style="margin-top:${gapTop(36)}px;">` +
           `<div class="pea-ir-signer-name ${varClass}">${reporterNameDisp}</div>` +
           `<div class="pea-ir-signer-role">(${escapeHtml(f.reporterRole || DEFAULT_REPORTER_ROLE)})</div>` +
         '</div>' +
 
-        `<div class="pea-ir-endorse-block" style="margin-top:${gapTop(30)}px;">` +
+        `<div class="pea-ir-endorse-block" style="margin-top:${gapTop(24)}px;">` +
           '<div>เรียน' + (f.endorseToText ? ' ' + escapeHtml(f.endorseToText) : '') + '</div>' +
           '<div class="pea-ir-endorse-indent">เพื่อโปรดพิจารณาอนุมัติและ</div>' +
           '<div>แจ้งส่วนที่เกี่ยวข้องดำเนินการต่อไป</div>' +
@@ -1713,61 +1737,83 @@
     );
   }
 
-  function buildPhotoAttachmentPage2Html(formObj, photosArr) {
-    const photos = normalizePhotoList(photosArr).filter((p) => p.dataUrl);
-    if (photos.length === 0) return '';
+  function buildSinglePhotoAttachmentPageHtml(formObj, chunk) {
     const f = normalizeFormPayload(formObj);
     const logoSrc = escapeHtml(getLogoSrcForDom());
     const fallbackSvg = escapeHtml(FALLBACK_PEA_LOGO_SVG);
-    const count = photos.length;
-
-    let gridClass = 'pea-ir-pgrid-5';
-    if (count === 1) gridClass = 'pea-ir-pgrid-1';
-    else if (count === 2) gridClass = 'pea-ir-pgrid-2';
-    else if (count <= 4) gridClass = 'pea-ir-pgrid-4';
-
     const locOneLine = String(f.locationText || '')
       .replace(/\s+/g, ' ')
       .trim()
-      .slice(0, 95);
+      .slice(0, 92);
 
-    const cardsHtml = photos
+    const pageBadge =
+      chunk.totalPhotoPages > 1
+        ? `แผ่นภาพที่ ${chunk.pageIndex + 1}/${chunk.totalPhotoPages}`
+        : 'แผ่นภาพที่ 1/1';
+    const rangeText =
+      chunk.endPhotoNumber > chunk.startPhotoNumber
+        ? `ภาพที่ ${chunk.startPhotoNumber}-${chunk.endPhotoNumber}`
+        : `ภาพที่ ${chunk.startPhotoNumber}`;
+
+    const cardsHtml = chunk.items
       .map((ph, idx) => {
-        const spanWide = count === 3 && idx === 2 ? ' pea-ir-pcard-span2' : count === 5 && idx === 4 ? ' pea-ir-pcard-span2' : '';
-        const cap = ph.caption ? escapeHtml(ph.caption) : `ภาพประกอบที่ ${idx + 1}`;
+        const photoNum = chunk.startPhotoNumber + idx;
+        const cap = ph.caption ? escapeHtml(ph.caption) : `ภาพประกอบที่ ${photoNum}`;
         return (
-          `<div class="pea-ir-pcard${spanWide}">` +
+          `<div class="pea-ir-pcard" data-photo-num="${photoNum}">` +
             '<div class="pea-ir-pcard-imgbox">' +
-              `<img src="${escapeHtml(ph.dataUrl)}" alt="ภาพประกอบที่ ${idx + 1}">` +
+              `<img src="${escapeHtml(ph.dataUrl)}" alt="ภาพประกอบที่ ${photoNum}">` +
             '</div>' +
-            `<div class="pea-ir-pcard-cap"><strong>ภาพที่ ${idx + 1}:</strong> ${cap}</div>` +
+            `<div class="pea-ir-pcard-cap"><strong>ภาพที่ ${photoNum}:</strong> ${cap}</div>` +
           '</div>'
         );
       })
       .join('');
 
     return (
-      '<div class="pea-ir-a4-sheet pea-ir-a4-photo-sheet pea-report-paper" data-ir-page="2">' +
+      `<div class="pea-ir-a4-sheet pea-ir-a4-photo-sheet pea-report-paper" data-ir-page="${chunk.sheetNumber}" data-ir-photo-page="${chunk.pageIndex + 1}" data-ir-photo-count="${chunk.items.length}">` +
         '<div class="pea-ir-photo-hdr">' +
           `<img src="${logoSrc}" alt="PEA" class="pea-ir-logo-img pea-ir-photo-hdr-logo" onerror="this.onerror=null;this.src='${fallbackSvg}';">` +
           '<div class="pea-ir-photo-hdr-text">' +
-            '<div class="pea-ir-photo-hdr-title">ภาพถ่ายประกอบรายงานเหตุการณ์แก้กระแสไฟฟ้าขัดข้อง</div>' +
+            '<div class="pea-ir-photo-hdr-top">' +
+              '<div class="pea-ir-photo-hdr-title">ภาพถ่ายประกอบรายงานเหตุการณ์แก้กระแสไฟฟ้าขัดข้อง</div>' +
+              `<div class="pea-ir-photo-hdr-page">${escapeHtml(pageBadge)}</div>` +
+            '</div>' +
             `<div class="pea-ir-photo-hdr-sub">วันที่รายงาน: ${escapeHtml(f.docDate || '-')} · ปฏิบัติงานวันที่: ${escapeHtml(f.workDate || '-')} เวลา ${escapeHtml(f.workTimeRange || '-')}` +
               (locOneLine ? ` · สถานที่: ${escapeHtml(locOneLine)}` : '') +
             '</div>' +
           '</div>' +
         '</div>' +
-        `<div class="pea-ir-pgrid ${gridClass}">${cardsHtml}</div>` +
-        `<div class="pea-ir-photo-ftr">ผู้รายงาน: ${escapeHtml(f.reporterName || '-')} (${escapeHtml(f.reporterRole || DEFAULT_REPORTER_ROLE)}) · รวมภาพแนบ ${count} รูป</div>` +
+        `<div class="pea-ir-pgrid pea-ir-pgrid-2perpage">${cardsHtml}</div>` +
+        '<div class="pea-ir-photo-ftr">' +
+          `<span class="pea-ir-photo-ftr-left">${escapeHtml(pageBadge)} · ${escapeHtml(rangeText)} (รวม ${chunk.totalPhotos} รูป)</span>` +
+          `<span class="pea-ir-photo-ftr-right">ผู้รายงาน: ${escapeHtml(f.reporterName || '-')} (${escapeHtml(f.reporterRole || DEFAULT_REPORTER_ROLE)})</span>` +
+        '</div>' +
       '</div>'
     );
   }
 
+  function buildPhotoAttachmentPagesHtml(formObj, photosArr) {
+    const chunks = chunkPhotosForA4Pages(photosArr, PHOTOS_PER_A4_PAGE);
+    if (chunks.length === 0) return [];
+    return chunks.map((chunk) => ({
+      ...chunk,
+      html: buildSinglePhotoAttachmentPageHtml(formObj, chunk)
+    }));
+  }
+
+  function buildPhotoAttachmentPage2Html(formObj, photosArr) {
+    const pages = buildPhotoAttachmentPagesHtml(formObj, photosArr);
+    if (pages.length === 0) return '';
+    return pages.map((p) => p.html).join('');
+  }
+
   // ================= Native Canvas 2D High-DPI A4 Renderer & Pure JS PDF 1.4 Encoder =================
-  // Guarantees 100% crisp Thai text & photos with ZERO blank white pages on every Android/iOS/LINE/Desktop browser
+  // Guarantees 100% crisp Thai 16pt text & 2-photos-per-A4-page layout with ZERO blank pages on Android/iOS/LINE/Desktop
   function tokenizeThaiWrapSegments(lineStr) {
     const text = String(lineStr ?? '');
     if (!text) return [''];
+    let rawTokens = null;
     try {
       if (typeof Intl !== 'undefined' && typeof Intl.Segmenter === 'function') {
         const seg = new Intl.Segmenter('th', { granularity: 'word' });
@@ -1775,10 +1821,25 @@
         for (const part of seg.segment(text)) {
           if (part && part.segment) tokens.push(part.segment);
         }
-        if (tokens.length > 0) return tokens;
+        if (tokens.length > 0) rawTokens = tokens;
       }
     } catch (_e) {}
-    return text.match(/(\s+|[A-Za-z0-9_./:-]+|[\u0E00-\u0E7F][\u0E31\u0E34-\u0E3A\u0E47-\u0E4E]*|.)/gu) || [text];
+    if (!rawTokens) {
+      rawTokens = text.match(/(\s+|[A-Za-z0-9_./:-]+|[\u0E00-\u0E7F][\u0E31\u0E34-\u0E3A\u0E47-\u0E4E]*|.)/gu) || [text];
+    }
+    // Keep trailing punctuation (e.g. "น.", "ธ.ค.", ").") glued to the preceding word so dots never orphan on a new line
+    const merged = [];
+    for (let i = 0; i < rawTokens.length; i++) {
+      const tok = rawTokens[i];
+      if (merged.length > 0 && /^[.,:;!?%)\]]+$/.test(tok) && !/^\s+$/.test(merged[merged.length - 1])) {
+        merged[merged.length - 1] += tok;
+      } else if (merged.length > 0 && /^[-/]$/.test(tok) && !/^\s+$/.test(merged[merged.length - 1])) {
+        merged[merged.length - 1] += tok;
+      } else {
+        merged.push(tok);
+      }
+    }
+    return merged.length > 0 ? merged : [text];
   }
 
   function wrapMultilineTextForCanvas(ctx, rawText, maxWidthPx) {
@@ -1888,50 +1949,53 @@
     ctx.fillRect(0, 0, W, H);
     ctx.textBaseline = 'alphabetic';
 
-    const FONT_FAMILY = "'Sarabun', 'TH Sarabun New', 'Tahoma', sans-serif";
+    const FONT_FAMILY = "'Sarabun', 'TH Sarabun New', 'TH SarabunPSK', 'Tahoma', sans-serif";
+    const BASE_FONT_PX = MEMO_FONT_PX; // Exact 16pt = 21.33px on 96 DPI A4
     const varColor = redInk ? '#b91c1c' : '#000000';
     const metrics = computeAdaptiveTableMetrics(f);
     const gapTop = (px) => Math.round(px * metrics.topSpacingScale);
 
-    const padX = 64;
-    const contentW = W - padX * 2; // 666px
-    let curY = 46;
+    const padX = 48;
+    const contentW = W - padX * 2; // 698px
+    let curY = 26;
 
-    // 1) Top-left purple PEA emblem
+    // 1) Top-left purple PEA emblem (crisp proportional fit within 148 x 114 px)
     if (logoImg) {
-      const targetLogoW = 132;
       const nw = logoImg.naturalWidth || 260;
       const nh = logoImg.naturalHeight || 135;
-      const targetLogoH = Math.round((nh * targetLogoW) / nw);
+      const logoScale = Math.min(148 / nw, 114 / nh);
+      const targetLogoW = Math.round(nw * logoScale);
+      const targetLogoH = Math.round(nh * logoScale);
       ctx.drawImage(logoImg, padX, curY, targetLogoW, targetLogoH);
-      curY += targetLogoH + 14;
+      curY += targetLogoH + 10;
     } else {
       ctx.fillStyle = '#581c87';
-      ctx.font = `700 20px ${FONT_FAMILY}`;
-      ctx.fillText('การไฟฟ้าส่วนภูมิภาค', padX, curY + 26);
-      ctx.font = `700 10px ${FONT_FAMILY}`;
-      ctx.fillText('PROVINCIAL ELECTRICITY AUTHORITY', padX, curY + 42);
-      curY += 56;
+      ctx.font = `700 22px ${FONT_FAMILY}`;
+      ctx.fillText('การไฟฟ้าส่วนภูมิภาค', padX, curY + 28);
+      ctx.font = `700 11px ${FONT_FAMILY}`;
+      ctx.fillText('PROVINCIAL ELECTRICITY AUTHORITY', padX, curY + 46);
+      curY += 62;
     }
 
-    // 2) Memo header block (จาก / ถึง, เลขที่ / วันที่, เรื่อง)
+    // 2) Memo header block (จาก / ถึง, เลขที่ / วันที่, เรื่อง) at standard 16pt (21.33px)
     const leftX = padX;
-    const rightX = padX + Math.round(contentW * 0.51);
-    const lblOffset = 50;
-    const rowStep = 28;
+    const rightX = padX + Math.round(contentW * 0.5);
+    const lblOffset = 62;
+    const rowStep = 33;
 
     const drawLabelValue = (x, y, label, value, valFill, maxValW) => {
-      ctx.font = `500 15.5px ${FONT_FAMILY}`;
+      ctx.font = `500 ${BASE_FONT_PX}px ${FONT_FAMILY}`;
       ctx.fillStyle = '#000000';
       ctx.fillText(label, x, y);
       if (value) {
+        ctx.font = `400 ${BASE_FONT_PX}px ${FONT_FAMILY}`;
         ctx.fillStyle = valFill || '#000000';
-        const lines = wrapMultilineTextForCanvas(ctx, String(value), maxValW);
+        const lines = wrapMultilineTextForCanvas(ctx, String(value), Math.max(80, maxValW));
         ctx.fillText(lines[0] || '', x + lblOffset, y);
       }
     };
 
-    curY += 14;
+    curY += 18;
     drawLabelValue(leftX, curY, 'จาก', f.fromText, '#000000', rightX - leftX - lblOffset - 12);
     drawLabelValue(rightX, curY, 'ถึง', f.toText, '#000000', padX + contentW - rightX - lblOffset);
 
@@ -1943,34 +2007,78 @@
     drawLabelValue(leftX, curY, 'เรื่อง', f.subjectText || DEFAULT_SUBJECT, '#000000', contentW - lblOffset);
 
     // 3) เรียน row
-    curY += gapTop(18) + 18;
+    curY += gapTop(14) + 26;
     drawLabelValue(leftX, curY, 'เรียน', f.dearText || f.toText, '#000000', contentW - lblOffset);
 
-    // 4) Opening 2-line paragraph with inline variable workDate & workTimeRange
-    curY += gapTop(16) + 20;
-    ctx.font = `400 15.5px ${FONT_FAMILY}`;
+    // 4) Opening paragraph with inline variable workDate & workTimeRange at 16pt (21.33px)
+    // Smoothly fits the standard PEA intro sentence on ONE indented line (matching official Word template) before ever wrapping
+    curY += gapTop(14) + 26;
     const seg1 = 'ตามที่ข้าพเจ้าได้ปฏิบัติงานแก้กระแสไฟฟ้าขัดข้องเมื่อวันที่ ';
     const seg2 = String(f.workDate || '            ');
     const seg3 = ' เวลา ';
     const seg4 = String(f.workTimeRange || '            ');
 
-    let runX = leftX + 56;
-    ctx.fillStyle = '#000000';
-    ctx.fillText(seg1, runX, curY);
-    runX += ctx.measureText(seg1).width;
+    let introFontPx = BASE_FONT_PX;
+    let introIndent = 46;
+    ctx.font = `400 ${introFontPx}px ${FONT_FAMILY}`;
+    let w1 = ctx.measureText(seg1).width;
+    let w2 = ctx.measureText(seg2).width;
+    let w3 = ctx.measureText(seg3).width;
+    let w4 = ctx.measureText(seg4).width;
+    let totalLine1W = w1 + w2 + w3 + w4;
 
-    ctx.fillStyle = varColor;
-    ctx.fillText(seg2, runX, curY);
-    runX += ctx.measureText(seg2).width;
+    if (introIndent + totalLine1W > contentW) {
+      introIndent = 30;
+    }
+    if (introIndent + totalLine1W > contentW) {
+      const scaled = Number(((contentW - introIndent) / totalLine1W * BASE_FONT_PX).toFixed(2));
+      if (scaled >= 18.2) {
+        introFontPx = scaled;
+        ctx.font = `400 ${introFontPx}px ${FONT_FAMILY}`;
+        w1 = ctx.measureText(seg1).width;
+        w2 = ctx.measureText(seg2).width;
+        w3 = ctx.measureText(seg3).width;
+        w4 = ctx.measureText(seg4).width;
+        totalLine1W = w1 + w2 + w3 + w4;
+      }
+    }
 
-    ctx.fillStyle = '#000000';
-    ctx.fillText(seg3, runX, curY);
-    runX += ctx.measureText(seg3).width;
+    if (introIndent + totalLine1W <= contentW + 1) {
+      let runX = leftX + introIndent;
+      ctx.fillStyle = '#000000';
+      ctx.fillText(seg1, runX, curY);
+      runX += w1;
 
-    ctx.fillStyle = varColor;
-    ctx.fillText(seg4, runX, curY);
+      ctx.fillStyle = varColor;
+      ctx.fillText(seg2, runX, curY);
+      runX += w2;
 
-    curY += 27;
+      ctx.fillStyle = '#000000';
+      ctx.fillText(seg3, runX, curY);
+      runX += w3;
+
+      ctx.fillStyle = varColor;
+      ctx.fillText(seg4, runX, curY);
+    } else {
+      ctx.font = `400 ${BASE_FONT_PX}px ${FONT_FAMILY}`;
+      let runX = leftX + 36;
+      ctx.fillStyle = '#000000';
+      ctx.fillText(seg1, runX, curY);
+      runX += ctx.measureText(seg1).width;
+      ctx.fillStyle = varColor;
+      ctx.fillText(seg2, runX, curY);
+
+      curY += 32;
+      let runX2 = leftX;
+      ctx.fillStyle = '#000000';
+      ctx.fillText('เวลา ', runX2, curY);
+      runX2 += ctx.measureText('เวลา ').width;
+      ctx.fillStyle = varColor;
+      ctx.fillText(seg4, runX2, curY);
+    }
+
+    curY += 33;
+    ctx.font = `400 ${BASE_FONT_PX}px ${FONT_FAMILY}`;
     ctx.fillStyle = '#000000';
     ctx.fillText('ขอรายงานเหตุการณ์ดัง ต่อไปนี้ เพื่อให้ส่วนที่เกี่ยวข้อง ดำเนินการต่อไป', leftX, curY);
 
@@ -1982,11 +2090,11 @@
     const colXs = [leftX, leftX + colW1, leftX + colW1 + colW2];
     const colWs = [colW1, colW2, colW3];
     const headers = ['สาเหตุ', 'สถานที่เกิดเหตุ', 'การแก้ไข'];
-    const headerH = 40;
-    const cellPadX = 10;
+    const headerH = 44;
+    const cellPadX = 11;
     const cellPadY = 12;
 
-    // Prepare wrapped lines for each column
+    // Prepare wrapped lines starting at full 16pt (21.33px)
     let cellFontSize = metrics.fontSizePx;
     let lineStep = Math.round(cellFontSize * metrics.lineHeight);
     ctx.font = `400 ${cellFontSize}px ${FONT_FAMILY}`;
@@ -1997,14 +2105,15 @@
       wrapMultilineTextForCanvas(ctx, f.actionText || '', colW3 - cellPadX * 2)
     ];
 
-    // Auto-fit font size if table content is very tall so footer/signature never clip off A4 bottom
-    const maxAvailBodyH = Math.max(210, H - tableTop - headerH - 235);
+    // Reserve exact vertical space below table so 16pt Closing + Signer + Endorsement NEVER clip off A4 bottom
+    const footerReserveH = 256;
+    const maxAvailBodyH = Math.max(210, H - tableTop - headerH - footerReserveH);
     while (
       Math.max(colLines[0].length, colLines[1].length, colLines[2].length) * lineStep + cellPadY * 2 > maxAvailBodyH &&
-      cellFontSize > 10.5
+      cellFontSize > 12
     ) {
-      cellFontSize = Number((cellFontSize - 0.8).toFixed(1));
-      lineStep = Math.max(14, Math.round(cellFontSize * 1.42));
+      cellFontSize = Number((cellFontSize - 0.9).toFixed(2));
+      lineStep = Math.max(16, Math.round(cellFontSize * 1.4));
       ctx.font = `400 ${cellFontSize}px ${FONT_FAMILY}`;
       colLines = [
         wrapMultilineTextForCanvas(ctx, f.causeText || '', colW1 - cellPadX * 2),
@@ -2016,20 +2125,20 @@
     const neededBodyH = Math.max(colLines[0].length, colLines[1].length, colLines[2].length) * lineStep + cellPadY * 2;
     const bodyH = Math.min(maxAvailBodyH, Math.max(metrics.minHeightPx, neededBodyH));
 
-    // Draw table borders
+    // Draw crisp black table borders
     ctx.strokeStyle = '#000000';
-    ctx.lineWidth = 1.3;
+    ctx.lineWidth = 1.4;
     for (let c = 0; c < 3; c++) {
       ctx.strokeRect(colXs[c], tableTop, colWs[c], headerH);
       ctx.strokeRect(colXs[c], tableTop + headerH, colWs[c], bodyH);
     }
 
-    // Draw centered bold column headers
-    ctx.font = `700 15.5px ${FONT_FAMILY}`;
+    // Draw centered bold 16pt column headers
+    ctx.font = `700 ${BASE_FONT_PX}px ${FONT_FAMILY}`;
     ctx.fillStyle = '#000000';
     ctx.textAlign = 'center';
     for (let c = 0; c < 3; c++) {
-      ctx.fillText(headers[c], colXs[c] + colWs[c] / 2, tableTop + 26);
+      ctx.fillText(headers[c], colXs[c] + colWs[c] / 2, tableTop + 30);
     }
     ctx.textAlign = 'left';
 
@@ -2043,59 +2152,59 @@
       ctx.clip();
       const lines = colLines[c];
       for (let ln = 0; ln < lines.length; ln++) {
-        const ty = tableTop + headerH + cellPadY + cellFontSize + ln * lineStep;
+        const ty = tableTop + headerH + cellPadY + Math.round(cellFontSize * 0.92) + ln * lineStep;
         if (ty > tableTop + headerH + bodyH - 4) break;
         ctx.fillText(lines[ln], colXs[c] + cellPadX, ty);
       }
       ctx.restore();
     }
 
-    // 6) Closing line
-    curY = tableTop + headerH + bodyH + gapTop(26) + 12;
-    ctx.font = `400 15.5px ${FONT_FAMILY}`;
+    // 6) Closing line at 16pt (21.33px)
+    curY = tableTop + headerH + bodyH + gapTop(34);
+    ctx.font = `400 ${BASE_FONT_PX}px ${FONT_FAMILY}`;
     ctx.fillStyle = '#000000';
-    ctx.fillText('จึงเรียนมาเพื่อโปรดพิจารณาอนุมัติและดำเนินการต่อไป', leftX + 84, curY);
+    ctx.fillText('จึงเรียนมาเพื่อโปรดพิจารณาอนุมัติและดำเนินการต่อไป', leftX + 76, curY);
 
-    // 7) Centered signer block
-    curY += gapTop(46) + 14;
-    const signerCenterX = leftX + Math.round(contentW * 0.57);
+    // 7) Centered signer block at 16pt (21.33px)
+    curY += gapTop(50);
+    const signerRoleText = `(${f.reporterRole || DEFAULT_REPORTER_ROLE})`;
+    ctx.font = `400 ${BASE_FONT_PX}px ${FONT_FAMILY}`;
+    const roleHalfW = ctx.measureText(signerRoleText).width / 2;
+    ctx.font = `500 ${BASE_FONT_PX}px ${FONT_FAMILY}`;
+    const nameHalfW = ctx.measureText(f.reporterName || '').width / 2;
+    const maxSignerHalfW = Math.max(roleHalfW, nameHalfW);
+    const idealCenterX = leftX + Math.round(contentW * 0.56);
+    const signerCenterX = Math.min(padX + contentW - maxSignerHalfW - 4, Math.max(leftX + maxSignerHalfW + 4, idealCenterX));
+
     ctx.textAlign = 'center';
-    ctx.font = `500 15.5px ${FONT_FAMILY}`;
+    ctx.font = `500 ${BASE_FONT_PX}px ${FONT_FAMILY}`;
     ctx.fillStyle = varColor;
     ctx.fillText(f.reporterName || '', signerCenterX, curY);
 
-    curY += 27;
-    ctx.font = `400 15.5px ${FONT_FAMILY}`;
+    curY += 32;
+    ctx.font = `400 ${BASE_FONT_PX}px ${FONT_FAMILY}`;
     ctx.fillStyle = '#000000';
-    ctx.fillText(`(${f.reporterRole || DEFAULT_REPORTER_ROLE})`, signerCenterX, curY);
+    ctx.fillText(signerRoleText, signerCenterX, curY);
     ctx.textAlign = 'left';
 
-    // 8) Bottom-left endorsement block
-    curY = Math.min(H - 92, curY + gapTop(28) + 12);
-    ctx.font = `400 15.5px ${FONT_FAMILY}`;
+    // 8) Bottom-left endorsement block at 16pt (21.33px), guaranteed >= 30px above A4 bottom edge
+    curY = Math.min(H - 96, curY + gapTop(36));
+    ctx.font = `400 ${BASE_FONT_PX}px ${FONT_FAMILY}`;
     ctx.fillStyle = '#000000';
     ctx.fillText('เรียน' + (f.endorseToText ? ' ' + f.endorseToText : ''), leftX, curY);
-    ctx.fillText('เพื่อโปรดพิจารณาอนุมัติและ', leftX + 46, curY + 26);
-    ctx.fillText('แจ้งส่วนที่เกี่ยวข้องดำเนินการต่อไป', leftX, curY + 52);
+    ctx.fillText('เพื่อโปรดพิจารณาอนุมัติและ', leftX + 52, curY + 32);
+    ctx.fillText('แจ้งส่วนที่เกี่ยวข้องดำเนินการต่อไป', leftX, curY + 64);
 
     return canvas;
   }
 
-  async function renderPhotosPage2Canvas2D(formObj, photosArr) {
-    const photos = normalizePhotoList(photosArr).filter((p) => p.dataUrl);
-    if (!photos.length) return null;
-
+  async function renderSinglePhotoPageCanvas2D(formObj, chunk, logoImg) {
     const f = normalizeFormPayload(formObj);
-    await waitForFontsReadySafe();
-    const logoDataUrl = await ensureLogoDataUrlReady();
-    let logoImg = await loadDrawableImageAsync(logoDataUrl, 2000);
-    if (!logoImg && logoDataUrl !== FALLBACK_PEA_LOGO_SVG) {
-      logoImg = await loadDrawableImageAsync(FALLBACK_PEA_LOGO_SVG, 1500);
-    }
+    const loadedImgs = await Promise.all(
+      chunk.items.map((p) => loadDrawableImageAsync(p.dataUrl, 3000))
+    );
 
-    const loadedImgs = await Promise.all(photos.map((p) => loadDrawableImageAsync(p.dataUrl, 3000)));
-
-    const SCALE = 2;
+    const SCALE = 2; // 1588 x 2244 px (high-DPI A4)
     const W = 794;
     const H = 1122;
     const canvas = root.document.createElement('canvas');
@@ -2108,124 +2217,125 @@
     ctx.fillRect(0, 0, W, H);
     ctx.textBaseline = 'alphabetic';
 
-    const FONT_FAMILY = "'Sarabun', 'TH Sarabun New', 'Tahoma', sans-serif";
-    const padX = 50;
-    const contentW = W - padX * 2; // 694px
+    const FONT_FAMILY = "'Sarabun', 'TH Sarabun New', 'TH SarabunPSK', 'Tahoma', sans-serif";
+    const padX = 48;
+    const contentW = W - padX * 2; // 698px
 
-    // Header
-    let hdrBottomY = 104;
+    // Compact Official Header Strip
+    let hdrBottomY = 98;
+    let hdrTextX = padX;
     if (logoImg) {
-      const lw = 82;
-      const lh = Math.round(((logoImg.naturalHeight || 135) * lw) / (logoImg.naturalWidth || 260));
-      ctx.drawImage(logoImg, padX, 34, lw, lh);
-      hdrBottomY = Math.max(96, 34 + lh + 10);
+      const nw = logoImg.naturalWidth || 260;
+      const nh = logoImg.naturalHeight || 135;
+      const logoScale = Math.min(76 / nw, 62 / nh);
+      const lw = Math.round(nw * logoScale);
+      const lh = Math.round(nh * logoScale);
+      ctx.drawImage(logoImg, padX, 24, lw, lh);
+      hdrTextX = padX + lw + 14;
+      hdrBottomY = Math.max(96, 24 + lh + 10);
     }
-    const hdrTextX = padX + 96;
+
+    const pageBadge = `แผ่นภาพที่ ${chunk.pageIndex + 1}/${chunk.totalPhotoPages}`;
+    ctx.fillStyle = '#334155';
+    ctx.font = `700 15.5px ${FONT_FAMILY}`;
+    ctx.textAlign = 'right';
+    ctx.fillText(pageBadge, W - padX, 46);
+    const badgeW = ctx.measureText(pageBadge).width + 12;
+    ctx.textAlign = 'left';
+
     ctx.fillStyle = '#000000';
-    ctx.font = `700 16.5px ${FONT_FAMILY}`;
-    ctx.fillText('ภาพถ่ายประกอบรายงานเหตุการณ์แก้กระแสไฟฟ้าขัดข้อง', hdrTextX, 56);
+    ctx.font = `700 19px ${FONT_FAMILY}`;
+    const titleLines = wrapMultilineTextForCanvas(
+      ctx,
+      'ภาพถ่ายประกอบรายงานเหตุการณ์แก้กระแสไฟฟ้าขัดข้อง',
+      W - padX - hdrTextX - badgeW
+    );
+    ctx.fillText(titleLines[0] || '', hdrTextX, 47);
 
     const locOneLine = String(f.locationText || '').replace(/\s+/g, ' ').trim().slice(0, 88);
     const subStr =
       `วันที่รายงาน: ${f.docDate || '-'} · ปฏิบัติงานวันที่: ${f.workDate || '-'} เวลา ${f.workTimeRange || '-'}` +
       (locOneLine ? ` · สถานที่: ${locOneLine}` : '');
     ctx.fillStyle = '#1e293b';
-    ctx.font = `400 12.2px ${FONT_FAMILY}`;
+    ctx.font = `400 14.5px ${FONT_FAMILY}`;
     const subLines = wrapMultilineTextForCanvas(ctx, subStr, W - padX - hdrTextX);
-    ctx.fillText(subLines[0] || '', hdrTextX, 76);
-    if (subLines[1]) ctx.fillText(subLines[1], hdrTextX, 92);
+    ctx.fillText(subLines[0] || '', hdrTextX, 69);
+    if (subLines[1]) ctx.fillText(subLines[1], hdrTextX, 88);
 
     ctx.strokeStyle = '#000000';
-    ctx.lineWidth = 1.5;
+    ctx.lineWidth = 1.6;
     ctx.beginPath();
     ctx.moveTo(padX, hdrBottomY);
     ctx.lineTo(W - padX, hdrBottomY);
     ctx.stroke();
 
-    // Grid geometry for 1..5 photos
-    const gridTop = hdrBottomY + 14;
-    const footerTop = H - 52;
-    const gridAvailH = footerTop - gridTop - 12;
-    const count = photos.length;
-    const gap = 12;
-    const boxes = [];
+    // Strictly 2 vertically stacked A4-fitted photo slots (top half + bottom half)
+    const gridTop = hdrBottomY + 16;
+    const footerTop = H - 48;
+    const gridAvailH = footerTop - gridTop - 14;
+    const slotGap = 18;
+    const slotH = Math.floor((gridAvailH - slotGap) / PHOTOS_PER_A4_PAGE); // ~464px per photo card
 
-    if (count === 1) {
-      boxes.push({ x: padX, y: gridTop, w: contentW, h: gridAvailH });
-    } else if (count === 2) {
-      const ch = Math.floor((gridAvailH - gap) / 2);
-      boxes.push({ x: padX, y: gridTop, w: contentW, h: ch });
-      boxes.push({ x: padX, y: gridTop + ch + gap, w: contentW, h: ch });
-    } else if (count === 3 || count === 4) {
-      const cw = Math.floor((contentW - gap) / 2);
-      const ch = Math.floor((gridAvailH - gap) / 2);
-      boxes.push({ x: padX, y: gridTop, w: cw, h: ch });
-      boxes.push({ x: padX + cw + gap, y: gridTop, w: cw, h: ch });
-      if (count === 3) {
-        boxes.push({ x: padX, y: gridTop + ch + gap, w: contentW, h: ch });
-      } else {
-        boxes.push({ x: padX, y: gridTop + ch + gap, w: cw, h: ch });
-        boxes.push({ x: padX + cw + gap, y: gridTop + ch + gap, w: cw, h: ch });
-      }
-    } else {
-      // 5 photos: 2 + 2 + 1 full-width bottom card
-      const cw = Math.floor((contentW - gap) / 2);
-      const ch = Math.floor((gridAvailH - gap * 2) / 3);
-      boxes.push({ x: padX, y: gridTop, w: cw, h: ch });
-      boxes.push({ x: padX + cw + gap, y: gridTop, w: cw, h: ch });
-      boxes.push({ x: padX, y: gridTop + ch + gap, w: cw, h: ch });
-      boxes.push({ x: padX + cw + gap, y: gridTop + ch + gap, w: cw, h: ch });
-      boxes.push({ x: padX, y: gridTop + (ch + gap) * 2, w: contentW, h: ch });
-    }
+    for (let i = 0; i < chunk.items.length; i++) {
+      const photoItem = chunk.items[i];
+      const photoNum = chunk.startPhotoNumber + i;
+      const bx = padX;
+      const by = gridTop + i * (slotH + slotGap);
+      const bw = contentW;
+      const bh = slotH;
 
-    for (let i = 0; i < count; i++) {
-      const b = boxes[i];
-      const capBarH = 30;
-      const imgAreaH = b.h - capBarH;
+      const prefix = `ภาพที่ ${photoNum}: `;
+      const capRaw = photoItem.caption ? photoItem.caption : `ภาพประกอบที่ ${photoNum}`;
+      ctx.font = `700 16.5px ${FONT_FAMILY}`;
+      const pfxW = ctx.measureText(prefix).width;
+      ctx.font = `400 16.5px ${FONT_FAMILY}`;
+      const capLines = wrapMultilineTextForCanvas(ctx, capRaw, bw - 22 - pfxW);
+      const showTwoCapLines = capLines.length > 1;
+      const capBarH = showTwoCapLines ? 54 : 38;
+      const imgAreaH = bh - capBarH;
 
-      // Card background & border
+      // Crisp clean matte card
       ctx.fillStyle = '#f8fafc';
-      ctx.fillRect(b.x, b.y, b.w, imgAreaH);
+      ctx.fillRect(bx, by, bw, imgAreaH);
       ctx.fillStyle = '#ffffff';
-      ctx.fillRect(b.x, b.y + imgAreaH, b.w, capBarH);
+      ctx.fillRect(bx, by + imgAreaH, bw, capBarH);
 
       const dImg = loadedImgs[i];
       if (dImg) {
-        const padImg = 6;
-        const maxIw = b.w - padImg * 2;
+        const padImg = 8;
+        const maxIw = bw - padImg * 2;
         const maxIh = imgAreaH - padImg * 2;
         const nw = dImg.naturalWidth || maxIw;
         const nh = dImg.naturalHeight || maxIh;
         const ratio = Math.min(maxIw / nw, maxIh / nh);
         const dw = Math.max(1, Math.round(nw * ratio));
         const dh = Math.max(1, Math.round(nh * ratio));
-        const dx = b.x + Math.round((b.w - dw) / 2);
-        const dy = b.y + Math.round((imgAreaH - dh) / 2);
+        const dx = bx + Math.round((bw - dw) / 2);
+        const dy = by + Math.round((imgAreaH - dh) / 2);
         ctx.drawImage(dImg, dx, dy, dw, dh);
       }
 
-      // Caption divider + text
+      // Caption divider + readable 16.5px caption bar
       ctx.strokeStyle = '#cbd5e1';
       ctx.lineWidth = 1;
       ctx.beginPath();
-      ctx.moveTo(b.x, b.y + imgAreaH);
-      ctx.lineTo(b.x + b.w, b.y + imgAreaH);
+      ctx.moveTo(bx, by + imgAreaH);
+      ctx.lineTo(bx + bw, by + imgAreaH);
       ctx.stroke();
 
-      const prefix = `ภาพที่ ${i + 1}: `;
-      const capRaw = photos[i].caption ? photos[i].caption : `ภาพประกอบที่ ${i + 1}`;
-      ctx.font = `700 12.5px ${FONT_FAMILY}`;
+      ctx.font = `700 16.5px ${FONT_FAMILY}`;
       ctx.fillStyle = '#000000';
-      ctx.fillText(prefix, b.x + 8, b.y + imgAreaH + 20);
-      const pfxW = ctx.measureText(prefix).width;
+      ctx.fillText(prefix, bx + 11, by + imgAreaH + 25);
 
-      ctx.font = `400 12.5px ${FONT_FAMILY}`;
-      const capLines = wrapMultilineTextForCanvas(ctx, capRaw, b.w - 16 - pfxW);
-      ctx.fillText(capLines[0] || '', b.x + 8 + pfxW, b.y + imgAreaH + 20);
+      ctx.font = `400 16.5px ${FONT_FAMILY}`;
+      ctx.fillText(capLines[0] || '', bx + 11 + pfxW, by + imgAreaH + 25);
+      if (showTwoCapLines && capLines[1]) {
+        ctx.fillText(capLines[1], bx + 11, by + imgAreaH + 46);
+      }
 
       ctx.strokeStyle = '#334155';
-      ctx.lineWidth = 1;
-      ctx.strokeRect(b.x, b.y, b.w, b.h);
+      ctx.lineWidth = 1.25;
+      ctx.strokeRect(bx, by, bw, bh);
     }
 
     // Footer summary
@@ -2236,17 +2346,55 @@
     ctx.lineTo(W - padX, footerTop);
     ctx.stroke();
 
+    const rangeText =
+      chunk.endPhotoNumber > chunk.startPhotoNumber
+        ? `ภาพที่ ${chunk.startPhotoNumber}-${chunk.endPhotoNumber}`
+        : `ภาพที่ ${chunk.startPhotoNumber}`;
+    const leftFooter = `${pageBadge} · ${rangeText} (รวม ${chunk.totalPhotos} รูป)`;
+    let rightFooter = `ผู้รายงาน: ${f.reporterName || '-'} (${f.reporterRole || DEFAULT_REPORTER_ROLE})`;
+
     ctx.fillStyle = '#334155';
-    ctx.font = `400 12px ${FONT_FAMILY}`;
+    ctx.font = `400 13px ${FONT_FAMILY}`;
+    ctx.textAlign = 'left';
+    ctx.fillText(leftFooter, padX, footerTop + 22);
+    const leftFooterW = ctx.measureText(leftFooter).width;
+    const maxRightW = Math.max(120, contentW - leftFooterW - 18);
+    if (ctx.measureText(rightFooter).width > maxRightW) {
+      while (rightFooter.length > 8 && ctx.measureText(rightFooter + '…').width > maxRightW) {
+        rightFooter = rightFooter.slice(0, -1);
+      }
+      rightFooter = rightFooter.trimEnd() + '…';
+    }
+
     ctx.textAlign = 'right';
-    ctx.fillText(
-      `ผู้รายงาน: ${f.reporterName || '-'} (${f.reporterRole || DEFAULT_REPORTER_ROLE}) · รวมภาพแนบ ${count} รูป`,
-      W - padX,
-      footerTop + 20
-    );
+    ctx.fillText(rightFooter, W - padX, footerTop + 22);
     ctx.textAlign = 'left';
 
     return canvas;
+  }
+
+  async function renderPhotoAttachmentPagesCanvases2D(formObj, photosArr) {
+    const chunks = chunkPhotosForA4Pages(photosArr, PHOTOS_PER_A4_PAGE);
+    if (!chunks.length) return [];
+
+    await waitForFontsReadySafe();
+    const logoDataUrl = await ensureLogoDataUrlReady();
+    let logoImg = await loadDrawableImageAsync(logoDataUrl, 2000);
+    if (!logoImg && logoDataUrl !== FALLBACK_PEA_LOGO_SVG) {
+      logoImg = await loadDrawableImageAsync(FALLBACK_PEA_LOGO_SVG, 1500);
+    }
+
+    const canvases = [];
+    for (let i = 0; i < chunks.length; i++) {
+      const c = await renderSinglePhotoPageCanvas2D(formObj, chunks[i], logoImg);
+      if (c) canvases.push(c);
+    }
+    return canvases;
+  }
+
+  async function renderPhotosPage2Canvas2D(formObj, photosArr) {
+    const canvases = await renderPhotoAttachmentPagesCanvases2D(formObj, photosArr);
+    return canvases.length > 0 ? canvases[0] : null;
   }
 
   function countCanvasNonWhiteInkPixels(canvas) {
@@ -2398,9 +2546,9 @@
       throw new Error('ตรวจพบหน้าเอกสารว่างผิดปกติ กรุณาลองใหม่อีกครั้ง');
     }
     const canvases = [p1Canvas];
-    const p2Canvas = await renderPhotosPage2Canvas2D(formObj, photosArr);
-    if (p2Canvas) {
-      canvases.push(p2Canvas);
+    const photoCanvases = await renderPhotoAttachmentPagesCanvases2D(formObj, photosArr);
+    for (let i = 0; i < photoCanvases.length; i++) {
+      canvases.push(photoCanvases[i]);
     }
     return canvases;
   }
@@ -2605,91 +2753,89 @@
         width: 794px; transform-origin: top center; will-change: transform;
       }
 
-      /* Official A4 Sheet (Exact 794x1122 px @ 96 DPI = 210x297 mm, immune to dark mode) */
+      /* Official A4 Sheet (Exact 794x1122 px @ 96 DPI = 210x297 mm, Standard Thai 16pt = 21.33px, immune to dark mode) */
       .pea-ir-a4-sheet {
         width: 794px; min-height: 1122px; max-height: 1122px; box-sizing: border-box;
-        background: #ffffff !important; color: #000000 !important; padding: 48px 64px 44px 64px;
-        font-family: 'Sarabun', 'TH Sarabun New', sans-serif; font-size: 15.5px; line-height: 1.65;
+        background: #ffffff !important; color: #000000 !important; padding: 26px 48px 30px 48px;
+        font-family: 'Sarabun', 'TH Sarabun New', 'TH SarabunPSK', sans-serif; font-size: 16pt; line-height: 1.5;
         position: relative; overflow: hidden; box-shadow: 0 10px 28px rgba(15, 23, 42, 0.32);
       }
-      .pea-ir-logo-wrap { margin-bottom: 12px; text-align: left; }
-      .pea-ir-logo-img { width: 132px; height: auto; display: block; object-fit: contain; }
-      .pea-ir-meta-grid { display: flex; flex-direction: column; gap: 4px; }
+      .pea-ir-logo-wrap { margin-bottom: 10px; text-align: left; }
+      .pea-ir-logo-img { max-width: 148px; max-height: 114px; width: auto; height: auto; display: block; object-fit: contain; }
+      .pea-ir-meta-grid { display: flex; flex-direction: column; gap: 2px; }
       .pea-ir-meta-row { display: flex; align-items: baseline; width: 100%; }
-      .pea-ir-meta-left { width: 51%; display: flex; align-items: baseline; padding-right: 12px; box-sizing: border-box; }
-      .pea-ir-meta-right { width: 49%; display: flex; align-items: baseline; box-sizing: border-box; }
+      .pea-ir-meta-left { width: 50%; display: flex; align-items: baseline; padding-right: 12px; box-sizing: border-box; }
+      .pea-ir-meta-right { width: 50%; display: flex; align-items: baseline; box-sizing: border-box; }
       .pea-ir-meta-full { width: 100%; display: flex; align-items: baseline; }
-      .pea-ir-lbl { display: inline-block; min-width: 48px; font-weight: 500; color: #000000 !important; flex-shrink: 0; }
+      .pea-ir-lbl { display: inline-block; min-width: 62px; font-weight: 500; color: #000000 !important; flex-shrink: 0; }
       .pea-ir-val { color: #000000 !important; word-break: break-word; }
       .pea-ir-dear-row { display: flex; align-items: baseline; }
-      .pea-ir-intro { color: #000000 !important; line-height: 1.72; }
-      .pea-ir-intro-indent { text-indent: 58px; }
+      .pea-ir-intro { color: #000000 !important; line-height: 1.55; }
+      .pea-ir-intro-indent { text-indent: 46px; }
       .pea-ir-var-red { color: #b91c1c !important; }
 
       .pea-ir-official-table {
-        width: 100%; border-collapse: collapse; table-layout: fixed; border: 1.25px solid #000000 !important;
+        width: 100%; border-collapse: collapse; table-layout: fixed; border: 1.4px solid #000000 !important;
       }
       .pea-ir-official-table th {
-        border: 1.25px solid #000000 !important; padding: 10px 8px; text-align: center;
-        font-weight: 700; font-size: 15.5px; color: #000000 !important; background: #ffffff !important;
+        border: 1.4px solid #000000 !important; padding: 8px 8px; text-align: center;
+        font-weight: 700; font-size: 16pt; color: #000000 !important; background: #ffffff !important;
       }
       .pea-ir-official-table td {
-        border: 1.25px solid #000000 !important; padding: 10px 10px; vertical-align: top;
+        border: 1.4px solid #000000 !important; padding: 10px 11px; vertical-align: top;
         color: #000000 !important; background: #ffffff !important;
       }
       .pea-ir-cell-content {
         white-space: pre-wrap; word-break: break-word; overflow-wrap: anywhere;
       }
-      .pea-ir-closing { padding-left: 84px; color: #000000 !important; }
+      .pea-ir-closing { padding-left: 76px; color: #000000 !important; }
       .pea-ir-signer-block {
-        margin-left: 14%; text-align: center; color: #000000 !important; line-height: 1.75;
+        margin-left: 12%; text-align: center; color: #000000 !important; line-height: 1.5;
       }
       .pea-ir-signer-name { font-weight: 500; }
       .pea-ir-signer-role { color: #000000 !important; }
-      .pea-ir-endorse-block { color: #000000 !important; line-height: 1.72; text-align: left; }
-      .pea-ir-endorse-indent { padding-left: 46px; }
+      .pea-ir-endorse-block { color: #000000 !important; line-height: 1.5; text-align: left; }
+      .pea-ir-endorse-indent { padding-left: 52px; }
 
-      /* Page 2: Photo Attachment A4 Sheet */
+      /* Paginated Photo Attachment A4 Sheets (Strictly 2 Photos per A4 Page, Fitted Cleanly) */
       .pea-ir-a4-photo-sheet {
         display: flex; flex-direction: column; justify-content: space-between;
-        padding: 38px 50px 34px 50px;
+        padding: 24px 48px 24px 48px; font-size: 15px; line-height: 1.4;
       }
       .pea-ir-photo-hdr {
-        display: flex; align-items: center; gap: 14px; border-bottom: 1.5px solid #000000 !important;
+        display: flex; align-items: center; gap: 14px; border-bottom: 1.6px solid #000000 !important;
         padding-bottom: 10px; margin-bottom: 14px;
       }
-      .pea-ir-photo-hdr-logo { width: 84px; flex-shrink: 0; }
-      .pea-ir-photo-hdr-title { font-size: 16.5px; font-weight: 700; color: #000000 !important; }
-      .pea-ir-photo-hdr-sub { font-size: 12.5px; color: #1e293b !important; margin-top: 2px; }
-      .pea-ir-pgrid { flex: 1; display: grid; gap: 12px; align-content: start; }
-      .pea-ir-pgrid-1 { grid-template-columns: 1fr; }
-      .pea-ir-pgrid-1 .pea-ir-pcard-imgbox { height: 780px; }
-      .pea-ir-pgrid-2 { grid-template-columns: 1fr; }
-      .pea-ir-pgrid-2 .pea-ir-pcard-imgbox { height: 370px; }
-      .pea-ir-pgrid-4 { grid-template-columns: repeat(2, 1fr); }
-      .pea-ir-pgrid-4 .pea-ir-pcard-imgbox { height: 365px; }
-      .pea-ir-pgrid-5 { grid-template-columns: repeat(2, 1fr); gap: 10px; }
-      .pea-ir-pgrid-5 .pea-ir-pcard-imgbox { height: 236px; }
+      .pea-ir-photo-hdr-logo { max-width: 76px; max-height: 62px; width: auto; height: auto; flex-shrink: 0; }
+      .pea-ir-photo-hdr-text { flex: 1; min-width: 0; }
+      .pea-ir-photo-hdr-top { display: flex; align-items: baseline; justify-content: space-between; gap: 10px; }
+      .pea-ir-photo-hdr-title { font-size: 19px; font-weight: 700; color: #000000 !important; }
+      .pea-ir-photo-hdr-page { font-size: 15.5px; font-weight: 700; color: #334155 !important; white-space: nowrap; }
+      .pea-ir-photo-hdr-sub { font-size: 14.5px; color: #1e293b !important; margin-top: 2px; line-height: 1.35; }
+      .pea-ir-pgrid { flex: 1; display: grid; gap: 18px; align-content: start; }
+      .pea-ir-pgrid-2perpage { grid-template-columns: 1fr; }
       .pea-ir-pcard {
-        border: 1px solid #334155; border-radius: 6px; overflow: hidden; background: #ffffff !important;
-        display: flex; flex-direction: column;
+        border: 1.25px solid #334155; border-radius: 4px; overflow: hidden; background: #ffffff !important;
+        display: flex; flex-direction: column; height: 462px; box-sizing: border-box;
       }
-      .pea-ir-pcard-span2 { grid-column: span 2; }
       .pea-ir-pcard-imgbox {
-        width: 100%; background: #f8fafc !important; display: flex; align-items: center; justify-content: center;
-        overflow: hidden; padding: 4px; box-sizing: border-box;
+        width: 100%; flex: 1; min-height: 0; background: #f8fafc !important;
+        display: flex; align-items: center; justify-content: center;
+        overflow: hidden; padding: 8px; box-sizing: border-box;
       }
       .pea-ir-pcard-imgbox img {
         max-width: 100%; max-height: 100%; width: auto; height: auto; object-fit: contain; display: block;
       }
       .pea-ir-pcard-cap {
-        border-top: 1px solid #cbd5e1; padding: 5px 8px; font-size: 12.5px; line-height: 1.35;
-        color: #000000 !important; background: #ffffff !important; word-break: break-word;
+        border-top: 1px solid #cbd5e1; padding: 7px 11px; font-size: 16.5px; line-height: 1.35;
+        color: #000000 !important; background: #ffffff !important; word-break: break-word; flex-shrink: 0;
       }
       .pea-ir-photo-ftr {
         border-top: 1px solid #94a3b8; padding-top: 8px; margin-top: 10px;
-        font-size: 12px; color: #334155 !important; text-align: right;
+        font-size: 13px; color: #334155 !important; display: flex; justify-content: space-between; align-items: baseline; gap: 16px;
       }
+      .pea-ir-photo-ftr-left { flex-shrink: 0; white-space: nowrap; }
+      .pea-ir-photo-ftr-right { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; text-align: right; }
 
       /* History List */
       .pea-ir-hist-item {
@@ -3620,18 +3766,24 @@
     if (!outer) return;
 
     const p1 = buildOfficialMemoPage1Html(state.form, { redHighlight: state.highlightRedOnPreview });
-    const p2 = buildPhotoAttachmentPage2Html(state.form, state.photos);
+    const photoPages = buildPhotoAttachmentPagesHtml(state.form, state.photos);
 
     let html =
+      '<div style="font-size:11px;font-weight:700;color:#e2e8f0;">หน้าที่ 1 · บันทึกข้อความ (A4 · ตัวอักษร 16pt)</div>' +
       '<div class="pea-ir-preview-frame">' +
         `<div class="pea-ir-preview-scaler">${p1}</div>` +
       '</div>';
 
-    if (p2) {
+    for (let i = 0; i < photoPages.length; i++) {
+      const pg = photoPages[i];
+      const rangeLbl =
+        pg.endPhotoNumber > pg.startPhotoNumber
+          ? `รูปที่ ${pg.startPhotoNumber}-${pg.endPhotoNumber}`
+          : `รูปที่ ${pg.startPhotoNumber}`;
       html +=
-        '<div style="font-size:11px;font-weight:700;color:#e2e8f0;">หน้าที่ 2 · ภาพถ่ายประกอบรายงาน (A4)</div>' +
+        `<div style="font-size:11px;font-weight:700;color:#e2e8f0;">หน้าที่ ${pg.sheetNumber} · ภาพถ่ายประกอบ (${rangeLbl} · สูงสุด ${PHOTOS_PER_A4_PAGE} รูป/หน้า A4)</div>` +
         '<div class="pea-ir-preview-frame">' +
-          `<div class="pea-ir-preview-scaler">${p2}</div>` +
+          `<div class="pea-ir-preview-scaler">${pg.html}</div>` +
         '</div>';
     }
 
@@ -4323,6 +4475,9 @@
 
   const PeaIncidentReport = {
     MAX_PHOTOS,
+    PHOTOS_PER_A4_PAGE,
+    MEMO_FONT_PT,
+    MEMO_FONT_PX,
     META_STORAGE_KEY,
     CLOUD_SHARD_PREFIX,
     CENSORED_CAUSE_PLACEHOLDER,
@@ -4338,10 +4493,13 @@
     collapseAccidentalDuplicateTwins,
     healSavedReportsTwinsAndCoordsLocal,
     fillCurrentDeviceGpsIntoLocation,
+    chunkPhotosForA4Pages,
     buildLineReportText,
     buildOfficialMemoPage1Html,
+    buildPhotoAttachmentPagesHtml,
     buildPhotoAttachmentPage2Html,
     renderMemoPage1Canvas2D,
+    renderPhotoAttachmentPagesCanvases2D,
     renderPhotosPage2Canvas2D,
     renderSheetsToCanvases,
     countCanvasNonWhiteInkPixels,
