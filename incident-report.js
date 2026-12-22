@@ -5,6 +5,8 @@
   const PHOTOS_PER_A4_PAGE = 2;
   const MEMO_FONT_PT = 16;
   const MEMO_FONT_PX = 21.33;
+  const SIGNATURE_BLUE_HEX = '#1346a8';
+  const SIGNATURE_BLUE_RGB = { r: 19, g: 70, b: 168 };
   const META_STORAGE_KEY = 'elec_incident_reports_meta_v1';
   const DRAFT_STORAGE_KEY = 'elec_incident_report_draft_v1';
   const REPORTER_DEFAULT_KEY = 'elec_incident_report_default_signer_v1';
@@ -74,6 +76,10 @@
   let activeGpsPromise = null;
   let isResolvingMapLink = false;
   let irBroadcastChannel = null;
+  let sigPadStrokes = [];
+  let sigPadBaseDataUrl = '';
+  let modalSigStrokes = [];
+  let modalSigBaseDataUrl = '';
 
   try {
     if (typeof root.BroadcastChannel === 'function') {
@@ -138,12 +144,23 @@
     return '';
   }
 
+  function normalizeSignatureDataUrl(rawSig) {
+    const s = String(rawSig || '').trim();
+    if (!s) return '';
+    if (!/^data:image\/(?:png|webp|jpeg|jpg|svg\+xml);base64,[A-Za-z0-9+/=\s]+$/i.test(s)) {
+      return '';
+    }
+    const clean = s.replace(/\s+/g, '');
+    return clean.length <= 160000 ? clean : '';
+  }
+
   const state = {
     mounted: false,
     editingReportId: '',
     editingSavedAt: '',
     highlightRedOnPreview: true,
     exportRedInk: false,
+    rememberSignature: readRememberedSigner().rememberSignature !== false,
     headerExpanded: false,
     historySearch: '',
     isBusyExporting: false,
@@ -260,25 +277,55 @@
   function readRememberedSigner() {
     try {
       const raw = root.localStorage?.getItem(REPORTER_DEFAULT_KEY);
-      if (!raw) return { reporterName: '', reporterRole: DEFAULT_REPORTER_ROLE };
+      if (!raw) {
+        return {
+          reporterName: '',
+          reporterRole: DEFAULT_REPORTER_ROLE,
+          signatureDataUrl: '',
+          rememberSignature: true
+        };
+      }
       const parsed = JSON.parse(raw);
+      const rememberSignature = parsed?.rememberSignature !== false;
       return {
         reporterName: String(parsed?.reporterName || '').trim(),
-        reporterRole: String(parsed?.reporterRole || DEFAULT_REPORTER_ROLE).trim() || DEFAULT_REPORTER_ROLE
+        reporterRole: String(parsed?.reporterRole || DEFAULT_REPORTER_ROLE).trim() || DEFAULT_REPORTER_ROLE,
+        signatureDataUrl: rememberSignature ? normalizeSignatureDataUrl(parsed?.signatureDataUrl) : '',
+        rememberSignature
       };
     } catch (_e) {
-      return { reporterName: '', reporterRole: DEFAULT_REPORTER_ROLE };
+      return {
+        reporterName: '',
+        reporterRole: DEFAULT_REPORTER_ROLE,
+        signatureDataUrl: '',
+        rememberSignature: true
+      };
     }
   }
 
-  function rememberSignerDefaults(reporterName, reporterRole) {
+  function rememberSignerDefaults(reporterName, reporterRole, signatureDataUrlOpt) {
     try {
-      const cleanName = String(reporterName || '').trim();
-      const cleanRole = String(reporterRole || DEFAULT_REPORTER_ROLE).trim() || DEFAULT_REPORTER_ROLE;
-      if (!cleanName && cleanRole === DEFAULT_REPORTER_ROLE) return;
+      const prev = readRememberedSigner();
+      const cleanName = String(reporterName ?? prev.reporterName ?? '').trim();
+      const cleanRole = String(reporterRole || prev.reporterRole || DEFAULT_REPORTER_ROLE).trim() || DEFAULT_REPORTER_ROLE;
+      const rememberSig = state.rememberSignature !== false;
+      const nextSig =
+        signatureDataUrlOpt !== undefined
+          ? normalizeSignatureDataUrl(signatureDataUrlOpt)
+          : prev.signatureDataUrl;
+      const savedSig = rememberSig ? nextSig : '';
+      if (!cleanName && cleanRole === DEFAULT_REPORTER_ROLE && !savedSig && rememberSig) {
+        root.localStorage?.removeItem(REPORTER_DEFAULT_KEY);
+        return;
+      }
       root.localStorage?.setItem(
         REPORTER_DEFAULT_KEY,
-        JSON.stringify({ reporterName: cleanName, reporterRole: cleanRole })
+        JSON.stringify({
+          reporterName: cleanName,
+          reporterRole: cleanRole,
+          signatureDataUrl: savedSig,
+          rememberSignature: rememberSig
+        })
       );
     } catch (_e) {}
   }
@@ -311,6 +358,7 @@
       actionText: '',
       reporterName: signer.reporterName || '',
       reporterRole: signer.reporterRole || DEFAULT_REPORTER_ROLE,
+      signatureDataUrl: signer.rememberSignature !== false ? signer.signatureDataUrl || '' : '',
       endorseToText: ''
     };
   }
@@ -323,6 +371,7 @@
       getActiveOfficeBranch();
     const base = createDefaultFormState(inferredBranch);
     if (!raw || typeof raw !== 'object') return base;
+    const hasExplicitSigProp = Object.prototype.hasOwnProperty.call(raw, 'signatureDataUrl');
     return {
       ownerGroup: inferredBranch || base.ownerGroup,
       fromText: String(raw.fromText ?? '').trim(),
@@ -338,6 +387,9 @@
       actionText: String(raw.actionText ?? '').replace(/\r\n/g, '\n'),
       reporterName: String(raw.reporterName ?? base.reporterName).trim(),
       reporterRole: String(raw.reporterRole ?? DEFAULT_REPORTER_ROLE).trim() || DEFAULT_REPORTER_ROLE,
+      signatureDataUrl: hasExplicitSigProp
+        ? normalizeSignatureDataUrl(raw.signatureDataUrl)
+        : base.signatureDataUrl,
       endorseToText: String(raw.endorseToText ?? '').trim()
     };
   }
@@ -976,6 +1028,7 @@
     const pCount = Number(
       rec?.photoCount != null ? rec.photoCount : Array.isArray(rec?.photoCaptions) ? rec.photoCaptions.length : 0
     ) || 0;
+    const sigMarker = rec?.signatureDataUrl ? String(rec.signatureDataUrl).length : 0;
     return [
       grp,
       norm(rec?.docDate),
@@ -985,6 +1038,7 @@
       cleanLoc,
       norm(rec?.actionText),
       norm(rec?.reporterName),
+      sigMarker,
       pCount
     ].join('||');
   }
@@ -1151,6 +1205,14 @@
           }));
         }
         serialized = JSON.stringify(branchRecs);
+      }
+    }
+    if (serialized.length > 36500) {
+      for (let i = branchRecs.length - 1; i >= 5 && serialized.length > 36500; i--) {
+        if (branchRecs[i] && branchRecs[i].signatureDataUrl) {
+          delete branchRecs[i].signatureDataUrl;
+          serialized = JSON.stringify(branchRecs);
+        }
       }
     }
     while (branchRecs.length > 10 && serialized.length > 37500) {
@@ -1626,12 +1688,12 @@
       String(f.actionText || '').split('\n').length
     );
     if (maxLen > 520 || maxLines > 15) {
-      return { fontSizePx: 16.5, lineHeight: 1.38, minHeightPx: 265, topSpacingScale: 0.86 };
+      return { fontSizePx: 16.5, lineHeight: 1.38, minHeightPx: 255, topSpacingScale: 0.86 };
     }
     if (maxLen > 320 || maxLines > 11) {
-      return { fontSizePx: 18.8, lineHeight: 1.42, minHeightPx: 290, topSpacingScale: 0.92 };
+      return { fontSizePx: 18.8, lineHeight: 1.41, minHeightPx: 280, topSpacingScale: 0.92 };
     }
-    return { fontSizePx: MEMO_FONT_PX, lineHeight: 1.46, minHeightPx: 320, topSpacingScale: 1 };
+    return { fontSizePx: MEMO_FONT_PX, lineHeight: 1.44, minHeightPx: 308, topSpacingScale: 1 };
   }
 
   function chunkPhotosForA4Pages(photosArr, perPage) {
@@ -1664,6 +1726,9 @@
     const fallbackSvg = escapeHtml(FALLBACK_PEA_LOGO_SVG);
     const metrics = computeAdaptiveTableMetrics(f);
     const gapTop = (px) => Math.round(px * metrics.topSpacingScale);
+    const hasSig = Boolean(f.signatureDataUrl);
+    const fitSingleIntroLine =
+      String(f.workDate || '').length + String(f.workTimeRange || '').length <= 36;
 
     const docDateDisp = f.docDate ? escapeHtml(f.docDate) : '&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;';
     const workDateDisp = f.workDate ? escapeHtml(f.workDate) : '&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;';
@@ -1672,63 +1737,70 @@
 
     return (
       '<div class="pea-ir-a4-sheet pea-report-paper" data-ir-page="1" data-memo-font-pt="' + MEMO_FONT_PT + '">' +
-        '<div class="pea-ir-logo-wrap">' +
-          `<img src="${logoSrc}" alt="การไฟฟ้าส่วนภูมิภาค" class="pea-ir-logo-img" onerror="this.onerror=null;this.src='${fallbackSvg}';">` +
-        '</div>' +
-
-        '<div class="pea-ir-meta-grid">' +
-          '<div class="pea-ir-meta-row">' +
-            '<div class="pea-ir-meta-left"><span class="pea-ir-lbl">จาก</span><span class="pea-ir-val">' + escapeHtml(f.fromText) + '</span></div>' +
-            '<div class="pea-ir-meta-right"><span class="pea-ir-lbl">ถึง</span><span class="pea-ir-val">' + escapeHtml(f.toText) + '</span></div>' +
+        '<div class="pea-ir-a4-top-body">' +
+          '<div class="pea-ir-logo-wrap">' +
+            `<img src="${logoSrc}" alt="การไฟฟ้าส่วนภูมิภาค" class="pea-ir-logo-img" onerror="this.onerror=null;this.src='${fallbackSvg}';">` +
           '</div>' +
-          '<div class="pea-ir-meta-row">' +
-            '<div class="pea-ir-meta-left"><span class="pea-ir-lbl">เลขที่</span><span class="pea-ir-val">' + escapeHtml(f.docNo) + '</span></div>' +
-            `<div class="pea-ir-meta-right"><span class="pea-ir-lbl">วันที่</span><span class="pea-ir-val ${varClass}">${docDateDisp}</span></div>` +
+
+          '<div class="pea-ir-meta-grid">' +
+            '<div class="pea-ir-meta-row">' +
+              '<div class="pea-ir-meta-left"><span class="pea-ir-lbl">จาก</span><span class="pea-ir-val">' + escapeHtml(f.fromText) + '</span></div>' +
+              '<div class="pea-ir-meta-right"><span class="pea-ir-lbl">ถึง</span><span class="pea-ir-val">' + escapeHtml(f.toText) + '</span></div>' +
+            '</div>' +
+            '<div class="pea-ir-meta-row">' +
+              '<div class="pea-ir-meta-left"><span class="pea-ir-lbl">เลขที่</span><span class="pea-ir-val">' + escapeHtml(f.docNo) + '</span></div>' +
+              `<div class="pea-ir-meta-right"><span class="pea-ir-lbl">วันที่</span><span class="pea-ir-val ${varClass}">${docDateDisp}</span></div>` +
+            '</div>' +
+            '<div class="pea-ir-meta-row pea-ir-meta-full">' +
+              '<span class="pea-ir-lbl">เรื่อง</span><span class="pea-ir-val">' + escapeHtml(f.subjectText || DEFAULT_SUBJECT) + '</span>' +
+            '</div>' +
           '</div>' +
-          '<div class="pea-ir-meta-row pea-ir-meta-full">' +
-            '<span class="pea-ir-lbl">เรื่อง</span><span class="pea-ir-val">' + escapeHtml(f.subjectText || DEFAULT_SUBJECT) + '</span>' +
+
+          `<div class="pea-ir-dear-row" style="margin-top:${gapTop(18)}px;">` +
+            '<span class="pea-ir-lbl">เรียน</span><span class="pea-ir-val">' + escapeHtml(f.dearText || f.toText) + '</span>' +
+          '</div>' +
+
+          `<div class="pea-ir-intro" style="margin-top:${gapTop(16)}px;">` +
+            `<div class="pea-ir-intro-indent${fitSingleIntroLine ? ' pea-ir-intro-fit1' : ''}">ตามที่ข้าพเจ้าได้ปฏิบัติงานแก้กระแสไฟฟ้าขัดข้องเมื่อวันที่ <span class="${varClass}">${workDateDisp}</span> เวลา <span class="${varClass}">${workTimeDisp}</span></div>` +
+            '<div>ขอรายงานเหตุการณ์ดัง ต่อไปนี้ เพื่อให้ส่วนที่เกี่ยวข้อง ดำเนินการต่อไป</div>' +
+          '</div>' +
+
+          `<table class="pea-ir-official-table" style="margin-top:${gapTop(16)}px;">` +
+            '<colgroup>' +
+              '<col style="width:32%;">' +
+              '<col style="width:27%;">' +
+              '<col style="width:41%;">' +
+            '</colgroup>' +
+            '<thead>' +
+              '<tr>' +
+                '<th>สาเหตุ</th>' +
+                '<th>สถานที่เกิดเหตุ</th>' +
+                '<th>การแก้ไข</th>' +
+              '</tr>' +
+            '</thead>' +
+            '<tbody>' +
+              '<tr>' +
+                `<td><div class="pea-ir-cell-content ${varClass}" style="min-height:${metrics.minHeightPx}px;font-size:${metrics.fontSizePx}px;line-height:${metrics.lineHeight};">${escapeHtml(f.causeText)}</div></td>` +
+                `<td><div class="pea-ir-cell-content ${varClass}" style="min-height:${metrics.minHeightPx}px;font-size:${metrics.fontSizePx}px;line-height:${metrics.lineHeight};">${escapeHtml(f.locationText)}</div></td>` +
+                `<td><div class="pea-ir-cell-content ${varClass}" style="min-height:${metrics.minHeightPx}px;font-size:${metrics.fontSizePx}px;line-height:${metrics.lineHeight};">${escapeHtml(f.actionText)}</div></td>` +
+              '</tr>' +
+            '</tbody>' +
+          '</table>' +
+
+          `<div class="pea-ir-closing" style="margin-top:${gapTop(18)}px;">จึงเรียนมาเพื่อโปรดพิจารณาอนุมัติและดำเนินการต่อไป</div>` +
+
+          `<div class="pea-ir-signer-block" style="margin-top:${gapTop(10)}px;">` +
+            `<div class="pea-ir-signer-sig-slot${hasSig ? ' has-sig' : ''}">` +
+              (hasSig
+                ? `<img src="${escapeHtml(f.signatureDataUrl)}" alt="ลายเซ็นอิเล็กทรอนิกส์ผู้รายงาน" class="pea-ir-sig-img">`
+                : '') +
+            '</div>' +
+            `<div class="pea-ir-signer-name ${varClass}">${reporterNameDisp}</div>` +
+            `<div class="pea-ir-signer-role">(${escapeHtml(f.reporterRole || DEFAULT_REPORTER_ROLE)})</div>` +
           '</div>' +
         '</div>' +
 
-        `<div class="pea-ir-dear-row" style="margin-top:${gapTop(14)}px;">` +
-          '<span class="pea-ir-lbl">เรียน</span><span class="pea-ir-val">' + escapeHtml(f.dearText || f.toText) + '</span>' +
-        '</div>' +
-
-        `<div class="pea-ir-intro" style="margin-top:${gapTop(12)}px;">` +
-          `<div class="pea-ir-intro-indent">ตามที่ข้าพเจ้าได้ปฏิบัติงานแก้กระแสไฟฟ้าขัดข้องเมื่อวันที่ <span class="${varClass}">${workDateDisp}</span> เวลา <span class="${varClass}">${workTimeDisp}</span></div>` +
-          '<div>ขอรายงานเหตุการณ์ดัง ต่อไปนี้ เพื่อให้ส่วนที่เกี่ยวข้อง ดำเนินการต่อไป</div>' +
-        '</div>' +
-
-        `<table class="pea-ir-official-table" style="margin-top:${gapTop(16)}px;">` +
-          '<colgroup>' +
-            '<col style="width:31%;">' +
-            '<col style="width:27%;">' +
-            '<col style="width:42%;">' +
-          '</colgroup>' +
-          '<thead>' +
-            '<tr>' +
-              '<th>สาเหตุ</th>' +
-              '<th>สถานที่เกิดเหตุ</th>' +
-              '<th>การแก้ไข</th>' +
-            '</tr>' +
-          '</thead>' +
-          '<tbody>' +
-            '<tr>' +
-              `<td><div class="pea-ir-cell-content ${varClass}" style="min-height:${metrics.minHeightPx}px;font-size:${metrics.fontSizePx}px;line-height:${metrics.lineHeight};">${escapeHtml(f.causeText)}</div></td>` +
-              `<td><div class="pea-ir-cell-content ${varClass}" style="min-height:${metrics.minHeightPx}px;font-size:${metrics.fontSizePx}px;line-height:${metrics.lineHeight};">${escapeHtml(f.locationText)}</div></td>` +
-              `<td><div class="pea-ir-cell-content ${varClass}" style="min-height:${metrics.minHeightPx}px;font-size:${metrics.fontSizePx}px;line-height:${metrics.lineHeight};">${escapeHtml(f.actionText)}</div></td>` +
-            '</tr>' +
-          '</tbody>' +
-        '</table>' +
-
-        `<div class="pea-ir-closing" style="margin-top:${gapTop(20)}px;">จึงเรียนมาเพื่อโปรดพิจารณาอนุมัติและดำเนินการต่อไป</div>` +
-
-        `<div class="pea-ir-signer-block" style="margin-top:${gapTop(36)}px;">` +
-          `<div class="pea-ir-signer-name ${varClass}">${reporterNameDisp}</div>` +
-          `<div class="pea-ir-signer-role">(${escapeHtml(f.reporterRole || DEFAULT_REPORTER_ROLE)})</div>` +
-        '</div>' +
-
-        `<div class="pea-ir-endorse-block" style="margin-top:${gapTop(24)}px;">` +
+        `<div class="pea-ir-endorse-block" style="margin-top:${gapTop(20)}px;">` +
           '<div>เรียน' + (f.endorseToText ? ' ' + escapeHtml(f.endorseToText) : '') + '</div>' +
           '<div class="pea-ir-endorse-indent">เพื่อโปรดพิจารณาอนุมัติและ</div>' +
           '<div>แจ้งส่วนที่เกี่ยวข้องดำเนินการต่อไป</div>' +
@@ -1827,13 +1899,31 @@
     if (!rawTokens) {
       rawTokens = text.match(/(\s+|[A-Za-z0-9_./:-]+|[\u0E00-\u0E7F][\u0E31\u0E34-\u0E3A\u0E47-\u0E4E]*|.)/gu) || [text];
     }
-    // Keep trailing punctuation (e.g. "น.", "ธ.ค.", ").") glued to the preceding word so dots never orphan on a new line
+    // Keep trailing punctuation (e.g. "น.", "ธ.ค.", ").") and inseparable Thai electrical compound words glued so words like "ไฟฟ้า" never split across lines
+    const INSEPARABLE_THAI_PAIRS = new Set([
+      'ไฟ|ฟ้า',
+      'กระแส|ไฟฟ้า',
+      'หม้อ|แปลง',
+      'ขัด|ข้อง',
+      'ดำเนิน|การ',
+      'ปฏิบัติ|งาน',
+      'เกี่ยว|ข้อง',
+      'พิจาร|ณา'
+    ]);
     const merged = [];
     for (let i = 0; i < rawTokens.length; i++) {
       const tok = rawTokens[i];
-      if (merged.length > 0 && /^[.,:;!?%)\]]+$/.test(tok) && !/^\s+$/.test(merged[merged.length - 1])) {
+      const prev = merged.length > 0 ? merged[merged.length - 1] : '';
+      if (merged.length > 0 && /^[.,:;!?%)\]]+$/.test(tok) && !/^\s+$/.test(prev)) {
         merged[merged.length - 1] += tok;
-      } else if (merged.length > 0 && /^[-/]$/.test(tok) && !/^\s+$/.test(merged[merged.length - 1])) {
+      } else if (merged.length > 0 && /^[-/]$/.test(tok) && !/^\s+$/.test(prev)) {
+        merged[merged.length - 1] += tok;
+      } else if (
+        merged.length > 0 &&
+        (INSEPARABLE_THAI_PAIRS.has(`${prev}|${tok}`) ||
+          (prev.endsWith('ไฟ') && tok === 'ฟ้า') ||
+          (/\.[ก-ฮ]\.$/.test(prev) && /^\d{2,4}$/.test(tok)))
+      ) {
         merged[merged.length - 1] += tok;
       } else {
         merged.push(tok);
@@ -1898,18 +1988,19 @@
       }
       const img = new root.Image();
       let settled = false;
+      let timer = 0;
       const done = (val) => {
         if (settled) return;
         settled = true;
-        safeClearTimeout(timer);
+        if (timer) safeClearTimeout(timer);
         resolve(val);
       };
-      const timer = safeSetTimeout(() => done(null), timeoutMs || 2500);
       if (/^https?:\/\//i.test(s)) {
         img.crossOrigin = 'anonymous';
       }
       img.onload = () => done(img.naturalWidth > 0 ? img : null);
       img.onerror = () => done(null);
+      timer = safeSetTimeout(() => done(null), timeoutMs || 2500);
       img.src = s;
     });
   }
@@ -1929,7 +2020,11 @@
     const f = normalizeFormPayload(formObj);
     await waitForFontsReadySafe();
     const logoDataUrl = await ensureLogoDataUrlReady();
-    let logoImg = await loadDrawableImageAsync(logoDataUrl, 2000);
+    const [rawLogoImg, sigImg] = await Promise.all([
+      loadDrawableImageAsync(logoDataUrl, 2000),
+      f.signatureDataUrl ? loadDrawableImageAsync(f.signatureDataUrl, 1800) : Promise.resolve(null)
+    ]);
+    let logoImg = rawLogoImg;
     if (!logoImg && logoDataUrl !== FALLBACK_PEA_LOGO_SVG) {
       logoImg = await loadDrawableImageAsync(FALLBACK_PEA_LOGO_SVG, 1500);
     }
@@ -1955,33 +2050,36 @@
     const metrics = computeAdaptiveTableMetrics(f);
     const gapTop = (px) => Math.round(px * metrics.topSpacingScale);
 
-    const padX = 48;
-    const contentW = W - padX * 2; // 698px
-    let curY = 26;
+    // Official Thai GOVERNMENT / PEA Memo A4 margins (wider left binder margin, balanced top/bottom)
+    const padLeft = 62;
+    const padRight = 48;
+    const padTop = 36;
+    const contentW = W - padLeft - padRight; // 684px
+    let curY = padTop;
 
-    // 1) Top-left purple PEA emblem (crisp proportional fit within 148 x 114 px)
+    // 1) Top-left purple PEA emblem (crisp proportional fit within 144 x 108 px)
     if (logoImg) {
       const nw = logoImg.naturalWidth || 260;
       const nh = logoImg.naturalHeight || 135;
-      const logoScale = Math.min(148 / nw, 114 / nh);
+      const logoScale = Math.min(144 / nw, 108 / nh);
       const targetLogoW = Math.round(nw * logoScale);
       const targetLogoH = Math.round(nh * logoScale);
-      ctx.drawImage(logoImg, padX, curY, targetLogoW, targetLogoH);
-      curY += targetLogoH + 10;
+      ctx.drawImage(logoImg, padLeft, curY, targetLogoW, targetLogoH);
+      curY += targetLogoH + 8;
     } else {
       ctx.fillStyle = '#581c87';
       ctx.font = `700 22px ${FONT_FAMILY}`;
-      ctx.fillText('การไฟฟ้าส่วนภูมิภาค', padX, curY + 28);
+      ctx.fillText('การไฟฟ้าส่วนภูมิภาค', padLeft, curY + 28);
       ctx.font = `700 11px ${FONT_FAMILY}`;
-      ctx.fillText('PROVINCIAL ELECTRICITY AUTHORITY', padX, curY + 46);
-      curY += 62;
+      ctx.fillText('PROVINCIAL ELECTRICITY AUTHORITY', padLeft, curY + 46);
+      curY += 60;
     }
 
     // 2) Memo header block (จาก / ถึง, เลขที่ / วันที่, เรื่อง) at standard 16pt (21.33px)
-    const leftX = padX;
-    const rightX = padX + Math.round(contentW * 0.5);
-    const lblOffset = 62;
-    const rowStep = 33;
+    const leftX = padLeft;
+    const rightX = padLeft + Math.round(contentW * 0.5);
+    const lblOffset = 60;
+    const rowStep = 32;
 
     const drawLabelValue = (x, y, label, value, valFill, maxValW) => {
       ctx.font = `500 ${BASE_FONT_PX}px ${FONT_FAMILY}`;
@@ -1997,78 +2095,73 @@
 
     curY += 18;
     drawLabelValue(leftX, curY, 'จาก', f.fromText, '#000000', rightX - leftX - lblOffset - 12);
-    drawLabelValue(rightX, curY, 'ถึง', f.toText, '#000000', padX + contentW - rightX - lblOffset);
+    drawLabelValue(rightX, curY, 'ถึง', f.toText, '#000000', padLeft + contentW - rightX - lblOffset);
 
     curY += rowStep;
     drawLabelValue(leftX, curY, 'เลขที่', f.docNo, '#000000', rightX - leftX - lblOffset - 12);
-    drawLabelValue(rightX, curY, 'วันที่', f.docDate, varColor, padX + contentW - rightX - lblOffset);
+    drawLabelValue(rightX, curY, 'วันที่', f.docDate, varColor, padLeft + contentW - rightX - lblOffset);
 
     curY += rowStep;
     drawLabelValue(leftX, curY, 'เรื่อง', f.subjectText || DEFAULT_SUBJECT, '#000000', contentW - lblOffset);
 
     // 3) เรียน row
-    curY += gapTop(14) + 26;
+    curY += gapTop(18) + 26;
     drawLabelValue(leftX, curY, 'เรียน', f.dearText || f.toText, '#000000', contentW - lblOffset);
 
     // 4) Opening paragraph with inline variable workDate & workTimeRange at 16pt (21.33px)
-    // Smoothly fits the standard PEA intro sentence on ONE indented line (matching official Word template) before ever wrapping
-    curY += gapTop(14) + 26;
+    // Preserves full 16pt vertical glyph height and calibrates horizontal Sarabun width (down to 0.76x, matching TH SarabunPSK 16pt proportion)
+    // so standard PEA shift dates/times stay cleanly on ONE indented line (matching official PEA template)
+    curY += gapTop(16) + 26;
     const seg1 = 'ตามที่ข้าพเจ้าได้ปฏิบัติงานแก้กระแสไฟฟ้าขัดข้องเมื่อวันที่ ';
     const seg2 = String(f.workDate || '            ');
     const seg3 = ' เวลา ';
     const seg4 = String(f.workTimeRange || '            ');
 
-    let introFontPx = BASE_FONT_PX;
-    let introIndent = 46;
-    ctx.font = `400 ${introFontPx}px ${FONT_FAMILY}`;
-    let w1 = ctx.measureText(seg1).width;
-    let w2 = ctx.measureText(seg2).width;
-    let w3 = ctx.measureText(seg3).width;
-    let w4 = ctx.measureText(seg4).width;
-    let totalLine1W = w1 + w2 + w3 + w4;
+    let introIndent = 52;
+    ctx.font = `400 ${BASE_FONT_PX}px ${FONT_FAMILY}`;
+    const w1 = ctx.measureText(seg1).width;
+    const w2 = ctx.measureText(seg2).width;
+    const w3 = ctx.measureText(seg3).width;
+    const w4 = ctx.measureText(seg4).width;
+    const totalLine1W = w1 + w2 + w3 + w4;
 
     if (introIndent + totalLine1W > contentW) {
-      introIndent = 30;
+      introIndent = 46;
     }
-    if (introIndent + totalLine1W > contentW) {
-      const scaled = Number(((contentW - introIndent) / totalLine1W * BASE_FONT_PX).toFixed(2));
-      if (scaled >= 18.2) {
-        introFontPx = scaled;
-        ctx.font = `400 ${introFontPx}px ${FONT_FAMILY}`;
-        w1 = ctx.measureText(seg1).width;
-        w2 = ctx.measureText(seg2).width;
-        w3 = ctx.measureText(seg3).width;
-        w4 = ctx.measureText(seg4).width;
-        totalLine1W = w1 + w2 + w3 + w4;
+    const availLine1W = contentW - introIndent;
+    const xCondense = totalLine1W > availLine1W ? availLine1W / totalLine1W : 1;
+
+    if (xCondense >= 0.76) {
+      ctx.save();
+      ctx.translate(leftX + introIndent, curY);
+      if (xCondense < 1) {
+        ctx.scale(xCondense, 1);
       }
-    }
-
-    if (introIndent + totalLine1W <= contentW + 1) {
-      let runX = leftX + introIndent;
+      let runX = 0;
       ctx.fillStyle = '#000000';
-      ctx.fillText(seg1, runX, curY);
+      ctx.fillText(seg1, runX, 0);
       runX += w1;
 
       ctx.fillStyle = varColor;
-      ctx.fillText(seg2, runX, curY);
+      ctx.fillText(seg2, runX, 0);
       runX += w2;
 
       ctx.fillStyle = '#000000';
-      ctx.fillText(seg3, runX, curY);
+      ctx.fillText(seg3, runX, 0);
       runX += w3;
 
       ctx.fillStyle = varColor;
-      ctx.fillText(seg4, runX, curY);
+      ctx.fillText(seg4, runX, 0);
+      ctx.restore();
     } else {
-      ctx.font = `400 ${BASE_FONT_PX}px ${FONT_FAMILY}`;
-      let runX = leftX + 36;
+      let runX = leftX + 44;
       ctx.fillStyle = '#000000';
       ctx.fillText(seg1, runX, curY);
-      runX += ctx.measureText(seg1).width;
+      runX += w1;
       ctx.fillStyle = varColor;
       ctx.fillText(seg2, runX, curY);
 
-      curY += 32;
+      curY += 31;
       let runX2 = leftX;
       ctx.fillStyle = '#000000';
       ctx.fillText('เวลา ', runX2, curY);
@@ -2077,49 +2170,47 @@
       ctx.fillText(seg4, runX2, curY);
     }
 
-    curY += 33;
+    curY += 32;
     ctx.font = `400 ${BASE_FONT_PX}px ${FONT_FAMILY}`;
     ctx.fillStyle = '#000000';
     ctx.fillText('ขอรายงานเหตุการณ์ดัง ต่อไปนี้ เพื่อให้ส่วนที่เกี่ยวข้อง ดำเนินการต่อไป', leftX, curY);
 
-    // 5) 3-Column Official Bordered Table (สาเหตุ 31% | สถานที่เกิดเหตุ 27% | การแก้ไข 42%)
+    // 5) 3-Column Official Bordered Table (สาเหตุ 32% | สถานที่เกิดเหตุ 27% | การแก้ไข 41%)
     const tableTop = curY + gapTop(18);
-    const colW1 = Math.round(contentW * 0.31);
+    const colW1 = Math.round(contentW * 0.32);
     const colW2 = Math.round(contentW * 0.27);
     const colW3 = contentW - colW1 - colW2;
     const colXs = [leftX, leftX + colW1, leftX + colW1 + colW2];
     const colWs = [colW1, colW2, colW3];
     const headers = ['สาเหตุ', 'สถานที่เกิดเหตุ', 'การแก้ไข'];
     const headerH = 44;
-    const cellPadX = 11;
+    const cellPadX = 9;
     const cellPadY = 12;
+    const TABLE_GLYPH_X_SCALE = 0.9; // Calibrates web Sarabun 16pt glyph width toward official TH SarabunPSK 16pt
 
-    // Prepare wrapped lines starting at full 16pt (21.33px)
     let cellFontSize = metrics.fontSizePx;
     let lineStep = Math.round(cellFontSize * metrics.lineHeight);
     ctx.font = `400 ${cellFontSize}px ${FONT_FAMILY}`;
 
-    let colLines = [
-      wrapMultilineTextForCanvas(ctx, f.causeText || '', colW1 - cellPadX * 2),
-      wrapMultilineTextForCanvas(ctx, f.locationText || '', colW2 - cellPadX * 2),
-      wrapMultilineTextForCanvas(ctx, f.actionText || '', colW3 - cellPadX * 2)
+    const wrapCellColumns = () => [
+      wrapMultilineTextForCanvas(ctx, f.causeText || '', Math.floor((colW1 - cellPadX * 2) / TABLE_GLYPH_X_SCALE)),
+      wrapMultilineTextForCanvas(ctx, f.locationText || '', Math.floor((colW2 - cellPadX * 2) / TABLE_GLYPH_X_SCALE)),
+      wrapMultilineTextForCanvas(ctx, f.actionText || '', Math.floor((colW3 - cellPadX * 2) / TABLE_GLYPH_X_SCALE))
     ];
+    let colLines = wrapCellColumns();
 
-    // Reserve exact vertical space below table so 16pt Closing + Signer + Endorsement NEVER clip off A4 bottom
-    const footerReserveH = 256;
-    const maxAvailBodyH = Math.max(210, H - tableTop - headerH - footerReserveH);
+    // Reserve dedicated room below table for Closing + Blue Signature + Reporter Name/Role + Bottom Endorsement + Bottom Margin
+    const sigSlotH = Math.round((sigImg ? 56 : 46) * metrics.topSpacingScale);
+    const footerReserveH = 242 + sigSlotH;
+    const maxAvailBodyH = Math.max(205, H - tableTop - headerH - footerReserveH);
     while (
       Math.max(colLines[0].length, colLines[1].length, colLines[2].length) * lineStep + cellPadY * 2 > maxAvailBodyH &&
       cellFontSize > 12
     ) {
       cellFontSize = Number((cellFontSize - 0.9).toFixed(2));
-      lineStep = Math.max(16, Math.round(cellFontSize * 1.4));
+      lineStep = Math.max(16, Math.round(cellFontSize * 1.38));
       ctx.font = `400 ${cellFontSize}px ${FONT_FAMILY}`;
-      colLines = [
-        wrapMultilineTextForCanvas(ctx, f.causeText || '', colW1 - cellPadX * 2),
-        wrapMultilineTextForCanvas(ctx, f.locationText || '', colW2 - cellPadX * 2),
-        wrapMultilineTextForCanvas(ctx, f.actionText || '', colW3 - cellPadX * 2)
-      ];
+      colLines = wrapCellColumns();
     }
 
     const neededBodyH = Math.max(colLines[0].length, colLines[1].length, colLines[2].length) * lineStep + cellPadY * 2;
@@ -2138,7 +2229,7 @@
     ctx.fillStyle = '#000000';
     ctx.textAlign = 'center';
     for (let c = 0; c < 3; c++) {
-      ctx.fillText(headers[c], colXs[c] + colWs[c] / 2, tableTop + 30);
+      ctx.fillText(headers[c], colXs[c] + colWs[c] / 2, tableTop + 29);
     }
     ctx.textAlign = 'left';
 
@@ -2150,11 +2241,13 @@
       ctx.beginPath();
       ctx.rect(colXs[c] + 2, tableTop + headerH + 2, colWs[c] - 4, bodyH - 4);
       ctx.clip();
+      ctx.translate(colXs[c] + cellPadX, 0);
+      ctx.scale(TABLE_GLYPH_X_SCALE, 1);
       const lines = colLines[c];
       for (let ln = 0; ln < lines.length; ln++) {
         const ty = tableTop + headerH + cellPadY + Math.round(cellFontSize * 0.92) + ln * lineStep;
         if (ty > tableTop + headerH + bodyH - 4) break;
-        ctx.fillText(lines[ln], colXs[c] + cellPadX, ty);
+        ctx.fillText(lines[ln], 0, ty);
       }
       ctx.restore();
     }
@@ -2163,37 +2256,58 @@
     curY = tableTop + headerH + bodyH + gapTop(34);
     ctx.font = `400 ${BASE_FONT_PX}px ${FONT_FAMILY}`;
     ctx.fillStyle = '#000000';
-    ctx.fillText('จึงเรียนมาเพื่อโปรดพิจารณาอนุมัติและดำเนินการต่อไป', leftX + 76, curY);
+    ctx.fillText('จึงเรียนมาเพื่อโปรดพิจารณาอนุมัติและดำเนินการต่อไป', leftX + 74, curY);
 
-    // 7) Centered signer block at 16pt (21.33px)
-    curY += gapTop(50);
+    // 7) Centered signer block with Blue Electronic Signature positioned directly above ชื่อผู้รายงาน
     const signerRoleText = `(${f.reporterRole || DEFAULT_REPORTER_ROLE})`;
     ctx.font = `400 ${BASE_FONT_PX}px ${FONT_FAMILY}`;
     const roleHalfW = ctx.measureText(signerRoleText).width / 2;
     ctx.font = `500 ${BASE_FONT_PX}px ${FONT_FAMILY}`;
     const nameHalfW = ctx.measureText(f.reporterName || '').width / 2;
-    const maxSignerHalfW = Math.max(roleHalfW, nameHalfW);
+    const maxSignerHalfW = Math.max(roleHalfW, nameHalfW, 95);
     const idealCenterX = leftX + Math.round(contentW * 0.56);
-    const signerCenterX = Math.min(padX + contentW - maxSignerHalfW - 4, Math.max(leftX + maxSignerHalfW + 4, idealCenterX));
+    const signerCenterX = Math.min(
+      padLeft + contentW - maxSignerHalfW - 4,
+      Math.max(leftX + maxSignerHalfW + 4, idealCenterX)
+    );
 
+    const sigTopY = curY + gapTop(10);
+    if (sigImg) {
+      const nw = sigImg.naturalWidth || 220;
+      const nh = sigImg.naturalHeight || 72;
+      const maxSigW = 190;
+      const maxSigH = sigSlotH;
+      const sigScale = Math.min(maxSigW / nw, maxSigH / nh, 1.35);
+      const drawSigW = Math.max(1, Math.round(nw * sigScale));
+      const drawSigH = Math.max(1, Math.round(nh * sigScale));
+      const drawSigX = Math.round(signerCenterX - drawSigW / 2);
+      const drawSigY = sigTopY + Math.max(0, sigSlotH - drawSigH);
+      ctx.drawImage(sigImg, drawSigX, drawSigY, drawSigW, drawSigH);
+    }
+
+    curY = sigTopY + sigSlotH + 22;
     ctx.textAlign = 'center';
     ctx.font = `500 ${BASE_FONT_PX}px ${FONT_FAMILY}`;
     ctx.fillStyle = varColor;
     ctx.fillText(f.reporterName || '', signerCenterX, curY);
 
-    curY += 32;
+    curY += 31;
     ctx.font = `400 ${BASE_FONT_PX}px ${FONT_FAMILY}`;
     ctx.fillStyle = '#000000';
     ctx.fillText(signerRoleText, signerCenterX, curY);
     ctx.textAlign = 'left';
 
-    // 8) Bottom-left endorsement block at 16pt (21.33px), guaranteed >= 30px above A4 bottom edge
-    curY = Math.min(H - 96, curY + gapTop(36));
+    // 8) Bottom-left endorsement block at 16pt (21.33px), anchored naturally in the lower-left with balanced bottom margin
+    const naturalEndorseY = curY + gapTop(36);
+    const minBalancedEndorseY = H - 152; // Keeps bottom endorsement nicely grounded near lower-left on short memos
+    const maxSafeEndorseY = H - 102; // Guarantees >= 38px clean bottom margin below line 3
+    curY = Math.min(maxSafeEndorseY, Math.max(naturalEndorseY, Math.min(minBalancedEndorseY, maxSafeEndorseY)));
+
     ctx.font = `400 ${BASE_FONT_PX}px ${FONT_FAMILY}`;
     ctx.fillStyle = '#000000';
     ctx.fillText('เรียน' + (f.endorseToText ? ' ' + f.endorseToText : ''), leftX, curY);
-    ctx.fillText('เพื่อโปรดพิจารณาอนุมัติและ', leftX + 52, curY + 32);
-    ctx.fillText('แจ้งส่วนที่เกี่ยวข้องดำเนินการต่อไป', leftX, curY + 64);
+    ctx.fillText('เพื่อโปรดพิจารณาอนุมัติและ', leftX + 52, curY + 31);
+    ctx.fillText('แจ้งส่วนที่เกี่ยวข้องดำเนินการต่อไป', leftX, curY + 62);
 
     return canvas;
   }
@@ -2643,18 +2757,27 @@
     }
   }
 
-  // ================= Stylesheet Injection =================
+  // ================= Stylesheet & Official Thai Sarabun Font Injection =================
   function injectStylesOnce() {
-    if (!root.document || root.document.getElementById('peaIncidentReportStyles')) return;
+    if (!root.document) return;
+    if (!root.document.getElementById('peaIrSarabunFontLink') && root.document.head) {
+      const fontLink = root.document.createElement('link');
+      fontLink.id = 'peaIrSarabunFontLink';
+      fontLink.rel = 'stylesheet';
+      fontLink.href = 'https://fonts.googleapis.com/css2?family=Sarabun:wght@400;500;600;700&display=swap';
+      root.document.head.appendChild(fontLink);
+    }
+    if (root.document.getElementById('peaIncidentReportStyles')) return;
     const st = root.document.createElement('style');
     st.id = 'peaIncidentReportStyles';
     st.textContent = `
       body.role-viewer-readonly .pea-ir-edit-only { display: none !important; }
-      .pea-ir-wrap { font-family: 'Sarabun', sans-serif; color: #0f172a; }
+      .pea-ir-wrap { font-family: 'Sarabun', 'Prompt', sans-serif; color: #0f172a; }
       .pea-ir-card { background: #ffffff; border: 1px solid #e2e8f0; border-radius: 14px; padding: 14px; }
       .pea-ir-section-title { font-size: 13px; font-weight: 700; color: #1e293b; display: flex; align-items: center; justify-content: space-between; gap: 8px; }
       .pea-ir-field-lbl { display: flex; align-items: center; justify-content: space-between; gap: 6px; font-size: 12px; font-weight: 700; color: #334155; margin-bottom: 4px; }
       .pea-ir-red-tag { font-size: 11px; font-weight: 700; color: #b91c1c; }
+      .pea-ir-blue-tag { font-size: 11px; font-weight: 700; color: #1d4ed8; }
       .pea-ir-input, .pea-ir-textarea {
         width: 100%; background: #ffffff; border: 1px solid #cbd5e1; border-radius: 10px;
         padding: 8px 11px; font-size: 13.5px; color: #0f172a; line-height: 1.45;
@@ -2669,6 +2792,7 @@
       html[data-pea-theme="dark"] .pea-ir-section-title,
       html[data-pea-theme="dark"] .pea-ir-field-lbl { color: #e2e8f0 !important; }
       html[data-pea-theme="dark"] .pea-ir-red-tag { color: #fca5a5 !important; }
+      html[data-pea-theme="dark"] .pea-ir-blue-tag { color: #93c5fd !important; }
       html[data-pea-theme="dark"] .pea-ir-hist-item { background: #1e293b !important; border-color: #334155 !important; color: #f1f5f9 !important; }
       .pea-ir-btn {
         display: inline-flex; align-items: center; justify-content: center; gap: 6px;
@@ -2703,6 +2827,31 @@
       .pea-ir-action-grid { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 8px; }
       @media (max-width: 420px) {
         .pea-ir-action-grid { grid-template-columns: minmax(0, 1fr); }
+      }
+
+      /* Electronic Blue Signature Pad */
+      .pea-ir-sig-box {
+        position: relative; width: 100%; border: 1.5px solid #93c5fd; border-radius: 12px;
+        background: #ffffff !important; overflow: hidden; box-shadow: inset 0 1px 3px rgba(15, 23, 42, 0.06);
+      }
+      .pea-ir-sig-box.is-signed { border-color: #2563eb; }
+      .pea-ir-sig-canvas {
+        display: block; width: 100%; height: 146px; touch-action: none;
+        cursor: crosshair; user-select: none; -webkit-user-select: none;
+      }
+      .pea-ir-sig-guide {
+        position: absolute; left: 22px; right: 22px; bottom: 32px;
+        border-bottom: 1px dashed #bfdbfe; pointer-events: none;
+      }
+      .pea-ir-sig-placeholder {
+        position: absolute; inset: 0; display: flex; flex-direction: column;
+        align-items: center; justify-content: center; gap: 3px;
+        color: #64748b !important; font-size: 12.5px; font-weight: 600;
+        pointer-events: none; text-align: center; padding: 8px;
+      }
+      .pea-ir-sig-box.is-signed .pea-ir-sig-placeholder,
+      .pea-ir-sig-box.is-drawing .pea-ir-sig-placeholder {
+        opacity: 0; visibility: hidden;
       }
 
       /* Photo Upload & 5-Slot Grid */
@@ -2753,48 +2902,64 @@
         width: 794px; transform-origin: top center; will-change: transform;
       }
 
-      /* Official A4 Sheet (Exact 794x1122 px @ 96 DPI = 210x297 mm, Standard Thai 16pt = 21.33px, immune to dark mode) */
+      /* Official A4 Sheet (Exact 794x1122 px @ 96 DPI = 210x297 mm, Balanced Thai Official Margins & 16pt Typography, immune to dark mode) */
       .pea-ir-a4-sheet {
         width: 794px; min-height: 1122px; max-height: 1122px; box-sizing: border-box;
-        background: #ffffff !important; color: #000000 !important; padding: 26px 48px 30px 48px;
-        font-family: 'Sarabun', 'TH Sarabun New', 'TH SarabunPSK', sans-serif; font-size: 16pt; line-height: 1.5;
+        background: #ffffff !important; color: #000000 !important; padding: 36px 48px 36px 62px;
+        font-family: 'Sarabun', 'TH Sarabun New', 'TH SarabunPSK', sans-serif; font-size: 16pt; line-height: 1.48;
         position: relative; overflow: hidden; box-shadow: 0 10px 28px rgba(15, 23, 42, 0.32);
+        display: flex; flex-direction: column; justify-content: space-between;
       }
-      .pea-ir-logo-wrap { margin-bottom: 10px; text-align: left; }
-      .pea-ir-logo-img { max-width: 148px; max-height: 114px; width: auto; height: auto; display: block; object-fit: contain; }
+      .pea-ir-a4-top-body { width: 100%; }
+      .pea-ir-logo-wrap { margin-bottom: 8px; text-align: left; }
+      .pea-ir-logo-img { max-width: 144px; max-height: 108px; width: auto; height: auto; display: block; object-fit: contain; }
       .pea-ir-meta-grid { display: flex; flex-direction: column; gap: 2px; }
       .pea-ir-meta-row { display: flex; align-items: baseline; width: 100%; }
       .pea-ir-meta-left { width: 50%; display: flex; align-items: baseline; padding-right: 12px; box-sizing: border-box; }
       .pea-ir-meta-right { width: 50%; display: flex; align-items: baseline; box-sizing: border-box; }
       .pea-ir-meta-full { width: 100%; display: flex; align-items: baseline; }
-      .pea-ir-lbl { display: inline-block; min-width: 62px; font-weight: 500; color: #000000 !important; flex-shrink: 0; }
+      .pea-ir-lbl { display: inline-block; min-width: 60px; font-weight: 500; color: #000000 !important; flex-shrink: 0; }
       .pea-ir-val { color: #000000 !important; word-break: break-word; }
       .pea-ir-dear-row { display: flex; align-items: baseline; }
-      .pea-ir-intro { color: #000000 !important; line-height: 1.55; }
-      .pea-ir-intro-indent { text-indent: 46px; }
+      .pea-ir-intro { color: #000000 !important; line-height: 1.5; }
+      .pea-ir-intro-indent { text-indent: 50px; }
+      .pea-ir-intro-fit1 {
+        white-space: nowrap; display: block; transform: scaleX(0.86);
+        transform-origin: left baseline; width: 116%;
+      }
       .pea-ir-var-red { color: #b91c1c !important; }
 
       .pea-ir-official-table {
         width: 100%; border-collapse: collapse; table-layout: fixed; border: 1.4px solid #000000 !important;
       }
       .pea-ir-official-table th {
-        border: 1.4px solid #000000 !important; padding: 8px 8px; text-align: center;
+        border: 1.4px solid #000000 !important; padding: 7px 8px; text-align: center;
         font-weight: 700; font-size: 16pt; color: #000000 !important; background: #ffffff !important;
       }
       .pea-ir-official-table td {
-        border: 1.4px solid #000000 !important; padding: 10px 11px; vertical-align: top;
-        color: #000000 !important; background: #ffffff !important;
+        border: 1.4px solid #000000 !important; padding: 10px 9px; vertical-align: top;
+        color: #000000 !important; background: #ffffff !important; overflow: hidden;
       }
       .pea-ir-cell-content {
         white-space: pre-wrap; word-break: break-word; overflow-wrap: anywhere;
+        transform: scaleX(0.92); transform-origin: left top; width: 108.7%;
       }
-      .pea-ir-closing { padding-left: 76px; color: #000000 !important; }
+      .pea-ir-closing { padding-left: 74px; color: #000000 !important; }
       .pea-ir-signer-block {
-        margin-left: 12%; text-align: center; color: #000000 !important; line-height: 1.5;
+        margin-left: 12%; text-align: center; color: #000000 !important; line-height: 1.45;
+      }
+      .pea-ir-signer-sig-slot {
+        min-height: 46px; display: flex; align-items: flex-end; justify-content: center; margin-bottom: 2px;
+      }
+      .pea-ir-signer-sig-slot.has-sig {
+        min-height: 54px;
+      }
+      .pea-ir-sig-img {
+        max-width: 190px; max-height: 56px; width: auto; height: auto; object-fit: contain; display: block;
       }
       .pea-ir-signer-name { font-weight: 500; }
       .pea-ir-signer-role { color: #000000 !important; }
-      .pea-ir-endorse-block { color: #000000 !important; line-height: 1.5; text-align: left; }
+      .pea-ir-endorse-block { color: #000000 !important; line-height: 1.48; text-align: left; }
       .pea-ir-endorse-indent { padding-left: 52px; }
 
       /* Paginated Photo Attachment A4 Sheets (Strictly 2 Photos per A4 Page, Fitted Cleanly) */
@@ -2967,12 +3132,15 @@
         parsed.form.causeText?.trim() ||
           parsed.form.locationText?.trim() ||
           parsed.form.actionText?.trim() ||
+          parsed.form.signatureDataUrl ||
           (Array.isArray(parsed.photoCaptions) && parsed.photoCaptions.length > 0)
       );
       if (!hasAnyTyped && !parsed.editingReportId) return false;
       state.editingReportId = String(parsed.editingReportId || '');
       state.editingSavedAt = String(parsed.editingSavedAt || '');
       state.form = normalizeFormPayload(parsed.form);
+      sigPadBaseDataUrl = state.form.signatureDataUrl || '';
+      sigPadStrokes = [];
       state.photos = await loadPhotosForRecord(DRAFT_MEDIA_ID, parsed.photoCaptions, state.form.ownerGroup);
       return true;
     } catch (_e) {
@@ -2985,6 +3153,494 @@
       root.localStorage?.removeItem(DRAFT_STORAGE_KEY);
       await deletePhotosForRecord(DRAFT_MEDIA_ID);
     } catch (_e) {}
+  }
+
+  // ================= Interactive Blue Electronic Signature Engine =================
+  function convertCanvasOrImageToBlueCroppedPng(sourceEl, treatWhiteAsTransparent) {
+    const doc = root.document;
+    if (!doc?.createElement || !sourceEl) return '';
+    const srcW = sourceEl.naturalWidth || sourceEl.width || 0;
+    const srcH = sourceEl.naturalHeight || sourceEl.height || 0;
+    if (srcW <= 0 || srcH <= 0) return '';
+
+    const workMax = 720;
+    let w = srcW;
+    let h = srcH;
+    if (w > workMax || h > workMax) {
+      if (w >= h) {
+        h = Math.max(1, Math.round((h * workMax) / w));
+        w = workMax;
+      } else {
+        w = Math.max(1, Math.round((w * workMax) / h));
+        h = workMax;
+      }
+    }
+
+    const workCanvas = doc.createElement('canvas');
+    workCanvas.width = w;
+    workCanvas.height = h;
+    const wCtx = workCanvas.getContext('2d');
+    if (!wCtx) return '';
+    wCtx.clearRect(0, 0, w, h);
+    wCtx.drawImage(sourceEl, 0, 0, w, h);
+
+    let imgData;
+    try {
+      imgData = wCtx.getImageData(0, 0, w, h);
+    } catch (_e) {
+      return '';
+    }
+    const data = imgData.data;
+    let minX = w;
+    let minY = h;
+    let maxX = -1;
+    let maxY = -1;
+
+    for (let y = 0; y < h; y++) {
+      for (let x = 0; x < w; x++) {
+        const idx = (y * w + x) * 4;
+        const r = data[idx];
+        const g = data[idx + 1];
+        const b = data[idx + 2];
+        const a = data[idx + 3];
+        if (a < 14) {
+          data[idx + 3] = 0;
+          continue;
+        }
+        let outAlpha = a;
+        if (treatWhiteAsTransparent) {
+          const lum = 0.299 * r + 0.587 * g + 0.114 * b;
+          const blueDominance = Math.max(0, b - Math.max(r, g));
+          const effectiveDarkness = Math.max(242 - lum, blueDominance * 1.45);
+          if (effectiveDarkness <= 18) {
+            data[idx + 3] = 0;
+            continue;
+          }
+          outAlpha = Math.min(255, Math.round((a / 255) * Math.min(255, effectiveDarkness * 2.15)));
+        }
+        if (outAlpha >= 18) {
+          data[idx] = SIGNATURE_BLUE_RGB.r;
+          data[idx + 1] = SIGNATURE_BLUE_RGB.g;
+          data[idx + 2] = SIGNATURE_BLUE_RGB.b;
+          data[idx + 3] = outAlpha;
+          if (x < minX) minX = x;
+          if (y < minY) minY = y;
+          if (x > maxX) maxX = x;
+          if (y > maxY) maxY = y;
+        } else {
+          data[idx + 3] = 0;
+        }
+      }
+    }
+
+    if (maxX < minX || maxY < minY) {
+      return '';
+    }
+
+    wCtx.putImageData(imgData, 0, 0);
+
+    const pad = 8;
+    const cropX = Math.max(0, minX - pad);
+    const cropY = Math.max(0, minY - pad);
+    const cropW = Math.min(w - cropX, maxX - minX + 1 + pad * 2);
+    const cropH = Math.min(h - cropY, maxY - minY + 1 + pad * 2);
+
+    const maxOutW = 340;
+    const maxOutH = 116;
+    const scale = Math.min(1, maxOutW / cropW, maxOutH / cropH);
+    const outW = Math.max(1, Math.round(cropW * scale));
+    const outH = Math.max(1, Math.round(cropH * scale));
+
+    const outCanvas = doc.createElement('canvas');
+    outCanvas.width = outW;
+    outCanvas.height = outH;
+    const oCtx = outCanvas.getContext('2d');
+    if (!oCtx) return '';
+    oCtx.clearRect(0, 0, outW, outH);
+    oCtx.drawImage(workCanvas, cropX, cropY, cropW, cropH, 0, 0, outW, outH);
+
+    const pngUrl = outCanvas.toDataURL('image/png');
+    return normalizeSignatureDataUrl(pngUrl);
+  }
+
+  function paintNormalizedStrokesOnCanvas(canvasEl, baseDataUrl, strokesList, onPaintedCb) {
+    if (!canvasEl || typeof canvasEl.getContext !== 'function') return;
+    const ctx = canvasEl.getContext('2d');
+    if (!ctx) return;
+    const w = canvasEl.width;
+    const h = canvasEl.height;
+    ctx.clearRect(0, 0, w, h);
+
+    const drawOverlayStrokes = () => {
+      if (Array.isArray(strokesList) && strokesList.length > 0) {
+        const strokeW = Math.max(2.6, Math.round((w / 640) * 3.1 * 10) / 10);
+        ctx.strokeStyle = SIGNATURE_BLUE_HEX;
+        ctx.fillStyle = SIGNATURE_BLUE_HEX;
+        ctx.lineCap = 'round';
+        ctx.lineJoin = 'round';
+        ctx.lineWidth = strokeW;
+
+        for (let s = 0; s < strokesList.length; s++) {
+          const pts = strokesList[s];
+          if (!Array.isArray(pts) || pts.length === 0) continue;
+          if (pts.length === 1) {
+            ctx.beginPath();
+            ctx.arc(pts[0].x * w, pts[0].y * h, strokeW * 0.62, 0, Math.PI * 2);
+            ctx.fill();
+            continue;
+          }
+          ctx.beginPath();
+          ctx.moveTo(pts[0].x * w, pts[0].y * h);
+          for (let i = 1; i < pts.length - 1; i++) {
+            const pCur = pts[i];
+            const pNext = pts[i + 1];
+            const midX = ((pCur.x + pNext.x) / 2) * w;
+            const midY = ((pCur.y + pNext.y) / 2) * h;
+            ctx.quadraticCurveTo(pCur.x * w, pCur.y * h, midX, midY);
+          }
+          const last = pts[pts.length - 1];
+          ctx.lineTo(last.x * w, last.y * h);
+          ctx.stroke();
+        }
+      }
+      if (typeof onPaintedCb === 'function') onPaintedCb();
+    };
+
+    if (baseDataUrl && typeof root.Image === 'function') {
+      const img = new root.Image();
+      img.onload = () => {
+        ctx.clearRect(0, 0, w, h);
+        const nw = img.naturalWidth || 220;
+        const nh = img.naturalHeight || 72;
+        const padX = Math.round(w * 0.12);
+        const padY = Math.round(h * 0.14);
+        const maxW = w - padX * 2;
+        const maxH = h - padY * 2;
+        const ratio = Math.min(maxW / nw, maxH / nh, 1.8);
+        const dw = Math.round(nw * ratio);
+        const dh = Math.round(nh * ratio);
+        ctx.drawImage(img, Math.round((w - dw) / 2), Math.round((h - dh) / 2), dw, dh);
+        drawOverlayStrokes();
+      };
+      img.onerror = () => drawOverlayStrokes();
+      img.src = baseDataUrl;
+    } else {
+      drawOverlayStrokes();
+    }
+  }
+
+  function updateSignatureUiStatus() {
+    const doc = root.document;
+    if (!doc) return;
+    const hasSig = Boolean(state.form.signatureDataUrl);
+    const box = doc.getElementById('peaIrSigBox');
+    if (box) {
+      box.classList.toggle('is-signed', hasSig || sigPadStrokes.length > 0);
+    }
+    const badge = doc.getElementById('peaIrSigStatusBadge');
+    if (badge) {
+      badge.textContent = hasSig ? '✅ เซ็นแล้ว (หมึกสีน้ำเงิน)' : '✍️ ยังไม่ได้เซ็น';
+      badge.style.color = hasSig ? '#1d4ed8' : '#64748b';
+    }
+    const undoBtn = doc.getElementById('peaIrBtnSigUndo');
+    if (undoBtn) {
+      undoBtn.disabled = sigPadStrokes.length === 0;
+    }
+    const clearBtn = doc.getElementById('peaIrBtnSigClear');
+    if (clearBtn) {
+      clearBtn.disabled = !hasSig && sigPadStrokes.length === 0;
+    }
+    const rememberChk = doc.getElementById('peaIrChkRememberSig');
+    if (rememberChk) {
+      rememberChk.checked = state.rememberSignature !== false;
+    }
+  }
+
+  function syncMainSignaturePadFromState() {
+    const canvas = root.document?.getElementById('peaIrSigCanvas');
+    sigPadBaseDataUrl = state.form.signatureDataUrl || '';
+    sigPadStrokes = [];
+    if (canvas) {
+      paintNormalizedStrokesOnCanvas(canvas, sigPadBaseDataUrl, sigPadStrokes);
+    }
+    updateSignatureUiStatus();
+  }
+
+  function commitMainSignaturePadToState() {
+    const canvas = root.document?.getElementById('peaIrSigCanvas');
+    if (!canvas) return;
+    if (!sigPadBaseDataUrl && sigPadStrokes.length === 0) {
+      state.form.signatureDataUrl = '';
+    } else {
+      const cropped = convertCanvasOrImageToBlueCroppedPng(canvas, false);
+      state.form.signatureDataUrl = cropped;
+    }
+    if (state.rememberSignature !== false) {
+      rememberSignerDefaults(state.form.reporterName, state.form.reporterRole, state.form.signatureDataUrl);
+    }
+    updateSignatureUiStatus();
+    renderLivePreview();
+    scheduleDraftSave();
+  }
+
+  function setSignatureDataUrl(rawDataUrl, rememberDefault) {
+    const normalized = normalizeSignatureDataUrl(rawDataUrl);
+    state.form.signatureDataUrl = normalized;
+    sigPadBaseDataUrl = normalized;
+    sigPadStrokes = [];
+    if (rememberDefault !== false && state.rememberSignature !== false) {
+      rememberSignerDefaults(state.form.reporterName, state.form.reporterRole, normalized);
+    }
+    const canvas = root.document?.getElementById('peaIrSigCanvas');
+    if (canvas) {
+      paintNormalizedStrokesOnCanvas(canvas, sigPadBaseDataUrl, sigPadStrokes);
+    }
+    updateSignatureUiStatus();
+    renderLivePreview();
+    scheduleDraftSave();
+    return Boolean(normalized);
+  }
+
+  function clearSignature(clearRememberedDefault) {
+    state.form.signatureDataUrl = '';
+    sigPadBaseDataUrl = '';
+    sigPadStrokes = [];
+    if (clearRememberedDefault !== false) {
+      rememberSignerDefaults(state.form.reporterName, state.form.reporterRole, '');
+    }
+    const canvas = root.document?.getElementById('peaIrSigCanvas');
+    if (canvas) {
+      paintNormalizedStrokesOnCanvas(canvas, '', []);
+    }
+    updateSignatureUiStatus();
+    renderLivePreview();
+    scheduleDraftSave();
+  }
+
+  function undoLastSignatureStroke() {
+    if (sigPadStrokes.length === 0) return false;
+    sigPadStrokes.pop();
+    const canvas = root.document?.getElementById('peaIrSigCanvas');
+    if (canvas) {
+      paintNormalizedStrokesOnCanvas(canvas, sigPadBaseDataUrl, sigPadStrokes, () => {
+        commitMainSignaturePadToState();
+      });
+    }
+    return true;
+  }
+
+  async function handleSignatureImageUpload(file) {
+    if (!file || typeof root.FileReader !== 'function' || typeof root.Image !== 'function') return false;
+    const rawUrl = await new Promise((resolve) => {
+      const reader = new root.FileReader();
+      reader.onload = () => resolve(String(reader.result || ''));
+      reader.onerror = () => resolve('');
+      reader.readAsDataURL(file);
+    });
+    if (!rawUrl.startsWith('data:image/')) {
+      notify('⚠️ ไฟล์ที่เลือกไม่ใช่รูปภาพลายเซ็น');
+      return false;
+    }
+    const img = await loadDrawableImageAsync(rawUrl, 3000);
+    if (!img) {
+      notify('⚠️ โหลดรูปภาพลายเซ็นไม่สำเร็จ');
+      return false;
+    }
+    const bluePng = convertCanvasOrImageToBlueCroppedPng(img, true);
+    if (!bluePng) {
+      notify('⚠️ ไม่พบเส้นลายเซ็นในรูปภาพ กรุณาเลือกรูปที่มีเส้นคมชัดบนพื้นขาว');
+      return false;
+    }
+    setSignatureDataUrl(bluePng, true);
+    notify('🖊️ นำเข้าลายเซ็นและแปลงเป็นหมึกสีน้ำเงินเหนือชื่อผู้รายงานเรียบร้อยแล้ว');
+    return true;
+  }
+
+  function attachInteractiveSignatureCanvas(canvasEl, boxEl, getBaseFn, getStrokesFn, onStrokeFinishedFn) {
+    if (!canvasEl || canvasEl.__peaIrSigBound) return;
+    canvasEl.__peaIrSigBound = true;
+
+    let activeStroke = null;
+    let activePointerId = null;
+
+    const getNormPoint = (clientX, clientY) => {
+      const rect = canvasEl.getBoundingClientRect();
+      const rw = Math.max(1, rect.width || canvasEl.width || 1);
+      const rh = Math.max(1, rect.height || canvasEl.height || 1);
+      const nx = Math.max(0, Math.min(1, (clientX - rect.left) / rw));
+      const ny = Math.max(0, Math.min(1, (clientY - rect.top) / rh));
+      return { x: nx, y: ny };
+    };
+
+    const drawIncrementalSegment = () => {
+      paintNormalizedStrokesOnCanvas(canvasEl, getBaseFn(), getStrokesFn());
+    };
+
+    const startStroke = (clientX, clientY, pointerId) => {
+      if (isViewerReadOnly()) return;
+      activePointerId = pointerId;
+      activeStroke = [getNormPoint(clientX, clientY)];
+      getStrokesFn().push(activeStroke);
+      boxEl?.classList?.add('is-drawing');
+      drawIncrementalSegment();
+    };
+
+    const moveStroke = (clientX, clientY) => {
+      if (!activeStroke) return;
+      const pt = getNormPoint(clientX, clientY);
+      const prev = activeStroke[activeStroke.length - 1];
+      const dx = (pt.x - prev.x) * canvasEl.width;
+      const dy = (pt.y - prev.y) * canvasEl.height;
+      if (dx * dx + dy * dy < 2.2) return;
+      activeStroke.push(pt);
+      drawIncrementalSegment();
+    };
+
+    const finishStroke = () => {
+      if (!activeStroke) return;
+      activeStroke = null;
+      activePointerId = null;
+      boxEl?.classList?.remove('is-drawing');
+      paintNormalizedStrokesOnCanvas(canvasEl, getBaseFn(), getStrokesFn(), () => {
+        if (typeof onStrokeFinishedFn === 'function') onStrokeFinishedFn();
+      });
+    };
+
+    if (typeof root.PointerEvent === 'function') {
+      canvasEl.addEventListener('pointerdown', (ev) => {
+        if (ev.button !== undefined && ev.button !== 0) return;
+        ev.preventDefault();
+        try { canvasEl.setPointerCapture?.(ev.pointerId); } catch (_e) {}
+        startStroke(ev.clientX, ev.clientY, ev.pointerId);
+      });
+      canvasEl.addEventListener('pointermove', (ev) => {
+        if (!activeStroke || (activePointerId !== null && ev.pointerId !== activePointerId)) return;
+        ev.preventDefault();
+        moveStroke(ev.clientX, ev.clientY);
+      });
+      canvasEl.addEventListener('pointerup', (ev) => {
+        if (activePointerId !== null && ev.pointerId !== activePointerId) return;
+        ev.preventDefault();
+        try { canvasEl.releasePointerCapture?.(ev.pointerId); } catch (_e) {}
+        finishStroke();
+      });
+      canvasEl.addEventListener('pointercancel', () => finishStroke());
+    } else {
+      canvasEl.addEventListener('mousedown', (ev) => {
+        if (ev.button !== 0) return;
+        ev.preventDefault();
+        startStroke(ev.clientX, ev.clientY, 'mouse');
+      });
+      root.addEventListener?.('mousemove', (ev) => {
+        if (!activeStroke || activePointerId !== 'mouse') return;
+        moveStroke(ev.clientX, ev.clientY);
+      });
+      root.addEventListener?.('mouseup', () => {
+        if (activePointerId === 'mouse') finishStroke();
+      });
+      canvasEl.addEventListener(
+        'touchstart',
+        (ev) => {
+          const t = ev.touches?.[0];
+          if (!t) return;
+          ev.preventDefault();
+          startStroke(t.clientX, t.clientY, 'touch');
+        },
+        { passive: false }
+      );
+      canvasEl.addEventListener(
+        'touchmove',
+        (ev) => {
+          const t = ev.touches?.[0];
+          if (!t || !activeStroke) return;
+          ev.preventDefault();
+          moveStroke(t.clientX, t.clientY);
+        },
+        { passive: false }
+      );
+      canvasEl.addEventListener('touchend', () => finishStroke());
+    }
+  }
+
+  function openExpandedSignatureModal() {
+    const doc = root.document;
+    if (!doc?.body || isViewerReadOnly()) return;
+    let modal = doc.getElementById('peaIrSigExpandModal');
+    if (!modal) {
+      modal = doc.createElement('div');
+      modal.id = 'peaIrSigExpandModal';
+      modal.className = 'fixed inset-0 bg-slate-900/75 hidden z-[1480] flex items-center justify-center p-3 backdrop-blur-sm';
+      modal.innerHTML =
+        '<div style="background:#ffffff;border-radius:16px;max-width:680px;width:100%;padding:16px;box-shadow:0 22px 45px rgba(15,23,42,0.38);font-family:\'Sarabun\',sans-serif;display:flex;flex-direction:column;gap:10px;">' +
+          '<div style="display:flex;align-items:center;justify-content:space-between;gap:8px;">' +
+            '<div style="font-size:15px;font-weight:700;color:#0f172a;">🖊️ เซ็นลายเซ็นอิเล็กทรอนิกส์ (หมึกสีน้ำเงิน)</div>' +
+            '<button type="button" id="peaIrSigModalCancelTop" class="pea-ir-chip">ปิด ✕</button>' +
+          '</div>' +
+          '<div id="peaIrSigModalBox" class="pea-ir-sig-box">' +
+            '<div class="pea-ir-sig-guide" style="bottom:44px;"></div>' +
+            '<div class="pea-ir-sig-placeholder">✍️ ใช้นิ้ว ปากกา หรือเมาส์เซ็นลายเซ็นสีน้ำเงินในกรอบนี้</div>' +
+            '<canvas id="peaIrSigModalCanvas" class="pea-ir-sig-canvas" width="900" height="280" style="height:220px;" aria-label="ช่องเซ็นลายเซ็นขนาดขยาย"></canvas>' +
+          '</div>' +
+          '<div style="display:flex;flex-wrap:wrap;align-items:center;justify-content:space-between;gap:8px;">' +
+            '<div style="display:flex;gap:6px;flex-wrap:wrap;">' +
+              '<button type="button" id="peaIrSigModalUndoBtn" class="pea-ir-btn pea-ir-btn-ghost">↩️ ย้อนกลับ</button>' +
+              '<button type="button" id="peaIrSigModalClearBtn" class="pea-ir-btn pea-ir-btn-danger">🧹 ล้างใหม่</button>' +
+            '</div>' +
+            '<div style="display:flex;gap:8px;">' +
+              '<button type="button" id="peaIrSigModalCancelBtn" class="pea-ir-btn pea-ir-btn-ghost">ยกเลิก</button>' +
+              '<button type="button" id="peaIrSigModalApplyBtn" class="pea-ir-btn pea-ir-btn-blue">✅ ใช้ลายเซ็นนี้</button>' +
+            '</div>' +
+          '</div>' +
+        '</div>';
+      doc.body.appendChild(modal);
+
+      const mCanvas = doc.getElementById('peaIrSigModalCanvas');
+      const mBox = doc.getElementById('peaIrSigModalBox');
+      const syncModalSignedClass = () => {
+        mBox?.classList?.toggle('is-signed', Boolean(modalSigBaseDataUrl) || modalSigStrokes.length > 0);
+      };
+
+      attachInteractiveSignatureCanvas(
+        mCanvas,
+        mBox,
+        () => modalSigBaseDataUrl,
+        () => modalSigStrokes,
+        () => syncModalSignedClass()
+      );
+
+      doc.getElementById('peaIrSigModalUndoBtn')?.addEventListener('click', () => {
+        if (modalSigStrokes.length > 0) {
+          modalSigStrokes.pop();
+          paintNormalizedStrokesOnCanvas(mCanvas, modalSigBaseDataUrl, modalSigStrokes, syncModalSignedClass);
+        }
+      });
+      doc.getElementById('peaIrSigModalClearBtn')?.addEventListener('click', () => {
+        modalSigBaseDataUrl = '';
+        modalSigStrokes = [];
+        paintNormalizedStrokesOnCanvas(mCanvas, '', [], syncModalSignedClass);
+      });
+      const closeModal = () => modal.classList.add('hidden');
+      doc.getElementById('peaIrSigModalCancelTop')?.addEventListener('click', closeModal);
+      doc.getElementById('peaIrSigModalCancelBtn')?.addEventListener('click', closeModal);
+      doc.getElementById('peaIrSigModalApplyBtn')?.addEventListener('click', () => {
+        if (!modalSigBaseDataUrl && modalSigStrokes.length === 0) {
+          clearSignature(true);
+        } else {
+          const bluePng = convertCanvasOrImageToBlueCroppedPng(mCanvas, false);
+          setSignatureDataUrl(bluePng, true);
+          if (bluePng) notify('✅ บันทึกลายเซ็นสีน้ำเงินเหนือชื่อผู้รายงานแล้ว');
+        }
+        closeModal();
+      });
+    }
+
+    modalSigBaseDataUrl = state.form.signatureDataUrl || '';
+    modalSigStrokes = [];
+    const mCanvas = doc.getElementById('peaIrSigModalCanvas');
+    const mBox = doc.getElementById('peaIrSigModalBox');
+    mBox?.classList?.toggle('is-signed', Boolean(modalSigBaseDataUrl));
+    modal.classList.remove('hidden');
+    paintNormalizedStrokesOnCanvas(mCanvas, modalSigBaseDataUrl, modalSigStrokes);
   }
 
   // ================= Public Actions & Event Handlers =================
@@ -3191,7 +3847,7 @@
         return null;
       }
 
-      rememberSignerDefaults(f.reporterName, f.reporterRole);
+      rememberSignerDefaults(f.reporterName, f.reporterRole, f.signatureDataUrl);
       ingestIncidentReportsFromTechLocMap();
       healSavedReportsTwinsAndCoordsLocal();
 
@@ -3361,6 +4017,7 @@
     state.photos = await loadPhotosForRecord(rec.id, rec.photoCaptions, rec.ownerGroup);
 
     populateInputsFromState();
+    syncMainSignaturePadFromState();
     renderEditingBanner();
     renderPhotosSection();
     renderLivePreview();
@@ -3381,6 +4038,7 @@
     state.photos = [];
     await clearActiveDraftStorage();
     populateInputsFromState();
+    syncMainSignaturePadFromState();
     renderEditingBanner();
     renderPhotosSection();
     renderLivePreview();
@@ -3897,7 +4555,7 @@
                   `วันที่ ${escapeHtml(item.docDate || '-')} · ปฏิบัติงาน ${escapeHtml(item.workDate || '-')} (${escapeHtml(item.workTimeRange || '-')})` +
                 '</div>' +
                 '<div class="pea-ir-tabular" style="font-size:11.5px;color:#64748b;margin-top:2px;">' +
-                  `${escapeHtml(item.toText || item.ownerGroup || '')} · ผู้รายงาน: ${escapeHtml(item.reporterName || '-')} · รูปแนบ ${Number(item.photoCount || 0)}/${MAX_PHOTOS} รูป${editorMeta}` +
+                  `${escapeHtml(item.toText || item.ownerGroup || '')} · ผู้รายงาน: ${escapeHtml(item.reporterName || '-')}${item.signatureDataUrl ? ' (✍️ เซ็นแล้ว)' : ''} · รูปแนบ ${Number(item.photoCount || 0)}/${MAX_PHOTOS} รูป${editorMeta}` +
                 '</div>' +
               '</div>' +
             '</div>' +
@@ -4119,6 +4777,33 @@
             '<label class="pea-ir-field-lbl" for="peaIrReporterNameInput"><span>7. ชื่อผู้รายงาน</span><span class="pea-ir-red-tag">ข้อความที่เปลี่ยน</span></label>' +
             `<input type="text" id="peaIrReporterNameInput" class="pea-ir-input pea-ir-input-red" placeholder="${escapeHtml(CENSORED_REPORTER_PLACEHOLDER)}">` +
           '</div>' +
+
+          '<div class="pea-ir-edit-only" style="padding-top:4px;border-top:1px dashed #e2e8f0;">' +
+            '<div class="pea-ir-field-lbl">' +
+              '<span>8. ลายเซ็นอิเล็กทรอนิกส์ (หมึกสีน้ำเงิน · แสดงเหนือชื่อผู้รายงาน)</span>' +
+              '<span id="peaIrSigStatusBadge" class="pea-ir-blue-tag">✍️ ยังไม่ได้เซ็น</span>' +
+            '</div>' +
+            '<div id="peaIrSigBox" class="pea-ir-sig-box">' +
+              '<div class="pea-ir-sig-guide"></div>' +
+              '<div class="pea-ir-sig-placeholder">' +
+                '<span>🖊️ ใช้นิ้ว ปากกา หรือเมาส์เซ็นลายเซ็นสีน้ำเงินที่นี่</span>' +
+                '<span style="font-size:11px;font-weight:400;color:#94a3b8;">(ลายเซ็นจะวางเหนือชื่อผู้รายงานบนหน้ากระดาษ A4 อัตโนมัติ)</span>' +
+              '</div>' +
+              '<canvas id="peaIrSigCanvas" class="pea-ir-sig-canvas" width="640" height="184" aria-label="ช่องเซ็นลายเซ็นอิเล็กทรอนิกส์สีน้ำเงิน"></canvas>' +
+            '</div>' +
+            '<input type="file" id="peaIrSigFileInput" accept="image/*" class="hidden">' +
+            '<div style="display:flex;flex-wrap:wrap;align-items:center;justify-content:space-between;gap:8px;margin-top:8px;">' +
+              '<div style="display:flex;gap:6px;flex-wrap:wrap;">' +
+                '<button type="button" id="peaIrBtnSigUndo" class="pea-ir-chip" data-ir-act="sig-undo">↩️ ย้อนกลับ</button>' +
+                '<button type="button" id="peaIrBtnSigClear" class="pea-ir-chip" data-ir-act="sig-clear">🧹 ล้างลายเซ็น</button>' +
+                '<button type="button" class="pea-ir-chip" style="color:#1d4ed8;border-color:#93c5fd;background:#eff6ff;" data-ir-act="sig-expand">🔍 ขยายช่องเซ็น</button>' +
+                '<button type="button" class="pea-ir-chip" data-ir-act="sig-upload">🖼️ นำเข้ารูปลายเซ็น</button>' +
+              '</div>' +
+              '<label style="display:inline-flex;align-items:center;gap:5px;font-size:11.5px;color:#475569;cursor:pointer;">' +
+                '<input type="checkbox" id="peaIrChkRememberSig" checked> จำลายเซ็นไว้ใช้ใบถัดไป' +
+              '</label>' +
+            '</div>' +
+          '</div>' +
         '</div>' +
 
         /* 5-Photo Attachment Card */
@@ -4188,6 +4873,7 @@
     state.mounted = true;
     populateInputsFromState();
     bindWorkspaceEvents(mountEl);
+    syncMainSignaturePadFromState();
     renderEditingBanner();
     renderPhotosSection();
     renderLivePreview();
@@ -4287,6 +4973,30 @@
     const multiInput = doc.getElementById('peaIrPhotoMultiInput');
     const camInput = doc.getElementById('peaIrPhotoCameraInput');
     const repInput = doc.getElementById('peaIrPhotoReplaceInput');
+    const sigFileInput = doc.getElementById('peaIrSigFileInput');
+    const sigCanvas = doc.getElementById('peaIrSigCanvas');
+    const sigBox = doc.getElementById('peaIrSigBox');
+
+    if (sigCanvas) {
+      attachInteractiveSignatureCanvas(
+        sigCanvas,
+        sigBox,
+        () => sigPadBaseDataUrl,
+        () => sigPadStrokes,
+        () => commitMainSignaturePadToState()
+      );
+    }
+
+    sigFileInput?.addEventListener('change', async (ev) => {
+      const f = ev.target.files?.[0];
+      if (f) await handleSignatureImageUpload(f);
+      ev.target.value = '';
+    });
+
+    doc.getElementById('peaIrChkRememberSig')?.addEventListener('change', (ev) => {
+      state.rememberSignature = Boolean(ev.target.checked);
+      rememberSignerDefaults(state.form.reporterName, state.form.reporterRole, state.form.signatureDataUrl);
+    });
 
     multiInput?.addEventListener('change', async (ev) => {
       await handlePhotoFilesSelected(ev.target.files, -1);
@@ -4373,6 +5083,15 @@
         movePhotoSlot(parseInt(actEl.getAttribute('data-idx'), 10), 1);
       } else if (act === 'zoom-photo') {
         openPhotoLightbox(parseInt(actEl.getAttribute('data-idx'), 10));
+      } else if (act === 'sig-undo') {
+        undoLastSignatureStroke();
+      } else if (act === 'sig-clear') {
+        clearSignature(true);
+        notify('🧹 ล้างลายเซ็นอิเล็กทรอนิกส์แล้ว');
+      } else if (act === 'sig-expand') {
+        openExpandedSignatureModal();
+      } else if (act === 'sig-upload') {
+        doc.getElementById('peaIrSigFileInput')?.click();
       } else if (act === 'save-report') {
         await saveCurrentReport(false);
       } else if (act === 'save-as-new') {
@@ -4478,12 +5197,21 @@
     PHOTOS_PER_A4_PAGE,
     MEMO_FONT_PT,
     MEMO_FONT_PX,
+    SIGNATURE_BLUE_HEX,
+    SIGNATURE_BLUE_RGB,
     META_STORAGE_KEY,
     CLOUD_SHARD_PREFIX,
     CENSORED_CAUSE_PLACEHOLDER,
     CENSORED_LOCATION_PLACEHOLDER,
     CENSORED_ACTION_PLACEHOLDER,
     CENSORED_REPORTER_PLACEHOLDER,
+    normalizeSignatureDataUrl,
+    convertCanvasOrImageToBlueCroppedPng,
+    setSignatureDataUrl,
+    clearSignature,
+    undoLastSignatureStroke,
+    hasSignature: () => Boolean(state.form.signatureDataUrl),
+    openExpandedSignatureModal,
     formatThaiShortDate,
     convertIsoDateToThaiShort,
     convertSlashThaiDateToShort,
@@ -4505,6 +5233,7 @@
     countCanvasNonWhiteInkPixels,
     encodeCanvasesToA4PdfBlob,
     generateA4PdfBlob,
+    compactBranchRecordsForCloudQuota,
     mergeIncidentReportRecords,
     ingestIncidentReportsFromTechLocMap,
     pushBranchIncidentReportsShardToCloud,
@@ -4529,11 +5258,19 @@
     getStateSnapshot: () => ({
       mounted: state.mounted,
       editingReportId: state.editingReportId,
+      rememberSignature: state.rememberSignature,
       form: { ...state.form },
       photos: state.photos.map((p) => ({ ...p }))
     }),
     setFormFieldsForProgrammaticUse: (patch) => {
       state.form = normalizeFormPayload({ ...state.form, ...(patch || {}) });
+      if (patch && Object.prototype.hasOwnProperty.call(patch, 'signatureDataUrl')) {
+        sigPadBaseDataUrl = state.form.signatureDataUrl || '';
+        sigPadStrokes = [];
+        const canvas = root.document?.getElementById('peaIrSigCanvas');
+        if (canvas) paintNormalizedStrokesOnCanvas(canvas, sigPadBaseDataUrl, sigPadStrokes);
+        updateSignatureUiStatus();
+      }
       populateInputsFromState();
       renderLivePreview();
       scheduleDraftSave();
