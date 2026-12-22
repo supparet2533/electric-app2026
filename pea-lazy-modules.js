@@ -16,7 +16,7 @@ const SCADA_TIE_ADVISOR_URL = `scada-tie-advisor.js?${ASSET_VER}`;
 const SCADA_SAFETY_GUARD_URL = `scada-safety-guard.js?${ASSET_VER}`;
 const SCADA_KYT_GUARD_URL = `scada-kyt-guard.js?${ASSET_VER}`;
 const SCADA_OPS_SUITE_URL = `scada-ops-suite.js?${ASSET_VER}`;
-const INCIDENT_REPORT_SCRIPT_URL = 'incident-report.js?v=328';
+const INCIDENT_REPORT_SCRIPT_URL = 'incident-report.js?v=330';
 const PENDING_OPEN_PM_SESSION_KEY = 'elec_pm_pending_open_after_login_v1';
 const AUTO_ONLINE_GC_SESSION_KEY = 'pea_group_call_auto_online_v1';
 const LEGACY_AUTO_ONLINE_GC_SESSION_KEY = 'elec_pea_gc_auto_online_v1';

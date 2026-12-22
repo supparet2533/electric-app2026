@@ -791,15 +791,18 @@ const sanitizeKey =(v)=> String(v || '').replace(/[^\x21-\x7E]/g,'').trim();
 const grp = getActiveVoiceGroup();
 const adminAll = isAdminAllMode();
 const primaryKeyName = `${SHARED_GROUP_AI_KEY_PREFIX}${grp}`;
+const legacyKeyName = `elec_shared_group_ai_key_v1_${grp}`;
 try{
 const direct = sanitizeKey(localStorage.getItem(primaryKeyName)|| rawGet(primaryKeyName));
 if(direct)return direct;
-if(adminAll){
+const legacyDirect = sanitizeKey(localStorage.getItem(legacyKeyName)|| rawGet(legacyKeyName));
+if(legacyDirect)return legacyDirect;
 const globalChatKey = sanitizeKey(localStorage.getItem('gemini_api_key')|| rawGet('gemini_api_key'));
 if(globalChatKey)return globalChatKey;
+if(adminAll){
 for(let i = 0;i < localStorage.length;i++){
 const k = localStorage.key(i)|| '';
-if(k.startsWith(SHARED_GROUP_AI_KEY_PREFIX)){
+if(k.startsWith(SHARED_GROUP_AI_KEY_PREFIX)|| k.startsWith('elec_shared_group_ai_key_v1_')){
 const candidate = sanitizeKey(localStorage.getItem(k));
 if(candidate)return candidate;
 }
@@ -1944,15 +1947,21 @@ if(warnTxt)highlights.push(`แจ้งเตือน CA ค้างชำร
 }else if(classified.screenId === 'incident_report'){
 const irDate = readCleanTextSnippet(document,'#peaIrWorkDateInput',35);
 const irTime = readCleanTextSnippet(document,'#peaIrWorkTimeInput',35);
+const irPrompt = readCleanTextSnippet(document,'#peaIrNongPrPromptInput',75);
 const irCause = readCleanTextSnippet(document,'#peaIrCauseInput',80);
 const irLoc = readCleanTextSnippet(document,'#peaIrLocationInput',70);
 const irAct = readCleanTextSnippet(document,'#peaIrActionInput',80);
 const irRep = readCleanTextSnippet(document,'#peaIrReporterNameInput',45);
+const irResBox = readCleanTextSnippet(document,'#peaIrNongPrResultBox',90);
+const srcCount = window.PeaIncidentReport?.listBranchSourceJobs?.({limit:30})?.length || 0;
 if(irDate)highlights.push(`วันปฏิบัติงาน: ${irDate}${irTime?` (${irTime})`:''}`);
+if(irPrompt)highlights.push(`คำบอกที่พิมพ์ไว้: ${irPrompt}`);
 if(irCause)highlights.push(`ช่องสาเหตุ: ${irCause}`);
 if(irLoc)highlights.push(`ช่องสถานที่: ${irLoc}`);
 if(irAct)highlights.push(`ช่องการแก้ไข: ${irAct}`);
 if(irRep)highlights.push(`ผู้รายงาน: ${irRep}`);
+if(irResBox)highlights.push(`สถานะตรวจทานน้องพีอา: ${irResBox}`);
+highlights.push(`รายการใบงาน รับแจ้ง / TR/TL ที่พร้อมดึงลงตาราง: ${srcCount} รายการ`);
 }else if(classified.screenId === 'duty_roster_modal'){
 const mDoc = dutyRosterDoc || document;
 const hdrTxt = readCleanTextSnippet(mDoc,'#peaDutyRosterModalTitle',90);
@@ -2428,6 +2437,7 @@ const CODE_FILENAME_TO_THAI_SPEECH_MAP =[
 [/\boutage-map\.html\b/gi,'เว็บเรดาร์ตรวจสอบพื้นที่ดับไฟสำหรับประชาชน'],
 [/\bmeter-form\.html\b/gi,'แบบฟอร์มใบรายงานเหตุการณ์มิเตอร์ชำรุด'],
 [/\btx-load-form\.html\b/gi,'แบบฟอร์มวัดโหลดหม้อแปลงจำหน่าย'],
+[/\bincident-report\.js\b/gi,'ระบบใบรายงานเหตุการณ์แก้กระแสไฟฟ้าขัดข้องขนาด A4'],
 [/\bpea-live-voice(?:-loader)?\.js\b/gi,'ผู้ช่วย AI น้องพีอา เสียงพูดสดและแชร์หน้าจอ'],
 [/\bpea-ai-cartoon-scene\.js\b/gi,'การ์ตูนช่างไฟตัวจิ๋วและน้องพีอาบนกล่องแชท'],
 [/\bshared-core\.js\b/gi,'ระบบซิงค์คลาวด์หลายสาขาและค้นหาครอบจักรวาล'],
@@ -2507,12 +2517,12 @@ const PEA_VOICE_SYSTEM_KNOWLEDGE_8_CATEGORIES =[
 'หมวดที่ 4 หมวดความปลอดภัยหน้างานและมาตรฐานอุบัติเหตุเป็นศูนย์ Zero Accident: ประกอบด้วย (4.1) ระบบป้ายล็อกสวิตช์ห้ามสับ LOTO ติดป้ายล็อกอุปกรณ์พร้อมชื่อผู้ปฏิบัติงานและเหตุผล ป้องกันการเผลอสั่งสับไฟซ้ำขณะช่างกำลังซ่อมสาย (4.2) ระบบเฝ้าระวังผู้ใช้ไฟวิกฤตและเตือนไฟย้อนกลับ แจ้งเตือนจุดเสี่ยงไฟย้อนกลับจากโซลาร์รูฟท็อป โรงไฟฟ้าขนาดเล็ก VSPP หรือเครื่องปั่นไฟสำรอง Solar และ DG Backfeed รวมถึงแจ้งเตือนบ้านผู้ใช้ไฟวิกฤต เช่น โรงพยาบาล หรือผู้ป่วยใช้เครื่องช่วยหายใจที่อยู่ในโซนไฟดับก่อนสั่งปลดสวิตช์หรือวางแผนดับไฟ และ (4.3) เช็กลิสต์ความปลอดภัย 30 วินาที Digital KYT และ AI ตรวจชุด PPE ประเมินความเสี่ยงหน้างานก่อนเริ่มงาน 30 วินาที พร้อมถ่ายรูปให้ AI ตรวจหมวกนิรภัย ถุงมือกันไฟฟ้า เข็มขัดนิรภัย รองเท้านิรภัย และบันทึกประวัติความปลอดภัยอัตโนมัติ',
 'หมวดที่ 5 หมวดปฏิทินแผนงานบำรุงรักษา PM สรุปส่ง LINE และเรดาร์แจ้งดับไฟประชาชน: ประกอบด้วย (5.1) ปฏิทินแผนงานดับไฟบำรุงรักษา PM วางแผนล่วงหน้ารายวัน รายเดือน ตั้งรอบทำซ้ำ ผูกชุดวงจรและช่วงสวิตช์ไฟดับได้หลายวงจรทั้ง 22 เควี และ 115 เควี ติดตามสถานะเตรียมการดับไฟและแจ้งหน้างาน แยกเป็น ทำสวิชชิ่งดับไฟแล้วหรือรอทำสวิชชิ่งดับไฟ และแจ้งดับไฟหน้างานแล้วหรือรอแจ้งดับไฟหน้างาน พร้อมแจ้งเตือนล่วงหน้าทั้งป๊อปอัป เสียงเตือน และการแจ้งเตือนพุชแม้ปิดหน้าจอ (5.2) หน้าต่างสรุปแผนงานบำรุงรักษาส่ง LINE สรุปแผนรายวัน รายสัปดาห์ 7 วัน หรือทั้งเดือน โดยแสดงข้อมูล "สถานะเตรียมการดับไฟ / หน้างาน" ครบทุกรายการพร้อมยอดสรุปภาพรวม และคลิกสลับสถานะเตรียมงานจากหน้าสรุปได้ทันที (5.3) ระบบร่างประกาศแจ้งดับไฟอัตโนมัติ วาดเขตไฟดับได้ทั้งวงกลมรัศมีและหลายเหลี่ยม ดึงรายชื่อหมู่บ้านและสถานที่สำคัญอัตโนมัติ ตรวจเตือนแผนดับไฟซ้อนทับกัน และสร้างข้อความประกาศส่งไลน์หรือโพสต์เฟซบุ๊ก และ (5.4) เว็บเรดาร์ตรวจสอบพื้นที่ดับไฟสำหรับประชาชนและหน้าต่างอัปเดตสถานะหน้างานสด ให้ประชาชนเช็กพิกัด GPS บ้านตนเองได้โดยไม่ต้องล็อกอิน และเจ้าหน้าที่กดอัปเดตสถานะสด เช่น กำลังปฏิบัติงาน ขยายเวลาด้วยปุ่มลัด +30 หรือ +60 นาที หรือจ่ายไฟคืนก่อนกำหนดขึ้นเรดาร์ได้ทันที',
 'หมวดที่ 6 หมวดสื่อสารทีมงานและผู้ช่วย AI น้องพีอาเสียงสด: ประกอบด้วย (6.1) ระบบโทรกลุ่มออนไลน์ประจำสาขา ห้องสนทนาเสียงสดพูดสวนกันได้สองทางแบบ Full-Duplex แยกห้องตามสาขา เข้ารหัสเสียงปลอดภัยระดับสูง AES-256-GCM ประสานงานระหว่างศูนย์สั่งการกับทีมช่างสนามได้ทันทีบนหน้าเว็บ (6.2) ผู้ช่วย AI น้องพีอา เสียงพูดสดและแชร์หน้าจอสด สั่งงานและถามตอบภาษาไทยเรียลไทม์ พูดแทรกได้ จำบทสนทนาต่อเนื่อง ป้องกันจอดับขณะคุย ซิงค์บรรยายตามหน้าจอที่คลิกเปิดอัตโนมัติ เปิดแชร์จอสดให้ AI มองเห็นผังสกาด้าและช่องฟอร์มจริงเพื่ออ่านวิเคราะห์หรือสั่งเปิดหน้าต่างและกรอกข้อมูลแทนครบทุกหมวดตามสิทธิ์ พร้อมโหมดพรีเซนต์สาธิตอัตโนมัติ และ (6.3) ระบบพิมพ์ด้วยเสียงภาษาไทย Voice Input ในช่องกรอกใบงานและแผน PM',
-'หมวดที่ 7 หมวดเอกสารราชการ งานมิเตอร์ และวิเคราะห์โหลดหม้อแปลง: ประกอบด้วย (7.1) แบบฟอร์มใบรายงานเหตุการณ์สับเปลี่ยนมิเตอร์ชำรุด ดึงข้อมูลจากใบงานรับแจ้งไฟดับ มีกล้องสแกนบาร์โค้ดและคิวอาร์โค้ดรหัสมิเตอร์ ลงลายเซ็นอิเล็กทรอนิกส์ 4 ช่อง แนบรูปถ่าย และส่งออกเอกสาร PDF ขนาด A4 มาตรฐานราชการ และ (7.2) แบบฟอร์มวัดโหลดหม้อแปลงจำหน่าย รองรับหม้อแปลงทั้ง 3 เฟส และ 1 เฟส สแกนบาร์โค้ดรหัสหม้อแปลง ค้นหาผูกหมุดหม้อแปลงจากผังสกาด้า คำนวณเปอร์เซ็นต์โหลดรวมเทียบเกณฑ์ 80 เปอร์เซ็นต์ และความไม่สมดุลของเฟส Unbalance แจ้งเตือนหม้อแปลงโหลดเกินหรือเฟสไม่สมดุลอัตโนมัติ พร้อมปุ่มส่งสร้างแผนงานบำรุงรักษา PM เพื่อแก้โหลดเกินหรือสลับเฟสบาลานซ์โหลดได้ในคลิกเดียว และส่งออกรายงาน PDF',
+'หมวดที่ 7 หมวดเอกสารราชการ ใบรายงานเหตุการณ์ A4 งานมิเตอร์ และวิเคราะห์โหลดหม้อแปลง: ประกอบด้วย (7.1) แท็บ 5 ใบรายงานเหตุการณ์แก้กระแสไฟฟ้าขัดข้อง บันทึกข้อความราชการ กฟภ. ขนาด A4 ให้น้องพีอาช่วยร่างและตรวจทานข้อความราชการลงตาราง 3 ช่อง (สาเหตุ สถานที่เกิดเหตุ การแก้ไข) ตามคำบอก หรือดึงข้อมูลจากรายการ รับแจ้ง และ TR/TL มาลงตารางตามสั่ง แนบรูปถ่าย ลงลายเซ็นอิเล็กทรอนิกส์สีน้ำเงิน และส่งออก PDF ขนาด A4 หรือคัดลอกส่งไลน์ (7.2) แบบฟอร์มใบรายงานเหตุการณ์สับเปลี่ยนมิเตอร์ชำรุด ดึงข้อมูลจากใบงานรับแจ้งไฟดับ มีกล้องสแกนบาร์โค้ดและคิวอาร์โค้ดรหัสมิเตอร์ ลงลายเซ็นอิเล็กทรอนิกส์ 4 ช่อง แนบรูปถ่าย และส่งออกเอกสาร PDF ขนาด A4 มาตรฐานราชการ และ (7.3) แบบฟอร์มวัดโหลดหม้อแปลงจำหน่าย รองรับหม้อแปลงทั้ง 3 เฟส และ 1 เฟส สแกนบาร์โค้ดรหัสหม้อแปลง ค้นหาผูกหมุดหม้อแปลงจากผังสกาด้า คำนวณเปอร์เซ็นต์โหลดรวมเทียบเกณฑ์ 80 เปอร์เซ็นต์ และความไม่สมดุลของเฟส Unbalance แจ้งเตือนหม้อแปลงโหลดเกินหรือเฟสไม่สมดุลอัตโนมัติ พร้อมปุ่มส่งสร้างแผนงานบำรุงรักษา PM เพื่อแก้โหลดเกินหรือสลับเฟสบาลานซ์โหลดได้ในคลิกเดียว และส่งออกรายงาน PDF',
 'หมวดที่ 8 หมวดคลาวด์หลายสาขา 40 กฟส. ซิงค์โค้ดหลังบ้าน ความปลอดภัยองค์กร และออฟไลน์ PWA: ประกอบด้วย (8.1) สถาปัตยกรรมคลาวด์หลายโหนดรองรับสูงสุด 40 การไฟฟ้าสาขา แยกโหนดหลักและโหนดสาขาพร้อมระบบจัดสมดุลแบ่งโหนดอัตโนมัติ และแถบเตือนโควตาชีตใกล้เต็ม (8.2) ศูนย์ตรวจสอบและซิงค์โค้ดหลังบ้านอัตโนมัติสำหรับผู้ดูแลระบบ เชื่อมต่อบัญชี Google เพื่อตรวจความสมบูรณ์ของโค้ดหลังบ้านและอัปเดตไฟล์กำหนดสิทธิ์ระบบครบทั้ง 4 สิทธิ์ขึ้นโหนดปลายทางโดยตรงจากหน้าเว็บ พร้อมระบบสำรองข้อมูลรายสัปดาห์ลง Google Drive อัตโนมัติ (8.3) ศูนย์ความปลอดภัยระดับองค์กร เข้ารหัสรหัสผ่านบัญชีผู้ใช้ด้วย SHA-256 อัตโนมัติ บันทึกประวัติการใช้งานสำคัญ Audit Trail ส่งออก CSV ได้ ตั้งรหัสผ่านล็อกการส่งออกไฟล์ข้อมูล และตั้งค่าเซิร์ฟเวอร์ Private MQTT ส่วนตัวระดับองค์กรหรือรายสาขา และ (8.4) ระบบติดตั้งแอป PWA ทำงานออฟไลน์ความจุสูงพร้อมคิวซิงค์อัตโนมัติเมื่อสัญญาณกลับมา และระบบสิทธิ์ผู้ใช้งาน 4 ระดับ ได้แก่ ผู้ดูแลระบบสูงสุด Admin เจ้าหน้าที่ศูนย์สั่งการประจำสาขา User ช่างเทคนิคภาคสนาม Tech และผู้สำรวจดูข้อมูลอย่างเดียว Viewer'
 ].join('\n');
 const PEA_VOICE_ALL_FUNCTIONS_DIRECTORY =[
 'คู่มือการสั่งเปิดและใช้งานฟังก์ชันสำคัญทั้งหมดที่น้องพีอารู้จักและพาเปิดดูได้ทันทีด้วย navigateAppScreen:',
-'- งานศูนย์สั่งการ: แท็บ 1 TR/TL เลือกวงจรจาก CB/RC ต้นทาง (fault_form), แท็บ 2 รับแจ้งไฟดับ/เช็ก CA 12 หลัก (outage_form), ตารางเวรอัจฉริยะและ AI อ่านไฟล์เวร (duty_roster), แท็บ 3 คำนวณฟิวส์ 22kV (fuse_calc), แท็บ 4 สถิติกราฟ (dashboard_stats), สร้างภาพอินโฟกราฟิกผู้บริหาร (executive_infographic), คลังประวัติใบงาน (history_logs), ตัดยอดเก็บถาวรเอ็กเซลรายเดือน (monthly_reset — เฉพาะแอดมินและผู้ใช้งานทั่วไป ซ่อนจากรหัสช่าง)',
+'- งานศูนย์สั่งการ: แท็บ 1 TR/TL เลือกวงจรจาก CB/RC ต้นทาง (fault_form), แท็บ 2 รับแจ้งไฟดับ/เช็ก CA 12 หลัก (outage_form), ตารางเวรอัจฉริยะและ AI อ่านไฟล์เวร (duty_roster), แท็บ 3 คำนวณฟิวส์ 22kV (fuse_calc), แท็บ 4 สถิติกราฟ (dashboard_stats), สร้างภาพอินโฟกราฟิกผู้บริหาร (executive_infographic), แท็บ 5 ใบรายงานเหตุการณ์ A4 ร่างและตรวจทานข้อความราชการตามคำบอกหรือดึงรายการ รับแจ้ง/TR/TL (incident_report และ commandManageIncidentReportTab5), คลังประวัติใบงาน (history_logs), ตัดยอดเก็บถาวรเอ็กเซลรายเดือน (monthly_reset — เฉพาะแอดมินและผู้ใช้งานทั่วไป ซ่อนจากรหัสช่าง)',
 '- งานช่างภาคสนามและผังสกาด้า: กระดานใบงานช่างและนำทาง GPS (tech_dispatch), ผังสายส่งสกาด้าและตัวกรองเฟส A/B/C (scada_map), บันทึกจุดเสี่ยงลาดตระเวนสาย/Thermo Scan และรวบแปลงเป็นแผน PM (line_patrol), ตรวจสอบวิศวกรรมความต่อเนื่องเฟสสายไฟและลำดับฟิวส์แม่-ลูก (scada_eng_audit), สรุปส่งมอบงานกะ Shift Handover (shift_handover), คลังพัสดุสนาม กฟภ. และสรุปยอดเบิกใช้ (tech_materials), เฝ้าระวังผู้ใช้ไฟวิกฤตและไฟย้อนกลับ Solar/DG (grid_safety), เช็กลิสต์ความปลอดภัย KYT 30 วินาทีและ AI ตรวจชุด PPE (kyt_guard)',
 '- งานแผนบำรุงรักษา PM เอกสาร และเครื่องมือช่วยงาน: ปฏิทินแผนงาน PM (pm_calendar), สรุปแผนงานบำรุงรักษาส่ง LINE พร้อมสถานะเตรียมการดับไฟ/หน้างาน (pm_line_summary), เรดาร์ตรวจสอบพื้นที่ดับไฟสำหรับประชาชน (public_outage_radar), ใบสับเปลี่ยนมิเตอร์ชำรุดพร้อมสแกนบาร์โค้ด (meter_form), วัดโหลดหม้อแปลง 1 เฟส/3 เฟสและส่งสร้างแผน PM แก้โหลดเกิน (tx_load_form), ห้องโทรกลุ่มออนไลน์ประจำสาขา (group_call), ช่องค้นหาครอบจักรวาล Omnibox (global_omnibox), ดาวน์โหลดแผนที่ออฟไลน์ล่วงหน้า (offline_map_precache), โหมดล่ามแปลภาษาสด 2 ทาง 10 ภาษาพร้อมซับไตเติลเรียลไทม์ (switchToLiveInterpreterMode)',
 '- งานบริหารระบบเฉพาะแอดมิน: จัดการบัญชีผู้ใช้และจัดสมดุลโหนด 40 กฟส. (user_manage), ศูนย์ตรวจสอบและซิงค์โค้ดหลังบ้านพร้อมอัปเดตสิทธิ์ระบบอัตโนมัติ (apps_script_sync), ศูนย์ความปลอดภัยองค์กร ประวัติ Audit Trail สำรองข้อมูล Google Drive และตั้งค่า Private MQTT (enterprise_security)'
@@ -6675,7 +6685,7 @@ activeRoot !== document.body &&
 !String(activeRoot.id || '').startsWith('tab')
 );
 const visibleAlerts =[];
-['#caOverdueBanner','#peaQuotaWarningBanner','#techShiftHandoverBanner','#scadaFormLiveAlertBox','#pmZoneConflictAlertBox','#pmMapZoneConflictBanner','#scadaFaultResultBox','#scadaTieAdvisorResultBox','#swUpdateReadyBar'].forEach(sel =>{
+['#caOverdueBanner','#peaQuotaWarningBanner','#techShiftHandoverBanner','#scadaFormLiveAlertBox','#pmZoneConflictAlertBox','#pmMapZoneConflictBanner','#scadaFaultResultBox','#scadaTieAdvisorResultBox','#swUpdateReadyBar','#peaIrNongPrResultBox'].forEach(sel =>{
 const el = inspectDoc.querySelector(sel)|| document.querySelector(sel);
 if(el && isDomElementVisibleNow(el)){
 const txt = String(el.textContent || '').replace(/\s+/g,' ').trim().slice(0,220);
@@ -6755,6 +6765,8 @@ const cardSelectors =[
 '#peaAuditTrailTableBody > tr',
 '#historyListFault > div',
 '#historyListOutage > div',
+'#peaIrSourceJobsList > .pea-ir-src-item',
+'#peaIrHistoryList > div',
 '#result-box-fuse',
 '#scadaFaultResultBox > div',
 '#scadaTieAdvisorResultBox > div'
@@ -7500,23 +7512,23 @@ error:'ไม่พบรายการ รับแจ้ง หรือ TR/T
 availableCount:pool.length
 };
 }
-const preferEngine = args.useServerAi?'ai':'local';
-const res = await ir.assistWithNongPr?.({
+const shouldTryAi = args.useServerAi !== false &&(Boolean(args.useServerAi)|| Boolean(getGroupApiKey()));
+let res = await ir.assistWithNongPr?.({
 mode:'pull_and_draft',
 dictationText:args.dictationText || '',
 sourceJobUids:matched.map(m => m.uid),
 mergePulled:Boolean(args.merge),
-preferEngine
+preferEngine:shouldTryAi?'ai':'local',
+silentOnError:shouldTryAi
 });
-if(res && !res.ok && args.useServerAi){
-const fb = await ir.assistWithNongPr?.({
+if((!res || !res.ok)&& shouldTryAi){
+res = await ir.assistWithNongPr?.({
 mode:'pull_and_draft',
 dictationText:args.dictationText || '',
 sourceJobUids:matched.map(m => m.uid),
 mergePulled:Boolean(args.merge),
 preferEngine:'local'
 });
-return Object.assign({},fb,{pulledLabels:matched.map(m => m.sourceLabel)});
 }
 return Object.assign({},res ||{ok:true},{
 action:'pull_from_job',
@@ -7536,13 +7548,15 @@ ir.setFormFieldsForProgrammaticUse?.(explicitPatch);
 }
 const dictation = String(args.dictationText || '').trim();
 const mode = dictation?'draft_from_dictation':'proofread_official';
+const shouldTryAi = args.useServerAi !== false &&(Boolean(args.useServerAi)|| Boolean(getGroupApiKey()));
 let res = await ir.assistWithNongPr?.({
 mode,
 dictationText:dictation,
 mergePulled:Boolean(args.merge),
-preferEngine:args.useServerAi?'ai':'local'
+preferEngine:shouldTryAi?'ai':'local',
+silentOnError:shouldTryAi
 });
-if(res && !res.ok && args.useServerAi){
+if((!res || !res.ok)&& shouldTryAi){
 res = await ir.assistWithNongPr?.({
 mode,
 dictationText:dictation,

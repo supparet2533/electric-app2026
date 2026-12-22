@@ -17,6 +17,17 @@
   const MEDIA_IDB_NAME = 'pea_incident_reports_media_v1';
   const MEDIA_IDB_STORE = 'report_photos';
   const DRAFT_MEDIA_ID = '__active_draft__';
+  const SHARED_GROUP_AI_KEY_PREFIX = 'elec_pm_ai_vision_key_v1__';
+  const LEGACY_SHARED_GROUP_AI_KEY_PREFIX = 'elec_shared_group_ai_key_v1_';
+  const STATIC_HOST_NONG_PR_AI_MODELS = [
+    'gemini-helium',
+    'gemini-4-hydrogen',
+    'gemini-3.5-flash-lite',
+    'gemini-3.8-flash',
+    'gemini-3.1-flash-lite'
+  ];
+  const resolvedNongPrModelsByKeyCache = new Map();
+  const unsupportedNongPrModels = new Set();
 
   const FALLBACK_CLOUD_API_URL =
     (root && root.PEA_FALLBACK_CLOUD_API_URL) ||
@@ -5543,6 +5554,259 @@
     return { ok: true, job, fields: { ...state.form }, missingWarnings };
   }
 
+  function resolveSharedBranchAiKeyFromMap(entriesMap, activeBranch) {
+    const sanitizeKey = (v) => {
+      const cleaned = String(v || '').replace(/[^\x21-\x7E]/g, '').trim();
+      return cleaned.length >= 20 && cleaned.length <= 210 ? cleaned : '';
+    };
+    const store = entriesMap && typeof entriesMap === 'object' ? entriesMap : {};
+    const branch = String(activeBranch || 'กฟส.บึง').trim();
+    const isAdminAll = !branch || branch === '__ADMIN_ALL__' || branch === '__ALL__' || branch.toUpperCase() === 'ALL';
+    if (!isAdminAll) {
+      const directKey = sanitizeKey(store[`${SHARED_GROUP_AI_KEY_PREFIX}${branch}`]);
+      if (directKey) return directKey;
+      const legacyDirectKey = sanitizeKey(store[`${LEGACY_SHARED_GROUP_AI_KEY_PREFIX}${branch}`]);
+      if (legacyDirectKey) return legacyDirectKey;
+    }
+    const globalVoiceKey = sanitizeKey(store.gemini_api_key);
+    if (globalVoiceKey) return globalVoiceKey;
+    for (const [k, v] of Object.entries(store)) {
+      if (String(k).startsWith(SHARED_GROUP_AI_KEY_PREFIX)) {
+        const candidate = sanitizeKey(v);
+        if (candidate) return candidate;
+      }
+    }
+    for (const [k, v] of Object.entries(store)) {
+      if (String(k).startsWith(LEGACY_SHARED_GROUP_AI_KEY_PREFIX)) {
+        const candidate = sanitizeKey(v);
+        if (candidate) return candidate;
+      }
+    }
+    return '';
+  }
+
+  function getSharedBranchAiKey(branchOpt) {
+    try {
+      const branch = normalizeOfficeBranchName(branchOpt) || getActiveOfficeBranch();
+      const entries = {};
+      entries[`${SHARED_GROUP_AI_KEY_PREFIX}${branch}`] = rawStorageGet(`${SHARED_GROUP_AI_KEY_PREFIX}${branch}`);
+      entries[`${LEGACY_SHARED_GROUP_AI_KEY_PREFIX}${branch}`] = rawStorageGet(`${LEGACY_SHARED_GROUP_AI_KEY_PREFIX}${branch}`);
+      entries.gemini_api_key = rawStorageGet('gemini_api_key');
+      const ls = root.localStorage;
+      if (ls && typeof ls.length === 'number' && typeof ls.key === 'function') {
+        for (let i = 0; i < ls.length; i++) {
+          const k = ls.key(i);
+          if (k && (k.startsWith(SHARED_GROUP_AI_KEY_PREFIX) || k.startsWith(LEGACY_SHARED_GROUP_AI_KEY_PREFIX))) {
+            entries[k] = rawStorageGet(k);
+          }
+        }
+      }
+      return resolveSharedBranchAiKeyFromMap(entries, branch);
+    } catch (_e) {
+      return '';
+    }
+  }
+
+  const NONG_PR_STATIC_SYSTEM_INSTRUCTION = [
+    'คุณคือ "น้องพีอา (น้อง PR)" ผู้ช่วยร่างและตรวจทานบันทึกข้อความราชการของการไฟฟ้าส่วนภูมิภาค (กฟภ. / PEA) ประจำแบบฟอร์ม "ใบรายงานเหตุการณ์แก้กระแสไฟฟ้าขัดข้อง" ขนาด A4',
+    'หน้าที่ของคุณคือแปลงคำบอกเล่าภาษาพูด ข้อมูลดิบจากหน้างาน หรือข้อมูลจากรายการใบงาน "รับแจ้ง" และ "TR/TL" ให้เป็นข้อความภาษาราชการ กฟภ. ที่ถูกต้อง กระชับ สุภาพ เป็นทางการ เพื่อบรรจุลงตาราง 3 ช่อง (สาเหตุ, สถานที่เกิดเหตุ, การแก้ไข) และช่องวันที่/เวลาปฏิบัติงาน',
+    'หลักเกณฑ์ภาษาราชการ กฟภ. ที่ต้องยึดถืออย่างเคร่งครัด:',
+    '1. ช่องสาเหตุ (causeText): ขึ้นต้นด้วย "เนื่องจากวันที่ <วัน เดือนย่อ พ.ศ.>\\nเวลาประมาณ <XX.XX> น.\\n..." ปรับคำพูดทั่วไปเป็นภาษาราชการ เช่น "ไฟดับ" -> "กระแสไฟฟ้าขัดข้อง", "หม้อแปลงพัง/ระเบิด" -> "หม้อแปลงไฟฟ้าชำรุดไม่สามารถจ่ายกระแสไฟฟ้าได้", "ฟิวส์ขาด" -> "ฟิวส์แรงสูงขาด", "กิ่งไม้พาดสาย" -> "กิ่งไม้แตะพาดแนวสายจำหน่ายแรงสูง", "เบรกเกอร์ตัด" -> "อุปกรณ์ป้องกันทำงานตัดวงจร"',
+    '2. ช่องสถานที่เกิดเหตุ (locationText): ขึ้นต้นด้วย "บริเวณ ..." ระบุสถานที่ หมู่บ้าน ซอย ถนน ตำบล ให้เรียบร้อย หากมีพิกัด GPS ให้แยกหรือต่อด้วย "พิกัด <lat>, <lon>" ให้ชัดเจน',
+    '3. ช่องการแก้ไข (actionText): บรรทัดแรกขึ้นต้นด้วยคำว่า "ดำเนินการ" บรรทัดถัดไปขึ้นต้นด้วยเครื่องหมายขีด "-" แยกเป็นข้อตามลำดับปฏิบัติงานจริง เช่น "-ตรวจสอบและปลดสวิตช์ตัดตอน...", "-สับเปลี่ยนหม้อแปลงไฟฟ้า/ฟิวส์แรงสูง...", "-จ่ายกระแสไฟฟ้าคืนเข้าสู่ระบบเวลา <XX.XX> น." และหากมีเลขใบงานให้ระบุบรรทัดสุดท้ายว่า "เลขใบงาน <เลขใบงาน>"',
+    '4. ห้ามสมมติหรือแต่งรหัสทรัพย์สิน PEA, ขนาด kVA, พิกัด GPS, เวลา, เลขใบงาน หรือชื่อบุคคลที่ไม่ได้ปรากฏในคำบอกหรือข้อมูลใบงานต้นทางเด็ดขาด หากข้อมูลสำคัญขาดหาย ให้คงเฉพาะข้อเท็จจริงที่มีและแจ้งเตือนใน missingWarnings',
+    '5. ในโหมดตรวจทาน (proofread_official) ให้เกลาสำนวน สะกดคำ เว้นวรรค รูปแบบเวลา (เช่น 19.55 น.) และจัดบรรทัดให้ถูกต้องตามระเบียบงานสารบรรณ กฟภ. โดยรักษาข้อเท็จจริงเดิมครบ 100% พร้อมสรุปสิ่งที่ปรับแก้ใน reviewNotes'
+  ].join('\n');
+
+  const NONG_PR_STATIC_RESPONSE_SCHEMA = {
+    type: 'OBJECT',
+    properties: {
+      replyText: { type: 'STRING' },
+      docDate: { type: 'STRING' },
+      workDate: { type: 'STRING' },
+      workTimeRange: { type: 'STRING' },
+      subjectText: { type: 'STRING' },
+      causeText: { type: 'STRING' },
+      locationText: { type: 'STRING' },
+      actionText: { type: 'STRING' },
+      reporterName: { type: 'STRING' },
+      reviewNotes: { type: 'ARRAY', items: { type: 'STRING' } },
+      missingWarnings: { type: 'ARRAY', items: { type: 'STRING' } }
+    },
+    required: ['replyText', 'causeText', 'locationText', 'actionText', 'reviewNotes', 'missingWarnings']
+  };
+
+  async function resolveAvailableNongPrStaticModels(apiKey) {
+    const keyTag = String(apiKey || '').slice(-10);
+    const filterUnsupported = (list) => list.filter((m) => !unsupportedNongPrModels.has(`${keyTag}:${m}`));
+    if (resolvedNongPrModelsByKeyCache.has(keyTag)) {
+      const cached = filterUnsupported(resolvedNongPrModelsByKeyCache.get(keyTag));
+      if (cached.length > 0) return cached;
+    }
+    try {
+      const res = await irFetchWithTimeout(
+        'https://generativelanguage.googleapis.com/v1beta/models?pageSize=100',
+        { headers: { 'x-goog-api-key': apiKey } },
+        5000
+      );
+      const data = res ? await res.json().catch(() => null) : null;
+      if (res && (res.status === 400 || res.status === 401 || res.status === 403)) {
+        const errMsg = String(data?.error?.message || '');
+        if (
+          res.status === 401 ||
+          /API_KEY_INVALID|API key not valid|key expired|UNAUTHENTICATED|PERMISSION_DENIED|API_KEY_HTTP_REFERRER_BLOCKED|Requests from referer/i.test(errMsg)
+        ) {
+          throw new Error('คีย์ AI ประจำสาขาไม่ถูกต้อง ถูกจำกัดสิทธิ์โดเมน หรือหมดอายุ กรุณาตรวจสอบคีย์ในผู้ช่วยเสียงสด/แผนงาน PM');
+        }
+      }
+      if (res && res.ok && Array.isArray(data?.models)) {
+        const candidates = [];
+        data.models.forEach((m) => {
+          if (!Array.isArray(m?.supportedGenerationMethods) || !m.supportedGenerationMethods.includes('generateContent')) return;
+          const id = String(m.name || '').replace(/^models\//, '').trim();
+          const lowerId = id.toLowerCase();
+          if (/^gemini-helium(-preview)?$/i.test(id)) {
+            candidates.push({ id, score: lowerId.endsWith('-preview') ? 1530 : 1560 });
+            return;
+          }
+          if (/^gemini-4-hydrogen(-preview)?$/i.test(id)) {
+            candidates.push({ id, score: lowerId.endsWith('-preview') ? 1480 : 1500 });
+            return;
+          }
+          const flashMatch = id.match(/^gemini-(\d+(?:\.\d+)?)-flash(-lite)?(-preview)?$/i);
+          if (flashMatch) {
+            const ver = parseFloat(flashMatch[1]);
+            if (isNaN(ver) || ver < 3 || lowerId === 'gemini-3.5-flash') return;
+            const isLite = Boolean(flashMatch[2]);
+            const isPreview = Boolean(flashMatch[3]);
+            const fastLiteBonus = lowerId === 'gemini-3.5-flash-lite' ? 35 : 0;
+            candidates.push({
+              id,
+              score: 1000 + ver * 100 + (isPreview ? -40 : 20) + (isLite ? 10 : 15) + fastLiteBonus
+            });
+            return;
+          }
+          if (/^gemini-4-(?:neon|argon|carbon)$/i.test(id)) {
+            candidates.push({ id, score: 1180 });
+          }
+        });
+        candidates.sort((a, b) => b.score - a.score);
+        const ordered = candidates.map((c) => c.id);
+        if (ordered.length > 0) {
+          resolvedNongPrModelsByKeyCache.set(keyTag, ordered);
+          const validOrdered = filterUnsupported(ordered);
+          if (validOrdered.length > 0) return validOrdered;
+        }
+      }
+    } catch (err) {
+      if (/คีย์ AI ประจำสาขาไม่ถูกต้อง/.test(String(err?.message || ''))) throw err;
+    }
+    const fallback = filterUnsupported(STATIC_HOST_NONG_PR_AI_MODELS);
+    return fallback.length > 0 ? fallback : STATIC_HOST_NONG_PR_AI_MODELS;
+  }
+
+  async function runStaticHostNongPrIncidentAiFallback(reqPayload, apiKey) {
+    const keyTag = String(apiKey || '').slice(-10);
+    const candidateModels = await resolveAvailableNongPrStaticModels(apiKey);
+    const userPromptPayload = JSON.stringify(
+      {
+        mode: reqPayload.mode,
+        officeBranch: reqPayload.officeBranch || 'กฟภ.',
+        dictationOrInstruction: reqPayload.dictationText || '',
+        selectedSourceJobs: Array.isArray(reqPayload.selectedJobs) ? reqPayload.selectedJobs.slice(0, 8) : [],
+        existingFormFields: reqPayload.currentForm || {}
+      },
+      null,
+      2
+    );
+    const userText =
+      `โหมดคำสั่ง: ${reqPayload.mode}\n` +
+      'โปรดร่างและตรวจทานข้อความราชการ กฟภ. ลงตาราง A4 จากข้อมูล JSON ต่อไปนี้ แล้วส่งกลับเป็น JSON ตาม schema เท่านั้น:\n' +
+      userPromptPayload;
+
+    let lastErr = null;
+    for (const modelId of candidateModels) {
+      const baseGenCfg = {
+        responseMimeType: 'application/json',
+        responseSchema: NONG_PR_STATIC_RESPONSE_SCHEMA
+      };
+      const lowThinkingCfg = Object.assign({}, baseGenCfg, {
+        thinkingConfig: { thinkingLevel: 'LOW' }
+      });
+      for (const genCfg of [lowThinkingCfg, baseGenCfg]) {
+        try {
+          const resp = await irFetchWithTimeout(
+            `https://generativelanguage.googleapis.com/v1beta/models/${modelId}:generateContent`,
+            {
+              method: 'POST',
+              headers: {
+                'Content-Type': 'application/json',
+                'x-goog-api-key': apiKey
+              },
+              body: JSON.stringify({
+                systemInstruction: { parts: [{ text: NONG_PR_STATIC_SYSTEM_INSTRUCTION }] },
+                contents: [{ parts: [{ text: userText }] }],
+                generationConfig: genCfg
+              })
+            },
+            28000
+          );
+          const data = resp ? await resp.json().catch(() => null) : null;
+          if (resp && resp.ok && data) {
+            const parts = data?.candidates?.[0]?.content?.parts || [];
+            const rawJson = parts
+              .filter((pt) => !pt?.thought && typeof pt?.text === 'string')
+              .map((pt) => pt.text)
+              .join('\n')
+              .replace(/^```(?:json)?\s*/i, '')
+              .replace(/\s*```$/i, '')
+              .trim();
+            if (rawJson) {
+              const parsed = JSON.parse(rawJson);
+              return {
+                ok: true,
+                source: modelId,
+                replyText: String(parsed.replyText || 'น้องพีอาร่างและตรวจทานข้อความราชการลงตาราง A4 ให้เรียบร้อยแล้วค่ะ').trim(),
+                fields: {
+                  docDate: String(parsed.docDate || '').trim(),
+                  workDate: String(parsed.workDate || '').trim(),
+                  workTimeRange: String(parsed.workTimeRange || '').trim(),
+                  subjectText: String(parsed.subjectText || '').trim(),
+                  causeText: String(parsed.causeText || '').trim(),
+                  locationText: String(parsed.locationText || '').trim(),
+                  actionText: String(parsed.actionText || '').trim(),
+                  reporterName: String(parsed.reporterName || '').trim()
+                },
+                reviewNotes: Array.isArray(parsed.reviewNotes) ? parsed.reviewNotes.filter(Boolean) : [],
+                missingWarnings: Array.isArray(parsed.missingWarnings) ? parsed.missingWarnings.filter(Boolean) : []
+              };
+            }
+          }
+          const errMsg = String(data?.error?.message || `HTTP ${resp ? resp.status : 'ERR'}`);
+          if (
+            (resp && resp.status === 401) ||
+            /API_KEY_INVALID|API key not valid|key expired|UNAUTHENTICATED|API_KEY_HTTP_REFERRER_BLOCKED|Requests from referer/i.test(errMsg)
+          ) {
+            throw new Error('คีย์ AI ประจำสาขาไม่ถูกต้อง ถูกจำกัดสิทธิ์โดเมน หรือหมดอายุ กรุณาตรวจสอบคีย์ในผู้ช่วยเสียงสด/แผนงาน PM');
+          }
+          if ((resp && resp.status === 404) || /not found|is not supported for generateContent/i.test(errMsg)) {
+            unsupportedNongPrModels.add(`${keyTag}:${modelId}`);
+            lastErr = new Error(errMsg);
+            break;
+          }
+          if (resp && resp.status === 400 && genCfg === lowThinkingCfg) continue;
+          lastErr = new Error(errMsg);
+          break;
+        } catch (e) {
+          if (/คีย์ AI ประจำสาขาไม่ถูกต้อง/.test(String(e?.message || ''))) throw e;
+          lastErr = e;
+          break;
+        }
+      }
+    }
+    throw lastErr || new Error('ไม่สามารถเชื่อมต่อบริการ AI ประจำสาขาได้ในขณะนี้');
+  }
+
   async function assistWithNongPr(options = {}) {
     if (state.nongPrBusy) return null;
     syncFormStateFromInputs();
@@ -5556,6 +5820,7 @@
     ).trim();
     const preferEngine = String(options.preferEngine || 'local').toLowerCase() === 'ai' ? 'ai' : 'local';
     const mergePulled = Boolean(options.mergePulled);
+    const silentOnError = Boolean(options.silentOnError);
 
     const pool = listBranchSourceJobs({ includeAllBranches: true, limit: 200 });
     let selectedJobs = [];
@@ -5586,9 +5851,11 @@
         errorText: 'กรุณาพูดหรือพิมพ์คำบอกในช่องด้านบน หรือเลือกรายการ รับแจ้ง / TR/TL หรือกรอกข้อความในตารางก่อนให้น้องพีอาช่วยตรวจทานค่ะ',
         canFallbackLocal: false
       };
-      state.nongPrLastResult = emptyErr;
-      renderNongPrAssistantFeedback();
-      notify('⚠️ กรุณาพิมพ์/พูดคำบอก หรือเลือกรายการใบงานก่อนค่ะ');
+      if (!silentOnError) {
+        state.nongPrLastResult = emptyErr;
+        renderNongPrAssistantFeedback();
+        notify('⚠️ กรุณาพิมพ์/พูดคำบอก หรือเลือกรายการใบงานก่อนค่ะ');
+      }
       return emptyErr;
     }
 
@@ -5610,7 +5877,7 @@
       return localRes;
     }
 
-    // AI Engine via server-side POST /api/nong-pr/incident-assist (gemini-helium)
+    // AI Engine via server-side POST /api/nong-pr/incident-assist (with shared branch AI key header & static-host fallback)
     state.nongPrBusy = true;
     renderNongPrAssistantFeedback();
     try {
@@ -5618,44 +5885,81 @@
       if (selectedJobs.length > 0 && mergePulled) {
         baseForAi = convertSourceJobsToOfficialMemoFields(selectedJobs, baseForAi, { mergeWithExisting: true });
       }
-      const res = await irFetchWithTimeout(
-        './api/nong-pr/incident-assist',
-        {
-          method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({
-            mode,
-            dictationText,
-            officeBranch: getActiveOfficeBranch(),
-            currentForm: baseForAi,
-            selectedJobs
-          })
-        },
-        28000
-      );
-      const data = res ? await res.json().catch(() => null) : null;
-      if (!res || !res.ok || !data || data.ok !== true) {
-        const errMsg =
-          (data && data.error) ||
-          (res && res.status === 404
-            ? 'เซิร์ฟเวอร์ปัจจุบันไม่เปิดเส้นทาง /api/nong-pr/incident-assist (เช่น โหมดไฟล์สถิต) สามารถกดปุ่มจัดภาษาราชการมาตรฐาน กฟภ. ด้านล่างแทนได้ทันที'
-            : 'ไม่สามารถเชื่อมต่อบริการ AI บนเซิร์ฟเวอร์ได้ในขณะนี้');
-        const failOut = {
-          ok: false,
-          code: (data && data.code) || 'AI_REQUEST_FAILED',
-          errorText: errMsg,
-          canFallbackLocal: true,
-          pendingFallbackParams: {
-            mode,
-            dictationText,
-            selectedJobUids: selectedJobs.map((j) => j.uid),
-            mergePulled
+      const officeBranch = getActiveOfficeBranch();
+      const sharedKey = getSharedBranchAiKey(officeBranch);
+      const reqPayload = {
+        mode,
+        dictationText,
+        officeBranch,
+        currentForm: baseForAi,
+        selectedJobs
+      };
+      const reqHeaders = { 'Content-Type': 'application/json' };
+      if (sharedKey) {
+        reqHeaders['x-pea-group-ai-key'] = sharedKey;
+      }
+
+      let res = null;
+      let data = null;
+      let serverNetErr = null;
+      try {
+        res = await irFetchWithTimeout(
+          './api/nong-pr/incident-assist',
+          {
+            method: 'POST',
+            headers: reqHeaders,
+            body: JSON.stringify(reqPayload)
+          },
+          28000
+        );
+        data = res ? await res.json().catch(() => null) : null;
+      } catch (netErr) {
+        serverNetErr = netErr;
+      }
+
+      const serverSucceeded = Boolean(res && res.ok && data && data.ok === true);
+      if (!serverSucceeded) {
+        const status = res ? Number(res.status) : 0;
+        const isStaticOrMissingBackend =
+          Boolean(serverNetErr) ||
+          !res ||
+          status === 404 ||
+          status === 405 ||
+          status === 501 ||
+          status === 502 ||
+          status === 503 ||
+          status === 504 ||
+          (data && data.code === 'MISSING_SERVER_API_KEY');
+
+        if (isStaticOrMissingBackend && sharedKey) {
+          data = await runStaticHostNongPrIncidentAiFallback(reqPayload, sharedKey);
+        } else {
+          const errMsg =
+            (data && data.error) ||
+            (status === 404 || status === 405
+              ? 'โหมดเว็บไฟล์สถิตยังไม่ได้ตั้งค่าคีย์ AI ประจำสาขา (ใช้คีย์เดียวกับผู้ช่วยเสียงสด / แผนงาน PM ได้ทันที) หรือกดปุ่ม "จัดภาษาราชการมาตรฐาน กฟภ." ด้านล่างเพื่อร่างลงตารางทันทีค่ะ'
+              : serverNetErr
+                ? 'เชื่อมต่อบริการ AI ไม่สำเร็จ (' + String(serverNetErr?.message || 'เครือข่ายขัดข้อง') + ')'
+                : 'ไม่สามารถเชื่อมต่อบริการ AI บนเซิร์ฟเวอร์ได้ในขณะนี้');
+          const failOut = {
+            ok: false,
+            code: (data && data.code) || (serverNetErr ? 'NETWORK_ERROR' : 'AI_REQUEST_FAILED'),
+            errorText: errMsg,
+            canFallbackLocal: true,
+            pendingFallbackParams: {
+              mode,
+              dictationText,
+              selectedJobUids: selectedJobs.map((j) => j.uid),
+              mergePulled
+            }
+          };
+          if (!silentOnError) {
+            state.nongPrLastResult = failOut;
+            renderNongPrAssistantFeedback();
+            notify('⚠️ ' + errMsg);
           }
-        };
-        state.nongPrLastResult = failOut;
-        renderNongPrAssistantFeedback();
-        notify('⚠️ ' + errMsg);
-        return failOut;
+          return failOut;
+        }
       }
 
       snapshotFormForNongPrUndo();
@@ -5682,7 +5986,9 @@
       const failOut = {
         ok: false,
         code: 'NETWORK_ERROR',
-        errorText: 'เชื่อมต่อบริการ AI ไม่สำเร็จ (' + String(err?.message || 'เครือข่ายขัดข้อง') + ')',
+        errorText: String(err?.message || '').includes('คีย์ AI ประจำสาขา')
+          ? String(err.message)
+          : 'เชื่อมต่อบริการ AI ไม่สำเร็จ (' + String(err?.message || 'เครือข่ายขัดข้อง') + ')',
         canFallbackLocal: true,
         pendingFallbackParams: {
           mode,
@@ -5691,9 +5997,11 @@
           mergePulled
         }
       };
-      state.nongPrLastResult = failOut;
-      renderNongPrAssistantFeedback();
-      notify('⚠️ ' + failOut.errorText);
+      if (!silentOnError) {
+        state.nongPrLastResult = failOut;
+        renderNongPrAssistantFeedback();
+        notify('⚠️ ' + failOut.errorText);
+      }
       return failOut;
     } finally {
       state.nongPrBusy = false;
@@ -7020,6 +7328,9 @@
     parseDictationIntoOfficialMemoFields,
     proofreadExistingOfficialMemoFields,
     draftOrProofreadOfficialMemoLocal,
+    resolveSharedBranchAiKeyFromMap,
+    getSharedBranchAiKey,
+    runStaticHostNongPrIncidentAiFallback,
     pullSourceJobIntoForm,
     assistWithNongPr,
     undoLastNongPrChange,

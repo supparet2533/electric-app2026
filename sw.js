@@ -1,4 +1,4 @@
-const CACHE_NAME = 'pea-smart-tools-v329';
+const CACHE_NAME = 'pea-smart-tools-v330';
 const TILE_CACHE_NAME = 'pea-map-tiles-v2';
 const FONT_CACHE_NAME = 'pea-fonts-v1';
 const MAX_TILE_CACHE_ENTRIES = 3000;
