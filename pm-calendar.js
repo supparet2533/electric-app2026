@@ -106,6 +106,7 @@ let calendarLeftViewMode = 'grid';
 let isTechStripCollapsed = false;
 let lastRenderedTechStripSig = '';
 let tempFormCustomTimes =[];
+let tempFormAdvanceTimes =[];
 let lastActivePopupAckTokens =[];
 let lastActivePopupDateIso = '';
 let isPopupOpenedByForcePreview = false;
@@ -566,16 +567,26 @@ const set = new Set();
 arr.forEach(t =>{const clean = normalizeTimeHHMM(t);if(clean)set.add(clean);});
 return Array.from(set).sort((a,b)=> timeHHMMToMinutes(a)- timeHHMMToMinutes(b));
 }
+function normalizeAdvanceAlertMode(rawVal,hasAdvanceTimes = false){
+const v = String(rawVal || '').trim();
+if(v === 'same' || v === 'standard' || v === 'both' || v === 'custom_only')return v;
+return hasAdvanceTimes?'custom_only':'same';
+}
 function getPlanEffectiveAlertConfig(item,refTodayIsoOpt = null){
 const customTimes = normalizeCustomTimesArray(item?.customAlertTimes ||[]);
 const rawMode = item?.alertMode ||(customTimes.length > 0?'both':'standard');
-if(rawMode === 'off')return{mode:'off',customTimes,allTimes:[],badgeLabel:'🔕 ปิดเตือน'};
+const advanceTimes = normalizeCustomTimesArray(item?.advanceAlertTimes ||[]);
+const advanceMode = normalizeAdvanceAlertMode(item?.advanceAlertMode,advanceTimes.length > 0);
+const notifyBefore = Math.max(0,Number(item?.notifyDaysBefore??3)|| 0);
+if(rawMode === 'off')return{mode:'off',customTimes,advanceMode,advanceTimes,allTimes:[],badgeLabel:'🔕 ปิดเตือน'};
 const isUnclosed = Boolean(item && item.status !== 'done' && item.date);
 const daysLeft = isUnclosed?calcDaysUntil(item.date,refTodayIsoOpt || getTodayIso()):99999;
 if(isUnclosed && daysLeft < -MAX_OVERDUE_ALERT_DAYS){
 return{
 mode:rawMode,
 customTimes,
+advanceMode,
+advanceTimes,
 allTimes:[],
 badgeLabel:'⏸️ งานค้างเกิน 60 วัน (พักเตือนอัตโนมัติ)'
 };
@@ -584,6 +595,8 @@ if(isUnclosed && daysLeft < 0){
 return{
 mode:rawMode,
 customTimes,
+advanceMode,
+advanceTimes,
 allTimes:[CLOSE_JOB_REMINDER_TIME],
 badgeLabel:'🕘 เตือนปิดงานค้าง 21:00 น.'
 };
@@ -594,6 +607,8 @@ const dueCustomTimes = normalizeCustomTimesArray([...customTimes,CLOSE_JOB_REMIN
 return{
 mode:'custom_only',
 customTimes,
+advanceMode,
+advanceTimes,
 allTimes:dueCustomTimes,
 badgeLabel:customTimes.length > 0?`⏰ เตือน ${customTimes.join(', ')} (+ปิดงาน 21:00 น.)`:'🕘 เตือนปิดงาน 21:00 น.'
 };
@@ -603,6 +618,8 @@ const dueCombined = normalizeCustomTimesArray([...DEFAULT_STANDARD_ALERT_TIMES,.
 return{
 mode:'both',
 customTimes,
+advanceMode,
+advanceTimes,
 allTimes:dueCombined,
 badgeLabel:customTimes.length > 0?`🔔 ปกติ + ⏰ ${customTimes.join(', ')} (+ปิดงาน 21:00 น.)`:'🔔 00:00, 07:00 + ปิดงาน 21:00 น.'
 };
@@ -610,16 +627,49 @@ badgeLabel:customTimes.length > 0?`🔔 ปกติ + ⏰ ${customTimes.join(',
 return{
 mode:'standard',
 customTimes,
+advanceMode,
+advanceTimes,
 allTimes:normalizeCustomTimesArray([...DEFAULT_STANDARD_ALERT_TIMES,CLOSE_JOB_REMINDER_TIME]),
 badgeLabel:'🔔 00:00, 07:00 + ปิดงาน 21:00 น.'
 };
 }
-if(rawMode === 'custom_only')return{mode:'custom_only',customTimes,allTimes:customTimes,badgeLabel:customTimes.length > 0?`⏰ เตือน ${customTimes.join(', ')} น.`:'🔕 ยังไม่ระบุเวลา'};
+if(isUnclosed && daysLeft > 0 && notifyBefore > 0 && advanceMode !== 'same'){
+if(advanceMode === 'custom_only'){
+return{
+mode:'custom_only',
+customTimes,
+advanceMode,
+advanceTimes,
+allTimes:advanceTimes,
+badgeLabel:advanceTimes.length > 0?`📅⏰ เตือนล่วงหน้า ${advanceTimes.join(', ')} น.`:'🔕 ยังไม่ระบุเวลาวันล่วงหน้า'
+};
+}
+if(advanceMode === 'both'){
+const advCombined = normalizeCustomTimesArray([...DEFAULT_STANDARD_ALERT_TIMES,...advanceTimes]);
+return{
+mode:'both',
+customTimes,
+advanceMode,
+advanceTimes,
+allTimes:advCombined,
+badgeLabel:advanceTimes.length > 0?`📅🔔 ปกติ + ⏰ ล่วงหน้า ${advanceTimes.join(', ')} น.`:'📅🔔 ล่วงหน้า 00:00, 07:00 น.'
+};
+}
+return{
+mode:'standard',
+customTimes,
+advanceMode,
+advanceTimes,
+allTimes:[...DEFAULT_STANDARD_ALERT_TIMES],
+badgeLabel:'📅🔔 ล่วงหน้า 00:00, 07:00 น.'
+};
+}
+if(rawMode === 'custom_only')return{mode:'custom_only',customTimes,advanceMode,advanceTimes,allTimes:customTimes,badgeLabel:customTimes.length > 0?`⏰ เตือน ${customTimes.join(', ')} น.`:'🔕 ยังไม่ระบุเวลา'};
 if(rawMode === 'both'){
 const combined = normalizeCustomTimesArray([...DEFAULT_STANDARD_ALERT_TIMES,...customTimes]);
-return{mode:'both',customTimes,allTimes:combined,badgeLabel:customTimes.length > 0?`🔔 ปกติ + ⏰ ${customTimes.join(', ')} น.`:'🔔 00:00, 07:00 น.'};
+return{mode:'both',customTimes,advanceMode,advanceTimes,allTimes:combined,badgeLabel:customTimes.length > 0?`🔔 ปกติ + ⏰ ${customTimes.join(', ')} น.`:'🔔 00:00, 07:00 น.'};
 }
-return{mode:'standard',customTimes,allTimes:[...DEFAULT_STANDARD_ALERT_TIMES],badgeLabel:'🔔 00:00, 07:00 น.'};
+return{mode:'standard',customTimes,advanceMode,advanceTimes,allTimes:[...DEFAULT_STANDARD_ALERT_TIMES],badgeLabel:'🔔 00:00, 07:00 น.'};
 }
 function isUserCurrentlyLoggedIn(){return rawGet('elec_app_logged_in')=== 'true';}
 function rememberActiveAuthForLoggedOutAlerts(){
@@ -1191,6 +1241,10 @@ if(cTimes.length > 0)out.customAlertTimes = cTimes;
 if((p.alertMode && p.alertMode !== 'standard')||(p.alertMode === 'standard' && cTimes.length > 0)){
 out.alertMode = p.alertMode;
 }
+const advTimes = normalizeCustomTimesArray(p.advanceAlertTimes ||[]);
+if(advTimes.length > 0)out.advanceAlertTimes = advTimes;
+const advMode = normalizeAdvanceAlertMode(p.advanceAlertMode,advTimes.length > 0);
+if(advMode !== 'same')out.advanceAlertMode = advMode;
 if(p.alertBaselineAt)out.alertBaselineAt = p.alertBaselineAt;
 if(p.createdAt)out.createdAt = p.createdAt;
 if(p.linkedPinId)out.linkedPinId = p.linkedPinId;
@@ -1262,6 +1316,8 @@ const hasCoord = Boolean(expCoord);
 const lat = hasCoord?expCoord.lat:null;
 const lon = hasCoord?expCoord.lon:null;
 const cTimes = normalizeCustomTimesArray(raw.customAlertTimes ||[]);
+const advTimes = normalizeCustomTimesArray(raw.advanceAlertTimes ||[]);
+const advMode = normalizeAdvanceAlertMode(raw.advanceAlertMode,advTimes.length > 0);
 const photoIds = normalizePmPhotoIds(raw);
 const oz = normalizePmOutageZone(raw.oz);
 const pub = Boolean((raw.pub === 1 || raw.pub === true)&& oz);
@@ -1319,6 +1375,8 @@ notifyDaysBefore:Number(raw.notifyDaysBefore??3),
 repeatMonths:Number(raw.repeatMonths??0),
 alertMode:raw.alertMode ||(cTimes.length > 0?'both':'standard'),
 customAlertTimes:cTimes,
+advanceAlertMode:advMode,
+advanceAlertTimes:advTimes,
 equipCode:derivedEqCode || raw.equipCode || '',
 feeder:derivedFeeder,
 note:raw.note || '',
@@ -3443,7 +3501,8 @@ function injectPmModalsDOM(){
 if(document.getElementById('pmCalendarModal'))return;
 const catOptions = Object.values(PM_CATEGORIES).map(c => `<option value="${c.key}">${c.icon} ${c.name}</option>`).join('');
 const pinColorBtns = Object.values(PM_PIN_COLORS).map(c => `<button type="button" id="pmFormColorBtn-${c.key}" onclick="selectPmFormPinColor('${c.key}')" class="px-2 py-1 rounded-lg border text-[10px] font-bold transition">${c.label}</button>`).join('');
-const presetTimesBtns =['06:30','08:00','08:30','12:00','13:00','16:30'].map(t => `<button type="button" onclick="addPmCustomTimeChip('${t}')" class="px-2 py-0.5 rounded-md bg-white hover:bg-indigo-100 border border-indigo-200 text-[10px] font-bold text-indigo-700">+${t}</button>`).join('');
+const presetTimesBtns =['06:30','08:00','08:30','12:00','13:00','16:30'].map(t => `<button type="button" onclick="addPmCustomTimeChip('${t}')" class="px-2 py-0.5 rounded-md bg-white hover:bg-indigo-100 border border-indigo-200 text-[10px] font-bold text-indigo-700 font-mono tabular-nums">+${t}</button>`).join('');
+const presetAdvanceTimesBtns =['06:30','07:00','08:00','08:30','09:00','12:00','13:00','16:30','19:00'].map(t => `<button type="button" onclick="addPmAdvanceTimeChip('${t}')" class="px-2 py-0.5 rounded-md bg-white hover:bg-amber-100 border border-amber-300 text-[10px] font-bold text-amber-900 font-mono tabular-nums">+${t}</button>`).join('');
 document.body.insertAdjacentHTML('beforeend',`
             <div id="pmCalendarModal" class="fixed inset-0 bg-slate-950/70 hidden z-[1320] flex items-center justify-center p-2 sm:p-4 backdrop-blur-sm"><div class="pm-calendar-dialog bg-white rounded-2xl shadow-2xl w-full max-h-[94dvh] overflow-hidden flex flex-col border border-slate-200" style="--pm-desktop-w: 80vw;">
                 <div class="px-4 py-3 bg-gradient-to-r from-indigo-900 via-blue-800 to-teal-700 text-white flex flex-wrap justify-between items-center gap-2 shrink-0">
@@ -3501,8 +3560,37 @@ document.body.insertAdjacentHTML('beforeend',`
                                 </div>
                             </div>
                         </div>
-                        <div class="grid grid-cols-2 sm:grid-cols-4 gap-2"><div><label for="pmTimeSlotInput" class="block font-bold text-slate-700 mb-1">⏰ ช่วงเวลาทำ</label><input type="text" id="pmTimeSlotInput" value="09.00-12.00" class="w-full px-2 py-2 text-center font-semibold bg-white"></div><div><label for="pmRestoredTimeInput" class="block font-bold text-emerald-800 mb-1">⚡ เวลาจ่ายไฟกลับ</label><input type="text" id="pmRestoredTimeInput" placeholder="เช่น 18.30" class="w-full px-2 py-2 text-center font-bold text-emerald-900 bg-emerald-50/70 border-emerald-300"></div><div><label for="pmNotifyBeforeSelect" class="block font-bold text-amber-800 mb-1">📅 เตือนล่วงหน้า</label><select id="pmNotifyBeforeSelect" class="w-full px-2 py-2 font-bold text-amber-900 bg-amber-50 border-amber-300"><option value="0">เฉพาะวันจริง</option><option value="1">1 วัน</option><option value="2">2 วัน</option><option value="3" selected>3 วัน</option><option value="5">5 วัน</option><option value="7">7 วัน</option><option value="14">14 วัน</option><option value="30">30 วัน</option></select></div><div><label for="pmRepeatMonthsSelect" class="block font-bold text-indigo-800 mb-1">🔁 รอบทำซ้ำ</label><select id="pmRepeatMonthsSelect" class="w-full px-2 py-2 font-bold text-indigo-900 bg-indigo-50 border-indigo-200"><option value="0" selected>ครั้งเดียว</option><option value="1">ทุก 1 เดือน</option><option value="3">ทุก 3 เดือน</option><option value="6">ทุก 6 เดือน</option><option value="12">ทุก 1 ปี</option></select></div></div>
-                        <div class="p-3 bg-indigo-50/85 border border-indigo-200 rounded-xl space-y-2"><label class="block font-extrabold text-indigo-950">⏰ เงื่อนไขเวลาแจ้งเตือนของงานนี้</label><select id="pmAlertModeSelect" onchange="onPmAlertModeChange(this.value)" class="w-full px-2.5 py-2 bg-white font-bold text-indigo-900 border-indigo-300"><option value="standard">🔔 มาตรฐาน (เตือนรอบ 00:00 น. และ 07:00 น.)</option><option value="both">🔔+⏰ เตือนรอบมาตรฐาน + เวลาที่ตั้งเองด้านล่าง</option><option value="custom_only">⏰ เตือนเฉพาะเวลาที่ตั้งเองเท่านั้น</option><option value="off">🔕 ปิดเสียง/ปิดป๊อปอัปแจ้งเตือนสำหรับงานนี้</option></select><div id="pmCustomTimesSection" class="hidden space-y-2 pt-1"><div class="flex items-center gap-1.5"><input type="time" id="pmCustomTimePickerInput" value="08:30" oninput="this.dataset.dirty='1'" onchange="this.dataset.dirty='1'" class="flex-1 px-2.5 py-1.5 bg-white font-mono font-bold text-slate-800 border-indigo-300"><button type="button" onclick="addPmCustomTimeChip()" class="bg-indigo-600 hover:bg-indigo-700 text-white px-3 py-1.5 rounded-xl font-extrabold text-[11px] shadow-sm">➕ เพิ่มเวลาเตือน</button></div><div class="flex flex-wrap gap-1 items-center"><span class="text-[10px] text-slate-500 font-semibold">ด่วน:</span>${presetTimesBtns}</div><div id="pmCustomTimeChipsWrap" class="flex flex-wrap gap-1.5 pt-0.5"></div></div></div>
+                        <div class="grid grid-cols-2 sm:grid-cols-4 gap-2"><div><label for="pmTimeSlotInput" class="block font-bold text-slate-700 mb-1">⏰ ช่วงเวลาทำ</label><input type="text" id="pmTimeSlotInput" value="09.00-12.00" class="w-full px-2 py-2 text-center font-semibold bg-white"></div><div><label for="pmRestoredTimeInput" class="block font-bold text-emerald-800 mb-1">⚡ เวลาจ่ายไฟกลับ</label><input type="text" id="pmRestoredTimeInput" placeholder="เช่น 18.30" class="w-full px-2 py-2 text-center font-bold text-emerald-900 bg-emerald-50/70 border-emerald-300"></div><div><label for="pmNotifyBeforeSelect" class="block font-bold text-amber-800 mb-1">📅 เตือนล่วงหน้า</label><select id="pmNotifyBeforeSelect" onchange="onPmNotifyBeforeChange(this.value)" class="w-full px-2 py-2 font-bold text-amber-900 bg-amber-50 border-amber-300"><option value="0">เฉพาะวันจริง</option><option value="1">1 วัน</option><option value="2">2 วัน</option><option value="3" selected>3 วัน</option><option value="5">5 วัน</option><option value="7">7 วัน</option><option value="14">14 วัน</option><option value="30">30 วัน</option></select></div><div><label for="pmRepeatMonthsSelect" class="block font-bold text-indigo-800 mb-1">🔁 รอบทำซ้ำ</label><select id="pmRepeatMonthsSelect" class="w-full px-2 py-2 font-bold text-indigo-900 bg-indigo-50 border-indigo-200"><option value="0" selected>ครั้งเดียว</option><option value="1">ทุก 1 เดือน</option><option value="3">ทุก 3 เดือน</option><option value="6">ทุก 6 เดือน</option><option value="12">ทุก 1 ปี</option></select></div></div>
+                        <div id="pmAdvanceAlertWrap" class="p-3 bg-amber-50 border border-amber-200 rounded-xl space-y-2">
+                            <div id="pmAdvanceAlertDisabledHint" class="hidden flex-wrap items-center justify-between gap-2 text-[11px] text-amber-900">
+                                <span class="font-semibold">📅 ขณะนี้เลือก <b>เฉพาะวันจริง</b> — เลือกจำนวนวันในช่อง <b>เตือนล่วงหน้า</b> เพื่อตั้งเวลาเตือนของวันเตือนล่วงหน้า</span>
+                                <div class="flex items-center gap-1 shrink-0">
+                                    <button type="button" onclick="quickSelectPmNotifyDaysBefore(1, true)" class="px-2.5 py-1 rounded-lg bg-amber-500 hover:bg-amber-600 text-white font-extrabold text-[10.5px] shadow-sm transition whitespace-nowrap">⏰ ตั้งล่วงหน้า 1 วัน</button>
+                                    <button type="button" onclick="quickSelectPmNotifyDaysBefore(3, true)" class="px-2.5 py-1 rounded-lg bg-white hover:bg-amber-100 border border-amber-300 text-amber-900 font-bold text-[10.5px] transition whitespace-nowrap">3 วัน</button>
+                                </div>
+                            </div>
+                            <div id="pmAdvanceAlertActiveBox" class="space-y-2">
+                                <div class="flex flex-wrap items-center justify-between gap-1.5">
+                                    <label for="pmAdvanceAlertModeSelect" class="block font-extrabold text-amber-950">📅⏰ เวลาเตือนของวันเตือนล่วงหน้า</label>
+                                    <span id="pmAdvanceDaysSummaryText" class="text-[10.5px] font-bold text-amber-800 font-mono tabular-nums">ล่วงหน้า 3 วัน</span>
+                                </div>
+                                <select id="pmAdvanceAlertModeSelect" onchange="onPmAdvanceAlertModeChange(this.value)" class="w-full px-2.5 py-2 bg-white font-bold text-amber-950 border-amber-300">
+                                    <option value="same">🔗 ใช้เวลาเดียวกับเงื่อนไขแจ้งเตือนวันจริงด้านล่าง</option>
+                                    <option value="custom_only">⏰ เตือนเฉพาะเวลาวันล่วงหน้าที่ตั้งเองด้านล่าง</option>
+                                    <option value="both">🔔+⏰ รอบมาตรฐาน (00:00, 07:00) + เวลาวันล่วงหน้าที่ตั้งเอง</option>
+                                    <option value="standard">🔔 เฉพาะรอบมาตรฐาน (00:00 น. และ 07:00 น.)</option>
+                                </select>
+                                <div id="pmAdvanceCustomTimesSection" class="space-y-2 pt-1">
+                                    <div class="flex items-center gap-1.5">
+                                        <input type="time" id="pmAdvanceTimePickerInput" value="08:30" oninput="this.dataset.dirty='1'" onchange="this.dataset.dirty='1'" aria-label="เลือกเวลาเตือนของวันเตือนล่วงหน้า" class="flex-1 px-2.5 py-1.5 bg-white font-mono tabular-nums font-bold text-slate-800 border-amber-300">
+                                        <button type="button" onclick="addPmAdvanceTimeChip()" class="bg-amber-600 hover:bg-amber-700 text-white px-3 py-1.5 rounded-xl font-extrabold text-[11px] shadow-sm whitespace-nowrap shrink-0">➕ เพิ่มเวลาเตือนล่วงหน้า</button>
+                                    </div>
+                                    <div class="flex flex-wrap gap-1 items-center"><span class="text-[10px] text-amber-800 font-semibold">ด่วน:</span>${presetAdvanceTimesBtns}</div>
+                                    <div id="pmAdvanceTimeChipsWrap" class="flex flex-wrap gap-1.5 pt-0.5"></div>
+                                </div>
+                            </div>
+                        </div>
+                        <div class="p-3 bg-indigo-50/85 border border-indigo-200 rounded-xl space-y-2"><label for="pmAlertModeSelect" class="block font-extrabold text-indigo-950">⏰ เงื่อนไขเวลาแจ้งเตือนของงานนี้ (วันปฏิบัติงานจริง)</label><select id="pmAlertModeSelect" onchange="onPmAlertModeChange(this.value)" class="w-full px-2.5 py-2 bg-white font-bold text-indigo-900 border-indigo-300"><option value="standard">🔔 มาตรฐาน (เตือนรอบ 00:00 น. และ 07:00 น.)</option><option value="both">🔔+⏰ เตือนรอบมาตรฐาน + เวลาที่ตั้งเองด้านล่าง</option><option value="custom_only">⏰ เตือนเฉพาะเวลาที่ตั้งเองเท่านั้น</option><option value="off">🔕 ปิดเสียง/ปิดป๊อปอัปแจ้งเตือนสำหรับงานนี้</option></select><div id="pmCustomTimesSection" class="hidden space-y-2 pt-1"><div class="flex items-center gap-1.5"><input type="time" id="pmCustomTimePickerInput" value="08:30" oninput="this.dataset.dirty='1'" onchange="this.dataset.dirty='1'" class="flex-1 px-2.5 py-1.5 bg-white font-mono font-bold text-slate-800 border-indigo-300"><button type="button" onclick="addPmCustomTimeChip()" class="bg-indigo-600 hover:bg-indigo-700 text-white px-3 py-1.5 rounded-xl font-extrabold text-[11px] shadow-sm">➕ เพิ่มเวลาเตือน</button></div><div class="flex flex-wrap gap-1 items-center"><span class="text-[10px] text-slate-500 font-semibold">ด่วน:</span>${presetTimesBtns}</div><div id="pmCustomTimeChipsWrap" class="flex flex-wrap gap-1.5 pt-0.5"></div></div></div>
                         <div class="p-3 bg-teal-50/75 border border-teal-200 rounded-xl space-y-2.5">
                             <div class="flex flex-wrap items-center justify-between gap-1.5">
                                 <label class="font-extrabold text-teal-950 text-xs">⚡ ผูกกับหมุดอุปกรณ์ในผัง SCADA (ดึงพิกัดอัตโนมัติ)</label>
@@ -4303,7 +4391,7 @@ function renderPmCustomTimeChips(){
 const wrap = document.getElementById('pmCustomTimeChipsWrap');if(!wrap)return;
 tempFormCustomTimes = normalizeCustomTimesArray(tempFormCustomTimes);
 if(!tempFormCustomTimes.length){wrap.innerHTML = '<span class="text-[10.5px] text-slate-400 italic">ยังไม่ได้เพิ่มเวลาเตือนพิเศษ (เลือกเวลาด้านบนแล้วกด ➕ เพิ่มเวลาเตือน)</span>';return;}
-wrap.innerHTML = tempFormCustomTimes.map(t => `<span class="inline-flex items-center gap-1 bg-indigo-600 text-white px-2.5 py-1 rounded-full text-[11px] font-mono font-extrabold shadow-sm">⏰ ${safeEscHtml(t)} น.<button type="button" onclick="removePmCustomTimeChip('${escPmJsAttr(t)}')" class="ml-0.5 text-indigo-200 hover:text-white font-bold leading-none">&times;</button></span>`).join('');
+wrap.innerHTML = tempFormCustomTimes.map(t => `<span class="inline-flex items-center gap-1 bg-indigo-600 text-white px-2.5 py-1 rounded-full text-[11px] font-mono tabular-nums font-extrabold shadow-sm">⏰ ${safeEscHtml(t)} น.<button type="button" onclick="removePmCustomTimeChip('${escPmJsAttr(t)}')" aria-label="ลบเวลาเตือน ${safeEscHtml(t)}" class="ml-0.5 text-indigo-200 hover:text-white font-bold leading-none">&times;</button></span>`).join('');
 }
 function onPmAlertModeChange(modeVal){
 const showCustom =(modeVal === 'both' || modeVal === 'custom_only');
@@ -4321,6 +4409,86 @@ if(!tempFormCustomTimes.includes(clean)){tempFormCustomTimes.push(clean);tempFor
 else safeToast(`⏰ เวลา ${clean} น. อยู่ในรายการเตือนแล้ว`);
 }
 function removePmCustomTimeChip(timeStr){tempFormCustomTimes = tempFormCustomTimes.filter(t => t !== timeStr);renderPmCustomTimeChips();}
+function renderPmAdvanceTimeChips(){
+const wrap = document.getElementById('pmAdvanceTimeChipsWrap');if(!wrap)return;
+tempFormAdvanceTimes = normalizeCustomTimesArray(tempFormAdvanceTimes);
+const advMode = document.getElementById('pmAdvanceAlertModeSelect')?.value || 'same';
+if(!tempFormAdvanceTimes.length){
+const hintTxt = advMode === 'same'
+?'กำลังใช้เวลาเดียวกับวันปฏิบัติงานจริง (กดปุ่มเวลาด่วน หรือกด ➕ เพื่อตั้งเวลาของวันเตือนล่วงหน้าแยกต่างหาก)'
+:'ยังไม่ได้เพิ่มเวลาเตือนของวันเตือนล่วงหน้า (เลือกเวลาด้านบนแล้วกด ➕ เพิ่มเวลาเตือนล่วงหน้า)';
+wrap.innerHTML = `<span class="text-[10.5px] text-amber-800 italic">${hintTxt}</span>`;
+return;
+}
+wrap.innerHTML = tempFormAdvanceTimes.map(t => `<span class="inline-flex items-center gap-1 bg-amber-600 text-white px-2.5 py-1 rounded-full text-[11px] font-mono tabular-nums font-extrabold shadow-sm">⏰ ${safeEscHtml(t)} น.<button type="button" onclick="removePmAdvanceTimeChip('${escPmJsAttr(t)}')" aria-label="ลบเวลาเตือนล่วงหน้า ${safeEscHtml(t)}" class="ml-0.5 text-amber-100 hover:text-white font-bold leading-none">&times;</button></span>`).join('');
+}
+function onPmAdvanceAlertModeChange(modeVal){
+const cleanMode = normalizeAdvanceAlertMode(modeVal,tempFormAdvanceTimes.length > 0);
+const showPicker =(cleanMode !== 'standard');
+document.getElementById('pmAdvanceCustomTimesSection')?.classList.toggle('hidden',!showPicker);
+if(showPicker)renderPmAdvanceTimeChips();
+}
+function onPmNotifyBeforeChange(daysVal){
+const daysNum = Math.max(0,parseInt(daysVal??document.getElementById('pmNotifyBeforeSelect')?.value??'3',10)|| 0);
+const hintEl = document.getElementById('pmAdvanceAlertDisabledHint');
+const activeEl = document.getElementById('pmAdvanceAlertActiveBox');
+const summaryEl = document.getElementById('pmAdvanceDaysSummaryText');
+if(summaryEl)summaryEl.textContent = daysNum > 0?`ล่วงหน้า ${daysNum} วัน`:'เฉพาะวันจริง';
+if(hintEl){
+hintEl.classList.toggle('hidden',daysNum > 0);
+hintEl.classList.toggle('flex',daysNum === 0);
+}
+if(activeEl){
+activeEl.classList.toggle('hidden',daysNum === 0);
+}
+if(daysNum > 0){
+const advSel = document.getElementById('pmAdvanceAlertModeSelect');
+onPmAdvanceAlertModeChange(advSel?.value || 'same');
+}
+}
+function quickSelectPmNotifyDaysBefore(daysNum,switchToCustomMode = false){
+const sel = document.getElementById('pmNotifyBeforeSelect');
+if(sel)sel.value = String(daysNum);
+if(switchToCustomMode){
+const advSel = document.getElementById('pmAdvanceAlertModeSelect');
+if(advSel && advSel.value === 'same')advSel.value = 'custom_only';
+}
+onPmNotifyBeforeChange(daysNum);
+document.getElementById('pmAdvanceTimePickerInput')?.focus?.();
+schedulePmPlanFormDraftSave();
+}
+function addPmAdvanceTimeChip(presetTime = ''){
+const notifySel = document.getElementById('pmNotifyBeforeSelect');
+if(notifySel &&(parseInt(notifySel.value || '0',10)|| 0)<= 0){
+notifySel.value = '1';
+onPmNotifyBeforeChange('1');
+}
+const pickerEl = document.getElementById('pmAdvanceTimePickerInput');
+const clean = normalizeTimeHHMM(presetTime ||(pickerEl?.value || ''));
+if(!clean){safeToast('⚠️ กรุณาเลือกเวลาเตือนของวันเตือนล่วงหน้าในรูปแบบ HH:MM');return;}
+if(!presetTime && pickerEl?.dataset)pickerEl.dataset.dirty = '';
+const advSel = document.getElementById('pmAdvanceAlertModeSelect');
+if(advSel &&(advSel.value === 'same' || advSel.value === 'standard')){
+advSel.value = 'custom_only';
+onPmAdvanceAlertModeChange('custom_only');
+}
+const mainModeSel = document.getElementById('pmAlertModeSelect');
+if(mainModeSel && mainModeSel.value === 'off'){
+mainModeSel.value = 'standard';
+onPmAlertModeChange('standard');
+}
+if(!tempFormAdvanceTimes.includes(clean)){
+tempFormAdvanceTimes.push(clean);
+tempFormAdvanceTimes = normalizeCustomTimesArray(tempFormAdvanceTimes);
+renderPmAdvanceTimeChips();
+}else{
+safeToast(`⏰ เวลาเตือนล่วงหน้า ${clean} น. อยู่ในรายการแล้ว`);
+}
+}
+function removePmAdvanceTimeChip(timeStr){
+tempFormAdvanceTimes = tempFormAdvanceTimes.filter(t => t !== timeStr);
+renderPmAdvanceTimeChips();
+}
 function selectPmFormPinColor(colorKey){
 const validKey = PM_PIN_COLORS[colorKey]?colorKey:'auto',inp = document.getElementById('pmPinColorInput');
 if(inp)inp.value = validKey;
@@ -7771,6 +7939,17 @@ closePmPublicAnnounceModal();
 return false;
 }
 }
+const precheckNotifyDays = parseInt(document.getElementById('pmNotifyBeforeSelect')?.value || '3',10)|| 0;
+const precheckAdvMode = document.getElementById('pmAdvanceAlertModeSelect')?.value || 'same';
+if(precheckNotifyDays > 0 && precheckAdvMode === 'custom_only'){
+const advTimes = normalizeCustomTimesArray(tempFormAdvanceTimes);
+const fbAdvTime = normalizeTimeHHMM(document.getElementById('pmAdvanceTimePickerInput')?.value || '');
+if(!advTimes.length && !fbAdvTime){
+safeToast('⚠️ กรุณากด ➕ เพิ่มเวลาเตือนของวันเตือนล่วงหน้าอย่างน้อย 1 เวลาก่อนบันทึกครับ');
+closePmPublicAnnounceModal();
+return false;
+}
+}
 if(tempPubEnabled){
 const rawCoord =(document.getElementById('pmCoordInput')?.value || '').trim();
 const hasZoneDraft =(tempZoneType === 'p' && tempPolyPts.length >= 3)||(tempZoneType === 'c' &&(Boolean(tempCircleCenter)|| Boolean(rawCoord)));
@@ -8709,6 +8888,14 @@ const editPickerEl = document.getElementById('pmCustomTimePickerInput');
 if(editPickerEl?.dataset)editPickerEl.dataset.dirty = '';
 const effMode = target.alertMode ||(tempFormCustomTimes.length > 0?'both':'standard');
 if(modeSel)modeSel.value = effMode;onPmAlertModeChange(effMode);
+tempFormAdvanceTimes = normalizeCustomTimesArray(target.advanceAlertTimes ||[]);
+const editAdvPickerEl = document.getElementById('pmAdvanceTimePickerInput');
+if(editAdvPickerEl?.dataset)editAdvPickerEl.dataset.dirty = '';
+const effAdvMode = normalizeAdvanceAlertMode(target.advanceAlertMode,tempFormAdvanceTimes.length > 0);
+const advModeSel = document.getElementById('pmAdvanceAlertModeSelect');
+if(advModeSel)advModeSel.value = effAdvMode;
+onPmNotifyBeforeChange(target.notifyDaysBefore??3);
+onPmAdvanceAlertModeChange(effAdvMode);
 originalEditingPhotoIds = normalizePmPhotoIds(target);
 tempFormPhotoIds =[...originalEditingPhotoIds];
 renderPmModalPhotoPreviews();
@@ -8770,6 +8957,13 @@ tempFormCustomTimes =[];
 const newPickerEl = document.getElementById('pmCustomTimePickerInput');
 if(newPickerEl?.dataset)newPickerEl.dataset.dirty = '';
 if(modeSel)modeSel.value = 'standard';onPmAlertModeChange('standard');
+tempFormAdvanceTimes =[];
+const newAdvPickerEl = document.getElementById('pmAdvanceTimePickerInput');
+if(newAdvPickerEl?.dataset)newAdvPickerEl.dataset.dirty = '';
+const newAdvModeSel = document.getElementById('pmAdvanceAlertModeSelect');
+if(newAdvModeSel)newAdvModeSel.value = 'same';
+onPmNotifyBeforeChange('3');
+onPmAdvanceAlertModeChange('same');
 originalEditingPhotoIds =[];tempFormPhotoIds =[];
 renderPmModalPhotoPreviews();
 activeEquipGroupIdxByVolt ={'22kV':0,'115kV':0};
@@ -8870,6 +9064,8 @@ const notifyDaysBefore = document.getElementById('pmNotifyBeforeSelect')?.value 
 const repeatMonths = document.getElementById('pmRepeatMonthsSelect')?.value || '0';
 const alertMode = document.getElementById('pmAlertModeSelect')?.value || 'standard';
 const customAlertTimes = normalizeCustomTimesArray(tempFormCustomTimes);
+const advanceAlertTimes = normalizeCustomTimesArray(tempFormAdvanceTimes);
+const advanceAlertMode = normalizeAdvanceAlertMode(document.getElementById('pmAdvanceAlertModeSelect')?.value,advanceAlertTimes.length > 0);
 const equipGroups22kV = collectCleanPmEquipGroups('22kV');
 const equipGroups115kV = collectCleanPmEquipGroups('115kV');
 const coordText =(document.getElementById('pmCoordInput')?.value || '').trim();
@@ -8885,7 +9081,8 @@ draftOz = normalizePmOutageZone({t:'p',p:tempPolyPts});
 const hasMeaningfulInput = Boolean(
 title || note || pubNote || pubPlaces || coordText || restoredTime ||
 switchingStatus || siteNotifyStatus || equipGroups22kV.length || equipGroups115kV.length ||
-tempPubEnabled || draftOz ||(timeSlot && timeSlot !== '09.00-12.00')
+tempPubEnabled || draftOz ||(timeSlot && timeSlot !== '09.00-12.00')||
+advanceAlertTimes.length || advanceAlertMode !== 'same'
 );
 if(!hasMeaningfulInput)return null;
 return{
@@ -8902,6 +9099,8 @@ notifyDaysBefore,
 repeatMonths,
 alertMode,
 customAlertTimes,
+advanceAlertMode,
+advanceAlertTimes,
 equipGroups22kV,
 equipGroups115kV,
 coordText,
@@ -8972,6 +9171,12 @@ const modeSel = document.getElementById('pmAlertModeSelect');
 const effMode = d.alertMode || 'standard';
 if(modeSel)modeSel.value = effMode;
 onPmAlertModeChange(effMode);
+tempFormAdvanceTimes = normalizeCustomTimesArray(d.advanceAlertTimes ||[]);
+const advModeSel = document.getElementById('pmAdvanceAlertModeSelect');
+const effAdvMode = normalizeAdvanceAlertMode(d.advanceAlertMode,tempFormAdvanceTimes.length > 0);
+if(advModeSel)advModeSel.value = effAdvMode;
+onPmNotifyBeforeChange(d.notifyDaysBefore??'3');
+onPmAdvanceAlertModeChange(effAdvMode);
 if(Array.isArray(d.equipGroups22kV)&& d.equipGroups22kV.length){
 tempEquipGroups22kV = hydrateDraftGroupsFromCleanGroupsPm(d.equipGroups22kV);
 renderPmEquipChainRows('22kV');
@@ -9127,6 +9332,23 @@ if(pickerEl?.dataset)pickerEl.dataset.dirty = '';
 }
 }
 if(alertMode === 'custom_only' && !customAlertTimes.length){safeToast('⚠️ กรุณากด ➕ เพิ่มเวลาเตือนอย่างน้อย 1 เวลา');return;}
+const rawAdvModeVal = document.getElementById('pmAdvanceAlertModeSelect')?.value || 'same';
+let advanceAlertTimes = normalizeCustomTimesArray(tempFormAdvanceTimes);
+let advanceAlertMode = normalizeAdvanceAlertMode(rawAdvModeVal,advanceAlertTimes.length > 0);
+const effNotifyForAdv = isNaN(notifyDaysBefore)?3:notifyDaysBefore;
+if(effNotifyForAdv > 0){
+const advPickerEl = document.getElementById('pmAdvanceTimePickerInput');
+const advFb = normalizeTimeHHMM(advPickerEl?.value || '');
+if(advFb &&(advPickerEl?.dataset?.dirty === '1' ||((advanceAlertMode === 'custom_only' || advanceAlertMode === 'both')&& !advanceAlertTimes.length))){
+advanceAlertTimes = normalizeCustomTimesArray([...advanceAlertTimes,advFb]);
+if(advanceAlertMode === 'same')advanceAlertMode = 'custom_only';
+if(advPickerEl?.dataset)advPickerEl.dataset.dirty = '';
+}
+if(advanceAlertMode === 'custom_only' && !advanceAlertTimes.length){
+safeToast('⚠️ กรุณากด ➕ เพิ่มเวลาเตือนของวันเตือนล่วงหน้าอย่างน้อย 1 เวลา');
+return;
+}
+}
 let parsedCoord = null;
 if(rawCoord){
 if(saveBtn){saveBtn.disabled = true;saveBtn.textContent = '⏳ กำลังตรวจสอบพิกัด...';}
@@ -9209,14 +9431,16 @@ if(editingPlanId){
 const idx = pmPlans.findIndex(p => p.id === editingPlanId);
 if(idx !== -1){
 const prev = pmPlans[idx];
-const alertChanged =(prev.date !== dateVal)||((prev.alertMode || 'standard')!== alertMode)||(Number(prev.notifyDaysBefore??3)!== cleanNotify)||(JSON.stringify(normalizeCustomTimesArray(prev.customAlertTimes ||[]))!== JSON.stringify(customAlertTimes));
+const prevAdvTimes = normalizeCustomTimesArray(prev.advanceAlertTimes ||[]);
+const prevAdvMode = normalizeAdvanceAlertMode(prev.advanceAlertMode,prevAdvTimes.length > 0);
+const alertChanged =(prev.date !== dateVal)||((prev.alertMode || 'standard')!== alertMode)||(Number(prev.notifyDaysBefore??3)!== cleanNotify)||(JSON.stringify(normalizeCustomTimesArray(prev.customAlertTimes ||[]))!== JSON.stringify(customAlertTimes))||(prevAdvMode !== advanceAlertMode)||(JSON.stringify(prevAdvTimes)!== JSON.stringify(advanceAlertTimes));
 const nextBaseline = alertChanged?getMinuteFloorIso():(prev.alertBaselineAt || prev.createdAt || getMinuteFloorIso());
-pmPlans[idx]={...prev,title,category,pinColor,switchingStatus,siteNotifyStatus,equipGroups22kV,equipGroups115kV,equipChain22kV,equipChain115kV,photoIds:finalPhotoIds,oz:finalOz,pub:finalPub,pubNote,pubPlaces,pubLiveState,pubLiveEta,pubLiveAt,pubLiveNote,date:dateVal,timeSlot,restoredTime,notifyDaysBefore:cleanNotify,repeatMonths:cleanRepeat,alertMode,customAlertTimes,alertBaselineAt:nextBaseline,linkedPinId,equipCode,feeder,note,lat:parsedCoord?parsedCoord.lat:null,lon:parsedCoord?parsedCoord.lon:null,gpsLink,ownerGroup:savedOwnerGroup,updatedBy:curUser,updatedAt:nextPmUpdatedIso(prev.updatedAt)};
+pmPlans[idx]={...prev,title,category,pinColor,switchingStatus,siteNotifyStatus,equipGroups22kV,equipGroups115kV,equipChain22kV,equipChain115kV,photoIds:finalPhotoIds,oz:finalOz,pub:finalPub,pubNote,pubPlaces,pubLiveState,pubLiveEta,pubLiveAt,pubLiveNote,date:dateVal,timeSlot,restoredTime,notifyDaysBefore:cleanNotify,repeatMonths:cleanRepeat,alertMode,customAlertTimes,advanceAlertMode,advanceAlertTimes,alertBaselineAt:nextBaseline,linkedPinId,equipCode,feeder,note,lat:parsedCoord?parsedCoord.lat:null,lon:parsedCoord?parsedCoord.lon:null,gpsLink,ownerGroup:savedOwnerGroup,updatedBy:curUser,updatedAt:nextPmUpdatedIso(prev.updatedAt)};
 savedRecord = pmPlans[idx];
 }
 }else{
 const nowIso = nextPmUpdatedIso(safeGetLocMap()[PM_LOC_PREFIX + savedOwnerGroup]?.updatedAt);
-savedRecord ={id:newRecordId,title,category,pinColor,switchingStatus,siteNotifyStatus,equipGroups22kV,equipGroups115kV,equipChain22kV,equipChain115kV,photoIds:finalPhotoIds,oz:finalOz,pub:finalPub,pubNote,pubPlaces,pubLiveState,pubLiveEta,pubLiveAt,pubLiveNote,date:dateVal,timeSlot,restoredTime,notifyDaysBefore:cleanNotify,repeatMonths:cleanRepeat,alertMode,customAlertTimes,alertBaselineAt:getMinuteFloorIso(),createdAt:nowIso,linkedPinId,equipCode,feeder,note,lat:parsedCoord?parsedCoord.lat:null,lon:parsedCoord?parsedCoord.lon:null,gpsLink,status:'pending',ownerGroup:savedOwnerGroup,createdBy:curUser,updatedBy:curUser,updatedAt:nowIso};
+savedRecord ={id:newRecordId,title,category,pinColor,switchingStatus,siteNotifyStatus,equipGroups22kV,equipGroups115kV,equipChain22kV,equipChain115kV,photoIds:finalPhotoIds,oz:finalOz,pub:finalPub,pubNote,pubPlaces,pubLiveState,pubLiveEta,pubLiveAt,pubLiveNote,date:dateVal,timeSlot,restoredTime,notifyDaysBefore:cleanNotify,repeatMonths:cleanRepeat,alertMode,customAlertTimes,advanceAlertMode,advanceAlertTimes,alertBaselineAt:getMinuteFloorIso(),createdAt:nowIso,linkedPinId,equipCode,feeder,note,lat:parsedCoord?parsedCoord.lat:null,lon:parsedCoord?parsedCoord.lon:null,gpsLink,status:'pending',ownerGroup:savedOwnerGroup,createdBy:curUser,updatedBy:curUser,updatedAt:nowIso};
 pmPlans.push(savedRecord);
 }
 if(savedRecord)preAckPastSlotsForPlanToday(savedRecord);
@@ -10662,6 +10886,7 @@ togglePmPinDropMode,startMovePmPlanPinOnMap,cancelPmMapInteractiveModes,focusPmP
 togglePmQuickInlineBox,focusQuickInlineInputForDate,startPmQuickVoiceInput,expandQuickInputToFullModal,
 submitQuickInlinePmPlan,quickEditPmPlanTitle,syncQuickAlertTimeLabel,clearQuickAlertTimeInput,
 onPmAlertModeChange,addPmCustomTimeChip,removePmCustomTimeChip,
+onPmNotifyBeforeChange,quickSelectPmNotifyDaysBefore,onPmAdvanceAlertModeChange,addPmAdvanceTimeChip,removePmAdvanceTimeChip,
 selectPmFormPinColor,selectPmSwitchingStatus,selectPmSiteNotifyStatus,quickCyclePmPrepStatus,
 setFormMiniMapPickTarget,activatePmMiniMapEquipPick,
 addPmEquipCircuitGroup,removePmEquipCircuitGroup,onPmEquipCircuitInput,
@@ -10792,6 +11017,8 @@ window.addEventListener('focus',triggerWakeScheduleCheck);
 }
 window.__peaPmCalendarTestHooks ={
 getPlanEffectiveAlertConfig,
+slimPlanForCloud,
+expandPlanDefaults,
 getAlertCandidatesForToday,
 savePmPlansAndSync,
 formatPmAlertNotificationBullet,

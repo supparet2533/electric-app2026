@@ -1134,6 +1134,11 @@ const inspected = preInspectedOpt || inspectTechLocationsPmShards(rawTechLocatio
 inspected.shardPlans.forEach(ingestPlan);
 return Array.from(byId.values()).map((x)=> x.item);
 }
+function normalizeAdvanceAlertModePush(rawVal,hasAdvTimes = false){
+const v = String(rawVal || '').trim();
+if(v === 'same' || v === 'standard' || v === 'both' || v === 'custom_only')return v;
+return hasAdvTimes?'custom_only':'same';
+}
 function calcAlertPriorityScore(item,todayDays){
 if(!item || item.alertMode === 'off')return null;
 const evDays = ymdToEpochDays(item.date);
@@ -1163,6 +1168,12 @@ minCustomFutureOffset = diff;
 }
 });
 }
+const advTimes = Array.isArray(item.advanceAlertTimes)
+?item.advanceAlertTimes.map((x)=> String(x || '').trim()).filter((s)=> /^\d{2}:\d{2}$/.test(s))
+:[];
+const advMode = normalizeAdvanceAlertModePush(item.advanceAlertMode,advTimes.length > 0);
+const hasSeparateAdvConfig = notifyBefore > 0 && advMode !== 'same';
+const hasAdvWindowSlots = hasSeparateAdvConfig &&(advMode === 'standard' || advMode === 'both' ||(advMode === 'custom_only' && advTimes.length > 0));
 if(daysUntilEvent < 0){
 if(daysUntilEvent >= -MAX_OVERDUE_PUSH_DAYS){
 return 1 + Math.min(0.6,Math.abs(daysUntilEvent)* 0.01);
@@ -1174,11 +1185,14 @@ return null;
 if(daysUntilEvent === 0){
 return 0;
 }
-if(item.alertMode === 'custom_only' && !hasTimeOnlyCustom){
+if(item.alertMode === 'custom_only' && !hasTimeOnlyCustom && !hasAdvWindowSlots){
 if(!hasCustomToday && minCustomFutureOffset === null)return null;
 }
-const usesEventWindow =(item.alertMode !== 'custom_only' && item.alertMode !== 'off')|| hasTimeOnlyCustom;
-const windowStartOffset = usesEventWindow?(daysUntilEvent - notifyBefore):null;
+const hasDueDaySlots =(item.alertMode !== 'custom_only' && item.alertMode !== 'off')|| hasTimeOnlyCustom;
+const usesEventWindow = hasSeparateAdvConfig?(hasAdvWindowSlots || hasDueDaySlots):hasDueDaySlots;
+const windowStartOffset = hasSeparateAdvConfig
+?(hasAdvWindowSlots?(daysUntilEvent - notifyBefore):(hasDueDaySlots?daysUntilEvent:null))
+:(usesEventWindow?(daysUntilEvent - notifyBefore):null);
 const isActiveToday =
 hasCustomToday ||
 (windowStartOffset !== null && windowStartOffset <= 0 && daysUntilEvent >= 0);
@@ -1256,21 +1270,29 @@ if(!isoDate)return;
 const cTimes = Array.isArray(p.customAlertTimes)
 ?Array.from(new Set(p.customAlertTimes.map(normalizeCustomAlertTimeStr).filter(Boolean))).slice(0,10)
 :[];
+const notifyBeforeVal = Math.max(0,Math.min(60,Number(p.notifyDaysBefore??3)|| 0));
+const advTimes = Array.isArray(p.advanceAlertTimes)
+?Array.from(new Set(p.advanceAlertTimes.map(normalizeCustomAlertTimeStr).filter((s)=> /^\d{2}:\d{2}$/.test(s)))).slice(0,10)
+:[];
+const advMode = normalizeAdvanceAlertModePush(p.advanceAlertMode,advTimes.length > 0);
+const hasAdvActiveConfig = notifyBeforeVal > 0 && advMode !== 'same' &&(advMode !== 'custom_only' || advTimes.length > 0);
 const mode = p.alertMode ||(cTimes.length > 0?'both':'standard');
 const evDays = ymdToEpochDays(isoDate);
 const daysUntilEv = evDays !== null?(evDays - todayDays):99999;
-if(mode === 'off' ||(mode === 'custom_only' && cTimes.length === 0 &&(daysUntilEv > 0 || daysUntilEv < -MAX_OVERDUE_PUSH_DAYS)))return;
+if(mode === 'off' ||(mode === 'custom_only' && cTimes.length === 0 && !hasAdvActiveConfig &&(daysUntilEv > 0 || daysUntilEv < -MAX_OVERDUE_PUSH_DAYS)))return;
 const baseMs = parsePushDateMs(p.alertBaselineAt || p.createdAt);
 const cleanTitle = String(p.title || '').replace(/[\r\n\t]+/g,' ').trim().slice(0,72);
 const entry ={
 id:strId,
 date:isoDate,
-notifyDaysBefore:Math.max(0,Math.min(60,Number(p.notifyDaysBefore??3)|| 0)),
+notifyDaysBefore:notifyBeforeVal,
 alertMode:mode,
 customAlertTimes:cTimes,
 status:p.status || 'pending',
 pmDeleted:false
 };
+if(advMode !== 'same')entry.advanceAlertMode = advMode;
+if(advTimes.length > 0)entry.advanceAlertTimes = advTimes;
 if(cleanTitle)entry.title = cleanTitle;
 if(baseMs > 0)entry.baseMs = baseMs;
 if(pMs > 0)entry.updMs = pMs;
@@ -1487,17 +1509,20 @@ if(adminGlobal && !isExplicitlyTouched && stripped.length === 0 && doneIds.lengt
 continue;
 }
 writeSyncLease();
+let usedApiUrl = grpApiUrl;
 try{
 const syncPayload ={action:'pmPushSyncSchedule',group:grp,schedule:stripped};
 if(doneIds.length > 0)syncPayload.doneIds = doneIds;
 if(activeBoundTok &&(!adminGlobal || grp === boundGrp)){
 syncPayload.token = activeBoundTok;
 }
-const{data,apiUrl:usedApiUrl}= await postToGas(
+const resObj = await postToGas(
 syncPayload,
 grp,
 grpApiUrl
 );
+const data = resObj?.data;
+if(resObj?.apiUrl)usedApiUrl = resObj.apiUrl;
 if(isBackendResponseOk(data)){
 const finalSig =(usedApiUrl && usedApiUrl !== grpApiUrl)
 ?buildCompactScheduleSig(grp,todayDays,usedApiUrl,stripped,doneIds)
@@ -1505,6 +1530,12 @@ const finalSig =(usedApiUrl && usedApiUrl !== grpApiUrl)
 saveSyncedSigForGroup(grp,finalSig);
 if(data && data.tokenRegistered === false && activeBoundTok && notifGrantedNow &&(!adminGlobal || grp === boundGrp)){
 rebindTokenToNewBranch(activeBoundTok,grp,grp,true,adminGlobal).catch(()=>{});
+}
+}else{
+anyShardFailed = true;
+}
+}catch(e){
+anyShardFailed = true;
 }
 const masterMirrorUrl = getDistinctMasterMirrorApiUrl(usedApiUrl || grpApiUrl);
 if(masterMirrorUrl){
@@ -1516,12 +1547,6 @@ localNodeOnly:true
 };
 if(doneIds.length > 0)mirrorPayload.doneIds = doneIds;
 await postToGas(mirrorPayload,grp,masterMirrorUrl,null,false,false).catch(()=>{});
-}
-}else{
-anyShardFailed = true;
-}
-}catch(e){
-anyShardFailed = true;
 }
 }
 if(adminGlobal && activeBoundTok && notifGrantedNow && rawGetPush(PUSH_TOKEN_ALL_BRANCHES_KEY)=== 'true' && !isTokenMaintInFlight){
