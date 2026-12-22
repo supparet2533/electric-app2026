@@ -6,12 +6,16 @@
   const DRAFT_STORAGE_KEY = 'elec_incident_report_draft_v1';
   const REPORTER_DEFAULT_KEY = 'elec_incident_report_default_signer_v1';
   const PHOTO_FALLBACK_STORAGE_KEY = 'elec_incident_reports_photos_fb_v1';
+  const TECH_LOC_MAP_KEY = 'elec_tech_locations_map';
+  const CLOUD_SHARD_PREFIX = '__SYSTEM_INCIDENT_REPORTS__';
+  const PENDING_CLOUD_SYNC_KEY = 'elec_pending_sync_incident_reports_v1';
   const MEDIA_IDB_NAME = 'pea_incident_reports_media_v1';
   const MEDIA_IDB_STORE = 'report_photos';
   const DRAFT_MEDIA_ID = '__active_draft__';
 
-  const HTML2PDF_PRIMARY_CDN = 'https://cdnjs.cloudflare.com/ajax/libs/html2pdf.js/0.10.1/html2pdf.bundle.min.js';
-  const HTML2PDF_FALLBACK_CDN = 'https://cdn.jsdelivr.net/npm/html2pdf.js@0.10.1/dist/html2pdf.bundle.min.js';
+  const FALLBACK_CLOUD_API_URL =
+    (root && root.PEA_FALLBACK_CLOUD_API_URL) ||
+    'https://script.google.com/macros/s/AKfycbzLEIlMtJ2u9U8XsSCAbta_Df2mmhzlNN-O2ZKrxH4RiN8-DTyw8bIIn2PCzl9eokpI/exec';
 
   const THAI_SHORT_MONTHS = [
     'ม.ค.', 'ก.พ.', 'มี.ค.', 'เม.ย.', 'พ.ค.', 'มิ.ย.',
@@ -27,6 +31,16 @@
   const DEFAULT_SUBJECT = 'รายงานเหตุการณ์แก้กระแสไฟฟ้าขัดข้อง';
   const DEFAULT_REPORTER_ROLE = 'พนักงานสั่งการแก้ไขกระแสไฟฟ้าขัดข้อง';
 
+  // Censored placeholders for fields 4, 5, 6, 7 (no real asset IDs, locations, GPS, job numbers, or personal names)
+  const CENSORED_CAUSE_PLACEHOLDER =
+    'เช่น เนื่องจากวันที่ XX ธ.ค.25XX\nเวลาประมาณ XX:XX น.\nรับแจ้งหม้อแปลงไฟฟ้า PEA XX-XXXXXX ขนาด XXX kVA ชำรุดไม่สามารถจ่ายไฟได้';
+  const CENSORED_LOCATION_PLACEHOLDER =
+    'เช่น บริเวณ หมู่บ้านXXXXXX พิกัด 13.XXXXXX, 101.XXXXXX';
+  const CENSORED_ACTION_PLACEHOLDER =
+    'เช่น ดำเนินการ\n-ขอหม้อแปลง XXX kVA จาก กฟส.XXXXXX\n-ตั้งหม้อแปลงใหม่ XX-XXXXXX ขนาด XXX kVA\n-จ่ายไฟคืนระบบเวลา XX.XX น.\nเลขใบงาน XXXXXXXXXX';
+  const CENSORED_REPORTER_PLACEHOLDER =
+    'เช่น นายXXXXXX XXXXXX';
+
   const FALLBACK_PEA_LOGO_SVG =
     'data:image/svg+xml;utf8,' +
     encodeURIComponent(
@@ -40,13 +54,27 @@
     );
 
   const ramPhotoCache = new Map();
+  const driveUploadBlockedBranches = new Set();
   let mediaDbPromise = null;
-  let html2PdfLoadPromise = null;
   let cachedLogoDataUrl = '';
+  let logoWarmPromise = null;
   let previewResizeObserver = null;
   let draftSaveTimer = null;
   let replacePhotoIndexTarget = -1;
   let pendingConfirmAction = null;
+  let realtimeHooksInstalled = false;
+  let isCloudPullInFlight = false;
+  let lastCloudPullAtMs = 0;
+  let lastCloudSyncPromise = Promise.resolve(true);
+  let irBroadcastChannel = null;
+
+  try {
+    if (typeof root.BroadcastChannel === 'function') {
+      irBroadcastChannel = new root.BroadcastChannel('pea_incident_reports_channel_v1');
+    }
+  } catch (_e) {
+    irBroadcastChannel = null;
+  }
 
   function safeSetTimeout(fn, ms) {
     const impl = (root && typeof root.setTimeout === 'function' && root.setTimeout) ||
@@ -60,6 +88,49 @@
     if (impl) impl(id);
   }
 
+  function rawStorageGet(key) {
+    try {
+      if (root.PeaCore && typeof root.PeaCore.rawStorageGet === 'function') {
+        return root.PeaCore.rawStorageGet(key);
+      }
+      return root.localStorage ? root.localStorage.getItem(key) : null;
+    } catch (_e) {
+      return null;
+    }
+  }
+
+  function normalizeOfficeBranchName(rawGrp) {
+    const raw = String(rawGrp || '').trim();
+    if (!raw || raw.toLowerCase() === 'admin' || raw === '__ALL__' || raw === '__ADMIN_ALL__' || raw.toUpperCase() === 'ALL') {
+      return '';
+    }
+    try {
+      if (root.PeaCore && typeof root.PeaCore.normalizePeaGroupName === 'function') {
+        const n = String(root.PeaCore.normalizePeaGroupName(raw) || '').trim();
+        if (n && n !== '__ALL__' && n !== '__ADMIN_ALL__') return n;
+      }
+      if (root.PEA_SMART_GRID_CONFIG && typeof root.PEA_SMART_GRID_CONFIG.normalizeBranchName === 'function') {
+        const n2 = String(root.PEA_SMART_GRID_CONFIG.normalizeBranchName(raw) || '').trim();
+        if (n2) return n2;
+      }
+    } catch (_e) {}
+    return raw
+      .replace(/^(กฟ[ก-ฮ]{1,2})\.\s+/, '$1.')
+      .replace(/^(กฟ[สฟจตอยภผกนฉ])\s+/, '$1.')
+      .replace(/\s+/g, ' ')
+      .trim();
+  }
+
+  function inferBranchFromRecipientText(toOrDearText) {
+    const s = String(toOrDearText || '').trim();
+    if (!s) return '';
+    const m = s.match(/(กฟ[ก-ฮ]{1,2}\.?[^\s,()]+)/);
+    if (m && m[1]) {
+      return normalizeOfficeBranchName(m[1]);
+    }
+    return '';
+  }
+
   const state = {
     mounted: false,
     editingReportId: '',
@@ -69,6 +140,7 @@
     headerExpanded: false,
     historySearch: '',
     isBusyExporting: false,
+    isSyncingCloud: false,
     form: createDefaultFormState(),
     photos: []
   };
@@ -118,23 +190,41 @@
   function getActiveOfficeBranch() {
     try {
       if (root.PeaCore && typeof root.PeaCore.getCurrentUserGroup === 'function') {
-        const g = String(root.PeaCore.getCurrentUserGroup() || '').trim();
-        if (g && g.toLowerCase() !== 'admin' && g !== '__ALL__') return g;
+        const g = normalizeOfficeBranchName(root.PeaCore.getCurrentUserGroup());
+        if (g) return g;
       }
-      if (root.localStorage) {
-        const cur = String(root.localStorage.getItem('elec_app_current_group') || '').trim();
-        if (cur && cur.toLowerCase() !== 'admin' && cur !== '__ALL__') return cur;
-        const last = String(root.localStorage.getItem('elec_last_logged_group_name') || '').trim();
-        if (last && last.toLowerCase() !== 'admin' && last !== '__ALL__') return last;
-      }
+      const cur = normalizeOfficeBranchName(rawStorageGet('elec_app_current_group'));
+      if (cur) return cur;
+      const last = normalizeOfficeBranchName(
+        rawStorageGet('elec_last_logged_group_name') || rawStorageGet('elec_app_last_group_session')
+      );
+      if (last) return last;
     } catch (_e) {}
     return 'กฟส.บึง';
+  }
+
+  function getCurrentUsernameDisplay() {
+    try {
+      const u = String(
+        rawStorageGet('elec_app_current_user') || rawStorageGet('elec_app_last_user_session') || ''
+      ).trim();
+      if (!u) return '';
+      if (typeof root.formatTechDisplayName === 'function') {
+        return String(root.formatTechDisplayName(u) || u).trim();
+      }
+      return u;
+    } catch (_e) {
+      return '';
+    }
   }
 
   function isAdminUser() {
     try {
       if (typeof root.isCurrentUserAdmin === 'function') return Boolean(root.isCurrentUserAdmin());
-      const role = String(root.localStorage?.getItem('elec_app_current_role') || '').split('::')[0].trim().toLowerCase();
+      if (root.PeaCore && typeof root.PeaCore.isCurrentUserAdmin === 'function') {
+        return Boolean(root.PeaCore.isCurrentUserAdmin());
+      }
+      const role = String(rawStorageGet('elec_app_current_role') || '').split('::')[0].trim().toLowerCase();
       return role === 'admin';
     } catch (_e) {
       return false;
@@ -144,7 +234,10 @@
   function isViewerReadOnly() {
     try {
       if (root.document?.body?.classList?.contains('role-viewer-readonly')) return true;
-      const role = String(root.localStorage?.getItem('elec_app_current_role') || '').split('::')[0].trim().toLowerCase();
+      if (root.PeaCore && typeof root.PeaCore.isViewerRole === 'function' && root.PeaCore.isViewerRole()) {
+        return true;
+      }
+      const role = String(rawStorageGet('elec_app_current_role') || '').split('::')[0].trim().toLowerCase();
       return role === 'viewer';
     } catch (_e) {
       return false;
@@ -152,7 +245,7 @@
   }
 
   function buildDefaultRecipientForBranch(branchName) {
-    const clean = String(branchName || '').trim() || 'กฟส.บึง';
+    const clean = normalizeOfficeBranchName(branchName) || 'กฟส.บึง';
     if (/^หผ\./.test(clean) || /^ผจก\./.test(clean)) return clean;
     return `หผ.ปบ.${clean}`;
   }
@@ -192,7 +285,7 @@
   }
 
   function createDefaultFormState(branchOverride) {
-    const branch = String(branchOverride || getActiveOfficeBranch()).trim() || 'กฟส.บึง';
+    const branch = normalizeOfficeBranchName(branchOverride || getActiveOfficeBranch()) || 'กฟส.บึง';
     const recipient = buildDefaultRecipientForBranch(branch);
     const signer = readRememberedSigner();
     const todayShort = formatThaiShortDate(new Date());
@@ -216,10 +309,15 @@
   }
 
   function normalizeFormPayload(raw, fallbackBranch) {
-    const base = createDefaultFormState(raw?.ownerGroup || fallbackBranch);
+    const inferredBranch =
+      normalizeOfficeBranchName(raw?.ownerGroup) ||
+      inferBranchFromRecipientText(raw?.toText || raw?.dearText) ||
+      normalizeOfficeBranchName(fallbackBranch) ||
+      getActiveOfficeBranch();
+    const base = createDefaultFormState(inferredBranch);
     if (!raw || typeof raw !== 'object') return base;
     return {
-      ownerGroup: String(raw.ownerGroup || base.ownerGroup).trim() || base.ownerGroup,
+      ownerGroup: inferredBranch || base.ownerGroup,
       fromText: String(raw.fromText ?? '').trim(),
       toText: String(raw.toText ?? base.toText).trim() || base.toText,
       docNo: String(raw.docNo ?? '').trim(),
@@ -243,11 +341,17 @@
     for (let i = 0; i < rawPhotos.length && out.length < MAX_PHOTOS; i++) {
       const item = rawPhotos[i];
       if (!item || typeof item !== 'object') continue;
-      const dataUrl = String(item.dataUrl || '').trim();
-      if (!dataUrl || !/^data:image\//i.test(dataUrl)) continue;
+      const dataUrl = String(item.dataUrl || item.thumbDataUrl || '').trim();
+      const driveFileId = String(item.driveFileId || '').trim();
+      const driveUrl = String(item.driveUrl || '').trim();
+      if (!dataUrl && !driveFileId && !/^https?:\/\//i.test(driveUrl)) continue;
+      if (dataUrl && !/^data:image\//i.test(dataUrl) && !/^https?:\/\//i.test(dataUrl)) continue;
       out.push({
         id: String(item.id || `ph_${Date.now()}_${i}`),
-        dataUrl,
+        dataUrl: /^data:image\//i.test(dataUrl) ? dataUrl : '',
+        thumbDataUrl: /^data:image\//i.test(String(item.thumbDataUrl || '')) ? String(item.thumbDataUrl) : '',
+        driveFileId,
+        driveUrl,
         caption: String(item.caption || '').trim()
       });
     }
@@ -377,7 +481,223 @@
     return true;
   }
 
-  async function loadPhotosForRecord(recordId, captionHints) {
+  // ================= Cloud API Helpers (Drive Photos + Shared History Shard) =================
+  function irFetchWithTimeout(url, opts, timeoutMs) {
+    const ms = Number(timeoutMs) > 0 ? Number(timeoutMs) : 20000;
+    if (root.PeaCore && typeof root.PeaCore.fetchWithTimeout === 'function') {
+      return root.PeaCore.fetchWithTimeout(url, opts || {}, ms);
+    }
+    const fetchFn = typeof root.fetch === 'function' ? root.fetch.bind(root) : null;
+    if (!fetchFn) return Promise.reject(new Error('Fetch unavailable'));
+    if (typeof root.AbortController !== 'function' || opts?.signal) {
+      return fetchFn(url, opts || {});
+    }
+    const ctrl = new root.AbortController();
+    const timer = safeSetTimeout(() => {
+      try { ctrl.abort(); } catch (_e) {}
+    }, ms);
+    return fetchFn(url, Object.assign({}, opts || {}, { signal: ctrl.signal })).finally(() => safeClearTimeout(timer));
+  }
+
+  function resolveBranchCloudApiUrl(branchOpt) {
+    const grp = normalizeOfficeBranchName(branchOpt) || getActiveOfficeBranch();
+    try {
+      if (root.PeaCore && typeof root.PeaCore.getActiveCloudApiUrl === 'function') {
+        const u = String(root.PeaCore.getActiveCloudApiUrl(false, grp) || '').trim();
+        if (/^https?:\/\//i.test(u)) return u;
+      }
+      const userUrl = String(
+        rawStorageGet('elec_cloud_user_api_url') || rawStorageGet('elec_cloud_api_url') || ''
+      ).trim();
+      if (/^https?:\/\//i.test(userUrl)) return userUrl;
+    } catch (_e) {}
+    return FALLBACK_CLOUD_API_URL;
+  }
+
+  function getAuthEnvelope() {
+    const authUser = String(
+      rawStorageGet('elec_app_current_user') || rawStorageGet('elec_app_last_user_session') || ''
+    ).trim();
+    const authToken = String(
+      rawStorageGet('elec_app_session_token') ||
+        rawStorageGet('elec_app_auth_token') ||
+        rawStorageGet('elec_tech_session_token') ||
+        ''
+    ).trim();
+    const role = String(rawStorageGet('elec_app_current_role') || 'user').split('::')[0].trim() || 'user';
+    return { authUser, authToken, sessionToken: authToken, role };
+  }
+
+  async function postGasActionForBranch(payloadObj, branchOpt, timeoutMs) {
+    const safeGrp = normalizeOfficeBranchName(branchOpt || payloadObj?.group) || getActiveOfficeBranch();
+    let apiUrl = resolveBranchCloudApiUrl(safeGrp);
+    if (!apiUrl || root.navigator?.onLine === false) return null;
+    const auth = getAuthEnvelope();
+    if (!auth.authUser && !auth.authToken) return null;
+
+    const fullBody = JSON.stringify(
+      Object.assign(
+        {
+          authUser: auth.authUser,
+          authToken: auth.authToken,
+          sessionToken: auth.sessionToken,
+          role: auth.role,
+          group: safeGrp
+        },
+        payloadObj || {}
+      )
+    );
+
+    for (let hop = 0; hop < 2; hop++) {
+      try {
+        const res = await irFetchWithTimeout(
+          apiUrl,
+          {
+            method: 'POST',
+            headers: { 'Content-Type': 'text/plain;charset=utf-8' },
+            body: fullBody
+          },
+          timeoutMs || 20000
+        );
+        const json = res ? await res.json().catch(() => null) : null;
+        if (json && json.wrongNode === true && json.targetApiUrl && hop === 0) {
+          apiUrl = String(json.targetApiUrl).trim();
+          continue;
+        }
+        return { res, json };
+      } catch (_e) {
+        break;
+      }
+    }
+    return null;
+  }
+
+  async function createCompactThumbDataUrl(srcDataUrl) {
+    const s = String(srcDataUrl || '');
+    if (!s.startsWith('data:image/')) return '';
+    if (s.length <= 5500) return s;
+    if (typeof root.Image !== 'function' || !root.document?.createElement) {
+      return s.length <= 14000 ? s : '';
+    }
+    return new Promise((resolve) => {
+      const img = new root.Image();
+      const timer = safeSetTimeout(() => resolve(''), 1500);
+      img.onerror = () => {
+        safeClearTimeout(timer);
+        resolve('');
+      };
+      img.onload = () => {
+        safeClearTimeout(timer);
+        try {
+          const maxDim = 240;
+          let w = img.naturalWidth || img.width || 240;
+          let h = img.naturalHeight || img.height || 180;
+          if (w > maxDim || h > maxDim) {
+            if (w >= h) {
+              h = Math.max(1, Math.round((h * maxDim) / w));
+              w = maxDim;
+            } else {
+              w = Math.max(1, Math.round((w * maxDim) / h));
+              h = maxDim;
+            }
+          }
+          const c = root.document.createElement('canvas');
+          c.width = w;
+          c.height = h;
+          const ctx = c.getContext('2d');
+          if (!ctx) {
+            resolve('');
+            return;
+          }
+          ctx.fillStyle = '#ffffff';
+          ctx.fillRect(0, 0, w, h);
+          ctx.drawImage(img, 0, 0, w, h);
+          const thumb = c.toDataURL('image/jpeg', 0.48);
+          resolve(thumb && thumb.startsWith('data:image/') && thumb.length <= 16000 ? thumb : '');
+        } catch (_e) {
+          resolve('');
+        }
+      };
+      img.src = s;
+    });
+  }
+
+  async function uploadMissingReportPhotosToCloud(photosArr, ownerGroup, docDateHint) {
+    const safeGrp = normalizeOfficeBranchName(ownerGroup) || getActiveOfficeBranch();
+    const list = normalizePhotoList(photosArr);
+    if (!list.length || isViewerReadOnly()) return { photos: list, uploadedAny: false };
+    if (root.navigator?.onLine === false || driveUploadBlockedBranches.has(safeGrp)) {
+      return { photos: list, uploadedAny: false };
+    }
+    const auth = getAuthEnvelope();
+    if (!auth.authUser && !auth.authToken) return { photos: list, uploadedAny: false };
+
+    let uploadedAny = false;
+    const cleanHint = String(docDateHint || 'Incident').replace(/[\\/:*?"<>|#%\r\n\s]+/g, '_').slice(0, 24) || 'Incident';
+
+    for (let i = 0; i < list.length; i++) {
+      const ph = list[i];
+      if (!ph || ph.driveFileId || !ph.dataUrl.startsWith('data:image/')) continue;
+      const m = ph.dataUrl.match(/^data:(image\/[a-zA-Z0-9.+-]+);base64,(.+)$/);
+      if (!m) continue;
+      const out = await postGasActionForBranch(
+        {
+          action: 'uploadJobPhoto',
+          group: safeGrp,
+          jobLabel: `ใบรายงานเหตุการณ์_${cleanHint}_รูปที่${i + 1}`,
+          mimeType: m[1],
+          base64Data: m[2]
+        },
+        safeGrp,
+        18000
+      );
+      const upData = out?.json;
+      if (upData && upData.status !== 'error' && upData.ok !== false && upData.fileId) {
+        ph.driveFileId = String(upData.fileId).trim();
+        ph.driveUrl = String(upData.thumbUrl || upData.viewUrl || upData.directUrl || '').trim();
+        uploadedAny = true;
+      } else if (upData?.message && /DriveApp|permission|ไม่ได้รับอนุญาต/i.test(String(upData.message))) {
+        driveUploadBlockedBranches.add(safeGrp);
+        break;
+      }
+    }
+    return { photos: list, uploadedAny };
+  }
+
+  async function fetchCloudPhotosByDriveIds(driveIds, ownerGroup) {
+    const ids = Array.from(new Set((Array.isArray(driveIds) ? driveIds : []).map((x) => String(x || '').trim()).filter(Boolean)));
+    const resultMap = new Map();
+    if (!ids.length || root.navigator?.onLine === false) return resultMap;
+    const safeGrp = normalizeOfficeBranchName(ownerGroup) || getActiveOfficeBranch();
+
+    // Code.gs handleGetJobPhotoBase64_ slices fileIds to 3 per call, so request in chunks of 3
+    for (let offset = 0; offset < ids.length; offset += 3) {
+      const chunk = ids.slice(offset, offset + 3);
+      const out = await postGasActionForBranch(
+        {
+          action: 'getJobPhotoBase64',
+          group: safeGrp,
+          fileIds: chunk
+        },
+        safeGrp,
+        18000
+      );
+      const files = out?.json?.files;
+      if (Array.isArray(files)) {
+        files.forEach((f) => {
+          if (!f || !f.fileId || !f.base64Data) return;
+          const mime = String(f.mimeType || 'image/jpeg').trim();
+          const rawB64 = String(f.base64Data).replace(/^data:[^,]+,/, '').replace(/\s+/g, '');
+          if (rawB64) {
+            resultMap.set(String(f.fileId).trim(), `data:${mime};base64,${rawB64}`);
+          }
+        });
+      }
+    }
+    return resultMap;
+  }
+
+  async function loadPhotosForRecord(recordId, photoMetaHints, ownerGroupOpt) {
     const cleanId = String(recordId || '').trim();
     if (!cleanId) return [];
 
@@ -406,20 +726,85 @@
       }
     }
 
-    const normalized = normalizePhotoList(found || []);
-    if (Array.isArray(captionHints) && captionHints.length > 0) {
-      for (let i = 0; i < normalized.length; i++) {
-        const hint = captionHints.find((h) => h && h.id === normalized[i].id) || captionHints[i];
-        if (hint && typeof hint.caption === 'string') {
-          normalized[i] = {
-            ...normalized[i],
-            caption: hint.caption
-          };
-        }
+    const hints = Array.isArray(photoMetaHints) ? photoMetaHints : [];
+    let mergedList = [];
+
+    if (Array.isArray(found) && found.length > 0 && hints.length === 0) {
+      mergedList = normalizePhotoList(found);
+    } else if (hints.length > 0) {
+      const localById = new Map();
+      (Array.isArray(found) ? found : []).forEach((locPh) => {
+        if (locPh && locPh.id) localById.set(String(locPh.id), locPh);
+        if (locPh && locPh.driveFileId) localById.set('fid:' + String(locPh.driveFileId), locPh);
+      });
+
+      for (let i = 0; i < hints.length && mergedList.length < MAX_PHOTOS; i++) {
+        const h = hints[i];
+        if (!h || typeof h !== 'object') continue;
+        const matchLoc =
+          (h.id && localById.get(String(h.id))) ||
+          (h.driveFileId && localById.get('fid:' + String(h.driveFileId))) ||
+          (Array.isArray(found) && found[i] && !h.driveFileId ? found[i] : null);
+
+        const localHdUrl =
+          matchLoc && /^data:image\//i.test(String(matchLoc.dataUrl || '')) &&
+          (!matchLoc.isThumbOnly || !h.driveFileId)
+            ? String(matchLoc.dataUrl)
+            : '';
+        const hintThumb = /^data:image\//i.test(String(h.thumbDataUrl || h.dataUrl || ''))
+          ? String(h.thumbDataUrl || h.dataUrl)
+          : '';
+
+        mergedList.push({
+          id: String(h.id || matchLoc?.id || `ph_${Date.now()}_${i}`),
+          dataUrl: localHdUrl || hintThumb,
+          thumbDataUrl: hintThumb || String(matchLoc?.thumbDataUrl || ''),
+          isThumbOnly: Boolean(!localHdUrl && hintThumb && h.driveFileId),
+          driveFileId: String(h.driveFileId || matchLoc?.driveFileId || '').trim(),
+          driveUrl: String(h.driveUrl || matchLoc?.driveUrl || '').trim(),
+          caption: typeof h.caption === 'string' ? h.caption : String(matchLoc?.caption || '')
+        });
+      }
+    } else {
+      mergedList = normalizePhotoList(found || []);
+    }
+
+    // Fetch full-resolution Drive photos for any item created/edited by another user on another device
+    const missingDriveIds = mergedList
+      .filter((p) => p.driveFileId && (!p.dataUrl || p.isThumbOnly))
+      .map((p) => p.driveFileId);
+
+    if (missingDriveIds.length > 0 && cleanId !== DRAFT_MEDIA_ID) {
+      const downloadedMap = await fetchCloudPhotosByDriveIds(missingDriveIds, ownerGroupOpt);
+      if (downloadedMap.size > 0) {
+        mergedList = mergedList.map((p) => {
+          if (p.driveFileId && downloadedMap.has(p.driveFileId)) {
+            return {
+              ...p,
+              dataUrl: downloadedMap.get(p.driveFileId),
+              isThumbOnly: false
+            };
+          }
+          return p;
+        });
       }
     }
-    ramPhotoCache.set(cleanId, normalized);
-    return normalized.map((p) => ({ ...p }));
+
+    const finalPhotos = mergedList
+      .filter((p) => /^data:image\//i.test(String(p.dataUrl || '')))
+      .map((p) => ({
+        id: p.id,
+        dataUrl: p.dataUrl,
+        thumbDataUrl: p.thumbDataUrl || '',
+        driveFileId: p.driveFileId || '',
+        driveUrl: p.driveUrl || '',
+        caption: p.caption || ''
+      }));
+
+    if (finalPhotos.length > 0) {
+      await savePhotosForRecord(cleanId, finalPhotos);
+    }
+    return finalPhotos.map((p) => ({ ...p }));
   }
 
   async function deletePhotosForRecord(recordId) {
@@ -441,8 +826,8 @@
     });
   }
 
-  // ================= Saved Reports Metadata Index =================
-  function readAllSavedReportsMeta() {
+  // ================= Saved Reports Metadata Index + Multi-User Cloud Shard Merge =================
+  function readAllSavedReportsMetaRaw() {
     try {
       const raw = root.localStorage?.getItem(META_STORAGE_KEY);
       if (!raw) return [];
@@ -452,6 +837,10 @@
     } catch (_e) {
       return [];
     }
+  }
+
+  function readAllSavedReportsMeta() {
+    return readAllSavedReportsMetaRaw().filter((r) => !r._deleted);
   }
 
   function writeAllSavedReportsMeta(list) {
@@ -464,16 +853,427 @@
     }
   }
 
+  function mergeIncidentReportRecords(listA, listB) {
+    const byId = new Map();
+    const TOMBSTONE_MAX_AGE_MS = 45 * 24 * 60 * 60 * 1000;
+    const now = Date.now();
+
+    const ingest = (arr) => {
+      if (!Array.isArray(arr)) return;
+      for (let i = 0; i < arr.length; i++) {
+        const rec = arr[i];
+        if (!rec || typeof rec !== 'object' || !rec.id) continue;
+        const id = String(rec.id).trim();
+        if (!id) continue;
+        const recMs = Number(rec.updatedAtMs || rec.createdAtMs || 0) || 0;
+        if (rec._deleted && recMs > 0 && now - recMs > TOMBSTONE_MAX_AGE_MS) continue;
+
+        const prev = byId.get(id);
+        if (!prev) {
+          byId.set(id, { ...rec, id });
+          continue;
+        }
+        const prevMs = Number(prev.updatedAtMs || prev.createdAtMs || 0) || 0;
+        const nextWins =
+          recMs > prevMs ||
+          (recMs === prevMs && Boolean(rec._deleted) && !prev._deleted) ||
+          (recMs === prevMs && !rec._deleted && !prev._deleted &&
+            JSON.stringify(rec.photoCaptions || []).length > JSON.stringify(prev.photoCaptions || []).length);
+
+        if (nextWins) {
+          if (!rec._deleted && Array.isArray(rec.photoCaptions) && Array.isArray(prev.photoCaptions)) {
+            rec.photoCaptions = rec.photoCaptions.map((pc, idx) => {
+              const oldPc = prev.photoCaptions.find((p) => p && p.id === pc?.id) || prev.photoCaptions[idx];
+              if (!oldPc || !pc) return pc;
+              return {
+                ...pc,
+                driveFileId: pc.driveFileId || oldPc.driveFileId || '',
+                driveUrl: pc.driveUrl || oldPc.driveUrl || '',
+                thumbDataUrl: pc.thumbDataUrl || oldPc.thumbDataUrl || ''
+              };
+            });
+          }
+          byId.set(id, { ...rec, id });
+        }
+      }
+    };
+
+    ingest(listA);
+    ingest(listB);
+
+    return Array.from(byId.values()).sort(
+      (a, b) => (Number(b.updatedAtMs || b.createdAtMs || 0) || 0) - (Number(a.updatedAtMs || a.createdAtMs || 0) || 0)
+    );
+  }
+
+  function compactBranchRecordsForCloudQuota(records, branchName) {
+    const cleanBranch = normalizeOfficeBranchName(branchName) || 'กฟส.บึง';
+    const branchRecs = records
+      .filter((r) => {
+        if (!r || !r.id) return false;
+        const rGrp = normalizeOfficeBranchName(r.ownerGroup) || inferBranchFromRecipientText(r.toText) || 'กฟส.บึง';
+        return rGrp === cleanBranch;
+      })
+      .slice(0, 65)
+      .map((r) => {
+        if (r._deleted) {
+          return {
+            id: r.id,
+            ownerGroup: cleanBranch,
+            _deleted: true,
+            updatedAtMs: Number(r.updatedAtMs || Date.now())
+          };
+        }
+        return {
+          ...r,
+          ownerGroup: cleanBranch,
+          photoCaptions: Array.isArray(r.photoCaptions)
+            ? r.photoCaptions.map((pc) => ({
+                id: String(pc?.id || ''),
+                caption: String(pc?.caption || ''),
+                driveFileId: String(pc?.driveFileId || ''),
+                driveUrl: String(pc?.driveUrl || ''),
+                thumbDataUrl: String(pc?.thumbDataUrl || '')
+              }))
+            : []
+        };
+      });
+
+    // Ensure total shard JSON fits comfortably under Google Sheets 50,000-character cell limit (< 37,000 chars)
+    let serialized = JSON.stringify(branchRecs);
+    if (serialized.length > 36500) {
+      for (let i = branchRecs.length - 1; i >= 0 && serialized.length > 36500; i--) {
+        const rec = branchRecs[i];
+        if (Array.isArray(rec.photoCaptions)) {
+          rec.photoCaptions = rec.photoCaptions.map((pc) => ({
+            id: pc.id,
+            caption: pc.caption,
+            driveFileId: pc.driveFileId,
+            driveUrl: pc.driveUrl
+          }));
+        }
+        serialized = JSON.stringify(branchRecs);
+      }
+    }
+    while (branchRecs.length > 10 && serialized.length > 37500) {
+      branchRecs.pop();
+      serialized = JSON.stringify(branchRecs);
+    }
+    return branchRecs;
+  }
+
+  function parseShardRecordsArray(shardEntry) {
+    if (!shardEntry || typeof shardEntry !== 'object') return [];
+    const raw = shardEntry.recordsJson || shardEntry.payloadJson || '';
+    if (typeof raw === 'string' && raw.trim()) {
+      try {
+        const parsed = JSON.parse(raw);
+        if (Array.isArray(parsed)) return parsed;
+        if (parsed && Array.isArray(parsed.records)) return parsed.records;
+      } catch (_e) {}
+    }
+    return Array.isArray(shardEntry.records) ? shardEntry.records : [];
+  }
+
+  function ingestIncidentReportsFromTechLocMap(locMapOverride) {
+    try {
+      let locMap = locMapOverride;
+      if (!locMap || typeof locMap !== 'object') {
+        const raw = rawStorageGet(TECH_LOC_MAP_KEY);
+        if (!raw) return false;
+        locMap = JSON.parse(raw);
+      }
+      if (!locMap || typeof locMap !== 'object') return false;
+
+      const cloudRecords = [];
+      Object.keys(locMap).forEach((k) => {
+        if (!String(k).startsWith(CLOUD_SHARD_PREFIX)) return;
+        const shardBranch = normalizeOfficeBranchName(String(k).slice(CLOUD_SHARD_PREFIX.length)) || 'กฟส.บึง';
+        const arr = parseShardRecordsArray(locMap[k]);
+        arr.forEach((rec) => {
+          if (rec && typeof rec === 'object' && rec.id) {
+            cloudRecords.push({
+              ...rec,
+              ownerGroup: normalizeOfficeBranchName(rec.ownerGroup) || shardBranch
+            });
+          }
+        });
+      });
+
+      if (!cloudRecords.length) return false;
+      const prevRaw = readAllSavedReportsMetaRaw();
+      const merged = mergeIncidentReportRecords(prevRaw, cloudRecords);
+      const prevSig = JSON.stringify(prevRaw);
+      const nextSig = JSON.stringify(merged);
+      if (nextSig !== prevSig) {
+        writeAllSavedReportsMeta(merged);
+        if (state.mounted) {
+          renderHistorySection();
+        }
+        return true;
+      }
+    } catch (_e) {}
+    return false;
+  }
+
+  function readPendingSyncBranches() {
+    try {
+      const raw = root.localStorage?.getItem(PENDING_CLOUD_SYNC_KEY);
+      const arr = raw ? JSON.parse(raw) : [];
+      return Array.isArray(arr) ? arr.filter(Boolean) : [];
+    } catch (_e) {
+      return [];
+    }
+  }
+
+  function markBranchPendingCloudSync(branchName) {
+    const clean = normalizeOfficeBranchName(branchName) || 'กฟส.บึง';
+    const set = new Set(readPendingSyncBranches());
+    set.add(clean);
+    try {
+      root.localStorage?.setItem(PENDING_CLOUD_SYNC_KEY, JSON.stringify(Array.from(set)));
+    } catch (_e) {}
+  }
+
+  function clearBranchPendingCloudSync(branchName) {
+    const clean = normalizeOfficeBranchName(branchName) || 'กฟส.บึง';
+    const next = readPendingSyncBranches().filter((g) => g !== clean);
+    try {
+      if (next.length > 0) root.localStorage?.setItem(PENDING_CLOUD_SYNC_KEY, JSON.stringify(next));
+      else root.localStorage?.removeItem(PENDING_CLOUD_SYNC_KEY);
+    } catch (_e) {}
+  }
+
+  function isConfirmedGasPatchSuccess(res, json) {
+    if (!res || !res.ok || !json || typeof json !== 'object') return false;
+    if (json.status === 'error' || json.ok === false || json.busy === true || json.unauthorized === true) return false;
+    if (json.wrongNode === true || json.skippedBusyRam === true || json.skippedQuota === true || json.patched === false) return false;
+    return true;
+  }
+
+  async function pushBranchIncidentReportsShardToCloud(branchOpt) {
+    if (isViewerReadOnly() || Boolean(root.PeaCore?.simSandbox?.active)) return false;
+    const safeGrp = normalizeOfficeBranchName(branchOpt) || getActiveOfficeBranch();
+    const shardKey = CLOUD_SHARD_PREFIX + safeGrp;
+
+    // First merge any newer records currently sitting in elec_tech_locations_map so concurrent user saves never collide
+    ingestIncidentReportsFromTechLocMap();
+    const allRaw = readAllSavedReportsMetaRaw();
+    const compactBranchRecs = compactBranchRecordsForCloudQuota(allRaw, safeGrp);
+    const nowIso = new Date().toISOString();
+
+    const shardPayload = {
+      name: shardKey,
+      username: '',
+      group: safeGrp,
+      isSystemRegistry: true,
+      isSystemShard: true,
+      isOnline: false,
+      gpsDisabled: true,
+      lat: null,
+      lon: null,
+      lastSeenAt: nowIso,
+      updatedAt: nowIso,
+      recordsJson: JSON.stringify(compactBranchRecs)
+    };
+
+    try {
+      const rawLoc = rawStorageGet(TECH_LOC_MAP_KEY);
+      const locMap = rawLoc ? JSON.parse(rawLoc) : {};
+      if (locMap && typeof locMap === 'object') {
+        locMap[shardKey] = shardPayload;
+        root.localStorage?.setItem(TECH_LOC_MAP_KEY, JSON.stringify(locMap));
+      }
+    } catch (_e) {}
+
+    try {
+      irBroadcastChannel?.postMessage({ type: 'INCIDENT_REPORTS_UPDATED', branch: safeGrp, ts: Date.now() });
+    } catch (_e) {}
+
+    markBranchPendingCloudSync(safeGrp);
+    if (root.navigator?.onLine === false) return false;
+
+    try {
+      if (typeof root.PeaCore?.unlockCloudWrite === 'function') {
+        root.PeaCore.unlockCloudWrite(15000);
+      }
+      const out = await postGasActionForBranch(
+        {
+          action: 'patchDelta',
+          group: safeGrp,
+          _pmDirectShardSync: true,
+          forceSheetWrite: true,
+          upsertedJobs: [],
+          removedJobKeys: [],
+          techLocDelta: {
+            id: 'TECH_LOC_REGISTRY',
+            jobType: 'tech_loc',
+            dateTimeSaved: 'TECH_LOC_REGISTRY',
+            techLocations: { [shardKey]: shardPayload },
+            _keepBackups: true,
+            _keepPins: true,
+            _keepDelPins: true,
+            _keepAuditLogs: true,
+            updatedAt: nowIso
+          }
+        },
+        safeGrp,
+        22000
+      );
+      if (out && isConfirmedGasPatchSuccess(out.res, out.json)) {
+        clearBranchPendingCloudSync(safeGrp);
+        return true;
+      }
+    } catch (_e) {}
+    return false;
+  }
+
+  async function pullLatestIncidentReportsFromCloud(forceNow) {
+    if (isCloudPullInFlight || root.navigator?.onLine === false) return false;
+    const now = Date.now();
+    if (!forceNow && now - lastCloudPullAtMs < 10000) {
+      return ingestIncidentReportsFromTechLocMap();
+    }
+    const auth = getAuthEnvelope();
+    if (!auth.authUser && !auth.authToken) {
+      return ingestIncidentReportsFromTechLocMap();
+    }
+
+    isCloudPullInFlight = true;
+    state.isSyncingCloud = true;
+    updateSyncButtonIndicator();
+
+    try {
+      const safeGrp = getActiveOfficeBranch();
+      let baseUrl = resolveBranchCloudApiUrl(safeGrp);
+      if (!baseUrl) return false;
+
+      const adminViewingAll = isAdminUser() && !normalizeOfficeBranchName(rawStorageGet('elec_app_current_group'));
+      const grpParam = adminViewingAll ? '' : safeGrp;
+
+      for (let hop = 0; hop < 2; hop++) {
+        const sep = baseUrl.includes('?') ? '&' : '?';
+        const getUrl =
+          `${baseUrl}${sep}group=${encodeURIComponent(grpParam)}` +
+          `&authUser=${encodeURIComponent(auth.authUser)}` +
+          `&authToken=${encodeURIComponent(auth.authToken)}` +
+          `&role=${encodeURIComponent(auth.role)}` +
+          `&_ir_ts=${Date.now()}`;
+
+        const res = await irFetchWithTimeout(getUrl, { method: 'GET' }, 18000);
+        const data = res ? await res.json().catch(() => null) : null;
+        if (data && data.wrongNode === true && data.targetApiUrl && hop === 0) {
+          baseUrl = String(data.targetApiUrl).trim();
+          continue;
+        }
+        let remoteLocMap = null;
+        if (data && typeof data === 'object') {
+          if (data.techLocations && typeof data.techLocations === 'object') {
+            remoteLocMap = data.techLocations;
+          } else if (Array.isArray(data.jobs)) {
+            const regRow = data.jobs.find((j) => j && (j.id === 'TECH_LOC_REGISTRY' || j.jobType === 'tech_loc'));
+            if (regRow?.techLocations && typeof regRow.techLocations === 'object') {
+              remoteLocMap = regRow.techLocations;
+            }
+          } else if (Array.isArray(data)) {
+            const regRow2 = data.find((j) => j && (j.id === 'TECH_LOC_REGISTRY' || j.jobType === 'tech_loc'));
+            if (regRow2?.techLocations && typeof regRow2.techLocations === 'object') {
+              remoteLocMap = regRow2.techLocations;
+            }
+          }
+        }
+        if (remoteLocMap) {
+          lastCloudPullAtMs = Date.now();
+          // Mirror incoming __SYSTEM_INCIDENT_REPORTS__* entries into local elec_tech_locations_map as well
+          try {
+            const curLocRaw = rawStorageGet(TECH_LOC_MAP_KEY);
+            const curLoc = curLocRaw ? JSON.parse(curLocRaw) : {};
+            let locTouched = false;
+            Object.keys(remoteLocMap).forEach((rk) => {
+              if (String(rk).startsWith(CLOUD_SHARD_PREFIX) && remoteLocMap[rk]) {
+                curLoc[rk] = remoteLocMap[rk];
+                locTouched = true;
+              }
+            });
+            if (locTouched) {
+              root.localStorage?.setItem(TECH_LOC_MAP_KEY, JSON.stringify(curLoc));
+            }
+          } catch (_e) {}
+          const changed = ingestIncidentReportsFromTechLocMap(remoteLocMap);
+          if (state.mounted) renderHistorySection();
+          return changed;
+        }
+        break;
+      }
+    } catch (_e) {
+    } finally {
+      isCloudPullInFlight = false;
+      state.isSyncingCloud = false;
+      updateSyncButtonIndicator();
+    }
+    return false;
+  }
+
+  async function flushPendingIncidentReportShards() {
+    if (root.navigator?.onLine === false || isViewerReadOnly()) return;
+    const pending = readPendingSyncBranches();
+    for (let i = 0; i < pending.length; i++) {
+      await pushBranchIncidentReportsShardToCloud(pending[i]);
+    }
+  }
+
+  function installRealtimeSyncHooksOnce() {
+    if (realtimeHooksInstalled) return;
+    realtimeHooksInstalled = true;
+
+    root.addEventListener?.('storage', (ev) => {
+      if (!ev || !ev.key || ev.key === META_STORAGE_KEY || ev.key === TECH_LOC_MAP_KEY || ev.key === 'elec_app_current_group') {
+        ingestIncidentReportsFromTechLocMap();
+        if (state.mounted) renderHistorySection();
+      }
+    });
+
+    root.addEventListener?.('online', () => {
+      flushPendingIncidentReportShards().catch(() => {});
+      if (state.mounted) pullLatestIncidentReportsFromCloud(true).catch(() => {});
+    });
+
+    if (root.PeaCore && typeof root.PeaCore.onRealtimeChange === 'function') {
+      root.PeaCore.onRealtimeChange((keys) => {
+        if (
+          Array.isArray(keys) &&
+          keys.some((k) => k === TECH_LOC_MAP_KEY || k === META_STORAGE_KEY || k === 'elec_app_current_group' || k === 'elec_app_current_role')
+        ) {
+          ingestIncidentReportsFromTechLocMap();
+          if (state.mounted) renderHistorySection();
+        }
+      });
+    }
+
+    if (irBroadcastChannel) {
+      irBroadcastChannel.onmessage = () => {
+        ingestIncidentReportsFromTechLocMap();
+        if (state.mounted) renderHistorySection();
+      };
+    }
+  }
+
   function getVisibleSavedReports() {
+    ingestIncidentReportsFromTechLocMap();
     const all = readAllSavedReportsMeta();
+    const explicitAdminBranch = isAdminUser()
+      ? normalizeOfficeBranchName(rawStorageGet('elec_app_current_group'))
+      : '';
     const activeBranch = getActiveOfficeBranch();
-    const adminAll = isAdminUser() && !String(root.localStorage?.getItem('elec_app_current_group') || '').trim();
     const q = String(state.historySearch || '').trim().toLowerCase();
 
     return all
       .filter((item) => {
-        if (!adminAll) {
-          const itemGrp = String(item.ownerGroup || 'กฟส.บึง').trim();
+        const itemGrp = normalizeOfficeBranchName(item.ownerGroup) || inferBranchFromRecipientText(item.toText);
+        if (isAdminUser()) {
+          if (explicitAdminBranch && itemGrp && itemGrp !== explicitAdminBranch) return false;
+        } else {
+          // Every "ผู้ใช้งานทั่วไป" sees all incident reports belonging to their branch (and any ungrouped/shared local report)
           if (itemGrp && activeBranch && itemGrp !== activeBranch) return false;
         }
         if (!q) return true;
@@ -485,6 +1285,7 @@
           item.locationText,
           item.actionText,
           item.reporterName,
+          item.updatedBy,
           item.toText,
           item.subjectText,
           item.ownerGroup
@@ -565,36 +1366,56 @@
     return './pea-logo.png';
   }
 
-  function warmLogoDataUrlCache() {
-    if (cachedLogoDataUrl || typeof root.fetch !== 'function' || typeof root.FileReader !== 'function') return;
+  function ensureLogoDataUrlReady() {
+    if (cachedLogoDataUrl) return Promise.resolve(cachedLogoDataUrl);
     try {
       const custom = root.localStorage?.getItem('pea_custom_logo_v4');
       if (custom && /^data:image\//i.test(custom)) {
         cachedLogoDataUrl = custom;
-        return;
+        return Promise.resolve(cachedLogoDataUrl);
       }
     } catch (_e) {}
 
-    root
+    if (logoWarmPromise) return logoWarmPromise;
+    if (typeof root.fetch !== 'function' || typeof root.FileReader !== 'function') {
+      return Promise.resolve(FALLBACK_PEA_LOGO_SVG);
+    }
+
+    logoWarmPromise = root
       .fetch('./pea-logo.png')
       .then((res) => (res && res.ok ? res.blob() : null))
-      .then((blob) => {
-        if (!blob) return;
-        const reader = new root.FileReader();
-        reader.onload = () => {
-          if (typeof reader.result === 'string' && reader.result.startsWith('data:image/')) {
-            cachedLogoDataUrl = reader.result;
-            root.document?.querySelectorAll('.pea-ir-logo-img').forEach((img) => {
-              img.src = cachedLogoDataUrl;
-            });
-          }
-        };
-        reader.readAsDataURL(blob);
-      })
-      .catch(() => {});
+      .then(
+        (blob) =>
+          new Promise((resolve) => {
+            if (!blob) {
+              resolve(FALLBACK_PEA_LOGO_SVG);
+              return;
+            }
+            const reader = new root.FileReader();
+            reader.onload = () => {
+              if (typeof reader.result === 'string' && reader.result.startsWith('data:image/')) {
+                cachedLogoDataUrl = reader.result;
+                root.document?.querySelectorAll('.pea-ir-logo-img').forEach((img) => {
+                  img.src = cachedLogoDataUrl;
+                });
+                resolve(cachedLogoDataUrl);
+              } else {
+                resolve(FALLBACK_PEA_LOGO_SVG);
+              }
+            };
+            reader.onerror = () => resolve(FALLBACK_PEA_LOGO_SVG);
+            reader.readAsDataURL(blob);
+          })
+      )
+      .catch(() => FALLBACK_PEA_LOGO_SVG);
+    return logoWarmPromise;
   }
 
-  // ================= Official A4 Page 1 + Page 2 HTML Builders =================
+  function warmLogoDataUrlCache() {
+    ensureLogoDataUrlReady().catch(() => {});
+  }
+
+  // ================= Official A4 Page 1 + Page 2 HTML Builders (Live Screen Preview & Print) =================
   function computeAdaptiveTableMetrics(f) {
     const maxLen = Math.max(
       String(f.causeText || '').length,
@@ -631,7 +1452,7 @@
     const reporterNameDisp = f.reporterName ? escapeHtml(f.reporterName) : '&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;';
 
     return (
-      '<div class="pea-ir-a4-sheet" data-ir-page="1">' +
+      '<div class="pea-ir-a4-sheet pea-report-paper" data-ir-page="1">' +
         '<div class="pea-ir-logo-wrap">' +
           `<img src="${logoSrc}" alt="การไฟฟ้าส่วนภูมิภาค" class="pea-ir-logo-img" onerror="this.onerror=null;this.src='${fallbackSvg}';">` +
         '</div>' +
@@ -698,7 +1519,7 @@
   }
 
   function buildPhotoAttachmentPage2Html(formObj, photosArr) {
-    const photos = normalizePhotoList(photosArr);
+    const photos = normalizePhotoList(photosArr).filter((p) => p.dataUrl);
     if (photos.length === 0) return '';
     const f = normalizeFormPayload(formObj);
     const logoSrc = escapeHtml(getLogoSrcForDom());
@@ -731,7 +1552,7 @@
       .join('');
 
     return (
-      '<div class="pea-ir-a4-sheet pea-ir-a4-photo-sheet" data-ir-page="2">' +
+      '<div class="pea-ir-a4-sheet pea-ir-a4-photo-sheet pea-report-paper" data-ir-page="2">' +
         '<div class="pea-ir-photo-hdr">' +
           `<img src="${logoSrc}" alt="PEA" class="pea-ir-logo-img pea-ir-photo-hdr-logo" onerror="this.onerror=null;this.src='${fallbackSvg}';">` +
           '<div class="pea-ir-photo-hdr-text">' +
@@ -745,6 +1566,738 @@
         `<div class="pea-ir-photo-ftr">ผู้รายงาน: ${escapeHtml(f.reporterName || '-')} (${escapeHtml(f.reporterRole || DEFAULT_REPORTER_ROLE)}) · รวมภาพแนบ ${count} รูป</div>` +
       '</div>'
     );
+  }
+
+  // ================= Native Canvas 2D High-DPI A4 Renderer & Pure JS PDF 1.4 Encoder =================
+  // Guarantees 100% crisp Thai text & photos with ZERO blank white pages on every Android/iOS/LINE/Desktop browser
+  function tokenizeThaiWrapSegments(lineStr) {
+    const text = String(lineStr ?? '');
+    if (!text) return [''];
+    try {
+      if (typeof Intl !== 'undefined' && typeof Intl.Segmenter === 'function') {
+        const seg = new Intl.Segmenter('th', { granularity: 'word' });
+        const tokens = [];
+        for (const part of seg.segment(text)) {
+          if (part && part.segment) tokens.push(part.segment);
+        }
+        if (tokens.length > 0) return tokens;
+      }
+    } catch (_e) {}
+    return text.match(/(\s+|[A-Za-z0-9_./:-]+|[\u0E00-\u0E7F][\u0E31\u0E34-\u0E3A\u0E47-\u0E4E]*|.)/gu) || [text];
+  }
+
+  function wrapMultilineTextForCanvas(ctx, rawText, maxWidthPx) {
+    const paragraphs = String(rawText ?? '').replace(/\r\n/g, '\n').split('\n');
+    const wrappedLines = [];
+
+    for (let p = 0; p < paragraphs.length; p++) {
+      const para = paragraphs[p];
+      if (!para) {
+        wrappedLines.push('');
+        continue;
+      }
+      const tokens = tokenizeThaiWrapSegments(para);
+      let current = '';
+      for (let t = 0; t < tokens.length; t++) {
+        const tok = tokens[t];
+        const candidate = current + tok;
+        if (!current || ctx.measureText(candidate).width <= maxWidthPx) {
+          current = candidate;
+        } else {
+          // If a single long token exceeds maxWidthPx, break character-by-grapheme cleanly
+          if (ctx.measureText(tok).width > maxWidthPx) {
+            if (current) {
+              wrappedLines.push(current);
+              current = '';
+            }
+            const chars = Array.from(tok);
+            let sub = '';
+            for (let c = 0; c < chars.length; c++) {
+              const nextSub = sub + chars[c];
+              if (!sub || ctx.measureText(nextSub).width <= maxWidthPx) {
+                sub = nextSub;
+              } else {
+                wrappedLines.push(sub);
+                sub = chars[c];
+              }
+            }
+            current = sub;
+          } else {
+            wrappedLines.push(current);
+            current = tok.replace(/^\s+/, '');
+          }
+        }
+      }
+      wrappedLines.push(current);
+    }
+    return wrappedLines;
+  }
+
+  function loadDrawableImageAsync(srcUrl, timeoutMs) {
+    return new Promise((resolve) => {
+      const s = String(srcUrl || '').trim();
+      if (!s || typeof root.Image !== 'function') {
+        resolve(null);
+        return;
+      }
+      const img = new root.Image();
+      let settled = false;
+      const done = (val) => {
+        if (settled) return;
+        settled = true;
+        safeClearTimeout(timer);
+        resolve(val);
+      };
+      const timer = safeSetTimeout(() => done(null), timeoutMs || 2500);
+      if (/^https?:\/\//i.test(s)) {
+        img.crossOrigin = 'anonymous';
+      }
+      img.onload = () => done(img.naturalWidth > 0 ? img : null);
+      img.onerror = () => done(null);
+      img.src = s;
+    });
+  }
+
+  async function waitForFontsReadySafe() {
+    try {
+      if (root.document?.fonts?.ready) {
+        await Promise.race([
+          root.document.fonts.ready,
+          new Promise((r) => safeSetTimeout(r, 1200))
+        ]);
+      }
+    } catch (_e) {}
+  }
+
+  async function renderMemoPage1Canvas2D(formObj, redInk) {
+    const f = normalizeFormPayload(formObj);
+    await waitForFontsReadySafe();
+    const logoDataUrl = await ensureLogoDataUrlReady();
+    let logoImg = await loadDrawableImageAsync(logoDataUrl, 2000);
+    if (!logoImg && logoDataUrl !== FALLBACK_PEA_LOGO_SVG) {
+      logoImg = await loadDrawableImageAsync(FALLBACK_PEA_LOGO_SVG, 1500);
+    }
+
+    const SCALE = 2; // 1588 x 2244 px (high-DPI A4)
+    const W = 794;
+    const H = 1122;
+    const canvas = root.document.createElement('canvas');
+    canvas.width = W * SCALE;
+    canvas.height = H * SCALE;
+
+    const ctx = canvas.getContext('2d');
+    ctx.scale(SCALE, SCALE);
+
+    // Pure white A4 paper background
+    ctx.fillStyle = '#ffffff';
+    ctx.fillRect(0, 0, W, H);
+    ctx.textBaseline = 'alphabetic';
+
+    const FONT_FAMILY = "'Sarabun', 'TH Sarabun New', 'Tahoma', sans-serif";
+    const varColor = redInk ? '#b91c1c' : '#000000';
+    const metrics = computeAdaptiveTableMetrics(f);
+    const gapTop = (px) => Math.round(px * metrics.topSpacingScale);
+
+    const padX = 64;
+    const contentW = W - padX * 2; // 666px
+    let curY = 46;
+
+    // 1) Top-left purple PEA emblem
+    if (logoImg) {
+      const targetLogoW = 132;
+      const nw = logoImg.naturalWidth || 260;
+      const nh = logoImg.naturalHeight || 135;
+      const targetLogoH = Math.round((nh * targetLogoW) / nw);
+      ctx.drawImage(logoImg, padX, curY, targetLogoW, targetLogoH);
+      curY += targetLogoH + 14;
+    } else {
+      ctx.fillStyle = '#581c87';
+      ctx.font = `700 20px ${FONT_FAMILY}`;
+      ctx.fillText('การไฟฟ้าส่วนภูมิภาค', padX, curY + 26);
+      ctx.font = `700 10px ${FONT_FAMILY}`;
+      ctx.fillText('PROVINCIAL ELECTRICITY AUTHORITY', padX, curY + 42);
+      curY += 56;
+    }
+
+    // 2) Memo header block (จาก / ถึง, เลขที่ / วันที่, เรื่อง)
+    const leftX = padX;
+    const rightX = padX + Math.round(contentW * 0.51);
+    const lblOffset = 50;
+    const rowStep = 28;
+
+    const drawLabelValue = (x, y, label, value, valFill, maxValW) => {
+      ctx.font = `500 15.5px ${FONT_FAMILY}`;
+      ctx.fillStyle = '#000000';
+      ctx.fillText(label, x, y);
+      if (value) {
+        ctx.fillStyle = valFill || '#000000';
+        const lines = wrapMultilineTextForCanvas(ctx, String(value), maxValW);
+        ctx.fillText(lines[0] || '', x + lblOffset, y);
+      }
+    };
+
+    curY += 14;
+    drawLabelValue(leftX, curY, 'จาก', f.fromText, '#000000', rightX - leftX - lblOffset - 12);
+    drawLabelValue(rightX, curY, 'ถึง', f.toText, '#000000', padX + contentW - rightX - lblOffset);
+
+    curY += rowStep;
+    drawLabelValue(leftX, curY, 'เลขที่', f.docNo, '#000000', rightX - leftX - lblOffset - 12);
+    drawLabelValue(rightX, curY, 'วันที่', f.docDate, varColor, padX + contentW - rightX - lblOffset);
+
+    curY += rowStep;
+    drawLabelValue(leftX, curY, 'เรื่อง', f.subjectText || DEFAULT_SUBJECT, '#000000', contentW - lblOffset);
+
+    // 3) เรียน row
+    curY += gapTop(18) + 18;
+    drawLabelValue(leftX, curY, 'เรียน', f.dearText || f.toText, '#000000', contentW - lblOffset);
+
+    // 4) Opening 2-line paragraph with inline variable workDate & workTimeRange
+    curY += gapTop(16) + 20;
+    ctx.font = `400 15.5px ${FONT_FAMILY}`;
+    const seg1 = 'ตามที่ข้าพเจ้าได้ปฏิบัติงานแก้กระแสไฟฟ้าขัดข้องเมื่อวันที่ ';
+    const seg2 = String(f.workDate || '            ');
+    const seg3 = ' เวลา ';
+    const seg4 = String(f.workTimeRange || '            ');
+
+    let runX = leftX + 56;
+    ctx.fillStyle = '#000000';
+    ctx.fillText(seg1, runX, curY);
+    runX += ctx.measureText(seg1).width;
+
+    ctx.fillStyle = varColor;
+    ctx.fillText(seg2, runX, curY);
+    runX += ctx.measureText(seg2).width;
+
+    ctx.fillStyle = '#000000';
+    ctx.fillText(seg3, runX, curY);
+    runX += ctx.measureText(seg3).width;
+
+    ctx.fillStyle = varColor;
+    ctx.fillText(seg4, runX, curY);
+
+    curY += 27;
+    ctx.fillStyle = '#000000';
+    ctx.fillText('ขอรายงานเหตุการณ์ดัง ต่อไปนี้ เพื่อให้ส่วนที่เกี่ยวข้อง ดำเนินการต่อไป', leftX, curY);
+
+    // 5) 3-Column Official Bordered Table (สาเหตุ 31% | สถานที่เกิดเหตุ 27% | การแก้ไข 42%)
+    const tableTop = curY + gapTop(18);
+    const colW1 = Math.round(contentW * 0.31);
+    const colW2 = Math.round(contentW * 0.27);
+    const colW3 = contentW - colW1 - colW2;
+    const colXs = [leftX, leftX + colW1, leftX + colW1 + colW2];
+    const colWs = [colW1, colW2, colW3];
+    const headers = ['สาเหตุ', 'สถานที่เกิดเหตุ', 'การแก้ไข'];
+    const headerH = 40;
+    const cellPadX = 10;
+    const cellPadY = 12;
+
+    // Prepare wrapped lines for each column
+    let cellFontSize = metrics.fontSizePx;
+    let lineStep = Math.round(cellFontSize * metrics.lineHeight);
+    ctx.font = `400 ${cellFontSize}px ${FONT_FAMILY}`;
+
+    let colLines = [
+      wrapMultilineTextForCanvas(ctx, f.causeText || '', colW1 - cellPadX * 2),
+      wrapMultilineTextForCanvas(ctx, f.locationText || '', colW2 - cellPadX * 2),
+      wrapMultilineTextForCanvas(ctx, f.actionText || '', colW3 - cellPadX * 2)
+    ];
+
+    // Auto-fit font size if table content is very tall so footer/signature never clip off A4 bottom
+    const maxAvailBodyH = Math.max(210, H - tableTop - headerH - 235);
+    while (
+      Math.max(colLines[0].length, colLines[1].length, colLines[2].length) * lineStep + cellPadY * 2 > maxAvailBodyH &&
+      cellFontSize > 10.5
+    ) {
+      cellFontSize = Number((cellFontSize - 0.8).toFixed(1));
+      lineStep = Math.max(14, Math.round(cellFontSize * 1.42));
+      ctx.font = `400 ${cellFontSize}px ${FONT_FAMILY}`;
+      colLines = [
+        wrapMultilineTextForCanvas(ctx, f.causeText || '', colW1 - cellPadX * 2),
+        wrapMultilineTextForCanvas(ctx, f.locationText || '', colW2 - cellPadX * 2),
+        wrapMultilineTextForCanvas(ctx, f.actionText || '', colW3 - cellPadX * 2)
+      ];
+    }
+
+    const neededBodyH = Math.max(colLines[0].length, colLines[1].length, colLines[2].length) * lineStep + cellPadY * 2;
+    const bodyH = Math.min(maxAvailBodyH, Math.max(metrics.minHeightPx, neededBodyH));
+
+    // Draw table borders
+    ctx.strokeStyle = '#000000';
+    ctx.lineWidth = 1.3;
+    for (let c = 0; c < 3; c++) {
+      ctx.strokeRect(colXs[c], tableTop, colWs[c], headerH);
+      ctx.strokeRect(colXs[c], tableTop + headerH, colWs[c], bodyH);
+    }
+
+    // Draw centered bold column headers
+    ctx.font = `700 15.5px ${FONT_FAMILY}`;
+    ctx.fillStyle = '#000000';
+    ctx.textAlign = 'center';
+    for (let c = 0; c < 3; c++) {
+      ctx.fillText(headers[c], colXs[c] + colWs[c] / 2, tableTop + 26);
+    }
+    ctx.textAlign = 'left';
+
+    // Draw cell contents clipped cleanly inside each column box
+    ctx.font = `400 ${cellFontSize}px ${FONT_FAMILY}`;
+    ctx.fillStyle = varColor;
+    for (let c = 0; c < 3; c++) {
+      ctx.save();
+      ctx.beginPath();
+      ctx.rect(colXs[c] + 2, tableTop + headerH + 2, colWs[c] - 4, bodyH - 4);
+      ctx.clip();
+      const lines = colLines[c];
+      for (let ln = 0; ln < lines.length; ln++) {
+        const ty = tableTop + headerH + cellPadY + cellFontSize + ln * lineStep;
+        if (ty > tableTop + headerH + bodyH - 4) break;
+        ctx.fillText(lines[ln], colXs[c] + cellPadX, ty);
+      }
+      ctx.restore();
+    }
+
+    // 6) Closing line
+    curY = tableTop + headerH + bodyH + gapTop(26) + 12;
+    ctx.font = `400 15.5px ${FONT_FAMILY}`;
+    ctx.fillStyle = '#000000';
+    ctx.fillText('จึงเรียนมาเพื่อโปรดพิจารณาอนุมัติและดำเนินการต่อไป', leftX + 84, curY);
+
+    // 7) Centered signer block
+    curY += gapTop(46) + 14;
+    const signerCenterX = leftX + Math.round(contentW * 0.57);
+    ctx.textAlign = 'center';
+    ctx.font = `500 15.5px ${FONT_FAMILY}`;
+    ctx.fillStyle = varColor;
+    ctx.fillText(f.reporterName || '', signerCenterX, curY);
+
+    curY += 27;
+    ctx.font = `400 15.5px ${FONT_FAMILY}`;
+    ctx.fillStyle = '#000000';
+    ctx.fillText(`(${f.reporterRole || DEFAULT_REPORTER_ROLE})`, signerCenterX, curY);
+    ctx.textAlign = 'left';
+
+    // 8) Bottom-left endorsement block
+    curY = Math.min(H - 92, curY + gapTop(28) + 12);
+    ctx.font = `400 15.5px ${FONT_FAMILY}`;
+    ctx.fillStyle = '#000000';
+    ctx.fillText('เรียน' + (f.endorseToText ? ' ' + f.endorseToText : ''), leftX, curY);
+    ctx.fillText('เพื่อโปรดพิจารณาอนุมัติและ', leftX + 46, curY + 26);
+    ctx.fillText('แจ้งส่วนที่เกี่ยวข้องดำเนินการต่อไป', leftX, curY + 52);
+
+    return canvas;
+  }
+
+  async function renderPhotosPage2Canvas2D(formObj, photosArr) {
+    const photos = normalizePhotoList(photosArr).filter((p) => p.dataUrl);
+    if (!photos.length) return null;
+
+    const f = normalizeFormPayload(formObj);
+    await waitForFontsReadySafe();
+    const logoDataUrl = await ensureLogoDataUrlReady();
+    let logoImg = await loadDrawableImageAsync(logoDataUrl, 2000);
+    if (!logoImg && logoDataUrl !== FALLBACK_PEA_LOGO_SVG) {
+      logoImg = await loadDrawableImageAsync(FALLBACK_PEA_LOGO_SVG, 1500);
+    }
+
+    const loadedImgs = await Promise.all(photos.map((p) => loadDrawableImageAsync(p.dataUrl, 3000)));
+
+    const SCALE = 2;
+    const W = 794;
+    const H = 1122;
+    const canvas = root.document.createElement('canvas');
+    canvas.width = W * SCALE;
+    canvas.height = H * SCALE;
+    const ctx = canvas.getContext('2d');
+    ctx.scale(SCALE, SCALE);
+
+    ctx.fillStyle = '#ffffff';
+    ctx.fillRect(0, 0, W, H);
+    ctx.textBaseline = 'alphabetic';
+
+    const FONT_FAMILY = "'Sarabun', 'TH Sarabun New', 'Tahoma', sans-serif";
+    const padX = 50;
+    const contentW = W - padX * 2; // 694px
+
+    // Header
+    let hdrBottomY = 104;
+    if (logoImg) {
+      const lw = 82;
+      const lh = Math.round(((logoImg.naturalHeight || 135) * lw) / (logoImg.naturalWidth || 260));
+      ctx.drawImage(logoImg, padX, 34, lw, lh);
+      hdrBottomY = Math.max(96, 34 + lh + 10);
+    }
+    const hdrTextX = padX + 96;
+    ctx.fillStyle = '#000000';
+    ctx.font = `700 16.5px ${FONT_FAMILY}`;
+    ctx.fillText('ภาพถ่ายประกอบรายงานเหตุการณ์แก้กระแสไฟฟ้าขัดข้อง', hdrTextX, 56);
+
+    const locOneLine = String(f.locationText || '').replace(/\s+/g, ' ').trim().slice(0, 88);
+    const subStr =
+      `วันที่รายงาน: ${f.docDate || '-'} · ปฏิบัติงานวันที่: ${f.workDate || '-'} เวลา ${f.workTimeRange || '-'}` +
+      (locOneLine ? ` · สถานที่: ${locOneLine}` : '');
+    ctx.fillStyle = '#1e293b';
+    ctx.font = `400 12.2px ${FONT_FAMILY}`;
+    const subLines = wrapMultilineTextForCanvas(ctx, subStr, W - padX - hdrTextX);
+    ctx.fillText(subLines[0] || '', hdrTextX, 76);
+    if (subLines[1]) ctx.fillText(subLines[1], hdrTextX, 92);
+
+    ctx.strokeStyle = '#000000';
+    ctx.lineWidth = 1.5;
+    ctx.beginPath();
+    ctx.moveTo(padX, hdrBottomY);
+    ctx.lineTo(W - padX, hdrBottomY);
+    ctx.stroke();
+
+    // Grid geometry for 1..5 photos
+    const gridTop = hdrBottomY + 14;
+    const footerTop = H - 52;
+    const gridAvailH = footerTop - gridTop - 12;
+    const count = photos.length;
+    const gap = 12;
+    const boxes = [];
+
+    if (count === 1) {
+      boxes.push({ x: padX, y: gridTop, w: contentW, h: gridAvailH });
+    } else if (count === 2) {
+      const ch = Math.floor((gridAvailH - gap) / 2);
+      boxes.push({ x: padX, y: gridTop, w: contentW, h: ch });
+      boxes.push({ x: padX, y: gridTop + ch + gap, w: contentW, h: ch });
+    } else if (count === 3 || count === 4) {
+      const cw = Math.floor((contentW - gap) / 2);
+      const ch = Math.floor((gridAvailH - gap) / 2);
+      boxes.push({ x: padX, y: gridTop, w: cw, h: ch });
+      boxes.push({ x: padX + cw + gap, y: gridTop, w: cw, h: ch });
+      if (count === 3) {
+        boxes.push({ x: padX, y: gridTop + ch + gap, w: contentW, h: ch });
+      } else {
+        boxes.push({ x: padX, y: gridTop + ch + gap, w: cw, h: ch });
+        boxes.push({ x: padX + cw + gap, y: gridTop + ch + gap, w: cw, h: ch });
+      }
+    } else {
+      // 5 photos: 2 + 2 + 1 full-width bottom card
+      const cw = Math.floor((contentW - gap) / 2);
+      const ch = Math.floor((gridAvailH - gap * 2) / 3);
+      boxes.push({ x: padX, y: gridTop, w: cw, h: ch });
+      boxes.push({ x: padX + cw + gap, y: gridTop, w: cw, h: ch });
+      boxes.push({ x: padX, y: gridTop + ch + gap, w: cw, h: ch });
+      boxes.push({ x: padX + cw + gap, y: gridTop + ch + gap, w: cw, h: ch });
+      boxes.push({ x: padX, y: gridTop + (ch + gap) * 2, w: contentW, h: ch });
+    }
+
+    for (let i = 0; i < count; i++) {
+      const b = boxes[i];
+      const capBarH = 30;
+      const imgAreaH = b.h - capBarH;
+
+      // Card background & border
+      ctx.fillStyle = '#f8fafc';
+      ctx.fillRect(b.x, b.y, b.w, imgAreaH);
+      ctx.fillStyle = '#ffffff';
+      ctx.fillRect(b.x, b.y + imgAreaH, b.w, capBarH);
+
+      const dImg = loadedImgs[i];
+      if (dImg) {
+        const padImg = 6;
+        const maxIw = b.w - padImg * 2;
+        const maxIh = imgAreaH - padImg * 2;
+        const nw = dImg.naturalWidth || maxIw;
+        const nh = dImg.naturalHeight || maxIh;
+        const ratio = Math.min(maxIw / nw, maxIh / nh);
+        const dw = Math.max(1, Math.round(nw * ratio));
+        const dh = Math.max(1, Math.round(nh * ratio));
+        const dx = b.x + Math.round((b.w - dw) / 2);
+        const dy = b.y + Math.round((imgAreaH - dh) / 2);
+        ctx.drawImage(dImg, dx, dy, dw, dh);
+      }
+
+      // Caption divider + text
+      ctx.strokeStyle = '#cbd5e1';
+      ctx.lineWidth = 1;
+      ctx.beginPath();
+      ctx.moveTo(b.x, b.y + imgAreaH);
+      ctx.lineTo(b.x + b.w, b.y + imgAreaH);
+      ctx.stroke();
+
+      const prefix = `ภาพที่ ${i + 1}: `;
+      const capRaw = photos[i].caption ? photos[i].caption : `ภาพประกอบที่ ${i + 1}`;
+      ctx.font = `700 12.5px ${FONT_FAMILY}`;
+      ctx.fillStyle = '#000000';
+      ctx.fillText(prefix, b.x + 8, b.y + imgAreaH + 20);
+      const pfxW = ctx.measureText(prefix).width;
+
+      ctx.font = `400 12.5px ${FONT_FAMILY}`;
+      const capLines = wrapMultilineTextForCanvas(ctx, capRaw, b.w - 16 - pfxW);
+      ctx.fillText(capLines[0] || '', b.x + 8 + pfxW, b.y + imgAreaH + 20);
+
+      ctx.strokeStyle = '#334155';
+      ctx.lineWidth = 1;
+      ctx.strokeRect(b.x, b.y, b.w, b.h);
+    }
+
+    // Footer summary
+    ctx.strokeStyle = '#94a3b8';
+    ctx.lineWidth = 1;
+    ctx.beginPath();
+    ctx.moveTo(padX, footerTop);
+    ctx.lineTo(W - padX, footerTop);
+    ctx.stroke();
+
+    ctx.fillStyle = '#334155';
+    ctx.font = `400 12px ${FONT_FAMILY}`;
+    ctx.textAlign = 'right';
+    ctx.fillText(
+      `ผู้รายงาน: ${f.reporterName || '-'} (${f.reporterRole || DEFAULT_REPORTER_ROLE}) · รวมภาพแนบ ${count} รูป`,
+      W - padX,
+      footerTop + 20
+    );
+    ctx.textAlign = 'left';
+
+    return canvas;
+  }
+
+  function countCanvasNonWhiteInkPixels(canvas) {
+    try {
+      const ctx = canvas.getContext('2d');
+      if (!ctx) return 0;
+      const w = canvas.width;
+      const h = canvas.height;
+      const data = ctx.getImageData(0, 0, w, h).data;
+      let inkCount = 0;
+      // Stride sample across entire canvas for speed (< 3ms on 1588x2244)
+      for (let i = 0; i < data.length; i += 16) {
+        if (data[i] < 245 || data[i + 1] < 245 || data[i + 2] < 245) {
+          inkCount++;
+        }
+      }
+      return inkCount;
+    } catch (_e) {
+      return 0;
+    }
+  }
+
+  function dataUrlToUint8Array(dataUrl) {
+    const idx = String(dataUrl || '').indexOf(',');
+    const b64 = idx >= 0 ? dataUrl.slice(idx + 1) : String(dataUrl || '');
+    if (typeof root.atob === 'function') {
+      const bin = root.atob(b64);
+      const out = new Uint8Array(bin.length);
+      for (let i = 0; i < bin.length; i++) out[i] = bin.charCodeAt(i);
+      return out;
+    }
+    if (typeof Buffer !== 'undefined') {
+      return new Uint8Array(Buffer.from(b64, 'base64'));
+    }
+    return new Uint8Array(0);
+  }
+
+  function asciiToBytes(str) {
+    const out = new Uint8Array(str.length);
+    for (let i = 0; i < str.length; i++) out[i] = str.charCodeAt(i) & 0xff;
+    return out;
+  }
+
+  // Pure JS Multi-Page A4 PDF 1.4 Encoder (/DCTDecode JPEG XObjects, byte-exact xref)
+  function encodeCanvasesToA4PdfBlob(canvases) {
+    if (!Array.isArray(canvases) || canvases.length === 0) {
+      throw new Error('ไม่มีหน้ากระดาษสำหรับสร้างไฟล์ PDF');
+    }
+
+    const A4_W_PT = '595.28';
+    const A4_H_PT = '841.89';
+    const chunks = [];
+    let byteCursor = 0;
+    const pushBytes = (u8) => {
+      chunks.push(u8);
+      byteCursor += u8.length;
+    };
+    const pushAscii = (s) => pushBytes(asciiToBytes(s));
+
+    // %PDF-1.4 header + binary marker comment
+    pushBytes(new Uint8Array([0x25, 0x50, 0x44, 0x46, 0x2d, 0x31, 0x2e, 0x34, 0x0a, 0x25, 0xe2, 0xe3, 0xcf, 0xd3, 0x0a]));
+
+    const numPages = canvases.length;
+    const totalObjects = 2 + numPages * 3;
+    const offsets = new Array(totalObjects + 1).fill(0);
+
+    const pageObjIds = [];
+    for (let i = 0; i < numPages; i++) {
+      pageObjIds.push(3 + i * 3 + 2);
+    }
+
+    // Object 1: Catalog
+    offsets[1] = byteCursor;
+    pushAscii('1 0 obj\n<< /Type /Catalog /Pages 2 0 R >>\nendobj\n');
+
+    // Object 2: Pages root
+    offsets[2] = byteCursor;
+    const kidsRef = pageObjIds.map((id) => `${id} 0 R`).join(' ');
+    pushAscii(`2 0 obj\n<< /Type /Pages /Kids [ ${kidsRef} ] /Count ${numPages} >>\nendobj\n`);
+
+    for (let i = 0; i < numPages; i++) {
+      const c = canvases[i];
+      const jpegDataUrl = c.toDataURL('image/jpeg', 0.92);
+      const jpegBytes = dataUrlToUint8Array(jpegDataUrl);
+      if (!jpegBytes.length) {
+        throw new Error('แปลงภาพหน้าเอกสาร PDF ไม่สำเร็จ');
+      }
+
+      const imgObjId = 3 + i * 3;
+      const contentObjId = imgObjId + 1;
+      const pageObjId = imgObjId + 2;
+
+      // Image XObject
+      offsets[imgObjId] = byteCursor;
+      pushAscii(
+        `${imgObjId} 0 obj\n` +
+          `<< /Type /XObject /Subtype /Image /Width ${c.width} /Height ${c.height} ` +
+          `/ColorSpace /DeviceRGB /BitsPerComponent 8 /Filter /DCTDecode /Length ${jpegBytes.length} >>\n` +
+          'stream\n'
+      );
+      pushBytes(jpegBytes);
+      pushAscii('\nendstream\nendobj\n');
+
+      // Page Content Stream
+      const streamCmd = `q ${A4_W_PT} 0 0 ${A4_H_PT} 0 0 cm /Im0 Do Q`;
+      offsets[contentObjId] = byteCursor;
+      pushAscii(
+        `${contentObjId} 0 obj\n<< /Length ${streamCmd.length} >>\nstream\n${streamCmd}\nendstream\nendobj\n`
+      );
+
+      // Page Object
+      offsets[pageObjId] = byteCursor;
+      pushAscii(
+        `${pageObjId} 0 obj\n` +
+          `<< /Type /Page /Parent 2 0 R /MediaBox [0 0 ${A4_W_PT} ${A4_H_PT}] ` +
+          `/Resources << /XObject << /Im0 ${imgObjId} 0 R >> >> /Contents ${contentObjId} 0 R >>\n` +
+          'endobj\n'
+      );
+    }
+
+    const xrefStart = byteCursor;
+    pushAscii(`xref\n0 ${totalObjects + 1}\n0000000000 65535 f \n`);
+    for (let id = 1; id <= totalObjects; id++) {
+      const padded = String(offsets[id]).padStart(10, '0');
+      pushAscii(`${padded} 00000 n \n`);
+    }
+    pushAscii(
+      `trailer\n<< /Size ${totalObjects + 1} /Root 1 0 R >>\nstartxref\n${xrefStart}\n%%EOF\n`
+    );
+
+    const BlobCtor = (root && root.Blob) || (typeof Blob === 'function' ? Blob : null);
+    if (!BlobCtor) {
+      throw new Error('เบราว์เซอร์ไม่รองรับการสร้าง Blob PDF');
+    }
+    return new BlobCtor(chunks, { type: 'application/pdf' });
+  }
+
+  function buildPdfFileName(formObj) {
+    const f = normalizeFormPayload(formObj);
+    const branchSafe = String(f.ownerGroup || 'PEA').replace(/[\\/:*?"<>|\s]+/g, '_');
+    const dateSafe = String(f.docDate || f.workDate || formatThaiShortDate(new Date())).replace(/[\\/:*?"<>|\s]+/g, '_');
+    return `ใบรายงานเหตุการณ์_${branchSafe}_${dateSafe}.pdf`;
+  }
+
+  async function renderSheetsToCanvases(formObj, photosArr, redInk) {
+    const p1Canvas = await renderMemoPage1Canvas2D(formObj, Boolean(redInk));
+    const inkCount = countCanvasNonWhiteInkPixels(p1Canvas);
+    if (inkCount < 50) {
+      throw new Error('ตรวจพบหน้าเอกสารว่างผิดปกติ กรุณาลองใหม่อีกครั้ง');
+    }
+    const canvases = [p1Canvas];
+    const p2Canvas = await renderPhotosPage2Canvas2D(formObj, photosArr);
+    if (p2Canvas) {
+      canvases.push(p2Canvas);
+    }
+    return canvases;
+  }
+
+  async function generateA4PdfBlob(formObj, photosArr, redInk) {
+    const canvases = await renderSheetsToCanvases(formObj, photosArr, redInk);
+    return encodeCanvasesToA4PdfBlob(canvases);
+  }
+
+  function triggerBlobDownload(blob, fileName) {
+    if (!root.document?.body || !root.URL?.createObjectURL) return;
+    const url = root.URL.createObjectURL(blob);
+    const a = root.document.createElement('a');
+    a.href = url;
+    a.download = fileName;
+    a.style.display = 'none';
+    root.document.body.appendChild(a);
+    a.click();
+    safeSetTimeout(() => {
+      try { a.remove(); } catch (_e) {}
+      try { root.URL.revokeObjectURL(url); } catch (_e) {}
+    }, 4500);
+  }
+
+  // 1-Tap Instant Share Prompt in case mobile browser drops transient user activation while fetching Drive photos
+  function openInstantPdfShareModal(pdfFile, pdfBlob, fileName, shareTitle, shareText) {
+    const doc = root.document;
+    if (!doc?.body) {
+      triggerBlobDownload(pdfBlob, fileName);
+      return;
+    }
+    const existing = doc.getElementById('peaIrInstantShareModal');
+    if (existing) existing.remove();
+
+    const modal = doc.createElement('div');
+    modal.id = 'peaIrInstantShareModal';
+    modal.className = 'fixed inset-0 bg-slate-900/70 z-[1500] flex items-center justify-center p-4 backdrop-blur-sm';
+    modal.innerHTML =
+      '<div style="background:#ffffff;border-radius:16px;max-width:360px;width:100%;padding:18px;box-shadow:0 20px 42px rgba(15,23,42,0.35);font-family:\'Sarabun\',sans-serif;display:flex;flex-direction:column;gap:10px;">' +
+        '<div style="font-size:15px;font-weight:700;color:#0f172a;">✅ สร้างไฟล์ PDF (A4) เสร็จสมบูรณ์</div>' +
+        `<div style="font-size:12.5px;color:#475569;word-break:break-all;">${escapeHtml(fileName)}</div>` +
+        '<button type="button" id="peaIrTapShareNowBtn" class="pea-ir-btn pea-ir-btn-line" style="padding:10px 14px;font-size:13.5px;">📤 แตะเพื่อส่งเข้า LINE / แอปอื่น</button>' +
+        '<button type="button" id="peaIrTapDownloadNowBtn" class="pea-ir-btn pea-ir-btn-purple" style="padding:9px 14px;font-size:13px;">📥 ดาวน์โหลดเก็บลงเครื่อง</button>' +
+        '<button type="button" id="peaIrTapCloseShareBtn" class="pea-ir-btn pea-ir-btn-ghost" style="padding:7px 12px;font-size:12px;">ปิดหน้าต่าง</button>' +
+      '</div>';
+    doc.body.appendChild(modal);
+
+    doc.getElementById('peaIrTapShareNowBtn')?.addEventListener('click', async () => {
+      modal.remove();
+      try {
+        await root.navigator.share({ files: [pdfFile], title: shareTitle, text: shareText });
+        notify('✅ เปิดหน้าต่างส่งไฟล์ PDF เข้า LINE เรียบร้อยแล้ว');
+      } catch (err) {
+        if (err && err.name !== 'AbortError') {
+          triggerBlobDownload(pdfBlob, fileName);
+          notify('📥 ดาวน์โหลดไฟล์ PDF ขนาด A4 เรียบร้อย ส่งผ่านแชท LINE ได้ทันที');
+        }
+      }
+    });
+    doc.getElementById('peaIrTapDownloadNowBtn')?.addEventListener('click', () => {
+      modal.remove();
+      triggerBlobDownload(pdfBlob, fileName);
+      notify('📥 ดาวน์โหลดไฟล์ PDF ขนาด A4 เรียบร้อยแล้ว');
+    });
+    doc.getElementById('peaIrTapCloseShareBtn')?.addEventListener('click', () => {
+      modal.remove();
+    });
+  }
+
+  async function copyTextToClipboardUniversal(text) {
+    const str = String(text || '');
+    try {
+      if (root.navigator?.clipboard && typeof root.navigator.clipboard.writeText === 'function') {
+        await root.navigator.clipboard.writeText(str);
+        return true;
+      }
+    } catch (_e) {}
+    try {
+      if (!root.document?.body) return false;
+      const ta = root.document.createElement('textarea');
+      ta.value = str;
+      ta.setAttribute('readonly', 'readonly');
+      ta.style.cssText = 'position:fixed;top:-9999px;left:-9999px;opacity:0;';
+      root.document.body.appendChild(ta);
+      ta.focus();
+      ta.select();
+      const ok = Boolean(root.document.execCommand && root.document.execCommand('copy'));
+      ta.remove();
+      return ok;
+    } catch (_e2) {
+      return false;
+    }
   }
 
   // ================= Stylesheet Injection =================
@@ -769,6 +2322,11 @@
       }
       .pea-ir-input-red { border-color: #fca5a5; background: #fffafb; }
       .pea-ir-input-red:focus { border-color: #dc2626; box-shadow: 0 0 0 3px rgba(220, 38, 38, 0.13); }
+      html[data-pea-theme="dark"] .pea-ir-card { background: #0f172a !important; border-color: #334155 !important; color: #f1f5f9 !important; }
+      html[data-pea-theme="dark"] .pea-ir-section-title,
+      html[data-pea-theme="dark"] .pea-ir-field-lbl { color: #e2e8f0 !important; }
+      html[data-pea-theme="dark"] .pea-ir-red-tag { color: #fca5a5 !important; }
+      html[data-pea-theme="dark"] .pea-ir-hist-item { background: #1e293b !important; border-color: #334155 !important; color: #f1f5f9 !important; }
       .pea-ir-btn {
         display: inline-flex; align-items: center; justify-content: center; gap: 6px;
         padding: 8px 12px; border-radius: 10px; font-size: 12px; font-weight: 700;
@@ -852,10 +2410,10 @@
         width: 794px; transform-origin: top center; will-change: transform;
       }
 
-      /* Official A4 Sheet (Exact 794x1122 px @ 96 DPI = 210x297 mm) */
+      /* Official A4 Sheet (Exact 794x1122 px @ 96 DPI = 210x297 mm, immune to dark mode) */
       .pea-ir-a4-sheet {
         width: 794px; min-height: 1122px; max-height: 1122px; box-sizing: border-box;
-        background: #ffffff; color: #000000; padding: 48px 64px 44px 64px;
+        background: #ffffff !important; color: #000000 !important; padding: 48px 64px 44px 64px;
         font-family: 'Sarabun', 'TH Sarabun New', sans-serif; font-size: 15.5px; line-height: 1.65;
         position: relative; overflow: hidden; box-shadow: 0 10px 28px rgba(15, 23, 42, 0.32);
       }
@@ -866,34 +2424,34 @@
       .pea-ir-meta-left { width: 51%; display: flex; align-items: baseline; padding-right: 12px; box-sizing: border-box; }
       .pea-ir-meta-right { width: 49%; display: flex; align-items: baseline; box-sizing: border-box; }
       .pea-ir-meta-full { width: 100%; display: flex; align-items: baseline; }
-      .pea-ir-lbl { display: inline-block; min-width: 48px; font-weight: 500; color: #000000; flex-shrink: 0; }
-      .pea-ir-val { color: #000000; word-break: break-word; }
+      .pea-ir-lbl { display: inline-block; min-width: 48px; font-weight: 500; color: #000000 !important; flex-shrink: 0; }
+      .pea-ir-val { color: #000000 !important; word-break: break-word; }
       .pea-ir-dear-row { display: flex; align-items: baseline; }
-      .pea-ir-intro { color: #000000; line-height: 1.72; }
+      .pea-ir-intro { color: #000000 !important; line-height: 1.72; }
       .pea-ir-intro-indent { text-indent: 58px; }
       .pea-ir-var-red { color: #b91c1c !important; }
 
       .pea-ir-official-table {
-        width: 100%; border-collapse: collapse; table-layout: fixed; border: 1.25px solid #000000;
+        width: 100%; border-collapse: collapse; table-layout: fixed; border: 1.25px solid #000000 !important;
       }
       .pea-ir-official-table th {
-        border: 1.25px solid #000000; padding: 10px 8px; text-align: center;
-        font-weight: 700; font-size: 15.5px; color: #000000; background: #ffffff;
+        border: 1.25px solid #000000 !important; padding: 10px 8px; text-align: center;
+        font-weight: 700; font-size: 15.5px; color: #000000 !important; background: #ffffff !important;
       }
       .pea-ir-official-table td {
-        border: 1.25px solid #000000; padding: 10px 10px; vertical-align: top;
-        color: #000000; background: #ffffff;
+        border: 1.25px solid #000000 !important; padding: 10px 10px; vertical-align: top;
+        color: #000000 !important; background: #ffffff !important;
       }
       .pea-ir-cell-content {
         white-space: pre-wrap; word-break: break-word; overflow-wrap: anywhere;
       }
-      .pea-ir-closing { padding-left: 84px; color: #000000; }
+      .pea-ir-closing { padding-left: 84px; color: #000000 !important; }
       .pea-ir-signer-block {
-        margin-left: 14%; text-align: center; color: #000000; line-height: 1.75;
+        margin-left: 14%; text-align: center; color: #000000 !important; line-height: 1.75;
       }
       .pea-ir-signer-name { font-weight: 500; }
-      .pea-ir-signer-role { color: #000000; }
-      .pea-ir-endorse-block { color: #000000; line-height: 1.72; text-align: left; }
+      .pea-ir-signer-role { color: #000000 !important; }
+      .pea-ir-endorse-block { color: #000000 !important; line-height: 1.72; text-align: left; }
       .pea-ir-endorse-indent { padding-left: 46px; }
 
       /* Page 2: Photo Attachment A4 Sheet */
@@ -902,12 +2460,12 @@
         padding: 38px 50px 34px 50px;
       }
       .pea-ir-photo-hdr {
-        display: flex; align-items: center; gap: 14px; border-bottom: 1.5px solid #000000;
+        display: flex; align-items: center; gap: 14px; border-bottom: 1.5px solid #000000 !important;
         padding-bottom: 10px; margin-bottom: 14px;
       }
       .pea-ir-photo-hdr-logo { width: 84px; flex-shrink: 0; }
-      .pea-ir-photo-hdr-title { font-size: 16.5px; font-weight: 700; color: #000000; }
-      .pea-ir-photo-hdr-sub { font-size: 12.5px; color: #1e293b; margin-top: 2px; }
+      .pea-ir-photo-hdr-title { font-size: 16.5px; font-weight: 700; color: #000000 !important; }
+      .pea-ir-photo-hdr-sub { font-size: 12.5px; color: #1e293b !important; margin-top: 2px; }
       .pea-ir-pgrid { flex: 1; display: grid; gap: 12px; align-content: start; }
       .pea-ir-pgrid-1 { grid-template-columns: 1fr; }
       .pea-ir-pgrid-1 .pea-ir-pcard-imgbox { height: 780px; }
@@ -918,12 +2476,12 @@
       .pea-ir-pgrid-5 { grid-template-columns: repeat(2, 1fr); gap: 10px; }
       .pea-ir-pgrid-5 .pea-ir-pcard-imgbox { height: 236px; }
       .pea-ir-pcard {
-        border: 1px solid #334155; border-radius: 6px; overflow: hidden; background: #ffffff;
+        border: 1px solid #334155; border-radius: 6px; overflow: hidden; background: #ffffff !important;
         display: flex; flex-direction: column;
       }
       .pea-ir-pcard-span2 { grid-column: span 2; }
       .pea-ir-pcard-imgbox {
-        width: 100%; background: #f8fafc; display: flex; align-items: center; justify-content: center;
+        width: 100%; background: #f8fafc !important; display: flex; align-items: center; justify-content: center;
         overflow: hidden; padding: 4px; box-sizing: border-box;
       }
       .pea-ir-pcard-imgbox img {
@@ -931,11 +2489,11 @@
       }
       .pea-ir-pcard-cap {
         border-top: 1px solid #cbd5e1; padding: 5px 8px; font-size: 12.5px; line-height: 1.35;
-        color: #000000; background: #ffffff; word-break: break-word;
+        color: #000000 !important; background: #ffffff !important; word-break: break-word;
       }
       .pea-ir-photo-ftr {
         border-top: 1px solid #94a3b8; padding-top: 8px; margin-top: 10px;
-        font-size: 12px; color: #334155; text-align: right;
+        font-size: 12px; color: #334155 !important; text-align: right;
       }
 
       /* History List */
@@ -1045,7 +2603,12 @@
         editingReportId: state.editingReportId || '',
         editingSavedAt: state.editingSavedAt || '',
         form: normalizeFormPayload(state.form),
-        photoCaptions: state.photos.map((p) => ({ id: p.id, caption: p.caption || '' })),
+        photoCaptions: state.photos.map((p) => ({
+          id: p.id,
+          caption: p.caption || '',
+          driveFileId: p.driveFileId || '',
+          driveUrl: p.driveUrl || ''
+        })),
         savedAtMs: Date.now()
       };
       root.localStorage?.setItem(DRAFT_STORAGE_KEY, JSON.stringify(payload));
@@ -1069,7 +2632,7 @@
       state.editingReportId = String(parsed.editingReportId || '');
       state.editingSavedAt = String(parsed.editingSavedAt || '');
       state.form = normalizeFormPayload(parsed.form);
-      state.photos = await loadPhotosForRecord(DRAFT_MEDIA_ID, parsed.photoCaptions);
+      state.photos = await loadPhotosForRecord(DRAFT_MEDIA_ID, parsed.photoCaptions, state.form.ownerGroup);
       return true;
     } catch (_e) {
       return false;
@@ -1083,190 +2646,13 @@
     } catch (_e) {}
   }
 
-  // ================= Lazy Load html2pdf.bundle.min.js =================
-  function ensureHtml2PdfEngineLoaded() {
-    if (typeof root.html2pdf === 'function') return Promise.resolve(true);
-    if (html2PdfLoadPromise) return html2PdfLoadPromise;
-    if (!root.document?.head) return Promise.resolve(false);
-
-    const tryLoadUrl = (url) =>
-      new Promise((resolve) => {
-        const s = root.document.createElement('script');
-        s.async = true;
-        s.src = url;
-        s.onload = () => resolve(typeof root.html2pdf === 'function');
-        s.onerror = () => {
-          try { s.remove(); } catch (_e) {}
-          resolve(false);
-        };
-        root.document.head.appendChild(s);
-      });
-
-    html2PdfLoadPromise = tryLoadUrl(HTML2PDF_PRIMARY_CDN)
-      .then((ok) => (ok ? true : tryLoadUrl(HTML2PDF_FALLBACK_CDN)))
-      .then((ok) => {
-        if (!ok) html2PdfLoadPromise = null;
-        return ok;
-      });
-    return html2PdfLoadPromise;
-  }
-
-  function buildPdfFileName(formObj) {
-    const f = normalizeFormPayload(formObj);
-    const branchSafe = String(f.ownerGroup || 'PEA').replace(/[\\/:*?"<>|\s]+/g, '_');
-    const dateSafe = String(f.docDate || f.workDate || formatThaiShortDate(new Date())).replace(/[\\/:*?"<>|\s]+/g, '_');
-    return `ใบรายงานเหตุการณ์_${branchSafe}_${dateSafe}.pdf`;
-  }
-
-  async function renderSheetsToCanvases(formObj, photosArr, redInk) {
-    const ok = await ensureHtml2PdfEngineLoaded();
-    if (!ok || !root.document?.body) {
-      throw new Error('ไม่สามารถโหลดไลบรารีสร้างไฟล์ PDF ได้ กรุณาตรวจสอบอินเทอร์เน็ต');
-    }
-
-    const stage = root.document.createElement('div');
-    stage.style.cssText =
-      'position:fixed;left:-10000px;top:0;width:794px;background:#ffffff;z-index:-1;pointer-events:none;';
-    const p1Html = buildOfficialMemoPage1Html(formObj, { redHighlight: Boolean(redInk) });
-    const p2Html = buildPhotoAttachmentPage2Html(formObj, photosArr);
-    stage.innerHTML = p1Html + p2Html;
-    root.document.body.appendChild(stage);
-
-    try {
-      const imgs = Array.from(stage.querySelectorAll('img'));
-      await Promise.all(
-        imgs.map(
-          (img) =>
-            new Promise((resolve) => {
-              if (img.complete && img.naturalWidth > 0) {
-                resolve();
-                return;
-              }
-              const done = () => resolve();
-              img.addEventListener('load', done, { once: true });
-              img.addEventListener('error', done, { once: true });
-              safeSetTimeout(done, 1800);
-            })
-        )
-      );
-
-      const sheetEls = Array.from(stage.querySelectorAll('.pea-ir-a4-sheet'));
-      const canvases = [];
-      for (let i = 0; i < sheetEls.length; i++) {
-        const el = sheetEls[i];
-        el.style.boxShadow = 'none';
-        let canvas = null;
-        if (typeof root.html2canvas === 'function') {
-          canvas = await root.html2canvas(el, {
-            scale: 2,
-            useCORS: true,
-            backgroundColor: '#ffffff',
-            logging: false,
-            width: 794,
-            height: 1122,
-            windowWidth: 794
-          });
-        } else {
-          canvas = await root
-            .html2pdf()
-            .set({
-              html2canvas: {
-                scale: 2,
-                useCORS: true,
-                backgroundColor: '#ffffff',
-                logging: false,
-                width: 794,
-                height: 1122,
-                windowWidth: 794
-              }
-            })
-            .from(el)
-            .toCanvas()
-            .get('canvas');
-        }
-        if (canvas) canvases.push(canvas);
-      }
-      return canvases;
-    } finally {
-      try { stage.remove(); } catch (_e) {}
-    }
-  }
-
-  async function generateA4PdfBlob(formObj, photosArr, redInk) {
-    const canvases = await renderSheetsToCanvases(formObj, photosArr, redInk);
-    if (!canvases.length) throw new Error('ไม่สามารถสร้างหน้าเอกสาร PDF ได้');
-
-    const firstEl = root.document.createElement('div');
-    firstEl.style.cssText = 'width:1px;height:1px;';
-    const worker = root
-      .html2pdf()
-      .set({
-        margin: 0,
-        image: { type: 'jpeg', quality: 0.95 },
-        jsPDF: { unit: 'mm', format: 'a4', orientation: 'portrait' }
-      })
-      .from(firstEl)
-      .toPdf();
-
-    const pdf = await worker.get('pdf');
-    const pageW = pdf.internal.pageSize.getWidth();
-    const pageH = pdf.internal.pageSize.getHeight();
-
-    for (let i = 0; i < canvases.length; i++) {
-      if (i > 0) pdf.addPage('a4', 'portrait');
-      const jpegUrl = canvases[i].toDataURL('image/jpeg', 0.95);
-      pdf.addImage(jpegUrl, 'JPEG', 0, 0, pageW, pageH);
-    }
-
-    return pdf.output('blob');
-  }
-
-  function triggerBlobDownload(blob, fileName) {
-    if (!root.document?.body || !root.URL?.createObjectURL) return;
-    const url = root.URL.createObjectURL(blob);
-    const a = root.document.createElement('a');
-    a.href = url;
-    a.download = fileName;
-    a.style.display = 'none';
-    root.document.body.appendChild(a);
-    a.click();
-    safeSetTimeout(() => {
-      try { a.remove(); } catch (_e) {}
-      try { root.URL.revokeObjectURL(url); } catch (_e) {}
-    }, 2500);
-  }
-
-  async function copyTextToClipboardUniversal(text) {
-    const str = String(text || '');
-    try {
-      if (root.navigator?.clipboard && typeof root.navigator.clipboard.writeText === 'function') {
-        await root.navigator.clipboard.writeText(str);
-        return true;
-      }
-    } catch (_e) {}
-    try {
-      if (!root.document?.body) return false;
-      const ta = root.document.createElement('textarea');
-      ta.value = str;
-      ta.setAttribute('readonly', 'readonly');
-      ta.style.cssText = 'position:fixed;top:-9999px;left:-9999px;opacity:0;';
-      root.document.body.appendChild(ta);
-      ta.focus();
-      ta.select();
-      const ok = Boolean(root.document.execCommand && root.document.execCommand('copy'));
-      ta.remove();
-      return ok;
-    } catch (_e2) {
-      return false;
-    }
-  }
-
   // ================= Public Actions & Event Handlers =================
   async function exportOrSharePdf(mode, targetForm, targetPhotos) {
     if (state.isBusyExporting) return;
     const f = normalizeFormPayload(targetForm || state.form);
     const photos = normalizePhotoList(targetPhotos || state.photos);
     const fileName = buildPdfFileName(f);
+    const startedAtMs = Date.now();
 
     state.isBusyExporting = true;
     setExportButtonsBusy(true);
@@ -1277,6 +2663,8 @@
 
       if (mode === 'share' && typeof root.File === 'function' && root.navigator?.share) {
         const pdfFile = new root.File([pdfBlob], fileName, { type: 'application/pdf' });
+        const shareTitle = f.subjectText || DEFAULT_SUBJECT;
+        const shareText = `${f.subjectText || DEFAULT_SUBJECT} (${f.docDate || ''})`;
         let canShareFiles = false;
         try {
           canShareFiles =
@@ -1288,14 +2676,19 @@
           try {
             await root.navigator.share({
               files: [pdfFile],
-              title: f.subjectText || DEFAULT_SUBJECT,
-              text: `${f.subjectText || DEFAULT_SUBJECT} (${f.docDate || ''})`
+              title: shareTitle,
+              text: shareText
             });
             notify('✅ เปิดหน้าต่างส่งไฟล์ PDF เข้า LINE เรียบร้อยแล้ว');
             return;
           } catch (shareErr) {
             if (shareErr && shareErr.name === 'AbortError') {
               notify('ยกเลิกการแชร์ไฟล์');
+              return;
+            }
+            // Mobile browser dropped transient user activation (e.g. after downloading remote Drive photos)
+            if (Date.now() - startedAtMs > 1500 || (shareErr && shareErr.name === 'NotAllowedError')) {
+              openInstantPdfShareModal(pdfFile, pdfBlob, fileName, shareTitle, shareText);
               return;
             }
           }
@@ -1400,9 +2793,45 @@
     }, 120);
   }
 
+  async function syncSavedReportMediaAndShardInBackground(targetId, targetGroup, docDateHint) {
+    try {
+      const storedPhotos = await loadPhotosForRecord(targetId, null, targetGroup);
+      if (storedPhotos.length > 0) {
+        const { photos: uploadedList, uploadedAny } = await uploadMissingReportPhotosToCloud(
+          storedPhotos,
+          targetGroup,
+          docDateHint
+        );
+        if (uploadedAny) {
+          await savePhotosForRecord(targetId, uploadedList);
+          if (state.editingReportId === targetId && state.photos.length === uploadedList.length) {
+            state.photos = uploadedList.map((p, idx) => ({
+              ...p,
+              caption: state.photos[idx]?.caption ?? p.caption
+            }));
+          }
+          const allRaw = readAllSavedReportsMetaRaw();
+          const idx = allRaw.findIndex((r) => r && r.id === targetId && !r._deleted);
+          if (idx >= 0) {
+            allRaw[idx].photoCaptions = uploadedList.map((p, pIdx) => ({
+              id: p.id,
+              caption: allRaw[idx].photoCaptions?.[pIdx]?.caption ?? p.caption ?? '',
+              driveFileId: p.driveFileId || '',
+              driveUrl: p.driveUrl || '',
+              thumbDataUrl: allRaw[idx].photoCaptions?.[pIdx]?.thumbDataUrl || p.thumbDataUrl || ''
+            }));
+            allRaw[idx].updatedAtMs = Math.max(Number(allRaw[idx].updatedAtMs || 0) + 1, Date.now());
+            writeAllSavedReportsMeta(allRaw);
+          }
+        }
+      }
+      await pushBranchIncidentReportsShardToCloud(targetGroup);
+    } catch (_e) {}
+  }
+
   async function saveCurrentReport(saveAsNew) {
     if (isViewerReadOnly()) {
-      notify('⚠️ บัญชีผู้ชม (Viewer) ไม่สามารถบันทึกหรือแก้ไขข้อมูลได้');
+      notify('⚠️ บัญชีผู้สำรวจ (Viewer) ไม่สามารถบันทึกหรือแก้ไขข้อมูลได้');
       return null;
     }
     syncFormStateFromInputs();
@@ -1414,54 +2843,112 @@
     }
 
     rememberSignerDefaults(f.reporterName, f.reporterRole);
+    ingestIncidentReportsFromTechLocMap();
 
     const nowMs = Date.now();
     const nowDisplay = formatThaiShortDate(new Date()) + ' ' + new Date().toTimeString().slice(0, 5) + ' น.';
-    const all = readAllSavedReportsMeta();
+    const allRaw = readAllSavedReportsMetaRaw();
     const isUpdatingExisting = !saveAsNew && Boolean(state.editingReportId);
     const targetId = isUpdatingExisting
       ? state.editingReportId
       : `ir_${nowMs}_${Math.random().toString(36).slice(2, 7)}`;
 
     const normalizedPhotos = normalizePhotoList(state.photos);
+    const photoMetaWithThumbs = [];
+    for (let i = 0; i < normalizedPhotos.length; i++) {
+      const p = normalizedPhotos[i];
+      const thumb = p.thumbDataUrl || (await createCompactThumbDataUrl(p.dataUrl));
+      p.thumbDataUrl = thumb;
+      photoMetaWithThumbs.push({
+        id: p.id,
+        caption: p.caption || '',
+        driveFileId: p.driveFileId || '',
+        driveUrl: p.driveUrl || '',
+        thumbDataUrl: thumb
+      });
+    }
+
+    const editorUser = getCurrentUsernameDisplay() || f.reporterName || 'ผู้ใช้งานทั่วไป';
+    const targetBranch =
+      normalizeOfficeBranchName(f.ownerGroup) ||
+      inferBranchFromRecipientText(f.toText || f.dearText) ||
+      getActiveOfficeBranch();
+
     const recordMeta = {
       id: targetId,
-      ownerGroup: f.ownerGroup || getActiveOfficeBranch(),
+      ownerGroup: targetBranch,
       createdAtMs: nowMs,
       updatedAtMs: nowMs,
       savedAtLabel: nowDisplay,
+      updatedBy: editorUser,
       ...f,
+      ownerGroup: targetBranch,
       photoCount: normalizedPhotos.length,
-      photoCaptions: normalizedPhotos.map((p) => ({ id: p.id, caption: p.caption || '' }))
+      photoCaptions: photoMetaWithThumbs
     };
 
-    const existingIdx = all.findIndex((r) => r.id === targetId);
+    const existingIdx = allRaw.findIndex((r) => r && r.id === targetId);
+    const existedActive = existingIdx >= 0 && !allRaw[existingIdx]._deleted;
     if (existingIdx >= 0) {
-      recordMeta.createdAtMs = all[existingIdx].createdAtMs || nowMs;
-      all[existingIdx] = recordMeta;
+      recordMeta.createdAtMs = allRaw[existingIdx].createdAtMs || nowMs;
+      recordMeta.createdBy = allRaw[existingIdx].createdBy || editorUser;
+      allRaw[existingIdx] = recordMeta;
     } else {
-      all.unshift(recordMeta);
+      recordMeta.createdBy = editorUser;
+      allRaw.unshift(recordMeta);
     }
 
-    writeAllSavedReportsMeta(all);
+    writeAllSavedReportsMeta(allRaw);
     await savePhotosForRecord(targetId, normalizedPhotos);
 
     state.editingReportId = targetId;
     state.editingSavedAt = nowDisplay;
+    state.photos = normalizedPhotos.map((p) => ({ ...p }));
     await persistActiveDraftNow();
 
     renderEditingBanner();
     renderHistorySection();
+
+    // Write local shard to elec_tech_locations_map + pending queue immediately (0ms MQTT broadcast & tab-close safety),
+    // then upload any new photos to Drive/Vault and push the updated shard to Google Sheets in background
+    markBranchPendingCloudSync(targetBranch);
+    try {
+      const shardKeyImmediate = CLOUD_SHARD_PREFIX + targetBranch;
+      const nowIsoImmediate = new Date().toISOString();
+      const rawLoc = rawStorageGet(TECH_LOC_MAP_KEY);
+      const locMap = rawLoc ? JSON.parse(rawLoc) : {};
+      if (locMap && typeof locMap === 'object') {
+        locMap[shardKeyImmediate] = {
+          name: shardKeyImmediate,
+          username: '',
+          group: targetBranch,
+          isSystemRegistry: true,
+          isSystemShard: true,
+          isOnline: false,
+          gpsDisabled: true,
+          lat: null,
+          lon: null,
+          lastSeenAt: nowIsoImmediate,
+          updatedAt: nowIsoImmediate,
+          recordsJson: JSON.stringify(compactBranchRecordsForCloudQuota(allRaw, targetBranch))
+        };
+        root.localStorage?.setItem(TECH_LOC_MAP_KEY, JSON.stringify(locMap));
+      }
+    } catch (_e) {}
+
+    lastCloudSyncPromise = syncSavedReportMediaAndShardInBackground(targetId, targetBranch, f.docDate || f.workDate);
+
     notify(
-      existingIdx >= 0
-        ? '✅ บันทึกการแก้ไขข้อความและรูปภาพใบรายงานเรียบร้อยแล้ว'
-        : '✅ บันทึกใบรายงานเหตุการณ์ลงประวัติเรียบร้อยแล้ว (กลับมาแก้ไขภายหลังได้)'
+      existedActive
+        ? '✅ บันทึกการแก้ไขและซิงค์ประวัติให้ผู้ใช้งานทั่วไปทุกคนเรียบร้อยแล้ว'
+        : '✅ บันทึกใบรายงานลงประวัติกลางเรียบร้อย (ผู้ใช้งานทั่วไปทุกคนเปิดดูและแก้ไขได้)'
     );
     return recordMeta;
   }
 
   async function loadSavedReportForEdit(reportId) {
     const cleanId = String(reportId || '').trim();
+    ingestIncidentReportsFromTechLocMap();
     const all = readAllSavedReportsMeta();
     const rec = all.find((r) => r.id === cleanId);
     if (!rec) {
@@ -1471,7 +2958,16 @@
     state.editingReportId = rec.id;
     state.editingSavedAt = rec.savedAtLabel || '';
     state.form = normalizeFormPayload(rec, rec.ownerGroup);
-    state.photos = await loadPhotosForRecord(rec.id, rec.photoCaptions);
+
+    const needsCloudPhotoDownload =
+      Array.isArray(rec.photoCaptions) &&
+      rec.photoCaptions.some((pc) => pc && pc.driveFileId) &&
+      !ramPhotoCache.has(rec.id);
+    if (needsCloudPhotoDownload) {
+      notify('⏳ กำลังโหลดข้อมูลและรูปภาพประกอบจากคลาวด์...');
+    }
+
+    state.photos = await loadPhotosForRecord(rec.id, rec.photoCaptions, rec.ownerGroup);
 
     populateInputsFromState();
     renderEditingBanner();
@@ -1505,9 +3001,30 @@
     if (isViewerReadOnly()) return false;
     const cleanId = String(reportId || '').trim();
     if (!cleanId) return false;
-    const all = readAllSavedReportsMeta().filter((r) => r.id !== cleanId);
-    writeAllSavedReportsMeta(all);
+    const allRaw = readAllSavedReportsMetaRaw();
+    const idx = allRaw.findIndex((r) => r && r.id === cleanId);
+    const targetBranch =
+      (idx >= 0 && normalizeOfficeBranchName(allRaw[idx]?.ownerGroup)) || getActiveOfficeBranch();
+
+    if (idx >= 0) {
+      allRaw[idx] = {
+        id: cleanId,
+        ownerGroup: targetBranch,
+        _deleted: true,
+        updatedAtMs: Date.now()
+      };
+    } else {
+      allRaw.unshift({
+        id: cleanId,
+        ownerGroup: targetBranch,
+        _deleted: true,
+        updatedAtMs: Date.now()
+      });
+    }
+
+    writeAllSavedReportsMeta(allRaw);
     await deletePhotosForRecord(cleanId);
+
     if (state.editingReportId === cleanId) {
       state.editingReportId = '';
       state.editingSavedAt = '';
@@ -1515,6 +3032,7 @@
       renderEditingBanner();
     }
     renderHistorySection();
+    lastCloudSyncPromise = pushBranchIncidentReportsShardToCloud(targetBranch).catch(() => false);
     notify('🗑️ ลบใบรายงานออกจากประวัติเรียบร้อยแล้ว');
     return true;
   }
@@ -1530,6 +3048,9 @@
       state.photos.push({
         id: `ph_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`,
         dataUrl,
+        thumbDataUrl: '',
+        driveFileId: typeof it === 'object' && it?.driveFileId ? String(it.driveFileId) : '',
+        driveUrl: typeof it === 'object' && it?.driveUrl ? String(it.driveUrl) : '',
         caption: typeof it === 'object' && it?.caption ? String(it.caption).trim() : ''
       });
       added++;
@@ -1541,7 +3062,9 @@
   }
 
   async function handlePhotoFilesSelected(fileList, replaceIdx) {
-    const files = Array.from(fileList || []).filter((f) => f && /^image\//i.test(f.type || '') || /\.(?:jpe?g|png|webp|gif|heic)$/i.test(f?.name || ''));
+    const files = Array.from(fileList || []).filter(
+      (f) => f && (/^image\//i.test(f.type || '') || /\.(?:jpe?g|png|webp|gif|heic)$/i.test(f?.name || ''))
+    );
     if (!files.length) return;
 
     if (typeof replaceIdx === 'number' && replaceIdx >= 0 && replaceIdx < state.photos.length) {
@@ -1549,7 +3072,10 @@
         const dataUrl = await compressImageFileToDataUrl(files[0]);
         state.photos[replaceIdx] = {
           ...state.photos[replaceIdx],
-          dataUrl
+          dataUrl,
+          thumbDataUrl: '',
+          driveFileId: '',
+          driveUrl: ''
         };
         renderPhotosSection();
         renderLivePreview();
@@ -1748,6 +3274,13 @@
     });
   }
 
+  function updateSyncButtonIndicator() {
+    const btn = root.document?.getElementById('peaIrBtnSyncHistory');
+    if (!btn) return;
+    btn.disabled = Boolean(state.isSyncingCloud);
+    btn.textContent = state.isSyncingCloud ? '⏳ กำลังซิงค์...' : '🔄 ซิงค์ประวัติ';
+  }
+
   function syncFormStateFromInputs() {
     const doc = root.document;
     if (!doc) return;
@@ -1920,7 +3453,7 @@
         '<div style="padding:20px 12px;text-align:center;font-size:12.5px;color:#64748b;border:1px dashed #cbd5e1;border-radius:11px;background:#f8fafc;">' +
           (state.historySearch
             ? 'ไม่พบใบรายงานที่ตรงกับคำค้นหา'
-            : 'ยังไม่มีใบรายงานที่บันทึกไว้ — กรอกข้อมูลด้านบนแล้วกด "บันทึกใบรายงาน" เพื่อเก็บไว้แก้ไขหรือส่งออกภายหลังได้') +
+            : 'ยังไม่มีใบรายงานที่บันทึกไว้ — เมื่อบันทึกแล้ว ผู้ใช้งานทั่วไปทุกคนในสังกัดจะเห็นและแก้ไขร่วมกันได้') +
         '</div>';
       return;
     }
@@ -1932,7 +3465,10 @@
           .map((s) => String(s || '').replace(/\s+/g, ' ').trim())
           .filter(Boolean)
           .join(' · ')
-          .slice(0, 140);
+          .slice(0, 160);
+        const editorMeta = item.updatedBy
+          ? ` · แก้ไขล่าสุดโดย ${escapeHtml(item.updatedBy)}${item.savedAtLabel ? ' (' + escapeHtml(item.savedAtLabel) + ')' : ''}`
+          : '';
         return (
           `<div class="pea-ir-hist-item${isEditing ? ' is-editing' : ''}" data-report-id="${escapeHtml(item.id)}">` +
             '<div style="display:flex;align-items:flex-start;justify-content:space-between;gap:8px;flex-wrap:wrap;">' +
@@ -1941,7 +3477,7 @@
                   `วันที่ ${escapeHtml(item.docDate || '-')} · ปฏิบัติงาน ${escapeHtml(item.workDate || '-')} (${escapeHtml(item.workTimeRange || '-')})` +
                 '</div>' +
                 '<div class="pea-ir-tabular" style="font-size:11.5px;color:#64748b;margin-top:2px;">' +
-                  `${escapeHtml(item.toText || item.ownerGroup || '')} · ผู้รายงาน: ${escapeHtml(item.reporterName || '-')} · รูปแนบ ${Number(item.photoCount || 0)}/${MAX_PHOTOS} รูป` +
+                  `${escapeHtml(item.toText || item.ownerGroup || '')} · ผู้รายงาน: ${escapeHtml(item.reporterName || '-')} · รูปแนบ ${Number(item.photoCount || 0)}/${MAX_PHOTOS} รูป${editorMeta}` +
                 '</div>' +
               '</div>' +
             '</div>' +
@@ -2032,6 +3568,7 @@
     if (!doc) return false;
     const mountEl = doc.getElementById('peaIncidentReportMount') || doc.getElementById('tab5');
     if (!mountEl) return false;
+    installRealtimeSyncHooksOnce();
     if (state.mounted && doc.getElementById('peaIrCauseInput')) {
       updatePreviewScaleToFit();
       return true;
@@ -2039,6 +3576,7 @@
 
     injectStylesOnce();
     warmLogoDataUrlCache();
+    ingestIncidentReportsFromTechLocMap();
     await restoreDraftIfPresent();
 
     mountEl.innerHTML =
@@ -2100,7 +3638,7 @@
           '</div>' +
         '</div>' +
 
-        /* Primary Red Variable Inputs */
+        /* Primary Red Variable Inputs (Fields 4, 5, 6, 7 strictly use censored placeholders) */
         '<div class="pea-ir-card space-y-3">' +
           '<div class="pea-ir-section-title">' +
             '<span>✍️ ข้อมูลที่ต้องกรอกในใบรายงาน (จุดข้อความสีแดงตามแบบ)</span>' +
@@ -2133,7 +3671,7 @@
 
           '<div>' +
             '<label class="pea-ir-field-lbl" for="peaIrCauseInput"><span>4. สาเหตุ (ช่องตารางที่ 1)</span><span class="pea-ir-red-tag">ข้อความที่เปลี่ยน</span></label>' +
-            '<textarea id="peaIrCauseInput" rows="4" class="pea-ir-textarea pea-ir-input-red" placeholder="เช่น เนื่องจากวันที่ 13 ธ.ค.2569&#10;เวลาประมาณ 19:55 น.&#10;รับแจ้งหม้อแปลงไฟฟ้า PEA 50-115448 ขนาด 160kva ชำรุดไม่สามารถจ่ายไฟได้"></textarea>' +
+            `<textarea id="peaIrCauseInput" rows="4" class="pea-ir-textarea pea-ir-input-red" placeholder="${escapeHtml(CENSORED_CAUSE_PLACEHOLDER)}"></textarea>` +
           '</div>' +
 
           '<div>' +
@@ -2144,17 +3682,17 @@
                 '<button type="button" class="pea-ir-chip" data-ir-act="resolve-link">🔗 แปลงลิงก์เป็นพิกัด</button>' +
               '</div>' +
             '</div>' +
-            '<textarea id="peaIrLocationInput" rows="3" class="pea-ir-textarea pea-ir-input-red" placeholder="เช่น บริเวณ หมู่บ้านฉัตรทองวิลล่า อมตะพิกัด 13.025695, 101.074981"></textarea>' +
+            `<textarea id="peaIrLocationInput" rows="3" class="pea-ir-textarea pea-ir-input-red" placeholder="${escapeHtml(CENSORED_LOCATION_PLACEHOLDER)}"></textarea>` +
           '</div>' +
 
           '<div>' +
             '<label class="pea-ir-field-lbl" for="peaIrActionInput"><span>6. การแก้ไข (ช่องตารางที่ 3)</span><span class="pea-ir-red-tag">ข้อความที่เปลี่ยน</span></label>' +
-            '<textarea id="peaIrActionInput" rows="5" class="pea-ir-textarea pea-ir-input-red" placeholder="เช่น ดำเนินการ&#10;-ขอหม้อแปลง 160kVA จาก กฟส.แหลมฉบัง&#10;-ตั้งหม้อแปลง ใหม่ 59-004044 ขนาด 160kva&#10;-จ่ายไฟคืนระบบเวลา 03.13น.&#10;เลขใบงาน 1009154347"></textarea>' +
+            `<textarea id="peaIrActionInput" rows="5" class="pea-ir-textarea pea-ir-input-red" placeholder="${escapeHtml(CENSORED_ACTION_PLACEHOLDER)}"></textarea>` +
           '</div>' +
 
           '<div>' +
             '<label class="pea-ir-field-lbl" for="peaIrReporterNameInput"><span>7. ชื่อผู้รายงาน</span><span class="pea-ir-red-tag">ข้อความที่เปลี่ยน</span></label>' +
-            '<input type="text" id="peaIrReporterNameInput" class="pea-ir-input pea-ir-input-red" placeholder="เช่น ว่าที่ ร.ต.ศุภเรศ ศรีคชา">' +
+            `<input type="text" id="peaIrReporterNameInput" class="pea-ir-input pea-ir-input-red" placeholder="${escapeHtml(CENSORED_REPORTER_PLACEHOLDER)}">` +
           '</div>' +
         '</div>' +
 
@@ -2208,11 +3746,14 @@
           '<div id="peaIrPreviewOuter" class="pea-ir-preview-outer"></div>' +
         '</div>' +
 
-        /* Saved Reports History (Editable Later) */
+        /* Shared Reports History (Visible & Editable by all General Users) */
         '<div class="pea-ir-card space-y-3">' +
-          '<div class="pea-ir-section-title">' +
-            '<span>🗂️ ประวัติใบรายงานเหตุการณ์ (กดแก้ไขข้อความ/รูปภาพภายหลังได้)</span>' +
-            '<span id="peaIrHistoryTotalText" class="pea-ir-tabular" style="font-size:11.5px;color:#64748b;">0 รายการ</span>' +
+          '<div class="pea-ir-section-title" style="flex-wrap:wrap;">' +
+            '<span>🗂️ ประวัติใบรายงานเหตุการณ์ (ผู้ใช้งานทั่วไปทุกคนดูและแก้ไขร่วมกันได้)</span>' +
+            '<div style="display:flex;align-items:center;gap:6px;">' +
+              '<span id="peaIrHistoryTotalText" class="pea-ir-tabular" style="font-size:11.5px;color:#64748b;">0 รายการ</span>' +
+              '<button type="button" id="peaIrBtnSyncHistory" class="pea-ir-chip" data-ir-act="sync-history">🔄 ซิงค์ประวัติ</button>' +
+            '</div>' +
           '</div>' +
           '<input type="search" id="peaIrHistorySearchInput" class="pea-ir-input" placeholder="🔍 ค้นหาวันที่, สาเหตุ, สถานที่, เลขใบงาน, ชื่อผู้รายงาน...">' +
           '<div id="peaIrHistoryList" class="space-y-2"></div>' +
@@ -2235,6 +3776,9 @@
     } else {
       root.addEventListener?.('resize', updatePreviewScaleToFit, { passive: true });
     }
+
+    flushPendingIncidentReportShards().catch(() => {});
+    pullLatestIncidentReportsFromCloud(false).catch(() => {});
 
     return true;
   }
@@ -2437,20 +3981,25 @@
       } else if (act === 'print-a4') {
         syncFormStateFromInputs();
         printOfficialA4();
+      } else if (act === 'sync-history') {
+        await flushPendingIncidentReportShards();
+        await pullLatestIncidentReportsFromCloud(true);
+        renderHistorySection();
+        notify('🔄 ซิงค์ประวัติใบรายงานเหตุการณ์ล่าสุดเรียบร้อยแล้ว');
       } else if (act === 'edit-saved') {
         await loadSavedReportForEdit(actEl.getAttribute('data-id'));
       } else if (act === 'pdf-saved') {
         const id = String(actEl.getAttribute('data-id') || '');
         const rec = readAllSavedReportsMeta().find((r) => r.id === id);
         if (rec) {
-          const recPhotos = await loadPhotosForRecord(rec.id, rec.photoCaptions);
+          const recPhotos = await loadPhotosForRecord(rec.id, rec.photoCaptions, rec.ownerGroup);
           await exportOrSharePdf('share', rec, recPhotos);
         }
       } else if (act === 'copy-saved') {
         const id = String(actEl.getAttribute('data-id') || '');
         const rec = readAllSavedReportsMeta().find((r) => r.id === id);
         if (rec) {
-          const recPhotos = await loadPhotosForRecord(rec.id, rec.photoCaptions);
+          const recPhotos = await loadPhotosForRecord(rec.id, rec.photoCaptions, rec.ownerGroup);
           await copyFormattedLineText(rec, recPhotos);
         }
       } else if (act === 'delete-saved') {
@@ -2473,9 +4022,11 @@
       state.form.toText = nextRecip;
       state.form.dearText = nextRecip;
     }
+    ingestIncidentReportsFromTechLocMap();
     await mountIncidentReportWorkspace();
     populateInputsFromState();
     renderHistorySection();
+    pullLatestIncidentReportsFromCloud(false).catch(() => {});
     safeSetTimeout(updatePreviewScaleToFit, 40);
   }
 
@@ -2489,6 +4040,11 @@
   const PeaIncidentReport = {
     MAX_PHOTOS,
     META_STORAGE_KEY,
+    CLOUD_SHARD_PREFIX,
+    CENSORED_CAUSE_PLACEHOLDER,
+    CENSORED_LOCATION_PLACEHOLDER,
+    CENSORED_ACTION_PLACEHOLDER,
+    CENSORED_REPORTER_PLACEHOLDER,
     formatThaiShortDate,
     convertIsoDateToThaiShort,
     convertSlashThaiDateToShort,
@@ -2496,6 +4052,17 @@
     buildLineReportText,
     buildOfficialMemoPage1Html,
     buildPhotoAttachmentPage2Html,
+    renderMemoPage1Canvas2D,
+    renderPhotosPage2Canvas2D,
+    renderSheetsToCanvases,
+    countCanvasNonWhiteInkPixels,
+    encodeCanvasesToA4PdfBlob,
+    generateA4PdfBlob,
+    mergeIncidentReportRecords,
+    ingestIncidentReportsFromTechLocMap,
+    pushBranchIncidentReportsShardToCloud,
+    pullLatestIncidentReportsFromCloud,
+    waitForCloudSync: () => lastCloudSyncPromise,
     mountIncidentReportWorkspace,
     onTabActivated,
     openIncidentReportTab,
@@ -2511,6 +4078,7 @@
     copyReportImageForLinePc,
     exportOrSharePdf,
     printOfficialA4,
+    getVisibleSavedReports,
     getStateSnapshot: () => ({
       mounted: state.mounted,
       editingReportId: state.editingReportId,
