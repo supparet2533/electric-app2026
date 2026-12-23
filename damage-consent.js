@@ -11,6 +11,7 @@
   const META_STORAGE_KEY = 'elec_damage_consents_meta_v1';
   const DRAFT_STORAGE_KEY = 'elec_damage_consent_draft_v1';
   const WITNESS_DEFAULT_KEY = 'elec_damage_consent_default_witness_v1';
+  const OFFICE_PROFILES_STORAGE_KEY = 'elec_damage_consent_office_profiles_v1';
   const PHOTO_FALLBACK_STORAGE_KEY = 'elec_damage_consents_photos_fb_v1';
   const TECH_LOC_MAP_KEY = 'elec_tech_locations_map';
   const CLOUD_SHARD_PREFIX = '__SYSTEM_DAMAGE_CONSENT__';
@@ -48,6 +49,18 @@
     officePhoneFaxLine: 'โทรศัพท์ : ๐ ๓๘๙๓ ๘๔๘๒  Fax : ๐ ๓๘๙๓ ๘๔๘๒',
     officeWebsiteLine: 'http://www.pea.co.th'
   };
+
+  const BUILTIN_OFFICE_GROUP_SUGGESTIONS = [
+    'กฟส.บึง',
+    'กฟอ.ศรีราชา',
+    'กฟจ.ชลบุรี',
+    'กฟส.แหลมฉบัง',
+    'กฟส.บ่อวิน',
+    'กฟส.บ้านบึง',
+    'กฟส.พนัสนิคม',
+    'กฟอ.พานทอง',
+    'กฟย.เกาะสีชัง'
+  ];
 
   // Exact Purple PEA Emblem SVG Fallback from "ใบรายงานเหตุการณ์"
   const FALLBACK_PEA_LOGO_SVG =
@@ -280,27 +293,121 @@
     return 'กฟส.บึง';
   }
 
-  function buildDefaultOfficeHeaderForBranch(branchName) {
-    const clean = normalizeOfficeBranchName(branchName) || 'กฟส.บึง';
-    if (clean === 'กฟส.บึง' || /บึง/.test(clean)) {
-      return { ...DEFAULT_BUENG_HEADER };
+  function readSavedOfficeProfilesMap() {
+    try {
+      const raw = rawStorageGet(OFFICE_PROFILES_STORAGE_KEY);
+      if (!raw) return {};
+      const parsed = JSON.parse(raw);
+      return parsed && typeof parsed === 'object' ? parsed : {};
+    } catch (_e) {
+      return {};
+    }
+  }
+
+  function saveOfficeProfileForGroup(groupKey, formLike) {
+    try {
+      const cleanKey = String(groupKey || '').trim();
+      if (!cleanKey || cleanKey === '__CUSTOM__') return;
+      const map = readSavedOfficeProfilesMap();
+      map[cleanKey] = {
+        officeHeaderTitle: String(formLike?.officeHeaderTitle || '').trim(),
+        officeAddressLine: String(formLike?.officeAddressLine || '').trim(),
+        officePhoneFaxLine: String(formLike?.officePhoneFaxLine || '').trim(),
+        officeWebsiteLine: String(formLike?.officeWebsiteLine || 'http://www.pea.co.th').trim(),
+        writtenAt: String(formLike?.writtenAt || '').trim()
+      };
+      rawStorageSet(OFFICE_PROFILES_STORAGE_KEY, JSON.stringify(map));
+    } catch (_e) {}
+  }
+
+  function expandPeaShortGroupToFullTitle(clean) {
+    if (clean === 'กฟส.บึง' || /^สาขาบึง$/.test(clean)) {
+      return DEFAULT_BUENG_HEADER.officeHeaderTitle;
+    }
+    if (/^การไฟฟ้าส่วนภูมิภาค/.test(clean)) {
+      return clean;
     }
     const m = clean.match(/^กฟ([ก-ฮ]{1,2})\.(.+)$/);
-    let fullTitle = `การไฟฟ้าส่วนภูมิภาค ${clean}`;
     if (m) {
       const code = m[1];
       const place = m[2].trim();
-      if (code === 'ส') fullTitle = `การไฟฟ้าส่วนภูมิภาคสาขา${place}`;
-      else if (code === 'ย') fullTitle = `การไฟฟ้าส่วนภูมิภาคสาขาย่อย${place}`;
-      else if (code === 'จ') fullTitle = `การไฟฟ้าส่วนภูมิภาคจังหวัด${place}`;
-      else fullTitle = `การไฟฟ้าส่วนภูมิภาคอำเภอ${place}`;
+      if (code === 'ส') return `การไฟฟ้าส่วนภูมิภาคสาขา${place}`;
+      if (code === 'ย') return `การไฟฟ้าส่วนภูมิภาคสาขาย่อย${place}`;
+      if (code === 'จ') return `การไฟฟ้าส่วนภูมิภาคจังหวัด${place}`;
+      if (code === 'อ') return `การไฟฟ้าส่วนภูมิภาคอำเภอ${place}`;
+      return `การไฟฟ้าส่วนภูมิภาค ${clean}`;
     }
+    return `การไฟฟ้าส่วนภูมิภาค ${clean}`;
+  }
+
+  function buildPureDefaultOfficeHeaderForBranch(branchName) {
+    const clean = normalizeOfficeBranchName(branchName) || 'กฟส.บึง';
+    if (clean === 'กฟส.บึง' || clean === 'บึง' || clean === 'สาขาบึง') {
+      return {
+        officeHeaderTitle: DEFAULT_BUENG_HEADER.officeHeaderTitle,
+        officeAddressLine: DEFAULT_BUENG_HEADER.officeAddressLine,
+        officePhoneFaxLine: DEFAULT_BUENG_HEADER.officePhoneFaxLine,
+        officeWebsiteLine: DEFAULT_BUENG_HEADER.officeWebsiteLine,
+        writtenAt: DEFAULT_BUENG_HEADER.officeHeaderTitle
+      };
+    }
+    const fullTitle = expandPeaShortGroupToFullTitle(clean);
     return {
       officeHeaderTitle: fullTitle,
       officeAddressLine: '',
       officePhoneFaxLine: '',
-      officeWebsiteLine: 'http://www.pea.co.th'
+      officeWebsiteLine: 'http://www.pea.co.th',
+      writtenAt: fullTitle
     };
+  }
+
+  function buildDefaultOfficeHeaderForBranch(branchName) {
+    const clean = normalizeOfficeBranchName(branchName) || 'กฟส.บึง';
+    const base = buildPureDefaultOfficeHeaderForBranch(clean);
+    const saved = readSavedOfficeProfilesMap()[clean];
+    if (saved && typeof saved === 'object') {
+      const title = String(saved.officeHeaderTitle || base.officeHeaderTitle).trim() || base.officeHeaderTitle;
+      return {
+        officeHeaderTitle: title,
+        officeAddressLine: saved.officeAddressLine !== undefined ? String(saved.officeAddressLine).trim() : base.officeAddressLine,
+        officePhoneFaxLine: saved.officePhoneFaxLine !== undefined ? String(saved.officePhoneFaxLine).trim() : base.officePhoneFaxLine,
+        officeWebsiteLine: saved.officeWebsiteLine !== undefined ? String(saved.officeWebsiteLine).trim() : base.officeWebsiteLine,
+        writtenAt: String(saved.writtenAt || title).trim() || title
+      };
+    }
+    return base;
+  }
+
+  function collectAvailableOfficeGroups() {
+    const seen = new Set();
+    const addGrp = (g) => {
+      const n = normalizeOfficeBranchName(g);
+      if (n && !/^__SYSTEM_/i.test(n)) seen.add(n);
+    };
+    addGrp(getActiveOfficeBranch());
+    if (state?.form?.ownerGroup) addGrp(state.form.ownerGroup);
+    if (state?.form?.officeGroupPreset && state.form.officeGroupPreset !== '__CUSTOM__') {
+      addGrp(state.form.officeGroupPreset);
+    }
+    try {
+      if (root.PeaCore && typeof root.PeaCore.getValidSystemGroupsSet === 'function') {
+        const setObj = root.PeaCore.getValidSystemGroupsSet();
+        if (setObj && typeof setObj.forEach === 'function') {
+          setObj.forEach((g) => addGrp(g));
+        }
+      }
+    } catch (_e) {}
+    try {
+      const accRaw = rawStorageGet('elec_user_accounts');
+      const accs = accRaw ? JSON.parse(accRaw) : [];
+      if (Array.isArray(accs)) accs.forEach((a) => addGrp(a?.group));
+    } catch (_e) {}
+    try {
+      const savedMap = readSavedOfficeProfilesMap();
+      Object.keys(savedMap).forEach((k) => addGrp(k));
+    } catch (_e) {}
+    BUILTIN_OFFICE_GROUP_SUGGESTIONS.forEach((g) => addGrp(g));
+    return Array.from(seen);
   }
 
   function getCurrentUsernameDisplay() {
@@ -401,13 +508,14 @@
     const today = getTodayThaiParts(new Date());
     const remWitness = readRememberedWitness();
     const curUser = getCurrentUsernameDisplay();
-    return {
+      return {
       ownerGroup: branch,
+      officeGroupPreset: branch,
       officeHeaderTitle: hdr.officeHeaderTitle,
       officeAddressLine: hdr.officeAddressLine,
       officePhoneFaxLine: hdr.officePhoneFaxLine,
       officeWebsiteLine: hdr.officeWebsiteLine,
-      writtenAt: hdr.officeHeaderTitle,
+      writtenAt: hdr.writtenAt || hdr.officeHeaderTitle,
       docDay: today.day,
       docMonth: today.month,
       docYear: today.year,
@@ -451,7 +559,7 @@
     const src = raw && typeof raw === 'object' ? raw : {};
     const out = { ...base };
     const textKeys = [
-      'ownerGroup', 'officeHeaderTitle', 'officeAddressLine', 'officePhoneFaxLine', 'officeWebsiteLine',
+      'ownerGroup', 'officeGroupPreset', 'officeHeaderTitle', 'officeAddressLine', 'officePhoneFaxLine', 'officeWebsiteLine',
       'writtenAt', 'docDay', 'docMonth', 'docYear',
       'fullName', 'houseNo', 'moo', 'road', 'soi', 'tambon', 'amphoe', 'province',
       'citizenId', 'actorRole', 'vehicleBrand', 'vehiclePlate',
@@ -470,6 +578,9 @@
     if (!out.officeHeaderTitle) {
       const hdr = buildDefaultOfficeHeaderForBranch(out.ownerGroup);
       out.officeHeaderTitle = hdr.officeHeaderTitle;
+    }
+    if (!out.officeGroupPreset) {
+      out.officeGroupPreset = out.ownerGroup;
     }
     out.signer1Sig = normalizeSignatureDataUrl(src.signer1Sig);
     out.signer2Sig = normalizeSignatureDataUrl(src.signer2Sig);
@@ -497,11 +608,17 @@
       const dataUrl = typeof p.dataUrl === 'string' && /^data:image\//i.test(p.dataUrl.trim())
         ? p.dataUrl.trim()
         : '';
+      const thumbDataUrl = typeof p.thumbDataUrl === 'string' && /^data:image\//i.test(p.thumbDataUrl.trim())
+        ? p.thumbDataUrl.trim()
+        : '';
       const driveFileId = String(p.driveFileId || '').trim();
-      if (!dataUrl && !driveFileId) continue;
+      const effectiveDataUrl = dataUrl || thumbDataUrl;
+      if (!effectiveDataUrl && !driveFileId) continue;
       out.push({
         id: String(p.id || `dcp_${Date.now()}_${i}`),
-        dataUrl,
+        dataUrl: effectiveDataUrl,
+        thumbDataUrl,
+        isThumbOnly: Boolean(p.isThumbOnly || (!dataUrl && thumbDataUrl && driveFileId)),
         driveFileId,
         caption: String(p.caption || '').trim().slice(0, 180)
       });
@@ -514,7 +631,7 @@
     activeRootId: '',
     editingRecordId: '',
     editingSavedAt: '',
-    officeHeaderExpanded: false,
+    officeHeaderExpanded: true,
     sourceJobPickerOpen: false,
     sourceJobSearch: '',
     rememberWitness: readRememberedWitness().remember !== false,
@@ -741,7 +858,7 @@
     let apiUrl = resolveBranchCloudApiUrl(safeGrp);
     if (!apiUrl || root.navigator?.onLine === false) return null;
     const auth = getAuthEnvelope();
-    if (!auth.authToken) return null;
+    if (!auth.authUser && !auth.authToken) return null;
     const bodyObj = Object.assign(
       {
         authUser: auth.authUser,
@@ -772,32 +889,88 @@
     return null;
   }
 
+  function createCompactCloudThumbDataUrl(srcDataUrl) {
+    const s = String(srcDataUrl || '').trim();
+    if (!/^data:image\//i.test(s)) return Promise.resolve('');
+    if (typeof root.Image !== 'function' || !root.document?.createElement) {
+      return Promise.resolve(s.length <= 12000 ? s : '');
+    }
+    return new Promise((resolve) => {
+      const img = new root.Image();
+      const timer = safeSetTimeout(() => resolve(''), 1500);
+      img.onerror = () => {
+        safeClearTimeout(timer);
+        resolve('');
+      };
+      img.onload = () => {
+        safeClearTimeout(timer);
+        try {
+          const maxDim = 220;
+          let w = img.naturalWidth || img.width || 220;
+          let h = img.naturalHeight || img.height || 165;
+          if (w > maxDim || h > maxDim) {
+            if (w >= h) {
+              h = Math.max(1, Math.round((h * maxDim) / w));
+              w = maxDim;
+            } else {
+              w = Math.max(1, Math.round((w * maxDim) / h));
+              h = maxDim;
+            }
+          }
+          const c = root.document.createElement('canvas');
+          c.width = w;
+          c.height = h;
+          const ctx = c.getContext('2d');
+          if (!ctx) {
+            resolve('');
+            return;
+          }
+          ctx.fillStyle = '#ffffff';
+          ctx.fillRect(0, 0, w, h);
+          ctx.drawImage(img, 0, 0, w, h);
+          const thumb = c.toDataURL('image/jpeg', 0.46);
+          resolve(thumb && thumb.startsWith('data:image/') && thumb.length <= 15000 ? thumb : '');
+        } catch (_e) {
+          resolve('');
+        }
+      };
+      img.src = s;
+    });
+  }
+
   async function uploadConsentPhotosToDrive(recordId, photosArr, branchOpt) {
     const list = normalizePhotoList(photosArr);
     if (!list.length || root.navigator?.onLine === false || isViewerReadOnly()) return list;
     const safeGrp = normalizeOfficeBranchName(branchOpt) || getActiveOfficeBranch();
     if (driveUploadBlockedBranches.has(safeGrp)) return list;
 
+    const cleanHint = String(recordId || 'Consent').replace(/[\\/:*?"<>|#%\r\n\s]+/g, '_').slice(0, 28) || 'Consent';
     const out = [];
     for (let i = 0; i < list.length; i++) {
       const ph = { ...list[i] };
       if (!ph.driveFileId && ph.dataUrl && !driveUploadBlockedBranches.has(safeGrp)) {
         try {
+          const m = String(ph.dataUrl).match(/^data:(image\/[a-zA-Z0-9.+-]+);base64,(.+)$/);
           const resp = await postGasActionForBranch(
             {
               action: 'uploadJobPhoto',
               jobId: `DC_${recordId}`,
+              jobLabel: `หนังสือยินยอมชดใช้_${cleanHint}_รูปที่${i + 1}`,
               photoIndex: i + 1,
               group: safeGrp,
-              base64Data: ph.dataUrl
+              mimeType: m ? m[1] : 'image/jpeg',
+              base64Data: m ? m[2] : ph.dataUrl
             },
             safeGrp,
             24000
           );
           const fid = String(resp?.json?.fileId || '').trim();
-          if (fid) {
+          if (fid && resp?.json?.status !== 'error' && resp?.json?.ok !== false) {
             ph.driveFileId = fid;
-          } else if (resp?.json?.drivePermissionRequired || resp?.json?.status === 'error') {
+          } else if (
+            resp?.json?.drivePermissionRequired ||
+            (resp?.json?.message && /DriveApp|permission|ไม่ได้รับอนุญาต/i.test(String(resp.json.message)))
+          ) {
             driveUploadBlockedBranches.add(safeGrp);
           }
         } catch (_e) {}
@@ -807,50 +980,118 @@
     return out;
   }
 
+  async function fetchCloudPhotosByDriveIds(driveIds, ownerGroup) {
+    const ids = Array.from(
+      new Set((Array.isArray(driveIds) ? driveIds : []).map((x) => String(x || '').trim()).filter(Boolean))
+    );
+    const resultMap = new Map();
+    if (!ids.length || root.navigator?.onLine === false) return resultMap;
+    const safeGrp = normalizeOfficeBranchName(ownerGroup) || getActiveOfficeBranch();
+
+    // Code.gs handleGetJobPhotoBase64_ accepts fileIds (up to 3 per call) and returns { files: [{ fileId, mimeType, base64Data }] }
+    for (let offset = 0; offset < ids.length; offset += 3) {
+      const chunk = ids.slice(offset, offset + 3);
+      try {
+        const resp = await postGasActionForBranch(
+          {
+            action: 'getJobPhotoBase64',
+            group: safeGrp,
+            fileIds: chunk,
+            fileId: chunk[0]
+          },
+          safeGrp,
+          24000
+        );
+        const files = resp?.json?.files;
+        if (Array.isArray(files) && files.length > 0) {
+          files.forEach((f) => {
+            if (!f || !f.fileId || !f.base64Data) return;
+            const mime = String(f.mimeType || 'image/jpeg').trim();
+            const rawB64 = String(f.base64Data).replace(/^data:[^,]+,/, '').replace(/\s+/g, '');
+            if (rawB64) {
+              resultMap.set(String(f.fileId).trim(), `data:${mime};base64,${rawB64}`);
+            }
+          });
+        } else if (chunk.length === 1) {
+          const singleB64 = String(resp?.json?.dataUrl || resp?.json?.base64Data || '').trim();
+          if (singleB64) {
+            const fullUrl = /^data:image\//i.test(singleB64)
+              ? singleB64
+              : `data:image/jpeg;base64,${singleB64.replace(/\s+/g, '')}`;
+            resultMap.set(chunk[0], fullUrl);
+          }
+        }
+      } catch (_e) {}
+    }
+    return resultMap;
+  }
+
   async function hydrateConsentPhotosFromDriveIfNeeded(recordMeta, localPhotos) {
     const localNorm = normalizePhotoList(localPhotos);
     const refs = Array.isArray(recordMeta?.photoCloudRefs) ? recordMeta.photoCloudRefs : [];
-    const baseList = localNorm.length > 0
-      ? localNorm.map((p, idx) => ({
-          ...p,
-          driveFileId: p.driveFileId || String(refs[idx]?.driveFileId || '').trim(),
-          caption: p.caption || String(refs[idx]?.caption || '').trim()
-        }))
-      : refs.map((r, idx) => ({
-          id: String(r?.id || `dcp_cloud_${idx}`),
-          dataUrl: '',
-          driveFileId: String(r?.driveFileId || '').trim(),
-          caption: String(r?.caption || '').trim()
-        }));
+    const localById = new Map();
+    localNorm.forEach((lp) => {
+      if (lp.id) localById.set(String(lp.id), lp);
+      if (lp.driveFileId) localById.set('fid:' + lp.driveFileId, lp);
+    });
 
-    if (!baseList.some((p) => !p.dataUrl && p.driveFileId) || root.navigator?.onLine === false) {
-      return baseList.filter((p) => p.dataUrl || p.driveFileId);
-    }
+    let baseList = [];
+    if (refs.length > 0) {
+      for (let idx = 0; idx < refs.length && baseList.length < MAX_PHOTOS; idx++) {
+        const r = refs[idx] || {};
+        const rFid = String(r.driveFileId || '').trim();
+        const matchLoc =
+          (r.id && localById.get(String(r.id))) ||
+          (rFid && localById.get('fid:' + rFid)) ||
+          (localNorm[idx] && !rFid ? localNorm[idx] : null);
 
-    const safeGrp = normalizeOfficeBranchName(recordMeta?.ownerGroup) || getActiveOfficeBranch();
-    const hydrated = [];
-    for (let i = 0; i < baseList.length; i++) {
-      const p = { ...baseList[i] };
-      if (!p.dataUrl && p.driveFileId) {
-        try {
-          const resp = await postGasActionForBranch(
-            {
-              action: 'getJobPhotoBase64',
-              fileId: p.driveFileId,
-              group: safeGrp
-            },
-            safeGrp,
-            22000
-          );
-          const b64 = String(resp?.json?.dataUrl || resp?.json?.base64Data || '').trim();
-          if (/^data:image\//i.test(b64)) {
-            p.dataUrl = b64;
-          }
-        } catch (_e) {}
+        const hasFullLocal =
+          matchLoc &&
+          /^data:image\//i.test(String(matchLoc.dataUrl || '')) &&
+          (!matchLoc.isThumbOnly || !rFid);
+        const refThumb =
+          typeof r.thumbDataUrl === 'string' && /^data:image\//i.test(r.thumbDataUrl.trim())
+            ? r.thumbDataUrl.trim()
+            : '';
+        const fallbackThumb = refThumb || String(matchLoc?.thumbDataUrl || matchLoc?.dataUrl || '').trim();
+        const driveId = rFid || String(matchLoc?.driveFileId || '').trim();
+
+        baseList.push({
+          id: String(r.id || matchLoc?.id || `dcp_cloud_${idx}`),
+          dataUrl: hasFullLocal ? matchLoc.dataUrl : fallbackThumb,
+          thumbDataUrl: refThumb || String(matchLoc?.thumbDataUrl || ''),
+          isThumbOnly: Boolean(!hasFullLocal && fallbackThumb && driveId),
+          driveFileId: driveId,
+          caption: String(r.caption || matchLoc?.caption || '').trim()
+        });
       }
-      if (p.dataUrl || p.driveFileId) hydrated.push(p);
+    } else {
+      baseList = localNorm.map((p) => ({ ...p }));
     }
-    if (recordMeta?.id && hydrated.some((p) => p.dataUrl)) {
+
+    const missingDriveIds = baseList
+      .filter((p) => p.driveFileId && (!p.dataUrl || p.isThumbOnly))
+      .map((p) => p.driveFileId);
+
+    if (missingDriveIds.length > 0 && root.navigator?.onLine !== false) {
+      const safeGrp = normalizeOfficeBranchName(recordMeta?.ownerGroup) || getActiveOfficeBranch();
+      const downloadedMap = await fetchCloudPhotosByDriveIds(missingDriveIds, safeGrp);
+      if (downloadedMap.size > 0) {
+        baseList = baseList.map((p) => {
+          if (p.driveFileId && downloadedMap.has(p.driveFileId)) {
+            return {
+              ...p,
+              dataUrl: downloadedMap.get(p.driveFileId),
+              isThumbOnly: false
+            };
+          }
+          return p;
+        });
+      }
+    }
+
+    const hydrated = baseList.filter((p) => /^data:image\//i.test(String(p.dataUrl || '')) || p.driveFileId);
+    if (recordMeta?.id && hydrated.some((p) => /^data:image\//i.test(String(p.dataUrl || '')))) {
       await savePhotosForRecord(recordMeta.id, hydrated);
     }
     return hydrated;
@@ -933,6 +1174,26 @@
       });
 
     let serialized = JSON.stringify(branchRecs);
+    if (serialized.length <= 42000) return branchRecs;
+
+    // Step 0: trim inline photo thumbnails on records that already have driveFileId (or older records) first
+    for (let i = branchRecs.length - 1; i >= 0 && serialized.length > 42000; i--) {
+      const rec = branchRecs[i];
+      if (!rec._deleted && Array.isArray(rec.photoCloudRefs) && rec.photoCloudRefs.some((r) => r?.thumbDataUrl)) {
+        const keepThumbs = i === 0 && rec.photoCloudRefs.some((r) => !r?.driveFileId);
+        if (!keepThumbs) {
+          branchRecs[i] = {
+            ...rec,
+            photoCloudRefs: rec.photoCloudRefs.map((r) => ({
+              id: r?.id || '',
+              driveFileId: r?.driveFileId || '',
+              caption: r?.caption || ''
+            }))
+          };
+          serialized = JSON.stringify(branchRecs);
+        }
+      }
+    }
     if (serialized.length <= 42000) return branchRecs;
 
     // Step 1: keep signatures on newest 8 records, trim older signatures to stay well inside Sheet cell limits
@@ -1878,13 +2139,145 @@
 
   async function waitForFontsReadySafe() {
     try {
-      if (root.document?.fonts?.ready) {
-        await Promise.race([
-          root.document.fonts.ready,
-          new Promise((r) => safeSetTimeout(r, 1200))
-        ]);
+      const fontsObj = root.document?.fonts;
+      if (fontsObj) {
+        const sample = 'การไฟฟ้าส่วนภูมิภาคสาขาบึง หนังสือยินยอมชดใช้ค่าเสียหาย ๑๒๓๔๕๖๗๘๙๐';
+        const loaders = [];
+        if (typeof fontsObj.load === 'function') {
+          loaders.push(fontsObj.load('400 18px "Sarabun"', sample).catch(() => null));
+          loaders.push(fontsObj.load('500 18px "Sarabun"', sample).catch(() => null));
+          loaders.push(fontsObj.load('700 20px "Sarabun"', sample).catch(() => null));
+        }
+        if (fontsObj.ready) {
+          loaders.push(fontsObj.ready.catch(() => null));
+        }
+        if (loaders.length) {
+          await Promise.race([
+            Promise.all(loaders),
+            new Promise((r) => safeSetTimeout(r, 1500))
+          ]);
+        }
       }
     } catch (_e) {}
+  }
+
+  function drawCenteredWrappedHeaderLine(ctx, textStr, centerX, startY, maxWidth, fontWeight, baseFontSize, lineStep, fontFamily) {
+    const clean = String(textStr || '').trim();
+    if (!clean) return startY;
+    let sz = baseFontSize;
+    ctx.font = `${fontWeight} ${sz}px ${fontFamily}`;
+    while (sz > 13.5 && ctx.measureText(clean).width > maxWidth) {
+      sz -= 0.5;
+      ctx.font = `${fontWeight} ${sz}px ${fontFamily}`;
+    }
+    const lines = wrapMultilineTextForCanvas(ctx, clean, maxWidth);
+    let y = startY;
+    for (let i = 0; i < lines.length; i++) {
+      ctx.fillText(lines[i], centerX, y);
+      y += lineStep;
+    }
+    return y;
+  }
+
+  function drawSingleLineRightAlignedWriteRow(ctx, writtenVal, padLeft, rightEdgeX, y, fontFamily) {
+    const label = 'เขียนที่ ';
+    const val = String(writtenVal || '').trim();
+    const maxAvailW = rightEdgeX - (padLeft + 36);
+    let fontSize = 18;
+    let labelW = 0;
+    let valW = 0;
+    let blankW = 0;
+    while (fontSize >= 14.5) {
+      ctx.font = `400 ${fontSize}px ${fontFamily}`;
+      labelW = ctx.measureText(label).width;
+      ctx.font = `500 ${fontSize}px ${fontFamily}`;
+      valW = val ? ctx.measureText(val).width : 0;
+      blankW = Math.max(250, val ? valW + 18 : 265);
+      if (labelW + blankW <= maxAvailW || fontSize <= 14.5) break;
+      fontSize -= 0.5;
+    }
+    if (labelW + blankW > maxAvailW) {
+      blankW = Math.max(120, maxAvailW - labelW);
+    }
+    const rowStartX = Math.max(padLeft + 36, Math.round(rightEdgeX - (labelW + blankW)));
+    ctx.textAlign = 'left';
+    ctx.fillStyle = '#000000';
+    ctx.font = `400 ${fontSize}px ${fontFamily}`;
+    ctx.fillText(label, rowStartX, y);
+
+    const blankStartX = rowStartX + labelW;
+    const blankEndX = rightEdgeX;
+    drawDottedBaseline(ctx, blankStartX + 2, blankEndX - 2, y + 2);
+    if (val) {
+      ctx.fillStyle = '#0f172a';
+      ctx.font = `500 ${fontSize}px ${fontFamily}`;
+      ctx.fillText(val, blankStartX + 7, y - 1);
+    }
+    return y;
+  }
+
+  function drawSingleLineRightAlignedDateRow(ctx, dayVal, monthVal, yearVal, padLeft, rightEdgeX, y, fontFamily) {
+    const lblDay = 'วันที่ ';
+    const lblMonth = ' เดือน ';
+    const lblYear = ' พ.ศ. ';
+    const dStr = String(dayVal || '').trim();
+    const mStr = String(monthVal || '').trim();
+    const yStr = String(yearVal || '').trim();
+    const maxAvailW = rightEdgeX - (padLeft + 36);
+
+    let fontSize = 18;
+    let wLblDay = 0;
+    let wLblMonth = 0;
+    let wLblYear = 0;
+    let wDayBlank = 0;
+    let wMonthBlank = 0;
+    let wYearBlank = 0;
+
+    while (fontSize >= 14.5) {
+      ctx.font = `400 ${fontSize}px ${fontFamily}`;
+      wLblDay = ctx.measureText(lblDay).width;
+      wLblMonth = ctx.measureText(lblMonth).width;
+      wLblYear = ctx.measureText(lblYear).width;
+
+      ctx.font = `500 ${fontSize}px ${fontFamily}`;
+      wDayBlank = Math.max(50, dStr ? ctx.measureText(dStr).width + 16 : 52);
+      wMonthBlank = Math.max(118, mStr ? ctx.measureText(mStr).width + 18 : 122);
+      wYearBlank = Math.max(70, yStr ? ctx.measureText(yStr).width + 16 : 74);
+
+      const totalW = wLblDay + wDayBlank + wLblMonth + wMonthBlank + wLblYear + wYearBlank;
+      if (totalW <= maxAvailW || fontSize <= 14.5) break;
+      fontSize -= 0.5;
+    }
+
+    const totalRowW = wLblDay + wDayBlank + wLblMonth + wMonthBlank + wLblYear + wYearBlank;
+    let curX = Math.max(padLeft + 36, Math.round(rightEdgeX - totalRowW));
+
+    const drawSegText = (t) => {
+      ctx.fillStyle = '#000000';
+      ctx.font = `400 ${fontSize}px ${fontFamily}`;
+      const tw = ctx.measureText(t).width;
+      ctx.fillText(t, curX, y);
+      curX += tw;
+    };
+    const drawSegBlank = (val, bw) => {
+      drawDottedBaseline(ctx, curX + 2, curX + bw - 2, y + 2);
+      if (val) {
+        ctx.fillStyle = '#0f172a';
+        ctx.font = `500 ${fontSize}px ${fontFamily}`;
+        const vw = ctx.measureText(val).width;
+        ctx.fillText(val, curX + Math.max(3, (bw - vw) / 2), y - 1);
+      }
+      curX += bw;
+    };
+
+    ctx.textAlign = 'left';
+    drawSegText(lblDay);
+    drawSegBlank(dStr, wDayBlank);
+    drawSegText(lblMonth);
+    drawSegBlank(mStr, wMonthBlank);
+    drawSegText(lblYear);
+    drawSegBlank(yStr, wYearBlank);
+    return y;
   }
 
   async function renderDamageConsentPage1Canvas2D(formObj, logoImg) {
@@ -1924,32 +2317,36 @@
       curY += 68;
     }
 
-    // 2) Centered Office Header Lines
+    // 2) Centered Office Header Lines (supports custom PEA groups & auto-fits long lines)
     ctx.textAlign = 'center';
     ctx.fillStyle = '#000000';
-    ctx.font = `700 23px ${FONT_FAMILY}`;
-    ctx.fillText(f.officeHeaderTitle || DEFAULT_BUENG_HEADER.officeHeaderTitle, W / 2, curY);
-    curY += 25;
+    curY = drawCenteredWrappedHeaderLine(
+      ctx,
+      f.officeHeaderTitle || DEFAULT_BUENG_HEADER.officeHeaderTitle,
+      W / 2,
+      curY,
+      contentW,
+      '700',
+      23,
+      25,
+      FONT_FAMILY
+    );
 
     if (f.officeAddressLine) {
-      ctx.font = `700 17px ${FONT_FAMILY}`;
-      ctx.fillText(f.officeAddressLine, W / 2, curY);
-      curY += 22;
+      curY = drawCenteredWrappedHeaderLine(ctx, f.officeAddressLine, W / 2, curY, contentW, '700', 17, 22, FONT_FAMILY);
     }
     if (f.officePhoneFaxLine) {
-      ctx.font = `700 16.5px ${FONT_FAMILY}`;
-      ctx.fillText(f.officePhoneFaxLine, W / 2, curY);
-      curY += 21;
+      curY = drawCenteredWrappedHeaderLine(ctx, f.officePhoneFaxLine, W / 2, curY, contentW, '700', 16.5, 21, FONT_FAMILY);
     }
     if (f.officeWebsiteLine) {
-      ctx.font = `400 14.5px ${FONT_FAMILY}`;
-      ctx.fillText(f.officeWebsiteLine, W / 2, curY);
-      curY += 24;
+      curY = drawCenteredWrappedHeaderLine(ctx, f.officeWebsiteLine, W / 2, curY, contentW, '400', 14.5, 24, FONT_FAMILY);
     }
 
     // 3) Centered Bold Underlined Title: หนังสือยินยอมชดใช้ค่าเสียหาย
     curY += 8;
     const titleStr = 'หนังสือยินยอมชดใช้ค่าเสียหาย';
+    ctx.textAlign = 'center';
+    ctx.fillStyle = '#000000';
     ctx.font = `700 20px ${FONT_FAMILY}`;
     ctx.fillText(titleStr, W / 2, curY);
     const titleW = ctx.measureText(titleStr).width;
@@ -1961,42 +2358,31 @@
     ctx.stroke();
     ctx.textAlign = 'left';
 
-    // 4) Right-aligned เขียนที่ / วันที่ เดือน พ.ศ.
+    // 4) Single-Line Right-Aligned เขียนที่ / วันที่ เดือน พ.ศ. (guaranteed zero mobile overlap)
     curY += 32;
-    const writeStartX = padLeft + Math.round(contentW * 0.5);
-    drawInlineLegalRunsOnCanvas(
-      ctx,
-      [
-        { type: 'text', text: 'เขียนที่ ' },
-        { type: 'blank', value: fv(f.writtenAt), minWidth: W - padRight - writeStartX - 54 }
-      ],
-      { leftX: writeStartX, maxWidth: W - padRight - writeStartX, startY: curY, fontSize: 18, lineStep: 28, fontFamily: FONT_FAMILY }
-    );
+    curY = drawSingleLineRightAlignedWriteRow(ctx, fv(f.writtenAt), padLeft, W - padRight, curY, FONT_FAMILY);
 
-    curY += 29;
-    const dateStartX = padLeft + Math.round(contentW * 0.43);
-    drawInlineLegalRunsOnCanvas(
+    curY += 30;
+    curY = drawSingleLineRightAlignedDateRow(
       ctx,
-      [
-        { type: 'text', text: 'วันที่ ' },
-        { type: 'blank', value: fv(f.docDay), minWidth: 52, align: 'center' },
-        { type: 'text', text: ' เดือน ' },
-        { type: 'blank', value: fv(f.docMonth), minWidth: 122, align: 'center' },
-        { type: 'text', text: ' พ.ศ. ' },
-        { type: 'blank', value: fv(f.docYear), minWidth: 74, align: 'center' }
-      ],
-      { leftX: dateStartX, maxWidth: W - padRight - dateStartX, startY: curY, fontSize: 18, lineStep: 28, fontFamily: FONT_FAMILY }
+      fv(f.docDay),
+      fv(f.docMonth),
+      fv(f.docYear),
+      padLeft,
+      W - padRight,
+      curY,
+      FONT_FAMILY
     );
 
     // Adaptive body font size so long incident descriptions always fit cleanly on Page 1
     const totalChars =
       (f.fullName + f.incidentActionDesc + f.incidentLocation + f.propertyDamageDesc + f.propertyDamageAmountText).length;
     const bodyFont = totalChars > 340 ? 16.4 : 17.6;
-    const bodyStep = totalChars > 340 ? 26.5 : 28.5;
+    const bodyStep = totalChars > 340 ? 27 : 29;
     const indentPx = 66;
 
     // 5) Paragraph 1: Consenter Identity & Vehicle
-    curY += 32;
+    curY += 33;
     const roleInsert = f.actorRole ? ` : ${f.actorRole}` : '';
     curY = drawInlineLegalRunsOnCanvas(
       ctx,
@@ -2767,6 +3153,8 @@
       .pea-dc-btn-purple:hover:not(:disabled) { background: #581c87; }
       .pea-dc-btn-blue { background: #1d4ed8; color: #ffffff; }
       .pea-dc-btn-blue:hover:not(:disabled) { background: #1e40af; }
+      .pea-dc-btn-teal { background: #0d9488; color: #ffffff; }
+      .pea-dc-btn-teal:hover:not(:disabled) { background: #0f766e; }
       .pea-dc-btn-line { background: #06c755; color: #ffffff; }
       .pea-dc-btn-line:hover:not(:disabled) { background: #05a847; }
       .pea-dc-btn-ghost { background: #f8fafc; color: #334155; border-color: #cbd5e1; }
@@ -3076,6 +3464,7 @@
                   '<div style="display:flex;flex-wrap:wrap;gap:6px;">' +
                     `<button type="button" class="pea-dc-btn pea-dc-btn-purple pea-dc-btn-sm" data-dc-action="edit-record" data-dc-id="${escapeHtml(item.id)}">${readOnly ? '👁️ เปิดดู' : '✏️ แก้ไข'}</button>` +
                     `<button type="button" class="pea-dc-btn pea-dc-btn-blue pea-dc-btn-sm" data-dc-action="pdf-record" data-dc-id="${escapeHtml(item.id)}">📄 PDF</button>` +
+                    `<button type="button" class="pea-dc-btn pea-dc-btn-teal pea-dc-btn-sm" data-dc-action="share-pdf-record" data-dc-id="${escapeHtml(item.id)}" title="แชร์ไฟล์ PDF เข้า LINE หรือแอปอื่น">📤 แชร์ PDF</button>` +
                     `<button type="button" class="pea-dc-btn pea-dc-btn-ghost pea-dc-btn-sm" data-dc-action="copy-record" data-dc-id="${escapeHtml(item.id)}">📋 คัดลอก</button>` +
                     `<button type="button" class="pea-dc-btn pea-dc-btn-line pea-dc-btn-sm" data-dc-action="line-record" data-dc-id="${escapeHtml(item.id)}">💬 ส่งไลน์</button>` +
                     (!readOnly
@@ -3170,27 +3559,49 @@
         '<div class="pea-dc-grid">' +
           // LEFT COLUMN: Form Inputs, 4 Electronic Signatures, 6 Photos
           '<div class="pea-dc-panel">' +
-            // Section 0: Office Header & Place/Date
+            // Section 0: Office Header & Place/Date (Switchable to any PEA Office / Group)
             '<div class="pea-dc-sec">' +
               '<div class="pea-dc-sec-title">' +
                 '<span>1. หัวกระดาษสำนักงาน กฟภ. · สถานที่และวันที่ทำหนังสือ</span>' +
                 '<div style="display:flex;gap:6px;flex-wrap:wrap;">' +
                   `<button type="button" class="pea-dc-btn pea-dc-btn-ghost pea-dc-btn-sm" data-dc-action="set-today" ${dis}>📅 วันนี้</button>` +
-                  `<button type="button" class="pea-dc-btn pea-dc-btn-ghost pea-dc-btn-sm" data-dc-action="toggle-office-hdr">${state.officeHeaderExpanded ? 'ซ่อนตั้งค่าหัวกระดาษ' : '⚙️ แก้ไขหัวกระดาษสาขา'}</button>` +
+                  `<button type="button" class="pea-dc-btn pea-dc-btn-ghost pea-dc-btn-sm" data-dc-action="toggle-office-hdr">${state.officeHeaderExpanded ? '🔼 ย่อตั้งค่าหัวกระดาษ' : '🏢 เปลี่ยนหัวกระดาษการไฟฟ้า / กลุ่มอื่น'}</button>` +
                 '</div>' +
               '</div>' +
               (state.officeHeaderExpanded
-                ? '<div style="padding:10px;border:1px solid #e2e8f0;border-radius:10px;background:#f8fafc;margin-bottom:10px;display:flex;flex-direction:column;gap:8px;">' +
-                    '<div class="pea-dc-row2">' +
-                      `<div><label class="pea-dc-lbl">ชื่อการไฟฟ้าสาขา (บรรทัดหลัก)</label><input type="text" class="pea-dc-inp" data-dc-field="officeHeaderTitle" value="${escapeHtml(f.officeHeaderTitle)}" placeholder="เช่น การไฟฟ้าส่วนภูมิภาคสาขาบึง" ${dis}></div>` +
-                      `<div><label class="pea-dc-lbl">เว็บไซต์</label><input type="text" class="pea-dc-inp" data-dc-field="officeWebsiteLine" value="${escapeHtml(f.officeWebsiteLine)}" placeholder="http://www.pea.co.th" ${dis}></div>` +
-                    '</div>' +
-                    `<div><label class="pea-dc-lbl">ที่อยู่สำนักงาน</label><input type="text" class="pea-dc-inp" data-dc-field="officeAddressLine" value="${escapeHtml(f.officeAddressLine)}" placeholder="เช่น ๒๘๕/๒ หมู่ที่ ๗ ตำบลบึง อำเภอศรีราชา ชลบุรี ๒๐๒๓๐" ${dis}></div>` +
-                    `<div><label class="pea-dc-lbl">โทรศัพท์ / Fax</label><input type="text" class="pea-dc-inp" data-dc-field="officePhoneFaxLine" value="${escapeHtml(f.officePhoneFaxLine)}" placeholder="เช่น โทรศัพท์ : ๐ ๓๘๙๓ ๘๔๘๒ Fax : ๐ ๓๘๙๓ ๘๔๘๒" ${dis}></div>` +
-                  '</div>'
+                ? (() => {
+                    const officeGroups = collectAvailableOfficeGroups();
+                    const curPreset = f.officeGroupPreset || f.ownerGroup || 'กฟส.บึง';
+                    const isCustomPreset = curPreset === '__CUSTOM__' || !officeGroups.includes(curPreset);
+                    const officeGroupOptions =
+                      officeGroups
+                        .map(
+                          (g) =>
+                            `<option value="${escapeHtml(g)}"${!isCustomPreset && curPreset === g ? ' selected' : ''}>🏢 ${escapeHtml(g)} (${escapeHtml(expandPeaShortGroupToFullTitle(g))})</option>`
+                        )
+                        .join('') +
+                      `<option value="__CUSTOM__"${isCustomPreset ? ' selected' : ''}>✏️ กำหนดเอง / พิมพ์ชื่อการไฟฟ้ากลุ่มอื่น...</option>`;
+                    return (
+                      '<div style="padding:11px;border:1px solid #d8b4fe;border-radius:11px;background:#faf5ff;margin-bottom:10px;display:flex;flex-direction:column;gap:8px;">' +
+                        '<div style="display:flex;align-items:center;justify-content:space-between;gap:8px;flex-wrap:wrap;">' +
+                          '<label class="pea-dc-lbl" style="margin:0;color:#581c87;">🏢 เลือกหัวกระดาษการไฟฟ้า (เปลี่ยนเป็นกลุ่ม/สาขาอื่นได้)</label>' +
+                          (!readOnly
+                            ? '<button type="button" class="pea-dc-btn pea-dc-btn-ghost pea-dc-btn-sm" data-dc-action="reset-office-hdr">🔄 คืนค่าเริ่มต้นของกลุ่ม</button>'
+                            : '') +
+                        '</div>' +
+                        `<select class="pea-dc-sel" data-dc-role="office-preset-select" aria-label="เลือกหัวกระดาษการไฟฟ้า" ${dis}>${officeGroupOptions}</select>` +
+                        '<div class="pea-dc-row2">' +
+                          `<div><label class="pea-dc-lbl">ชื่อการไฟฟ้าบนหัวกระดาษ (แก้ไขพิมพ์เองได้)</label><input type="text" class="pea-dc-inp" data-dc-field="officeHeaderTitle" value="${escapeHtml(f.officeHeaderTitle)}" placeholder="เช่น การไฟฟ้าส่วนภูมิภาคอำเภอศรีราชา" ${dis}></div>` +
+                          `<div><label class="pea-dc-lbl">เว็บไซต์</label><input type="text" class="pea-dc-inp" data-dc-field="officeWebsiteLine" value="${escapeHtml(f.officeWebsiteLine)}" placeholder="http://www.pea.co.th" ${dis}></div>` +
+                        '</div>' +
+                        `<div><label class="pea-dc-lbl">ที่อยู่สำนักงาน (เว้นว่างได้หากไม่ต้องการแสดงบนหัวกระดาษ)</label><input type="text" class="pea-dc-inp" data-dc-field="officeAddressLine" value="${escapeHtml(f.officeAddressLine)}" placeholder="พิมพ์ที่อยู่ของการไฟฟ้ากลุ่มนี้ หรือเว้นว่างไว้..." ${dis}></div>` +
+                        `<div><label class="pea-dc-lbl">โทรศัพท์ / Fax (เว้นว่างได้หากไม่ต้องการแสดง)</label><input type="text" class="pea-dc-inp" data-dc-field="officePhoneFaxLine" value="${escapeHtml(f.officePhoneFaxLine)}" placeholder="เช่น โทรศัพท์ : ๐ ๓๘... Fax : ๐ ๓๘... หรือเว้นว่างไว้" ${dis}></div>` +
+                      '</div>'
+                    );
+                  })()
                 : '') +
               '<div class="pea-dc-row4">' +
-                `<div><label class="pea-dc-lbl">เขียนที่</label><input type="text" class="pea-dc-inp" data-dc-field="writtenAt" value="${escapeHtml(f.writtenAt)}" placeholder="เช่น การไฟฟ้าส่วนภูมิภาคสาขาบึง" ${dis}></div>` +
+                `<div><label class="pea-dc-lbl">เขียนที่</label><input type="text" class="pea-dc-inp" data-dc-field="writtenAt" value="${escapeHtml(f.writtenAt)}" placeholder="เช่น การไฟฟ้าส่วนภูมิภาค..." ${dis}></div>` +
                 `<div><label class="pea-dc-lbl">วันที่</label><input type="text" class="pea-dc-inp" data-dc-field="docDay" value="${escapeHtml(f.docDay)}" placeholder="เช่น 23" ${dis}></div>` +
                 `<div><label class="pea-dc-lbl">เดือน</label><select class="pea-dc-sel" data-dc-field="docMonth" ${dis}><option value="">-- เลือกเดือน --</option>${monthOptions}</select></div>` +
                 `<div><label class="pea-dc-lbl">พ.ศ.</label><input type="text" class="pea-dc-inp" data-dc-field="docYear" value="${escapeHtml(f.docYear)}" placeholder="เช่น 2569" ${dis}></div>` +
@@ -3602,9 +4013,18 @@
       f.ownerGroup = activeBranch;
 
       const localPhotos = normalizePhotoList(state.photos);
+      for (let i = 0; i < localPhotos.length; i++) {
+        if (!localPhotos[i].thumbDataUrl && localPhotos[i].dataUrl) {
+          localPhotos[i].thumbDataUrl = await createCompactCloudThumbDataUrl(localPhotos[i].dataUrl);
+        }
+      }
       state.photos = localPhotos;
       await savePhotosForRecord(recordId, localPhotos);
       await savePhotosForRecord(DRAFT_MEDIA_ID, localPhotos);
+
+      if (f.officeGroupPreset && f.officeGroupPreset !== '__CUSTOM__') {
+        saveOfficeProfileForGroup(f.officeGroupPreset, f);
+      }
 
       const now = new Date();
       const savedAtText = `${now.getDate()} ${THAI_SHORT_MONTHS[now.getMonth()]}${now.getFullYear() + 543} ${String(now.getHours()).padStart(2, '0')}:${String(now.getMinutes()).padStart(2, '0')} น.`;
@@ -3614,6 +4034,7 @@
         arr.map((p, idx) => ({
           id: p.id || `dcp_${idx}`,
           driveFileId: String(p.driveFileId || ''),
+          thumbDataUrl: String(p.thumbDataUrl || ''),
           caption: String(p.caption || '')
         }));
 
@@ -3787,13 +4208,75 @@
     return { text: txt, lineUrl: url };
   }
 
+  function openReadyToSharePdfModal(pdfFile, pdfBlob, fileName, shareText) {
+    const doc = root.document;
+    if (!doc?.body) return;
+    doc.getElementById('peaDcReadyShareModal')?.remove();
+    const modal = doc.createElement('div');
+    modal.id = 'peaDcReadyShareModal';
+    modal.style.cssText =
+      'position:fixed;inset:0;background:rgba(15,23,42,0.65);z-index:2250;display:flex;align-items:center;justify-content:center;padding:16px;';
+    modal.innerHTML =
+      '<div style="background:#ffffff;border-radius:16px;max-width:390px;width:100%;padding:18px;box-shadow:0 22px 48px rgba(15,23,42,0.35);font-family:Sarabun,sans-serif;">' +
+        '<div style="font-size:15.5px;font-weight:700;color:#0f172a;margin-bottom:6px;">📄 ไฟล์ PDF พร้อมแชร์เข้า LINE แล้ว</div>' +
+        `<div style="font-size:12.5px;color:#475569;margin-bottom:14px;word-break:break-word;">${escapeHtml(fileName)}</div>` +
+        '<div style="display:flex;flex-direction:column;gap:8px;">' +
+          '<button type="button" id="peaDcSharePdfNowBtn" class="pea-dc-btn pea-dc-btn-line" style="width:100%;">📤 แตะเพื่อส่งไฟล์ PDF เข้า LINE</button>' +
+          '<button type="button" id="peaDcDownloadPdfFallbackBtn" class="pea-dc-btn pea-dc-btn-blue" style="width:100%;">📥 ดาวน์โหลดไฟล์ PDF เก็บในเครื่อง</button>' +
+          '<button type="button" id="peaDcCloseShareModalBtn" class="pea-dc-btn pea-dc-btn-ghost" style="width:100%;">ปิดหน้าต่าง</button>' +
+        '</div>' +
+      '</div>';
+    doc.body.appendChild(modal);
+    doc.getElementById('peaDcSharePdfNowBtn')?.addEventListener('click', async () => {
+      try {
+        await root.navigator.share({ files: [pdfFile], title: 'หนังสือยินยอมชดใช้ค่าเสียหาย', text: shareText });
+        modal.remove();
+        notify('✅ เปิดหน้าต่างแชร์ไฟล์ PDF เข้า LINE เรียบร้อยแล้ว');
+      } catch (err) {
+        if (!err || err.name !== 'AbortError') {
+          triggerBlobDownload(pdfBlob, fileName);
+          modal.remove();
+          notify(`📥 ดาวน์โหลดไฟล์ ${fileName} เรียบร้อยแล้ว`);
+        }
+      }
+    });
+    doc.getElementById('peaDcDownloadPdfFallbackBtn')?.addEventListener('click', () => {
+      triggerBlobDownload(pdfBlob, fileName);
+      modal.remove();
+      notify(`📥 ดาวน์โหลดไฟล์ ${fileName} เรียบร้อยแล้ว`);
+    });
+    doc.getElementById('peaDcCloseShareModalBtn')?.addEventListener('click', () => modal.remove());
+  }
+
   async function handleExportPdf(formObj, photosArr, shareMode) {
     if (state.isBusyExporting) return null;
     state.isBusyExporting = true;
     notify('⏳ กำลังสร้างไฟล์ PDF ขนาด A4 ความคมชัดสูง...');
     try {
-      const f = normalizeFormPayload(formObj || state.form);
-      const pList = normalizePhotoList(photosArr || state.photos);
+      const rawTarget = formObj || state.form;
+      const f = normalizeFormPayload(rawTarget);
+      let pList = normalizePhotoList(photosArr || state.photos);
+
+      // Ensure Drive photos synced from another device (e.g. phone -> PC) are hydrated before rendering PDF
+      const candidateRecId = String(rawTarget?.id || state.editingRecordId || '').trim();
+      const savedMeta = candidateRecId ? readAllSavedRecords().find((r) => r.id === candidateRecId) : null;
+      const metaForPhotos = (Array.isArray(rawTarget?.photoCloudRefs) && rawTarget.photoCloudRefs.length > 0)
+        ? rawTarget
+        : savedMeta;
+      if (
+        metaForPhotos &&
+        Array.isArray(metaForPhotos.photoCloudRefs) &&
+        metaForPhotos.photoCloudRefs.length > 0 &&
+        (pList.length < metaForPhotos.photoCloudRefs.length || pList.some((p) => p.driveFileId && (!p.dataUrl || p.isThumbOnly)))
+      ) {
+        pList = normalizePhotoList(await hydrateConsentPhotosFromDriveIfNeeded(metaForPhotos, pList));
+        if (state.editingRecordId && state.editingRecordId === metaForPhotos.id && pList.length > 0) {
+          state.photos = pList;
+          renderPhotosAndSignaturesAllRoots();
+          refreshLiveA4PreviewAllRoots();
+        }
+      }
+
       const pdfBlob = await generateA4PdfBlob(f, pList);
       const fileName = buildPdfFileName(f);
       const shareText = buildLineDamageConsentText(f, pList);
@@ -3805,16 +4288,25 @@
           try {
             await root.navigator.share({ files: [pdfFile], title: 'หนังสือยินยอมชดใช้ค่าเสียหาย', text: shareText });
             notify('✅ เปิดหน้าต่างแชร์ไฟล์ PDF เรียบร้อยแล้ว');
-            return { blob: pdfBlob, fileName };
+            return { blob: pdfBlob, fileName, shared: true };
           } catch (err) {
-            if (err && err.name === 'AbortError') return { blob: pdfBlob, fileName };
+            if (err && err.name === 'AbortError') return { blob: pdfBlob, fileName, shared: false };
+            if (err && err.name === 'NotAllowedError') {
+              openReadyToSharePdfModal(pdfFile, pdfBlob, fileName, shareText);
+              return { blob: pdfBlob, fileName, shared: 'prompted' };
+            }
           }
         }
       }
 
       triggerBlobDownload(pdfBlob, fileName);
-      notify(`📥 ดาวน์โหลดไฟล์ ${fileName} เรียบร้อยแล้ว`);
-      return { blob: pdfBlob, fileName };
+      if (shareMode) {
+        await copyTextToClipboardSafe(shareText);
+        notify(`📥 ดาวน์โหลดไฟล์ ${fileName} แล้ว (แนบไฟล์ PDF ส่งในแชท LINE ได้ทันที)`);
+      } else {
+        notify(`📥 ดาวน์โหลดไฟล์ ${fileName} เรียบร้อยแล้ว`);
+      }
+      return { blob: pdfBlob, fileName, shared: false };
     } catch (err) {
       notify(`⚠️ สร้างไฟล์ PDF ไม่สำเร็จ: ${err?.message || 'กรุณาลองใหม่'}`);
       return null;
@@ -3914,10 +4406,23 @@
         } else {
           const val = String(target.value ?? '');
           const prevFullName = state.form.fullName;
+          const prevOfficeTitle = state.form.officeHeaderTitle;
           state.form[field] = val;
 
-          // Auto-sync Signer 1 printed name & role with consenter fullName / actorRole unless manually customized
-          if (field === 'fullName') {
+          // Auto-sync writtenAt ("เขียนที่") when editing officeHeaderTitle & remember office header per group
+          if (field === 'officeHeaderTitle') {
+            if (!state.form.writtenAt || state.form.writtenAt === prevOfficeTitle) {
+              state.form.writtenAt = val;
+              rootEl.querySelectorAll('[data-dc-field="writtenAt"]').forEach((el) => { el.value = val; });
+            }
+            if (state.form.officeGroupPreset && state.form.officeGroupPreset !== '__CUSTOM__') {
+              saveOfficeProfileForGroup(state.form.officeGroupPreset, state.form);
+            }
+          } else if (field === 'officeAddressLine' || field === 'officePhoneFaxLine' || field === 'officeWebsiteLine' || field === 'writtenAt') {
+            if (state.form.officeGroupPreset && state.form.officeGroupPreset !== '__CUSTOM__') {
+              saveOfficeProfileForGroup(state.form.officeGroupPreset, state.form);
+            }
+          } else if (field === 'fullName') {
             if (!state.form.signer1Name || state.form.signer1Name === prevFullName) {
               state.form.signer1Name = val;
               rootEl.querySelectorAll('[data-dc-field="signer1Name"]').forEach((el) => { el.value = val; });
@@ -3970,6 +4475,26 @@
       const target = ev.target;
       if (!target) return;
       const role = target.getAttribute('data-dc-role');
+      if (role === 'office-preset-select') {
+        const picked = String(target.value || '').trim();
+        state.form.officeGroupPreset = picked || '__CUSTOM__';
+        if (picked && picked !== '__CUSTOM__') {
+          const hdr = buildDefaultOfficeHeaderForBranch(picked);
+          state.form.officeHeaderTitle = hdr.officeHeaderTitle;
+          state.form.officeAddressLine = hdr.officeAddressLine;
+          state.form.officePhoneFaxLine = hdr.officePhoneFaxLine;
+          state.form.officeWebsiteLine = hdr.officeWebsiteLine;
+          state.form.writtenAt = hdr.writtenAt || hdr.officeHeaderTitle;
+          notify(`🏢 เปลี่ยนหัวกระดาษเป็น "${hdr.officeHeaderTitle}" เรียบร้อยแล้ว`);
+        } else {
+          state.form.officeAddressLine = '';
+          state.form.officePhoneFaxLine = '';
+          notify('✏️ เลือกโหมดกำหนดหัวกระดาษเองแล้ว สามารถพิมพ์ชื่อการไฟฟ้าและที่อยู่ได้ทันที');
+        }
+        rerenderAllMountedWorkspaces();
+        scheduleSaveDraft();
+        return;
+      }
       if (role === 'remember-witness-chk') {
         state.rememberWitness = Boolean(target.checked);
         writeRememberedWitness(state.form, state.rememberWitness);
@@ -3986,6 +4511,8 @@
           const dataUrl = await compressUploadedPhotoFile(file);
           if (dataUrl) {
             state.photos[replacePhotoIndexTarget].dataUrl = dataUrl;
+            state.photos[replacePhotoIndexTarget].thumbDataUrl = '';
+            state.photos[replacePhotoIndexTarget].isThumbOnly = false;
             state.photos[replacePhotoIndexTarget].driveFileId = '';
             renderPhotosAndSignaturesAllRoots();
             refreshLiveA4PreviewAllRoots();
@@ -4005,6 +4532,22 @@
       if (action === 'toggle-office-hdr') {
         state.officeHeaderExpanded = !state.officeHeaderExpanded;
         rerenderAllMountedWorkspaces();
+      } else if (action === 'reset-office-hdr') {
+        const presetKey =
+          state.form.officeGroupPreset && state.form.officeGroupPreset !== '__CUSTOM__'
+            ? state.form.officeGroupPreset
+            : state.form.ownerGroup || getActiveOfficeBranch();
+        const pure = buildPureDefaultOfficeHeaderForBranch(presetKey);
+        state.form.officeGroupPreset = presetKey;
+        state.form.officeHeaderTitle = pure.officeHeaderTitle;
+        state.form.officeAddressLine = pure.officeAddressLine;
+        state.form.officePhoneFaxLine = pure.officePhoneFaxLine;
+        state.form.officeWebsiteLine = pure.officeWebsiteLine;
+        state.form.writtenAt = pure.writtenAt;
+        saveOfficeProfileForGroup(presetKey, state.form);
+        rerenderAllMountedWorkspaces();
+        scheduleSaveDraft();
+        notify(`🔄 คืนค่าเริ่มต้นหัวกระดาษ "${pure.officeHeaderTitle}" เรียบร้อยแล้ว`);
       } else if (action === 'set-today') {
         const t = getTodayThaiParts(new Date());
         state.form.docDay = t.day;
@@ -4121,6 +4664,14 @@
           const localP = await loadPhotosForRecord(rec.id);
           const hydP = await hydrateConsentPhotosFromDriveIfNeeded(rec, localP);
           await handleExportPdf(rec, hydP, false);
+        }
+      } else if (action === 'share-pdf-record') {
+        const recId = String(btn.getAttribute('data-dc-id') || '');
+        const rec = readAllSavedRecords().find((r) => r.id === recId);
+        if (rec) {
+          const localP = await loadPhotosForRecord(rec.id);
+          const hydP = await hydrateConsentPhotosFromDriveIfNeeded(rec, localP);
+          await handleExportPdf(rec, hydP, true);
         }
       } else if (action === 'copy-record') {
         const recId = String(btn.getAttribute('data-dc-id') || '');
@@ -4252,6 +4803,9 @@
     handleCopyConsentText,
     handleSendConsentToLine,
     handleExportPdf,
+    hydrateConsentPhotosFromDriveIfNeeded,
+    buildDefaultOfficeHeaderForBranch,
+    collectAvailableOfficeGroups,
     getVisibleSavedConsents,
     getState: () => state,
     setFormFields(patch) {

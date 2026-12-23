@@ -17,7 +17,7 @@ const SCADA_SAFETY_GUARD_URL = `scada-safety-guard.js?${ASSET_VER}`;
 const SCADA_KYT_GUARD_URL = `scada-kyt-guard.js?${ASSET_VER}`;
 const SCADA_OPS_SUITE_URL = `scada-ops-suite.js?${ASSET_VER}`;
 const INCIDENT_REPORT_SCRIPT_URL = 'incident-report.js?v=330';
-const DAMAGE_CONSENT_SCRIPT_URL = 'damage-consent.js?v=331';
+const DAMAGE_CONSENT_SCRIPT_URL = 'damage-consent.js?v=332';
 const PENDING_OPEN_PM_SESSION_KEY = 'elec_pm_pending_open_after_login_v1';
 const AUTO_ONLINE_GC_SESSION_KEY = 'pea_group_call_auto_online_v1';
 const LEGACY_AUTO_ONLINE_GC_SESSION_KEY = 'elec_pea_gc_auto_online_v1';
@@ -784,8 +784,8 @@ mergeStub.__isPeaScadaCoreStub = true;
 window.__mergeCloudEquipRegistry = mergeStub;
 }
 if(typeof window.switchTechMainTab !== 'function'){
-const techTabActiveCls = 'py-2.5 px-2 sm:px-3 rounded-xl text-xs font-extrabold transition-all flex items-center justify-center gap-1.5 bg-gradient-to-r from-teal-700 to-emerald-600 text-white border-2 border-amber-300 shadow-md ring-2 ring-teal-500/25 truncate';
-const techTabIdleCls = 'py-2.5 px-2 sm:px-3 rounded-xl text-xs font-extrabold transition-all flex items-center justify-center gap-1.5 bg-teal-50/90 text-teal-900 border-2 border-teal-500 shadow-sm hover:bg-teal-100 truncate';
+const techTabActiveCls = 'py-2.5 px-1.5 sm:px-3 rounded-xl text-[11px] sm:text-xs leading-snug text-center font-extrabold transition-all flex items-center justify-center gap-1 sm:gap-1.5 bg-gradient-to-r from-teal-700 to-emerald-600 text-white border-2 border-amber-300 shadow-md ring-2 ring-teal-500/25';
+const techTabIdleCls = 'py-2.5 px-1.5 sm:px-3 rounded-xl text-[11px] sm:text-xs leading-snug text-center font-extrabold transition-all flex items-center justify-center gap-1 sm:gap-1.5 bg-teal-50/90 text-teal-900 border-2 border-teal-500 shadow-sm hover:bg-teal-100';
 const applyPreScadaTechTabVisibility =(mode)=>{
 const techApp = document.getElementById('techMainApp');
 const consentWrap = document.getElementById('techDamageConsentViewWrapper');
@@ -1262,8 +1262,23 @@ distZoneBox.appendChild(bar115);
 }
 }
 if(isTechMainPage){
-const techTabActiveCls = 'py-2.5 px-2 sm:px-3 rounded-xl text-xs font-extrabold transition-all flex items-center justify-center gap-1.5 bg-gradient-to-r from-teal-700 to-emerald-600 text-white border-2 border-amber-300 shadow-md ring-2 ring-teal-500/25 truncate';
-const techTabIdleCls = 'py-2.5 px-2 sm:px-3 rounded-xl text-xs font-extrabold transition-all flex items-center justify-center gap-1.5 bg-teal-50/90 text-teal-900 border-2 border-teal-500 shadow-sm hover:bg-teal-100 truncate';
+const techTabActiveCls = 'py-2.5 px-1.5 sm:px-3 rounded-xl text-[11px] sm:text-xs leading-snug text-center font-extrabold transition-all flex items-center justify-center gap-1 sm:gap-1.5 bg-gradient-to-r from-teal-700 to-emerald-600 text-white border-2 border-amber-300 shadow-md ring-2 ring-teal-500/25';
+const techTabIdleCls = 'py-2.5 px-1.5 sm:px-3 rounded-xl text-[11px] sm:text-xs leading-snug text-center font-extrabold transition-all flex items-center justify-center gap-1 sm:gap-1.5 bg-teal-50/90 text-teal-900 border-2 border-teal-500 shadow-sm hover:bg-teal-100';
+const applyUnifiedTechSwitcherStyles =(mode)=>{
+const btnJ = document.getElementById('mainTabBtn-jobs');
+const btnM = document.getElementById('mainTabBtn-map');
+const btnC = document.getElementById('mainTabBtn-consent');
+const pinBdg = document.getElementById('mapTabPinCountBadge');
+if(btnJ){const clsJ = mode === 'jobs'?techTabActiveCls:techTabIdleCls;if(btnJ.className !== clsJ)btnJ.className = clsJ;}
+if(btnM){const clsM = mode === 'map'?techTabActiveCls:techTabIdleCls;if(btnM.className !== clsM)btnM.className = clsM;}
+if(btnC){const clsC = mode === 'consent'?techTabActiveCls:techTabIdleCls;if(btnC.className !== clsC)btnC.className = clsC;}
+if(pinBdg){
+const bdgCls = mode === 'map'
+?'bg-white text-teal-800 text-[10px] px-2 py-0.5 rounded-full font-extrabold shadow-sm shrink-0'
+:'bg-teal-700 text-white text-[10px] px-2 py-0.5 rounded-full font-extrabold shadow-sm shrink-0';
+if(pinBdg.className !== bdgCls)pinBdg.className = bdgCls;
+}
+};
 if(!isTechScadaCoreLoaded && !document.getElementById('mainViewSwitcher')&& !document.getElementById('mainViewSwitcherPlaceholder')){
 const techApp = document.getElementById('techMainApp');
 const headerEl = techApp?.querySelector('.bg-gradient-to-r');
@@ -1281,10 +1296,10 @@ estPinCount = adminAll
 }catch(e){}
 const phBar = document.createElement('div');
 phBar.id = 'mainViewSwitcherPlaceholder';
-phBar.className = 'grid grid-cols-3 gap-2 p-2.5 bg-slate-100 border-b border-slate-200';
+phBar.className = 'grid grid-cols-3 gap-1.5 sm:gap-2 p-2 sm:p-2.5 bg-slate-100 border-b border-slate-200';
 phBar.innerHTML =
 `<button type="button" id="mainTabBtnPh-jobs" onclick="switchTechMainTab('jobs')" class="${activeTechMainTabName === 'jobs'?techTabActiveCls:techTabIdleCls}"><span>📋 รายการใบงานซ่อม</span></button>` +
-`<button type="button" id="mainTabBtnPh-map" onclick="switchTechMainTab('map')" class="${activeTechMainTabName === 'map'?techTabActiveCls:techTabIdleCls}"><span>⚡ แผนที่ อุปกรณ์ ไฟฟ้า</span><span class="bg-teal-700 text-white text-[10px] px-2 py-0.5 rounded-full font-extrabold shadow-sm">${estPinCount}</span></button>` +
+`<button type="button" id="mainTabBtnPh-map" onclick="switchTechMainTab('map')" class="${activeTechMainTabName === 'map'?techTabActiveCls:techTabIdleCls}"><span>⚡ แผนที่ อุปกรณ์ ไฟฟ้า</span><span class="bg-teal-700 text-white text-[10px] px-2 py-0.5 rounded-full font-extrabold shadow-sm shrink-0">${estPinCount}</span></button>` +
 `<button type="button" id="mainTabBtnPh-consent" onclick="switchTechMainTab('consent')" title="หนังสือยินยอมชดใช้ค่าเสียหาย" class="${activeTechMainTabName === 'consent'?techTabActiveCls:techTabIdleCls}"><span>📝 หนังสือยินยอมชดใช้</span></button>`;
 techApp.insertBefore(phBar,headerEl.nextSibling);
 }
@@ -1302,8 +1317,7 @@ el.classList.remove('hidden');
 });
 }
 if(!document.getElementById('mainTabBtn-consent')){
-realSwitcher.classList.remove('grid-cols-2');
-realSwitcher.classList.add('grid-cols-3');
+realSwitcher.className = 'grid grid-cols-3 gap-1.5 sm:gap-2 p-2 sm:p-2.5 bg-slate-100 border-b border-slate-200';
 const cBtn = document.createElement('button');
 cBtn.type = 'button';
 cBtn.id = 'mainTabBtn-consent';
@@ -1312,6 +1326,30 @@ cBtn.className = activeTechMainTabName === 'consent'?techTabActiveCls:techTabIdl
 cBtn.innerHTML = '<span>📝 หนังสือยินยอมชดใช้</span>';
 cBtn.onclick =()=> window.switchTechMainTab('consent');
 realSwitcher.appendChild(cBtn);
+applyUnifiedTechSwitcherStyles(activeTechMainTabName);
+}
+if(!realSwitcher.__peaDcStyleGuardBound && typeof MutationObserver === 'function'){
+realSwitcher.__peaDcStyleGuardBound = true;
+let syncingGuard = false;
+const guardObs = new MutationObserver(()=>{
+if(syncingGuard)return;
+syncingGuard = true;
+try{
+const cWrapNow = document.getElementById('techDamageConsentViewWrapper');
+const mWrapNow = document.getElementById('labeledMapViewWrapper');
+const jWrapNow = document.getElementById('jobsMainViewWrapper');
+if(activeTechMainTabName === 'consent'){
+if(cWrapNow && !cWrapNow.classList.contains('hidden')&&((mWrapNow && !mWrapNow.classList.contains('hidden'))||(jWrapNow && !jWrapNow.classList.contains('hidden')))){
+cWrapNow.classList.add('hidden');
+activeTechMainTabName =(mWrapNow && !mWrapNow.classList.contains('hidden'))?'map':'jobs';
+}
+}
+applyUnifiedTechSwitcherStyles(activeTechMainTabName);
+}finally{
+syncingGuard = false;
+}
+});
+guardObs.observe(realSwitcher,{subtree:true,attributes:true,attributeFilter:['class']});
 }
 if(typeof window.switchTechMainTab === 'function' && !window.switchTechMainTab.__isPeaScadaCoreStub && !window.switchTechMainTab.__peaDcTechWrapped){
 const origSwitchTechTab = window.switchTechMainTab;
@@ -1319,10 +1357,6 @@ const wrappedTechSwitch = function(tabName,...rest){
 const cWrap = document.getElementById('techDamageConsentViewWrapper');
 const jWrap = document.getElementById('jobsMainViewWrapper');
 const mWrap = document.getElementById('labeledMapViewWrapper');
-const btnJ = document.getElementById('mainTabBtn-jobs');
-const btnM = document.getElementById('mainTabBtn-map');
-const btnC = document.getElementById('mainTabBtn-consent');
-const pinBdg = document.getElementById('mapTabPinCountBadge');
 if(tabName === 'consent'){
 activeTechMainTabName = 'consent';
 jWrap?.classList.add('hidden');
@@ -1331,17 +1365,14 @@ mWrap.classList.add('hidden');
 mWrap.classList.remove('flex','lg:grid');
 }
 cWrap?.classList.remove('hidden');
-if(btnJ)btnJ.className = techTabIdleCls;
-if(btnM)btnM.className = techTabIdleCls;
-if(btnC)btnC.className = techTabActiveCls;
-if(pinBdg)pinBdg.className = 'bg-teal-700 text-white text-[10px] px-2 py-0.5 rounded-full font-extrabold shadow-sm';
+applyUnifiedTechSwitcherStyles('consent');
 ensureDamageConsentLoaded(true);
 return;
 }
 activeTechMainTabName = tabName === 'map'?'map':'jobs';
 cWrap?.classList.add('hidden');
 const out = origSwitchTechTab.call(this,tabName,...rest);
-if(btnC)btnC.className = techTabIdleCls;
+applyUnifiedTechSwitcherStyles(activeTechMainTabName);
 return out;
 };
 wrappedTechSwitch.__peaDcTechWrapped = true;
@@ -1350,6 +1381,8 @@ window.switchTechMainTab = wrappedTechSwitch;
 }
 if(activeTechMainTabName === 'consent' && consentWrapEl.classList.contains('hidden')&& typeof window.switchTechMainTab === 'function'){
 window.switchTechMainTab('consent');
+}else{
+applyUnifiedTechSwitcherStyles(activeTechMainTabName);
 }
 }
 if(!isIndexOpsLoaded && !isNestedAppSubframe()){
