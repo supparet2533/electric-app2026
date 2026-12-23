@@ -2438,6 +2438,7 @@ const CODE_FILENAME_TO_THAI_SPEECH_MAP =[
 [/\bmeter-form\.html\b/gi,'แบบฟอร์มใบรายงานเหตุการณ์มิเตอร์ชำรุด'],
 [/\btx-load-form\.html\b/gi,'แบบฟอร์มวัดโหลดหม้อแปลงจำหน่าย'],
 [/\bincident-report\.js\b/gi,'ระบบใบรายงานเหตุการณ์แก้กระแสไฟฟ้าขัดข้องขนาด A4'],
+[/\bdamage-consent\.js\b/gi,'ระบบหนังสือยินยอมชดใช้ค่าเสียหายขนาด A4'],
 [/\bpea-live-voice(?:-loader)?\.js\b/gi,'ผู้ช่วย AI น้องพีอา เสียงพูดสดและแชร์หน้าจอ'],
 [/\bpea-ai-cartoon-scene\.js\b/gi,'การ์ตูนช่างไฟตัวจิ๋วและน้องพีอาบนกล่องแชท'],
 [/\bshared-core\.js\b/gi,'ระบบซิงค์คลาวด์หลายสาขาและค้นหาครอบจักรวาล'],

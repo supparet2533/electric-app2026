@@ -360,6 +360,10 @@
             <p class="text-center text-sm text-slate-400 py-8">กำลังโหลดรายการงาน...</p>
         </div>
 
+        <div id="techDamageConsentViewWrapper" class="hidden flex-1 px-3.5 py-4 sm:p-5 space-y-4">
+            <div id="peaDamageConsentTechMount"></div>
+        </div>
+
         <div class="mt-auto bg-slate-50 px-6 pt-3 pb-[max(0.75rem,env(safe-area-inset-bottom))] sm:py-3 border-t border-slate-200 text-center text-xs text-slate-500 font-medium">
             Developed by SamSrikacha
         </div>
@@ -500,7 +504,7 @@
     </div>
 
     <!-- 📦 โหลดไลบรารีแผนที่และ MQTT แบบไม่บล็อกการแสดงรายการใบงาน พร้อมโมดูลระบบครบตามลำดับ -->
-    <script async src="https://cdn.jsdelivr.net/npm/leaflet@1.9.4/dist/leaflet.js" onload="if(typeof window.renderJobCards==='function')window.renderJobCards(true);if(typeof window.switchTechMainTab==='function'&&(!document.getElementById('labeledMapViewWrapper')?.classList.contains('hidden')||new URLSearchParams(window.location.search).get('tab')==='map'))window.switchTechMainTab('map');" onerror="var s=document.createElement('script');s.async=true;s.src='https://unpkg.com/leaflet@1.9.4/dist/leaflet.js';s.onload=function(){if(typeof window.renderJobCards==='function')window.renderJobCards(true);if(typeof window.switchTechMainTab==='function'&&(!document.getElementById('labeledMapViewWrapper')?.classList.contains('hidden')||new URLSearchParams(window.location.search).get('tab')==='map'))window.switchTechMainTab('map');};document.head.appendChild(s);"></script>
+    <script async src="https://cdn.jsdelivr.net/npm/leaflet@1.9.4/dist/leaflet.js" onload="if(typeof window.renderJobCards==='function')window.renderJobCards(true);if(typeof window.switchTechMainTab==='function'&&(document.getElementById('labeledMapViewWrapper')?.classList.contains('hidden')===false||new URLSearchParams(window.location.search).get('tab')==='map'))window.switchTechMainTab('map');" onerror="var s=document.createElement('script');s.async=true;s.src='https://unpkg.com/leaflet@1.9.4/dist/leaflet.js';s.onload=function(){if(typeof window.renderJobCards==='function')window.renderJobCards(true);if(typeof window.switchTechMainTab==='function'&&(document.getElementById('labeledMapViewWrapper')?.classList.contains('hidden')===false||new URLSearchParams(window.location.search).get('tab')==='map'))window.switchTechMainTab('map');};document.head.appendChild(s);"></script>
     <script async src="https://cdn.jsdelivr.net/npm/mqtt@5.3.4/dist/mqtt.min.js" onload="window.postMessage({type:'PEA_MQTT_KEY_SYNC',sender:'pea_async_mqtt_ready'},window.location.origin||'*');window.dispatchEvent(new Event('online'));" onerror="var s=document.createElement('script');s.async=true;s.src='https://unpkg.com/mqtt@5.3.4/dist/mqtt.min.js';s.onload=function(){window.postMessage({type:'PEA_MQTT_KEY_SYNC',sender:'pea_async_mqtt_ready'},window.location.origin||'*');window.dispatchEvent(new Event('online'));};document.head.appendChild(s);"></script>
     <script src="pea-config.js?v=323"></script>
     <script src="pea-idb-store.js?v=323"></script>

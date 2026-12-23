@@ -422,12 +422,13 @@
                     </div>
                 </div>
 
-                <div class="grid grid-cols-5 gap-1 mt-4">
-                    <button type="button" onclick="switchTab('tab1')" id="btn-tab1" class="py-2 px-0.5 text-[10px] sm:text-xs font-semibold rounded-lg bg-green-500 text-white shadow transition text-center truncate">🚨 TR/TL</button>
-                    <button type="button" onclick="switchTab('tab2')" id="btn-tab2" class="py-2 px-0.5 text-[10px] sm:text-xs font-semibold rounded-lg bg-blue-800 text-white/80 hover:bg-blue-700 transition text-center truncate">📞 รับแจ้ง</button>
-                    <button type="button" onclick="switchTab('tab3')" id="btn-tab3" class="py-2 px-0.5 text-[10px] sm:text-xs font-semibold rounded-lg bg-blue-800 text-white/80 hover:bg-blue-700 transition text-center truncate">🧮 ฟิวส์ 22kV</button>
-                    <button type="button" onclick="switchTab('tab4')" id="btn-tab4" class="py-2 px-0.5 text-[10px] sm:text-xs font-semibold rounded-lg bg-blue-800 text-white/80 hover:bg-blue-700 transition text-center truncate">📊 สถิติกราฟ</button>
-                    <button type="button" onclick="switchTab('tab5')" id="btn-tab5" title="ใบรายงานเหตุการณ์แก้กระแสไฟฟ้าขัดข้อง" aria-label="ใบรายงานเหตุการณ์" class="py-2 px-0.5 text-[10px] sm:text-xs font-semibold rounded-lg bg-blue-800 text-white/80 hover:bg-blue-700 transition text-center truncate">📄 ใบรายงาน</button>
+                <div class="grid grid-cols-3 gap-1.5 mt-4">
+                    <button type="button" onclick="switchTab('tab1')" id="btn-tab1" class="py-2 px-1.5 text-[11px] sm:text-xs font-semibold rounded-lg bg-green-500 text-white shadow transition text-center truncate">🚨 TR/TL</button>
+                    <button type="button" onclick="switchTab('tab2')" id="btn-tab2" class="py-2 px-1.5 text-[11px] sm:text-xs font-semibold rounded-lg bg-blue-800 text-white/80 hover:bg-blue-700 transition text-center truncate">📞 รับแจ้ง</button>
+                    <button type="button" onclick="switchTab('tab3')" id="btn-tab3" class="py-2 px-1.5 text-[11px] sm:text-xs font-semibold rounded-lg bg-blue-800 text-white/80 hover:bg-blue-700 transition text-center truncate">🧮 ฟิวส์ 22kV</button>
+                    <button type="button" onclick="switchTab('tab4')" id="btn-tab4" class="py-2 px-1.5 text-[11px] sm:text-xs font-semibold rounded-lg bg-blue-800 text-white/80 hover:bg-blue-700 transition text-center truncate">📊 สถิติกราฟ</button>
+                    <button type="button" onclick="switchTab('tab5')" id="btn-tab5" title="ใบรายงานเหตุการณ์แก้กระแสไฟฟ้าขัดข้อง" aria-label="ใบรายงานเหตุการณ์" class="py-2 px-1.5 text-[11px] sm:text-xs font-semibold rounded-lg bg-blue-800 text-white/80 hover:bg-blue-700 transition text-center truncate">📄 ใบรายงานเหตุการณ์</button>
+                    <button type="button" onclick="switchTab('tab6')" id="btn-tab6" title="หนังสือยินยอมชดใช้ค่าเสียหาย" aria-label="หนังสือยินยอมชดใช้" class="py-2 px-1.5 text-[11px] sm:text-xs font-semibold rounded-lg bg-blue-800 text-white/80 hover:bg-blue-700 transition text-center truncate">📝 หนังสือยินยอมชดใช้</button>
                 </div>
             </div>
 
@@ -869,6 +870,11 @@
             <!-- ================= TAB 5: ใบรายงานเหตุการณ์ (Lazy-Load) ================= -->
             <div id="tab5" class="tab-content flex-1 px-4 py-5 sm:p-6 space-y-4">
                 <div id="peaIncidentReportMount"></div>
+            </div>
+
+            <!-- ================= TAB 6: หนังสือยินยอมชดใช้ (Lazy-Load) ================= -->
+            <div id="tab6" class="tab-content flex-1 min-w-0 overflow-x-hidden px-4 py-5 sm:p-6 space-y-4">
+                <div id="peaDamageConsentMount" class="min-w-0 w-full"></div>
             </div>
 
             <div class="mt-auto bg-slate-50 px-6 pt-3 pb-[max(0.75rem,env(safe-area-inset-bottom))] sm:py-3 border-t border-slate-200 text-center text-xs text-slate-500 font-medium rounded-none sm:rounded-b-2xl">Developed by SamSrikacha</div>

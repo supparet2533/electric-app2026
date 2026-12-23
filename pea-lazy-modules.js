@@ -17,6 +17,7 @@ const SCADA_SAFETY_GUARD_URL = `scada-safety-guard.js?${ASSET_VER}`;
 const SCADA_KYT_GUARD_URL = `scada-kyt-guard.js?${ASSET_VER}`;
 const SCADA_OPS_SUITE_URL = `scada-ops-suite.js?${ASSET_VER}`;
 const INCIDENT_REPORT_SCRIPT_URL = 'incident-report.js?v=330';
+const DAMAGE_CONSENT_SCRIPT_URL = 'damage-consent.js?v=331';
 const PENDING_OPEN_PM_SESSION_KEY = 'elec_pm_pending_open_after_login_v1';
 const AUTO_ONLINE_GC_SESSION_KEY = 'pea_group_call_auto_online_v1';
 const LEGACY_AUTO_ONLINE_GC_SESSION_KEY = 'elec_pea_gc_auto_online_v1';
@@ -33,6 +34,9 @@ let dutyRosterLoadPromise = null;
 let isDutyRosterLoaded = typeof window.openPeaDutyRosterModal === 'function' && !window.openPeaDutyRosterModal.__isPeaDutyLazyStub;
 let incidentReportLoadPromise = null;
 let isIncidentReportLoaded = Boolean(window.PeaIncidentReport && !window.PeaIncidentReport.__isPeaIrLazyStub);
+let damageConsentLoadPromise = null;
+let isDamageConsentLoaded = Boolean(window.PeaDamageConsent && !window.PeaDamageConsent.__isPeaDcLazyStub);
+let activeTechMainTabName = 'jobs';
 let nodeBalancerLoadPromise = null;
 let isNodeBalancerLoaded = !isIndexMainPage || Boolean(window.PeaNodeBalancer && !window.PeaNodeBalancer.__isPeaNbLazyStub);
 const pendingNbServerMetadata =[];
@@ -336,6 +340,58 @@ return true;
 });
 return incidentReportLoadPromise;
 }
+function ensureDamageConsentLoaded(showLoadingHint = true){
+const mountId = isTechMainPage?'peaDamageConsentTechMount':'peaDamageConsentMount';
+if(isDamageConsentLoaded ||(window.PeaDamageConsent && !window.PeaDamageConsent.__isPeaDcLazyStub)){
+isDamageConsentLoaded = true;
+if(window.__peaLazyModulesState){
+window.__peaLazyModulesState.damageConsentLoaded = true;
+window.__peaLazyModulesState.damageConsentLoading = false;
+}
+try{window.PeaDamageConsent?.onTabActivated?.(mountId);}catch(e){}
+return Promise.resolve(true);
+}
+if(damageConsentLoadPromise)return damageConsentLoadPromise;
+if(window.__peaLazyModulesState){
+window.__peaLazyModulesState.damageConsentLoading = true;
+}
+const mountEl = document.getElementById(mountId);
+if(mountEl && !mountEl.children.length){
+mountEl.innerHTML =
+'<div class="p-6 rounded-xl border border-slate-200 bg-slate-50 text-center text-xs font-semibold text-slate-600">' +
+'⏳ กำลังเปิดโมดูลหนังสือยินยอมชดใช้ค่าเสียหาย...' +
+'</div>';
+}
+if(showLoadingHint){
+notifyToast('⏳ กำลังเปิดหนังสือยินยอมชดใช้ค่าเสียหาย...');
+}
+damageConsentLoadPromise = loadScriptUrlOnce(DAMAGE_CONSENT_SCRIPT_URL).then((ok)=>{
+if(window.__peaLazyModulesState){
+window.__peaLazyModulesState.damageConsentLoading = false;
+}
+if(!ok){
+damageConsentLoadPromise = null;
+if(mountEl){
+mountEl.innerHTML =
+'<div class="p-5 rounded-xl border border-rose-200 bg-rose-50 text-center space-y-2">' +
+'<div class="text-xs font-bold text-rose-700">⚠️ โหลดโมดูลหนังสือยินยอมชดใช้ไม่สำเร็จ</div>' +
+'<button type="button" onclick="window.ensureDamageConsentLoaded && window.ensureDamageConsentLoaded(true)" class="px-3 py-1.5 rounded-lg bg-rose-600 text-white text-xs font-bold">ลองโหลดใหม่</button>' +
+'</div>';
+}
+if(showLoadingHint){
+notifyToast('⚠️ โหลดโมดูลหนังสือยินยอมชดใช้ไม่สำเร็จ กรุณาลองใหม่');
+}
+return false;
+}
+isDamageConsentLoaded = true;
+if(window.__peaLazyModulesState){
+window.__peaLazyModulesState.damageConsentLoaded = true;
+}
+try{window.PeaDamageConsent?.onTabActivated?.(mountId);}catch(e){}
+return true;
+});
+return damageConsentLoadPromise;
+}
 function ensureNodeBalancerLoaded(showLoadingHint = false){
 if(isNodeBalancerLoaded ||(window.PeaNodeBalancer && !window.PeaNodeBalancer.__isPeaNbLazyStub)){
 isNodeBalancerLoaded = true;
@@ -516,6 +572,9 @@ dutyRosterScriptUrl:DUTY_ROSTER_SCRIPT_URL,
 incidentReportLoaded:isIncidentReportLoaded,
 incidentReportLoading:false,
 incidentReportScriptUrl:INCIDENT_REPORT_SCRIPT_URL,
+damageConsentLoaded:isDamageConsentLoaded,
+damageConsentLoading:false,
+damageConsentScriptUrl:DAMAGE_CONSENT_SCRIPT_URL,
 nodeBalancerLoaded:isNodeBalancerLoaded,
 nodeBalancerLoading:false,
 nodeBalancerScriptUrl:NODE_BALANCER_SCRIPT_URL,
@@ -532,6 +591,7 @@ ensurePeaGroupCallLoaded,
 ensureAppsScriptStudioLoaded,
 ensureDutyRosterLoaded,
 ensureIncidentReportLoaded,
+ensureDamageConsentLoaded,
 ensureNodeBalancerLoaded,
 ensureTechScadaCoreLoaded,
 ensureIndexFaultLocatorLoaded,
@@ -545,6 +605,7 @@ window.ensurePeaGroupCallLoaded = ensurePeaGroupCallLoaded;
 window.ensureAppsScriptStudioLoaded = ensureAppsScriptStudioLoaded;
 window.ensureDutyRosterLoaded = ensureDutyRosterLoaded;
 window.ensureIncidentReportLoaded = ensureIncidentReportLoaded;
+window.ensureDamageConsentLoaded = ensureDamageConsentLoaded;
 window.ensureNodeBalancerLoaded = ensureNodeBalancerLoaded;
 window.ensureTechScadaCoreLoaded = ensureTechScadaCoreLoaded;
 window.ensureIndexFaultLocatorLoaded = ensureIndexFaultLocatorLoaded;
@@ -723,8 +784,49 @@ mergeStub.__isPeaScadaCoreStub = true;
 window.__mergeCloudEquipRegistry = mergeStub;
 }
 if(typeof window.switchTechMainTab !== 'function'){
+const techTabActiveCls = 'py-2.5 px-2 sm:px-3 rounded-xl text-xs font-extrabold transition-all flex items-center justify-center gap-1.5 bg-gradient-to-r from-teal-700 to-emerald-600 text-white border-2 border-amber-300 shadow-md ring-2 ring-teal-500/25 truncate';
+const techTabIdleCls = 'py-2.5 px-2 sm:px-3 rounded-xl text-xs font-extrabold transition-all flex items-center justify-center gap-1.5 bg-teal-50/90 text-teal-900 border-2 border-teal-500 shadow-sm hover:bg-teal-100 truncate';
+const applyPreScadaTechTabVisibility =(mode)=>{
+const techApp = document.getElementById('techMainApp');
+const consentWrap = document.getElementById('techDamageConsentViewWrapper');
+if(!techApp || !consentWrap)return;
+const headerEl = techApp.querySelector('.bg-gradient-to-r');
+const footerEl = techApp.lastElementChild;
+const phBar = document.getElementById('mainViewSwitcherPlaceholder');
+Array.from(techApp.children).forEach((ch)=>{
+if(ch === headerEl || ch === footerEl || ch === phBar)return;
+if(ch === consentWrap){
+ch.classList.toggle('hidden',mode !== 'consent');
+}else if(mode === 'consent'){
+if(!ch.classList.contains('hidden'))ch.setAttribute('data-dc-pre-hidden','1');
+ch.classList.add('hidden');
+}else if(ch.getAttribute('data-dc-pre-hidden')=== '1'){
+ch.removeAttribute('data-dc-pre-hidden');
+ch.classList.remove('hidden');
+}
+});
+const btnJ = document.getElementById('mainTabBtnPh-jobs');
+const btnM = document.getElementById('mainTabBtnPh-map');
+const btnC = document.getElementById('mainTabBtnPh-consent');
+if(btnJ)btnJ.className = mode === 'jobs'?techTabActiveCls:techTabIdleCls;
+if(btnM)btnM.className = mode === 'map'?techTabActiveCls:techTabIdleCls;
+if(btnC)btnC.className = mode === 'consent'?techTabActiveCls:techTabIdleCls;
+};
 const tabStub = function(tabName){
+if(tabName === 'consent'){
+activeTechMainTabName = 'consent';
+applyPreScadaTechTabVisibility('consent');
+ensureDamageConsentLoaded(true);
+return;
+}
+if(tabName === 'jobs'){
+activeTechMainTabName = 'jobs';
+applyPreScadaTechTabVisibility('jobs');
+return;
+}
 if(tabName !== 'map')return;
+activeTechMainTabName = 'map';
+applyPreScadaTechTabVisibility('jobs');
 ensureTechScadaCoreLoaded(true).then((ok)=>{
 if(ok && typeof window.switchTechMainTab === 'function' && !window.switchTechMainTab.__isPeaScadaCoreStub){
 window.switchTechMainTab('map');
@@ -1160,6 +1262,8 @@ distZoneBox.appendChild(bar115);
 }
 }
 if(isTechMainPage){
+const techTabActiveCls = 'py-2.5 px-2 sm:px-3 rounded-xl text-xs font-extrabold transition-all flex items-center justify-center gap-1.5 bg-gradient-to-r from-teal-700 to-emerald-600 text-white border-2 border-amber-300 shadow-md ring-2 ring-teal-500/25 truncate';
+const techTabIdleCls = 'py-2.5 px-2 sm:px-3 rounded-xl text-xs font-extrabold transition-all flex items-center justify-center gap-1.5 bg-teal-50/90 text-teal-900 border-2 border-teal-500 shadow-sm hover:bg-teal-100 truncate';
 if(!isTechScadaCoreLoaded && !document.getElementById('mainViewSwitcher')&& !document.getElementById('mainViewSwitcherPlaceholder')){
 const techApp = document.getElementById('techMainApp');
 const headerEl = techApp?.querySelector('.bg-gradient-to-r');
@@ -1177,11 +1281,75 @@ estPinCount = adminAll
 }catch(e){}
 const phBar = document.createElement('div');
 phBar.id = 'mainViewSwitcherPlaceholder';
-phBar.className = 'grid grid-cols-2 gap-2 p-2.5 bg-slate-100 border-b border-slate-200';
+phBar.className = 'grid grid-cols-3 gap-2 p-2.5 bg-slate-100 border-b border-slate-200';
 phBar.innerHTML =
-'<button type="button" onclick="switchTechMainTab(\'jobs\')" class="py-2.5 px-3 rounded-xl text-xs font-extrabold transition-all flex items-center justify-center gap-1.5 bg-gradient-to-r from-teal-700 to-emerald-600 text-white border-2 border-amber-300 shadow-md ring-2 ring-teal-500/25"><span>📋 รายการใบงานซ่อม</span></button>' +
-`<button type="button" onclick="switchTechMainTab('map')" class="py-2.5 px-3 rounded-xl text-xs font-extrabold transition-all flex items-center justify-center gap-1.5 bg-teal-50/90 text-teal-900 border-2 border-teal-500 shadow-sm hover:bg-teal-100"><span>⚡ แผนที่ อุปกรณ์ ไฟฟ้า</span><span class="bg-teal-700 text-white text-[10px] px-2 py-0.5 rounded-full font-extrabold shadow-sm">${estPinCount}</span></button>`;
+`<button type="button" id="mainTabBtnPh-jobs" onclick="switchTechMainTab('jobs')" class="${activeTechMainTabName === 'jobs'?techTabActiveCls:techTabIdleCls}"><span>📋 รายการใบงานซ่อม</span></button>` +
+`<button type="button" id="mainTabBtnPh-map" onclick="switchTechMainTab('map')" class="${activeTechMainTabName === 'map'?techTabActiveCls:techTabIdleCls}"><span>⚡ แผนที่ อุปกรณ์ ไฟฟ้า</span><span class="bg-teal-700 text-white text-[10px] px-2 py-0.5 rounded-full font-extrabold shadow-sm">${estPinCount}</span></button>` +
+`<button type="button" id="mainTabBtnPh-consent" onclick="switchTechMainTab('consent')" title="หนังสือยินยอมชดใช้ค่าเสียหาย" class="${activeTechMainTabName === 'consent'?techTabActiveCls:techTabIdleCls}"><span>📝 หนังสือยินยอมชดใช้</span></button>`;
 techApp.insertBefore(phBar,headerEl.nextSibling);
+}
+}
+const realSwitcher = document.getElementById('mainViewSwitcher');
+const techAppEl = document.getElementById('techMainApp');
+const consentWrapEl = document.getElementById('techDamageConsentViewWrapper');
+if(realSwitcher && techAppEl && consentWrapEl){
+if(consentWrapEl.parentElement !== techAppEl){
+const footerEl = techAppEl.lastElementChild;
+techAppEl.insertBefore(consentWrapEl,footerEl);
+document.querySelectorAll('#jobsMainViewWrapper [data-dc-pre-hidden="1"]').forEach((el)=>{
+el.removeAttribute('data-dc-pre-hidden');
+el.classList.remove('hidden');
+});
+}
+if(!document.getElementById('mainTabBtn-consent')){
+realSwitcher.classList.remove('grid-cols-2');
+realSwitcher.classList.add('grid-cols-3');
+const cBtn = document.createElement('button');
+cBtn.type = 'button';
+cBtn.id = 'mainTabBtn-consent';
+cBtn.title = 'หนังสือยินยอมชดใช้ค่าเสียหาย';
+cBtn.className = activeTechMainTabName === 'consent'?techTabActiveCls:techTabIdleCls;
+cBtn.innerHTML = '<span>📝 หนังสือยินยอมชดใช้</span>';
+cBtn.onclick =()=> window.switchTechMainTab('consent');
+realSwitcher.appendChild(cBtn);
+}
+if(typeof window.switchTechMainTab === 'function' && !window.switchTechMainTab.__isPeaScadaCoreStub && !window.switchTechMainTab.__peaDcTechWrapped){
+const origSwitchTechTab = window.switchTechMainTab;
+const wrappedTechSwitch = function(tabName,...rest){
+const cWrap = document.getElementById('techDamageConsentViewWrapper');
+const jWrap = document.getElementById('jobsMainViewWrapper');
+const mWrap = document.getElementById('labeledMapViewWrapper');
+const btnJ = document.getElementById('mainTabBtn-jobs');
+const btnM = document.getElementById('mainTabBtn-map');
+const btnC = document.getElementById('mainTabBtn-consent');
+const pinBdg = document.getElementById('mapTabPinCountBadge');
+if(tabName === 'consent'){
+activeTechMainTabName = 'consent';
+jWrap?.classList.add('hidden');
+if(mWrap){
+mWrap.classList.add('hidden');
+mWrap.classList.remove('flex','lg:grid');
+}
+cWrap?.classList.remove('hidden');
+if(btnJ)btnJ.className = techTabIdleCls;
+if(btnM)btnM.className = techTabIdleCls;
+if(btnC)btnC.className = techTabActiveCls;
+if(pinBdg)pinBdg.className = 'bg-teal-700 text-white text-[10px] px-2 py-0.5 rounded-full font-extrabold shadow-sm';
+ensureDamageConsentLoaded(true);
+return;
+}
+activeTechMainTabName = tabName === 'map'?'map':'jobs';
+cWrap?.classList.add('hidden');
+const out = origSwitchTechTab.call(this,tabName,...rest);
+if(btnC)btnC.className = techTabIdleCls;
+return out;
+};
+wrappedTechSwitch.__peaDcTechWrapped = true;
+wrappedTechSwitch.__pmWrapped = Boolean(origSwitchTechTab.__pmWrapped);
+window.switchTechMainTab = wrappedTechSwitch;
+}
+if(activeTechMainTabName === 'consent' && consentWrapEl.classList.contains('hidden')&& typeof window.switchTechMainTab === 'function'){
+window.switchTechMainTab('consent');
 }
 }
 if(!isIndexOpsLoaded && !isNestedAppSubframe()){
@@ -1343,6 +1511,14 @@ return ensureIncidentReportLoaded(true);
 irStub.__isPeaIrLazyStub = true;
 window.openIncidentReportTab = irStub;
 }
+if(typeof window.openDamageConsentTab !== 'function'){
+const dcStub = function(){
+if(typeof window.switchTab === 'function')window.switchTab('tab6');
+return ensureDamageConsentLoaded(true);
+};
+dcStub.__isPeaDcLazyStub = true;
+window.openDamageConsentTab = dcStub;
+}
 if(typeof window.switchTab === 'function' && !window.switchTab.__peaDutyWrapped){
 const origSwitchTab = window.switchTab;
 const wrappedSwitchTab = function(tabId,...rest){
@@ -1354,6 +1530,12 @@ if(!isIncidentReportLoaded){
 ensureIncidentReportLoaded(true);
 }else{
 try{window.PeaIncidentReport?.onTabActivated?.();}catch(e){}
+}
+}else if(tabId === 'tab6'){
+if(!isDamageConsentLoaded){
+ensureDamageConsentLoaded(true);
+}else{
+try{window.PeaDamageConsent?.onTabActivated?.('peaDamageConsentMount');}catch(e){}
 }
 }
 return res;
@@ -1377,6 +1559,9 @@ ensureDutyRosterLoaded(false);
 }
 if(!isIncidentReportLoaded && document.getElementById('tab5')?.classList.contains('active')&& isLoggedIn()){
 ensureIncidentReportLoaded(false);
+}
+if(!isDamageConsentLoaded && document.getElementById('tab6')?.classList.contains('active')&& isLoggedIn()){
+ensureDamageConsentLoaded(false);
 }
 const currField = document.getElementById('currentsField');
 if(currField && !currField.__peaLazyFaultPrewarmed){
