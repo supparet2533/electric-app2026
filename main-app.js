@@ -958,6 +958,10 @@ banner.remove();
 }
 function verifyActiveSessionRole(){
 if(Core.rawStorageGet('elec_app_logged_in')!== 'true')return;
+if(typeof Core.verifyClientSessionIntegrity === 'function' && !Core.verifyClientSessionIntegrity()){
+checkLoginStatus();
+return;
+}
 const loggedUser = Core.rawStorageGet('elec_app_current_user')|| '';
 const verifiedAcc = userAccountsList.find(a => isUsernameMatchingAccount(loggedUser,a.username));
 if(!verifiedAcc)return;
@@ -970,20 +974,36 @@ const resolvedGrp = realRole === 'admin'
 localStorage.setItem('elec_app_current_user',fullCanonicalName);
 localStorage.setItem('elec_app_current_group',resolvedGrp);
 localStorage.setItem('elec_app_current_role',realRole);
+if(Core.rawStorageGet('elec_app_session_sig_v1')){
+Core.sealCurrentClientSession?.(fullCanonicalName,realRole,Core.rawStorageGet('elec_app_session_token')|| '');
+}
 if(realRole === 'tech'){
 window.location.href = 'page2.html';
 return;
 }
+const isVerifiedAdmin = realRole === 'admin' && isCurrentUserAdmin();
 const adminBtn = document.getElementById('adminUserManageBtn');
 if(adminBtn){
-adminBtn.classList.toggle('hidden',realRole !== 'admin');
-adminBtn.classList.toggle('flex',realRole === 'admin');
+adminBtn.classList.toggle('hidden',!isVerifiedAdmin);
+adminBtn.classList.toggle('flex',isVerifiedAdmin);
 }
 const gasAdminBtn = document.getElementById('adminGasSyncBtn');
 if(gasAdminBtn){
-gasAdminBtn.classList.toggle('hidden',realRole !== 'admin');
-gasAdminBtn.classList.toggle('flex',realRole === 'admin');
+gasAdminBtn.classList.toggle('hidden',!isVerifiedAdmin);
+gasAdminBtn.classList.toggle('flex',isVerifiedAdmin);
 }
+const apiAdminBtn = document.getElementById('adminLoginApiConfigBtn');
+if(apiAdminBtn){
+apiAdminBtn.classList.toggle('hidden',!isVerifiedAdmin);
+apiAdminBtn.classList.toggle('flex',isVerifiedAdmin);
+}
+const chPwBtn = document.getElementById('mainChangePasswordBtn');
+if(chPwBtn){
+const canChPw = !isViewerRole();
+chPwBtn.classList.toggle('hidden',!canChPw);
+chPwBtn.classList.toggle('flex',canChPw);
+}
+Core.refreshLoginApiBadgeIndicators?.();
 applyViewerReadOnlyBannerUI();
 if(typeof injectOnlineHeaderButton === 'function')injectOnlineHeaderButton();
 if(typeof injectCloudManagerHeaderButton === 'function')injectCloudManagerHeaderButton();
@@ -998,10 +1018,13 @@ if(typeof autoFillJobNo === 'function')autoFillJobNo(true);
 }
 function checkLoginStatus(){
 initUserAccounts();
-const isLoggedIn = Core.rawStorageGet('elec_app_logged_in')=== 'true';
+const isLoggedIn = Core.rawStorageGet('elec_app_logged_in')=== 'true' &&(typeof Core.verifyClientSessionIntegrity !== 'function' || Core.verifyClientSessionIntegrity());
 const loginScreen = document.getElementById('loginScreen');
 const mainContent = document.getElementById('mainAppContent');
 const adminBtn = document.getElementById('adminUserManageBtn');
+const gasAdminBtn = document.getElementById('adminGasSyncBtn');
+const apiAdminBtn = document.getElementById('adminLoginApiConfigBtn');
+const chPwBtn = document.getElementById('mainChangePasswordBtn');
 if(isLoggedIn){
 const currentRole = Core.rawStorageGet('elec_app_current_role')|| 'user';
 if(currentRole === 'tech'){
@@ -1014,14 +1037,23 @@ if(Core.rawStorageGet('elec_app_current_group')!== ensuredGrp){
 localStorage.setItem('elec_app_current_group',ensuredGrp);
 }
 }
+const isVerifiedAdmin = isCurrentUserAdmin();
 if(adminBtn){
-adminBtn.classList.toggle('hidden',currentRole !== 'admin');
-adminBtn.classList.toggle('flex',currentRole === 'admin');
+adminBtn.classList.toggle('hidden',!isVerifiedAdmin);
+adminBtn.classList.toggle('flex',isVerifiedAdmin);
 }
-const gasAdminBtn = document.getElementById('adminGasSyncBtn');
 if(gasAdminBtn){
-gasAdminBtn.classList.toggle('hidden',currentRole !== 'admin');
-gasAdminBtn.classList.toggle('flex',currentRole === 'admin');
+gasAdminBtn.classList.toggle('hidden',!isVerifiedAdmin);
+gasAdminBtn.classList.toggle('flex',isVerifiedAdmin);
+}
+if(apiAdminBtn){
+apiAdminBtn.classList.toggle('hidden',!isVerifiedAdmin);
+apiAdminBtn.classList.toggle('flex',isVerifiedAdmin);
+}
+if(chPwBtn){
+const canChPw = !isViewerRole();
+chPwBtn.classList.toggle('hidden',!canChPw);
+chPwBtn.classList.toggle('flex',canChPw);
 }
 if(loginScreen){
 loginScreen.classList.add('hidden');
@@ -1041,6 +1073,18 @@ if(adminBtn){
 adminBtn.classList.add('hidden');
 adminBtn.classList.remove('flex');
 }
+if(gasAdminBtn){
+gasAdminBtn.classList.add('hidden');
+gasAdminBtn.classList.remove('flex');
+}
+if(apiAdminBtn){
+apiAdminBtn.classList.add('hidden');
+apiAdminBtn.classList.remove('flex');
+}
+if(chPwBtn){
+chPwBtn.classList.add('hidden');
+chPwBtn.classList.remove('flex');
+}
 if(loginScreen){
 loginScreen.classList.remove('hidden');
 loginScreen.style.display = 'flex';
@@ -1051,6 +1095,8 @@ mainContent.classList.add('hidden');
 mainContent.style.display = 'none';
 }
 }
+Core.refreshLoginApiBadgeIndicators?.();
+Core.syncLoginSecurityLockoutBanner?.();
 applyViewerReadOnlyBannerUI();
 if(typeof injectOnlineHeaderButton === 'function')injectOnlineHeaderButton();
 if(typeof injectCloudManagerHeaderButton === 'function')injectCloudManagerHeaderButton();
@@ -1122,6 +1168,10 @@ const activeLogoutEndpoint = logoutGrp
 :(typeof window.getMasterCloudApiUrl === 'function'?window.getMasterCloudApiUrl():getActiveCloudApiUrl(true));
 ['elec_app_logged_in','elec_app_current_user','elec_app_current_group','elec_app_current_role','elec_app_session_token','elec_app_last_active']
 .forEach(k => localStorage.removeItem(k));
+Core.clearClientSessionSeal?.();
+Core.closePeaLoginApiConfigModal?.();
+Core.closePeaChangePasswordModal?.();
+Core.refreshLoginApiBadgeIndicators?.();
 cachedCloudJobs =[];
 cachedCloudJobsByScope.clear();
 resetModalRamSnapshots.clear();
@@ -1280,10 +1330,15 @@ modal.innerHTML = `
                     <button type="button" aria-label="ปิดหน้าต่างจัดการบัญชีผู้ใช้" onclick="closeUserManageModal()" class="text-amber-100 hover:text-white text-xl font-bold leading-none">&times;</button>
                 </div>
                 <div class="px-4 py-2 bg-amber-50 border-b border-amber-100 flex flex-wrap items-center justify-between gap-2 text-[11px] shrink-0">
-                    <span id="cloudSyncStatusText" class="text-amber-800 font-semibold truncate">☁️ ซิงค์ชีตหลัก Master Node (SHA-256)</span>
-                    <div class="flex items-center gap-1.5 shrink-0">
+                    <div class="flex items-center gap-1.5 min-w-0 flex-wrap">
+                        <span id="cloudSyncStatusText" class="text-amber-800 font-semibold truncate">☁️ ซิงค์ชีตหลัก Master Node (SHA-256)</span>
+                        <span data-pea-login-api-badge class="hidden text-[10px] font-bold px-2 py-0.5 rounded-md"></span>
+                    </div>
+                    <div class="flex items-center gap-1.5 shrink-0 flex-wrap">
                         <button type="button" id="openNodeBalancerHeaderBtn" onclick="window.PeaNodeBalancer?.togglePanel?.()" class="bg-indigo-600 hover:bg-indigo-700 text-white px-2.5 py-1 rounded-lg font-bold shadow-sm transition whitespace-nowrap">แบ่งโหนดอัตโนมัติ (<span id="peaNodeBalancerHeaderCount" class="tabular-nums">1 โหนด</span>)</button>
                         <button type="button" onclick="if(typeof openAppsScriptStudioModal==='function') openAppsScriptStudioModal()" class="bg-violet-600 hover:bg-violet-700 text-white px-2.5 py-1 rounded-lg font-bold shadow-sm transition whitespace-nowrap">🔧 Apps Script</button>
+                        <button type="button" data-pea-admin-only-api-wrap onclick="if(typeof openPeaLoginApiConfigModal==='function') openPeaLoginApiConfigModal()" class="bg-purple-600 hover:bg-purple-700 text-white px-2.5 py-1 rounded-lg font-bold shadow-sm transition whitespace-nowrap">🔗 ลิงก์ /exec</button>
+                        <button type="button" onclick="if(typeof openPeaChangePasswordModal==='function') openPeaChangePasswordModal()" class="bg-slate-700 hover:bg-slate-800 text-white px-2.5 py-1 rounded-lg font-bold shadow-sm transition whitespace-nowrap">🔑 เปลี่ยนรหัสของฉัน</button>
                         <button type="button" onclick="fetchUserAccountsFromCloud(false, true)" class="text-blue-600 hover:underline font-bold whitespace-nowrap">🔄 ซิงค์ล่าสุด</button>
                     </div>
                 </div>
@@ -1389,6 +1444,7 @@ const modal = ensureUserManageModalExists();
 refreshUserGroupSelectOptions();
 renderUserAccountList();
 window.PeaNodeBalancer?.refreshUI?.();
+Core.refreshLoginApiBadgeIndicators?.();
 modal.classList.remove('hidden');
 fetchUserAccountsFromCloud(false,true);
 }

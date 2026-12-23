@@ -711,12 +711,18 @@ bar.innerHTML = `<span class="text-[11px] font-bold text-amber-200 shrink-0">ðŸ
 }
 }
 function resolveCurrentTechAccountAndRole(){
+if(localStorage.getItem('elec_app_logged_in')=== 'true' && typeof Core.verifyClientSessionIntegrity === 'function' && !Core.verifyClientSessionIntegrity()){
+return{currentUser:'',matchedAcc:null,accountRole:'',effectiveRole:'user'};
+}
 const currentUser = localStorage.getItem('elec_app_current_user')|| '';
 const matchedAcc = currentUser?getParsedUserAccounts().find(a => isUsernameMatchingAccount(currentUser,a.username)):null;
 const rawAccRole = matchedAcc?.role?String(matchedAcc.role).split('::')[0].trim().toLowerCase():'';
 const rawStoredRole = String(localStorage.getItem('elec_app_current_role')|| '').split('::')[0].trim().toLowerCase();
 if(localStorage.getItem('elec_app_logged_in')=== 'true' && rawAccRole && rawStoredRole !== rawAccRole){
 localStorage.setItem('elec_app_current_role',rawAccRole);
+if(localStorage.getItem('elec_app_session_sig_v1')){
+Core.sealCurrentClientSession?.(currentUser,rawAccRole,localStorage.getItem('elec_app_session_token')|| '');
+}
 }
 const effectiveRole = rawAccRole || rawStoredRole || 'user';
 return{currentUser,matchedAcc,accountRole:rawAccRole,effectiveRole};
@@ -797,6 +803,21 @@ userBadge.className = 'text-[11px] font-semibold text-slate-500 truncate';
 }
 }
 }
+const isLoggedTech = localStorage.getItem('elec_app_logged_in')=== 'true';
+const isVerifiedAdmin = isCurrentUserAdmin();
+const adminApiBtn = document.getElementById('techAdminLoginApiConfigBtn');
+if(adminApiBtn){
+adminApiBtn.classList.toggle('hidden',!isVerifiedAdmin);
+adminApiBtn.classList.toggle('flex',isVerifiedAdmin);
+}
+const chPwBtn = document.getElementById('techChangePasswordBtn');
+if(chPwBtn){
+const canChPw = isLoggedTech && !isViewer;
+chPwBtn.classList.toggle('hidden',!canChPw);
+chPwBtn.classList.toggle('flex',canChPw);
+}
+Core.refreshLoginApiBadgeIndicators?.();
+Core.syncLoginSecurityLockoutBanner?.();
 injectTechAdminBranchBar();
 if(typeof injectTechResetArchiveButton === 'function')injectTechResetArchiveButton();
 updateTechOnlineCountUI();
@@ -917,6 +938,10 @@ stopRealtimeGpsWatch();
 releaseScreenWakeLockIfIdle(true);
 if(techGpsIntervalId){clearInterval(techGpsIntervalId);techGpsIntervalId = null;}
 ['elec_app_logged_in','elec_app_current_user','elec_app_current_group','elec_app_current_role','elec_app_session_token','elec_app_last_active'].forEach(k => localStorage.removeItem(k));
+Core.clearClientSessionSeal?.();
+Core.closePeaLoginApiConfigModal?.();
+Core.closePeaChangePasswordModal?.();
+Core.refreshLoginApiBadgeIndicators?.();
 invalidateParentSharedCloudJobsSnapshot();
 lastKnownTechCoords = null;
 cachedCloudJobs =[];

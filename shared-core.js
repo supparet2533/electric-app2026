@@ -1314,9 +1314,213 @@ if(acc && getUserGroupName(acc.username))return getUserGroupName(acc.username);
 }
 return 'กฟส.บึง';
 }
-function isCurrentUserAdmin(){return rawStorageGet('elec_app_logged_in')=== 'true' && rawStorageGet('elec_app_current_role')=== 'admin';}
-function isViewerRole(){return rawStorageGet('elec_app_logged_in')=== 'true' && rawStorageGet('elec_app_current_role')=== 'viewer';}
+const CLIENT_SESSION_SIG_KEY = 'elec_app_session_sig_v1';
+const CLIENT_SESSION_PEPPER_KEY = 'elec_app_sec_pepper_v1';
+const CLIENT_AUTH_GUARD_KEY = 'elec_app_sec_guard_v1';
+const WEAK_PASSWORD_BLOCKLIST = new Set([
+'123456','1234567','12345678','123456789','1234567890',
+'111111','000000','654321','password','qwerty','abcdef','admin123','pea1234'
+]);
+const outboundAuthTsWindow =[];
+let lockoutTickerTimerId = null;
+
+function getOrCreateClientSessionPepper(){
+let p = String(rawStorageGet(CLIENT_SESSION_PEPPER_KEY)|| '').trim();
+if(p && p.length >= 32)return p;
+const rnd = new Uint8Array(24);
+if(typeof crypto !== 'undefined' && crypto.getRandomValues)crypto.getRandomValues(rnd);
+else for(let i = 0;i < rnd.length;i++)rnd[i]= Math.floor(Math.random()* 256);
+p = bytesToHexCore(rnd);
+rawStorageSet(CLIENT_SESSION_PEPPER_KEY,p);
+return p;
+}
+function computeClientSessionSealSync(username,role,token){
+const baseU = String(getUserBaseId(username || '')|| String(username || '').trim().toLowerCase());
+const cleanR = String(role || 'user').split('::')[0].trim().toLowerCase();
+const cleanT = String(token || '').trim();
+const key = `PEA_SESS_SEAL_V337|${getOrCreateClientSessionPepper()}`;
+const msg = `${baseU}|${cleanR}|${cleanT}`;
+return bytesToHexCore(hmacSha256BytesCore(key,msg));
+}
+function sealCurrentClientSession(userOpt,roleOpt,tokenOpt){
+const u = userOpt !== undefined?userOpt:(rawStorageGet('elec_app_current_user')|| '');
+const r = roleOpt !== undefined?roleOpt:(rawStorageGet('elec_app_current_role')|| 'user');
+const t = tokenOpt !== undefined?tokenOpt:(rawStorageGet('elec_app_session_token')|| '');
+if(!u && rawStorageGet('elec_app_logged_in')!== 'true')return '';
+const sig = computeClientSessionSealSync(u,r,t);
+rawStorageSet(CLIENT_SESSION_SIG_KEY,sig);
+return sig;
+}
+function clearClientSessionSeal(){
+try{nativeRemoveItem.call(localStorage,CLIENT_SESSION_SIG_KEY);}catch(_e){}
+}
+function verifyClientSessionIntegrity(){
+if(rawStorageGet('elec_app_logged_in')!== 'true')return false;
+const curU = String(rawStorageGet('elec_app_current_user')|| '').trim();
+const curR = String(rawStorageGet('elec_app_current_role')|| 'user').split('::')[0].trim();
+const curT = String(rawStorageGet('elec_app_session_token')|| '').trim();
+const storedSig = String(rawStorageGet(CLIENT_SESSION_SIG_KEY)|| '').trim();
+if(storedSig){
+const expected = computeClientSessionSealSync(curU,curR,curT);
+if(storedSig !== expected){
+['elec_app_logged_in','elec_app_current_user','elec_app_current_group','elec_app_current_role','elec_app_session_token',CLIENT_SESSION_SIG_KEY].forEach(k =>{
+try{nativeRemoveItem.call(localStorage,k);}catch(_e){}
+});
+try{if(typeof refreshLoginApiBadgeIndicators === 'function')refreshLoginApiBadgeIndicators();}catch(_e){}
+if(typeof showToast === 'function'){
+showToast('🛡️ ตรวจพบการดัดแปลงสิทธิ์เซสชันในเบราว์เซอร์ ระบบล็อกอัตโนมัติ กรุณาเข้าสู่ระบบใหม่');
+}
+return false;
+}
+return true;
+}
+if(curR === 'admin' && curU){
+const parsedList = getParsedUserAccounts();
+if(Array.isArray(parsedList)&& parsedList.length > 0){
+const matched = parsedList.find(a => isUsernameMatchingAccount(curU,a.username));
+if(matched){
+const actualRole = String(matched.role || 'user').split('::')[0].trim();
+if(actualRole && actualRole !== 'admin'){
+rawStorageSet('elec_app_current_role',actualRole);
+sealCurrentClientSession(curU,actualRole,curT);
+return true;
+}
+}
+}
+}
+return true;
+}
+function hasDangerousProtoKeys(val,depth = 0){
+if(!val || typeof val !== 'object' || depth > 8)return false;
+if(Array.isArray(val)){
+for(let i = 0;i < val.length;i++){
+if(hasDangerousProtoKeys(val[i],depth + 1))return true;
+}
+return false;
+}
+const ownKeys = Object.getOwnPropertyNames(val);
+for(let i = 0;i < ownKeys.length;i++){
+const k = ownKeys[i];
+if(k === '__proto__' || k === 'constructor' || k === 'prototype')return true;
+if(hasDangerousProtoKeys(val[k],depth + 1))return true;
+}
+return false;
+}
+function checkOutboundAuthFloodLimit(actionName = 'auth'){
+const now = Date.now();
+while(outboundAuthTsWindow.length > 0 && now - outboundAuthTsWindow[0]> 30000){
+outboundAuthTsWindow.shift();
+}
+if(outboundAuthTsWindow.length >= 15){
+const waitSec = Math.max(1,Math.ceil((30000 -(now - outboundAuthTsWindow[0]))/ 1000));
+return{allowed:false,waitSec,action:actionName};
+}
+outboundAuthTsWindow.push(now);
+return{allowed:true,waitSec:0,action:actionName};
+}
+function readAuthGuardMapSafe(){
+try{
+const raw = rawStorageGet(CLIENT_AUTH_GUARD_KEY);
+const obj = raw?JSON.parse(raw):{};
+return(obj && typeof obj === 'object' && !Array.isArray(obj))?obj:{};
+}catch(_e){
+return{};
+}
+}
+function getAuthLockoutState(scope = 'login'){
+const key = String(scope || 'login').trim();
+const map = readAuthGuardMapSafe();
+const rec = map[key];
+if(!rec || typeof rec !== 'object')return{locked:false,waitSec:0,fails:0};
+const now = Date.now();
+const lastFailAt = Number(rec.lastFailAt || 0);
+if(lastFailAt > 0 && now - lastFailAt > 15 * 60 * 1000){
+delete map[key];
+rawStorageSet(CLIENT_AUTH_GUARD_KEY,JSON.stringify(map));
+return{locked:false,waitSec:0,fails:0};
+}
+const lockedUntil = Number(rec.lockedUntil || 0);
+const fails = Math.max(0,parseInt(rec.fails || 0,10)|| 0);
+if(lockedUntil > now){
+return{locked:true,waitSec:Math.max(1,Math.ceil((lockedUntil - now)/ 1000)),fails,lockedUntil};
+}
+return{locked:false,waitSec:0,fails};
+}
+function recordAuthAttemptFailure(scope = 'login',serverRateLimited = false){
+const key = String(scope || 'login').trim();
+const map = readAuthGuardMapSafe();
+const now = Date.now();
+const prev = map[key]&& typeof map[key]=== 'object'?map[key]:{fails:0,lastFailAt:0,lockedUntil:0};
+const expired = prev.lastFailAt &&(now - Number(prev.lastFailAt)> 15 * 60 * 1000);
+const nextFails =(expired?0:Math.max(0,parseInt(prev.fails || 0,10)|| 0))+ 1;
+let lockSec = 0;
+if(serverRateLimited){
+lockSec = 300;
+}else if(nextFails === 3){
+lockSec = 5;
+}else if(nextFails === 4){
+lockSec = 15;
+}else if(nextFails === 5){
+lockSec = 60;
+}else if(nextFails >= 6){
+lockSec = 300;
+}
+const lockedUntil = lockSec > 0?Math.max(Number(prev.lockedUntil || 0),now + lockSec * 1000):0;
+map[key]={fails:nextFails,lastFailAt:now,lockedUntil};
+rawStorageSet(CLIENT_AUTH_GUARD_KEY,JSON.stringify(map));
+syncLoginSecurityLockoutBanner();
+return getAuthLockoutState(key);
+}
+function clearAuthAttemptFailures(scope = 'login'){
+const key = String(scope || 'login').trim();
+const map = readAuthGuardMapSafe();
+if(map[key]){
+delete map[key];
+rawStorageSet(CLIENT_AUTH_GUARD_KEY,JSON.stringify(map));
+}
+syncLoginSecurityLockoutBanner();
+}
+function syncLoginSecurityLockoutBanner(){
+if(typeof document === 'undefined')return;
+const st = getAuthLockoutState('login');
+['mainLoginSecLockoutBox','techLoginSecLockoutBox'].forEach(id =>{
+const el = document.getElementById(id);
+if(!el)return;
+if(st.locked && st.waitSec > 0){
+el.textContent = `🛡️ ระบบป้องกันการสุ่มรหัสผ่านทำงาน: กรุณารออีก ${st.waitSec} วินาที (รหัสผิด ${st.fails} ครั้ง)`;
+el.classList.remove('hidden');
+}else{
+el.textContent = '';
+el.classList.add('hidden');
+}
+});
+if(st.locked && st.waitSec > 0){
+if(!lockoutTickerTimerId){
+lockoutTickerTimerId = setInterval(()=>{
+const cur = getAuthLockoutState('login');
+syncLoginSecurityLockoutBanner();
+if(!cur.locked && lockoutTickerTimerId){
+clearInterval(lockoutTickerTimerId);
+lockoutTickerTimerId = null;
+}
+},1000);
+}
+}else if(lockoutTickerTimerId){
+clearInterval(lockoutTickerTimerId);
+lockoutTickerTimerId = null;
+}
+}
+
+function isCurrentUserAdmin(){
+if(!verifyClientSessionIntegrity())return false;
+return rawStorageGet('elec_app_logged_in')=== 'true' &&(rawStorageGet('elec_app_current_role')|| '').trim()=== 'admin';
+}
+function isViewerRole(){
+if(!verifyClientSessionIntegrity())return false;
+return rawStorageGet('elec_app_logged_in')=== 'true' &&(rawStorageGet('elec_app_current_role')|| '').trim()=== 'viewer';
+}
 function canCurrentUserEditScada(){
+if(!verifyClientSessionIntegrity())return false;
 if(rawStorageGet('elec_app_logged_in')!== 'true')return false;
 const r =(rawStorageGet('elec_app_current_role')|| '').trim();
 return r === 'admin' || r === 'user';
@@ -1360,8 +1564,10 @@ modal.className = 'fixed inset-0 z-[1480] flex items-center justify-center bg-sl
 modal.innerHTML = `<div class="bg-slate-800 text-white rounded-3xl shadow-2xl w-full max-w-sm p-6 space-y-4 border border-slate-700"><h3 id="customAlertTitle" class="text-lg font-bold text-amber-400"></h3><p id="customAlertMessage" class="text-sm text-slate-200 leading-relaxed whitespace-pre-line"></p><div class="flex justify-end pt-2"><button type="button" onclick="document.getElementById('customAlertModal').classList.add('hidden')" class="bg-blue-600 hover:bg-blue-700 text-white font-bold text-sm px-5 py-2 rounded-xl shadow transition">ตกลง</button></div></div>`;
 document.body.appendChild(modal);
 }
-document.getElementById('customAlertTitle').textContent = title;
-document.getElementById('customAlertMessage').textContent = message;
+const titleEl = document.getElementById('customAlertTitle');
+const msgEl = document.getElementById('customAlertMessage');
+if(titleEl)titleEl.textContent = title;
+if(msgEl)msgEl.textContent = message;
 modal.classList.remove('hidden');
 }
 window.alert =(msg)=> showCustomAlert(msg,'⚡ แจ้งเตือนระบบ');
@@ -4392,8 +4598,16 @@ let hasExplicitBodyGroup = false;
 let explicitBodyGroup = '';
 if(method === 'POST' && typeof reqInit?.body === 'string'){
 try{
+if(/"(?:__proto__|constructor|prototype)"\s*:/.test(reqInit.body)){
+const blockedBody = JSON.stringify({status:'error',securityBlocked:true,message:'Blocked unsafe payload keys'});
+return typeof Response === 'function'?new Response(blockedBody,{status:400,headers:{'Content-Type':'application/json'}}):{status:400,ok:false,text:async()=>blockedBody,json:async()=>JSON.parse(blockedBody)};
+}
 const preBody = JSON.parse(reqInit.body);
-if(['saveUsers','saveGroupNodes','verifyLogin','verifyPassword','verifyUserPassword','login','runDriveBackupNow','setupWeeklyBackup','invalidateAuthCache'].includes(preBody?.action)){
+if(hasDangerousProtoKeys(preBody)){
+const blockedBody = JSON.stringify({status:'error',securityBlocked:true,message:'Blocked unsafe payload keys'});
+return typeof Response === 'function'?new Response(blockedBody,{status:400,headers:{'Content-Type':'application/json'}}):{status:400,ok:false,text:async()=>blockedBody,json:async()=>JSON.parse(blockedBody)};
+}
+if(['saveUsers','saveGroupNodes','verifyLogin','verifyPassword','verifyUserPassword','changeOwnPassword','login','runDriveBackupNow','setupWeeklyBackup','invalidateAuthCache'].includes(preBody?.action)){
 isMasterOnlyPost = true;
 const qPart = rawUrl.includes('?')?rawUrl.slice(rawUrl.indexOf('?')):'';
 targetRawUrl = masterBase + qPart;
@@ -4578,8 +4792,8 @@ inFlightCloudGetCount = Math.max(0,inFlightCloudGetCount - 1);
 if(method === 'POST' && typeof reqInit?.body === 'string'){
 try{
 const bodyObj = JSON.parse(reqInit.body);
-if(['verifyLogin','verifyPassword','verifyUserPassword','login','saveUsers','saveGroupNodes','resolveShortUrl'].includes(bodyObj?.action)){
-if(bodyObj.action === 'saveUsers' || bodyObj.action === 'saveGroupNodes')invalidateSheetCaches();
+if(['verifyLogin','verifyPassword','verifyUserPassword','changeOwnPassword','login','saveUsers','saveGroupNodes','resolveShortUrl'].includes(bodyObj?.action)){
+if(bodyObj.action === 'saveUsers' || bodyObj.action === 'saveGroupNodes' || bodyObj.action === 'changeOwnPassword')invalidateSheetCaches();
 let authRes = await nativeFetch.call(window,scopedUrl,reqInit);
 try{
 const aJson = await authRes.clone().json();
@@ -4692,6 +4906,30 @@ return(stored !== '' && stored === pwdPlain)|| Boolean(pwdHash && cleanStored ==
 }
 async function verifyLoginOnServer(username,password){
 const normU = normalizeUsernameFormat(username),pwd = String(password || '').trim();
+if(!normU || !pwd || normU.length > 120 || pwd.length > 128){
+return{status:'ok',authenticated:false,message:'❌ รหัสพนักงาน หรือ รหัสผ่านไม่ถูกต้อง'};
+}
+const lockState = getAuthLockoutState('login');
+if(lockState.locked && lockState.waitSec > 0){
+syncLoginSecurityLockoutBanner();
+return{
+status:'ok',
+authenticated:false,
+rateLimited:true,
+waitSec:lockState.waitSec,
+message:`🛡️ ระบบป้องกันการโจมตีรหัสผ่านทำงานชั่วคราว กรุณารออีก ${lockState.waitSec} วินาทีแล้วลองใหม่`
+};
+}
+const floodCheck = checkOutboundAuthFloodLimit('verifyLogin');
+if(!floodCheck.allowed){
+return{
+status:'ok',
+authenticated:false,
+rateLimited:true,
+waitSec:floodCheck.waitSec,
+message:`🛡️ มีการส่งคำขอเข้าสู่ระบบถี่ผิดปกติ กรุณารอ ${floodCheck.waitSec} วินาทีแล้วลองใหม่อีกครั้ง`
+};
+}
 const sessToken = `sess_${Date.now()}_${Math.random().toString(36).slice(2,7)}`;
 const loginPayloadStr = JSON.stringify({
 action:'verifyLogin',
@@ -4773,7 +5011,7 @@ failMsg = '📡 ขณะนี้อุปกรณ์ออฟไลน์ แ
 }else if(wasServerBusy && !wasEndpointUnreachable && !wasNodeAuthRequired){
 failMsg = '⏳ ขณะนี้มีผู้เข้าสู่ระบบพร้อมกันจำนวนมาก กรุณารอสักครู่แล้วกดเข้าสู่ระบบอีกครั้ง';
 }else if(wasNodeAuthRequired || wasEndpointUnreachable){
-failMsg = '🔗 ไม่สามารถเชื่อมต่อลิงก์ Web App (/exec) ปัจจุบันได้ (ลิงก์ใน pea-config.js อาจถูกรีเซ็ตหลังอัปเดตไฟล์ หรือสิทธิ์ Web App ไม่ได้เปิดเป็น "ทุกคน / Anyone") — กดปุ่ม "🔗 ตั้งค่าลิงก์ Web App (/exec)" ด้านล่างปุ่มเข้าสู่ระบบเพื่อวางลิงก์ /exec ของระบบได้เลยครับ';
+failMsg = '⚠️ ไม่สามารถเชื่อมต่อเซิร์ฟเวอร์ฐานข้อมูลระบบได้ในขณะนี้ กรุณาตรวจสอบอินเทอร์เน็ต หรือติดต่อผู้ดูแลระบบ (Admin)';
 }
 return{
 status:'error',
@@ -4794,7 +5032,20 @@ if(data?.authenticated === undefined){
 const candidatesForMatch = rawIncomingUsers?rawIncomingUsers.map(parseAccountRecord):getParsedUserAccounts();
 authedUser = await matchAccountLocally(normU,pwd,candidatesForMatch);
 }
-if(!authedUser)return{status:'ok',authenticated:false,rateLimited:Boolean(data?.rateLimited),message:data?.message || ''};
+if(!authedUser){
+const nextLock = recordAuthAttemptFailure('login',Boolean(data?.rateLimited));
+const lockNotice = nextLock.locked && nextLock.waitSec > 0
+?` (ระบบล็อกชั่วคราว ${nextLock.waitSec} วินาที เพื่อป้องกันการสุ่มรหัสผ่าน)`
+:'';
+return{
+status:'ok',
+authenticated:false,
+rateLimited:Boolean(data?.rateLimited || nextLock.locked),
+waitSec:nextLock.waitSec || 0,
+message:(data?.message || '❌ รหัสพนักงาน หรือ รหัสผ่านไม่ถูกต้อง')+ lockNotice
+};
+}
+clearAuthAttemptFailures('login');
 const canonUser = normalizeUsernameFormat(authedUser.username);
 const role =(authedUser.role || 'user').split('::')[0]|| 'user';
 const grp = role === 'admin'
@@ -4810,6 +5061,7 @@ rawStorageSet('elec_app_current_group',grp);
 rawStorageSet(LAST_GROUP_SESSION_KEY,grp || '__ADMIN_ALL__');
 rawStorageSet('elec_app_session_token',finalToken);
 rawStorageSet('elec_app_last_active',String(Date.now()));
+sealCurrentClientSession(canonUser,role,finalToken);
 if(rawIncomingUsers && rawIncomingUsers.length > 0){
 cachedAccountsStr = '';
 const sanitizedForLocal = sanitizeUserAccountsForStorage(rawIncomingUsers,role,ownPwdHash).map(acc =>{
@@ -4842,6 +5094,7 @@ data ={...data,targetApiUrl:winningCandidate.url};
 syncServerNodeRoutingMeta(data,true,grp);
 if(data?.mqttKey)applyServerMqttKey(data.mqttKey);
 invalidateSheetCaches();
+refreshLoginApiBadgeIndicators();
 ensureSyncScopeFresh(grp);
 connectMqttLiveBus(true);
 return{
@@ -4855,7 +5108,17 @@ user:{username:canonUser,role,group:grp,sessionToken:finalToken,displayName:auth
 }
 async function verifyPasswordOnServer(typedPassword){
 const pwd = String(typedPassword || '').trim();
-if(!pwd)return false;
+if(!pwd || pwd.length > 128)return false;
+const lockSt = getAuthLockoutState('chpw');
+if(lockSt.locked && lockSt.waitSec > 0){
+showToast(`🛡️ กรอกรหัสผ่านผิดเกินกำหนด กรุณารอ ${lockSt.waitSec} วินาที`);
+return false;
+}
+const floodCheck = checkOutboundAuthFloodLimit('verifyUserPassword');
+if(!floodCheck.allowed){
+showToast(`🛡️ ส่งคำขอตรวจสอบรหัสถี่เกินไป กรุณารอ ${floodCheck.waitSec} วินาที`);
+return false;
+}
 const curUser = normalizeUsernameFormat(rawStorageGet('elec_app_current_user')|| '');
 const candidates = getCandidateLoginApiUrls(curUser);
 if(rawStorageGet('elec_app_logged_in')=== 'true' && rawStorageGet('elec_app_session_token')){
@@ -4870,14 +5133,19 @@ body:JSON.stringify({action:'verifyUserPassword',username:curUser,password:pwd})
 const d = await res.json();
 handleServerUnauthorizedIfNeeded(d,'');
 if(d?.rateLimited === true){
+recordAuthAttemptFailure('chpw',true);
 showToast('⚠️ กรอกรหัสผ่านผิดเกินกำหนด กรุณารอ 5 นาที');
 return false;
 }
 if(d?.verified === true || d?.authenticated === true){
 if(cand.isMasterCandidate)rememberWorkingMasterCloudApiUrl(cand.url);
+clearAuthAttemptFailures('chpw');
 return true;
 }
-if(d?.status === 'ok' && d?.verified === false)return false;
+if(d?.status === 'ok' && d?.verified === false){
+recordAuthAttemptFailure('chpw',false);
+return false;
+}
 }catch(_e){
 if(navigator.onLine === false)break;
 }
@@ -4901,39 +5169,326 @@ const d = await res.json();
 if(d?.mqttKey)applyServerMqttKey(d.mqttKey);
 if(d?.authenticated === true){
 if(cand.isMasterCandidate)rememberWorkingMasterCloudApiUrl(cand.url);
+clearAuthAttemptFailures('chpw');
 return true;
 }
-if(d?.status === 'ok' && d?.authenticated === false)return false;
+if(d?.status === 'ok' && d?.authenticated === false){
+recordAuthAttemptFailure('chpw',Boolean(d?.rateLimited));
+return false;
+}
 }catch(_e){
 if(navigator.onLine === false)break;
 }
 }
 return Boolean(await matchAccountLocally(targetUser,pwd,getParsedUserAccounts()));
 }
+function evaluatePasswordStrength(pwdRaw,usernameHint = ''){
+const pwd = String(pwdRaw || '');
+if(!pwd)return{score:0,label:'ยังไม่ระบุ',barWidthPct:0,tone:'neutral'};
+if(pwd.length < 6)return{score:1,label:'สั้นเกินไป (ต้องอย่างน้อย 6 ตัวอักษร)',barWidthPct:20,tone:'weak'};
+const low = pwd.toLowerCase();
+const baseU = String(getUserBaseId(usernameHint || '')|| '').toLowerCase();
+if(WEAK_PASSWORD_BLOCKLIST.has(low)||(baseU && baseU.length >= 3 && low === baseU)){
+return{score:1,label:'คาดเดาง่ายเกินไป',barWidthPct:25,tone:'weak'};
+}
+let variety = 0;
+if(/[a-z]/.test(pwd))variety++;
+if(/[A-Z]/.test(pwd))variety++;
+if(/[0-9]/.test(pwd))variety++;
+if(/[^A-Za-z0-9]/.test(pwd))variety++;
+let score = 2;
+if(pwd.length >= 8 && variety >= 2)score = 3;
+if(pwd.length >= 10 && variety >= 3)score = 4;
+if(score === 2)return{score:2,label:'ปานกลาง',barWidthPct:55,tone:'fair'};
+if(score === 3)return{score:3,label:'แข็งแรง',barWidthPct:80,tone:'good'};
+return{score:4,label:'แข็งแรงมาก',barWidthPct:100,tone:'strong'};
+}
+function validateNewPasswordPolicy(oldPwdRaw,newPwdRaw,confirmPwdRaw,usernameHint = ''){
+const oldPwd = String(oldPwdRaw || '').trim();
+const newPwd = String(newPwdRaw || '').trim();
+const confirmPwd = confirmPwdRaw !== undefined?String(confirmPwdRaw || '').trim():newPwd;
+if(!oldPwd)return{ok:false,code:'EMPTY_OLD',message:'กรุณากรอกรหัสผ่านเดิมเพื่อยืนยันตัวตน'};
+if(!newPwd)return{ok:false,code:'EMPTY_NEW',message:'กรุณากรอกรหัสผ่านใหม่'};
+if(newPwd.length < 6)return{ok:false,code:'TOO_SHORT',message:'รหัสผ่านใหม่ต้องมีความยาวอย่างน้อย 6 ตัวอักษร'};
+if(newPwd.length > 128 || oldPwd.length > 128)return{ok:false,code:'TOO_LONG',message:'รหัสผ่านยาวเกินกำหนด (สูงสุด 128 ตัวอักษร)'};
+if(newPwd !== confirmPwd)return{ok:false,code:'MISMATCH',message:'รหัสผ่านใหม่และช่องยืนยันรหัสผ่านใหม่ไม่ตรงกัน'};
+if(newPwd === oldPwd)return{ok:false,code:'SAME_AS_OLD',message:'รหัสผ่านใหม่ต้องไม่ซ้ำกับรหัสผ่านเดิม'};
+const lowNew = newPwd.toLowerCase();
+const cleanU = String(usernameHint || '').trim().toLowerCase();
+const baseU = String(getUserBaseId(usernameHint || '')|| '').trim().toLowerCase();
+if((cleanU && lowNew === cleanU)||(baseU && baseU.length >= 3 && lowNew === baseU)){
+return{ok:false,code:'SAME_AS_USER',message:'รหัสผ่านใหม่ต้องไม่ซ้ำกับชื่อผู้ใช้หรือรหัสพนักงาน'};
+}
+if(WEAK_PASSWORD_BLOCKLIST.has(lowNew)|| /^(.)\1{5,}$/.test(newPwd)){
+return{ok:false,code:'WEAK_COMMON',message:'รหัสผ่านใหม่คาดเดาง่ายเกินไป กรุณาผสมตัวเลขหรือตัวอักษรให้ปลอดภัยยิ่งขึ้น'};
+}
+return{ok:true};
+}
+async function changeOwnPasswordOnServer(oldPasswordRaw,newPasswordRaw,confirmPasswordOpt){
+if(!verifyClientSessionIntegrity()|| rawStorageGet('elec_app_logged_in')!== 'true'){
+return{ok:false,status:'error',unauthorized:true,message:'กรุณาเข้าสู่ระบบก่อนเปลี่ยนรหัสผ่าน'};
+}
+if(isViewerRole()){
+return{ok:false,status:'error',forbidden:true,message:'⛔ บัญชีผู้สำรวจ (ดูอย่างเดียว) ไม่อนุญาตให้เปลี่ยนรหัสผ่าน'};
+}
+const curUser = normalizeUsernameFormat(rawStorageGet('elec_app_current_user')|| '');
+const curToken = String(rawStorageGet('elec_app_session_token')|| '').trim();
+if(!curUser || !curToken){
+return{ok:false,status:'error',unauthorized:true,message:'เซสชันไม่สมบูรณ์ กรุณาออกจากระบบแล้วเข้าสู่ระบบใหม่'};
+}
+const lockSt = getAuthLockoutState('chpw');
+if(lockSt.locked && lockSt.waitSec > 0){
+return{
+ok:false,
+status:'error',
+rateLimited:true,
+waitSec:lockSt.waitSec,
+message:`🛡️ กรอกรหัสผ่านเดิมผิดเกินกำหนด ระบบล็อกการเปลี่ยนรหัสชั่วคราว กรุณารอ ${lockSt.waitSec} วินาที`
+};
+}
+const oldPwd = String(oldPasswordRaw || '').trim();
+const newPwd = String(newPasswordRaw || '').trim();
+const confirmPwd = confirmPasswordOpt !== undefined?String(confirmPasswordOpt || '').trim():newPwd;
+const policy = validateNewPasswordPolicy(oldPwd,newPwd,confirmPwd,curUser);
+if(!policy.ok){
+return{ok:false,status:'error',policyError:true,code:policy.code,message:policy.message};
+}
+if(navigator.onLine === false){
+return{ok:false,status:'error',offline:true,message:'📡 ไม่สามารถเปลี่ยนรหัสผ่านขณะออฟไลน์ได้ กรุณาเชื่อมต่ออินเทอร์เน็ต'};
+}
+const floodCheck = checkOutboundAuthFloodLimit('changeOwnPassword');
+if(!floodCheck.allowed){
+return{
+ok:false,
+status:'error',
+rateLimited:true,
+waitSec:floodCheck.waitSec,
+message:`🛡️ ส่งคำขอถี่เกินกำหนด กรุณารอ ${floodCheck.waitSec} วินาทีแล้วลองใหม่`
+};
+}
+const allCands = getCandidateLoginApiUrls(curUser);
+const orderedCands =[
+...allCands.filter(c => c.isMasterCandidate && !isPlaceholderDefaultGasUrl(c.url)),
+...allCands.filter(c => !c.isMasterCandidate && !isPlaceholderDefaultGasUrl(c.url)),
+...allCands.filter(c => isPlaceholderDefaultGasUrl(c.url))
+];
+let sawLegacyUnsupported = false;
+let lastConnFailed = false;
+for(let i = 0;i < orderedCands.length;i++){
+const cand = orderedCands[i];
+try{
+const res = await fetchWithTimeout(buildScopedSheetUrl(cand.url,'',true),{
+method:'POST',
+headers:{'Content-Type':'text/plain;charset=utf-8'},
+body:JSON.stringify({
+action:'changeOwnPassword',
+authUser:curUser,
+authToken:curToken,
+username:curUser,
+oldPassword:oldPwd,
+newPassword:newPwd
+})
+},14000,nativeFetch.bind(window));
+const txt =(await res.text()).trim();
+if(!txt || txt.startsWith('<')){
+lastConnFailed = true;
+continue;
+}
+const d = JSON.parse(txt);
+if(d?.unauthorized === true){
+handleServerUnauthorizedIfNeeded(d,'');
+return{ok:false,status:'error',unauthorized:true,message:'เซสชันหมดอายุ กรุณาเข้าสู่ระบบใหม่อีกครั้ง'};
+}
+if(d?.rateLimited === true){
+const lockAfter = recordAuthAttemptFailure('chpw',true);
+return{
+ok:false,
+status:'error',
+rateLimited:true,
+waitSec:lockAfter.waitSec || 300,
+message:d?.message || '🛡️ กรอกรหัสผ่านเดิมผิดเกินกำหนด ระบบระงับการเปลี่ยนรหัสชั่วคราว 5 นาที'
+};
+}
+if(d?.wrongOldPassword === true || d?.passwordChanged === false){
+if(d?.policyError === true || d?.policyRejected === true){
+return{ok:false,status:'error',policyError:true,message:d?.message || 'รหัสผ่านใหม่ไม่ผ่านเกณฑ์ความปลอดภัย'};
+}
+const lockAfter = recordAuthAttemptFailure('chpw',false);
+const suffix = lockAfter.locked && lockAfter.waitSec > 0
+?` (ระบบล็อกชั่วคราว ${lockAfter.waitSec} วินาที)`
+:'';
+return{
+ok:false,
+status:'error',
+wrongOldPassword:true,
+rateLimited:lockAfter.locked,
+waitSec:lockAfter.waitSec || 0,
+message:(d?.message || '❌ รหัสผ่านเดิมไม่ถูกต้อง กรุณาตรวจสอบอีกครั้ง')+ suffix
+};
+}
+if(d?.status === 'ok' && d?.passwordChanged === true){
+clearAuthAttemptFailures('chpw');
+clearAuthAttemptFailures('login');
+if(cand.isMasterCandidate)rememberWorkingMasterCloudApiUrl(cand.url);
+const nextToken = String(d?.sessionToken || curToken).trim()|| curToken;
+const roleNow =(rawStorageGet('elec_app_current_role')|| 'user').split('::')[0].trim();
+rawStorageSet('elec_app_session_token',nextToken);
+rawStorageSet('elec_app_last_active',String(Date.now()));
+sealCurrentClientSession(curUser,roleNow,nextToken);
+const newHashHex = await computeSha256Hex(newPwd);
+try{
+const existingAccs = JSON.parse(rawStorageGet('elec_user_accounts')|| '[]');
+if(Array.isArray(existingAccs)&& existingAccs.length > 0){
+const updatedAccs = existingAccs.map(acc =>{
+if(acc && isUsernameMatchingAccount(curUser,acc.username)){
+return{...acc,password:`sha256:${newHashHex}`};
+}
+return acc;
+});
+cachedAccountsStr = '';
+rawStorageSet('elec_user_accounts',JSON.stringify(updatedAccs));
+}
+}catch(_e){}
+invalidateSheetCaches();
+return{
+ok:true,
+status:'ok',
+passwordChanged:true,
+sessionToken:nextToken,
+message:d?.message || '🟢 เปลี่ยนรหัสผ่านสำเร็จ และเพิกถอนเซสชันเก่าบนอุปกรณ์อื่นเรียบร้อยแล้ว'
+};
+}
+if(/Unknown action|ไม่รู้จักคำสั่ง/i.test(String(d?.message || d?.error || ''))|| d?.passwordChanged === undefined){
+sawLegacyUnsupported = true;
+break;
+}
+}catch(_err){
+lastConnFailed = true;
+}
+}
+if(sawLegacyUnsupported){
+let verifiedOldOnLegacy = null;
+for(let i = 0;i < orderedCands.length;i++){
+const cand = orderedCands[i];
+try{
+const vr = await fetchWithTimeout(buildScopedSheetUrl(cand.url,'',true),{
+method:'POST',
+headers:{'Content-Type':'text/plain;charset=utf-8'},
+body:JSON.stringify({action:'verifyUserPassword',username:curUser,password:oldPwd})
+},12000,nativeFetch.bind(window));
+const vd = await vr.json();
+if(vd?.rateLimited === true){
+const lockAfter = recordAuthAttemptFailure('chpw',true);
+return{ok:false,status:'error',rateLimited:true,waitSec:lockAfter.waitSec || 300,message:'🛡️ กรอกรหัสผ่านเดิมผิดเกินกำหนด กรุณารอ 5 นาที'};
+}
+if(typeof vd?.verified === 'boolean'){verifiedOldOnLegacy = vd.verified;break;}
+if(typeof vd?.authenticated === 'boolean'){verifiedOldOnLegacy = vd.authenticated;break;}
+}catch(_e){}
+}
+if(verifiedOldOnLegacy === false){
+const lockAfter = recordAuthAttemptFailure('chpw',false);
+const suffix = lockAfter.locked && lockAfter.waitSec > 0?` (ระบบล็อกชั่วคราว ${lockAfter.waitSec} วินาที)`:'';
+return{ok:false,status:'error',wrongOldPassword:true,message:'❌ รหัสผ่านเดิมไม่ถูกต้อง กรุณาตรวจสอบอีกครั้ง' + suffix};
+}
+if(verifiedOldOnLegacy === true && isCurrentUserAdmin()){
+try{
+const curAccounts = getParsedUserAccounts();
+if(Array.isArray(curAccounts)&& curAccounts.length > 0){
+const payloadUsers = curAccounts.map(acc =>{
+const isMe = isUsernameMatchingAccount(curUser,acc.username);
+const baseR = String(acc.role || 'user').split('::')[0].trim();
+const disp = String(acc.displayName || '').trim();
+return{
+username:normalizeUsernameFormat(acc.username || ''),
+password:isMe?newPwd:'UNCHANGED',
+role:`${baseR}::::${disp}`
+};
+});
+const masterUrl = orderedCands[0]?.url || getMasterCloudApiUrl();
+const sr = await fetchWithTimeout(buildScopedSheetUrl(masterUrl,'',true),{
+method:'POST',
+headers:{'Content-Type':'text/plain;charset=utf-8'},
+body:JSON.stringify({action:'saveUsers',users:payloadUsers})
+},14000,nativeFetch.bind(window));
+const sd = await sr.json();
+if(sd?.status === 'ok'){
+clearAuthAttemptFailures('chpw');
+await verifyLoginOnServer(curUser,newPwd);
+return{
+ok:true,
+status:'ok',
+passwordChanged:true,
+sessionToken:rawStorageGet('elec_app_session_token')|| curToken,
+message:'🟢 เปลี่ยนรหัสผ่านผู้ดูแลระบบสำเร็จ'
+};
+}
+}
+}catch(_e){}
+}
+return{
+ok:false,
+status:'error',
+legacyServer:true,
+message:'ℹ️ โหนด Google Apps Script ปัจจุบันยังเป็นเวอร์ชันเก่า กรุณาให้ผู้ดูแลระบบ (Admin) อัปเดตโค้ด Apps Script (v337) เพื่อเปิดใช้งานการเปลี่ยนรหัสผ่านด้วยตนเอง'
+};
+}
+return{
+ok:false,
+status:'error',
+networkError:Boolean(lastConnFailed),
+message:'⚠️ ไม่สามารถเชื่อมต่อเซิร์ฟเวอร์เพื่อเปลี่ยนรหัสผ่านได้ในขณะนี้ กรุณาตรวจสอบอินเทอร์เน็ตแล้วลองใหม่'
+};
+}
+function closePeaLoginApiConfigModal(){
+document.getElementById('peaLoginApiConfigModal')?.classList.add('hidden');
+}
 function refreshLoginApiBadgeIndicators(){
 if(typeof document === 'undefined')return;
+const adminActive = isCurrentUserAdmin();
+document.querySelectorAll('[data-pea-admin-only-api-wrap]').forEach(wrap =>{
+if(adminActive){
+wrap.classList.remove('hidden');
+if(!wrap.classList.contains('inline-flex'))wrap.classList.add('flex');
+}else{
+wrap.classList.add('hidden');
+wrap.classList.remove('flex','inline-flex');
+}
+});
+if(!adminActive){
+document.querySelectorAll('[data-pea-login-api-badge]').forEach(el =>{
+el.textContent = '';
+el.classList.add('hidden');
+});
+closePeaLoginApiConfigModal();
+return;
+}
 const customSet = Boolean(normalizeGasExecUrl(rawStorageGet('elec_cloud_user_api_url')|| rawStorageGet('elec_master_cloud_api_url')));
 const activeUrl = getMasterCloudApiUrl();
 const isDefaultPlaceholder = isPlaceholderDefaultGasUrl(activeUrl);
 const workerFallbacks = getCandidateLoginApiUrls('').filter(c => !isPlaceholderDefaultGasUrl(c.url));
 document.querySelectorAll('[data-pea-login-api-badge]').forEach(el =>{
+el.classList.remove('hidden');
 if(customSet){
-el.textContent = '🟢 เชื่อมลิงก์กำหนดเองแล้ว';
-el.className = 'text-[10px] font-bold px-2 py-0.5 rounded-md bg-emerald-100 text-emerald-700 border border-emerald-300';
+el.textContent = '🟢 กำหนดเอง';
+el.className = 'text-[10px] font-bold px-1.5 py-0.5 rounded-md bg-emerald-100 text-emerald-800 border border-emerald-300';
 }else if(!isDefaultPlaceholder){
 el.textContent = '🟢 พร้อมเชื่อมต่อ';
-el.className = 'text-[10px] font-bold px-2 py-0.5 rounded-md bg-emerald-50 text-emerald-700 border border-emerald-200';
+el.className = 'text-[10px] font-bold px-1.5 py-0.5 rounded-md bg-emerald-50 text-emerald-700 border border-emerald-200';
 }else if(workerFallbacks.length > 0){
 el.textContent = `🟡 สำรองโหนดสาขา (${workerFallbacks.length})`;
-el.className = 'text-[10px] font-bold px-2 py-0.5 rounded-md bg-amber-100 text-amber-800 border border-amber-300';
+el.className = 'text-[10px] font-bold px-1.5 py-0.5 rounded-md bg-amber-100 text-amber-800 border border-amber-300';
 }else{
 el.textContent = '⚙️ ค่าเริ่มต้น';
-el.className = 'text-[10px] font-bold px-2 py-0.5 rounded-md bg-slate-100 text-slate-600 border border-slate-300';
+el.className = 'text-[10px] font-bold px-1.5 py-0.5 rounded-md bg-slate-100 text-slate-600 border border-slate-300';
 }
 });
 }
 function openPeaLoginApiConfigModal(){
-if(typeof document === 'undefined')return;
+if(typeof document === 'undefined')return false;
+if(!isCurrentUserAdmin()){
+showCustomAlert('⛔ เฉพาะผู้ดูแลระบบ (Admin) เท่านั้นที่สามารถตั้งค่าลิงก์ Web App (/exec) ได้','🔒 จำกัดสิทธิ์ผู้ดูแลระบบ');
+return false;
+}
 let modal = document.getElementById('peaLoginApiConfigModal');
 if(!modal){
 modal = document.createElement('div');
@@ -4946,8 +5501,8 @@ modal.innerHTML = `
 <div class="bg-white text-slate-800 rounded-2xl shadow-2xl w-full max-w-md p-5 sm:p-6 space-y-4 border border-slate-200">
   <div class="flex items-start justify-between gap-2">
     <div>
-      <h3 id="peaLoginApiConfigTitle" class="text-base sm:text-lg font-bold text-slate-800">🔗 ตั้งค่าลิงก์ Web App (/exec)</h3>
-      <p class="text-[11px] text-slate-500 mt-0.5">ใช้กรณีอัปเดตไฟล์เว็บแล้วลิงก์ใน pea-config.js ถูกรีเซ็ต หรือเปลี่ยนโหนด Master Apps Script (ไม่ต้องอัปเดตโค้ด Apps Script ก็เข้าสู่ระบบได้ทันที)</p>
+      <h3 id="peaLoginApiConfigTitle" class="text-base sm:text-lg font-bold text-slate-800">🔗 ตั้งค่าลิงก์ Web App (/exec) (Admin)</h3>
+      <p class="text-[11px] text-slate-500 mt-0.5">เฉพาะผู้ดูแลระบบ (Admin) สำหรับกำหนดหรือทดสอบลิงก์ Master Google Apps Script Web App (/exec)</p>
     </div>
     <button type="button" id="peaLoginApiCloseTopBtn" aria-label="ปิดหน้าต่างตั้งค่าลิงก์ Web App" class="text-slate-400 hover:text-slate-700 text-lg font-bold px-2 py-0.5 rounded-lg">✕</button>
   </div>
@@ -4966,7 +5521,7 @@ modal.innerHTML = `
   </div>
 </div>`;
 document.body.appendChild(modal);
-const closeFn =()=> modal.classList.add('hidden');
+const closeFn =()=> closePeaLoginApiConfigModal();
 modal.querySelector('#peaLoginApiCloseTopBtn').onclick = closeFn;
 modal.addEventListener('click',(ev)=>{if(ev.target === modal)closeFn();});
 const setStatus =(msg,tone)=>{
@@ -4981,6 +5536,7 @@ box.className = tone === 'ok'
 box.textContent = msg;
 };
 modal.querySelector('#peaLoginApiTestBtn').onclick = async()=>{
+if(!isCurrentUserAdmin()){closeFn();return;}
 const rawVal = modal.querySelector('#peaLoginApiUrlInput').value.trim();
 const check = normalizeGasExecUrl(rawVal);
 if(!check){
@@ -5003,7 +5559,7 @@ return;
 }
 if(!txt.startsWith('<')){
 JSON.parse(txt);
-setStatus('🟢 เชื่อมต่อสำเร็จ! กดปุ่ม "💾 บันทึกลิงก์" แล้วเข้าสู่ระบบได้ทันที','ok');
+setStatus('🟢 เชื่อมต่อสำเร็จ! กดปุ่ม "💾 บันทึกลิงก์" เพื่อบันทึกใช้งานได้เลย','ok');
 return;
 }
 setStatus('⚠️ ลิงก์ตอบกลับเป็นหน้า HTML (ตรวจสอบว่าเป็นลิงก์ Web App /exec ที่ Deploy ล่าสุดแล้ว)','warn');
@@ -5012,6 +5568,7 @@ setStatus('❌ เชื่อมต่อลิงก์นี้ไม่ไ�
 }
 };
 modal.querySelector('#peaLoginApiSaveBtn').onclick =()=>{
+if(!isCurrentUserAdmin()){closeFn();return;}
 const rawVal = modal.querySelector('#peaLoginApiUrlInput').value.trim();
 const saved = setCustomMasterCloudApiUrl(rawVal);
 if(!saved.ok){
@@ -5020,9 +5577,10 @@ return;
 }
 refreshLoginApiBadgeIndicators();
 closeFn();
-showToast(saved.cleared?'🔄 รีเซ็ตกลับไปใช้ลิงก์เริ่มต้นแล้ว':'🟢 บันทึกลิงก์ Web App (/exec) สำเร็จ เข้าสู่ระบบได้เลยครับ');
+showToast(saved.cleared?'🔄 รีเซ็ตกลับไปใช้ลิงก์เริ่มต้นแล้ว':'🟢 บันทึกลิงก์ Web App (/exec) สำเร็จ');
 };
 modal.querySelector('#peaLoginApiResetBtn').onclick =()=>{
+if(!isCurrentUserAdmin()){closeFn();return;}
 setCustomMasterCloudApiUrl('');
 modal.querySelector('#peaLoginApiUrlInput').value = '';
 refreshLoginApiBadgeIndicators();
@@ -5047,6 +5605,171 @@ statusEl.classList.add('hidden');
 statusEl.textContent = '';
 modal.classList.remove('hidden');
 setTimeout(()=>{try{inputEl.focus();inputEl.select();}catch(_e){}},40);
+return true;
+}
+function closePeaChangePasswordModal(){
+const modal = document.getElementById('peaChangePasswordModal');
+if(!modal)return;
+modal.classList.add('hidden');
+['peaOldPasswordInput','peaNewPasswordInput','peaConfirmPasswordInput'].forEach(id =>{
+const inp = modal.querySelector('#' + id);
+if(inp){inp.value = '';inp.type = 'password';}
+});
+}
+function openPeaChangePasswordModal(){
+if(typeof document === 'undefined')return false;
+if(!verifyClientSessionIntegrity()|| rawStorageGet('elec_app_logged_in')!== 'true'){
+showCustomAlert('⚠️ กรุณาเข้าสู่ระบบก่อนใช้งานระบบเปลี่ยนรหัสผ่าน','🔑 เปลี่ยนรหัสผ่าน');
+return false;
+}
+if(isViewerRole()){
+showCustomAlert('⛔ บัญชีผู้สำรวจ (ดูอย่างเดียว) ไม่อนุญาตให้เปลี่ยนรหัสผ่าน','🔒 จำกัดสิทธิ์บัญชี');
+return false;
+}
+let modal = document.getElementById('peaChangePasswordModal');
+if(!modal){
+modal = document.createElement('div');
+modal.id = 'peaChangePasswordModal';
+modal.setAttribute('role','dialog');
+modal.setAttribute('aria-modal','true');
+modal.setAttribute('aria-labelledby','peaChangePassTitle');
+modal.className = 'fixed inset-0 z-[1475] flex items-center justify-center bg-slate-950/70 backdrop-blur-sm p-4';
+modal.innerHTML = `
+<div class="bg-white text-slate-800 rounded-2xl shadow-2xl w-full max-w-md overflow-hidden border border-slate-200">
+  <div class="bg-indigo-700 border-b border-indigo-800 px-5 py-4 text-white flex items-start justify-between gap-2">
+    <div>
+      <h3 id="peaChangePassTitle" class="text-base sm:text-lg font-bold flex items-center gap-2">🔑 เปลี่ยนรหัสผ่านบัญชีผู้ใช้</h3>
+      <p class="text-[11px] text-indigo-100 mt-0.5">ยืนยันด้วยรหัสผ่านเดิม และยกเลิกเซสชันเก่าบนอุปกรณ์อื่นอัตโนมัติ</p>
+    </div>
+    <button type="button" id="peaChangePassCloseTopBtn" aria-label="ปิดหน้าต่างเปลี่ยนรหัสผ่าน" class="bg-white/15 hover:bg-white/25 text-white text-base font-bold px-2.5 py-0.5 rounded-lg transition">✕</button>
+  </div>
+  <form id="peaChangePasswordForm" class="p-5 space-y-3.5" onsubmit="return false;">
+    <div id="peaChangePassAccountBadge" class="text-xs font-bold text-indigo-900 bg-indigo-50 border border-indigo-200 rounded-xl px-3.5 py-2 flex items-center justify-between gap-2"></div>
+    <div>
+      <label for="peaOldPasswordInput" class="block text-xs font-bold text-slate-700 mb-1">รหัสผ่านเดิม (อ้างอิงเพื่อยืนยันตัวตน)</label>
+      <div class="relative">
+        <input type="password" id="peaOldPasswordInput" autocomplete="current-password" placeholder="กรอกรหัสผ่านเดิมที่ใช้อยู่ปัจจุบัน" class="w-full px-3.5 py-2.5 pr-10 text-sm bg-slate-50 border border-slate-300 rounded-xl focus:outline-none">
+        <button type="button" data-toggle-pass="peaOldPasswordInput" aria-label="แสดงหรือซ่อนรหัสผ่านเดิม" class="absolute right-2.5 top-1/2 -translate-y-1/2 text-slate-400 hover:text-slate-700 text-sm px-1">👁️</button>
+      </div>
+    </div>
+    <div>
+      <label for="peaNewPasswordInput" class="block text-xs font-bold text-slate-700 mb-1">รหัสผ่านใหม่ (อย่างน้อย 6 ตัวอักษร และไม่ซ้ำรหัสเดิม)</label>
+      <div class="relative">
+        <input type="password" id="peaNewPasswordInput" autocomplete="new-password" placeholder="ตั้งรหัสผ่านใหม่ที่ปลอดภัย" class="w-full px-3.5 py-2.5 pr-10 text-sm bg-slate-50 border border-slate-300 rounded-xl focus:outline-none">
+        <button type="button" data-toggle-pass="peaNewPasswordInput" aria-label="แสดงหรือซ่อนรหัสผ่านใหม่" class="absolute right-2.5 top-1/2 -translate-y-1/2 text-slate-400 hover:text-slate-700 text-sm px-1">👁️</button>
+      </div>
+      <div class="mt-1.5 space-y-1">
+        <div class="h-1.5 w-full bg-slate-200 rounded-full overflow-hidden">
+          <div id="peaPassStrengthBar" class="h-full bg-slate-400 transition-all duration-200" style="width: 0%;"></div>
+        </div>
+        <div id="peaPassStrengthLabel" class="text-[11px] font-semibold text-slate-500">ความแข็งแรงรหัสผ่าน: ยังไม่ระบุ</div>
+      </div>
+    </div>
+    <div>
+      <label for="peaConfirmPasswordInput" class="block text-xs font-bold text-slate-700 mb-1">ยืนยันรหัสผ่านใหม่อีกครั้ง</label>
+      <div class="relative">
+        <input type="password" id="peaConfirmPasswordInput" autocomplete="new-password" placeholder="กรอกรหัสผ่านใหม่อีกครั้งให้ตรงกัน" class="w-full px-3.5 py-2.5 pr-10 text-sm bg-slate-50 border border-slate-300 rounded-xl focus:outline-none">
+        <button type="button" data-toggle-pass="peaConfirmPasswordInput" aria-label="แสดงหรือซ่อนช่องยืนยันรหัสผ่านใหม่" class="absolute right-2.5 top-1/2 -translate-y-1/2 text-slate-400 hover:text-slate-700 text-sm px-1">👁️</button>
+      </div>
+    </div>
+    <div id="peaChangePassStatusMsg" class="hidden text-xs font-semibold rounded-xl px-3.5 py-2.5"></div>
+    <div class="flex items-center justify-end gap-2 pt-2 border-t border-slate-200">
+      <button type="button" id="peaChangePassCancelBtn" class="text-xs font-bold text-slate-600 bg-slate-100 hover:bg-slate-200 px-4 py-2.5 rounded-xl transition">ยกเลิก</button>
+      <button type="submit" id="peaChangePassSubmitBtn" class="text-xs font-bold text-white bg-indigo-600 hover:bg-indigo-700 px-4 py-2.5 rounded-xl shadow transition">🔐 บันทึกรหัสผ่านใหม่</button>
+    </div>
+  </form>
+</div>`;
+document.body.appendChild(modal);
+modal.querySelector('#peaChangePassCloseTopBtn').onclick = closePeaChangePasswordModal;
+modal.querySelector('#peaChangePassCancelBtn').onclick = closePeaChangePasswordModal;
+modal.addEventListener('click',(ev)=>{if(ev.target === modal)closePeaChangePasswordModal();});
+modal.querySelectorAll('[data-toggle-pass]').forEach(btn =>{
+btn.addEventListener('click',()=>{
+const targetId = btn.getAttribute('data-toggle-pass');
+const inp = modal.querySelector('#' + targetId);
+if(!inp)return;
+inp.type = inp.type === 'password'?'text':'password';
+btn.textContent = inp.type === 'password'?'👁️':'🙈';
+});
+});
+const setPassStatus =(msg,tone)=>{
+const box = modal.querySelector('#peaChangePassStatusMsg');
+if(!msg){box.classList.add('hidden');box.textContent = '';return;}
+box.classList.remove('hidden');
+box.className = tone === 'ok'
+?'text-xs font-semibold rounded-xl px-3.5 py-2.5 bg-emerald-50 text-emerald-800 border border-emerald-200'
+:(tone === 'warn'
+?'text-xs font-semibold rounded-xl px-3.5 py-2.5 bg-amber-50 text-amber-800 border border-amber-200'
+:'text-xs font-semibold rounded-xl px-3.5 py-2.5 bg-rose-50 text-rose-700 border border-rose-200');
+box.textContent = msg;
+};
+const refreshStrengthUI =()=>{
+const curU = rawStorageGet('elec_app_current_user')|| '';
+const val = modal.querySelector('#peaNewPasswordInput').value;
+const st = evaluatePasswordStrength(val,curU);
+const bar = modal.querySelector('#peaPassStrengthBar');
+const lbl = modal.querySelector('#peaPassStrengthLabel');
+bar.style.width = `${st.barWidthPct}%`;
+bar.className = 'h-full transition-all duration-200 ' +(
+st.tone === 'strong'?'bg-emerald-500'
+:(st.tone === 'good'?'bg-teal-500'
+:(st.tone === 'fair'?'bg-amber-500'
+:(st.tone === 'weak'?'bg-rose-500':'bg-slate-400')))
+);
+lbl.textContent = `ความแข็งแรงรหัสผ่าน: ${st.label}`;
+};
+modal.querySelector('#peaNewPasswordInput').addEventListener('input',refreshStrengthUI);
+modal.querySelector('#peaChangePasswordForm').addEventListener('submit',async(ev)=>{
+ev.preventDefault();
+const oldVal = modal.querySelector('#peaOldPasswordInput').value;
+const newVal = modal.querySelector('#peaNewPasswordInput').value;
+const cfmVal = modal.querySelector('#peaConfirmPasswordInput').value;
+const submitBtn = modal.querySelector('#peaChangePassSubmitBtn');
+const origLabel = submitBtn.textContent;
+submitBtn.disabled = true;
+submitBtn.textContent = '⏳ กำลังตรวจสอบรหัสเดิม...';
+setPassStatus('⏳ กำลังยืนยันรหัสผ่านเดิมและเข้ารหัสรหัสผ่านใหม่กับเซิร์ฟเวอร์...','warn');
+try{
+const res = await changeOwnPasswordOnServer(oldVal,newVal,cfmVal);
+if(res?.status === 'ok' && res?.passwordChanged){
+setPassStatus(res.message || '🟢 เปลี่ยนรหัสผ่านสำเร็จ','ok');
+showToast('🟢 เปลี่ยนรหัสผ่านสำเร็จเรียบร้อยแล้ว');
+setTimeout(()=> closePeaChangePasswordModal(),850);
+}else{
+setPassStatus(res?.message || '❌ ไม่สามารถเปลี่ยนรหัสผ่านได้','err');
+}
+}finally{
+submitBtn.disabled = false;
+submitBtn.textContent = origLabel;
+}
+});
+}
+const curU = normalizeUsernameFormat(rawStorageGet('elec_app_current_user')|| '');
+const curR =(rawStorageGet('elec_app_current_role')|| 'user').split('::')[0].trim();
+const curG = normalizePeaGroupName(getCurrentUserGroup()|| '');
+const roleLabel = curR === 'admin'?'👑 แอดมิน':(curR === 'tech'?'🛠️ ช่างหน้างาน':'👷 ผู้ใช้งาน');
+const badgeEl = modal.querySelector('#peaChangePassAccountBadge');
+badgeEl.innerHTML = `<span class="truncate">${escapeHtmlStr(roleLabel)}: ${escapeHtmlStr(formatTechDisplayName(curU)|| curU)}</span>${curR !== 'admin' && curG?`<span class="shrink-0 text-[10px] bg-white border border-indigo-200 text-indigo-700 px-2 py-0.5 rounded-md">🏢 ${escapeHtmlStr(curG)}</span>`:''}`;
+['peaOldPasswordInput','peaNewPasswordInput','peaConfirmPasswordInput'].forEach(id =>{
+const inp = modal.querySelector('#' + id);
+if(inp){inp.value = '';inp.type = 'password';}
+});
+modal.querySelectorAll('[data-toggle-pass]').forEach(btn =>{btn.textContent = '👁️';});
+modal.querySelector('#peaPassStrengthBar').style.width = '0%';
+modal.querySelector('#peaPassStrengthLabel').textContent = 'ความแข็งแรงรหัสผ่าน: ยังไม่ระบุ';
+const lockSt = getAuthLockoutState('chpw');
+const statusBox = modal.querySelector('#peaChangePassStatusMsg');
+if(lockSt.locked && lockSt.waitSec > 0){
+statusBox.className = 'text-xs font-semibold rounded-xl px-3.5 py-2.5 bg-rose-50 text-rose-700 border border-rose-200';
+statusBox.textContent = `🛡️ ระบบล็อกการเปลี่ยนรหัสชั่วคราว กรุณารอ ${lockSt.waitSec} วินาที`;
+statusBox.classList.remove('hidden');
+}else{
+statusBox.classList.add('hidden');
+statusBox.textContent = '';
+}
+modal.classList.remove('hidden');
+setTimeout(()=>{try{modal.querySelector('#peaOldPasswordInput')?.focus();}catch(_e){}},40);
+return true;
 }
 function updateUserOnlineHeartbeat(currentPageLabel = '💻 หน้าหลัก',coordsObj = null,gpsEnabled = false){
 if(rawStorageGet('elec_app_logged_in')!== 'true')return;
@@ -5259,7 +5982,11 @@ fetchWithTimeout,escapeHtml:escapeHtmlStr,resolveCloudUrlForGroup:getApiUrlForGr
 unlockCloudWrite,isCloudWriteUnlocked,enqueueCloudWrite:enqueueSharedCloudWrite,
 forceCloudRead,invalidateSheetCaches,onRealtimeChange,notifyStorageUpdated,
 createTrailingAsyncQueue,enterSimSandbox,exitSimSandbox,
-verifyLoginOnServer,verifyPasswordOnServer,updateUserOnlineHeartbeat,getAccountsOnlineStatusList,
+verifyLoginOnServer,verifyPasswordOnServer,changeOwnPasswordOnServer,validateNewPasswordPolicy,evaluatePasswordStrength,
+openPeaChangePasswordModal,closePeaChangePasswordModal,
+sealCurrentClientSession,clearClientSessionSeal,verifyClientSessionIntegrity,
+getAuthLockoutState,recordAuthAttemptFailure,clearAuthAttemptFailures,hasDangerousProtoKeys,
+updateUserOnlineHeartbeat,getAccountsOnlineStatusList,
 cleanReopenedAndCancelledJobsInStorage,runWithGroupViewFilter,getStorageUsageStats,cleanTemporaryCacheSafe,
 ensureXlsxLoaded:ensureXlsxLibraryLoaded,downloadCsvFallback,sanitizeCsvFormulaText,escapeCsvCellSafe,
 calcHaversineKm,deepParseCoords,resolveGoogleShortLinkUniversal,
@@ -5267,7 +5994,8 @@ getMqttSecurityStatus,mqttBus:sharedMqttMux,reconnectMqttWithLatestConfig,pushAd
 isJobCompletedShared,capJobsListPreservePending,getBranchJobResetMeta,
 getEffectiveResetCutoffForType,mergeJobResetMetaRecord,
 applyJobResetMetaToLocalStorage,resetCompletedJobsOnServer,
-getMasterCloudApiUrl,setCustomMasterCloudApiUrl,normalizeGasExecUrl,getCandidateLoginApiUrls,openPeaLoginApiConfigModal,
+getMasterCloudApiUrl,setCustomMasterCloudApiUrl,normalizeGasExecUrl,getCandidateLoginApiUrls,
+openPeaLoginApiConfigModal,closePeaLoginApiConfigModal,refreshLoginApiBadgeIndicators,
 getActiveCloudApiUrl,getWorkerUrlForGroupFromCache,getApiUrlForGroup,updateGroupNodesCache,readCachedGroupNodesMap,
 normalizePeaGroupName,stripPeaGroupSuffix,formatTechDisplayName,getUserGroupName,
 getCurrentUserGroup,isCurrentUserAdmin,isViewerRole,canCurrentUserEditScada,
@@ -5278,7 +6006,10 @@ openPublicMqttPayload:openPublicMqttPayloadInternal
 };
 Object.assign(window,{
 CLOUD_USER_API_URL,MAX_JOBS_PER_TYPE,fetchWithTimeout,
-getActiveCloudApiUrl,getMasterCloudApiUrl,setCustomMasterCloudApiUrl,normalizeGasExecUrl,getCandidateLoginApiUrls,openPeaLoginApiConfigModal,
+getActiveCloudApiUrl,getMasterCloudApiUrl,setCustomMasterCloudApiUrl,normalizeGasExecUrl,getCandidateLoginApiUrls,
+openPeaLoginApiConfigModal,closePeaLoginApiConfigModal,refreshLoginApiBadgeIndicators,
+changeOwnPasswordOnServer,validateNewPasswordPolicy,evaluatePasswordStrength,
+openPeaChangePasswordModal,closePeaChangePasswordModal,
 getApiUrlForGroup,updateGroupNodesCache,
 normalizePeaGroupName,stripPeaGroupSuffix,
 getUserGroupName,getUserBaseId,normalizeUsernameFormat,isUsernameMatchingAccount,
@@ -5298,8 +6029,12 @@ if(!isPlaceholderDefaultGasUrl(CLOUD_USER_API_URL)){
 rememberWorkingMasterCloudApiUrl(CLOUD_USER_API_URL);
 }
 if(typeof document !== 'undefined'){
-if(document.readyState === 'loading')document.addEventListener('DOMContentLoaded',refreshLoginApiBadgeIndicators);
-else setTimeout(refreshLoginApiBadgeIndicators,0);
+const initSecUi =()=>{
+refreshLoginApiBadgeIndicators();
+syncLoginSecurityLockoutBanner();
+};
+if(document.readyState === 'loading')document.addEventListener('DOMContentLoaded',initSecUi);
+else setTimeout(initSecUi,0);
 }
 refreshRamDelPinsIndex();
 refreshRamPinsIndex();
@@ -5517,6 +6252,8 @@ meterLinkModal:'closeMeterLinkModal',
 backupModal:'closeBackupModal',
 caModal:'closeCaModal',
 scadaCadImportModal:'closeScadaCadImportModal',
+peaLoginApiConfigModal:'closePeaLoginApiConfigModal',
+peaChangePasswordModal:'closePeaChangePasswordModal',
 peaGlobalOmniboxModal:'closePeaGlobalOmnibox'
 };
 function isElementActuallyVisible(el){

@@ -41,7 +41,7 @@ const REQUIRED_CROSS_FILE_SYMBOLS =[
 ];
 const REQUIRED_CODE_ACTIONS =[
 'getUsers','getJob','getPublicOutages','verifyPushReady',
-'verifyLogin','verifyUserPassword','saveUsers','saveGroupNodes',
+'verifyLogin','verifyUserPassword','changeOwnPassword','saveUsers','saveGroupNodes',
 'patchDelta','saveJobs','resetCompletedJobs',
 'resolveShortUrl','saveMeterState',
 'listTxLoads','saveTxLoad','deleteTxLoad','uploadTxPdf','deleteTxPdf',

@@ -137,7 +137,7 @@
         #customTambonEditModal, #customUserEditModal { z-index: 1300 !important; }
         #peaGasStudioModal { z-index: 1320 !important; }
         #peaGasConfirmModal { z-index: 1360 !important; }
-        #peaLoginApiConfigModal { z-index: 1475 !important; }
+        #peaLoginApiConfigModal, #peaChangePasswordModal { z-index: 1475 !important; }
         #customAlertModal, #customConfirmModal, #customPromptModal { z-index: 1480 !important; }
         #toast { z-index: 1500 !important; }
         #peaBootSplash { z-index: 1600 !important; }
@@ -310,13 +310,10 @@
                 <div class="space-y-3">
                     <input type="text" id="loginUsername" placeholder="ชื่อผู้ใช้งาน หรือ รหัสพนักงาน" class="w-full px-3.5 py-2.5 text-sm bg-slate-50 border border-slate-300 rounded-xl focus:outline-none" onkeydown="if(event.key==='Enter' && !event.isComposing){ event.preventDefault(); document.getElementById('loginPassword').focus(); }">
                     <input type="password" id="loginPassword" placeholder="รหัสผ่านเข้าใช้งาน" class="w-full px-3.5 py-2.5 text-sm bg-slate-50 border border-slate-300 rounded-xl focus:outline-none" onkeydown="if(event.key==='Enter' && !event.isComposing){ event.preventDefault(); handleLogin(); }">
+                    <div id="mainLoginSecLockoutBox" role="alert" class="hidden text-xs font-bold text-rose-700 bg-rose-50 border border-rose-200 rounded-xl px-3 py-2"></div>
                     <button type="button" onclick="handleLogin()" class="w-full bg-[#9b4dca] hover:bg-[#833ab4] text-white font-semibold py-2.5 rounded-xl shadow-md transition duration-200 text-sm">เข้าสู่ระบบ</button>
                 </div>
-                <div class="pt-3 border-t border-slate-200 text-[11px] text-slate-500 space-y-2">
-                    <div class="flex items-center justify-between gap-2 flex-wrap">
-                        <button type="button" id="mainLoginApiConfigBtn" onclick="if(typeof openPeaLoginApiConfigModal==='function') openPeaLoginApiConfigModal()" class="inline-flex items-center gap-1.5 text-[11px] font-bold text-[#833ab4] hover:text-[#6b21a8] bg-purple-50 hover:bg-purple-100 border border-purple-200 px-2.5 py-1.5 rounded-xl transition">🔗 <span>ตั้งค่าลิงก์ Web App (/exec)</span></button>
-                        <span data-pea-login-api-badge class="text-[10px] font-bold px-2 py-0.5 rounded-md bg-slate-100 text-slate-600 border border-slate-300">⚙️ ค่าเริ่มต้น</span>
-                    </div>
+                <div class="pt-3 border-t border-slate-200 text-[11px] text-slate-500 space-y-1.5">
                     <div class="font-semibold text-slate-600">เข้าสู่ระบบ Admin / ผู้ใช้งานทั่วไป</div>
                     <div>พบปัญหาติดต่อผู้ดูแลระบบ</div>
                     <div>Developed by SamSrikacha</div>
@@ -416,6 +413,7 @@
                     <div id="mainHeaderActionBtns" class="flex items-center gap-1.5 shrink-0 flex-wrap w-full justify-start sm:justify-end">
                         <button type="button" id="adminUserManageBtn" onclick="openUserManageModal()" class="hidden bg-amber-500/90 hover:bg-amber-600 text-white px-2.5 py-1.5 rounded-xl text-xs transition shadow-sm items-center gap-1 font-semibold">👤 <span>ผู้ใช้</span></button>
                         <button type="button" id="adminGasSyncBtn" onclick="if(typeof openAppsScriptStudioModal==='function') openAppsScriptStudioModal()" aria-label="จัดการและตรวจสอบโค้ด Google Apps Script" class="hidden bg-violet-600/95 hover:bg-violet-500 text-white px-2.5 py-1.5 rounded-xl text-xs transition shadow-sm items-center gap-1 font-semibold border border-violet-300/45">🔧 <span>Apps Script</span></button>
+                        <button type="button" id="adminLoginApiConfigBtn" data-pea-admin-only-api-wrap onclick="if(typeof openPeaLoginApiConfigModal==='function') openPeaLoginApiConfigModal()" aria-label="ตั้งค่าลิงก์ Web App (/exec) สำหรับแอดมิน" class="hidden bg-purple-600/95 hover:bg-purple-500 text-white px-2.5 py-1.5 rounded-xl text-xs transition shadow-sm items-center gap-1 font-semibold border border-purple-300/45 whitespace-nowrap">🔗 <span>ลิงก์ /exec</span><span data-pea-login-api-badge class="hidden text-[10px] font-bold px-1.5 py-0.5 rounded-md"></span></button>
                         <button type="button" id="mainGlobalSearchBtn" onclick="if(typeof window.openPeaGlobalOmnibox==='function') window.openPeaGlobalOmnibox('all')" aria-label="ค้นหารวมทุกหมวด (Ctrl+K)" title="ค้นหารวมใบงาน หม้อแปลง สวิตช์ SCADA แผน PM และพิกัด (Ctrl+K)" class="bg-slate-900/55 hover:bg-slate-900/80 text-white px-2.5 py-1.5 rounded-xl text-xs transition shadow-sm flex items-center gap-1 font-semibold border border-white/25 whitespace-nowrap">🔍 <span>ค้นหารวม</span></button>
                         <a href="page2.html" class="bg-teal-500/90 hover:bg-teal-600 text-white px-2.5 py-1.5 rounded-xl text-xs transition shadow-sm flex items-center gap-1 font-semibold">🛠️ <span>หน้าช่าง</span></a>
                         <a href="tx-load-form.html" class="bg-emerald-500/90 hover:bg-emerald-600 text-white px-2.5 py-1.5 rounded-xl text-xs transition shadow-sm flex items-center gap-1 font-semibold">📊 <span>วัดโหลด</span></a>
@@ -423,6 +421,7 @@
                         <button type="button" id="pmMainHeaderBtn" onclick="if(typeof openPmCalendarModal==='function') openPmCalendarModal()" class="bg-indigo-500/95 hover:bg-indigo-600 text-white px-2.5 py-1.5 rounded-xl text-xs transition shadow-sm flex items-center gap-1 font-semibold border border-indigo-300/50">📅 <span>ปฏิทินแผน PM</span><span id="pmMainAlertCountBadge" class="hidden bg-rose-500 text-white text-[10px] font-extrabold px-1.5 rounded-full">0</span></button>
                         <button type="button" id="mainHeaderPushPermBtn" onclick="if(typeof window.requestPmBrowserNotificationPermission==='function') window.requestPmBrowserNotificationPermission(); else if(typeof window.requestPmPushPermission==='function') window.requestPmPushPermission();" aria-label="เปิดรับแจ้งเตือนบนมือถือแม้ปิดแอป" class="bg-amber-500/95 hover:bg-amber-600 text-white px-2.5 py-1.5 rounded-xl text-xs transition shadow-sm flex items-center gap-1 font-semibold border border-amber-200/50 whitespace-nowrap">📲 <span>แจ้งเตือนปิดแอป</span></button>
                         <button type="button" onclick="openBackupModal()" class="bg-white/20 hover:bg-white/30 text-white px-2.5 py-1.5 rounded-xl text-xs transition shadow-sm flex items-center gap-1 font-semibold">💾 <span>สำรอง</span></button>
+                        <button type="button" id="mainChangePasswordBtn" onclick="if(typeof openPeaChangePasswordModal==='function') openPeaChangePasswordModal()" class="bg-violet-500/90 hover:bg-violet-600 text-white px-2.5 py-1.5 rounded-xl text-xs transition shadow-sm flex items-center gap-1 font-semibold border border-violet-200/45 whitespace-nowrap">🔑 <span>เปลี่ยนรหัส</span></button>
                         <button type="button" onclick="handleLogout()" class="bg-rose-500/90 hover:bg-rose-600 text-white px-2.5 py-1.5 rounded-xl text-xs transition shadow-sm flex items-center gap-1 font-semibold">🚪 <span>ออก</span></button>
                     </div>
                 </div>
@@ -981,9 +980,9 @@
     <script async src="https://cdn.jsdelivr.net/npm/sortablejs@1.15.6/Sortable.min.js" onload="if(window.__peaInitSortable)window.__peaInitSortable();" onerror="var s=document.createElement('script');s.async=true;s.src='https://unpkg.com/sortablejs@1.15.6/Sortable.min.js';s.onload=function(){if(window.__peaInitSortable)window.__peaInitSortable();};document.head.appendChild(s);"></script>
     <script src="pea-config.js?v=323"></script>
     <script src="pea-idb-store.js?v=323"></script>
-    <script src="shared-core.js?v=336"></script>
-    <script src="main-app.js?v=336"></script>
-    <script src="pea-lazy-modules.js?v=336"></script>
+    <script src="shared-core.js?v=337"></script>
+    <script src="main-app.js?v=337"></script>
+    <script src="pea-lazy-modules.js?v=337"></script>
     <script src="pm-push.js?v=323"></script>
     <script defer src="pea-v282-enhancements.js?v=323"></script>
     <script defer src="pea-live-voice-loader.js?v=323"></script>
@@ -1080,7 +1079,7 @@
                         if (!hadSwController || isSwReloading) return;
                         const tag = (document.activeElement && document.activeElement.tagName) || '';
                         const hasOpenModalOrDock = Boolean(document.querySelector(
-                            '#peaLoginApiConfigModal:not(.hidden), #peaGpsMapPickerModal:not(.hidden), #peaGlobalOmniboxModal:not(.hidden), #leftBrowserDock:not(.hidden), #stationModal:not(.hidden), #issueModal:not(.hidden), #tambonModal:not(.hidden), #apiKeyModal:not(.hidden), #meterLinkModal:not(.hidden), #backupModal:not(.hidden), #caModal:not(.hidden), #stripWordsModal:not(.hidden), #scadaCadImportModal:not(.hidden), #userManageModal:not(.hidden), #onlineUsersModal:not(.hidden), #pmCalendarModal:not(.hidden), #pmPlanFormModal:not(.hidden), #pmSimReturnFloatingBar:not(.hidden), #pmFallbackPromptModal:not(.hidden), #pmAlertPopupModal:not(.hidden), #pmPublicAnnounceModal:not(.hidden), #pmLiveRadarStatusModal:not(.hidden), #pmLineSummaryModal:not(.hidden), #pmLineShareReadyModal:not(.hidden), #pmAiKeyConfigModal:not(.hidden), #pmPhotoLightboxModal:not(.hidden), #peaLivePublicRadarModal:not(.hidden), #peaVoiceSubToolModal:not(.hidden), #peaVoiceExpandedCard:not(.hidden), #peaVoiceMiniStopBtn:not(.hidden), #peaVoiceScreenSharePreviewWrap:not(.hidden), #peaGroupCallModal:not(.hidden), #peaGroupCallFloatingBar:not(.hidden), #peaGroupCallRingBanner:not(.hidden), #peaGridSafetyModal:not(.hidden), #peaCriticalImpactAlertModal:not(.hidden), #peaSafetyMapPickBanner, #peaKytModal:not(.hidden), #peaDutyRosterModal:not(.hidden), #peaGasStudioModal:not(.hidden), #peaGasConfirmModal:not(.hidden), #peaScadaEngAuditModal:not(.hidden), #peaLinePatrolModal:not(.hidden), #peaShiftHandoverModal:not(.hidden), #peaPatrolMapPickBanner, #peaIrConfirmModal:not(.hidden), #peaIrLightboxModal:not(.hidden), #peaIrInstantShareModal:not(.hidden)'
+                            '#peaLoginApiConfigModal:not(.hidden), #peaChangePasswordModal:not(.hidden), #peaGpsMapPickerModal:not(.hidden), #peaGlobalOmniboxModal:not(.hidden), #leftBrowserDock:not(.hidden), #stationModal:not(.hidden), #issueModal:not(.hidden), #tambonModal:not(.hidden), #apiKeyModal:not(.hidden), #meterLinkModal:not(.hidden), #backupModal:not(.hidden), #caModal:not(.hidden), #stripWordsModal:not(.hidden), #scadaCadImportModal:not(.hidden), #userManageModal:not(.hidden), #onlineUsersModal:not(.hidden), #pmCalendarModal:not(.hidden), #pmPlanFormModal:not(.hidden), #pmSimReturnFloatingBar:not(.hidden), #pmFallbackPromptModal:not(.hidden), #pmAlertPopupModal:not(.hidden), #pmPublicAnnounceModal:not(.hidden), #pmLiveRadarStatusModal:not(.hidden), #pmLineSummaryModal:not(.hidden), #pmLineShareReadyModal:not(.hidden), #pmAiKeyConfigModal:not(.hidden), #pmPhotoLightboxModal:not(.hidden), #peaLivePublicRadarModal:not(.hidden), #peaVoiceSubToolModal:not(.hidden), #peaVoiceExpandedCard:not(.hidden), #peaVoiceMiniStopBtn:not(.hidden), #peaVoiceScreenSharePreviewWrap:not(.hidden), #peaGroupCallModal:not(.hidden), #peaGroupCallFloatingBar:not(.hidden), #peaGroupCallRingBanner:not(.hidden), #peaGridSafetyModal:not(.hidden), #peaCriticalImpactAlertModal:not(.hidden), #peaSafetyMapPickBanner, #peaKytModal:not(.hidden), #peaDutyRosterModal:not(.hidden), #peaGasStudioModal:not(.hidden), #peaGasConfirmModal:not(.hidden), #peaScadaEngAuditModal:not(.hidden), #peaLinePatrolModal:not(.hidden), #peaShiftHandoverModal:not(.hidden), #peaPatrolMapPickBanner, #peaIrConfirmModal:not(.hidden), #peaIrLightboxModal:not(.hidden), #peaIrInstantShareModal:not(.hidden)'
                         )) || Boolean(window.__peaGroupCallState && (window.__peaGroupCallState.isOnline || window.__peaGroupCallState.inCall || window.__peaGroupCallState.isJoiningCall || window.__peaGroupCallState.isRinging));
                         const hasUnsavedFormDraft = [
                             'currA', 'currB', 'currC', 'currG', 'tab1QuickFaultAmpInput', 'tab1QuickFaultKmInput',
