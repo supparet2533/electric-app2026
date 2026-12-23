@@ -891,6 +891,21 @@ return false;
 }
 async function saveUserAccounts(){
 if(!isCurrentUserAdmin())return false;
+const payloadUsers = userAccountsList.map(u =>{
+const rawPwd = String(u.password || '').trim();
+const outboundPwd =(!rawPwd || /^sha256:[0-9a-f]{64}$/i.test(rawPwd))?'UNCHANGED':rawPwd;
+return{
+username:normalizeUsernameFormat(u.username),
+password:outboundPwd,
+role:`${u.role || 'user'}::${u.sessionToken || ''}::${(u.displayName || '').replace(/::/g,' ').trim()}`
+};
+});
+userAccountsList = userAccountsList.map(u =>({
+...u,
+password:typeof Core.hashAccountPasswordIfPlainSync === 'function'
+?Core.hashAccountPasswordIfPlainSync(String(u.password || '').trim())
+:String(u.password || '').trim()
+}));
 localStorage.setItem('elec_user_accounts',JSON.stringify(userAccountsList));
 if(typeof performAutoBackupSnapshot === 'function')performAutoBackupSnapshot();
 isSavingUsersToCloud = true;
@@ -899,11 +914,6 @@ const statusEl = document.getElementById('cloudSyncStatusText');
 if(statusEl)statusEl.textContent = '⏳ กำลังบันทึกบัญชีลง Master Node และซิงค์ชีต กฟส. อัตโนมัติ...';
 try{
 Core.unlockCloudWrite(20000);
-const payloadUsers = userAccountsList.map(u =>({
-username:normalizeUsernameFormat(u.username),
-password:String(u.password || '').trim()|| 'UNCHANGED',
-role:`${u.role || 'user'}::${u.sessionToken || ''}::${(u.displayName || '').replace(/::/g,' ').trim()}`
-}));
 const routingMeta = window.PeaNodeBalancer?.buildSaveUsersRoutingPayload?.()||{};
 const masterUrl = typeof window.getMasterCloudApiUrl === 'function'?window.getMasterCloudApiUrl():getActiveCloudApiUrl(true);
 const res = await mainFetchWithTimeout(masterUrl,{

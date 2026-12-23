@@ -137,6 +137,7 @@
         #customTambonEditModal, #customUserEditModal { z-index: 1300 !important; }
         #peaGasStudioModal { z-index: 1320 !important; }
         #peaGasConfirmModal { z-index: 1360 !important; }
+        #peaLoginApiConfigModal { z-index: 1475 !important; }
         #customAlertModal, #customConfirmModal, #customPromptModal { z-index: 1480 !important; }
         #toast { z-index: 1500 !important; }
         #peaBootSplash { z-index: 1600 !important; }
@@ -311,7 +312,11 @@
                     <input type="password" id="loginPassword" placeholder="รหัสผ่านเข้าใช้งาน" class="w-full px-3.5 py-2.5 text-sm bg-slate-50 border border-slate-300 rounded-xl focus:outline-none" onkeydown="if(event.key==='Enter' && !event.isComposing){ event.preventDefault(); handleLogin(); }">
                     <button type="button" onclick="handleLogin()" class="w-full bg-[#9b4dca] hover:bg-[#833ab4] text-white font-semibold py-2.5 rounded-xl shadow-md transition duration-200 text-sm">เข้าสู่ระบบ</button>
                 </div>
-                <div class="pt-3 border-t border-slate-200 text-[11px] text-slate-500 space-y-1.5">
+                <div class="pt-3 border-t border-slate-200 text-[11px] text-slate-500 space-y-2">
+                    <div class="flex items-center justify-between gap-2 flex-wrap">
+                        <button type="button" id="mainLoginApiConfigBtn" onclick="if(typeof openPeaLoginApiConfigModal==='function') openPeaLoginApiConfigModal()" class="inline-flex items-center gap-1.5 text-[11px] font-bold text-[#833ab4] hover:text-[#6b21a8] bg-purple-50 hover:bg-purple-100 border border-purple-200 px-2.5 py-1.5 rounded-xl transition">🔗 <span>ตั้งค่าลิงก์ Web App (/exec)</span></button>
+                        <span data-pea-login-api-badge class="text-[10px] font-bold px-2 py-0.5 rounded-md bg-slate-100 text-slate-600 border border-slate-300">⚙️ ค่าเริ่มต้น</span>
+                    </div>
                     <div class="font-semibold text-slate-600">เข้าสู่ระบบ Admin / ผู้ใช้งานทั่วไป</div>
                     <div>พบปัญหาติดต่อผู้ดูแลระบบ</div>
                     <div>Developed by SamSrikacha</div>
@@ -976,9 +981,9 @@
     <script async src="https://cdn.jsdelivr.net/npm/sortablejs@1.15.6/Sortable.min.js" onload="if(window.__peaInitSortable)window.__peaInitSortable();" onerror="var s=document.createElement('script');s.async=true;s.src='https://unpkg.com/sortablejs@1.15.6/Sortable.min.js';s.onload=function(){if(window.__peaInitSortable)window.__peaInitSortable();};document.head.appendChild(s);"></script>
     <script src="pea-config.js?v=323"></script>
     <script src="pea-idb-store.js?v=323"></script>
-    <script src="shared-core.js?v=323"></script>
-    <script src="main-app.js?v=329"></script>
-    <script src="pea-lazy-modules.js?v=335"></script>
+    <script src="shared-core.js?v=336"></script>
+    <script src="main-app.js?v=336"></script>
+    <script src="pea-lazy-modules.js?v=336"></script>
     <script src="pm-push.js?v=323"></script>
     <script defer src="pea-v282-enhancements.js?v=323"></script>
     <script defer src="pea-live-voice-loader.js?v=323"></script>
@@ -1075,7 +1080,7 @@
                         if (!hadSwController || isSwReloading) return;
                         const tag = (document.activeElement && document.activeElement.tagName) || '';
                         const hasOpenModalOrDock = Boolean(document.querySelector(
-                            '#peaGpsMapPickerModal:not(.hidden), #peaGlobalOmniboxModal:not(.hidden), #leftBrowserDock:not(.hidden), #stationModal:not(.hidden), #issueModal:not(.hidden), #tambonModal:not(.hidden), #apiKeyModal:not(.hidden), #meterLinkModal:not(.hidden), #backupModal:not(.hidden), #caModal:not(.hidden), #stripWordsModal:not(.hidden), #scadaCadImportModal:not(.hidden), #userManageModal:not(.hidden), #onlineUsersModal:not(.hidden), #pmCalendarModal:not(.hidden), #pmPlanFormModal:not(.hidden), #pmSimReturnFloatingBar:not(.hidden), #pmFallbackPromptModal:not(.hidden), #pmAlertPopupModal:not(.hidden), #pmPublicAnnounceModal:not(.hidden), #pmLiveRadarStatusModal:not(.hidden), #pmLineSummaryModal:not(.hidden), #pmLineShareReadyModal:not(.hidden), #pmAiKeyConfigModal:not(.hidden), #pmPhotoLightboxModal:not(.hidden), #peaLivePublicRadarModal:not(.hidden), #peaVoiceSubToolModal:not(.hidden), #peaVoiceExpandedCard:not(.hidden), #peaVoiceMiniStopBtn:not(.hidden), #peaVoiceScreenSharePreviewWrap:not(.hidden), #peaGroupCallModal:not(.hidden), #peaGroupCallFloatingBar:not(.hidden), #peaGroupCallRingBanner:not(.hidden), #peaGridSafetyModal:not(.hidden), #peaCriticalImpactAlertModal:not(.hidden), #peaSafetyMapPickBanner, #peaKytModal:not(.hidden), #peaDutyRosterModal:not(.hidden), #peaGasStudioModal:not(.hidden), #peaGasConfirmModal:not(.hidden), #peaScadaEngAuditModal:not(.hidden), #peaLinePatrolModal:not(.hidden), #peaShiftHandoverModal:not(.hidden), #peaPatrolMapPickBanner, #peaIrConfirmModal:not(.hidden), #peaIrLightboxModal:not(.hidden), #peaIrInstantShareModal:not(.hidden)'
+                            '#peaLoginApiConfigModal:not(.hidden), #peaGpsMapPickerModal:not(.hidden), #peaGlobalOmniboxModal:not(.hidden), #leftBrowserDock:not(.hidden), #stationModal:not(.hidden), #issueModal:not(.hidden), #tambonModal:not(.hidden), #apiKeyModal:not(.hidden), #meterLinkModal:not(.hidden), #backupModal:not(.hidden), #caModal:not(.hidden), #stripWordsModal:not(.hidden), #scadaCadImportModal:not(.hidden), #userManageModal:not(.hidden), #onlineUsersModal:not(.hidden), #pmCalendarModal:not(.hidden), #pmPlanFormModal:not(.hidden), #pmSimReturnFloatingBar:not(.hidden), #pmFallbackPromptModal:not(.hidden), #pmAlertPopupModal:not(.hidden), #pmPublicAnnounceModal:not(.hidden), #pmLiveRadarStatusModal:not(.hidden), #pmLineSummaryModal:not(.hidden), #pmLineShareReadyModal:not(.hidden), #pmAiKeyConfigModal:not(.hidden), #pmPhotoLightboxModal:not(.hidden), #peaLivePublicRadarModal:not(.hidden), #peaVoiceSubToolModal:not(.hidden), #peaVoiceExpandedCard:not(.hidden), #peaVoiceMiniStopBtn:not(.hidden), #peaVoiceScreenSharePreviewWrap:not(.hidden), #peaGroupCallModal:not(.hidden), #peaGroupCallFloatingBar:not(.hidden), #peaGroupCallRingBanner:not(.hidden), #peaGridSafetyModal:not(.hidden), #peaCriticalImpactAlertModal:not(.hidden), #peaSafetyMapPickBanner, #peaKytModal:not(.hidden), #peaDutyRosterModal:not(.hidden), #peaGasStudioModal:not(.hidden), #peaGasConfirmModal:not(.hidden), #peaScadaEngAuditModal:not(.hidden), #peaLinePatrolModal:not(.hidden), #peaShiftHandoverModal:not(.hidden), #peaPatrolMapPickBanner, #peaIrConfirmModal:not(.hidden), #peaIrLightboxModal:not(.hidden), #peaIrInstantShareModal:not(.hidden)'
                         )) || Boolean(window.__peaGroupCallState && (window.__peaGroupCallState.isOnline || window.__peaGroupCallState.inCall || window.__peaGroupCallState.isJoiningCall || window.__peaGroupCallState.isRinging));
                         const hasUnsavedFormDraft = [
                             'currA', 'currB', 'currC', 'currG', 'tab1QuickFaultAmpInput', 'tab1QuickFaultKmInput',

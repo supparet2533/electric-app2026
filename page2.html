@@ -131,6 +131,7 @@
         #techLoginScreen { z-index: 1100 !important; }
         #inspectModal { z-index: 1200 !important; }
         #techOnlineModal { z-index: 1250 !important; }
+        #peaLoginApiConfigModal { z-index: 1475 !important; }
         #customAlertModal, #customConfirmModal, #customPromptModal { z-index: 1480 !important; }
         #toast { z-index: 1500 !important; }
         #peaGlobalOmniboxModal { z-index: 10060 !important; }
@@ -213,7 +214,11 @@
                     <input type="password" id="techPassword" placeholder="รหัสผ่านเข้าใช้งาน" class="w-full px-3.5 py-2.5 text-sm bg-slate-50 border border-slate-300 rounded-xl focus:outline-none" onkeydown="if(event.key==='Enter' && !event.isComposing){ event.preventDefault(); handleTechLogin(); }">
                     <button type="button" id="techLoginBtn" onclick="handleTechLogin()" class="w-full bg-[#9b4dca] hover:bg-[#833ab4] text-white font-semibold py-2.5 rounded-xl shadow-md transition duration-200 text-sm">เข้าสู่ระบบ</button>
                 </div>
-                <div class="pt-3 border-t border-slate-200 text-[11px] text-slate-500 space-y-1">
+                <div class="pt-3 border-t border-slate-200 text-[11px] text-slate-500 space-y-2">
+                    <div class="flex items-center justify-between gap-2 flex-wrap">
+                        <button type="button" id="techLoginApiConfigBtn" onclick="if(typeof openPeaLoginApiConfigModal==='function') openPeaLoginApiConfigModal()" class="inline-flex items-center gap-1.5 text-[11px] font-bold text-[#833ab4] hover:text-[#6b21a8] bg-purple-50 hover:bg-purple-100 border border-purple-200 px-2.5 py-1.5 rounded-xl transition">🔗 <span>ตั้งค่าลิงก์ Web App (/exec)</span></button>
+                        <span data-pea-login-api-badge class="text-[10px] font-bold px-2 py-0.5 rounded-md bg-slate-100 text-slate-600 border border-slate-300">⚙️ ค่าเริ่มต้น</span>
+                    </div>
                     <div class="font-semibold text-slate-600">เข้าสู่ระบบ Admin / ผู้ใช้งาน / ช่างหน้างาน</div>
                     <div>พบปัญหาติดต่อผู้ดูแลระบบ</div>
                     <div>Developed by SamSrikacha</div>
@@ -509,10 +514,10 @@
     <script async src="https://cdn.jsdelivr.net/npm/mqtt@5.3.4/dist/mqtt.min.js" onload="window.postMessage({type:'PEA_MQTT_KEY_SYNC',sender:'pea_async_mqtt_ready'},window.location.origin||'*');window.dispatchEvent(new Event('online'));" onerror="var s=document.createElement('script');s.async=true;s.src='https://unpkg.com/mqtt@5.3.4/dist/mqtt.min.js';s.onload=function(){window.postMessage({type:'PEA_MQTT_KEY_SYNC',sender:'pea_async_mqtt_ready'},window.location.origin||'*');window.dispatchEvent(new Event('online'));};document.head.appendChild(s);"></script>
     <script src="pea-config.js?v=323"></script>
     <script src="pea-idb-store.js?v=323"></script>
-    <script src="shared-core.js?v=323"></script>
+    <script src="shared-core.js?v=336"></script>
     <script src="tech-materials.js?v=323"></script>
     <script src="tech-jobs.js?v=329"></script>
-    <script src="pea-lazy-modules.js?v=335"></script>
+    <script src="pea-lazy-modules.js?v=336"></script>
     <script src="pm-push.js?v=323"></script>
     <script defer src="pea-v282-enhancements.js?v=323"></script>
     <script defer src="pea-live-voice-loader.js?v=323"></script>
@@ -597,7 +602,7 @@
                         const isTypingOrModal = ['INPUT', 'TEXTAREA', 'SELECT'].includes(tag) ||
                             isSimActive || hasPendingPush ||
                             Boolean(document.querySelector(
-                                '#techTxLoadDrawerModal:not(.hidden), #inspectModal:not(.hidden), #techMaterialCatalogModal:not(.hidden), #techMaterialSummaryModal:not(.hidden), #peaDutyRosterModal:not(.hidden), #equipPinModal:not(.hidden), #scadaNodeConfigModal:not(.hidden), #scadaLotoPromptModal:not(.hidden), #scadaSimPlanModal:not(.hidden), #scadaColorPaletteModal:not(.hidden), #pmCalendarModal:not(.hidden), #pmPlanFormModal:not(.hidden), #pmSimReturnFloatingBar:not(.hidden), #pmFallbackPromptModal:not(.hidden), #pmAlertPopupModal:not(.hidden), #pmPublicAnnounceModal:not(.hidden), #pmLiveRadarStatusModal:not(.hidden), #pmLineSummaryModal:not(.hidden), #pmAiKeyConfigModal:not(.hidden), #pmPhotoLightboxModal:not(.hidden), #pmLineShareReadyModal:not(.hidden), .pm-pin-drop-banner, #clearEquipPasswordModal:not(.hidden), #deletedEquipAuditModal:not(.hidden), #techOnlineModal:not(.hidden), #scadaDrawActivePanel:not(.hidden), #scadaMoveWirePanel:not(.hidden), #scadaMovePinPanel:not(.hidden), #scadaFaultLocatorPanel:not(.hidden), #scadaTieAdvisorPanel:not(.hidden), #scadaTieSimFloatingBadge:not(.hidden), #scadaTiePickBanner:not(.hidden), #peaLivePublicRadarModal:not(.hidden), #peaVoiceSubToolModal:not(.hidden), #peaVoiceExpandedCard:not(.hidden), #peaVoiceMiniStopBtn:not(.hidden), #peaVoiceScreenSharePreviewWrap:not(.hidden), #peaGroupCallModal:not(.hidden), #peaGroupCallFloatingBar:not(.hidden), #peaGroupCallRingBanner:not(.hidden), #peaGridSafetyModal:not(.hidden), #peaCriticalImpactAlertModal:not(.hidden), #peaSafetyMapPickBanner, #peaKytModal:not(.hidden), #peaScadaEngAuditModal:not(.hidden), #peaLinePatrolModal:not(.hidden), #peaShiftHandoverModal:not(.hidden), #peaPatrolMapPickBanner'
+                                '#peaLoginApiConfigModal:not(.hidden), #techTxLoadDrawerModal:not(.hidden), #inspectModal:not(.hidden), #techMaterialCatalogModal:not(.hidden), #techMaterialSummaryModal:not(.hidden), #peaDutyRosterModal:not(.hidden), #equipPinModal:not(.hidden), #scadaNodeConfigModal:not(.hidden), #scadaLotoPromptModal:not(.hidden), #scadaSimPlanModal:not(.hidden), #scadaColorPaletteModal:not(.hidden), #pmCalendarModal:not(.hidden), #pmPlanFormModal:not(.hidden), #pmSimReturnFloatingBar:not(.hidden), #pmFallbackPromptModal:not(.hidden), #pmAlertPopupModal:not(.hidden), #pmPublicAnnounceModal:not(.hidden), #pmLiveRadarStatusModal:not(.hidden), #pmLineSummaryModal:not(.hidden), #pmAiKeyConfigModal:not(.hidden), #pmPhotoLightboxModal:not(.hidden), #pmLineShareReadyModal:not(.hidden), .pm-pin-drop-banner, #clearEquipPasswordModal:not(.hidden), #deletedEquipAuditModal:not(.hidden), #techOnlineModal:not(.hidden), #scadaDrawActivePanel:not(.hidden), #scadaMoveWirePanel:not(.hidden), #scadaMovePinPanel:not(.hidden), #scadaFaultLocatorPanel:not(.hidden), #scadaTieAdvisorPanel:not(.hidden), #scadaTieSimFloatingBadge:not(.hidden), #scadaTiePickBanner:not(.hidden), #peaLivePublicRadarModal:not(.hidden), #peaVoiceSubToolModal:not(.hidden), #peaVoiceExpandedCard:not(.hidden), #peaVoiceMiniStopBtn:not(.hidden), #peaVoiceScreenSharePreviewWrap:not(.hidden), #peaGroupCallModal:not(.hidden), #peaGroupCallFloatingBar:not(.hidden), #peaGroupCallRingBanner:not(.hidden), #peaGridSafetyModal:not(.hidden), #peaCriticalImpactAlertModal:not(.hidden), #peaSafetyMapPickBanner, #peaKytModal:not(.hidden), #peaScadaEngAuditModal:not(.hidden), #peaLinePatrolModal:not(.hidden), #peaShiftHandoverModal:not(.hidden), #peaPatrolMapPickBanner'
                             )) || Boolean(window.__peaGroupCallState && (window.__peaGroupCallState.isOnline || window.__peaGroupCallState.inCall || window.__peaGroupCallState.isJoiningCall || window.__peaGroupCallState.isRinging));
 
                         if (!isTypingOrModal) {
