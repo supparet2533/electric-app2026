@@ -16,8 +16,8 @@ const SCADA_TIE_ADVISOR_URL = `scada-tie-advisor.js?${ASSET_VER}`;
 const SCADA_SAFETY_GUARD_URL = `scada-safety-guard.js?${ASSET_VER}`;
 const SCADA_KYT_GUARD_URL = `scada-kyt-guard.js?${ASSET_VER}`;
 const SCADA_OPS_SUITE_URL = `scada-ops-suite.js?${ASSET_VER}`;
-const INCIDENT_REPORT_SCRIPT_URL = 'incident-report.js?v=330';
-const DAMAGE_CONSENT_SCRIPT_URL = 'damage-consent.js?v=332';
+const INCIDENT_REPORT_SCRIPT_URL = 'incident-report.js?v=333';
+const DAMAGE_CONSENT_SCRIPT_URL = 'damage-consent.js?v=333';
 const PENDING_OPEN_PM_SESSION_KEY = 'elec_pm_pending_open_after_login_v1';
 const AUTO_ONLINE_GC_SESSION_KEY = 'pea_group_call_auto_online_v1';
 const LEGACY_AUTO_ONLINE_GC_SESSION_KEY = 'elec_pea_gc_auto_online_v1';
@@ -1328,29 +1328,6 @@ cBtn.onclick =()=> window.switchTechMainTab('consent');
 realSwitcher.appendChild(cBtn);
 applyUnifiedTechSwitcherStyles(activeTechMainTabName);
 }
-if(!realSwitcher.__peaDcStyleGuardBound && typeof MutationObserver === 'function'){
-realSwitcher.__peaDcStyleGuardBound = true;
-let syncingGuard = false;
-const guardObs = new MutationObserver(()=>{
-if(syncingGuard)return;
-syncingGuard = true;
-try{
-const cWrapNow = document.getElementById('techDamageConsentViewWrapper');
-const mWrapNow = document.getElementById('labeledMapViewWrapper');
-const jWrapNow = document.getElementById('jobsMainViewWrapper');
-if(activeTechMainTabName === 'consent'){
-if(cWrapNow && !cWrapNow.classList.contains('hidden')&&((mWrapNow && !mWrapNow.classList.contains('hidden'))||(jWrapNow && !jWrapNow.classList.contains('hidden')))){
-cWrapNow.classList.add('hidden');
-activeTechMainTabName =(mWrapNow && !mWrapNow.classList.contains('hidden'))?'map':'jobs';
-}
-}
-applyUnifiedTechSwitcherStyles(activeTechMainTabName);
-}finally{
-syncingGuard = false;
-}
-});
-guardObs.observe(realSwitcher,{subtree:true,attributes:true,attributeFilter:['class']});
-}
 if(typeof window.switchTechMainTab === 'function' && !window.switchTechMainTab.__isPeaScadaCoreStub && !window.switchTechMainTab.__peaDcTechWrapped){
 const origSwitchTechTab = window.switchTechMainTab;
 const wrappedTechSwitch = function(tabName,...rest){
@@ -1379,10 +1356,35 @@ wrappedTechSwitch.__peaDcTechWrapped = true;
 wrappedTechSwitch.__pmWrapped = Boolean(origSwitchTechTab.__pmWrapped);
 window.switchTechMainTab = wrappedTechSwitch;
 }
-if(activeTechMainTabName === 'consent' && consentWrapEl.classList.contains('hidden')&& typeof window.switchTechMainTab === 'function'){
+const jWrapAfterMount = document.getElementById('jobsMainViewWrapper');
+const mWrapAfterMount = document.getElementById('labeledMapViewWrapper');
+if(activeTechMainTabName === 'consent' && typeof window.switchTechMainTab === 'function' &&(consentWrapEl.classList.contains('hidden')||(jWrapAfterMount && !jWrapAfterMount.classList.contains('hidden'))||(mWrapAfterMount && !mWrapAfterMount.classList.contains('hidden')))){
 window.switchTechMainTab('consent');
 }else{
 applyUnifiedTechSwitcherStyles(activeTechMainTabName);
+}
+if(!realSwitcher.__peaDcStyleGuardBound && typeof MutationObserver === 'function'){
+realSwitcher.__peaDcStyleGuardBound = true;
+let syncingGuard = false;
+const guardObs = new MutationObserver(()=>{
+if(syncingGuard)return;
+syncingGuard = true;
+try{
+const cWrapNow = document.getElementById('techDamageConsentViewWrapper');
+const mWrapNow = document.getElementById('labeledMapViewWrapper');
+const jWrapNow = document.getElementById('jobsMainViewWrapper');
+if(activeTechMainTabName === 'consent'){
+if(cWrapNow && !cWrapNow.classList.contains('hidden')&&((mWrapNow && !mWrapNow.classList.contains('hidden'))||(jWrapNow && !jWrapNow.classList.contains('hidden')))){
+cWrapNow.classList.add('hidden');
+activeTechMainTabName =(mWrapNow && !mWrapNow.classList.contains('hidden'))?'map':'jobs';
+}
+}
+applyUnifiedTechSwitcherStyles(activeTechMainTabName);
+}finally{
+syncingGuard = false;
+}
+});
+guardObs.observe(realSwitcher,{subtree:true,attributes:true,attributeFilter:['class']});
 }
 }
 if(!isIndexOpsLoaded && !isNestedAppSubframe()){
@@ -1673,6 +1675,12 @@ injectInstantPlaceholderButtons();
 wireIndexFormEarlyPrewarmHooks();
 if(isIndexMainPage && !isDutyRosterLoaded &&(document.getElementById('tab2')?.classList.contains('active')|| rawGet('last_active_tab')=== 'tab2')){
 ensureDutyRosterLoaded(false);
+}
+if(isIndexMainPage && !isIncidentReportLoaded &&(document.getElementById('tab5')?.classList.contains('active')|| rawGet('last_active_tab')=== 'tab5')){
+ensureIncidentReportLoaded(false);
+}
+if(isIndexMainPage && !isDamageConsentLoaded &&(document.getElementById('tab6')?.classList.contains('active')|| rawGet('last_active_tab')=== 'tab6')){
+ensureDamageConsentLoaded(false);
 }
 if(isTechMainPage && !isTechScadaCoreLoaded){
 let wantsMapNow = false;

@@ -1674,8 +1674,11 @@
       const dispComp = formatAmountNumberDisplay(f.compensationAmount);
       lines.push(`🏥 ค่าสินไหมทดแทน: ${dispComp} บาท${f.compensationAmountText ? ` (${f.compensationAmountText})` : ''}`);
     }
-    if (photos.length > 0) {
-      lines.push(`📷 รูปภาพแนบท้าย: ${photos.length} รูป (${Math.ceil(photos.length / PHOTOS_PER_A4_PAGE)} หน้า A4)`);
+    const photoTotal =
+      photos.length ||
+      Math.max(0, Number(formObj?.photoCount || (Array.isArray(formObj?.photoCloudRefs) ? formObj.photoCloudRefs.length : 0) || 0));
+    if (photoTotal > 0) {
+      lines.push(`📷 รูปภาพแนบท้าย: ${photoTotal} รูป (${Math.ceil(photoTotal / PHOTOS_PER_A4_PAGE)} หน้า A4)`);
     }
     const witnesses = [f.witness1Name, f.witness2Name].filter(Boolean);
     if (witnesses.length) {
@@ -2908,7 +2911,14 @@
 
   function buildPdfFileName(formObj) {
     const f = normalizeFormPayload(formObj);
-    const branchSafe = String(f.ownerGroup || 'PEA').replace(/[\\/:*?"<>|\s]+/g, '_');
+    const preferredOffice =
+      f.officeGroupPreset && f.officeGroupPreset !== '__CUSTOM__'
+        ? f.officeGroupPreset
+        : f.officeHeaderTitle || f.ownerGroup || 'PEA';
+    const branchSafe = String(preferredOffice || 'PEA')
+      .trim()
+      .replace(/[\\/:*?"<>|\s]+/g, '_')
+      .slice(0, 42);
     const personSafe = String(f.fullName || f.vehiclePlate || `${f.docDay || ''}_${f.docMonth || ''}_${f.docYear || ''}`)
       .trim()
       .replace(/[\\/:*?"<>|\s]+/g, '_')
@@ -3034,45 +3044,157 @@
   }
 
   // ================= Source Job Helper (Pull Location / Date from รับแจ้ง or TR/TL) =================
+  function parseJsonStorageArrayOrMap(key, fallbackVal) {
+    try {
+      const raw = rawStorageGet(key);
+      if (!raw) return fallbackVal;
+      const parsed = JSON.parse(raw);
+      return parsed ?? fallbackVal;
+    } catch (_e) {
+      return fallbackVal;
+    }
+  }
+
   function collectRecentJobsForQuickFill() {
     const out = [];
     try {
       const activeGrp = getActiveOfficeBranch();
       const adminAll = isAdminUser() && !normalizeOfficeBranchName(rawStorageGet('elec_app_current_group'));
-      const rawOutages = JSON.parse(rawStorageGet('elec_saved_outages') || '[]');
-      const rawFaults = JSON.parse(rawStorageGet('elec_saved_faults') || '[]');
-      if (Array.isArray(rawOutages)) {
-        rawOutages.slice(0, 60).forEach((j, idx) => {
-          if (!j || typeof j !== 'object') return;
-          const jGrp = normalizeOfficeBranchName(j.group || j.ownerGroup);
-          if (!adminAll && jGrp && activeGrp && jGrp !== activeGrp) return;
+      const deletedReg = parseJsonStorageArrayOrMap('elec_deleted_jobs_registry', {});
+      const closedReg = parseJsonStorageArrayOrMap('elec_closed_jobs_registry', {});
+      const isDeletedId = (idVal) => Boolean(idVal && deletedReg && typeof deletedReg === 'object' && deletedReg[String(idVal)]);
+
+      const shiftLabel = (s) => {
+        const v = String(s || '').trim();
+        if (v === '1') return 'กะ 1 (00.30-08.30 น.)';
+        if (v === '2') return 'กะ 2 (08.30-16.30 น.)';
+        if (v === '3') return 'กะ 3 (16.30-00.30 น.)';
+        return '';
+      };
+
+      // 1) Active unsaved inputs currently typed on index.html Tab 2 / Tab 1 (if present)
+      const doc = root.document;
+      if (doc && typeof doc.getElementById === 'function') {
+        const val = (id) => String(doc.getElementById(id)?.value || '').trim();
+        const t2Issue = val('issueType');
+        const t2Area = val('area');
+        const t2Addr = val('address');
+        const t2Gps = val('gps');
+        const t2Date = val('reportDate');
+        const t2JobNo = val('jobNo');
+        if (t2Issue || t2Area || t2Addr || t2Gps) {
           out.push({
-            key: `out_${j.id || idx}`,
+            key: 'live_tab2',
+            badge: 'รับแจ้ง (กำลังกรอก)',
+            title: `${t2JobNo ? `#${t2JobNo} ` : ''}${t2Issue || 'ข้อมูลหน้ารับแจ้งปัจจุบัน'}`.trim(),
+            dateTime: [t2Date, shiftLabel(val('shift'))].filter(Boolean).join(' '),
+            location: [t2Addr, t2Area, t2Gps ? `พิกัด ${t2Gps}` : ''].filter(Boolean).join(' '),
+            cause: t2Issue,
+            ts: Number.MAX_SAFE_INTEGER - 1
+          });
+        }
+        const t1Circuit = val('circuitSelect');
+        const t1Device = val('deviceInput');
+        const t1Time = val('timeInput');
+        const t1Gps = val('gpsInput');
+        if (t1Circuit || t1Device || t1Gps) {
+          out.push({
+            key: 'live_tab1',
+            badge: 'TR/TL (กำลังกรอก)',
+            title: [t1Circuit, t1Device].filter(Boolean).join(' ') || 'ข้อมูลหน้า TR/TL ปัจจุบัน',
+            dateTime: t1Time ? `เวลา ${t1Time} น.` : '',
+            location: [t1Device, t1Gps ? `พิกัด ${t1Gps}` : ''].filter(Boolean).join(' '),
+            cause: [t1Circuit, t1Device].filter(Boolean).join(' '),
+            ts: Number.MAX_SAFE_INTEGER - 2
+          });
+        }
+      }
+
+      // 2) Real รับแจ้ง records (elecReportsComplete_all -> fallback outage_logs -> legacy elec_saved_outages)
+      let rawOutages = parseJsonStorageArrayOrMap('elecReportsComplete_all', null);
+      if (!Array.isArray(rawOutages) || rawOutages.length === 0) {
+        rawOutages = parseJsonStorageArrayOrMap('outage_logs', null);
+      }
+      if (!Array.isArray(rawOutages) || rawOutages.length === 0) {
+        rawOutages = parseJsonStorageArrayOrMap('elec_saved_outages', []);
+      }
+      if (Array.isArray(rawOutages)) {
+        rawOutages.forEach((j, idx) => {
+          if (!j || typeof j !== 'object') return;
+          const recId = String(j.id || j.jobId || '');
+          if (isDeletedId(recId)) return;
+          const jGrp = normalizeOfficeBranchName(j.ownerGroup || j.group);
+          if (!adminAll && jGrp && activeGrp && jGrp !== activeGrp) return;
+          const closedEntry = (recId && closedReg && typeof closedReg === 'object' && closedReg[recId]) || null;
+          const techRep =
+            (j.techReport && typeof j.techReport === 'object' ? j.techReport : null) ||
+            (closedEntry?.techReport && typeof closedEntry.techReport === 'object' ? closedEntry.techReport : null) ||
+            (closedEntry && typeof closedEntry === 'object' ? closedEntry : null);
+
+          const rawDate = String(j.reportDate || j.date || '').trim();
+          const savedTimeMatch = String(j.dateTimeSaved || j.time || '').match(/([01]?\d|2[0-3])[:.]([0-5]\d)/);
+          const clockText = savedTimeMatch ? `เวลา ${String(savedTimeMatch[1]).padStart(2, '0')}.${savedTimeMatch[2]} น.` : shiftLabel(j.shift);
+          const issueText = String(j.issueType || j.issue || j.cause || '').trim();
+          const techCause = String(techRep?.cause || j.techCause || '').trim();
+          const areaText = String(j.area || j.location || '').trim();
+          const addrText = String(j.address || j.tambon || '').trim();
+          const gpsText = String(j.gps || techRep?.gps || '').trim();
+          const jobNoText = String(j.jobNo || j.id || '').trim();
+          const feederEquip = [j.feeder, j.equipCode].map((v) => String(v || '').trim()).filter(Boolean).join(' ');
+
+          out.push({
+            key: `out_${recId || idx}`,
             badge: 'รับแจ้ง',
-            title: `${j.jobNo ? `#${j.jobNo} ` : ''}${j.issue || j.cause || 'รับแจ้งไฟขัดข้อง'}`,
-            dateTime: [j.date, j.time ? `เวลา ${j.time}` : ''].filter(Boolean).join(' '),
-            location: [j.area || j.location, j.tambon, j.gps ? `พิกัด ${j.gps}` : ''].filter(Boolean).join(' '),
-            cause: String(j.techCause || j.issue || '').trim()
+            title: `${jobNoText ? `#${jobNoText} ` : ''}${[feederEquip, issueText || techCause || areaText].filter(Boolean).join(' · ') || 'รับแจ้งไฟขัดข้อง'}`.trim(),
+            dateTime: [rawDate, clockText].filter(Boolean).join(' '),
+            location: [addrText, areaText, gpsText ? `พิกัด ${gpsText}` : ''].filter(Boolean).join(' '),
+            cause: techCause || issueText,
+            ts: Number(j.timestamp || j.updatedAt || j.createdAt || 0) || 0
           });
         });
       }
+
+      // 3) Real TR/TL records (fault_reports_all -> fallback electricity_logs / fault_logs -> legacy elec_saved_faults)
+      let rawFaults = parseJsonStorageArrayOrMap('fault_reports_all', null);
+      if (!Array.isArray(rawFaults) || rawFaults.length === 0) {
+        rawFaults = parseJsonStorageArrayOrMap('electricity_logs', null);
+      }
+      if (!Array.isArray(rawFaults) || rawFaults.length === 0) {
+        rawFaults = parseJsonStorageArrayOrMap('fault_logs', null);
+      }
+      if (!Array.isArray(rawFaults) || rawFaults.length === 0) {
+        rawFaults = parseJsonStorageArrayOrMap('elec_saved_faults', []);
+      }
       if (Array.isArray(rawFaults)) {
-        rawFaults.slice(0, 40).forEach((j, idx) => {
+        rawFaults.forEach((j, idx) => {
           if (!j || typeof j !== 'object') return;
-          const jGrp = normalizeOfficeBranchName(j.group || j.ownerGroup);
+          const recId = String(j.id || '');
+          if (isDeletedId(recId)) return;
+          const jGrp = normalizeOfficeBranchName(j.ownerGroup || j.group);
           if (!adminAll && jGrp && activeGrp && jGrp !== activeGrp) return;
+          const rawDate = String(j.reportDate || j.date || '').trim();
+          const rawTime = String(j.time || j.outageTime || '').trim();
+          const circuitText = String(j.circuit || j.feeder || j.station || '').trim();
+          const causeText = String(j.cause || j.techCause || j.symptom || '').trim();
+          const deviceText = String(j.device || '').trim();
+          const locArea = [j.address, j.area || j.location, j.tambon, j.zone].map((x) => String(x || '').trim()).filter(Boolean).join(' ');
+          const gpsText = String(j.gps || j.coords || '').trim();
+
           out.push({
-            key: `flt_${j.id || idx}`,
+            key: `flt_${recId || idx}`,
             badge: 'TR/TL',
-            title: `${j.circuit || j.station || 'TR/TL'} ${j.cause || j.device || ''}`.trim(),
-            dateTime: [j.date, j.time ? `เวลา ${j.time}` : ''].filter(Boolean).join(' '),
-            location: [j.area || j.location, j.gps ? `พิกัด ${j.gps}` : ''].filter(Boolean).join(' '),
-            cause: String(j.techCause || j.cause || '').trim()
+            title: [circuitText || 'TR/TL', deviceText, causeText].filter(Boolean).join(' · '),
+            dateTime: [rawDate, rawTime ? `เวลา ${rawTime.replace(/:/g, '.')}${/น\.?$/.test(rawTime) ? '' : ' น.'}` : ''].filter(Boolean).join(' '),
+            location: [locArea || deviceText, gpsText ? `พิกัด ${gpsText}` : ''].filter(Boolean).join(' '),
+            cause: causeText || [circuitText, deviceText].filter(Boolean).join(' '),
+            ts: Number(j.timestamp || j.updatedAt || j.createdAt || 0) || 0
           });
         });
       }
     } catch (_e) {}
-    return out.slice(0, 40);
+    return out
+      .sort((a, b) => (Number(b.ts || 0) || 0) - (Number(a.ts || 0) || 0))
+      .slice(0, 50);
   }
 
   // ================= Draft Persistence =================
@@ -3186,7 +3308,7 @@
       }
       .pea-dc-scale-slot { position: relative; overflow: hidden; margin: 0 auto; flex-shrink: 0; }
       .pea-dc-a4-sheet {
-        width: 794px; min-height: 1122px; height: 1122px; background: #ffffff; color: #000000;
+        width: 794px; min-height: 1122px; height: 1122px; background: #ffffff !important; color: #000000 !important;
         padding: 34px 54px 42px 62px; box-sizing: border-box;
         box-shadow: 0 8px 26px rgba(15, 23, 42, 0.18);
         font-family: 'Sarabun', 'TH Sarabun New', 'TH SarabunPSK', sans-serif;
@@ -3264,14 +3386,50 @@
       .pea-dc-hist-list { display: flex; flex-direction: column; gap: 8px; max-height: 420px; overflow-y: auto; }
       .pea-dc-hist-card { border: 1px solid #e2e8f0; border-radius: 12px; padding: 12px; background: #ffffff; display: flex; flex-direction: column; gap: 8px; }
       .pea-dc-hist-card.is-editing { border-color: #7c3aed; background: #faf5ff; }
+      .pea-dc-hist-title { font-size: 13.5px; font-weight: 700; color: #0f172a; }
       .pea-dc-meta-line { font-size: 12px; color: #475569; font-variant-numeric: tabular-nums; }
+      .pea-dc-job-title { font-size: 12px; font-weight: 700; color: #0f172a; }
+      .pea-dc-job-sub { font-size: 11px; color: #475569; }
 
+      /* Dark Mode Protection (UI adapts cleanly while A4 sheets remain pure white official paper) */
+      html[data-pea-theme="dark"] .pea-dc-wrap { color: #f1f5f9; }
+      html[data-pea-theme="dark"] .pea-dc-panel { background: #0f172a !important; border-color: #334155 !important; color: #f1f5f9 !important; }
+      html[data-pea-theme="dark"] .pea-dc-sec { border-top-color: #334155 !important; }
+      html[data-pea-theme="dark"] .pea-dc-sec-title,
+      html[data-pea-theme="dark"] .pea-dc-lbl,
+      html[data-pea-theme="dark"] .pea-dc-hist-title,
+      html[data-pea-theme="dark"] .pea-dc-job-title { color: #f1f5f9 !important; }
+      html[data-pea-theme="dark"] .pea-dc-meta-line,
+      html[data-pea-theme="dark"] .pea-dc-job-sub { color: #cbd5e1 !important; }
+      html[data-pea-theme="dark"] .pea-dc-inp,
+      html[data-pea-theme="dark"] .pea-dc-ta,
+      html[data-pea-theme="dark"] .pea-dc-sel { background: #1e293b !important; border-color: #475569 !important; color: #f8fafc !important; }
+      html[data-pea-theme="dark"] .pea-dc-btn-ghost { background: #1e293b !important; border-color: #475569 !important; color: #e2e8f0 !important; }
+      html[data-pea-theme="dark"] .pea-dc-sig-card,
+      html[data-pea-theme="dark"] .pea-dc-photo-item,
+      html[data-pea-theme="dark"] .pea-dc-hist-card { background: #1e293b !important; border-color: #334155 !important; color: #f1f5f9 !important; }
+      html[data-pea-theme="dark"] .pea-dc-hist-card.is-editing { border-color: #a78bfa !important; background: #231942 !important; }
+      html[data-pea-theme="dark"] .pea-dc-preview-stage { background: #334155 !important; }
+      html[data-pea-theme="dark"] .pea-dc-a4-sheet,
+      html[data-pea-theme="dark"] .pea-dc-pcard,
+      html[data-pea-theme="dark"] .pea-dc-pcard-cap { background: #ffffff !important; color: #000000 !important; }
+
+      /* Print Media Isolation (prevents absolute A4 sheets from overlapping or leaking onto screen) */
+      #peaDcPrintMount { display: none; }
       @media print {
-        body * { visibility: hidden !important; }
-        #peaDcPrintMount, #peaDcPrintMount * { visibility: visible !important; }
-        #peaDcPrintMount { position: absolute; left: 0; top: 0; width: 210mm; }
+        @page { size: A4 portrait; margin: 0; }
+        body > *:not(#peaDcPrintMount) { display: none !important; }
+        html, body { background: #ffffff !important; margin: 0 !important; padding: 0 !important; }
+        #peaDcPrintMount {
+          display: block !important; position: static !important; width: 210mm !important; margin: 0 !important;
+        }
         #peaDcPrintMount .pea-dc-a4-sheet {
+          position: relative !important; top: auto !important; left: auto !important; transform: none !important;
+          width: 210mm !important; min-height: 296.5mm !important; height: 296.5mm !important;
           box-shadow: none !important; margin: 0 !important; page-break-after: always; break-after: page;
+        }
+        #peaDcPrintMount .pea-dc-a4-sheet:last-child {
+          page-break-after: auto; break-after: auto;
         }
       }
     `;
@@ -3448,12 +3606,17 @@
             const dateLabel = [item.docDay, item.docMonth, item.docYear ? `พ.ศ. ${item.docYear}` : ''].filter(Boolean).join(' ') || '-';
             const amtDisp = item.propertyDamageAmount ? `${formatAmountNumberDisplay(item.propertyDamageAmount)} บาท` : 'เรียกเก็บภายหลัง';
             const photoCount = Number(item.photoCount || 0) || 0;
+            const defaultOwnerTitle = buildPureDefaultOfficeHeaderForBranch(item.ownerGroup || 'กฟส.บึง').officeHeaderTitle;
+            const customHdrBadge =
+              item.officeHeaderTitle && item.officeHeaderTitle !== defaultOwnerTitle
+                ? ` · หัวกระดาษ: ${escapeHtml(item.officeHeaderTitle)}`
+                : '';
             return (
               `<div class="pea-dc-hist-card${isEditing ? ' is-editing' : ''}" data-dc-record-id="${escapeHtml(item.id)}">` +
                 '<div style="display:flex;align-items:flex-start;justify-content:space-between;gap:10px;flex-wrap:wrap;">' +
                   '<div style="min-width:0;flex:1;">' +
-                    `<div style="font-size:13.5px;font-weight:700;color:#0f172a;">${escapeHtml(item.fullName || 'ไม่ระบุชื่อผู้ยินยอม')}${item.vehiclePlate ? ` · ทะเบียน ${escapeHtml(item.vehiclePlate)}` : ''}</div>` +
-                    `<div class="pea-dc-meta-line">${escapeHtml(item.ownerGroup || 'กฟส.บึง')} · วันที่ ${escapeHtml(dateLabel)} · ยอดชดใช้: ${escapeHtml(amtDisp)} · รูปภาพ ${photoCount} รูป</div>` +
+                    `<div class="pea-dc-hist-title">${escapeHtml(item.fullName || 'ไม่ระบุชื่อผู้ยินยอม')}${item.vehiclePlate ? ` · ทะเบียน ${escapeHtml(item.vehiclePlate)}` : ''}</div>` +
+                    `<div class="pea-dc-meta-line">${escapeHtml(item.ownerGroup || 'กฟส.บึง')}${customHdrBadge} · วันที่ ${escapeHtml(dateLabel)} · ยอดชดใช้: ${escapeHtml(amtDisp)} · รูปภาพ ${photoCount} รูป</div>` +
                     (item.incidentLocation
                       ? `<div class="pea-dc-meta-line" style="margin-top:2px;">เหตุเกิดที่: ${escapeHtml(String(item.incidentLocation).slice(0, 120))}</div>`
                       : '') +
@@ -3523,8 +3686,29 @@
     const jobs = state.sourceJobPickerOpen ? collectRecentJobsForQuickFill() : [];
     const qJob = String(state.sourceJobSearch || '').trim().toLowerCase();
     const filteredJobs = qJob
-      ? jobs.filter((j) => `${j.title} ${j.location} ${j.dateTime}`.toLowerCase().includes(qJob))
+      ? jobs.filter((j) => `${j.badge} ${j.title} ${j.location} ${j.dateTime} ${j.cause}`.toLowerCase().includes(qJob))
       : jobs;
+
+    function renderJobPickerItemsHtml(jobList) {
+      if (!jobList.length) {
+        const emptyMsg = qJob && jobs.length > 0 ? 'ไม่พบใบงานที่ตรงกับคำค้นหา' : 'ยังไม่มีรายการใบงานในเครื่อง';
+        return `<div style="font-size:11.5px;color:#64748b;padding:8px;text-align:center;">${emptyMsg}</div>`;
+      }
+      return jobList
+        .map(
+          (j, idx) =>
+            `<button type="button" class="pea-dc-btn pea-dc-btn-ghost" style="justify-content:flex-start;text-align:left;white-space:normal;height:auto;padding:7px 10px;" data-dc-action="apply-source-job" data-dc-job-idx="${idx}" data-dc-job-key="${escapeHtml(j.key)}">` +
+              `<div><div class="pea-dc-job-title">[${escapeHtml(j.badge)}] ${escapeHtml(j.title)}</div>` +
+              `<div class="pea-dc-job-sub">${escapeHtml([j.dateTime, j.location].filter(Boolean).join(' · '))}</div></div>` +
+            '</button>'
+        )
+        .join('');
+    }
+    const defaultBranchTitle = buildPureDefaultOfficeHeaderForBranch(f.ownerGroup || 'กฟส.บึง').officeHeaderTitle;
+    const activeHeaderNote =
+      f.officeHeaderTitle && f.officeHeaderTitle !== defaultBranchTitle
+        ? ` · หัวกระดาษ: ${escapeHtml(f.officeHeaderTitle)}`
+        : '';
 
     return (
       '<div class="pea-dc-wrap">' +
@@ -3535,7 +3719,7 @@
               `<img src="${escapeHtml(getLogoSrcForDom())}" alt="PEA" class="pea-dc-logo-img" style="height:42px;width:auto;" onerror="this.onerror=null;this.src='${escapeHtml(FALLBACK_PEA_LOGO_SVG)}';">` +
               '<div>' +
                 '<h2 style="font-size:16px;font-weight:700;color:#4c1d95;margin:0;">หนังสือยินยอมชดใช้ค่าเสียหาย (ขนาด A4 มาตรฐาน กฟภ.)</h2>' +
-                `<div style="font-size:12px;color:#475569;">สังกัด: ${escapeHtml(f.ownerGroup)}${state.editingRecordId ? ' · กำลังแก้ไขรายการเดิม (บันทึกทับหรือบันทึกเป็นใบใหม่ได้)' : ' · สร้างเอกสารใหม่ พร้อมลายเซ็นอิเล็กทรอนิกส์และรูปถ่ายสูงสุด 6 รูป (2 รูป/หน้า A4)'}</div>` +
+                `<div class="pea-dc-meta-line">สังกัด: ${escapeHtml(f.ownerGroup)}${activeHeaderNote}${state.editingRecordId ? ' · กำลังแก้ไขรายการเดิม (บันทึกทับหรือบันทึกเป็นใบใหม่ได้)' : ' · สร้างเอกสารใหม่ พร้อมลายเซ็นอิเล็กทรอนิกส์และรูปถ่ายสูงสุด 6 รูป (2 รูป/หน้า A4)'}</div>` +
               '</div>' +
             '</div>' +
             '<div style="display:flex;flex-wrap:wrap;gap:7px;">' +
@@ -3655,19 +3839,7 @@
                       '<button type="button" class="pea-dc-btn pea-dc-btn-ghost pea-dc-btn-sm" data-dc-action="toggle-job-picker">ปิด</button>' +
                     '</div>' +
                     `<input type="text" class="pea-dc-inp" data-dc-role="job-picker-search" value="${escapeHtml(state.sourceJobSearch)}" placeholder="ค้นหาเลขงาน, สถานที่, สาเหตุ...">` +
-                    '<div style="max-height:170px;overflow-y:auto;display:flex;flex-direction:column;gap:5px;">' +
-                      (filteredJobs.length
-                        ? filteredJobs
-                            .map(
-                              (j, idx) =>
-                                `<button type="button" class="pea-dc-btn pea-dc-btn-ghost" style="justify-content:flex-start;text-align:left;white-space:normal;height:auto;padding:7px 10px;" data-dc-action="apply-source-job" data-dc-job-idx="${idx}">` +
-                                  `<div><div style="font-size:12px;font-weight:700;color:#0f172a;">[${escapeHtml(j.badge)}] ${escapeHtml(j.title)}</div>` +
-                                  `<div style="font-size:11px;color:#475569;">${escapeHtml(j.dateTime)} · ${escapeHtml(j.location)}</div></div>` +
-                                '</button>'
-                            )
-                            .join('')
-                        : '<div style="font-size:11.5px;color:#64748b;padding:8px;text-align:center;">ยังไม่มีรายการใบงานในเครื่อง</div>') +
-                    '</div>' +
+                    `<div data-dc-role="job-picker-list" style="max-height:170px;overflow-y:auto;display:flex;flex-direction:column;gap:5px;">${renderJobPickerItemsHtml(filteredJobs)}</div>` +
                   '</div>'
                 : '') +
               '<div style="margin-bottom:9px;">' +
@@ -4467,7 +4639,26 @@
 
       if (target.getAttribute('data-dc-role') === 'job-picker-search') {
         state.sourceJobSearch = String(target.value || '');
-        rerenderAllMountedWorkspaces();
+        const jobsNow = collectRecentJobsForQuickFill();
+        const qNow = state.sourceJobSearch.trim().toLowerCase();
+        const filteredNow = qNow
+          ? jobsNow.filter((j) => `${j.badge} ${j.title} ${j.location} ${j.dateTime} ${j.cause}`.toLowerCase().includes(qNow))
+          : jobsNow;
+        const listHtml = filteredNow.length
+          ? filteredNow
+              .map(
+                (j, idx) =>
+                  `<button type="button" class="pea-dc-btn pea-dc-btn-ghost" style="justify-content:flex-start;text-align:left;white-space:normal;height:auto;padding:7px 10px;" data-dc-action="apply-source-job" data-dc-job-idx="${idx}" data-dc-job-key="${escapeHtml(j.key)}">` +
+                    `<div><div class="pea-dc-job-title">[${escapeHtml(j.badge)}] ${escapeHtml(j.title)}</div>` +
+                    `<div class="pea-dc-job-sub">${escapeHtml([j.dateTime, j.location].filter(Boolean).join(' · '))}</div></div>` +
+                  '</button>'
+              )
+              .join('')
+          : '<div style="font-size:11.5px;color:#64748b;padding:8px;text-align:center;">ไม่พบใบงานที่ตรงกับคำค้นหา</div>';
+        getMountedElements().forEach((el) => {
+          const listBox = el.querySelector('[data-dc-role="job-picker-list"]');
+          if (listBox) listBox.innerHTML = listHtml;
+        });
       }
     });
 
@@ -4566,9 +4757,14 @@
         rerenderAllMountedWorkspaces();
       } else if (action === 'apply-source-job') {
         const jobs = collectRecentJobsForQuickFill();
+        const wantedKey = String(btn.getAttribute('data-dc-job-key') || '');
         const q = String(state.sourceJobSearch || '').trim().toLowerCase();
-        const filtered = q ? jobs.filter((j) => `${j.title} ${j.location} ${j.dateTime}`.toLowerCase().includes(q)) : jobs;
-        const picked = filtered[Number(btn.getAttribute('data-dc-job-idx'))];
+        const filtered = q
+          ? jobs.filter((j) => `${j.badge} ${j.title} ${j.location} ${j.dateTime} ${j.cause}`.toLowerCase().includes(q))
+          : jobs;
+        const picked =
+          (wantedKey ? jobs.find((j) => j.key === wantedKey) : null) ||
+          filtered[Number(btn.getAttribute('data-dc-job-idx'))];
         if (picked) {
           if (picked.location) state.form.incidentLocation = picked.location;
           if (picked.dateTime) state.form.incidentDateTime = picked.dateTime;
@@ -4789,6 +4985,8 @@
     buildDamageConsentPage2Html,
     buildAllPagesHtml,
     buildLineDamageConsentText,
+    buildPdfFileName,
+    collectRecentJobsForQuickFill,
     generateA4PdfBlob,
     renderAllSheetsToCanvases,
     encodeCanvasesToA4PdfBlob,

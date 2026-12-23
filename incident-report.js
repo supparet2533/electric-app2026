@@ -1620,11 +1620,20 @@
       lines.push(`🗺️ แผนที่พิกัด: https://maps.google.com/?q=${coord.lat},${coord.lon}`);
     }
     lines.push(`🛠️ การแก้ไข:\n${String(f.actionText || '-').trim() || '-'}`);
-    if (photos.length > 0) {
-      const capSummary = photos
+    const photoTotal =
+      photos.length ||
+      Math.max(0, Number(formObj?.photoCount || (Array.isArray(formObj?.photoCaptions) ? formObj.photoCaptions.length : 0) || 0));
+    if (photoTotal > 0) {
+      const capSource =
+        photos.length > 0
+          ? photos
+          : Array.isArray(formObj?.photoCaptions)
+            ? formObj.photoCaptions
+            : [];
+      const capSummary = capSource
         .map((p, idx) => (p?.caption ? `  ${idx + 1}) ${p.caption}` : ''))
         .filter(Boolean);
-      lines.push(`📷 แนบรูปภาพประกอบ: ${photos.length} รูป`);
+      lines.push(`📷 แนบรูปภาพประกอบ: ${photoTotal} รูป`);
       if (capSummary.length > 0) {
         lines.push(capSummary.join('\n'));
       }
@@ -2029,9 +2038,22 @@
 
   async function waitForFontsReadySafe() {
     try {
-      if (root.document?.fonts?.ready) {
+      const fontSet = root.document?.fonts;
+      if (!fontSet) return;
+      if (typeof fontSet.load === 'function') {
+        const sample = 'การไฟฟ้าส่วนภูมิภาคสาขาบึง 14 ธ.ค.2569';
         await Promise.race([
-          root.document.fonts.ready,
+          Promise.all([
+            fontSet.load('400 21.33px "Sarabun"', sample),
+            fontSet.load('500 21.33px "Sarabun"', sample),
+            fontSet.load('700 21.33px "Sarabun"', sample)
+          ]),
+          new Promise((r) => safeSetTimeout(r, 1500))
+        ]).catch(() => {});
+      }
+      if (fontSet.ready) {
+        await Promise.race([
+          fontSet.ready,
           new Promise((r) => safeSetTimeout(r, 1200))
         ]);
       }
@@ -2816,6 +2838,13 @@
       html[data-pea-theme="dark"] .pea-ir-red-tag { color: #fca5a5 !important; }
       html[data-pea-theme="dark"] .pea-ir-blue-tag { color: #93c5fd !important; }
       html[data-pea-theme="dark"] .pea-ir-hist-item { background: #1e293b !important; border-color: #334155 !important; color: #f1f5f9 !important; }
+      html[data-pea-theme="dark"] .pea-ir-hist-item.is-editing { background: #231942 !important; border-color: #a78bfa !important; }
+      .pea-ir-hist-title { font-size: 13px; font-weight: 700; color: #0f172a; }
+      .pea-ir-hist-sub { font-size: 11.5px; color: #64748b; margin-top: 2px; }
+      .pea-ir-hist-snippet { font-size: 12px; color: #334155; margin-top: 6px; line-height: 1.45; word-break: break-word; }
+      html[data-pea-theme="dark"] .pea-ir-hist-title { color: #f8fafc !important; }
+      html[data-pea-theme="dark"] .pea-ir-hist-sub { color: #94a3b8 !important; }
+      html[data-pea-theme="dark"] .pea-ir-hist-snippet { color: #cbd5e1 !important; }
       .pea-ir-btn {
         display: inline-flex; align-items: center; justify-content: center; gap: 6px;
         padding: 8px 12px; border-radius: 10px; font-size: 12px; font-weight: 700;
@@ -6525,20 +6554,21 @@
           `<div class="pea-ir-hist-item${isEditing ? ' is-editing' : ''}" data-report-id="${escapeHtml(item.id)}">` +
             '<div style="display:flex;align-items:flex-start;justify-content:space-between;gap:8px;flex-wrap:wrap;">' +
               '<div style="min-width:0;flex:1;">' +
-                '<div style="font-size:13px;font-weight:700;color:#0f172a;">' +
+                '<div class="pea-ir-hist-title">' +
                   `วันที่ ${escapeHtml(item.docDate || '-')} · ปฏิบัติงาน ${escapeHtml(item.workDate || '-')} (${escapeHtml(item.workTimeRange || '-')})` +
                 '</div>' +
-                '<div class="pea-ir-tabular" style="font-size:11.5px;color:#64748b;margin-top:2px;">' +
+                '<div class="pea-ir-tabular pea-ir-hist-sub">' +
                   `${escapeHtml(item.toText || item.ownerGroup || '')} · ผู้รายงาน: ${escapeHtml(item.reporterName || '-')}${item.signatureDataUrl ? ' (✍️ เซ็นแล้ว)' : ''} · รูปแนบ ${Number(item.photoCount || 0)}/${MAX_PHOTOS} รูป${editorMeta}` +
                 '</div>' +
               '</div>' +
             '</div>' +
             (snippet
-              ? `<div style="font-size:12px;color:#334155;margin-top:6px;line-height:1.45;word-break:break-word;">${escapeHtml(snippet)}</div>`
+              ? `<div class="pea-ir-hist-snippet">${escapeHtml(snippet)}</div>`
               : '') +
             '<div style="display:flex;flex-wrap:wrap;gap:6px;margin-top:9px;">' +
               `<button type="button" class="pea-ir-btn pea-ir-btn-ghost pea-ir-edit-only" style="padding:5px 10px;font-size:11.5px;" data-ir-act="edit-saved" data-id="${escapeHtml(item.id)}">✏️ แก้ไขข้อมูล/รูป</button>` +
-              `<button type="button" class="pea-ir-btn pea-ir-btn-purple" style="padding:5px 10px;font-size:11.5px;" data-ir-act="pdf-saved" data-id="${escapeHtml(item.id)}">📤 PDF (A4)</button>` +
+              `<button type="button" class="pea-ir-btn pea-ir-btn-purple" style="padding:5px 10px;font-size:11.5px;" data-ir-act="pdf-saved" data-id="${escapeHtml(item.id)}">📤 แชร์ PDF (A4)</button>` +
+              `<button type="button" class="pea-ir-btn pea-ir-btn-blue" style="padding:5px 10px;font-size:11.5px;" data-ir-act="dl-pdf-saved" data-id="${escapeHtml(item.id)}">📥 โหลด PDF</button>` +
               `<button type="button" class="pea-ir-btn pea-ir-btn-line" style="padding:5px 10px;font-size:11.5px;" data-ir-act="copy-saved" data-id="${escapeHtml(item.id)}">📋 คัดลอกส่ง LINE</button>` +
               `<button type="button" class="pea-ir-btn pea-ir-btn-danger pea-ir-edit-only" style="padding:5px 10px;font-size:11.5px;" data-ir-act="delete-saved" data-id="${escapeHtml(item.id)}">🗑️ ลบ</button>` +
             '</div>' +
@@ -7243,12 +7273,19 @@
         notify('🔄 ซิงค์ประวัติใบรายงานเหตุการณ์ล่าสุดเรียบร้อยแล้ว');
       } else if (act === 'edit-saved') {
         await loadSavedReportForEdit(actEl.getAttribute('data-id'));
-      } else if (act === 'pdf-saved') {
+      } else if (act === 'pdf-saved' || act === 'dl-pdf-saved') {
         const id = String(actEl.getAttribute('data-id') || '');
         const rec = readAllSavedReportsMeta().find((r) => r.id === id);
         if (rec) {
+          const needsCloudPhotoDownload =
+            Array.isArray(rec.photoCaptions) &&
+            rec.photoCaptions.some((pc) => pc && pc.driveFileId) &&
+            !ramPhotoCache.has(rec.id);
+          if (needsCloudPhotoDownload) {
+            notify('⏳ กำลังดึงรูปภาพประกอบจากคลาวด์เพื่อสร้างไฟล์ PDF...');
+          }
           const recPhotos = await loadPhotosForRecord(rec.id, rec.photoCaptions, rec.ownerGroup);
-          await exportOrSharePdf('share', rec, recPhotos);
+          await exportOrSharePdf(act === 'dl-pdf-saved' ? 'download' : 'share', rec, recPhotos);
         }
       } else if (act === 'copy-saved') {
         const id = String(actEl.getAttribute('data-id') || '');
@@ -7344,6 +7381,7 @@
     buildPhotoAttachmentPagesHtml,
     buildPhotoAttachmentPage2Html,
     renderMemoPage1Canvas2D,
+    waitForFontsReadySafe,
     renderPhotoAttachmentPagesCanvases2D,
     renderPhotosPage2Canvas2D,
     renderSheetsToCanvases,
