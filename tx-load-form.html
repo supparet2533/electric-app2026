@@ -493,6 +493,7 @@
     <script src="pea-config.js?v=323"></script>
     <script src="pea-idb-store.js?v=323"></script>
     <script src="shared-core.js?v=323"></script>
+    <script src="pea-field-suite.js?v=335"></script>
 
     <script>
     (function () {
@@ -2320,7 +2321,9 @@
 
         // สร้างตัววาดกระดาษ A4 มาตรฐาน ใช้ร่วมกันทั้งปุ่มดาวน์โหลด PDF และปุ่มส่งลิงก์ PDF เข้า LINE
         async function buildOfficialReportPdfWorker(st) {
-            await ensureHtml2PdfLoaded();
+            if (window.PeaFieldSuite && typeof window.PeaFieldSuite.ensureLocalSarabunFontsReady === 'function') {
+                await window.PeaFieldSuite.ensureLocalSarabunFontsReady();
+            }
             const safeFilePea = (st.peaNo || 'TR').replace(/[\\/:*?"<>|\s]+/g, '_');
             const safeFileDate = (st.measureDate || getTodayThaiDate()).replace(/[\\/:*?"<>|\s]+/g, '-');
             const fn = `ใบวัดโหลด_${safeFilePea}_${safeFileDate}.pdf`;
@@ -2534,23 +2537,64 @@
                 { t: 'text', text: '  ผู้ดำเนินการวัดโหลด' }
             ], 33);
 
-            const worker = window.html2pdf().set({
-                margin: 0,
-                filename: fn,
-                image: { type: 'jpeg', quality: 0.93 },
-                jsPDF: { unit: 'mm', format: 'a4', orientation: 'portrait' }
-            }).from(pdfCanvas, 'canvas');
+            const hasNativePdfEncoder = Boolean(
+                window.PeaFieldSuite && typeof window.PeaFieldSuite.exportCanvasListToPdfBytes === 'function'
+            );
+            let pdfBytes = null;
+            let pdfBlob = null;
+            let worker = null;
 
-            return { fn, pdfCanvas, worker };
+            if (hasNativePdfEncoder) {
+                pdfBytes = window.PeaFieldSuite.exportCanvasListToPdfBytes([pdfCanvas], 0.94);
+                pdfBlob = new Blob([pdfBytes], { type: 'application/pdf' });
+                worker = {
+                    save: async () => {
+                        const url = URL.createObjectURL(pdfBlob);
+                        const a = document.createElement('a');
+                        a.href = url;
+                        a.download = fn;
+                        document.body.appendChild(a);
+                        a.click();
+                        document.body.removeChild(a);
+                        setTimeout(() => URL.revokeObjectURL(url), 5000);
+                    },
+                    toPdfDataUri: () => {
+                        let bin = '';
+                        const chunk = 0x8000;
+                        for (let i = 0; i < pdfBytes.length; i += chunk) {
+                            bin += String.fromCharCode.apply(null, pdfBytes.subarray(i, i + chunk));
+                        }
+                        return 'data:application/pdf;base64,' + btoa(bin);
+                    }
+                };
+            } else {
+                const ok = await ensureHtml2PdfLoaded();
+                if (ok && typeof window.html2pdf === 'function') {
+                    worker = window.html2pdf().set({
+                        margin: 0,
+                        filename: fn,
+                        image: { type: 'jpeg', quality: 0.93 },
+                        jsPDF: { unit: 'mm', format: 'a4', orientation: 'portrait' }
+                    }).from(pdfCanvas, 'canvas');
+                }
+            }
+
+            return { fn, pdfCanvas, pdfBlob, pdfBytes, worker };
         }
 
         window.exportReportPdf = async function () {
             const st = collectFormState();
-            const pdfReady = await ensureHtml2PdfLoaded();
-            if (!pdfReady) { window.print(); return; }
+            const hasNativePdf = Boolean(
+                window.PeaFieldSuite && typeof window.PeaFieldSuite.exportCanvasListToPdfBytes === 'function'
+            );
+            if (!hasNativePdf) {
+                const pdfReady = await ensureHtml2PdfLoaded();
+                if (!pdfReady) { window.print(); return; }
+            }
             showTxToast('⏳ กำลังสร้างไฟล์ PDF มาตรฐาน A4...');
             try {
                 const { worker } = await buildOfficialReportPdfWorker(st);
+                if (!worker) throw new Error('PDF worker unavailable');
                 await worker.save();
                 showTxToast('📄 ดาวน์โหลดไฟล์ PDF เรียบร้อย!');
             } catch (err) {
@@ -2624,7 +2668,10 @@
 
             const targetGroup = normGrp(st.ownerGroup || getEffectiveFormBranch());
             const apiUrl = getTxApiUrlForGroup(targetGroup);
-            const pdfReady = await ensureHtml2PdfLoaded();
+            const hasNativePdf = Boolean(
+                window.PeaFieldSuite && typeof window.PeaFieldSuite.exportCanvasListToPdfBytes === 'function'
+            );
+            const pdfReady = hasNativePdf || (await ensureHtml2PdfLoaded());
             const canUploadDrive = Boolean(
                 apiUrl &&
                 rawGetTx('elec_app_logged_in') === 'true' &&
@@ -2637,8 +2684,13 @@
             if (canUploadDrive) {
                 try {
                     const { worker } = await buildOfficialReportPdfWorker(st);
-                    const pdfObj = await worker.toPdf().get('pdf');
-                    const pdfDataUri = pdfObj.output('datauristring');
+                    let pdfDataUri = '';
+                    if (worker && typeof worker.toPdfDataUri === 'function') {
+                        pdfDataUri = worker.toPdfDataUri();
+                    } else if (worker && typeof worker.toPdf === 'function') {
+                        const pdfObj = await worker.toPdf().get('pdf');
+                        pdfDataUri = pdfObj.output('datauristring');
+                    }
 
                     window.PeaCore?.unlockCloudWrite?.(25000);
                     const res = await txFetchWithTimeout(apiUrl, {

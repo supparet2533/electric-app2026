@@ -171,6 +171,9 @@
     mounted: false,
     editingReportId: '',
     editingSavedAt: '',
+    editingBaseUpdatedAt: 0,
+    consentCrossPickerOpen: false,
+    showArchivedHistory: false,
     highlightRedOnPreview: true,
     exportRedInk: false,
     rememberSignature: readRememberedSigner().rememberSignature !== false,
@@ -1333,6 +1336,26 @@
     return true;
   }
 
+  function combineActiveAndArchivedReportsForCloud(activeArr) {
+    const base = Array.isArray(activeArr) ? activeArr : [];
+    if (!root.PeaFieldSuite || typeof root.PeaFieldSuite.loadArchivedRecordsForDocType !== 'function') {
+      return base;
+    }
+    const archived = root.PeaFieldSuite.loadArchivedRecordsForDocType('ir');
+    if (!Array.isArray(archived) || archived.length === 0) return base;
+    const seen = new Set(base.map((r) => String(r?.id || '')).filter(Boolean));
+    const merged = base.slice();
+    archived.forEach((ar) => {
+      const id = String(ar?.id || '');
+      if (!id || seen.has(id)) return;
+      seen.add(id);
+      const copy = { ...ar };
+      delete copy.__archiveBucket;
+      merged.push(copy);
+    });
+    return merged;
+  }
+
   async function pushBranchIncidentReportsShardToCloud(branchOpt) {
     if (isViewerReadOnly() || Boolean(root.PeaCore?.simSandbox?.active)) return false;
     const safeGrp = normalizeOfficeBranchName(branchOpt) || getActiveOfficeBranch();
@@ -1340,7 +1363,7 @@
 
     // First merge any newer records currently sitting in elec_tech_locations_map so concurrent user saves never collide
     ingestIncidentReportsFromTechLocMap();
-    const allRaw = readAllSavedReportsMetaRaw();
+    const allRaw = combineActiveAndArchivedReportsForCloud(readAllSavedReportsMetaRaw());
     const compactBranchRecs = compactBranchRecordsForCloudQuota(allRaw, safeGrp);
     const nowIso = new Date().toISOString();
 
@@ -1508,6 +1531,21 @@
     if (realtimeHooksInstalled) return;
     realtimeHooksInstalled = true;
 
+    if (root.PeaFieldSuite && typeof root.PeaFieldSuite.registerOfflinePhotoQueueHandler === 'function') {
+      root.PeaFieldSuite.registerOfflinePhotoQueueHandler('ir', async (queueItem) => {
+        const recId = String(queueItem?.recordId || '').trim();
+        if (!recId) return true;
+        const allRaw = readAllSavedReportsMetaRaw();
+        const rec = allRaw.find((r) => r && !r._deleted && r.id === recId);
+        if (!rec) return true;
+        const targetGroup = normalizeOfficeBranchName(queueItem?.ownerGroup || rec.ownerGroup) || getActiveOfficeBranch();
+        await syncSavedReportMediaAndShardInBackground(recId, targetGroup, rec.docDate || rec.workDate);
+        const refreshed = await loadPhotosForRecord(recId, null, targetGroup);
+        const stillPending = refreshed.some((p) => p && p.dataUrl && !p.driveFileId);
+        return !stillPending;
+      });
+    }
+
     root.addEventListener?.('storage', (ev) => {
       if (!ev || !ev.key || ev.key === META_STORAGE_KEY || ev.key === TECH_LOC_MAP_KEY || ev.key === 'elec_app_current_group') {
         ingestIncidentReportsFromTechLocMap();
@@ -1517,6 +1555,9 @@
 
     root.addEventListener?.('online', () => {
       flushPendingIncidentReportShards().catch(() => {});
+      if (root.PeaFieldSuite && typeof root.PeaFieldSuite.flushOfflinePhotoSyncQueue === 'function') {
+        root.PeaFieldSuite.flushOfflinePhotoSyncQueue().catch(() => {});
+      }
       if (state.mounted) pullLatestIncidentReportsFromCloud(true).catch(() => {});
     });
 
@@ -1542,7 +1583,19 @@
 
   function getVisibleSavedReports() {
     ingestIncidentReportsFromTechLocMap();
-    const all = readAllSavedReportsMeta();
+    let all = readAllSavedReportsMeta();
+    if (state.showArchivedHistory && root.PeaFieldSuite && typeof root.PeaFieldSuite.loadArchivedRecordsForDocType === 'function') {
+      const archived = root.PeaFieldSuite.loadArchivedRecordsForDocType('ir');
+      if (Array.isArray(archived) && archived.length > 0) {
+        const seenIds = new Set(all.map((r) => r.id));
+        archived.forEach((ar) => {
+          if (ar && ar.id && !ar._deleted && !seenIds.has(ar.id)) {
+            seenIds.add(ar.id);
+            all.push(ar);
+          }
+        });
+      }
+    }
     const explicitAdminBranch = isAdminUser()
       ? normalizeOfficeBranchName(rawStorageGet('elec_app_current_group'))
       : '';
@@ -2038,6 +2091,9 @@
 
   async function waitForFontsReadySafe() {
     try {
+      if (root.PeaFieldSuite && typeof root.PeaFieldSuite.ensureLocalSarabunFontsReady === 'function') {
+        await root.PeaFieldSuite.ensureLocalSarabunFontsReady();
+      }
       const fontSet = root.document?.fonts;
       if (!fontSet) return;
       if (typeof fontSet.load === 'function') {
@@ -3218,6 +3274,7 @@
       const payload = {
         editingReportId: state.editingReportId || '',
         editingSavedAt: state.editingSavedAt || '',
+        editingBaseUpdatedAt: Number(state.editingBaseUpdatedAt || 0) || 0,
         form: normalizeFormPayload(state.form),
         photoCaptions: state.photos.map((p) => ({
           id: p.id,
@@ -3248,6 +3305,7 @@
       if (!hasAnyTyped && !parsed.editingReportId) return false;
       state.editingReportId = String(parsed.editingReportId || '');
       state.editingSavedAt = String(parsed.editingSavedAt || '');
+      state.editingBaseUpdatedAt = Number(parsed.editingBaseUpdatedAt || 0) || 0;
       state.form = normalizeFormPayload(parsed.form);
       sigPadBaseDataUrl = state.form.signatureDataUrl || '';
       sigPadStrokes = [];
@@ -3928,8 +3986,24 @@
               thumbDataUrl: allRaw[idx].photoCaptions?.[pIdx]?.thumbDataUrl || p.thumbDataUrl || ''
             }));
             allRaw[idx].updatedAtMs = Math.max(Number(allRaw[idx].updatedAtMs || 0) + 1, Date.now());
+            if (state.editingReportId === targetId) {
+              state.editingBaseUpdatedAt = allRaw[idx].updatedAtMs;
+            }
             writeAllSavedReportsMeta(allRaw);
           }
+        }
+        const pendingDrivePhotos = uploadedList.filter((p) => p && p.dataUrl && !p.driveFileId);
+        if (
+          pendingDrivePhotos.length > 0 &&
+          root.PeaFieldSuite &&
+          typeof root.PeaFieldSuite.enqueueOfflinePhotoSync === 'function'
+        ) {
+          root.PeaFieldSuite.enqueueOfflinePhotoSync({
+            docType: 'ir',
+            recordId: targetId,
+            ownerGroup: targetGroup,
+            pendingCount: pendingDrivePhotos.length
+          });
         }
       }
       await pushBranchIncidentReportsShardToCloud(targetGroup);
@@ -3961,6 +4035,36 @@
       ingestIncidentReportsFromTechLocMap();
       healSavedReportsTwinsAndCoordsLocal();
 
+      let effectiveSaveAsNew = Boolean(saveAsNew);
+      const preCheckRaw = readAllSavedReportsMetaRaw();
+      if (
+        !effectiveSaveAsNew &&
+        state.editingReportId &&
+        state.editingBaseUpdatedAt > 0 &&
+        root.PeaFieldSuite &&
+        typeof root.PeaFieldSuite.checkRecordRevisionConflict === 'function'
+      ) {
+        const conflict = root.PeaFieldSuite.checkRecordRevisionConflict(
+          state.editingReportId,
+          state.editingBaseUpdatedAt,
+          preCheckRaw,
+          getCurrentUsernameDisplay() || f.reporterName
+        );
+        if (conflict && conflict.hasConflict) {
+          const choice = typeof root.PeaFieldSuite.openRevisionConflictModal === 'function'
+            ? await root.PeaFieldSuite.openRevisionConflictModal(conflict)
+            : 'overwrite';
+          if (choice === 'cancel') return null;
+          if (choice === 'reload_latest') {
+            await loadSavedReportForEdit(state.editingReportId);
+            return null;
+          }
+          if (choice === 'save_as_new') {
+            effectiveSaveAsNew = true;
+          }
+        }
+      }
+
       const nowMs = Date.now();
       const nowDisplay = formatThaiShortDate(new Date()) + ' ' + new Date().toTimeString().slice(0, 5) + ' น.';
       const allRaw = readAllSavedReportsMetaRaw();
@@ -3972,9 +4076,9 @@
         getActiveOfficeBranch();
 
       // Guard against rapid double-tap creating a second identical record when editingReportId was empty
-      let isUpdatingExisting = !saveAsNew && Boolean(state.editingReportId);
+      let isUpdatingExisting = !effectiveSaveAsNew && Boolean(state.editingReportId);
       let targetId = isUpdatingExisting ? state.editingReportId : '';
-      if (!targetId && !saveAsNew) {
+      if (!targetId && !effectiveSaveAsNew) {
         const candidateFp = buildReportContentFingerprint({
           ...f,
           ownerGroup: targetBranch,
@@ -4000,6 +4104,7 @@
       // Lock editingReportId synchronously BEFORE any await so concurrent triggers update the same record
       state.editingReportId = targetId;
       state.editingSavedAt = nowDisplay;
+      state.editingBaseUpdatedAt = nowMs;
 
       const photoMetaWithThumbs = [];
       for (let i = 0; i < normalizedPhotos.length; i++) {
@@ -4024,7 +4129,7 @@
         updatedAtMs: nowMs,
         savedAtLabel: nowDisplay,
         updatedBy: editorUser,
-        ...(saveAsNew ? { isIntentionalClone: true } : {}),
+        ...(effectiveSaveAsNew ? { isIntentionalClone: true } : {}),
         ...f,
         ownerGroup: targetBranch,
         photoCount: normalizedPhotos.length,
@@ -4046,7 +4151,14 @@
         latestAllRaw.unshift(recordMeta);
       }
 
-      const deduplicatedAll = collapseAccidentalDuplicateTwins(latestAllRaw);
+      root.PeaFieldSuite?.removeRecordFromArchives?.('ir', targetId);
+      let deduplicatedAll = collapseAccidentalDuplicateTwins(latestAllRaw);
+      if (root.PeaFieldSuite && typeof root.PeaFieldSuite.archiveOldRecordsForDocType === 'function') {
+        const archOut = root.PeaFieldSuite.archiveOldRecordsForDocType('ir', deduplicatedAll, { keepActiveMax: 80 });
+        if (Array.isArray(archOut?.active)) {
+          deduplicatedAll = archOut.active;
+        }
+      }
       writeAllSavedReportsMeta(deduplicatedAll);
       await savePhotosForRecord(targetId, normalizedPhotos);
 
@@ -4066,6 +4178,7 @@
         const rawLoc = rawStorageGet(TECH_LOC_MAP_KEY);
         const locMap = rawLoc ? JSON.parse(rawLoc) : {};
         if (locMap && typeof locMap === 'object') {
+          const fullCloudList = combineActiveAndArchivedReportsForCloud(deduplicatedAll);
           locMap[shardKeyImmediate] = {
             name: shardKeyImmediate,
             username: '',
@@ -4078,7 +4191,7 @@
             lon: null,
             lastSeenAt: nowIsoImmediate,
             updatedAt: nowIsoImmediate,
-            recordsJson: JSON.stringify(compactBranchRecordsForCloudQuota(deduplicatedAll, targetBranch))
+            recordsJson: JSON.stringify(compactBranchRecordsForCloudQuota(fullCloudList, targetBranch))
           };
           root.localStorage?.setItem(TECH_LOC_MAP_KEY, JSON.stringify(locMap));
         }
@@ -4106,14 +4219,19 @@
   async function loadSavedReportForEdit(reportId) {
     const cleanId = String(reportId || '').trim();
     ingestIncidentReportsFromTechLocMap();
-    const all = readAllSavedReportsMeta();
-    const rec = all.find((r) => r.id === cleanId);
+    let all = readAllSavedReportsMeta();
+    let rec = all.find((r) => r.id === cleanId);
+    if (!rec && root.PeaFieldSuite && typeof root.PeaFieldSuite.loadArchivedRecordsForDocType === 'function') {
+      const archived = root.PeaFieldSuite.loadArchivedRecordsForDocType('ir');
+      rec = (Array.isArray(archived) ? archived : []).find((r) => r && r.id === cleanId);
+    }
     if (!rec) {
       notify('⚠️ ไม่พบใบรายงานที่ต้องการแก้ไข');
       return false;
     }
     state.editingReportId = rec.id;
     state.editingSavedAt = rec.savedAtLabel || '';
+    state.editingBaseUpdatedAt = Number(rec.updatedAtMs || rec.createdAtMs || 0) || 0;
     state.form = normalizeFormPayload(rec, rec.ownerGroup);
 
     const needsCloudPhotoDownload =
@@ -4144,6 +4262,7 @@
     const branch = getActiveOfficeBranch();
     state.editingReportId = '';
     state.editingSavedAt = '';
+    state.editingBaseUpdatedAt = 0;
     state.form = createDefaultFormState(branch);
     state.photos = [];
     await clearActiveDraftStorage();
@@ -4181,12 +4300,14 @@
       });
     }
 
+    root.PeaFieldSuite?.removeRecordFromArchives?.('ir', cleanId);
     writeAllSavedReportsMeta(allRaw);
     await deletePhotosForRecord(cleanId);
 
     if (state.editingReportId === cleanId) {
       state.editingReportId = '';
       state.editingSavedAt = '';
+      state.editingBaseUpdatedAt = 0;
       await persistActiveDraftNow();
       renderEditingBanner();
     }
@@ -4194,6 +4315,64 @@
     lastCloudSyncPromise = pushBranchIncidentReportsShardToCloud(targetBranch).catch(() => false);
     notify('🗑️ ลบใบรายงานออกจากประวัติเรียบร้อยแล้ว');
     return true;
+  }
+
+  function isWatermarkAutoEnabled() {
+    if (root.PeaFieldSuite && typeof root.PeaFieldSuite.getWatermarkPreference === 'function') {
+      return root.PeaFieldSuite.getWatermarkPreference();
+    }
+    return true;
+  }
+
+  async function maybeWatermarkIncidentPhoto(rawDataUrl, forceStamp) {
+    const s = String(rawDataUrl || '');
+    if (!s.startsWith('data:image/')) return s;
+    const shouldStamp = forceStamp || isWatermarkAutoEnabled();
+    if (
+      !shouldStamp ||
+      !root.PeaFieldSuite ||
+      typeof root.PeaFieldSuite.applyPhotoTimestampGpsWatermark !== 'function'
+    ) {
+      return s;
+    }
+    syncFormStateFromInputs();
+    const coord = extractCoordinatesFromText(state.form.locationText);
+    const locShort = String(state.form.locationText || '')
+      .replace(/พิกัด\s*:?\s*-?\d{1,2}\.\d{3,}\s*,\s*\d{2,3}\.\d{3,}/g, '')
+      .replace(/\s+/g, ' ')
+      .trim()
+      .slice(0, 42);
+    return root.PeaFieldSuite.applyPhotoTimestampGpsWatermark(s, {
+      officeLabel: state.form.ownerGroup || getActiveOfficeBranch() || 'กฟภ.',
+      coordsText: coord ? `${coord.lat}, ${coord.lon}` : '',
+      locationLabel: locShort
+    });
+  }
+
+  async function stampAllAttachedIncidentPhotos() {
+    if (!state.photos.length) {
+      notify('ℹ️ ยังไม่มีรูปภาพที่แนบไว้สำหรับประทับตรา');
+      return 0;
+    }
+    let stamped = 0;
+    for (let i = 0; i < state.photos.length; i++) {
+      const nextUrl = await maybeWatermarkIncidentPhoto(state.photos[i].dataUrl, true);
+      if (nextUrl && nextUrl.startsWith('data:image/')) {
+        state.photos[i] = {
+          ...state.photos[i],
+          dataUrl: nextUrl,
+          thumbDataUrl: '',
+          driveFileId: '',
+          driveUrl: ''
+        };
+        stamped++;
+      }
+    }
+    renderPhotosSection();
+    renderLivePreview();
+    scheduleDraftSave();
+    notify(`📍 ประทับตรา วันเวลา + พิกัด GPS ลงบนรูปแนบ ${stamped} รูปเรียบร้อยแล้ว`);
+    return stamped;
   }
 
   async function addPhotoDataUrls(newItems) {
@@ -4228,7 +4407,8 @@
 
     if (typeof replaceIdx === 'number' && replaceIdx >= 0 && replaceIdx < state.photos.length) {
       try {
-        const dataUrl = await compressImageFileToDataUrl(files[0]);
+        const rawUrl = await compressImageFileToDataUrl(files[0]);
+        const dataUrl = await maybeWatermarkIncidentPhoto(rawUrl, false);
         state.photos[replaceIdx] = {
           ...state.photos[replaceIdx],
           dataUrl,
@@ -4259,7 +4439,8 @@
     const compressedList = [];
     for (let i = 0; i < slice.length; i++) {
       try {
-        const url = await compressImageFileToDataUrl(slice[i]);
+        const rawUrl = await compressImageFileToDataUrl(slice[i]);
+        const url = await maybeWatermarkIncidentPhoto(rawUrl, false);
         compressedList.push({ dataUrl: url, caption: '' });
       } catch (_e) {}
     }
@@ -6519,12 +6700,173 @@
       .join('');
   }
 
+  function renderConsentCrossPickerSection() {
+    const doc = root.document;
+    if (!doc) return;
+    const card = doc.getElementById('peaIrConsentCrossPickerCard');
+    const toggleBtn = doc.getElementById('peaIrBtnToggleConsentCross');
+    const listEl = doc.getElementById('peaIrConsentCrossList');
+    const countEl = doc.getElementById('peaIrConsentCrossCount');
+    if (toggleBtn) toggleBtn.setAttribute('aria-expanded', state.consentCrossPickerOpen ? 'true' : 'false');
+    if (!card || !listEl) return;
+    card.classList.toggle('hidden', !state.consentCrossPickerOpen);
+    if (!state.consentCrossPickerOpen) return;
+
+    const recs = root.PeaFieldSuite && typeof root.PeaFieldSuite.listCrossDocumentRecords === 'function'
+      ? root.PeaFieldSuite.listCrossDocumentRecords('dc')
+      : [];
+    if (countEl) countEl.textContent = `${recs.length} รายการ`;
+
+    if (!recs.length) {
+      listEl.innerHTML =
+        '<div style="padding:14px;text-align:center;font-size:12px;color:#64748b;border:1px dashed #cbd5e1;border-radius:10px;background:#f8fafc;">' +
+          'ยังไม่มีรายการในแท็บ "หนังสือยินยอมชดใช้" ให้ดึงข้อมูล' +
+        '</div>';
+      return;
+    }
+
+    listEl.innerHTML = recs
+      .slice(0, 20)
+      .map((rec) => {
+        const f = rec.form || rec || {};
+        const name = f.fullName || 'ไม่ระบุชื่อคู่กรณี';
+        const plate = [f.vehicleBrand, f.vehiclePlate].filter(Boolean).join(' ') || '-';
+        const loc = String(f.incidentLocation || '-').slice(0, 80);
+        const dt = f.incidentDateTime || [f.docDay, f.docMonth, f.docYear].filter(Boolean).join(' ') || '-';
+        const pCount = Number(rec.photoCount || (Array.isArray(rec.photoCloudRefs) ? rec.photoCloudRefs.length : 0) || 0);
+        const badge = rec.__isLiveDraft
+          ? '<span style="padding:2px 6px;border-radius:6px;background:#fef3c7;color:#92400e;font-size:10.5px;font-weight:700;">📝 ฟอร์มกำลังพิมพ์</span> '
+          : '';
+        return (
+          '<div style="padding:10px 12px;border:1px solid #e2e8f0;border-radius:10px;background:#ffffff;display:flex;align-items:center;justify-content:space-between;gap:8px;flex-wrap:wrap;">' +
+            '<div style="min-width:0;flex:1;">' +
+              `<div style="font-size:12.5px;font-weight:700;color:#1e293b;">${badge}ผู้ยินยอม: ${escapeHtml(name)} · รถ ${escapeHtml(plate)}</div>` +
+              `<div style="font-size:11.5px;color:#64748b;margin-top:2px;">วันเวลา: ${escapeHtml(dt)} · สถานที่: ${escapeHtml(loc)}${pCount ? ` · 📷 ${pCount} รูป` : ''}</div>` +
+            '</div>' +
+            `<button type="button" class="pea-ir-btn pea-ir-btn-purple" style="padding:5px 10px;font-size:11.5px;" data-ir-act="pull-consent-record" data-dc-id="${escapeHtml(rec.id)}">📥 ดึงข้อมูล + รูปถ่าย</button>` +
+          '</div>'
+        );
+      })
+      .join('');
+  }
+
+  async function pullFromDamageConsentRecord(consentId) {
+    if (!root.PeaFieldSuite || typeof root.PeaFieldSuite.listCrossDocumentRecords !== 'function') {
+      notify('⚠️ โมดูลส่งต่อข้อมูลข้ามเอกสารยังไม่พร้อมใช้งาน');
+      return false;
+    }
+    const cleanId = String(consentId || '').trim();
+    const recs = root.PeaFieldSuite.listCrossDocumentRecords('dc');
+    const rec = cleanId ? recs.find((r) => String(r.id) === cleanId) : recs[0];
+    if (!rec) {
+      notify('⚠️ ไม่พบรายการหนังสือยินยอมชดใช้');
+      return false;
+    }
+    const dcPhotos = typeof root.PeaFieldSuite.loadCrossDocumentPhotos === 'function'
+      ? await root.PeaFieldSuite.loadCrossDocumentPhotos('dc', rec.id, rec)
+      : [];
+    const draft = root.PeaFieldSuite.convertConsentToIncidentDraft(rec, dcPhotos);
+    syncFormStateFromInputs();
+    state.form = normalizeFormPayload({
+      ...state.form,
+      subjectText: draft.subject || state.form.subjectText,
+      docDate: draft.docDate || state.form.docDate,
+      workDate: draft.workDate || state.form.workDate,
+      causeText: draft.causeText || state.form.causeText,
+      locationText: draft.locationText || state.form.locationText,
+      actionText: draft.actionText || state.form.actionText,
+      reporterName: draft.reporterName || state.form.reporterName
+    });
+    if (Array.isArray(draft.photos) && draft.photos.length > 0) {
+      state.photos = normalizePhotoList(draft.photos);
+    }
+    state.consentCrossPickerOpen = false;
+    populateInputsFromState();
+    renderConsentCrossPickerSection();
+    renderPhotosSection();
+    renderLivePreview();
+    await persistActiveDraftNow();
+    notify(`🔄 ดึงข้อมูลและรูปถ่าย (${state.photos.length} รูป) จากหนังสือยินยอมชดใช้เรียบร้อยแล้ว`);
+    return true;
+  }
+
+  function renderDutyRosterCrewChips() {
+    const doc = root.document;
+    const box = doc?.getElementById('peaIrDutyCrewBar');
+    if (!box) return;
+    if (!root.PeaFieldSuite || typeof root.PeaFieldSuite.getActiveShiftStaffSuggestions !== 'function') {
+      box.innerHTML = '';
+      return;
+    }
+    const info = root.PeaFieldSuite.getActiveShiftStaffSuggestions(getActiveOfficeBranch());
+    const staff = Array.isArray(info?.staff) ? info.staff : [];
+    if (!staff.length) {
+      box.innerHTML = '';
+      return;
+    }
+    box.innerHTML =
+      `<span style="font-size:11px;font-weight:700;color:#475569;">👷 ดึงชื่อช่างเข้าเวร (กะ ${escapeHtml(info.shiftCode || '-')}) :</span>` +
+      staff
+        .slice(0, 6)
+        .map(
+          (s) =>
+            `<button type="button" class="pea-ir-chip" data-ir-act="pick-duty-reporter" data-staff-name="${escapeHtml(s.name)}" title="${escapeHtml(s.roleHint || '')}">⚡ ${escapeHtml(s.name)}</button>`
+        )
+        .join('');
+  }
+
+  function exportIncidentRegisterXlsxNow() {
+    if (!root.PeaFieldSuite || typeof root.PeaFieldSuite.exportIncidentReportRegisterXlsx !== 'function') {
+      notify('⚠️ โมดูลส่งออก Excel ยังไม่พร้อมใช้งาน');
+      return null;
+    }
+    const items = getVisibleSavedReports();
+    if (!items.length) {
+      notify('ℹ️ ยังไม่มีรายการประวัติใบรายงานเหตุการณ์สำหรับส่งออก Excel');
+      return null;
+    }
+    const res = root.PeaFieldSuite.exportIncidentReportRegisterXlsx(items, getActiveOfficeBranch());
+    notify(`📊 ส่งออกทะเบียนคุม Excel (${res.rowCount} รายการ) เรียบร้อยแล้ว`);
+    return res;
+  }
+
+  function archiveOldIncidentReportsNow() {
+    if (!root.PeaFieldSuite || typeof root.PeaFieldSuite.archiveOldRecordsForDocType !== 'function') {
+      return { archivedCount: 0 };
+    }
+    const allRaw = readAllSavedReportsMetaRaw();
+    const out = root.PeaFieldSuite.archiveOldRecordsForDocType('ir', allRaw, {
+      keepActiveMax: 60,
+      forceArchiveOlderThanDays: 60
+    });
+    if (out.archivedCount > 0) {
+      writeAllSavedReportsMeta(out.active);
+      renderHistorySection();
+      notify(`📦 ย้ายใบรายงานเก่าเข้าคลังรายไตรมาส ${out.archivedCount} รายการแล้ว (กด "คลังประวัติเก่า" เพื่อเปิดดูได้ตลอด)`);
+    } else {
+      notify('ℹ️ ประวัติปัจจุบันยังอยู่ในเกณฑ์ล่าสุด (รายการเกิน 60 วันจะถูกจัดเก็บเข้าคลังรายไตรมาส)');
+    }
+    return out;
+  }
+
   function renderHistorySection() {
     const doc = root.document;
     if (!doc) return;
     const listBox = doc.getElementById('peaIrHistoryList');
     const countSpan = doc.getElementById('peaIrHistoryTotalText');
+    const archBtn = doc.getElementById('peaIrBtnToggleArchiveView');
     if (!listBox) return;
+
+    const archBuckets = root.PeaFieldSuite && typeof root.PeaFieldSuite.listArchiveBuckets === 'function'
+      ? root.PeaFieldSuite.listArchiveBuckets('ir')
+      : [];
+    if (archBtn) {
+      archBtn.textContent = state.showArchivedHistory
+        ? '📂 กำลังรวมคลังประวัติเก่า (กดเพื่อซ่อน)'
+        : `🗄️ คลังประวัติเก่า${archBuckets.length ? ` (${archBuckets.length} ไตรมาส)` : ''}`;
+      archBtn.style.background = state.showArchivedHistory ? '#ede9fe' : '';
+      archBtn.style.color = state.showArchivedHistory ? '#5b21b6' : '';
+    }
 
     const items = getVisibleSavedReports();
     if (countSpan) countSpan.textContent = `${items.length} รายการ`;
@@ -6542,6 +6884,9 @@
     listBox.innerHTML = items
       .map((item) => {
         const isEditing = state.editingReportId === item.id;
+        const archBadge = item.__archiveBucket
+          ? `<span style="display:inline-block;margin-right:6px;padding:1px 6px;border-radius:6px;background:#f1f5f9;color:#475569;font-size:10.5px;font-weight:700;">🗄️ คลัง ${escapeHtml(item.__archiveBucket)}</span>`
+          : '';
         const snippet = [item.causeText, item.locationText, item.actionText]
           .map((s) => String(s || '').replace(/\s+/g, ' ').trim())
           .filter(Boolean)
@@ -6555,7 +6900,7 @@
             '<div style="display:flex;align-items:flex-start;justify-content:space-between;gap:8px;flex-wrap:wrap;">' +
               '<div style="min-width:0;flex:1;">' +
                 '<div class="pea-ir-hist-title">' +
-                  `วันที่ ${escapeHtml(item.docDate || '-')} · ปฏิบัติงาน ${escapeHtml(item.workDate || '-')} (${escapeHtml(item.workTimeRange || '-')})` +
+                  `${archBadge}วันที่ ${escapeHtml(item.docDate || '-')} · ปฏิบัติงาน ${escapeHtml(item.workDate || '-')} (${escapeHtml(item.workTimeRange || '-')})` +
                 '</div>' +
                 '<div class="pea-ir-tabular pea-ir-hist-sub">' +
                   `${escapeHtml(item.toText || item.ownerGroup || '')} · ผู้รายงาน: ${escapeHtml(item.reporterName || '-')}${item.signatureDataUrl ? ' (✍️ เซ็นแล้ว)' : ''} · รูปแนบ ${Number(item.photoCount || 0)}/${MAX_PHOTOS} รูป${editorMeta}` +
@@ -6675,12 +7020,25 @@
           '</div>' +
           '<div style="display:flex;align-items:center;gap:6px;flex-wrap:wrap;">' +
             '<button type="button" id="peaIrBtnToggleSourcePicker" aria-expanded="false" class="pea-ir-btn pea-ir-btn-purple pea-ir-edit-only" style="padding:6px 10px;font-size:11.5px;" data-ir-act="toggle-source-picker">📥 เลือกดึงรายการ รับแจ้ง / TR/TL</button>' +
+            '<button type="button" id="peaIrBtnToggleConsentCross" aria-expanded="false" class="pea-ir-btn pea-ir-btn-blue pea-ir-edit-only" style="padding:6px 10px;font-size:11.5px;" data-ir-act="toggle-consent-cross">🔄 ดึงจากหนังสือยินยอม (+รูป)</button>' +
             '<button type="button" class="pea-ir-btn pea-ir-btn-ghost pea-ir-edit-only" style="padding:6px 10px;font-size:11.5px;" data-ir-act="import-tabs">⚡ ดึงฟอร์มที่พิมพ์ค้าง</button>' +
             '<button type="button" class="pea-ir-btn pea-ir-btn-ghost pea-ir-edit-only" style="padding:6px 10px;font-size:11.5px;" data-ir-act="confirm-new">📄 เริ่มใบใหม่</button>' +
           '</div>' +
         '</div>' +
 
         '<div id="peaIrEditingBanner" class="hidden"></div>' +
+
+        /* Cross-Document Picker: Pull from Damage Consent (หนังสือยินยอมชดใช้) + Photos */
+        '<div id="peaIrConsentCrossPickerCard" class="pea-ir-card space-y-2.5 pea-ir-edit-only hidden" style="border-color:#c4b5fd;background:#faf5ff;">' +
+          '<div class="pea-ir-section-title" style="flex-wrap:wrap;">' +
+            '<span>🔄 ดึงข้อมูลเหตุชนเสา/ทรัพย์สิน + รูปถ่าย จากแท็บ "หนังสือยินยอมชดใช้"</span>' +
+            '<div style="display:flex;align-items:center;gap:8px;">' +
+              '<span id="peaIrConsentCrossCount" class="pea-ir-tabular" style="font-size:11.5px;color:#6d28d9;">0 รายการ</span>' +
+              '<button type="button" class="pea-ir-chip" data-ir-act="toggle-consent-cross">ซ่อน ✕</button>' +
+            '</div>' +
+          '</div>' +
+          '<div id="peaIrConsentCrossList" class="space-y-2" style="max-height:260px;overflow-y:auto;"></div>' +
+        '</div>' +
 
         /* Collapsible Source Job Picker (รับแจ้ง & TR/TL) */
         '<div id="peaIrSourcePickerCard" class="pea-ir-card space-y-2.5 pea-ir-edit-only hidden">' +
@@ -6831,6 +7189,7 @@
           '<div>' +
             '<label class="pea-ir-field-lbl" for="peaIrReporterNameInput"><span>7. ชื่อผู้รายงาน</span><span class="pea-ir-red-tag">ข้อความที่เปลี่ยน</span></label>' +
             `<input type="text" id="peaIrReporterNameInput" class="pea-ir-input pea-ir-input-red" placeholder="${escapeHtml(CENSORED_REPORTER_PLACEHOLDER)}">` +
+            '<div id="peaIrDutyCrewBar" class="pea-ir-edit-only" style="display:flex;flex-wrap:wrap;align-items:center;gap:5px;margin-top:6px;"></div>' +
           '</div>' +
 
           '<div class="pea-ir-edit-only" style="padding-top:4px;border-top:1px dashed #e2e8f0;">' +
@@ -6863,9 +7222,15 @@
 
         /* 5-Photo Attachment Card */
         '<div class="pea-ir-card">' +
-          '<div class="pea-ir-section-title">' +
+          '<div class="pea-ir-section-title" style="flex-wrap:wrap;">' +
             '<span>📷 รูปภาพประกอบใบรายงาน (แนบได้สูงสุด 5 รูป)</span>' +
             '<span id="peaIrPhotoCountLabel" class="pea-ir-tabular" style="font-size:12px;color:#6d28d9;">0/5 รูป</span>' +
+          '</div>' +
+          '<div class="pea-ir-edit-only" style="display:flex;flex-wrap:wrap;align-items:center;justify-content:space-between;gap:8px;margin-top:6px;padding:6px 10px;border-radius:9px;background:#f8fafc;border:1px solid #e2e8f0;">' +
+            '<label style="display:inline-flex;align-items:center;gap:6px;font-size:11.5px;color:#334155;cursor:pointer;">' +
+              `<input type="checkbox" id="peaIrChkPhotoWatermark"${isWatermarkAutoEnabled() ? ' checked' : ''}> 📍 ประทับตรา วันเวลา + พิกัด GPS + ชื่อ กฟภ. มุมขวาล่างรูปอัตโนมัติ` +
+            '</label>' +
+            '<button type="button" class="pea-ir-chip" data-ir-act="stamp-existing-photos">📍 ประทับตรารูปที่แนบแล้ว</button>' +
           '</div>' +
           '<div id="peaIrPhotoDropzone" class="pea-ir-dropzone pea-ir-edit-only" style="margin-top:8px;">' +
             '<input type="file" id="peaIrPhotoMultiInput" accept="image/*" multiple class="hidden">' +
@@ -6915,8 +7280,11 @@
         '<div class="pea-ir-card space-y-3">' +
           '<div class="pea-ir-section-title" style="flex-wrap:wrap;">' +
             '<span>🗂️ ประวัติใบรายงานเหตุการณ์ (ผู้ใช้งานทั่วไปทุกคนดูและแก้ไขร่วมกันได้)</span>' +
-            '<div style="display:flex;align-items:center;gap:6px;">' +
+            '<div style="display:flex;align-items:center;gap:6px;flex-wrap:wrap;">' +
               '<span id="peaIrHistoryTotalText" class="pea-ir-tabular" style="font-size:11.5px;color:#64748b;">0 รายการ</span>' +
+              '<button type="button" class="pea-ir-chip" style="color:#166534;border-color:#86efac;background:#f0fdf4;" data-ir-act="export-ir-xlsx">📊 ส่งออกทะเบียนคุม Excel</button>' +
+              '<button type="button" id="peaIrBtnToggleArchiveView" class="pea-ir-chip" data-ir-act="toggle-ir-archive-view">🗄️ คลังประวัติเก่า</button>' +
+              '<button type="button" class="pea-ir-chip pea-ir-edit-only" data-ir-act="run-ir-archive-now">📦 จัดเก็บเข้าคลัง</button>' +
               '<button type="button" id="peaIrBtnSyncHistory" class="pea-ir-chip" data-ir-act="sync-history">🔄 ซิงค์ประวัติ</button>' +
             '</div>' +
           '</div>' +
@@ -6930,6 +7298,8 @@
     bindWorkspaceEvents(mountEl);
     syncMainSignaturePadFromState();
     renderEditingBanner();
+    renderConsentCrossPickerSection();
+    renderDutyRosterCrewChips();
     renderSourceJobPickerSection();
     renderNongPrAssistantFeedback();
     renderPhotosSection();
@@ -6946,6 +7316,9 @@
     }
 
       flushPendingIncidentReportShards().catch(() => {});
+      if (root.PeaFieldSuite && typeof root.PeaFieldSuite.flushOfflinePhotoSyncQueue === 'function') {
+        root.PeaFieldSuite.flushOfflinePhotoSyncQueue().catch(() => {});
+      }
       pullLatestIncidentReportsFromCloud(false).catch(() => {});
 
       return true;
@@ -7099,6 +7472,14 @@
       });
     }
 
+    doc.getElementById('peaIrChkPhotoWatermark')?.addEventListener('change', (ev) => {
+      const enabled = Boolean(ev.target.checked);
+      if (root.PeaFieldSuite && typeof root.PeaFieldSuite.setWatermarkPreference === 'function') {
+        root.PeaFieldSuite.setWatermarkPreference(enabled);
+      }
+      notify(enabled ? '📍 เปิดประทับตรา วันเวลา + GPS บนรูปใหม่แล้ว' : 'ปิดประทับตรารูปอัตโนมัติแล้ว');
+    });
+
     // Bind delegated mountEl listeners strictly ONCE even if mountEl.innerHTML is ever rebuilt
     if (mountEl.__peaIrDelegatedBound) return;
     mountEl.__peaIrDelegatedBound = true;
@@ -7155,6 +7536,37 @@
       if (act === 'toggle-source-picker') {
         state.sourcePickerOpen = !state.sourcePickerOpen;
         renderSourceJobPickerSection();
+        return;
+      } else if (act === 'toggle-consent-cross') {
+        state.consentCrossPickerOpen = !state.consentCrossPickerOpen;
+        renderConsentCrossPickerSection();
+        return;
+      } else if (act === 'pull-consent-record') {
+        await pullFromDamageConsentRecord(actEl.getAttribute('data-dc-id'));
+        return;
+      } else if (act === 'pick-duty-reporter') {
+        const staffName = String(actEl.getAttribute('data-staff-name') || '').trim();
+        if (staffName) {
+          syncFormStateFromInputs();
+          state.form.reporterName = staffName;
+          populateInputsFromState();
+          renderLivePreview();
+          scheduleDraftSave();
+          notify(`👷 เลือกชื่อผู้รายงานจากตารางเวร: ${staffName}`);
+        }
+        return;
+      } else if (act === 'stamp-existing-photos') {
+        await stampAllAttachedIncidentPhotos();
+        return;
+      } else if (act === 'export-ir-xlsx') {
+        exportIncidentRegisterXlsxNow();
+        return;
+      } else if (act === 'toggle-ir-archive-view') {
+        state.showArchivedHistory = !state.showArchivedHistory;
+        renderHistorySection();
+        return;
+      } else if (act === 'run-ir-archive-now') {
+        archiveOldIncidentReportsNow();
         return;
       } else if (act === 'pull-job-replace') {
         pullSourceJobIntoForm(actEl.getAttribute('data-uid'), { mergeWithExisting: false });
@@ -7317,6 +7729,8 @@
     ingestIncidentReportsFromTechLocMap();
     await mountIncidentReportWorkspace();
     populateInputsFromState();
+    renderConsentCrossPickerSection();
+    renderDutyRosterCrewChips();
     renderSourceJobPickerSection();
     renderNongPrAssistantFeedback();
     renderHistorySection();
@@ -7369,6 +7783,10 @@
     getSharedBranchAiKey,
     runStaticHostNongPrIncidentAiFallback,
     pullSourceJobIntoForm,
+    pullFromDamageConsentRecord,
+    exportIncidentRegisterXlsxNow,
+    archiveOldIncidentReportsNow,
+    stampAllAttachedIncidentPhotos,
     assistWithNongPr,
     undoLastNongPrChange,
     toggleNongPrSpeechDictation,
@@ -7413,8 +7831,11 @@
     getStateSnapshot: () => ({
       mounted: state.mounted,
       editingReportId: state.editingReportId,
+      editingBaseUpdatedAt: state.editingBaseUpdatedAt,
+      showArchivedHistory: state.showArchivedHistory,
       rememberSignature: state.rememberSignature,
       sourcePickerOpen: state.sourcePickerOpen,
+      consentCrossPickerOpen: state.consentCrossPickerOpen,
       hasUndoSnapshot: Boolean(state.nongPrUndoSnapshot),
       nongPrLastResult: state.nongPrLastResult ? { ...state.nongPrLastResult } : null,
       form: { ...state.form },
@@ -7441,6 +7862,8 @@
   if (typeof module !== 'undefined' && module.exports) {
     module.exports = PeaIncidentReport;
   }
+
+  installRealtimeSyncHooksOnce();
 
   // Auto-mount if loaded while #tab5 is already active in DOM
   if (root.document?.getElementById('tab5')?.classList?.contains('active')) {

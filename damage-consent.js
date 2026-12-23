@@ -550,6 +550,8 @@
       witness1Sig: remWitness.witness1Sig || '',
       witness2Name: remWitness.witness2Name || '',
       witness2Sig: remWitness.witness2Sig || '',
+      claimStatus: 'pending_estimate',
+      claimRefNote: '',
       useThaiNumeralsOnDoc: false
     };
   }
@@ -567,7 +569,7 @@
       'propertyDamageDesc', 'propertyDamageAmount', 'propertyDamageAmountText',
       'compensationAmount', 'compensationAmountText',
       'signer1Name', 'signer1Role', 'signer2Name', 'signer2Role',
-      'witness1Name', 'witness2Name'
+      'witness1Name', 'witness2Name', 'claimStatus', 'claimRefNote'
     ];
     textKeys.forEach((k) => {
       if (src[k] !== undefined && src[k] !== null) {
@@ -582,6 +584,9 @@
     if (!out.officeGroupPreset) {
       out.officeGroupPreset = out.ownerGroup;
     }
+    out.claimStatus = root.PeaFieldSuite?.normalizeClaimStatus
+      ? root.PeaFieldSuite.normalizeClaimStatus(out.claimStatus)
+      : (out.claimStatus || 'pending_estimate');
     out.signer1Sig = normalizeSignatureDataUrl(src.signer1Sig);
     out.signer2Sig = normalizeSignatureDataUrl(src.signer2Sig);
     out.witness1Sig = normalizeSignatureDataUrl(src.witness1Sig);
@@ -631,12 +636,20 @@
     activeRootId: '',
     editingRecordId: '',
     editingSavedAt: '',
+    editingBaseUpdatedAt: 0,
     officeHeaderExpanded: true,
     sourceJobPickerOpen: false,
     sourceJobSearch: '',
+    incidentPickerOpen: false,
+    materialPickerOpen: false,
+    ocrPasteOpen: false,
+    ocrPasteText: '',
+    isScanningOcr: false,
     rememberWitness: readRememberedWitness().remember !== false,
     signer1AutoSync: true,
     historySearch: '',
+    historyClaimFilter: 'all',
+    showArchivedHistory: false,
     isBusyExporting: false,
     isSyncingCloud: false,
     form: createDefaultFormState(),
@@ -1308,7 +1321,21 @@
 
     ingestDamageConsentsFromTechLocMap();
     const allRaw = readAllSavedRecordsRaw();
-    const compactBranchRecs = compactBranchRecordsForCloudQuota(allRaw, safeGrp);
+    let combinedForCloud = allRaw;
+    if (root.PeaFieldSuite && typeof root.PeaFieldSuite.loadArchivedRecordsForDocType === 'function') {
+      const archivedRaw = root.PeaFieldSuite
+        .loadArchivedRecordsForDocType('dc')
+        .map((r) => {
+          if (!r || typeof r !== 'object') return r;
+          const copy = { ...r };
+          delete copy.__archiveBucket;
+          return copy;
+        });
+      if (archivedRaw.length > 0) {
+        combinedForCloud = mergeDamageConsentRecords(archivedRaw, allRaw);
+      }
+    }
+    const compactBranchRecs = compactBranchRecordsForCloudQuota(combinedForCloud, safeGrp);
     const nowIso = new Date().toISOString();
 
     const shardPayload = {
@@ -1504,16 +1531,67 @@
         if (state.mountedRoots.size > 0) renderHistorySectionAllRoots();
       };
     }
+
+    if (root.PeaFieldSuite && typeof root.PeaFieldSuite.registerOfflinePhotoQueueHandler === 'function') {
+      root.PeaFieldSuite.registerOfflinePhotoQueueHandler('dc', async (item) => {
+        const recId = String(item?.recordId || '').trim();
+        if (!recId) return true;
+        const branch = normalizeOfficeBranchName(item?.ownerGroup || item?.branch) || getActiveOfficeBranch();
+        const localPhotos = await loadPhotosForRecord(recId);
+        if (!localPhotos.some((p) => p && !p.driveFileId && p.dataUrl)) return true;
+        const uploaded = await uploadConsentPhotosToDrive(recId, localPhotos, branch);
+        const stillMissing = uploaded.some((p) => p && !p.driveFileId && p.dataUrl);
+        if (uploaded.some((p, i) => p.driveFileId && p.driveFileId !== localPhotos[i]?.driveFileId)) {
+          await savePhotosForRecord(recId, uploaded);
+          if (state.editingRecordId === recId) {
+            state.photos = uploaded;
+            await savePhotosForRecord(DRAFT_MEDIA_ID, uploaded);
+          }
+          const curRaw = readAllSavedRecordsRaw();
+          const existing = curRaw.find((r) => r && r.id === recId && !r._deleted);
+          if (existing) {
+            const patched = {
+              ...existing,
+              photoCount: uploaded.length,
+              photoCloudRefs: uploaded.map((p, idx) => ({
+                id: p.id || `dcp_${idx}`,
+                driveFileId: String(p.driveFileId || ''),
+                thumbDataUrl: String(p.thumbDataUrl || ''),
+                caption: String(p.caption || '')
+              })),
+              updatedAtMs: Date.now()
+            };
+            writeAllSavedRecords(mergeDamageConsentRecords(curRaw, [patched]));
+            await pushBranchDamageConsentsShardToCloud(branch).catch(() => false);
+          }
+        }
+        return !stillMissing;
+      });
+      root.PeaFieldSuite.startOfflinePhotoQueueDaemon?.();
+    }
   }
 
-  function getVisibleSavedConsents() {
+  function getVisibleSavedConsents(options = {}) {
     ingestDamageConsentsFromTechLocMap();
-    const all = readAllSavedRecords();
+    let all = readAllSavedRecords();
+    if ((options.includeArchived || state.showArchivedHistory) && root.PeaFieldSuite?.loadArchivedRecordsForDocType) {
+      const archived = root.PeaFieldSuite.loadArchivedRecordsForDocType('dc');
+      if (archived.length > 0) {
+        const seenIds = new Set(all.map((r) => r.id));
+        archived.forEach((ar) => {
+          if (ar && ar.id && !ar._deleted && !seenIds.has(ar.id)) {
+            seenIds.add(ar.id);
+            all.push(ar);
+          }
+        });
+      }
+    }
     const explicitAdminBranch = isAdminUser()
       ? normalizeOfficeBranchName(rawStorageGet('elec_app_current_group'))
       : '';
     const activeBranch = getActiveOfficeBranch();
     const q = String(state.historySearch || '').trim().toLowerCase();
+    const claimFilter = options.ignoreClaimFilter ? 'all' : String(state.historyClaimFilter || 'all');
 
     return all
       .filter((item) => {
@@ -1522,6 +1600,12 @@
           if (explicitAdminBranch && itemGrp && itemGrp !== explicitAdminBranch) return false;
         } else {
           if (itemGrp && activeBranch && itemGrp !== activeBranch) return false;
+        }
+        if (claimFilter !== 'all') {
+          const itemStatus = root.PeaFieldSuite?.normalizeClaimStatus
+            ? root.PeaFieldSuite.normalizeClaimStatus(item.claimStatus)
+            : (item.claimStatus || 'pending_estimate');
+          if (itemStatus !== claimFilter) return false;
         }
         if (!q) return true;
         const hay = [
@@ -1537,6 +1621,7 @@
           item.incidentDateTime,
           item.propertyDamageDesc,
           item.propertyDamageAmount,
+          item.claimRefNote,
           item.signer1Name,
           item.witness1Name,
           item.updatedBy,
@@ -1683,6 +1768,10 @@
     const witnesses = [f.witness1Name, f.witness2Name].filter(Boolean);
     if (witnesses.length) {
       lines.push(`✍️ พยาน: ${witnesses.join(' , ')}`);
+    }
+    if (root.PeaFieldSuite?.getClaimStatusMeta) {
+      const cm = root.PeaFieldSuite.getClaimStatusMeta(f.claimStatus);
+      lines.push(`📌 สถานะเคลม: ${cm.label}${f.claimRefNote ? ` (${f.claimRefNote})` : ''}`);
     }
     return lines.join('\n');
   }
@@ -2142,6 +2231,9 @@
 
   async function waitForFontsReadySafe() {
     try {
+      if (root.PeaFieldSuite && typeof root.PeaFieldSuite.ensureLocalSarabunFontsReady === 'function') {
+        await root.PeaFieldSuite.ensureLocalSarabunFontsReady();
+      }
       const fontsObj = root.document?.fonts;
       if (fontsObj) {
         const sample = 'การไฟฟ้าส่วนภูมิภาคสาขาบึง หนังสือยินยอมชดใช้ค่าเสียหาย ๑๒๓๔๕๖๗๘๙๐';
@@ -3208,6 +3300,7 @@
           JSON.stringify({
             editingRecordId: state.editingRecordId,
             editingSavedAt: state.editingSavedAt,
+            editingBaseUpdatedAt: state.editingBaseUpdatedAt || 0,
             form: state.form
           })
         );
@@ -3224,6 +3317,7 @@
         if (parsed && parsed.form && typeof parsed.form === 'object') {
           state.editingRecordId = String(parsed.editingRecordId || '');
           state.editingSavedAt = String(parsed.editingSavedAt || '');
+          state.editingBaseUpdatedAt = Number(parsed.editingBaseUpdatedAt || 0) || 0;
           state.form = normalizeFormPayload(parsed.form);
         }
       }
@@ -3586,14 +3680,25 @@
     );
   }
 
+  function renderCitizenIdValidationBadgeHtml(citizenIdVal) {
+    const raw = String(citizenIdVal || '').trim();
+    if (!raw) return '<div data-dc-role="citizen-id-status" style="font-size:11px;color:#64748b;margin-top:3px;">ตรวจหลักเลขบัตร ปชช. 13 หลัก (Mod-11) อัตโนมัติ</div>';
+    if (root.PeaFieldSuite && typeof root.PeaFieldSuite.validateThaiCitizenId === 'function') {
+      const res = root.PeaFieldSuite.validateThaiCitizenId(raw);
+      const color = res.valid ? '#15803d' : (res.reason === 'incomplete' ? '#b45309' : '#be123c');
+      return `<div data-dc-role="citizen-id-status" style="font-size:11.5px;font-weight:700;color:${color};margin-top:3px;">${escapeHtml(res.message)}</div>`;
+    }
+    return '<div data-dc-role="citizen-id-status"></div>';
+  }
+
   function renderHistorySectionHtml() {
     const items = getVisibleSavedConsents();
     const readOnly = isViewerReadOnly();
     if (!items.length) {
       return (
         '<div style="padding:18px;border:1px dashed #cbd5e1;border-radius:12px;text-align:center;font-size:12.5px;color:#64748b;background:#f8fafc;">' +
-          (state.historySearch
-            ? 'ไม่พบประวัติหนังสือยินยอมชดใช้ที่ตรงกับคำค้นหา'
+          (state.historySearch || state.historyClaimFilter !== 'all'
+            ? 'ไม่พบประวัติหนังสือยินยอมชดใช้ที่ตรงกับตัวกรอง/คำค้นหา'
             : 'ยังไม่มีประวัติหนังสือยินยอมชดใช้ที่บันทึกไว้ · เมื่อกดบันทึก ข้อมูลจะซิงค์ให้ทีมงานในสาขาเห็นและแก้ไขภายหลังได้') +
         '</div>'
       );
@@ -3611,11 +3716,21 @@
               item.officeHeaderTitle && item.officeHeaderTitle !== defaultOwnerTitle
                 ? ` · หัวกระดาษ: ${escapeHtml(item.officeHeaderTitle)}`
                 : '';
+            const claimMeta = root.PeaFieldSuite?.getClaimStatusMeta
+              ? root.PeaFieldSuite.getClaimStatusMeta(item.claimStatus)
+              : { label: '⏳ รอประเมินราคา', bg: '#fef3c7', fg: '#92400e', border: '#fcd34d' };
+            const archiveBadge = item.__archiveBucket
+              ? `<span style="display:inline-block;padding:2px 7px;border-radius:999px;font-size:10.5px;font-weight:700;background:#f1f5f9;color:#475569;border:1px solid #cbd5e1;margin-left:6px;">🗄️ คลัง ${escapeHtml(item.__archiveBucket)}</span>`
+              : '';
             return (
               `<div class="pea-dc-hist-card${isEditing ? ' is-editing' : ''}" data-dc-record-id="${escapeHtml(item.id)}">` +
                 '<div style="display:flex;align-items:flex-start;justify-content:space-between;gap:10px;flex-wrap:wrap;">' +
                   '<div style="min-width:0;flex:1;">' +
-                    `<div class="pea-dc-hist-title">${escapeHtml(item.fullName || 'ไม่ระบุชื่อผู้ยินยอม')}${item.vehiclePlate ? ` · ทะเบียน ${escapeHtml(item.vehiclePlate)}` : ''}</div>` +
+                    '<div style="display:flex;align-items:center;gap:6px;flex-wrap:wrap;">' +
+                      `<div class="pea-dc-hist-title">${escapeHtml(item.fullName || 'ไม่ระบุชื่อผู้ยินยอม')}${item.vehiclePlate ? ` · ทะเบียน ${escapeHtml(item.vehiclePlate)}` : ''}</div>` +
+                      `<button type="button" data-dc-action="cycle-claim-status" data-dc-id="${escapeHtml(item.id)}" ${readOnly || item.__archiveBucket ? 'disabled' : ''} title="คลิกเพื่อสลับสถานะเคลม/การชำระเงิน" style="display:inline-flex;align-items:center;gap:4px;padding:2px 9px;border-radius:999px;font-size:11px;font-weight:700;background:${claimMeta.bg};color:${claimMeta.fg};border:1px solid ${claimMeta.border};cursor:${readOnly || item.__archiveBucket ? 'default' : 'pointer'};font-family:Sarabun,sans-serif;">${escapeHtml(claimMeta.label)}${item.claimRefNote ? ` · ${escapeHtml(item.claimRefNote)}` : ''}</button>` +
+                      archiveBadge +
+                    '</div>' +
                     `<div class="pea-dc-meta-line">${escapeHtml(item.ownerGroup || 'กฟส.บึง')}${customHdrBadge} · วันที่ ${escapeHtml(dateLabel)} · ยอดชดใช้: ${escapeHtml(amtDisp)} · รูปภาพ ${photoCount} รูป</div>` +
                     (item.incidentLocation
                       ? `<div class="pea-dc-meta-line" style="margin-top:2px;">เหตุเกิดที่: ${escapeHtml(String(item.incidentLocation).slice(0, 120))}</div>`
@@ -3630,7 +3745,7 @@
                     `<button type="button" class="pea-dc-btn pea-dc-btn-teal pea-dc-btn-sm" data-dc-action="share-pdf-record" data-dc-id="${escapeHtml(item.id)}" title="แชร์ไฟล์ PDF เข้า LINE หรือแอปอื่น">📤 แชร์ PDF</button>` +
                     `<button type="button" class="pea-dc-btn pea-dc-btn-ghost pea-dc-btn-sm" data-dc-action="copy-record" data-dc-id="${escapeHtml(item.id)}">📋 คัดลอก</button>` +
                     `<button type="button" class="pea-dc-btn pea-dc-btn-line pea-dc-btn-sm" data-dc-action="line-record" data-dc-id="${escapeHtml(item.id)}">💬 ส่งไลน์</button>` +
-                    (!readOnly
+                    (!readOnly && !item.__archiveBucket
                       ? `<button type="button" class="pea-dc-btn pea-dc-btn-danger pea-dc-btn-sm" data-dc-action="delete-record" data-dc-id="${escapeHtml(item.id)}">🗑️ ลบ</button>`
                       : '') +
                   '</div>' +
@@ -3675,6 +3790,7 @@
     const f = state.form;
     const readOnly = isViewerReadOnly();
     const dis = readOnly ? 'disabled' : '';
+    const suite = root.PeaFieldSuite || null;
     const monthOptions = THAI_FULL_MONTHS.map(
       (m) => `<option value="${escapeHtml(m)}"${f.docMonth === m ? ' selected' : ''}>${escapeHtml(m)}</option>`
     ).join('');
@@ -3704,6 +3820,40 @@
         )
         .join('');
     }
+
+    const irRecords = state.incidentPickerOpen && suite?.listCrossDocumentRecords
+      ? suite.listCrossDocumentRecords('ir')
+      : [];
+    const jobMaterials = state.materialPickerOpen && suite?.collectMaterialsFromJobsForConsent
+      ? suite.collectMaterialsFromJobsForConsent()
+      : [];
+    const damagePresets = suite?.PEA_DAMAGE_PRESET_PACKAGES || [];
+    const shiftInfo = suite?.getActiveShiftStaffSuggestions
+      ? suite.getActiveShiftStaffSuggestions(f.ownerGroup || getActiveOfficeBranch())
+      : { shiftCode: '', staff: [] };
+    const watermarkOn = suite?.getWatermarkPreference ? suite.getWatermarkPreference() : false;
+    const archiveBuckets = suite?.listArchiveBuckets ? suite.listArchiveBuckets('dc') : [];
+    const claimStatuses = suite?.CLAIM_STATUS_META
+      ? Object.values(suite.CLAIM_STATUS_META)
+      : [
+          { key: 'pending_estimate', label: '⏳ รอประเมินราคา', shortLabel: 'รอประเมิน' },
+          { key: 'invoiced_insurance', label: '📄 แจ้งหนี้/ส่งประกันแล้ว', shortLabel: 'ส่งประกัน/แจ้งหนี้' },
+          { key: 'paid_closed', label: '✅ ชำระเงินครบแล้ว', shortLabel: 'ชำระครบแล้ว' },
+          { key: 'overdue_legal', label: '⚠️ ค้างชำระ/ส่งนิติกร', shortLabel: 'ค้างชำระ/นิติกร' }
+        ];
+    const claimSelectOptions = claimStatuses
+      .map((cs) => `<option value="${escapeHtml(cs.key)}"${(f.claimStatus || 'pending_estimate') === cs.key ? ' selected' : ''}>${escapeHtml(cs.label)}</option>`)
+      .join('');
+    const claimFilterChips = [
+      { key: 'all', label: 'ทั้งหมด' },
+      ...claimStatuses.map((c) => ({ key: c.key, label: c.label }))
+    ]
+      .map(
+        (cf) =>
+          `<button type="button" class="pea-dc-btn ${state.historyClaimFilter === cf.key ? 'pea-dc-btn-purple' : 'pea-dc-btn-ghost'} pea-dc-btn-sm" data-dc-action="filter-claim-status" data-dc-claim-filter="${escapeHtml(cf.key)}">${escapeHtml(cf.label)}</button>`
+      )
+      .join('');
+
     const defaultBranchTitle = buildPureDefaultOfficeHeaderForBranch(f.ownerGroup || 'กฟส.บึง').officeHeaderTitle;
     const activeHeaderNote =
       f.officeHeaderTitle && f.officeHeaderTitle !== defaultBranchTitle
@@ -3719,7 +3869,7 @@
               `<img src="${escapeHtml(getLogoSrcForDom())}" alt="PEA" class="pea-dc-logo-img" style="height:42px;width:auto;" onerror="this.onerror=null;this.src='${escapeHtml(FALLBACK_PEA_LOGO_SVG)}';">` +
               '<div>' +
                 '<h2 style="font-size:16px;font-weight:700;color:#4c1d95;margin:0;">หนังสือยินยอมชดใช้ค่าเสียหาย (ขนาด A4 มาตรฐาน กฟภ.)</h2>' +
-                `<div class="pea-dc-meta-line">สังกัด: ${escapeHtml(f.ownerGroup)}${activeHeaderNote}${state.editingRecordId ? ' · กำลังแก้ไขรายการเดิม (บันทึกทับหรือบันทึกเป็นใบใหม่ได้)' : ' · สร้างเอกสารใหม่ พร้อมลายเซ็นอิเล็กทรอนิกส์และรูปถ่ายสูงสุด 6 รูป (2 รูป/หน้า A4)'}</div>` +
+                `<div class="pea-dc-meta-line">สังกัด: ${escapeHtml(f.ownerGroup)}${activeHeaderNote}${state.editingRecordId ? ' · กำลังแก้ไขรายการเดิม (มีระบบป้องกันบันทึกทับข้ามเครื่อง)' : ' · สร้างเอกสารใหม่ พร้อมสแกนบัตร/ทะเบียน ลายเซ็นอิเล็กทรอนิกส์ และรูปถ่าย 6 รูป'}</div>` +
               '</div>' +
             '</div>' +
             '<div style="display:flex;flex-wrap:wrap;gap:7px;">' +
@@ -3743,7 +3893,7 @@
         '<div class="pea-dc-grid">' +
           // LEFT COLUMN: Form Inputs, 4 Electronic Signatures, 6 Photos
           '<div class="pea-dc-panel">' +
-            // Section 0: Office Header & Place/Date (Switchable to any PEA Office / Group)
+            // Section 0: Office Header & Place/Date
             '<div class="pea-dc-sec">' +
               '<div class="pea-dc-sec-title">' +
                 '<span>1. หัวกระดาษสำนักงาน กฟภ. · สถานที่และวันที่ทำหนังสือ</span>' +
@@ -3792,12 +3942,31 @@
               '</div>' +
             '</div>' +
 
-            // Section 2: Consenter Identity & Vehicle
+            // Section 2: Consenter Identity & Vehicle + AI/Offline OCR & 13-digit Thai ID Validator [ข้อ 10]
             '<div class="pea-dc-sec">' +
-              '<div class="pea-dc-sec-title"><span>2. ข้อมูลผู้ยินยอมชดใช้ค่าเสียหาย และยานพาหนะ</span></div>' +
+              '<div class="pea-dc-sec-title">' +
+                '<span>2. ข้อมูลผู้ยินยอมชดใช้ค่าเสียหาย และยานพาหนะ</span>' +
+                (!readOnly
+                  ? '<div style="display:flex;gap:6px;flex-wrap:wrap;">' +
+                      `<button type="button" class="pea-dc-btn pea-dc-btn-purple pea-dc-btn-sm" data-dc-action="scan-ocr-image" ${state.isScanningOcr ? 'disabled' : ''}>${state.isScanningOcr ? '⏳ กำลังสแกนบัตร/ทะเบียน...' : '📷 สแกนบัตร ปชช./ทะเบียนรถ (AI)'}</button>` +
+                      '<button type="button" class="pea-dc-btn pea-dc-btn-ghost pea-dc-btn-sm" data-dc-action="toggle-ocr-paste">📋 วางข้อความบัตร/ทะเบียน</button>' +
+                    '</div>'
+                  : '') +
+              '</div>' +
+              '<input type="file" accept="image/*" style="display:none;" data-dc-role="ocr-file-input">' +
+              (state.ocrPasteOpen && !readOnly
+                ? '<div style="padding:10px;border:1px solid #c4b5fd;border-radius:10px;background:#faf5ff;margin-bottom:10px;display:flex;flex-direction:column;gap:7px;">' +
+                    '<div style="font-size:12px;font-weight:700;color:#5b21b6;">📋 วางข้อความจากบัตรประชาชน / ไลน์ตำรวจ / ทะเบียนรถ (ทำงานได้แม้ออฟไลน์)</div>' +
+                    `<textarea rows="2" class="pea-dc-ta" data-dc-role="ocr-paste-textarea" placeholder="เช่น นายสมชาย ใจดี เลขบัตร 1-2001-00123-45-3 บ้านเลขที่ 88/2 หมู่ 4 ต.บึง อ.ศรีราชา จ.ชลบุรี รถกระบะอีซูซุ ทะเบียน กข 1234 ชลบุรี">${escapeHtml(state.ocrPasteText)}</textarea>` +
+                    '<div style="display:flex;justify-content:flex-end;gap:6px;">' +
+                      '<button type="button" class="pea-dc-btn pea-dc-btn-ghost pea-dc-btn-sm" data-dc-action="toggle-ocr-paste">ปิด</button>' +
+                      '<button type="button" class="pea-dc-btn pea-dc-btn-purple pea-dc-btn-sm" data-dc-action="apply-ocr-paste">✨ แยกข้อมูลลงช่องอัตโนมัติ</button>' +
+                    '</div>' +
+                  '</div>'
+                : '') +
               '<div class="pea-dc-row2" style="margin-bottom:9px;">' +
                 `<div><label class="pea-dc-lbl">ข้าพเจ้า (ชื่อ-นามสกุล)</label><input type="text" class="pea-dc-inp" data-dc-field="fullName" value="${escapeHtml(f.fullName)}" placeholder="เช่น นายXXXXXX XXXXXX" ${dis}></div>` +
-                `<div><label class="pea-dc-lbl">เลขที่บัตรประจำตัวประชาชน</label><input type="text" class="pea-dc-inp" data-dc-field="citizenId" inputmode="numeric" maxlength="20" value="${escapeHtml(f.citizenId)}" placeholder="เลข 13 หลัก" ${dis}></div>` +
+                `<div><label class="pea-dc-lbl">เลขที่บัตรประจำตัวประชาชน</label><input type="text" class="pea-dc-inp" data-dc-field="citizenId" inputmode="numeric" maxlength="20" value="${escapeHtml(f.citizenId)}" placeholder="เลข 13 หลัก" ${dis}>${renderCitizenIdValidationBadgeHtml(f.citizenId)}</div>` +
               '</div>' +
               '<div class="pea-dc-row4" style="margin-bottom:9px;">' +
                 `<div><label class="pea-dc-lbl">ที่อยู่ (บ้านเลขที่)</label><input type="text" class="pea-dc-inp" data-dc-field="houseNo" value="${escapeHtml(f.houseNo)}" placeholder="เช่น XX/X" ${dis}></div>` +
@@ -3821,17 +3990,44 @@
               '</div>' +
             '</div>' +
 
-            // Section 3: Incident Details & Clauses 1 & 3
+            // Section 3: Incident Details & Clauses 1 & 3 + Cross-Doc Pull [ข้อ 1], Presets/Materials [ข้อ 7], Claim Status [ข้อ 12]
             '<div class="pea-dc-sec">' +
               '<div class="pea-dc-sec-title">' +
                 '<span>3. รายละเอียดเหตุการณ์ และจำนวนเงินค่าเสียหาย (ข้อ ๑ – ข้อ ๓)</span>' +
                 (!readOnly
                   ? '<div style="display:flex;gap:6px;flex-wrap:wrap;">' +
+                      '<button type="button" class="pea-dc-btn pea-dc-btn-teal pea-dc-btn-sm" data-dc-action="toggle-ir-picker">🔄 ดึงจากใบรายงานเหตุการณ์ (+รูป)</button>' +
                       '<button type="button" class="pea-dc-btn pea-dc-btn-ghost pea-dc-btn-sm" data-dc-action="toggle-job-picker">📥 ดึงสถานที่/เวลาจากใบงาน</button>' +
                       '<button type="button" class="pea-dc-btn pea-dc-btn-ghost pea-dc-btn-sm" data-dc-action="fill-gps">📍 ดึงพิกัด GPS</button>' +
                     '</div>'
                   : '') +
               '</div>' +
+              (state.incidentPickerOpen && !readOnly
+                ? '<div style="padding:10px;border:1px solid #99f6e4;border-radius:10px;background:#f0fdfa;margin-bottom:10px;display:flex;flex-direction:column;gap:7px;">' +
+                    '<div style="display:flex;justify-content:space-between;align-items:center;gap:8px;">' +
+                      '<span style="font-size:12px;font-weight:700;color:#0f766e;">🔄 เลือกใบรายงานเหตุการณ์ เพื่อโอนสถานที่ วันเวลา สาเหตุ และรูปถ่ายเข้าฟอร์มนี้</span>' +
+                      '<button type="button" class="pea-dc-btn pea-dc-btn-ghost pea-dc-btn-sm" data-dc-action="toggle-ir-picker">ปิด</button>' +
+                    '</div>' +
+                    (irRecords.length
+                      ? '<div style="max-height:175px;overflow-y:auto;display:flex;flex-direction:column;gap:5px;">' +
+                          irRecords
+                            .map((ir) => {
+                              const irF = ir.form || ir;
+                              const badge = ir.__isLiveDraft ? '[ร่างปัจจุบัน]' : `[${irF.workDate || irF.docDate || 'บันทึกแล้ว'}]`;
+                              const title = String(irF.subject || irF.causeText || 'ใบรายงานเหตุการณ์').replace(/\s+/g, ' ').slice(0, 72);
+                              const sub = String(irF.locationText || '').replace(/\s+/g, ' ').slice(0, 90);
+                              return (
+                                `<button type="button" class="pea-dc-btn pea-dc-btn-ghost" style="justify-content:flex-start;text-align:left;white-space:normal;height:auto;padding:7px 10px;" data-dc-action="apply-ir-handoff" data-dc-ir-id="${escapeHtml(ir.id)}">` +
+                                  `<div><div class="pea-dc-job-title">${escapeHtml(badge)} ${escapeHtml(title)}</div>` +
+                                  `<div class="pea-dc-job-sub">${escapeHtml(sub)}${ir.photoCount ? ` · 📷 ${ir.photoCount} รูป` : ''}</div></div>` +
+                                '</button>'
+                              );
+                            })
+                            .join('') +
+                        '</div>'
+                      : '<div style="font-size:11.5px;color:#64748b;padding:8px;text-align:center;">ยังไม่มีใบรายงานเหตุการณ์ที่บันทึกไว้ในเครื่อง</div>') +
+                  '</div>'
+                : '') +
               (state.sourceJobPickerOpen && !readOnly
                 ? '<div style="padding:10px;border:1px solid #ddd6fe;border-radius:10px;background:#faf5ff;margin-bottom:10px;display:flex;flex-direction:column;gap:7px;">' +
                     '<div style="display:flex;justify-content:space-between;align-items:center;gap:8px;">' +
@@ -3854,6 +4050,37 @@
                 `<div><label class="pea-dc-lbl">เมื่อวันที่ / เวลาเกิดเหตุ</label><input type="text" class="pea-dc-inp" data-dc-field="incidentDateTime" value="${escapeHtml(f.incidentDateTime)}" placeholder="เช่น 23 ธ.ค. 2569 เวลา 14.30 น." ${dis}></div>` +
                 `<div><label class="pea-dc-lbl">ทำให้ (ผลความเสียหาย)</label><input type="text" class="pea-dc-inp" data-dc-field="damageSummaryResult" value="${escapeHtml(f.damageSummaryResult)}" placeholder="เช่น ทรัพย์สินของการไฟฟ้าส่วนภูมิภาคเสียหาย" ${dis}></div>` +
               '</div>' +
+              (!readOnly && damagePresets.length
+                ? '<div style="margin-bottom:9px;padding:9px 10px;border:1px solid #e2e8f0;border-radius:10px;background:#f8fafc;">' +
+                    '<div style="display:flex;align-items:center;justify-content:space-between;gap:6px;flex-wrap:wrap;margin-bottom:6px;">' +
+                      '<span style="font-size:11.5px;font-weight:700;color:#334155;">⚡ ชุดรายการความเสียหายมาตรฐาน กฟภ. (แตะเลือกกรอกข้อ ๑. อัตโนมัติ)</span>' +
+                      '<button type="button" class="pea-dc-btn pea-dc-btn-ghost pea-dc-btn-sm" data-dc-action="toggle-mat-picker">📦 ดึงพัสดุจากใบงานช่าง</button>' +
+                    '</div>' +
+                    '<div style="display:flex;flex-wrap:wrap;gap:5px;">' +
+                      damagePresets
+                        .map(
+                          (pr) =>
+                            `<button type="button" class="pea-dc-btn pea-dc-btn-ghost pea-dc-btn-sm" data-dc-action="apply-damage-preset" data-dc-preset-id="${escapeHtml(pr.id.trim())}">${escapeHtml(pr.label)}</button>`
+                        )
+                        .join('') +
+                    '</div>' +
+                    (state.materialPickerOpen
+                      ? '<div style="margin-top:8px;padding-top:8px;border-top:1px dashed #cbd5e1;display:flex;flex-direction:column;gap:5px;">' +
+                          (jobMaterials.length
+                            ? jobMaterials
+                                .map(
+                                  (jm, idx) =>
+                                    `<button type="button" class="pea-dc-btn pea-dc-btn-ghost" style="justify-content:flex-start;text-align:left;white-space:normal;height:auto;padding:6px 9px;" data-dc-action="apply-job-materials" data-dc-mat-idx="${idx}">` +
+                                      `<div><div class="pea-dc-job-title">[${escapeHtml(jm.badge)}] ${escapeHtml(jm.title)} ${jm.date ? `(${escapeHtml(jm.date)})` : ''}</div>` +
+                                      `<div class="pea-dc-job-sub">พัสดุที่ใช้: ${escapeHtml(jm.materialsText)}</div></div>` +
+                                    '</button>'
+                                )
+                                .join('')
+                            : '<div style="font-size:11.5px;color:#64748b;text-align:center;padding:4px;">ยังไม่พบใบงานที่มีรายการเบิกพัสดุซ่อมแซมในเครื่อง</div>') +
+                        '</div>'
+                      : '') +
+                  '</div>'
+                : '') +
               '<div style="margin-bottom:9px;">' +
                 '<label class="pea-dc-lbl">ข้อ ๑. ชดใช้ค่าเสียหายเป็นค่า (รายการทรัพย์สินที่เสียหาย)</label>' +
                 `<input type="text" class="pea-dc-inp" data-dc-field="propertyDamageDesc" value="${escapeHtml(f.propertyDamageDesc)}" placeholder="เช่น เสาไฟฟ้า คอร. 12 เมตร ชำรุด 1 ต้น พร้อมอุปกรณ์ประกอบและค่าแรงรื้อถอน-ปักแซม" ${dis}>` +
@@ -3862,25 +4089,41 @@
                 `<div><label class="pea-dc-lbl">ข้อ ๑. รวมเป็นเงินทั้งสิ้น (บาท · เว้นว่างได้หากประเมินภายหลัง)</label><input type="text" class="pea-dc-inp" data-dc-field="propertyDamageAmount" inputmode="decimal" value="${escapeHtml(f.propertyDamageAmount)}" placeholder="เช่น 15000" ${dis}></div>` +
                 `<div><label class="pea-dc-lbl">จำนวนเงินตัวอักษร (ข้อ ๑. แปลงอัตโนมัติ)</label><input type="text" class="pea-dc-inp" data-dc-field="propertyDamageAmountText" value="${escapeHtml(f.propertyDamageAmountText)}" placeholder="แปลงเป็นตัวอักษรไทยอัตโนมัติ" ${dis}></div>` +
               '</div>' +
-              '<div class="pea-dc-row2">' +
+              '<div class="pea-dc-row2" style="margin-bottom:9px;">' +
                 `<div><label class="pea-dc-lbl">ข้อ ๓. ค่าสินไหมทดแทน (บาท · ถ้ามี)</label><input type="text" class="pea-dc-inp" data-dc-field="compensationAmount" inputmode="decimal" value="${escapeHtml(f.compensationAmount)}" placeholder="เว้นว่างได้หากไม่มีผู้บาดเจ็บ" ${dis}></div>` +
                 `<div><label class="pea-dc-lbl">จำนวนเงินตัวอักษร (ข้อ ๓.)</label><input type="text" class="pea-dc-inp" data-dc-field="compensationAmountText" value="${escapeHtml(f.compensationAmountText)}" placeholder="แปลงเป็นตัวอักษรไทยอัตโนมัติ" ${dis}></div>` +
+              '</div>' +
+              '<div class="pea-dc-row2" style="margin-bottom:6px;padding:9px 10px;border:1px solid #e2e8f0;border-radius:10px;background:#fcfcff;">' +
+                `<div><label class="pea-dc-lbl">📌 สถานะเคลม / การชำระเงิน (แสดงป้ายในทะเบียนประวัติ)</label><select class="pea-dc-sel" data-dc-field="claimStatus" aria-label="สถานะเคลมและการชำระเงิน" ${dis}>${claimSelectOptions}</select></div>` +
+                `<div><label class="pea-dc-lbl">เลขอ้างอิงเคลมประกัน / ใบแจ้งหนี้ / ใบเสร็จ</label><input type="text" class="pea-dc-inp" data-dc-field="claimRefNote" value="${escapeHtml(f.claimRefNote)}" placeholder="เช่น เคลมวิริยะ #CLM-6912 / ใบเสร็จ กฟภ." ${dis}></div>` +
               '</div>' +
               '<div style="margin-top:9px;display:flex;align-items:center;gap:14px;flex-wrap:wrap;">' +
                 `<label style="display:inline-flex;align-items:center;gap:6px;font-size:12px;font-weight:600;color:#334155;cursor:pointer;"><input type="checkbox" data-dc-field="useThaiNumeralsOnDoc" ${f.useThaiNumeralsOnDoc ? 'checked' : ''} ${dis}> แสดงตัวเลขที่กรอกเป็นเลขไทย (๐-๙) บนกระดาษ A4</label>` +
               '</div>' +
             '</div>' +
 
-            // Section 4: 4 Electronic Signatures (Page 2)
+            // Section 4: 4 Electronic Signatures (Page 2) + Active Shift Crew Witness Puller [ข้อ 13]
             '<div class="pea-dc-sec">' +
               '<div class="pea-dc-sec-title">' +
                 '<span>4. ลายเซ็นอิเล็กทรอนิกส์ หน้า ๒ (ผู้ยินยอมชดใช้ & พยาน)</span>' +
                 `<label style="display:inline-flex;align-items:center;gap:5px;font-size:11.5px;font-weight:600;color:#475569;cursor:pointer;"><input type="checkbox" data-dc-role="remember-witness-chk" ${state.rememberWitness ? 'checked' : ''} ${dis}> จำชื่อ/ลายเซ็นพยานไว้ใช้ครั้งถัดไป</label>` +
               '</div>' +
+              (!readOnly && shiftInfo.staff && shiftInfo.staff.length > 0
+                ? '<div style="margin-bottom:9px;padding:8px 10px;border:1px solid #ddd6fe;border-radius:10px;background:#faf5ff;display:flex;align-items:center;gap:6px;flex-wrap:wrap;">' +
+                    `<span style="font-size:11.5px;font-weight:700;color:#5b21b6;">👷 ดึงชื่อช่างตารางเวรวันนี้ (กะ ${escapeHtml(shiftInfo.shiftCode)}) เป็นพยาน:</span>` +
+                    shiftInfo.staff
+                      .slice(0, 6)
+                      .map(
+                        (st) =>
+                          `<button type="button" class="pea-dc-btn pea-dc-btn-ghost pea-dc-btn-sm" data-dc-action="pick-shift-witness" data-dc-staff-name="${escapeHtml(st.name)}">+ ${escapeHtml(st.name)}</button>`
+                      )
+                      .join('') +
+                  '</div>'
+                : '') +
               `<div class="pea-dc-sig-grid" data-dc-role="sig-cards-box">${renderSignatureCardsHtml()}</div>` +
             '</div>' +
 
-            // Section 5: Up to 6 Photos (2 Photos per A4 Page)
+            // Section 5: Up to 6 Photos + Watermark Stamp Toggle [ข้อ 11]
             '<div class="pea-dc-sec">' +
               '<div class="pea-dc-sec-title">' +
                 `<span>5. รูปภาพแนบท้าย A4 <span data-dc-role="photo-count-text" style="color:#6b21a8;font-variant-numeric:tabular-nums;">${state.photos.length}/${MAX_PHOTOS} รูป (2 รูป/หน้า A4)</span></span>` +
@@ -3891,6 +4134,14 @@
                     '</div>'
                   : '') +
               '</div>' +
+              (!readOnly
+                ? '<div style="margin-bottom:8px;display:flex;align-items:center;justify-content:space-between;gap:8px;flex-wrap:wrap;padding:7px 10px;border-radius:9px;background:#f8fafc;border:1px solid #e2e8f0;">' +
+                    `<label style="display:inline-flex;align-items:center;gap:6px;font-size:11.5px;font-weight:700;color:#334155;cursor:pointer;"><input type="checkbox" data-dc-role="watermark-toggle-chk" ${watermarkOn ? 'checked' : ''}> 📍 ประทับตรา วันเวลา + พิกัด GPS + ชื่อ กฟภ. มุมขวาล่างรูปอัตโนมัติ</label>` +
+                    (state.photos.length > 0
+                      ? '<button type="button" class="pea-dc-btn pea-dc-btn-ghost pea-dc-btn-sm" data-dc-action="stamp-existing-photos">📍 ประทับตรารูปที่แนบแล้ว</button>'
+                      : '') +
+                  '</div>'
+                : '') +
               '<input type="file" accept="image/*" multiple style="display:none;" data-dc-role="photo-file-input">' +
               '<input type="file" accept="image/*" capture="environment" style="display:none;" data-dc-role="photo-camera-input">' +
               '<input type="file" accept="image/*" style="display:none;" data-dc-role="photo-replace-input">' +
@@ -3914,18 +4165,24 @@
           '</div>' +
         '</div>' +
 
-        // BOTTOM PANEL: Shared Multi-User History List
+        // BOTTOM PANEL: Shared Multi-User History List + Excel Export [ข้อ 8] + Claim Filters [ข้อ 12] + Archive [ข้อ 4]
         '<div class="pea-dc-panel" style="margin-top:16px;">' +
-          '<div style="display:flex;align-items:center;justify-content:space-between;gap:10px;flex-wrap:wrap;margin-bottom:10px;">' +
-            '<div style="display:flex;align-items:center;gap:6px;">' +
+          '<div style="display:flex;align-items:center;justify-content:space-between;gap:10px;flex-wrap:wrap;margin-bottom:8px;">' +
+            '<div style="display:flex;align-items:center;gap:6px;flex-wrap:wrap;">' +
               '<h3 style="font-size:14.5px;font-weight:700;color:#1e293b;margin:0;">ประวัติหนังสือยินยอมชดใช้ค่าเสียหาย (ซิงค์ทุกคนในสาขา)</h3>' +
               `<span data-dc-role="history-count" style="font-size:12.5px;font-weight:700;color:#6b21a8;font-variant-numeric:tabular-nums;">(${getVisibleSavedConsents().length} รายการ)</span>` +
             '</div>' +
-            '<div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap;">' +
-              `<input type="text" class="pea-dc-inp" style="width:240px;max-width:100%;" data-dc-role="history-search" value="${escapeHtml(state.historySearch)}" placeholder="ค้นหาชื่อ, ทะเบียนรถ, สถานที่, วันที่...">` +
+            '<div style="display:flex;align-items:center;gap:7px;flex-wrap:wrap;">' +
+              `<input type="text" class="pea-dc-inp" style="width:220px;max-width:100%;" data-dc-role="history-search" value="${escapeHtml(state.historySearch)}" placeholder="ค้นหาชื่อ, ทะเบียนรถ, สถานที่, เลขเคลม...">` +
+              '<button type="button" class="pea-dc-btn pea-dc-btn-teal pea-dc-btn-sm" data-dc-action="export-xlsx">📊 ส่งออกทะเบียนคุม Excel</button>' +
+              `<button type="button" class="pea-dc-btn ${state.showArchivedHistory ? 'pea-dc-btn-purple' : 'pea-dc-btn-ghost'} pea-dc-btn-sm" data-dc-action="toggle-archive-view">🗄️ คลังประวัติเก่า${archiveBuckets.length ? ` (${archiveBuckets.length})` : ''}</button>` +
+              (!readOnly
+                ? '<button type="button" class="pea-dc-btn pea-dc-btn-ghost pea-dc-btn-sm" data-dc-action="archive-old-now" title="ย้ายรายการเก่ากว่า 90 วันเข้าคลังไตรมาสเพื่อให้ซิงค์คลาวด์ไวขึ้น">📦 จัดเก็บเข้าคลัง</button>'
+                : '') +
               `<button type="button" class="pea-dc-btn pea-dc-btn-ghost pea-dc-btn-sm" data-dc-action="sync-cloud">${state.isSyncingCloud ? '⏳ กำลังซิงค์...' : '🔄 ซิงค์ประวัติ'}</button>` +
             '</div>' +
           '</div>' +
+          `<div style="display:flex;flex-wrap:wrap;gap:5px;margin-bottom:10px;">${claimFilterChips}</div>` +
           `<div data-dc-role="history-box">${renderHistorySectionHtml()}</div>` +
         '</div>' +
       '</div>'
@@ -4175,9 +4432,34 @@
     if (activeSavePromise) return activeSavePromise;
 
     activeSavePromise = (async () => {
+      ingestDamageConsentsFromTechLocMap();
       const f = normalizeFormPayload(state.form);
+      const updatedBy = getCurrentUsernameDisplay() || f.witness1Name || 'ผู้ใช้งาน';
+      let effectiveForceNew = Boolean(forceNewId);
+
+      // Optimistic Revision Conflict Guard [ข้อ 6]
+      if (!effectiveForceNew && state.editingRecordId && state.editingBaseUpdatedAt > 0 && root.PeaFieldSuite?.checkRecordRevisionConflict) {
+        const conflict = root.PeaFieldSuite.checkRecordRevisionConflict(
+          state.editingRecordId,
+          state.editingBaseUpdatedAt,
+          readAllSavedRecordsRaw(),
+          updatedBy
+        );
+        if (conflict.hasConflict) {
+          const choice = await root.PeaFieldSuite.openRevisionConflictModal(conflict);
+          if (choice === 'cancel') return null;
+          if (choice === 'reload_latest') {
+            await loadSavedConsentForEdit(state.editingRecordId);
+            return null;
+          }
+          if (choice === 'save_as_new') {
+            effectiveForceNew = true;
+          }
+        }
+      }
+
       const recordId =
-        !forceNewId && state.editingRecordId
+        !effectiveForceNew && state.editingRecordId
           ? state.editingRecordId
           : `dc_${Date.now()}_${Math.random().toString(36).slice(2, 7)}`;
 
@@ -4199,8 +4481,8 @@
       }
 
       const now = new Date();
+      const nowMs = Date.now();
       const savedAtText = `${now.getDate()} ${THAI_SHORT_MONTHS[now.getMonth()]}${now.getFullYear() + 543} ${String(now.getHours()).padStart(2, '0')}:${String(now.getMinutes()).padStart(2, '0')} น.`;
-      const updatedBy = getCurrentUsernameDisplay() || f.witness1Name || 'ผู้ใช้งาน';
 
       const buildCloudRefs = (arr) =>
         arr.map((p, idx) => ({
@@ -4224,21 +4506,40 @@
         _explicitSigCleared: explicitSigCleared,
         savedAtText,
         updatedBy,
-        updatedAtMs: Date.now()
+        updatedAtMs: nowMs
       };
 
+      root.PeaFieldSuite?.removeRecordFromArchives?.('dc', recordId);
       const prevRaw = readAllSavedRecordsRaw();
-      const merged = mergeDamageConsentRecords(prevRaw, [recordMeta]);
+      let merged = mergeDamageConsentRecords(prevRaw, [recordMeta]);
+      // Auto-Archive older records (> 80 records) by Year/Quarter [ข้อ 4]
+      if (root.PeaFieldSuite?.archiveOldRecordsForDocType && merged.length > 80) {
+        const archRes = root.PeaFieldSuite.archiveOldRecordsForDocType('dc', merged, { keepActiveMax: 80 });
+        if (archRes && Array.isArray(archRes.active) && archRes.archivedCount > 0) {
+          merged = archRes.active;
+        }
+      }
       writeAllSavedRecords(merged);
 
       state.editingRecordId = recordId;
       state.editingSavedAt = savedAtText;
+      state.editingBaseUpdatedAt = nowMs;
       state.form = f;
       writeRememberedWitness(f, state.rememberWitness);
       scheduleSaveDraft();
 
       rerenderAllMountedWorkspaces();
       notify('✅ บันทึกหนังสือยินยอมชดใช้ค่าเสียหายและซิงค์ประวัติเรียบร้อยแล้ว');
+
+      // Enqueue pending offline Drive photo upload [ข้อ 2]
+      if (localPhotos.some((p) => !p.driveFileId && p.dataUrl) && root.PeaFieldSuite?.enqueueOfflinePhotoSync) {
+        root.PeaFieldSuite.enqueueOfflinePhotoSync({
+          docType: 'dc',
+          recordId,
+          ownerGroup: activeBranch,
+          branch: activeBranch
+        });
+      }
 
       lastCloudSyncPromise = (async () => {
         const firstSyncOk = await pushBranchDamageConsentsShardToCloud(activeBranch).catch(() => false);
@@ -4253,12 +4554,14 @@
             const curRaw = readAllSavedRecordsRaw();
             const existing = curRaw.find((r) => r && r.id === recordId && !r._deleted);
             if (existing) {
+              const patchedTs = Date.now();
               const patched = {
                 ...existing,
                 photoCount: uploadedPhotos.length,
                 photoCloudRefs: buildCloudRefs(uploadedPhotos),
-                updatedAtMs: Date.now()
+                updatedAtMs: patchedTs
               };
+              if (state.editingRecordId === recordId) state.editingBaseUpdatedAt = patchedTs;
               writeAllSavedRecords(mergeDamageConsentRecords(curRaw, [patched]));
               await pushBranchDamageConsentsShardToCloud(activeBranch).catch(() => false);
             }
@@ -4277,13 +4580,17 @@
 
   async function loadSavedConsentForEdit(recordId) {
     const cleanId = String(recordId || '').trim();
-    const rec = readAllSavedRecords().find((r) => r.id === cleanId);
+    let rec = readAllSavedRecords().find((r) => r.id === cleanId);
+    if (!rec && root.PeaFieldSuite?.loadArchivedRecordsForDocType) {
+      rec = root.PeaFieldSuite.loadArchivedRecordsForDocType('dc').find((r) => r && r.id === cleanId);
+    }
     if (!rec) {
       notify('⚠️ ไม่พบรายการหนังสือที่เลือก');
       return false;
     }
     state.editingRecordId = rec.id;
     state.editingSavedAt = String(rec.savedAtText || '');
+    state.editingBaseUpdatedAt = Number(rec.updatedAtMs || rec.updatedAt || 0) || 0;
     state.form = normalizeFormPayload(rec);
     state.signer1AutoSync = !state.form.signer1Name || state.form.signer1Name === state.form.fullName;
 
@@ -4300,8 +4607,12 @@
   async function deleteSavedConsentRecord(recordId) {
     if (isViewerReadOnly()) return false;
     const cleanId = String(recordId || '').trim();
+    if (!cleanId) return false;
     const allRaw = readAllSavedRecordsRaw();
-    const target = allRaw.find((r) => r.id === cleanId);
+    let target = allRaw.find((r) => r && r.id === cleanId);
+    if (!target && root.PeaFieldSuite?.loadArchivedRecordsForDocType) {
+      target = root.PeaFieldSuite.loadArchivedRecordsForDocType('dc').find((r) => r && r.id === cleanId) || null;
+    }
     if (!target) return false;
     const branch = normalizeOfficeBranchName(target.ownerGroup) || getActiveOfficeBranch();
     const nowMs = Date.now();
@@ -4313,6 +4624,7 @@
       updatedAtMs: nowMs,
       updatedBy: getCurrentUsernameDisplay() || ''
     };
+    root.PeaFieldSuite?.removeRecordFromArchives?.('dc', cleanId);
     const merged = mergeDamageConsentRecords(allRaw, [tombstone]);
     writeAllSavedRecords(merged);
     await savePhotosForRecord(cleanId, []);
@@ -4502,6 +4814,77 @@
     }
   }
 
+  async function maybeApplyWatermarkToConsentPhoto(dataUrl) {
+    if (!dataUrl || !root.PeaFieldSuite?.getWatermarkPreference || !root.PeaFieldSuite.getWatermarkPreference()) {
+      return dataUrl;
+    }
+    try {
+      return await root.PeaFieldSuite.applyPhotoTimestampGpsWatermark(dataUrl, {
+        officeTitle: state.form.officeHeaderTitle || state.form.ownerGroup || getActiveOfficeBranch(),
+        locationText: state.form.incidentLocation || ''
+      });
+    } catch (_e) {
+      return dataUrl;
+    }
+  }
+
+  function applyExtractedOcrFieldsToConsentForm(parsed) {
+    if (!parsed || typeof parsed !== 'object') return 0;
+    let count = 0;
+    const mapKeys = ['fullName', 'citizenId', 'houseNo', 'moo', 'road', 'soi', 'tambon', 'amphoe', 'province', 'vehicleBrand', 'vehiclePlate'];
+    mapKeys.forEach((k) => {
+      const v = String(parsed[k] || '').trim();
+      if (v) {
+        state.form[k] = v;
+        count++;
+      }
+    });
+    if (parsed.fullName && (!state.form.signer1Name || state.signer1AutoSync)) {
+      state.form.signer1Name = String(parsed.fullName).trim();
+    }
+    return count;
+  }
+
+  async function handleOcrImageScanFile(file) {
+    if (!file || state.isScanningOcr || isViewerReadOnly()) return;
+    state.isScanningOcr = true;
+    rerenderAllMountedWorkspaces();
+    notify('⏳ กำลังอ่านข้อมูลจากรูปบัตรประชาชน / ป้ายทะเบียนรถ...');
+    try {
+      const dataUrl = await compressUploadedPhotoFile(file);
+      if (!dataUrl) {
+        notify('⚠️ ไม่สามารถอ่านไฟล์รูปภาพได้');
+        return;
+      }
+      if (!root.PeaFieldSuite?.scanConsentCardOrPlateImage) {
+        notify('⚠️ โมดูลสแกน OCR ยังโหลดไม่เสร็จ กรุณาลองอีกครั้ง');
+        return;
+      }
+      const activeBranchForOcr = normalizeOfficeBranchName(state.form.ownerGroup) || getActiveOfficeBranch();
+      const out = await root.PeaFieldSuite.scanConsentCardOrPlateImage(dataUrl, {
+        branch: activeBranchForOcr,
+        postGasFn: (payload) => postGasActionForBranch(payload, activeBranchForOcr).then((r) => r?.json)
+      });
+      const extractedFields = out && out.ok ? (out.extracted || out.data || out.fields) : null;
+      if (extractedFields && typeof extractedFields === 'object') {
+        const applied = applyExtractedOcrFieldsToConsentForm(extractedFields);
+        if (applied > 0) {
+          scheduleSaveDraft();
+          notify(`✨ ดึงข้อมูลอัตโนมัติสำเร็จ ${applied} ช่อง (กรุณาตรวจทานความถูกต้องอีกครั้ง)`);
+        } else {
+          state.ocrPasteOpen = true;
+          notify('ℹ️ ไม่พบข้อความชัดเจนบนภาพ สามารถวางข้อความในช่อง "วางข้อความบัตร/ทะเบียน" แทนได้');
+        }
+      } else {
+        state.ocrPasteOpen = true;
+        notify('ℹ️ โหมดสแกนภาพออนไลน์ไม่พร้อมใช้งาน เปิดช่องวางข้อความออฟไลน์ให้แทนแล้ว');
+      }
+    } finally {
+      state.isScanningOcr = false;
+      rerenderAllMountedWorkspaces();
+    }
+  }
+
   async function handleAddPhotoFiles(fileList) {
     if (isViewerReadOnly() || !fileList || !fileList.length) return;
     const avail = MAX_PHOTOS - state.photos.length;
@@ -4511,8 +4894,9 @@
     }
     const files = Array.from(fileList).slice(0, avail);
     for (let i = 0; i < files.length; i++) {
-      const dataUrl = await compressUploadedPhotoFile(files[i]);
+      let dataUrl = await compressUploadedPhotoFile(files[i]);
       if (dataUrl) {
+        dataUrl = await maybeApplyWatermarkToConsentPhoto(dataUrl);
         state.photos.push({
           id: `dcp_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`,
           dataUrl,
@@ -4612,11 +4996,22 @@
             rootEl.querySelectorAll('[data-dc-field="compensationAmountText"]').forEach((el) => { el.value = words; });
           } else if (field === 'witness1Name' || field === 'witness2Name') {
             writeRememberedWitness(state.form, state.rememberWitness);
+          } else if (field === 'citizenId') {
+            const badgeHtml = renderCitizenIdValidationBadgeHtml(val);
+            getMountedElements().forEach((el) => {
+              const stEl = el.querySelector('[data-dc-role="citizen-id-status"]');
+              if (stEl) stEl.outerHTML = badgeHtml;
+            });
           }
         }
         syncFormInputsAcrossOtherRoots(rootEl);
         refreshLiveA4PreviewAllRoots();
         scheduleSaveDraft();
+        return;
+      }
+
+      if (target.getAttribute('data-dc-role') === 'ocr-paste-textarea') {
+        state.ocrPasteText = String(target.value || '');
         return;
       }
 
@@ -4691,6 +5086,18 @@
         writeRememberedWitness(state.form, state.rememberWitness);
         return;
       }
+      if (role === 'watermark-toggle-chk') {
+        const on = Boolean(target.checked);
+        root.PeaFieldSuite?.setWatermarkPreference?.(on);
+        notify(on ? '📍 เปิดประทับตราวันเวลา + พิกัด GPS บนรูปที่จะแนบใหม่แล้ว' : 'ปิดประทับตราอัตโนมัติบนรูปภาพแล้ว');
+        return;
+      }
+      if (role === 'ocr-file-input') {
+        const file = target.files?.[0];
+        target.value = '';
+        if (file) await handleOcrImageScanFile(file);
+        return;
+      }
       if (role === 'photo-file-input' || role === 'photo-camera-input') {
         await handleAddPhotoFiles(target.files);
         target.value = '';
@@ -4699,8 +5106,9 @@
       if (role === 'photo-replace-input') {
         const file = target.files?.[0];
         if (file && replacePhotoIndexTarget >= 0 && state.photos[replacePhotoIndexTarget]) {
-          const dataUrl = await compressUploadedPhotoFile(file);
+          let dataUrl = await compressUploadedPhotoFile(file);
           if (dataUrl) {
+            dataUrl = await maybeApplyWatermarkToConsentPhoto(dataUrl);
             state.photos[replacePhotoIndexTarget].dataUrl = dataUrl;
             state.photos[replacePhotoIndexTarget].thumbDataUrl = '';
             state.photos[replacePhotoIndexTarget].isThumbOnly = false;
@@ -4820,6 +5228,165 @@
         await saveCurrentDamageConsent(false);
       } else if (action === 'save-as-new') {
         await saveCurrentDamageConsent(true);
+      } else if (action === 'scan-ocr-image') {
+        rootEl.querySelector('[data-dc-role="ocr-file-input"]')?.click();
+      } else if (action === 'toggle-ocr-paste') {
+        state.ocrPasteOpen = !state.ocrPasteOpen;
+        rerenderAllMountedWorkspaces();
+      } else if (action === 'apply-ocr-paste') {
+        const parsed = root.PeaFieldSuite?.parseThaiIdOrPlateTextHeuristic
+          ? root.PeaFieldSuite.parseThaiIdOrPlateTextHeuristic(state.ocrPasteText)
+          : null;
+        const applied = applyExtractedOcrFieldsToConsentForm(parsed);
+        if (applied > 0) {
+          state.ocrPasteOpen = false;
+          state.ocrPasteText = '';
+          rerenderAllMountedWorkspaces();
+          scheduleSaveDraft();
+          notify(`✨ แยกข้อมูลบัตร/ที่อยู่/ทะเบียนลงฟอร์มแล้ว ${applied} ช่อง`);
+        } else {
+          notify('⚠️ ยังไม่พบรูปแบบชื่อ เลขบัตร 13 หลัก หรือทะเบียนรถในข้อความที่วาง');
+        }
+      } else if (action === 'toggle-ir-picker') {
+        state.incidentPickerOpen = !state.incidentPickerOpen;
+        rerenderAllMountedWorkspaces();
+      } else if (action === 'apply-ir-handoff') {
+        const irId = String(btn.getAttribute('data-dc-ir-id') || '').trim();
+        const suite = root.PeaFieldSuite;
+        if (suite && irId) {
+          const irList = suite.listCrossDocumentRecords('ir');
+          const pickedIr = irList.find((x) => String(x.id) === irId);
+          if (pickedIr) {
+            const irPhotos = await suite.loadCrossDocumentPhotos('ir', irId, pickedIr);
+            const draft = suite.convertIncidentToConsentDraft(pickedIr, irPhotos);
+            if (draft.incidentLocation) state.form.incidentLocation = draft.incidentLocation;
+            if (draft.incidentDateTime) state.form.incidentDateTime = draft.incidentDateTime;
+            if (draft.incidentActionDesc) state.form.incidentActionDesc = draft.incidentActionDesc;
+            if (draft.damageSummaryResult) state.form.damageSummaryResult = draft.damageSummaryResult;
+            if (draft.vehiclePlate && !state.form.vehiclePlate) state.form.vehiclePlate = draft.vehiclePlate;
+            if (draft.witness1Name && !state.form.witness1Name) state.form.witness1Name = draft.witness1Name;
+            if (Array.isArray(draft.photos) && draft.photos.length > 0) {
+              const slotsLeft = MAX_PHOTOS - state.photos.length;
+              if (slotsLeft > 0) {
+                state.photos = normalizePhotoList(state.photos.concat(draft.photos.slice(0, slotsLeft)));
+              }
+            }
+            state.incidentPickerOpen = false;
+            rerenderAllMountedWorkspaces();
+            scheduleSaveDraft();
+            notify(`🔄 โอนข้อมูลจากใบรายงานเหตุการณ์${draft.photos?.length ? ` พร้อมรูปถ่าย ${Math.min(MAX_PHOTOS, draft.photos.length)} รูป` : ''} เรียบร้อยแล้ว`);
+          }
+        }
+      } else if (action === 'apply-damage-preset') {
+        const pid = String(btn.getAttribute('data-dc-preset-id') || '').trim();
+        const pr = (root.PeaFieldSuite?.PEA_DAMAGE_PRESET_PACKAGES || []).find((x) => x.id.trim() === pid);
+        if (pr) {
+          state.form.propertyDamageDesc = pr.desc;
+          if (!state.form.propertyDamageAmount && pr.estimateBaht) {
+            state.form.propertyDamageAmount = pr.estimateBaht;
+            state.form.propertyDamageAmountText = numberToThaiBahtWords(pr.estimateBaht);
+          }
+          if (!state.form.incidentActionDesc) {
+            state.form.incidentActionDesc = 'ขับขี่ยานพาหนะเสียหลักเฉี่ยวชนเสาไฟฟ้าและอุปกรณ์ระบบจำหน่ายของการไฟฟ้าส่วนภูมิภาค';
+          }
+          rerenderAllMountedWorkspaces();
+          scheduleSaveDraft();
+          notify(`⚡ เลือกชุดความเสียหาย "${pr.label}" แล้ว (แก้ไขตัวเลขราคาตามจริงได้ทันที)`);
+        }
+      } else if (action === 'toggle-mat-picker') {
+        state.materialPickerOpen = !state.materialPickerOpen;
+        rerenderAllMountedWorkspaces();
+      } else if (action === 'apply-job-materials') {
+        const idx = Number(btn.getAttribute('data-dc-mat-idx'));
+        const list = root.PeaFieldSuite?.collectMaterialsFromJobsForConsent?.() || [];
+        const picked = list[idx];
+        if (picked && picked.materialsText) {
+          state.form.propertyDamageDesc = `${picked.materialsText} พร้อมค่าแรงรื้อถอนและติดตั้งคืนสภาพ`;
+          state.materialPickerOpen = false;
+          rerenderAllMountedWorkspaces();
+          scheduleSaveDraft();
+          notify('📦 ดึงรายการพัสดุซ่อมแซมเข้าข้อ ๑. เรียบร้อยแล้ว');
+        }
+      } else if (action === 'pick-shift-witness') {
+        const staffName = String(btn.getAttribute('data-dc-staff-name') || '').trim();
+        if (staffName) {
+          if (!state.form.witness1Name || state.form.witness1Name === staffName) {
+            state.form.witness1Name = staffName;
+            notify(`👷 ตั้ง "${staffName}" เป็นพยานคนที่ 1 แล้ว`);
+          } else {
+            state.form.witness2Name = staffName;
+            notify(`👷 ตั้ง "${staffName}" เป็นพยานคนที่ 2 แล้ว`);
+          }
+          writeRememberedWitness(state.form, state.rememberWitness);
+          rerenderAllMountedWorkspaces();
+          scheduleSaveDraft();
+        }
+      } else if (action === 'stamp-existing-photos') {
+        if (!state.photos.length || !root.PeaFieldSuite?.applyPhotoTimestampGpsWatermark) return;
+        notify('⏳ กำลังประทับตราวันเวลา + พิกัด GPS ลงบนรูปภาพ...');
+        for (let i = 0; i < state.photos.length; i++) {
+          if (state.photos[i]?.dataUrl) {
+            state.photos[i].dataUrl = await root.PeaFieldSuite.applyPhotoTimestampGpsWatermark(state.photos[i].dataUrl, {
+              officeTitle: state.form.officeHeaderTitle || state.form.ownerGroup || getActiveOfficeBranch(),
+              locationText: state.form.incidentLocation || ''
+            });
+            state.photos[i].driveFileId = '';
+            state.photos[i].thumbDataUrl = '';
+          }
+        }
+        renderPhotosAndSignaturesAllRoots();
+        refreshLiveA4PreviewAllRoots();
+        scheduleSaveDraft();
+        notify('📍 ประทับตราวันเวลา + พิกัด GPS ลงบนรูปที่แนบทั้งหมดแล้ว');
+      } else if (action === 'export-xlsx') {
+        const items = getVisibleSavedConsents();
+        if (!items.length) {
+          notify('⚠️ ยังไม่มีรายการประวัติสำหรับส่งออกไฟล์ Excel');
+          return;
+        }
+        if (root.PeaFieldSuite?.exportDamageConsentRegisterXlsx) {
+          const out = root.PeaFieldSuite.exportDamageConsentRegisterXlsx(items, getActiveOfficeBranch());
+          notify(`📊 ส่งออกไฟล์ ${out.fileName} (${out.rowCount} รายการ) เรียบร้อยแล้ว`);
+        }
+      } else if (action === 'filter-claim-status') {
+        state.historyClaimFilter = String(btn.getAttribute('data-dc-claim-filter') || 'all');
+        rerenderAllMountedWorkspaces();
+      } else if (action === 'cycle-claim-status') {
+        if (isViewerReadOnly()) return;
+        const recId = String(btn.getAttribute('data-dc-id') || '').trim();
+        const allRaw = readAllSavedRecordsRaw();
+        const target = allRaw.find((r) => r && r.id === recId && !r._deleted);
+        if (target && root.PeaFieldSuite?.CLAIM_STATUS_META) {
+          const order = Object.keys(root.PeaFieldSuite.CLAIM_STATUS_META);
+          const curKey = root.PeaFieldSuite.normalizeClaimStatus(target.claimStatus);
+          const nextKey = order[(order.indexOf(curKey) + 1) % order.length];
+          const nowMs = Date.now();
+          const patched = { ...target, claimStatus: nextKey, updatedAtMs: nowMs };
+          writeAllSavedRecords(mergeDamageConsentRecords(allRaw, [patched]));
+          if (state.editingRecordId === recId) {
+            state.form.claimStatus = nextKey;
+            state.editingBaseUpdatedAt = nowMs;
+          }
+          rerenderAllMountedWorkspaces();
+          const meta = root.PeaFieldSuite.getClaimStatusMeta(nextKey);
+          pushBranchDamageConsentsShardToCloud(target.ownerGroup || getActiveOfficeBranch()).catch(() => false);
+          notify(`📌 อัปเดตสถานะเป็น "${meta.label}" แล้ว`);
+        }
+      } else if (action === 'toggle-archive-view') {
+        state.showArchivedHistory = !state.showArchivedHistory;
+        rerenderAllMountedWorkspaces();
+        notify(state.showArchivedHistory ? '🗄️ แสดงรวมรายการในคลังประวัติเก่าแล้ว' : 'แสดงเฉพาะรายการปัจจุบัน');
+      } else if (action === 'archive-old-now') {
+        if (!root.PeaFieldSuite?.archiveOldRecordsForDocType) return;
+        const rawAll = readAllSavedRecordsRaw();
+        const res = root.PeaFieldSuite.archiveOldRecordsForDocType('dc', rawAll, { forceArchiveOlderThanDays: 90 });
+        if (res.archivedCount > 0) {
+          writeAllSavedRecords(res.active);
+          rerenderAllMountedWorkspaces();
+          notify(`📦 ย้ายประวัติเก่าเกิน 90 วัน จำนวน ${res.archivedCount} รายการ เข้าคลังไตรมาสเรียบร้อยแล้ว`);
+        } else {
+          notify('ℹ️ ยังไม่มีรายการที่เก่าเกิน 90 วันสำหรับย้ายเข้าคลัง');
+        }
       } else if (action === 'reset-new') {
         openInAppConfirmModal(
           '📄 เริ่มหนังสือยินยอมชดใช้ใบใหม่',
@@ -4828,6 +5395,7 @@
           async () => {
             state.editingRecordId = '';
             state.editingSavedAt = '';
+            state.editingBaseUpdatedAt = 0;
             state.form = createDefaultFormState();
             state.photos = [];
             await savePhotosForRecord(DRAFT_MEDIA_ID, []);
@@ -4848,6 +5416,7 @@
         handlePrintA4();
       } else if (action === 'sync-cloud') {
         await flushPendingDamageConsentShards();
+        await root.PeaFieldSuite?.flushOfflinePhotoSyncQueue?.();
         await pullLatestDamageConsentsFromCloud(true);
         renderHistorySectionAllRoots();
         notify('🔄 ซิงค์ประวัติหนังสือยินยอมชดใช้ล่าสุดเรียบร้อยแล้ว');
@@ -4855,7 +5424,7 @@
         await loadSavedConsentForEdit(btn.getAttribute('data-dc-id'));
       } else if (action === 'pdf-record') {
         const recId = String(btn.getAttribute('data-dc-id') || '');
-        const rec = readAllSavedRecords().find((r) => r.id === recId);
+        const rec = getVisibleSavedConsents({ includeArchived: true, ignoreClaimFilter: true }).find((r) => r.id === recId);
         if (rec) {
           const localP = await loadPhotosForRecord(rec.id);
           const hydP = await hydrateConsentPhotosFromDriveIfNeeded(rec, localP);
@@ -4863,7 +5432,7 @@
         }
       } else if (action === 'share-pdf-record') {
         const recId = String(btn.getAttribute('data-dc-id') || '');
-        const rec = readAllSavedRecords().find((r) => r.id === recId);
+        const rec = getVisibleSavedConsents({ includeArchived: true, ignoreClaimFilter: true }).find((r) => r.id === recId);
         if (rec) {
           const localP = await loadPhotosForRecord(rec.id);
           const hydP = await hydrateConsentPhotosFromDriveIfNeeded(rec, localP);
@@ -4871,14 +5440,14 @@
         }
       } else if (action === 'copy-record') {
         const recId = String(btn.getAttribute('data-dc-id') || '');
-        const rec = readAllSavedRecords().find((r) => r.id === recId);
+        const rec = getVisibleSavedConsents({ includeArchived: true, ignoreClaimFilter: true }).find((r) => r.id === recId);
         if (rec) {
           const localP = await loadPhotosForRecord(rec.id);
           await handleCopyConsentText(rec, localP);
         }
       } else if (action === 'line-record') {
         const recId = String(btn.getAttribute('data-dc-id') || '');
-        const rec = readAllSavedRecords().find((r) => r.id === recId);
+        const rec = getVisibleSavedConsents({ includeArchived: true, ignoreClaimFilter: true }).find((r) => r.id === recId);
         if (rec) {
           const localP = await loadPhotosForRecord(rec.id);
           await handleSendConsentToLine(rec, localP);
@@ -5022,4 +5591,5 @@
   };
 
   root.PeaDamageConsent = publicApi;
+  installRealtimeSyncHooksOnce();
 })(typeof window !== 'undefined' ? window : globalThis);

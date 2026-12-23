@@ -16,8 +16,10 @@ const SCADA_TIE_ADVISOR_URL = `scada-tie-advisor.js?${ASSET_VER}`;
 const SCADA_SAFETY_GUARD_URL = `scada-safety-guard.js?${ASSET_VER}`;
 const SCADA_KYT_GUARD_URL = `scada-kyt-guard.js?${ASSET_VER}`;
 const SCADA_OPS_SUITE_URL = `scada-ops-suite.js?${ASSET_VER}`;
-const INCIDENT_REPORT_SCRIPT_URL = 'incident-report.js?v=333';
-const DAMAGE_CONSENT_SCRIPT_URL = 'damage-consent.js?v=333';
+const INCIDENT_REPORT_SCRIPT_URL = 'incident-report.js?v=335';
+const DAMAGE_CONSENT_SCRIPT_URL = 'damage-consent.js?v=335';
+const FIELD_SUITE_SCRIPT_URL = 'pea-field-suite.js?v=335';
+const CARTOON_SCENE_SCRIPT_URL = 'pea-ai-cartoon-scene.js?v=335';
 const PENDING_OPEN_PM_SESSION_KEY = 'elec_pm_pending_open_after_login_v1';
 const AUTO_ONLINE_GC_SESSION_KEY = 'pea_group_call_auto_online_v1';
 const LEGACY_AUTO_ONLINE_GC_SESSION_KEY = 'elec_pea_gc_auto_online_v1';
@@ -36,6 +38,10 @@ let incidentReportLoadPromise = null;
 let isIncidentReportLoaded = Boolean(window.PeaIncidentReport && !window.PeaIncidentReport.__isPeaIrLazyStub);
 let damageConsentLoadPromise = null;
 let isDamageConsentLoaded = Boolean(window.PeaDamageConsent && !window.PeaDamageConsent.__isPeaDcLazyStub);
+let fieldSuiteLoadPromise = null;
+let isFieldSuiteLoaded = Boolean(window.PeaFieldSuite);
+let cartoonSceneLoadPromise = null;
+let isCartoonSceneLoaded = Boolean(window.PeaAiCartoonScene);
 let activeTechMainTabName = 'jobs';
 let nodeBalancerLoadPromise = null;
 let isNodeBalancerLoaded = !isIndexMainPage || Boolean(window.PeaNodeBalancer && !window.PeaNodeBalancer.__isPeaNbLazyStub);
@@ -290,6 +296,83 @@ return true;
 });
 return dutyRosterLoadPromise;
 }
+function wireOfflinePhotoQueueBackgroundLoaders(){
+const suite = window.PeaFieldSuite;
+if(!suite || typeof suite.registerOfflinePhotoQueueModuleLoader !== 'function')return;
+suite.registerOfflinePhotoQueueModuleLoader('dc',()=> loadScriptUrlOnce(DAMAGE_CONSENT_SCRIPT_URL).then((ok)=>{
+if(ok){
+isDamageConsentLoaded = true;
+if(window.__peaLazyModulesState)window.__peaLazyModulesState.damageConsentLoaded = true;
+}
+return ok;
+}));
+suite.registerOfflinePhotoQueueModuleLoader('ir',()=> loadScriptUrlOnce(INCIDENT_REPORT_SCRIPT_URL).then((ok)=>{
+if(ok){
+isIncidentReportLoaded = true;
+if(window.__peaLazyModulesState)window.__peaLazyModulesState.incidentReportLoaded = true;
+}
+return ok;
+}));
+try{
+if(navigator.onLine !== false && suite.readOfflinePhotoQueue?.().length > 0){
+setTimeout(()=>{suite.flushOfflinePhotoSyncQueue?.();},600);
+}
+}catch(e){}
+}
+function ensureFieldSuiteLoaded(){
+if(isFieldSuiteLoaded || window.PeaFieldSuite){
+isFieldSuiteLoaded = true;
+if(window.__peaLazyModulesState){
+window.__peaLazyModulesState.fieldSuiteLoaded = true;
+window.__peaLazyModulesState.fieldSuiteLoading = false;
+}
+wireOfflinePhotoQueueBackgroundLoaders();
+try{window.PeaFieldSuite?.startOfflinePhotoQueueDaemon?.();}catch(e){}
+return Promise.resolve(true);
+}
+if(fieldSuiteLoadPromise)return fieldSuiteLoadPromise;
+if(window.__peaLazyModulesState){
+window.__peaLazyModulesState.fieldSuiteLoading = true;
+}
+fieldSuiteLoadPromise = loadScriptUrlOnce(FIELD_SUITE_SCRIPT_URL).then((ok)=>{
+if(window.__peaLazyModulesState){
+window.__peaLazyModulesState.fieldSuiteLoading = false;
+}
+if(!ok){
+fieldSuiteLoadPromise = null;
+return false;
+}
+isFieldSuiteLoaded = true;
+if(window.__peaLazyModulesState){
+window.__peaLazyModulesState.fieldSuiteLoaded = true;
+}
+wireOfflinePhotoQueueBackgroundLoaders();
+try{window.PeaFieldSuite?.startOfflinePhotoQueueDaemon?.();}catch(e){}
+if(typeof window.updateGpsBatterySaverButtonUI === 'function'){
+try{window.updateGpsBatterySaverButtonUI();}catch(e){}
+}
+return true;
+});
+return fieldSuiteLoadPromise;
+}
+function ensureCartoonSceneIdleLoaded(){
+if(isNestedAppSubframe()|| isCartoonSceneLoaded || window.PeaAiCartoonScene){
+isCartoonSceneLoaded = true;
+if(window.__peaLazyModulesState)window.__peaLazyModulesState.cartoonSceneLoaded = true;
+return Promise.resolve(true);
+}
+if(cartoonSceneLoadPromise)return cartoonSceneLoadPromise;
+cartoonSceneLoadPromise = loadScriptUrlOnce(CARTOON_SCENE_SCRIPT_URL).then((ok)=>{
+if(!ok){
+cartoonSceneLoadPromise = null;
+return false;
+}
+isCartoonSceneLoaded = true;
+if(window.__peaLazyModulesState)window.__peaLazyModulesState.cartoonSceneLoaded = true;
+return true;
+});
+return cartoonSceneLoadPromise;
+}
 function ensureIncidentReportLoaded(showLoadingHint = true){
 if(isIncidentReportLoaded ||(window.PeaIncidentReport && !window.PeaIncidentReport.__isPeaIrLazyStub)){
 isIncidentReportLoaded = true;
@@ -297,6 +380,7 @@ if(window.__peaLazyModulesState){
 window.__peaLazyModulesState.incidentReportLoaded = true;
 window.__peaLazyModulesState.incidentReportLoading = false;
 }
+ensureFieldSuiteLoaded();
 return Promise.resolve(true);
 }
 if(incidentReportLoadPromise)return incidentReportLoadPromise;
@@ -313,7 +397,10 @@ mountEl.innerHTML =
 if(showLoadingHint){
 notifyToast('⏳ กำลังเปิดใบรายงานเหตุการณ์...');
 }
-incidentReportLoadPromise = loadScriptUrlOnce(INCIDENT_REPORT_SCRIPT_URL).then((ok)=>{
+incidentReportLoadPromise = Promise.all([
+ensureFieldSuiteLoaded(),
+loadScriptUrlOnce(INCIDENT_REPORT_SCRIPT_URL)
+]).then(([,ok])=>{
 if(window.__peaLazyModulesState){
 window.__peaLazyModulesState.incidentReportLoading = false;
 }
@@ -348,6 +435,7 @@ if(window.__peaLazyModulesState){
 window.__peaLazyModulesState.damageConsentLoaded = true;
 window.__peaLazyModulesState.damageConsentLoading = false;
 }
+ensureFieldSuiteLoaded();
 try{window.PeaDamageConsent?.onTabActivated?.(mountId);}catch(e){}
 return Promise.resolve(true);
 }
@@ -365,7 +453,10 @@ mountEl.innerHTML =
 if(showLoadingHint){
 notifyToast('⏳ กำลังเปิดหนังสือยินยอมชดใช้ค่าเสียหาย...');
 }
-damageConsentLoadPromise = loadScriptUrlOnce(DAMAGE_CONSENT_SCRIPT_URL).then((ok)=>{
+damageConsentLoadPromise = Promise.all([
+ensureFieldSuiteLoaded(),
+loadScriptUrlOnce(DAMAGE_CONSENT_SCRIPT_URL)
+]).then(([,ok])=>{
 if(window.__peaLazyModulesState){
 window.__peaLazyModulesState.damageConsentLoading = false;
 }
@@ -554,7 +645,7 @@ return ok;
 function isAllIndexScadaHydrated(){
 const dutyOk = !isIndexMainPage || isDutyRosterLoaded;
 const nbOk = !isIndexMainPage || !isCurrentAdminUser()|| isNodeBalancerLoaded;
-return isTechScadaCoreLoaded && isIndexFaultLoaded && isTechTieLoaded && isIndexSafetyLoaded && isIndexKytLoaded && isIndexOpsLoaded && dutyOk && nbOk;
+return isFieldSuiteLoaded && isTechScadaCoreLoaded && isIndexFaultLoaded && isTechTieLoaded && isIndexSafetyLoaded && isIndexKytLoaded && isIndexOpsLoaded && dutyOk && nbOk;
 }
 window.__peaLazyModulesState ={
 pmLoaded:false,
@@ -575,6 +666,11 @@ incidentReportScriptUrl:INCIDENT_REPORT_SCRIPT_URL,
 damageConsentLoaded:isDamageConsentLoaded,
 damageConsentLoading:false,
 damageConsentScriptUrl:DAMAGE_CONSENT_SCRIPT_URL,
+fieldSuiteLoaded:isFieldSuiteLoaded,
+fieldSuiteLoading:false,
+fieldSuiteScriptUrl:FIELD_SUITE_SCRIPT_URL,
+cartoonSceneLoaded:isCartoonSceneLoaded,
+cartoonSceneScriptUrl:CARTOON_SCENE_SCRIPT_URL,
 nodeBalancerLoaded:isNodeBalancerLoaded,
 nodeBalancerLoading:false,
 nodeBalancerScriptUrl:NODE_BALANCER_SCRIPT_URL,
@@ -592,6 +688,8 @@ ensureAppsScriptStudioLoaded,
 ensureDutyRosterLoaded,
 ensureIncidentReportLoaded,
 ensureDamageConsentLoaded,
+ensureFieldSuiteLoaded,
+ensureCartoonSceneIdleLoaded,
 ensureNodeBalancerLoaded,
 ensureTechScadaCoreLoaded,
 ensureIndexFaultLocatorLoaded,
@@ -606,6 +704,8 @@ window.ensureAppsScriptStudioLoaded = ensureAppsScriptStudioLoaded;
 window.ensureDutyRosterLoaded = ensureDutyRosterLoaded;
 window.ensureIncidentReportLoaded = ensureIncidentReportLoaded;
 window.ensureDamageConsentLoaded = ensureDamageConsentLoaded;
+window.ensureFieldSuiteLoaded = ensureFieldSuiteLoaded;
+window.ensureCartoonSceneIdleLoaded = ensureCartoonSceneIdleLoaded;
 window.ensureNodeBalancerLoaded = ensureNodeBalancerLoaded;
 window.ensureTechScadaCoreLoaded = ensureTechScadaCoreLoaded;
 window.ensureIndexFaultLocatorLoaded = ensureIndexFaultLocatorLoaded;
@@ -1644,6 +1744,7 @@ injectInstantPlaceholderButtons();
 function hydrateIndexScadaSuiteSequentially(){
 if(!hasDeferredScadaSuite || !isLoggedIn()|| isAllIndexScadaHydrated())return;
 const steps =[
+()=>(isFieldSuiteLoaded?Promise.resolve(true):ensureFieldSuiteLoaded()),
 ()=>(!isIndexMainPage || isDutyRosterLoaded?Promise.resolve(true):ensureDutyRosterLoaded(false)),
 ()=>(!isIndexMainPage || !isCurrentAdminUser()|| isNodeBalancerLoaded?Promise.resolve(true):ensureNodeBalancerLoaded(false)),
 ()=>(isTechScadaCoreLoaded?Promise.resolve(true):ensureTechScadaCoreLoaded(false)),
@@ -1651,7 +1752,8 @@ const steps =[
 ()=>(isIndexKytLoaded?Promise.resolve(true):ensureIndexKytGuardLoaded(false)),
 ()=>(isIndexFaultLoaded?Promise.resolve(true):ensureIndexFaultLocatorLoaded(false)),
 ()=>(isTechTieLoaded?Promise.resolve(true):ensureTechTieAdvisorLoaded(false)),
-()=>(isIndexOpsLoaded?Promise.resolve(true):ensureIndexOpsSuiteLoaded(false))
+()=>(isIndexOpsLoaded?Promise.resolve(true):ensureIndexOpsSuiteLoaded(false)),
+()=>(isCartoonSceneLoaded?Promise.resolve(true):ensureCartoonSceneIdleLoaded())
 ];
 let idx = 0;
 const runNext =()=>{
@@ -1673,6 +1775,9 @@ function scheduleLoggedInBackgroundHydration(){
 if(!isLoggedIn())return;
 injectInstantPlaceholderButtons();
 wireIndexFormEarlyPrewarmHooks();
+if(!isFieldSuiteLoaded && rawGet('elec_offline_photo_upload_queue_v1')){
+ensureFieldSuiteLoaded();
+}
 if(isIndexMainPage && !isDutyRosterLoaded &&(document.getElementById('tab2')?.classList.contains('active')|| rawGet('last_active_tab')=== 'tab2')){
 ensureDutyRosterLoaded(false);
 }
@@ -1749,6 +1854,8 @@ injectInstantPlaceholderButtons();
 wireIndexFormEarlyPrewarmHooks();
 if(isLoggedIn()){
 scheduleLoggedInBackgroundHydration();
+}else if(!nestedSubframe){
+setTimeout(()=>{runWhenUserQuietIdle(()=> ensureCartoonSceneIdleLoaded(),900,1800);},2200);
 }
 if(window.PeaCore && typeof window.PeaCore.onRealtimeChange === 'function'){
 window.PeaCore.onRealtimeChange((keys)=>{

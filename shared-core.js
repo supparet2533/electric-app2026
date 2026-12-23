@@ -97,6 +97,220 @@ groupTopic:`psg2/${orgTag}/${grpTag}`,
 wildcardTopic:`psg2/${orgTag}/+`
 };
 }
+const SHA256_K_CORE = new Uint32Array([
+0x428a2f98,0x71374491,0xb5c0fbcf,0xe9b5dba5,0x3956c25b,0x59f111f1,0x923f82a4,0xab1c5ed5,
+0xd807aa98,0x12835b01,0x243185be,0x550c7dc3,0x72be5d74,0x80deb1fe,0x9bdc06a7,0xc19bf174,
+0xe49b69c1,0xefbe4786,0x0fc19dc6,0x240ca1cc,0x2de92c6f,0x4a7484aa,0x5cb0a9dc,0x76f988da,
+0x983e5152,0xa831c66d,0xb00327c8,0xbf597fc7,0xc6e00bf3,0xd5a79147,0x06ca6351,0x14292967,
+0x27b70a85,0x2e1b2138,0x4d2c6dfc,0x53380d13,0x650a7354,0x766a0abb,0x81c2c92e,0x92722c85,
+0xa2bfe8a1,0xa81a664b,0xc24b8b70,0xc76c51a3,0xd192e819,0xd6990624,0xf40e3585,0x106aa070,
+0x19a4c116,0x1e376c08,0x2748774c,0x34b0bcb5,0x391c0cb3,0x4ed8aa4a,0x5b9cca4f,0x682e6ff3,
+0x748f82ee,0x78a5636f,0x84c87814,0x8cc70208,0x90befffa,0xa4506ceb,0xbef9a3f7,0xc67178f2
+]);
+function utf8BytesCore(str){
+const s = String(str ?? '');
+if(typeof TextEncoder === 'function')return new TextEncoder().encode(s);
+const bin = unescape(encodeURIComponent(s));
+const out = new Uint8Array(bin.length);
+for(let i = 0;i < bin.length;i++)out[i]= bin.charCodeAt(i);
+return out;
+}
+function bytesToUtf8Core(bytes){
+if(typeof TextDecoder === 'function')return new TextDecoder('utf-8').decode(bytes);
+let bin = '';
+for(let i = 0;i < bytes.length;i++)bin += String.fromCharCode(bytes[i]);
+return decodeURIComponent(escape(bin));
+}
+function computeSha256BytesSync(data){
+const msg = data instanceof Uint8Array?data:utf8BytesCore(data);
+const bitLen = msg.length * 8;
+const padLen =(((msg.length + 8)>> 6)+ 1)<< 6;
+const buf = new Uint8Array(padLen);
+buf.set(msg,0);
+buf[msg.length]= 0x80;
+const dv = new DataView(buf.buffer);
+dv.setUint32(padLen - 8,Math.floor(bitLen / 0x100000000),false);
+dv.setUint32(padLen - 4,bitLen >>> 0,false);
+let h0 = 0x6a09e667,h1 = 0xbb67ae85,h2 = 0x3c6ef372,h3 = 0xa54ff53a;
+let h4 = 0x510e527f,h5 = 0x9b05688c,h6 = 0x1f83d9ab,h7 = 0x5be0cd19;
+const w = new Uint32Array(64);
+const rotr =(v,n)=>((v >>> n)|(v <<(32 - n)))>>> 0;
+for(let off = 0;off < padLen;off += 64){
+for(let i = 0;i < 16;i++)w[i]= dv.getUint32(off + i * 4,false);
+for(let i = 16;i < 64;i++){
+const s0 =(rotr(w[i - 15],7)^ rotr(w[i - 15],18)^(w[i - 15]>>> 3))>>> 0;
+const s1 =(rotr(w[i - 2],17)^ rotr(w[i - 2],19)^(w[i - 2]>>> 10))>>> 0;
+w[i]=(w[i - 16]+ s0 + w[i - 7]+ s1)>>> 0;
+}
+let a = h0,b = h1,c = h2,d = h3,e = h4,f = h5,g = h6,h = h7;
+for(let i = 0;i < 64;i++){
+const S1 =(rotr(e,6)^ rotr(e,11)^ rotr(e,25))>>> 0;
+const ch =((e & f)^((~e)& g))>>> 0;
+const temp1 =(h + S1 + ch + SHA256_K_CORE[i]+ w[i])>>> 0;
+const S0 =(rotr(a,2)^ rotr(a,13)^ rotr(a,22))>>> 0;
+const maj =((a & b)^(a & c)^(b & c))>>> 0;
+const temp2 =(S0 + maj)>>> 0;
+h = g;g = f;f = e;e =(d + temp1)>>> 0;
+d = c;c = b;b = a;a =(temp1 + temp2)>>> 0;
+}
+h0 =(h0 + a)>>> 0;h1 =(h1 + b)>>> 0;h2 =(h2 + c)>>> 0;h3 =(h3 + d)>>> 0;
+h4 =(h4 + e)>>> 0;h5 =(h5 + f)>>> 0;h6 =(h6 + g)>>> 0;h7 =(h7 + h)>>> 0;
+}
+const out = new Uint8Array(32);
+const odv = new DataView(out.buffer);
+[h0,h1,h2,h3,h4,h5,h6,h7].forEach((hv,idx)=> odv.setUint32(idx * 4,hv,false));
+return out;
+}
+function bytesToHexCore(bytes){
+let s = '';
+for(let i = 0;i < bytes.length;i++)s += bytes[i].toString(16).padStart(2,'0');
+return s;
+}
+function computeSha256HexSync(str){
+return bytesToHexCore(computeSha256BytesSync(str));
+}
+function hmacSha256BytesCore(keyInput,msgInput){
+let key = keyInput instanceof Uint8Array?keyInput:utf8BytesCore(keyInput);
+const msg = msgInput instanceof Uint8Array?msgInput:utf8BytesCore(msgInput);
+if(key.length > 64)key = computeSha256BytesSync(key);
+const kPad = new Uint8Array(64);
+kPad.set(key,0);
+const ipad = new Uint8Array(64),opad = new Uint8Array(64);
+for(let i = 0;i < 64;i++){ipad[i]= kPad[i]^ 0x36;opad[i]= kPad[i]^ 0x5c;}
+const inner = new Uint8Array(64 + msg.length);
+inner.set(ipad,0);inner.set(msg,64);
+const innerHash = computeSha256BytesSync(inner);
+const outer = new Uint8Array(64 + 32);
+outer.set(opad,0);outer.set(innerHash,64);
+return computeSha256BytesSync(outer);
+}
+const UNCHANGED_SENTINEL_SHA256 = computeSha256HexSync('UNCHANGED');
+const MASKED_DOTS_SENTINEL_SHA256 = computeSha256HexSync('••••••');
+function hashAccountPasswordIfPlainSync(rawPwd){
+const s = String(rawPwd ?? '').trim();
+if(!s || s === 'UNCHANGED' || s === '••••••')return s;
+if(/^pbkdf2\$/i.test(s))return s;
+if(/^sha256\$[a-f0-9]{64}$/i.test(s))return 'sha256$' + s.slice(7).toLowerCase();
+if(/^sha256:[a-f0-9]{64}$/i.test(s)){
+const hex = s.slice(7).toLowerCase();
+if(hex === UNCHANGED_SENTINEL_SHA256 || hex === MASKED_DOTS_SENTINEL_SHA256)return 'UNCHANGED';
+return 'sha256:' + hex;
+}
+return 'sha256:' + computeSha256HexSync(s);
+}
+function isPublicMqttBrokerUrlSync(brokerUrl){
+return /(?:mqtt\.eclipseprojects\.io|broker\.emqx\.io|broker\.hivemq\.com|test\.mosquitto\.org)/i.test(String(brokerUrl || ''));
+}
+function getCandidateMqttEncryptionPassphrases(){
+const list =[];
+const pushUnique =(v)=>{
+const clean = String(v || '').trim();
+if(clean && !list.includes(clean))list.push(clean);
+};
+try{
+const g = typeof window !== 'undefined'?window:globalThis;
+pushUnique(g?.PEA_SMART_GRID_CONFIG?.MQTT_SHARED_SECRET);
+pushUnique(g?.localStorage?.getItem(MQTT_SECRET_STORAGE_KEY));
+const masterUrl = String(g?.PEA_MASTER_CLOUD_API_URL || g?.PEA_FALLBACK_CLOUD_API_URL || '').trim();
+if(masterUrl)pushUnique(masterUrl.split('?')[0].replace(/\/+$/,'').toLowerCase());
+const localNodeUrl = String(g?.localStorage?.getItem('elec_cloud_user_api_url')|| '').trim();
+if(localNodeUrl)pushUnique(localNodeUrl.split('?')[0].replace(/\/+$/,'').toLowerCase());
+}catch(_e){}
+pushUnique('pea-smartgrid-default-sync-v1');
+return list;
+}
+function resolveActiveMqttEncryptionPassphrase(){
+return getCandidateMqttEncryptionPassphrases()[0]|| 'pea-smartgrid-default-sync-v1';
+}
+function bytesToHexMqttCore(u8){
+let h = '';
+for(let i = 0;i < u8.length;i++)h += u8[i].toString(16).padStart(2,'0');
+return h;
+}
+function hexToBytesMqttCore(hex){
+const clean = String(hex || '').trim().toLowerCase();
+if(!clean || clean.length % 2 !== 0 || !/^[0-9a-f]+$/.test(clean))return new Uint8Array(0);
+const out = new Uint8Array(clean.length / 2);
+for(let i = 0;i < out.length;i++)out[i]= parseInt(clean.slice(i * 2,i * 2 + 2),16);
+return out;
+}
+function sealPublicMqttPayloadInternal(plainText,topicStr = '',passphraseOpt = ''){
+const g = typeof window !== 'undefined'?window:globalThis;
+const pass = String(passphraseOpt || resolveActiveMqttEncryptionPassphrase());
+if(g?.PeaFieldSuite && typeof g.PeaFieldSuite.sealPublicMqttPayloadSync === 'function'){
+return g.PeaFieldSuite.sealPublicMqttPayloadSync(String(plainText ?? ''),topicStr,pass);
+}
+const encKey = computeSha256BytesSync(`PEA_MQTT_ENC_V1|${pass}|${topicStr}`);
+const macKey = computeSha256BytesSync(`PEA_MQTT_MAC_V1|${pass}|${topicStr}`);
+const iv = new Uint8Array(12);
+if(g?.crypto?.getRandomValues)g.crypto.getRandomValues(iv);
+else for(let i = 0;i < 12;i++)iv[i]= Math.floor(Math.random()* 256);
+const pt = utf8BytesCore(String(plainText ?? ''));
+const ct = new Uint8Array(pt.length);
+for(let block = 0,off = 0;off < pt.length;block++){
+const seed = new Uint8Array(32 + 12 + 4);
+seed.set(encKey,0);seed.set(iv,32);
+new DataView(seed.buffer).setUint32(44,block,false);
+const ks = computeSha256BytesSync(seed);
+const take = Math.min(32,pt.length - off);
+for(let j = 0;j < take;j++)ct[off + j]= pt[off + j]^ ks[j];
+off += take;
+}
+const ivAndCt = new Uint8Array(iv.length + ct.length);
+ivAndCt.set(iv,0);ivAndCt.set(ct,iv.length);
+const mac = hmacSha256BytesCore(macKey,ivAndCt).subarray(0,16);
+return JSON.stringify({
+__peaEnc:'v1',
+iv:bytesToHexMqttCore(iv),
+ct:bytesToHexMqttCore(ct),
+mac:bytesToHexMqttCore(mac)
+});
+}
+function tryOpenPublicMqttWithSinglePass(raw,topicStr,pass){
+const g = typeof window !== 'undefined'?window:globalThis;
+if(g?.PeaFieldSuite && typeof g.PeaFieldSuite.openPublicMqttPayloadSync === 'function'){
+return g.PeaFieldSuite.openPublicMqttPayloadSync(raw,topicStr,pass);
+}
+try{
+const parsed = JSON.parse(raw);
+if(!parsed || parsed.__peaEnc !== 'v1')return raw;
+const iv = hexToBytesMqttCore(parsed.iv);
+const ct = hexToBytesMqttCore(parsed.ct);
+const mac = hexToBytesMqttCore(parsed.mac);
+if(iv.length !== 12 || mac.length !== 16)return null;
+const encKey = computeSha256BytesSync(`PEA_MQTT_ENC_V1|${pass}|${topicStr}`);
+const macKey = computeSha256BytesSync(`PEA_MQTT_MAC_V1|${pass}|${topicStr}`);
+const ivAndCt = new Uint8Array(iv.length + ct.length);
+ivAndCt.set(iv,0);ivAndCt.set(ct,iv.length);
+const expected = hmacSha256BytesCore(macKey,ivAndCt).subarray(0,16);
+let diff = 0;
+for(let i = 0;i < 16;i++)diff |= mac[i]^ expected[i];
+if(diff !== 0)return null;
+const pt = new Uint8Array(ct.length);
+for(let block = 0,off = 0;off < ct.length;block++){
+const seed = new Uint8Array(32 + 12 + 4);
+seed.set(encKey,0);seed.set(iv,32);
+new DataView(seed.buffer).setUint32(44,block,false);
+const ks = computeSha256BytesSync(seed);
+const take = Math.min(32,ct.length - off);
+for(let j = 0;j < take;j++)pt[off + j]= ct[off + j]^ ks[j];
+off += take;
+}
+return bytesToUtf8Core(pt);
+}catch(_e){
+return null;
+}
+}
+function openPublicMqttPayloadInternal(rawPayloadStr,topicStr = '',passphraseOpt = ''){
+const raw = String(rawPayloadStr ?? '');
+if(!raw.includes('"__peaEnc"'))return raw;
+const candidates = passphraseOpt?[String(passphraseOpt)]:getCandidateMqttEncryptionPassphrases();
+for(let i = 0;i < candidates.length;i++){
+const opened = tryOpenPublicMqttWithSinglePass(raw,topicStr,candidates[i]);
+if(opened !== null)return opened;
+}
+return null;
+}
 function createMqttTopicMultiplexer({brokers,createClient,onPrimaryBrokerUnhealthy}){
 const brokerList = Array.isArray(brokers)&& brokers.length?brokers.slice():[];
 const consumers = new Map();
@@ -217,6 +431,17 @@ notifyEligibleConsumers();
 sock.on('message',(topic,payloadBuf)=>{
 if(client !== sock)return;
 const tStr = String(topic || '');
+let effectivePayload = payloadBuf;
+try{
+const asText = typeof payloadBuf === 'string'
+?payloadBuf
+:(payloadBuf instanceof Uint8Array?new TextDecoder('utf-8').decode(payloadBuf):String(payloadBuf ?? ''));
+if(asText && asText.includes('"__peaEnc"')){
+const opened = openPublicMqttPayloadInternal(asText,tStr);
+if(opened === null)return;
+effectivePayload = payloadBuf instanceof Uint8Array?utf8BytesCore(opened):opened;
+}
+}catch(_e){}
 const snapshot = Array.from(consumers.values());
 for(let i = 0;i < snapshot.length;i++){
 const c = snapshot[i];
@@ -229,7 +454,7 @@ break;
 }
 }
 if(matched){
-try{c.onMessage(tStr,payloadBuf);}catch(e){}
+try{c.onMessage(tStr,effectivePayload);}catch(e){}
 }
 }
 });
@@ -312,7 +537,12 @@ reconcile();
 publish(topic,payloadStr,opts ={qos:0}){
 if(!topic || !client || !client.connected)return false;
 try{
-client.publish(topic,payloadStr,opts);
+const activeUrl = brokerList.length?brokerList[brokerIdx % brokerList.length]:'';
+let outPayload = payloadStr;
+if(isPublicMqttBrokerUrlSync(activeUrl)&& typeof payloadStr === 'string' && !payloadStr.includes('"__peaEnc"')){
+outPayload = sealPublicMqttPayloadInternal(payloadStr,String(topic || ''));
+}
+client.publish(topic,outPayload,opts);
 return true;
 }catch(e){
 return false;
@@ -361,7 +591,12 @@ if(typeof window === 'undefined'){
 globalThis.__PeaSharedCoreTestApi ={
 mqttTopicFilterMatches,
 deriveCoreSyncTopicsHmac,
-createMqttTopicMultiplexer
+createMqttTopicMultiplexer,
+hashAccountPasswordIfPlainSync,
+getCandidateMqttEncryptionPassphrases,
+resolveActiveMqttEncryptionPassphrase,
+sealPublicMqttPayloadInternal,
+openPublicMqttPayloadInternal
 };
 return;
 }
@@ -832,7 +1067,7 @@ const keepToken = isMe?(localToken || origSessionToken):origSessionToken;
 return{
 ...rawAcc,
 username:normUser,
-password:rawPwd,
+password:hashAccountPasswordIfPlainSync(rawPwd),
 role:hadPackedRole?`${baseRole}::${keepToken}::${dispName}`:baseRole,
 sessionToken:keepToken,
 displayName:dispName
@@ -840,10 +1075,10 @@ displayName:dispName
 }
 let safeOwnPwd = '';
 if(isMe){
-if(ownPwdHashOpt)safeOwnPwd = `sha256:${ownPwdHashOpt}`;
-else if(/^sha256[:$]/i.test(rawPwd))safeOwnPwd = rawPwd;
-}else if(!isLogged && /^sha256[:$]/i.test(rawPwd)){
-safeOwnPwd = rawPwd;
+if(ownPwdHashOpt)safeOwnPwd = /^sha256[:$]/i.test(ownPwdHashOpt)?ownPwdHashOpt:`sha256:${ownPwdHashOpt}`;
+else if(rawPwd)safeOwnPwd = hashAccountPasswordIfPlainSync(rawPwd);
+}else if(!isLogged && rawPwd){
+safeOwnPwd = hashAccountPasswordIfPlainSync(rawPwd);
 }
 const safeToken = isMe?localToken:'';
 return{
@@ -861,7 +1096,28 @@ if(rawStr !== cachedAccountsStr){
 cachedAccountsStr = rawStr;
 try{
 const arr = JSON.parse(rawStr);
-cachedParsedAccounts = Array.isArray(arr)?arr.map(parseAccountRecord):[];
+if(Array.isArray(arr)){
+let migratedAnyPlain = false;
+const cleanedRaw = arr.map((item)=>{
+if(item && typeof item === 'object' && item.password){
+const p = String(item.password).trim();
+const nextP = hashAccountPasswordIfPlainSync(p);
+if(nextP !== p){
+migratedAnyPlain = true;
+return {...item,password:nextP};
+}
+}
+return item;
+});
+if(migratedAnyPlain){
+const nextJson = JSON.stringify(cleanedRaw);
+rawStorageSet('elec_user_accounts',nextJson);
+cachedAccountsStr = nextJson;
+}
+cachedParsedAccounts = cleanedRaw.map(parseAccountRecord);
+}else{
+cachedParsedAccounts =[];
+}
 }catch(e){cachedParsedAccounts =[];}
 }
 return cachedParsedAccounts;
@@ -4287,9 +4543,13 @@ handleServerUnauthorizedIfNeeded(fJson,fGrp);
 return fallbackRes;
 };
 async function computeSha256Hex(str){
-if(!window.crypto?.subtle)return '';
+if(!window.crypto?.subtle)return computeSha256HexSync(str);
+try{
 const buf = await crypto.subtle.digest('SHA-256',new TextEncoder().encode(String(str??'')));
 return Array.from(new Uint8Array(buf)).map(b => b.toString(16).padStart(2,'0')).join('');
+}catch(_e){
+return computeSha256HexSync(str);
+}
 }
 async function matchAccountLocally(uInput,pwdPlain,accountsList){
 const pwdHash = await computeSha256Hex(pwdPlain);
@@ -4681,7 +4941,11 @@ getEffectiveResetCutoffForType,mergeJobResetMetaRecord,
 applyJobResetMetaToLocalStorage,resetCompletedJobsOnServer,
 getMasterCloudApiUrl,getActiveCloudApiUrl,getWorkerUrlForGroupFromCache,getApiUrlForGroup,updateGroupNodesCache,readCachedGroupNodesMap,
 normalizePeaGroupName,stripPeaGroupSuffix,formatTechDisplayName,getUserGroupName,
-getCurrentUserGroup,isCurrentUserAdmin,isViewerRole,canCurrentUserEditScada
+getCurrentUserGroup,isCurrentUserAdmin,isViewerRole,canCurrentUserEditScada,
+sanitizeUserAccountsForStorage,computeSha256HexSync,hashAccountPasswordIfPlainSync,
+isPublicMqttBrokerUrl:isPublicMqttBrokerUrlSync,
+sealPublicMqttPayload:sealPublicMqttPayloadInternal,
+openPublicMqttPayload:openPublicMqttPayloadInternal
 };
 Object.assign(window,{
 CLOUD_USER_API_URL,MAX_JOBS_PER_TYPE,fetchWithTimeout,

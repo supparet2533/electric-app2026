@@ -1,4 +1,4 @@
-const CACHE_NAME = 'pea-smart-tools-v333';
+const CACHE_NAME = 'pea-smart-tools-v335';
 const TILE_CACHE_NAME = 'pea-map-tiles-v2';
 const FONT_CACHE_NAME = 'pea-fonts-v1';
 const MAX_TILE_CACHE_ENTRIES = 3000;
@@ -24,7 +24,6 @@ const CORE_SHELL_ASSETS =[
 './pea-lazy-modules.js',
 './pm-push.js',
 './pea-v282-enhancements.js',
-'./pea-ai-cartoon-scene.js',
 './pea-live-voice-loader.js',
 './manifest.json',
 './manifest-main.json',
@@ -36,6 +35,12 @@ const CORE_SHELL_ASSETS =[
 'https://cdn.jsdelivr.net/npm/sortablejs@1.15.6/Sortable.min.js'
 ];
 const DEFERRED_FIELD_ASSETS =[
+'./pea-field-suite.js',
+'./pea-ai-cartoon-scene.js',
+'./sarabun-thai-400.woff2',
+'./sarabun-latin-400.woff2',
+'./sarabun-thai-700.woff2',
+'./sarabun-latin-700.woff2',
 './node-balancer.js',
 './duty-roster.js',
 './incident-report.js',
@@ -96,7 +101,6 @@ const REQUIRED_LOCAL_SHELL = new Set([
 './pea-lazy-modules.js',
 './pm-push.js',
 './pea-v282-enhancements.js',
-'./pea-ai-cartoon-scene.js',
 './pea-live-voice-loader.js'
 ]);
 const STATIC_CDN_HOSTS =[
@@ -287,7 +291,7 @@ const isTxLoadHtml = /(?:\/tx-load-form(?:\.html)?$|^\.\/tx-load-form\.html$)/i.
 if(isMainHtml || isOutageHtml || isMeterHtml || isTxLoadHtml){
 try{
 const text = new TextDecoder('utf-8').decode(buf);
-if(isMainHtml && !/(?:pea-config|pea-idb-store|shared-core|node-balancer|main-app|duty-roster|incident-report|damage-consent|tech-jobs|scada-phase-filter|scada-grid-ops-core|scada-engine|scada-fault-locator|scada-tie-advisor|scada-safety-guard|scada-kyt-guard|scada-ops-suite|pm-calendar|pea-lazy-modules|pea-live-voice-loader|pea-live-voice|pea-group-call)\.js/i.test(text)){
+if(isMainHtml && !/(?:pea-config|pea-idb-store|shared-core|pea-field-suite|node-balancer|main-app|duty-roster|incident-report|damage-consent|tech-jobs|scada-phase-filter|scada-grid-ops-core|scada-engine|scada-fault-locator|scada-tie-advisor|scada-safety-guard|scada-kyt-guard|scada-ops-suite|pm-calendar|pea-lazy-modules|pea-live-voice-loader|pea-live-voice|pea-group-call)\.js/i.test(text)){
 return false;
 }
 if(isOutageHtml && !text.includes('outageRadarMap'))return false;
@@ -593,7 +597,8 @@ const isFontBinary = url.hostname === 'fonts.gstatic.com' ||
 if(isGoogleFontCss || isFontBinary){
 event.respondWith(
 caches.open(FONT_CACHE_NAME).then(async(fontCache)=>{
-const cachedFont = await fontCache.match(req,{ignoreVary:true});
+const cachedFont =(await fontCache.match(req,{ignoreVary:true}))||
+(url.origin === self.location.origin?await caches.match(req,{ignoreSearch:true,ignoreVary:true}):null);
 if(cachedFont && !(cachedFont.type === 'opaque' && req.mode === 'cors')){
 if(isGoogleFontCss || cachedFont.type === 'opaque'){
 event.waitUntil(

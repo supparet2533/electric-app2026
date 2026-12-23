@@ -249,6 +249,7 @@
                     <button type="button" id="techHeaderPushPermBtn" onclick="if(typeof requestPmBrowserNotificationPermission==='function') requestPmBrowserNotificationPermission()" class="bg-amber-400/95 hover:bg-amber-300 text-slate-950 px-2.5 py-1.5 rounded-xl text-xs font-extrabold transition shadow-sm flex items-center gap-1 whitespace-nowrap shrink-0">📲 <span>แจ้งเตือนปิดแอป</span></button>
                     <button type="button" id="peaGroupCallTechBtn" onclick="if(typeof openPeaGroupCallModal==='function') openPeaGroupCallModal()" class="bg-sky-600/95 hover:bg-sky-500 text-white px-2.5 py-1.5 rounded-xl text-xs font-bold transition shadow-sm flex items-center gap-1 border border-sky-300/45 whitespace-nowrap shrink-0">📞 <span>โทรกลุ่ม</span></button>
                     <button type="button" id="gpsToggleBtn" onclick="toggleGpsTracking()" class="bg-white/20 hover:bg-white/30 text-white px-2.5 py-1.5 rounded-xl text-xs font-bold transition shadow-sm">📍 GPS: เปิด</button>
+                    <button type="button" id="gpsBatterySaverBtn" onclick="if(typeof toggleGpsBatterySaverMode==='function') toggleGpsBatterySaverMode()" class="bg-emerald-500/85 hover:bg-emerald-500 text-white px-2.5 py-1.5 rounded-xl text-xs font-bold transition shadow-sm border border-emerald-200/40 whitespace-nowrap" title="โหมดประหยัดแบต GPS อัจฉริยะ (ลดความถี่เมื่อจอดนิ่งหรือพับจอ)">🔋 ประหยัดแบต GPS</button>
                     <button type="button" id="soundAlertToggleBtn" onclick="toggleSoundAlert()" class="bg-white/20 hover:bg-white/30 text-white px-2.5 py-1.5 rounded-xl text-xs font-bold transition shadow-sm">🔔 เสียง: เปิด</button>
                     <button type="button" id="openTxLoadDrawerTechBtn" onclick="openTechTxLoadDrawer()" class="bg-indigo-500/90 hover:bg-indigo-600 text-white px-2.5 py-1.5 rounded-xl text-xs font-bold transition shadow-sm flex items-center gap-1">📊 <span>วัดโหลด</span></button>
                     <button type="button" id="openDutyRosterTechBtn" onclick="if(typeof openPeaDutyRosterModal==='function') openPeaDutyRosterModal('daily')" class="bg-violet-600/95 hover:bg-violet-500 text-white px-2.5 py-1.5 rounded-xl text-xs font-bold transition shadow-sm flex items-center gap-1 border border-violet-300/40 whitespace-nowrap">📅 <span>ตารางเวร</span></button>
@@ -511,10 +512,9 @@
     <script src="shared-core.js?v=323"></script>
     <script src="tech-materials.js?v=323"></script>
     <script src="tech-jobs.js?v=329"></script>
-    <script src="pea-lazy-modules.js?v=328"></script>
+    <script src="pea-lazy-modules.js?v=335"></script>
     <script src="pm-push.js?v=323"></script>
     <script defer src="pea-v282-enhancements.js?v=323"></script>
-    <script defer src="pea-ai-cartoon-scene.js?v=323"></script>
     <script defer src="pea-live-voice-loader.js?v=323"></script>
 
     <!-- 🛡️ ป้องกันลูกกลิ้งเมาส์เลื่อนค่าตัวเลขเพี้ยนขณะซูมแผนที่ + ลงทะเบียน Service Worker -->

@@ -1178,6 +1178,7 @@
 <script src="pea-config.js?v=323"></script>
 <script src="pea-idb-store.js?v=323"></script>
 <!-- sw-integrity-marker: shared-core.js -->
+<script src="pea-field-suite.js?v=335"></script>
 <script>
   const THAI_MONTHS_SHORT = ['ม.ค.', 'ก.พ.', 'มี.ค.', 'เม.ย.', 'พ.ค.', 'มิ.ย.', 'ก.ค.', 'ส.ค.', 'ก.ย.', 'ต.ค.', 'พ.ย.', 'ธ.ค.'];
   const THAI_COMBINING_MARKS_RE = /[\u0E31\u0E34-\u0E3A\u0E47-\u0E4E]/g;
@@ -3090,8 +3091,11 @@
   }
 
   async function waitForPdfFontsReady() {
-    if (!document.fonts) return;
     try {
+      if (window.PeaFieldSuite && typeof window.PeaFieldSuite.ensureLocalSarabunFontsReady === 'function') {
+        await window.PeaFieldSuite.ensureLocalSarabunFontsReady();
+      }
+      if (!document.fonts) return;
       const fontTasks = [];
       if (typeof document.fonts.load === 'function') {
         fontTasks.push(document.fonts.load("400 14.5px 'Sarabun'"));
@@ -3344,7 +3348,12 @@
       syncMeterStateToCloud(true);
     }
 
-    const pdfLibReady = await ensureHtml2PdfReady();
+    const hasNativeSuitePdf = Boolean(
+      window.PeaFieldSuite &&
+      typeof window.PeaFieldSuite.renderDomSheetToCanvasViaSvgForeignObject === 'function' &&
+      typeof window.PeaFieldSuite.exportCanvasListToPdfBlob === 'function'
+    );
+    const pdfLibReady = hasNativeSuitePdf || (await ensureHtml2PdfReady());
     if (!pdfLibReady) {
       window.print();
       return;
@@ -3400,40 +3409,62 @@
         a4Inner.style.width = `${(100 / fitRatio).toFixed(3)}%`;
       }
 
-      const opt = {
-        margin: 0,
-        filename: fileName,
-        image: { type: 'jpeg', quality: 0.98 },
-        html2canvas: {
-          scale: 2, useCORS: false, backgroundColor: '#ffffff', logging: false,
-          x: 0, y: 0, width: 794, height: 1122, windowWidth: 794, windowHeight: 1122,
-          scrollX: 0, scrollY: 0
-        },
-        jsPDF: { unit: 'mm', format: 'a4', orientation: 'portrait' }
-      };
-
-      const worker = html2pdf().set(opt).from(a4Sheet).toPdf();
-      const pdfObj = await worker.get('pdf');
-      if (pdfObj && pdfObj.internal && typeof pdfObj.internal.getNumberOfPages === 'function') {
-        while (pdfObj.internal.getNumberOfPages() > 1) {
-          pdfObj.deletePage(pdfObj.internal.getNumberOfPages());
-        }
-        if (includePage2Photos) {
-          photoSheetBundle = await buildCleanPhotoA4ExportSheet();
-          if (photoSheetBundle && photoSheetBundle.photoSheet) {
-            document.body.appendChild(photoSheetBundle.photoSheet);
-            await new Promise(r => requestAnimationFrame(() => requestAnimationFrame(r)));
-            const page2Canvas = await html2pdf().set(opt).from(photoSheetBundle.photoSheet).toCanvas().get('canvas');
-            if (page2Canvas) {
-              const page2ImgData = page2Canvas.toDataURL('image/jpeg', 0.95);
-              pdfObj.addPage('a4', 'portrait');
-              pdfObj.addImage(page2ImgData, 'JPEG', 0, 0, 210, 297);
+      if (hasNativeSuitePdf) {
+        try {
+          const pageCanvases = [];
+          const p1Canvas = await window.PeaFieldSuite.renderDomSheetToCanvasViaSvgForeignObject(a4Sheet, 794, 1122, 2);
+          pageCanvases.push(p1Canvas);
+          if (includePage2Photos) {
+            photoSheetBundle = await buildCleanPhotoA4ExportSheet();
+            if (photoSheetBundle && photoSheetBundle.photoSheet) {
+              document.body.appendChild(photoSheetBundle.photoSheet);
+              await new Promise(r => requestAnimationFrame(() => requestAnimationFrame(r)));
+              const p2Canvas = await window.PeaFieldSuite.renderDomSheetToCanvasViaSvgForeignObject(photoSheetBundle.photoSheet, 794, 1122, 2);
+              pageCanvases.push(p2Canvas);
             }
           }
+          pdfBlob = window.PeaFieldSuite.exportCanvasListToPdfBlob(pageCanvases, 0.94);
+        } catch (_svgPdfErr) {
+          pdfBlob = null;
         }
-        pdfBlob = pdfObj.output('blob');
-      } else {
-        pdfBlob = await worker.outputPdf('blob');
+      }
+
+      if (!pdfBlob && (await ensureHtml2PdfReady()) && typeof html2pdf === 'function') {
+        const opt = {
+          margin: 0,
+          filename: fileName,
+          image: { type: 'jpeg', quality: 0.98 },
+          html2canvas: {
+            scale: 2, useCORS: false, backgroundColor: '#ffffff', logging: false,
+            x: 0, y: 0, width: 794, height: 1122, windowWidth: 794, windowHeight: 1122,
+            scrollX: 0, scrollY: 0
+          },
+          jsPDF: { unit: 'mm', format: 'a4', orientation: 'portrait' }
+        };
+
+        const worker = html2pdf().set(opt).from(a4Sheet).toPdf();
+        const pdfObj = await worker.get('pdf');
+        if (pdfObj && pdfObj.internal && typeof pdfObj.internal.getNumberOfPages === 'function') {
+          while (pdfObj.internal.getNumberOfPages() > 1) {
+            pdfObj.deletePage(pdfObj.internal.getNumberOfPages());
+          }
+          if (includePage2Photos) {
+            if (!photoSheetBundle) photoSheetBundle = await buildCleanPhotoA4ExportSheet();
+            if (photoSheetBundle && photoSheetBundle.photoSheet) {
+              if (!photoSheetBundle.photoSheet.parentNode) document.body.appendChild(photoSheetBundle.photoSheet);
+              await new Promise(r => requestAnimationFrame(() => requestAnimationFrame(r)));
+              const page2Canvas = await html2pdf().set(opt).from(photoSheetBundle.photoSheet).toCanvas().get('canvas');
+              if (page2Canvas) {
+                const page2ImgData = page2Canvas.toDataURL('image/jpeg', 0.95);
+                pdfObj.addPage('a4', 'portrait');
+                pdfObj.addImage(page2ImgData, 'JPEG', 0, 0, 210, 297);
+              }
+            }
+          }
+          pdfBlob = pdfObj.output('blob');
+        } else {
+          pdfBlob = await worker.outputPdf('blob');
+        }
       }
     } catch (err) {
       console.error(err);

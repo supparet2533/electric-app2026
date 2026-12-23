@@ -2019,6 +2019,49 @@ bgInitCooldownUntil = Date.now()+ calcMaintCooldownMs(bgInitFailCount);
 isTokenMaintInFlight = false;
 }
 }
+function detectIosNonStandaloneSafariPush(envOpt){
+if(window.PeaFieldSuite?.detectIosNonStandalonePushState){
+return window.PeaFieldSuite.detectIosNonStandalonePushState(envOpt ||{});
+}
+const ua = String(envOpt?.userAgent ?? navigator?.userAgent ?? '');
+const platform = String(envOpt?.platform ?? navigator?.platform ?? '');
+const maxTouch = Number(envOpt?.maxTouchPoints ?? navigator?.maxTouchPoints ?? 0);
+const isIos = /iPhone|iPad|iPod/i.test(ua)||(platform === 'MacIntel' && maxTouch > 1);
+if(!isIos)return{isIos:false,isStandalone:false,needsHomeScreenInstall:false};
+const navStandalone = Boolean(envOpt?.standalone ?? navigator?.standalone);
+const mqlStandalone = envOpt?.displayModeStandalone !== undefined
+?Boolean(envOpt.displayModeStandalone)
+:Boolean(window.matchMedia && window.matchMedia('(display-mode: standalone)').matches);
+const isStandalone = navStandalone || mqlStandalone;
+return{isIos:true,isStandalone,needsHomeScreenInstall:!isStandalone};
+}
+function openIosAddToHomePushGuideModal(){
+if(window.PeaFieldSuite?.openIosPwaPushGuideModal){
+return window.PeaFieldSuite.openIosPwaPushGuideModal();
+}
+if(typeof document === 'undefined' || !document.body)return false;
+const existing = document.getElementById('peaIosPwaPushGuideModal');
+if(existing)existing.remove();
+const overlay = document.createElement('div');
+overlay.id = 'peaIosPwaPushGuideModal';
+overlay.style.cssText = 'position:fixed;inset:0;z-index:99996;background:rgba(15,23,42,0.65);display:flex;align-items:center;justify-content:center;padding:16px;font-family:"Sarabun",sans-serif;';
+overlay.innerHTML =
+'<div style="max-width:420px;width:100%;background:#ffffff;border-radius:18px;padding:20px;box-shadow:0 20px 50px rgba(15,23,42,0.35);border:1px solid #ddd6fe;">' +
+'<div style="font-size:16px;font-weight:700;color:#4c1d95;margin-bottom:8px;">📲 วิธีเปิดรับแจ้งเตือนแผน PM บน iPhone / iPad</div>' +
+'<div style="font-size:13.5px;color:#334155;line-height:1.6;margin-bottom:14px;">ระบบ iOS กำหนดให้ต้องติดตั้งเว็บแอปไว้บนหน้าจอโฮมก่อน จึงจะส่งเสียงแจ้งเตือนตอนปิดหน้าจอได้ ทำตาม 3 ขั้นตอนสั้นๆ นี้ครับ:</div>' +
+'<ol style="margin:0 0 16px 18px;padding:0;font-size:13.5px;color:#0f172a;line-height:1.7;">' +
+'<li>แตะปุ่ม <b>แชร์ (Share ⬆️)</b> ที่แถบด้านล่างของ Safari</li>' +
+'<li>เลื่อนลงแล้วแตะ <b>"เพิ่มไปยังหน้าจอโฮม" (Add to Home Screen ➕)</b></li>' +
+'<li>เปิดแอปจากไอคอนบนหน้าจอโฮม แล้วกดปุ่ม <b>เปิดแจ้งเตือน</b> อีกครั้ง</li>' +
+'</ol>' +
+'<button type="button" data-ios-guide-close="1" style="width:100%;padding:10px;border:none;border-radius:10px;background:#6d28d9;color:#ffffff;font-weight:700;font-size:14px;cursor:pointer;">เข้าใจแล้ว</button>' +
+'</div>';
+overlay.addEventListener('click',(ev)=>{
+if(ev.target === overlay ||(ev.target?.closest && ev.target.closest('[data-ios-guide-close]')))overlay.remove();
+});
+document.body.appendChild(overlay);
+return true;
+}
 async function enableBackgroundPushAlerts(){
 if(isEnablingPush)return;
 if(isEmbeddedFrame && window.top && window.top !== window.self){
@@ -2027,6 +2070,12 @@ if(typeof window.top.enableBackgroundPushAlerts === 'function'){
 return window.top.enableBackgroundPushAlerts();
 }
 }catch(e){}
+}
+const iosPushState = detectIosNonStandaloneSafariPush();
+if(iosPushState.needsHomeScreenInstall){
+openIosAddToHomePushGuideModal();
+notifyMsg('📲 บน iPhone/iPad กรุณากดปุ่มแชร์ -> "เพิ่มไปยังหน้าจอโฮม" ก่อนเปิดรับแจ้งเตือน');
+return;
 }
 if(rawGetPush('elec_app_logged_in')!== 'true'){
 const existingTok = rawGetPush(PUSH_TOKEN_KEY);
@@ -2048,6 +2097,7 @@ notifyMsg('🧪 กรุณาออกจากโหมดซ้อมสั�
 return;
 }
 if(!('Notification' in window)|| !('serviceWorker' in navigator)|| !('PushManager' in window)){
+if(iosPushState.isIos)openIosAddToHomePushGuideModal();
 notifyMsg('⚠️ บน iPhone กรุณากดปุ่มแชร์ -> "เพิ่มไปยังหน้าจอโฮม" ก่อนเปิดแจ้งเตือนครับ');
 return;
 }
@@ -2369,7 +2419,10 @@ if(el.textContent !== busyText)el.textContent = busyText;
 if(el.className !== busyCls)el.className = busyCls;
 return;
 }
-let targetText = isHeader?'📲 แจ้งเตือนปิดแอป':'📲 เปิดแจ้งเตือน (แม้ปิดแอป)';
+const iosUiState = detectIosNonStandaloneSafariPush();
+let targetText = iosUiState.needsHomeScreenInstall
+?(isHeader?'📲 แจ้งเตือน iOS (เพิ่มลงโฮม)':'📲 ติดตั้งลงหน้าโฮมเพื่อรับแจ้งเตือน (iOS)')
+:(isHeader?'📲 แจ้งเตือนปิดแอป':'📲 เปิดแจ้งเตือน (แม้ปิดแอป)');
 let targetCls = `bg-amber-400 hover:bg-amber-300 text-slate-950 ${padCls}`;
 if(savedToken && granted){
 if(healthIssue === 'missing_module'){
@@ -2671,6 +2724,8 @@ else bootPmPushClient();
 Object.assign(window,{
 enableBackgroundPushAlerts,
 runDelayedClosedAppPushTest,
+detectIosNonStandaloneSafariPush,
+openIosAddToHomePushGuideModal,
 revokePeaBackgroundPushOnManualLogout:revokeBackgroundPushOnManualLogout,
 requestPmBrowserNotificationPermission:enableBackgroundPushAlerts,
 requestPmPushPermission:enableBackgroundPushAlerts,
@@ -2701,6 +2756,8 @@ clearBackendPushHealth,
 runDelayedClosedAppPushTest,
 isRecentExplicitManualLogout,
 isManualLogoutOwnedByAnotherTab,
+detectIosNonStandaloneSafariPush,
+openIosAddToHomePushGuideModal,
 getClientTabId:()=> clientTabId
 }
 });

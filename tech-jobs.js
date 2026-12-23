@@ -80,6 +80,12 @@ let isSoundAlertEnabled = localStorage.getItem('elec_tech_sound_enabled')!== 'fa
 let knownPendingJobKeys = new Set();
 let hasInitializedPendingBaseline = false;
 let isGpsTrackingEnabled = localStorage.getItem('elec_tech_gps_enabled')!== 'false';
+const GPS_BATTERY_SAVER_KEY = 'elec_tech_gps_battery_saver_v1';
+let isGpsBatterySaverOn = localStorage.getItem(GPS_BATTERY_SAVER_KEY)=== 'true';
+let lastRecordedHeartbeatCoords = null;
+let lastRecordedHeartbeatAtMs = 0;
+let activeAdaptiveNavController = null;
+let activeNavLastPushedCoords = null;
 let techGpsIntervalId = null;
 let lastKnownTechCoords = null;
 let activeNavWatchId = null;
@@ -1065,15 +1071,56 @@ showToast(foundCritical?'🚨 มีใบงานด่วน/วิกฤต 
 }
 }
 }
+function isTechGpsBatterySaverOn(){
+if(window.PeaFieldSuite?.isGpsBatterySaverEnabled)return Boolean(window.PeaFieldSuite.isGpsBatterySaverEnabled());
+return localStorage.getItem(GPS_BATTERY_SAVER_KEY)=== 'true';
+}
+function updateGpsBatterySaverButtonUI(){
+isGpsBatterySaverOn = isTechGpsBatterySaverOn();
+const btn = document.getElementById('gpsBatterySaverBtn');
+if(!btn)return;
+if(!isGpsTrackingEnabled){
+btn.textContent = '🔋 ประหยัดแบต GPS';
+btn.className = 'bg-slate-800/40 text-slate-300 px-2.5 py-1.5 rounded-xl text-xs font-bold transition shadow-sm opacity-65';
+return;
+}
+btn.textContent = isGpsBatterySaverOn?'🔋 ประหยัดแบต: เปิด':'⚡ GPS แม่นสูง';
+btn.className = isGpsBatterySaverOn
+?'bg-emerald-500/90 hover:bg-emerald-400 text-white px-2.5 py-1.5 rounded-xl text-xs font-bold transition shadow-sm border border-emerald-200/60'
+:'bg-white/20 hover:bg-white/30 text-white px-2.5 py-1.5 rounded-xl text-xs font-bold transition shadow-sm';
+}
+function toggleGpsBatterySaverMode(){
+const next = !isTechGpsBatterySaverOn();
+isGpsBatterySaverOn = next;
+if(window.PeaFieldSuite?.setGpsBatterySaverEnabled)window.PeaFieldSuite.setGpsBatterySaverEnabled(next);
+else localStorage.setItem(GPS_BATTERY_SAVER_KEY,next?'true':'false');
+updateGpsBatterySaverButtonUI();
+if(isGpsTrackingEnabled){
+initTechGpsTracker(false);
+if(activeNavJobKey){
+const curKey = activeNavJobKey,curType = activeNavJobType;
+stopRealtimeGpsWatch();
+const sk = curType === 'fault'?'fault_reports_all':'elecReportsComplete_all';
+const item = readTechJsonCached(sk,[],true).find(i =>(curType === 'fault'?i?.timestamp:i?.dateTimeSaved)=== curKey);
+const dest = item?extractCoordsFromJob(item,curKey):null;
+if(dest)startRealtimeGpsWatch(curKey,curType,dest);
+}
+}
+showToast(next
+?'🔋 เปิดโหมดประหยัดแบตเตอรี่ GPS แล้ว (ลดความถี่เมื่อหยุดนิ่งหรือพับจอ)'
+:'⚡ สลับเป็นโหมด GPS ความแม่นยำสูงต่อเนื่องแล้ว');
+}
 function updateGpsToggleButtonUI(){
 const btn = document.getElementById('gpsToggleBtn');
-if(!btn)return;
+if(btn){
 btn.textContent = isGpsTrackingEnabled?'📍 GPS: เปิด':'🚫 GPS: ปิด';
 btn.className = isGpsTrackingEnabled?'bg-white/20 hover:bg-white/30 text-white px-2.5 py-1.5 rounded-xl text-xs font-bold transition shadow-sm':'bg-slate-800/50 hover:bg-slate-800/70 text-slate-200 px-2.5 py-1.5 rounded-xl text-xs font-bold transition shadow-sm';
 }
+updateGpsBatterySaverButtonUI();
+}
 function clearMyGpsFromLocationsMap(){Core.updateUserOnlineHeartbeat('📱 หน้าช่าง',null,false);}
 function hasAnyActiveMyNavigation(){
-return activeNavWatchId !== null ||(typeof getActiveEquipmentNavItems === 'function' && getActiveEquipmentNavItems().some(it => canUserControlNavigation(it.techName)));
+return activeNavWatchId !== null || activeAdaptiveNavController !== null ||(typeof getActiveEquipmentNavItems === 'function' && getActiveEquipmentNavItems().some(it => canUserControlNavigation(it.techName)));
 }
 async function requestScreenWakeLock(){
 try{
@@ -1103,6 +1150,7 @@ stopRealtimeGpsWatch();
 releaseScreenWakeLockIfIdle(true);
 if(techGpsIntervalId){clearInterval(techGpsIntervalId);techGpsIntervalId = null;}
 lastKnownTechCoords = null;
+lastRecordedHeartbeatCoords = null;
 clearMyGpsFromLocationsMap();
 if(typeof updateMyTechMarkerOnRepairMap === 'function')updateMyTechMarkerOnRepairMap();
 if(typeof window.__onTechGpsUpdated === 'function')window.__onTechGpsUpdated();
@@ -1121,7 +1169,17 @@ if(isNaN(la)|| isNaN(lo))return;
 if(la >= 95 && la <= 108 && lo >= 4 && lo <= 23){const tmp = la;la = lo;lo = tmp;}
 if(la < 4 || la > 23 || lo < 95 || lo > 108)return;
 lastKnownTechCoords ={lat:la,lon:lo};
-if(role !== 'admin')Core.updateUserOnlineHeartbeat('📱 หน้าช่าง',lastKnownTechCoords,true);
+const nowMs = Date.now();
+const saverOn = isTechGpsBatterySaverOn();
+const movedMeters = lastRecordedHeartbeatCoords
+?(calcHaversineKm(lastRecordedHeartbeatCoords.lat,lastRecordedHeartbeatCoords.lon,la,lo)* 1000)
+:Infinity;
+const shouldWriteHeartbeat = !saverOn || hasAnyActiveMyNavigation()|| movedMeters >= 15 ||(nowMs - lastRecordedHeartbeatAtMs)>= 90000;
+if(role !== 'admin' && shouldWriteHeartbeat){
+lastRecordedHeartbeatCoords ={lat:la,lon:lo};
+lastRecordedHeartbeatAtMs = nowMs;
+Core.updateUserOnlineHeartbeat('📱 หน้าช่าง',lastKnownTechCoords,true);
+}
 if(typeof updateMyTechMarkerOnRepairMap === 'function')updateMyTechMarkerOnRepairMap();
 if(typeof window.__onTechGpsUpdated === 'function')window.__onTechGpsUpdated();
 }
@@ -1131,6 +1189,7 @@ if(!isGpsTrackingEnabled || Core.isEmbeddedIframe || isViewerRole()){
 clearMyGpsFromLocationsMap();renderJobCards();return;
 }
 if(!navigator.geolocation){if(showFeedback)showToast('⚠️ เบราว์เซอร์ของคุณไม่รองรับ GPS');return;}
+const saverOn = isTechGpsBatterySaverOn();
 navigator.geolocation.getCurrentPosition(
 (pos)=>{
 recordCurrentTechGpsLocation(pos.coords.latitude,pos.coords.longitude);
@@ -1140,13 +1199,20 @@ pushAllJobsToCloud(false);
 if(showFeedback)showToast('🟢 จับพิกัด GPS ปัจจุบันสำเร็จ!');
 },
 ()=>{if(showFeedback)showToast('⚠️ ไม่สามารถดึงพิกัดได้ กรุณาเปิด Location ในเครื่อง');},
-{enableHighAccuracy:true,timeout:8000,maximumAge:30000}
+{enableHighAccuracy:!saverOn || hasAnyActiveMyNavigation(),timeout:8000,maximumAge:saverOn?60000:30000}
 );
 if(techGpsIntervalId)clearInterval(techGpsIntervalId);
+const pollIntervalMs = saverOn?90000:30000;
 techGpsIntervalId = setInterval(()=>{
 if(!isGpsTrackingEnabled || localStorage.getItem('elec_app_logged_in')!== 'true')return;
-navigator.geolocation.getCurrentPosition((pos)=> recordCurrentTechGpsLocation(pos.coords.latitude,pos.coords.longitude),()=>{},{enableHighAccuracy:true,timeout:6000,maximumAge:30000});
-},30000);
+const saverNow = isTechGpsBatterySaverOn();
+if(saverNow && document.hidden && !hasAnyActiveMyNavigation())return;
+navigator.geolocation.getCurrentPosition(
+(pos)=> recordCurrentTechGpsLocation(pos.coords.latitude,pos.coords.longitude),
+()=>{},
+{enableHighAccuracy:!saverNow || hasAnyActiveMyNavigation(),timeout:6000,maximumAge:saverNow?60000:30000}
+);
+},pollIntervalMs);
 resumeMyActiveJobNavWatchIfNeeded();
 }
 function captureCurrentTechGpsForModal(){
@@ -1285,11 +1351,18 @@ return `${rawUrl}${sep}group=${encodeURIComponent(grp)}${includeCacheBust?'&t=' 
 }
 function stopRealtimeGpsWatch(onlyIfJobKey = null){
 if(onlyIfJobKey && activeNavJobKey && activeNavJobKey !== onlyIfJobKey)return;
-if(activeNavWatchId !== null && navigator.geolocation){
+if(activeAdaptiveNavController){
+try{activeAdaptiveNavController.stop();}catch(e){}
+activeAdaptiveNavController = null;
+}
+if(activeNavWatchId !== null){
+if(activeNavWatchId >= 0 && navigator.geolocation){
 navigator.geolocation.clearWatch(activeNavWatchId);
+}
 activeNavWatchId = null;
 }
 activeNavJobKey = null;
+activeNavLastPushedCoords = null;
 releaseScreenWakeLockIfIdle();
 }
 function verifyActiveJobNavWatchStillValid(){
@@ -1373,13 +1446,19 @@ stopRealtimeGpsWatch();
 if(!isGpsTrackingEnabled || !navigator.geolocation || !destCoord)return;
 activeNavJobKey = key;activeNavJobType = jobType;
 requestScreenWakeLock();
-activeNavWatchId = navigator.geolocation.watchPosition(
-async(pos)=>{
+const onNavFix = async(pos)=>{
 if(!isGpsTrackingEnabled || activeNavJobKey !== key){stopRealtimeGpsWatch(key);return;}
 recordCurrentTechGpsLocation(pos.coords.latitude,pos.coords.longitude);
 const nowMs = Date.now();
-if(!lastKnownTechCoords || nowMs - lastNavCloudPushTime < 8000)return;
+if(!lastKnownTechCoords)return;
+const saverNow = isTechGpsBatterySaverOn();
+const movedM = activeNavLastPushedCoords
+?(calcHaversineKm(activeNavLastPushedCoords.lat,activeNavLastPushedCoords.lon,lastKnownTechCoords.lat,lastKnownTechCoords.lon)* 1000)
+:Infinity;
+const minPushGapMs =(saverNow && movedM < 15)?22000:8000;
+if(nowMs - lastNavCloudPushTime < minPushGapMs)return;
 lastNavCloudPushTime = nowMs;
+activeNavLastPushedCoords ={lat:lastKnownTechCoords.lat,lon:lastKnownTechCoords.lon};
 const routeInfo = await calculateDrivingRoute(lastKnownTechCoords,destCoord);
 if(!isGpsTrackingEnabled || activeNavJobKey !== key)return;
 const storageKey = jobType === 'outage'?'elecReportsComplete_all':'fault_reports_all';
@@ -1412,10 +1491,22 @@ updateLiveNavDomElements();
 Core.unlockCloudWrite(25000);
 if(routeInfo.isArrived){showToast('📍 คุณเดินทางถึงจุดเกิดเหตุแล้ว!');stopRealtimeGpsWatch(key);}
 await pushAllJobsToCloud(true);
-},
+};
+const saverOn = isTechGpsBatterySaverOn();
+if(saverOn && typeof window.PeaFieldSuite?.createAdaptiveGpsWatchController === 'function'){
+activeAdaptiveNavController = window.PeaFieldSuite.createAdaptiveGpsWatchController({
+onPosition:onNavFix,
+stationaryMeters:15,
+idleIntervalMs:30000
+});
+activeNavWatchId = -1;
+}else{
+activeNavWatchId = navigator.geolocation.watchPosition(
+onNavFix,
 ()=>{},
-{enableHighAccuracy:true,maximumAge:5000,timeout:10000}
+{enableHighAccuracy:!saverOn,maximumAge:saverOn?15000:5000,timeout:10000}
 );
+}
 }
 async function handleStartNavigation(key,jobType,gpsLink){
 const cleanLink = normalizeCoordPairToMapsUrl(gpsLink);
@@ -6277,13 +6368,18 @@ removeCustomMaterialKitUI,
 toggleInspectRosterNameChip,
 refreshShiftHandoverAlertBanner,
 acknowledgeShiftHandoverFromTechBar,
+toggleGpsBatterySaverMode,
+isTechGpsBatterySaverOn,
+updateGpsBatterySaverButtonUI,
 debouncedRenderJobCards,
 debouncedRenderMaterialCatalogList,
 debouncedRefreshMaterialSummaryView,
 __peaTechJobsTestHooks:{
 detectRepeatOutageHotspot,
 formatJobSlaElapsedInfo,
-extract12DigitCaNumbers
+extract12DigitCaNumbers,
+isTechGpsBatterySaverOn,
+toggleGpsBatterySaverMode
 }
 });
 Core.onRealtimeChange(keys =>{
