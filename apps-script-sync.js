@@ -401,9 +401,274 @@ if(/^function\s+myFunction\s*\(\s*\)\s*\{\s*\}$/.test(src))return true;
 if(src.indexOf('MASTER_SPREADSHEET_ID')!== -1 || src.indexOf('function doPost')!== -1)return true;
 return false;
 }
+function auditPartialAppsScriptBundle(input){
+const codeGs = String((input && input.codeGs)|| '');
+const pushAlertsGs = String((input && input.pushAlertsGs)|| '');
+const manifestJson = String((input && input.manifestJson)|| '');
+const hasCode = Boolean(codeGs.trim());
+const hasPush = Boolean(pushAlertsGs.trim());
+const hasExplicitManifest = Boolean(input && input.hasExplicitManifest);
+if(hasCode && hasPush){
+return Object.assign(
+auditAppsScriptProject({
+codeGs,
+pushAlertsGs,
+manifestJson,
+canonicalCodeGs:codeGs,
+canonicalPushGs:pushAlertsGs
+}),
+{partialBundle:false,hasCode:true,hasPush:true,hasExplicitManifest}
+);
+}
+const errors =[];
+const warnings =[];
+let codeSyntaxOk = true;
+let pushSyntaxOk = true;
+let codeActionsVerified = 0;
+let pushActionsVerified = 0;
+let crossSymbolsVerified = 0;
+let crossSymbolsTotal = 0;
+if(!hasCode && !hasPush && !hasExplicitManifest){
+errors.push('ไม่พบไฟล์ Code.gs, PushAlerts.gs หรือ appsscript.json');
+}
+if(hasCode){
+const codeSyntax = checkJsSyntax(codeGs,'Code.gs');
+codeSyntaxOk = codeSyntax.ok;
+if(!codeSyntax.ok)errors.push(codeSyntax.error);
+scanCopyPasteCorruptions(codeGs,'Code.gs').forEach((msg)=> errors.push(msg));
+const missingCodeActions = REQUIRED_CODE_ACTIONS.filter(
+(act)=> codeGs.indexOf(`'${act}'`)=== -1 && codeGs.indexOf(`"${act}"`)=== -1
+);
+codeActionsVerified = REQUIRED_CODE_ACTIONS.length - missingCodeActions.length;
+if(missingCodeActions.length > 0){
+errors.push('Code.gs ขาด Action ที่หน้าเว็บเรียกใช้: ' + missingCodeActions.join(', '));
+}
+const codeIds = collectTopLevelIdentifiers(codeGs);
+const missingCodeDefs =[];
+REQUIRED_CROSS_FILE_SYMBOLS.forEach((item)=>{
+if(item.definedIn === 'Code'){
+crossSymbolsTotal++;
+if(codeIds.fns.has(item.name)|| codeIds.consts.has(item.name)){
+crossSymbolsVerified++;
+}else{
+missingCodeDefs.push(`${item.name} (ไม่พบตัวประกาศใน Code.gs)`);
+}
+}else if(item.usedIn === 'Code'){
+crossSymbolsTotal++;
+if(codeGs.indexOf(item.name)!== -1){
+crossSymbolsVerified++;
+}else{
+warnings.push(`${item.name} ไม่พบจุดอ้างอิงใน Code.gs`);
+}
+}
+});
+if(missingCodeDefs.length > 0){
+errors.push('Code.gs ขาดฟังก์ชันเชื่อมข้ามไฟล์: ' + missingCodeDefs.join(', '));
+}
+}
+if(hasPush){
+const pushSyntax = checkJsSyntax(pushAlertsGs,'PushAlerts.gs');
+pushSyntaxOk = pushSyntax.ok;
+if(!pushSyntax.ok)errors.push(pushSyntax.error);
+scanCopyPasteCorruptions(pushAlertsGs,'PushAlerts.gs').forEach((msg)=> errors.push(msg));
+const missingPushActions = REQUIRED_PUSH_ACTIONS.filter(
+(act)=> pushAlertsGs.indexOf(`'${act}'`)=== -1 && pushAlertsGs.indexOf(`"${act}"`)=== -1
+);
+pushActionsVerified = REQUIRED_PUSH_ACTIONS.length - missingPushActions.length;
+if(missingPushActions.length > 0){
+errors.push('PushAlerts.gs ขาด Web Push Action: ' + missingPushActions.join(', '));
+}
+const pushIds = collectTopLevelIdentifiers(pushAlertsGs);
+const missingPushDefs =[];
+REQUIRED_CROSS_FILE_SYMBOLS.forEach((item)=>{
+if(item.definedIn === 'PushAlerts'){
+crossSymbolsTotal++;
+if(pushIds.fns.has(item.name)|| pushIds.consts.has(item.name)){
+crossSymbolsVerified++;
+}else{
+missingPushDefs.push(`${item.name} (ไม่พบตัวประกาศใน PushAlerts.gs)`);
+}
+}else if(item.usedIn === 'PushAlerts'){
+crossSymbolsTotal++;
+if(pushAlertsGs.indexOf(item.name)!== -1){
+crossSymbolsVerified++;
+}else{
+warnings.push(`${item.name} ไม่พบจุดอ้างอิงใน PushAlerts.gs`);
+}
+}
+});
+if(missingPushDefs.length > 0){
+errors.push('PushAlerts.gs ขาดฟังก์ชันเชื่อมข้ามไฟล์: ' + missingPushDefs.join(', '));
+}
+}
+let manifestScopesVerified = 0;
+let missingManifestScopes = REQUIRED_MANIFEST_OAUTH_SCOPES.slice();
+let manifestWebAppReady = false;
+let manifestRuntimeV8 = false;
+if(manifestJson.trim()){
+try{
+const mf = JSON.parse(manifestJson);
+manifestRuntimeV8 = mf.runtimeVersion === 'V8';
+const declaredScopes = Array.isArray(mf.oauthScopes)
+?mf.oauthScopes.map((s)=> String(s || '').trim()).filter(Boolean)
+:[];
+const declaredSet = new Set(declaredScopes);
+missingManifestScopes = REQUIRED_MANIFEST_OAUTH_SCOPES.filter((sc)=> !declaredSet.has(sc));
+manifestScopesVerified = REQUIRED_MANIFEST_OAUTH_SCOPES.length - missingManifestScopes.length;
+manifestWebAppReady = Boolean(
+mf.webapp &&
+mf.webapp.executeAs === 'USER_DEPLOYING' &&
+(mf.webapp.access === 'ANYONE_ANONYMOUS' || mf.webapp.access === 'ANYONE')
+);
+}catch(e){
+errors.push('appsscript.json: รูปแบบ JSON ไม่ถูกต้อง (' + String(e.message || e)+ ')');
+}
+}
+const detectedMasterSheetId = hasCode?extractMasterSpreadsheetIdFromCodeGs(codeGs):'';
+return{
+ok:errors.length === 0,
+partialBundle:true,
+hasCode,
+hasPush,
+hasExplicitManifest,
+codeSyntaxOk,
+pushSyntaxOk,
+codeLines:hasCode?codeGs.split(/\r?\n/).length:0,
+pushLines:hasPush?pushAlertsGs.split(/\r?\n/).length:0,
+crossSymbolsVerified,
+crossSymbolsTotal:crossSymbolsTotal || REQUIRED_CROSS_FILE_SYMBOLS.length,
+codeActionsVerified,
+codeActionsTotal:hasCode?REQUIRED_CODE_ACTIONS.length:0,
+pushActionsVerified,
+pushActionsTotal:hasPush?REQUIRED_PUSH_ACTIONS.length:0,
+detectedMasterSheetId,
+detectedNodeRole:detectedMasterSheetId?'worker':'master',
+codeMatchesCanonical:hasCode?true:null,
+pushMatchesCanonical:hasPush?true:null,
+manifestScopesVerified,
+manifestScopesTotal:REQUIRED_MANIFEST_OAUTH_SCOPES.length,
+missingManifestScopes,
+manifestWebAppReady,
+manifestRuntimeV8,
+manifestComplete:missingManifestScopes.length === 0 && manifestWebAppReady && manifestRuntimeV8,
+errors,
+warnings
+};
+}
+function resolveEffectiveUpdateScope(requestedScope,bundleState){
+const b = bundleState ||{};
+const hasCode = Boolean(b.codeGs && String(b.codeGs).trim());
+const hasPush = Boolean(b.pushAlertsGs && String(b.pushAlertsGs).trim());
+const hasExplicitManifest = Boolean(b.hasExplicitManifest);
+const req = String(requestedScope || 'auto').trim().toLowerCase();
+if(req === 'code_only'){
+if(!hasCode){
+return{ok:false,error:'ยังไม่ได้เลือกไฟล์ Code.gs ในหน่วยความจำ กรุณาเลือกไฟล์ Code.gs หรือ .ZIP ก่อนอัปเดตเฉพาะ Code.gs'};
+}
+return{
+ok:true,
+scope:'code_only',
+updateCode:true,
+updatePush:false,
+updateManifestOnly:false,
+preferLocalManifest:false
+};
+}
+if(req === 'push_only'){
+if(!hasPush){
+return{ok:false,error:'ยังไม่ได้เลือกไฟล์ PushAlerts.gs ในหน่วยความจำ กรุณาเลือกไฟล์ PushAlerts.gs หรือ .ZIP ก่อนอัปเดตเฉพาะ PushAlerts.gs'};
+}
+return{
+ok:true,
+scope:'push_only',
+updateCode:false,
+updatePush:true,
+updateManifestOnly:false,
+preferLocalManifest:false
+};
+}
+if(req === 'manifest_only'){
+if(!hasExplicitManifest && !hasCode && !hasPush){
+return{ok:false,error:'กรุณาเลือกไฟล์ appsscript.json หรือ .ZIP จากเครื่องแอดมินก่อนอัปเดต'};
+}
+return{
+ok:true,
+scope:'manifest_only',
+updateCode:false,
+updatePush:false,
+updateManifestOnly:true,
+preferLocalManifest:hasExplicitManifest
+};
+}
+if(req === 'all'){
+if(!hasCode || !hasPush){
+return{ok:false,error:'โหมดอัปเดตครบทุกไฟล์ต้องโหลดทั้ง Code.gs และ PushAlerts.gs ในหน่วยความจำ'};
+}
+return{
+ok:true,
+scope:'all',
+updateCode:true,
+updatePush:true,
+updateManifestOnly:false,
+preferLocalManifest:hasExplicitManifest
+};
+}
+if(hasCode && hasPush){
+return{
+ok:true,
+scope:'all',
+updateCode:true,
+updatePush:true,
+updateManifestOnly:false,
+preferLocalManifest:hasExplicitManifest
+};
+}
+if(hasCode){
+return{
+ok:true,
+scope:'code_only',
+updateCode:true,
+updatePush:false,
+updateManifestOnly:false,
+preferLocalManifest:hasExplicitManifest
+};
+}
+if(hasPush){
+return{
+ok:true,
+scope:'push_only',
+updateCode:false,
+updatePush:true,
+updateManifestOnly:false,
+preferLocalManifest:hasExplicitManifest
+};
+}
+if(hasExplicitManifest){
+return{
+ok:true,
+scope:'manifest_only',
+updateCode:false,
+updatePush:false,
+updateManifestOnly:true,
+preferLocalManifest:true
+};
+}
+return{
+ok:false,
+error:'กรุณาเลือกไฟล์ .ZIP หรือไฟล์เดี่ยว (Code.gs, PushAlerts.gs หรือ appsscript.json) จากเครื่องแอดมินก่อนดำเนินการ'
+};
+}
 function buildUpdatedProjectFilesPayload(remoteFiles,options){
 const opts = options ||{};
 const inspected = inspectRemoteFilesMap(remoteFiles);
+const updateCode = typeof opts.updateCode === 'boolean'
+?opts.updateCode
+:Boolean(opts.codeGs && String(opts.codeGs).trim());
+const updatePush = typeof opts.updatePush === 'boolean'
+?opts.updatePush
+:Boolean(opts.pushAlertsGs && String(opts.pushAlertsGs).trim());
+const updateManifestOnly = Boolean(opts.updateManifestOnly);
+const preferLocalManifest = Boolean(opts.preferLocalManifest);
 const existingManifestRaw =(inspected.manifestFile && String(inspected.manifestFile.source || '').trim())
 ?inspected.manifestFile.source
 :'';
@@ -416,7 +681,27 @@ updatedWebapp:false,
 updatedRuntime:false,
 changed:false
 };
-if(autoSyncManifest || !existingManifestRaw){
+const explicitLocalManifest = String(opts.explicitManifestJson || '').trim();
+if(updateManifestOnly ||(preferLocalManifest && explicitLocalManifest)){
+const baseForExplicit = explicitLocalManifest || existingManifestRaw || opts.defaultManifestJson;
+const mergedRes = normalizeAndMergeManifestJson(baseForExplicit,existingManifestRaw || opts.defaultManifestJson);
+manifestSource = mergedRes.manifestSource;
+let prevNormalized = '';
+if(existingManifestRaw){
+try{
+prevNormalized = JSON.stringify(JSON.parse(existingManifestRaw),null,2)+ '\n';
+}catch(e){
+prevNormalized = existingManifestRaw;
+}
+}
+manifestMergeInfo ={
+hadValidExisting:Boolean(existingManifestRaw),
+addedScopes:mergedRes.addedScopes,
+updatedWebapp:mergedRes.updatedWebapp,
+updatedRuntime:mergedRes.updatedRuntime,
+changed:!existingManifestRaw || manifestSource !== prevNormalized
+};
+}else if(autoSyncManifest || !existingManifestRaw){
 const mergedRes = normalizeAndMergeManifestJson(existingManifestRaw,opts.defaultManifestJson);
 manifestSource = mergedRes.manifestSource;
 manifestMergeInfo ={
@@ -429,16 +714,46 @@ changed:mergedRes.changed
 }else{
 manifestSource = existingManifestRaw;
 }
+let codeFileEntry = null;
+if(updateCode){
+codeFileEntry ={name:'Code',type:'SERVER_JS',source:String(opts.codeGs || '')};
+}else{
+const remoteCode = inspected.effectiveCodeFile;
+if(!remoteCode || !String(remoteCode.source || '').trim()){
+throw new Error('ไม่พบไฟล์ Code.gs เดิมบนโปรเจกต์ปลายทาง — สำหรับโหนดใหม่ที่ยังไม่มีโค้ด กรุณาเลือกอัปเดตทั้ง Code.gs และ PushAlerts.gs พร้อมกันในครั้งแรก');
+}
+codeFileEntry ={
+name:inspected.codeFile?'Code':String(remoteCode.name || 'Code'),
+type:'SERVER_JS',
+source:String(remoteCode.source || '')
+};
+}
+let pushFileEntry = null;
+if(updatePush){
+pushFileEntry ={name:'PushAlerts',type:'SERVER_JS',source:String(opts.pushAlertsGs || '')};
+}else{
+const remotePush = inspected.pushFile;
+if(!remotePush || !String(remotePush.source || '').trim()){
+throw new Error('ไม่พบไฟล์ PushAlerts.gs เดิมบนโปรเจกต์ปลายทาง — สำหรับโหนดใหม่ที่ยังไม่มีไฟล์นี้ กรุณาเลือกอัปเดตทั้ง Code.gs และ PushAlerts.gs พร้อมกันในครั้งแรก');
+}
+pushFileEntry ={
+name:'PushAlerts',
+type:'SERVER_JS',
+source:String(remotePush.source || '')
+};
+}
 const outFiles =[
 {name:'appsscript',type:'JSON',source:manifestSource},
-{name:'Code',type:'SERVER_JS',source:String(opts.codeGs || '')},
-{name:'PushAlerts',type:'SERVER_JS',source:String(opts.pushAlertsGs || '')}
+codeFileEntry,
+pushFileEntry
 ];
 const consolidatedThaiCode = Boolean(
-inspected.thaiDefaultCodeFile && isDisposableThaiBoilerplateOrDuplicate(inspected.thaiDefaultCodeFile)
+updateCode &&
+inspected.thaiDefaultCodeFile &&
+isDisposableThaiBoilerplateOrDuplicate(inspected.thaiDefaultCodeFile)
 );
 if(opts.preserveExtraFiles !== false){
-if(inspected.thaiDefaultCodeFile && !consolidatedThaiCode){
+if(inspected.thaiDefaultCodeFile && !consolidatedThaiCode && codeFileEntry.name !== inspected.thaiDefaultCodeFile.name){
 outFiles.push({
 name:inspected.thaiDefaultCodeFile.name,
 type:inspected.thaiDefaultCodeFile.type,
@@ -453,14 +768,33 @@ source:ef.source
 });
 });
 }
+const updatedCoreNames =[];
+const preservedCoreNames =[];
+if(updateCode)updatedCoreNames.push('Code.gs');
+else preservedCoreNames.push(`${codeFileEntry.name}.gs`);
+if(updatePush)updatedCoreNames.push('PushAlerts.gs');
+else preservedCoreNames.push('PushAlerts.gs');
+if(updateManifestOnly || manifestMergeInfo.changed){
+updatedCoreNames.push('appsscript.json');
+}else if(existingManifestRaw){
+preservedCoreNames.push('appsscript.json');
+}
 return{
 files:outFiles,
+updateCode,
+updatePush,
+updateManifestOnly,
+updatedCoreNames,
+preservedCoreNames,
+effectiveCodeGs:codeFileEntry.source,
+effectivePushAlertsGs:pushFileEntry.source,
+effectiveManifestJson:manifestSource,
 consolidatedThaiCode,
 manifestChanged:manifestMergeInfo.changed,
 manifestAddedScopes:manifestMergeInfo.addedScopes,
 manifestUpdatedWebapp:manifestMergeInfo.updatedWebapp,
 preservedExtraNames:outFiles
-.filter((f)=> !['appsscript','Code','PushAlerts'].includes(f.name))
+.filter((f)=> !['appsscript',codeFileEntry.name,'PushAlerts'].includes(f.name))
 .map((f)=> `${f.name}${f.type === 'SERVER_JS'?'.gs':(f.type === 'HTML'?'.html':'.json')}`)
 };
 }
@@ -736,6 +1070,7 @@ const base = prevBundle && typeof prevBundle === 'object'?prevBundle:{};
 let codeGs = String(base.codeGs || '');
 let pushAlertsGs = String(base.pushAlertsGs || '');
 let manifestJson = String(base.manifestJson || '');
+let hasExplicitManifest = Boolean(base.hasExplicitManifest);
 const matchedNames =[];
 (Array.isArray(namedEntries)?namedEntries:[]).forEach((item)=>{
 if(!item || typeof item.text !== 'string')return;
@@ -749,6 +1084,7 @@ pushAlertsGs = cleanedText;
 matchedNames.push('PushAlerts.gs');
 }else if(kind === 'manifestJson'){
 manifestJson = cleanedText;
+hasExplicitManifest = true;
 matchedNames.push('appsscript.json');
 }
 });
@@ -758,7 +1094,9 @@ manifestJson = DEFAULT_CANONICAL_MANIFEST_JSON;
 const hasCode = Boolean(codeGs.trim());
 const hasPush = Boolean(pushAlertsGs.trim());
 const complete = hasCode && hasPush;
-const audit = complete
+const readyToSync = hasCode || hasPush || hasExplicitManifest;
+const audit = readyToSync
+?(complete
 ?auditAppsScriptProject({
 codeGs,
 pushAlertsGs,
@@ -766,12 +1104,22 @@ manifestJson,
 canonicalCodeGs:codeGs,
 canonicalPushGs:pushAlertsGs
 })
+:auditPartialAppsScriptBundle({
+codeGs,
+pushAlertsGs,
+manifestJson,
+hasCode,
+hasPush,
+hasExplicitManifest
+}))
 :null;
 return{
 ok:matchedNames.length > 0,
 complete,
+readyToSync,
 hasCode,
 hasPush,
+hasExplicitManifest,
 codeGs,
 pushAlertsGs,
 manifestJson,
@@ -793,6 +1141,8 @@ normalizeAndMergeManifestJson,
 checkJsSyntax,
 scanCopyPasteCorruptions,
 auditAppsScriptProject,
+auditPartialAppsScriptBundle,
+resolveEffectiveUpdateScope,
 inspectRemoteFilesMap,
 buildUpdatedProjectFilesPayload,
 classifyAppsScriptApiError,
@@ -815,14 +1165,17 @@ let cachedAccessToken = null;
 let currentGoogleUserEmail = '';
 let canonicalBundle ={
 loaded:false,
+complete:false,
 loading:false,
 codeGs:'',
 pushAlertsGs:'',
 manifestJson:DEFAULT_CANONICAL_MANIFEST_JSON,
+hasExplicitManifest:false,
 sourceLabel:'',
 audit:null,
 loadError:''
 };
+let appendNextLocalFilePick = false;
 let remoteInspectionState ={
 scriptId:'',
 projectTitle:'',
@@ -1015,24 +1368,43 @@ async function ensureCanonicalBundleLoaded(){
 renderCanonicalBundleCard();
 return canonicalBundle;
 }
-function triggerLocalBundleFilePicker(){
+function triggerLocalBundleFilePicker(appendMode = false){
+appendNextLocalFilePick = Boolean(appendMode);
 const inp = document.getElementById('peaGasLocalBundleFileInput');
 if(inp && typeof inp.click === 'function'){
 inp.value = '';
 inp.click();
 }
 }
+function syncUpdateScopeDropdownOptions(){
+const scopeSel = document.getElementById('peaGasUpdateScopeSelect');
+if(!scopeSel)return;
+const hasCode = Boolean(canonicalBundle.codeGs && canonicalBundle.codeGs.trim());
+const hasPush = Boolean(canonicalBundle.pushAlertsGs && canonicalBundle.pushAlertsGs.trim());
+const hasManifest = Boolean(canonicalBundle.hasExplicitManifest);
+if(!canonicalBundle.loaded){
+scopeSel.value = 'auto';
+return;
+}
+if(scopeSel.value === 'code_only' && !hasCode)scopeSel.value = 'auto';
+else if(scopeSel.value === 'push_only' && !hasPush)scopeSel.value = 'auto';
+else if(scopeSel.value === 'manifest_only' && !hasManifest && !(hasCode && hasPush))scopeSel.value = 'auto';
+}
 function clearLocalCanonicalBundle(){
+appendNextLocalFilePick = false;
 canonicalBundle ={
 loaded:false,
+complete:false,
 loading:false,
 codeGs:'',
 pushAlertsGs:'',
 manifestJson:DEFAULT_CANONICAL_MANIFEST_JSON,
+hasExplicitManifest:false,
 sourceLabel:'',
 audit:null,
 loadError:''
 };
+syncUpdateScopeDropdownOptions();
 if(remoteInspectionState.rawFiles){
 const inspected = inspectRemoteFilesMap(remoteInspectionState.rawFiles);
 remoteInspectionState.audit = auditAppsScriptProject({
@@ -1045,8 +1417,10 @@ renderRemoteAuditResultPanel();
 renderCanonicalBundleCard();
 setApiStatusFeedback('info','🗑️ ล้างไฟล์ชุดอัปเดตออกจากหน่วยความจำ (RAM) เรียบร้อยแล้ว');
 }
-async function ingestLocalAppsScriptFiles(fileList){
+async function ingestLocalAppsScriptFiles(fileList,forceAppendMode = undefined){
 const files = Array.from(fileList ||[]).filter(Boolean);
+const shouldAppend = typeof forceAppendMode === 'boolean'?forceAppendMode:appendNextLocalFilePick;
+appendNextLocalFilePick = false;
 if(!files.length)return;
 canonicalBundle.loading = true;
 canonicalBundle.loadError = '';
@@ -1065,7 +1439,7 @@ if(/\.zip$/i.test(fName)){
 const ab = await f.arrayBuffer();
 nextState = await extractAppsScriptBundleFromZipBytes(new Uint8Array(ab));
 if(!nextState.ok){
-throw new Error(`ไม่พบไฟล์ Code.gs หรือ PushAlerts.gs ภายในไฟล์ ${fName}`);
+throw new Error(`ไม่พบไฟล์ Code.gs, PushAlerts.gs หรือ appsscript.json ภายในไฟล์ ${fName}`);
 }
 labelParts.push(fName);
 }else{
@@ -1075,7 +1449,7 @@ labelParts.push(fName);
 }
 }
 if(directEntries.length > 0){
-const baseForMerge = nextState || canonicalBundle;
+const baseForMerge = nextState ||(shouldAppend?canonicalBundle:null);
 const merged = assembleLocalAppsScriptBundle(directEntries,baseForMerge);
 if(!merged.ok && !nextState){
 throw new Error('ไม่พบไฟล์ Code.gs, PushAlerts.gs หรือ appsscript.json ในไฟล์ที่เลือก');
@@ -1083,17 +1457,26 @@ throw new Error('ไม่พบไฟล์ Code.gs, PushAlerts.gs หรือ
 nextState = merged;
 }
 if(!nextState)return;
-const srcSummary = labelParts.slice(0,3).join(', ') + (labelParts.length > 3?` (+${labelParts.length - 3})`:'');
+const loadedNames =[];
+if(nextState.hasCode)loadedNames.push('Code.gs');
+if(nextState.hasPush)loadedNames.push('PushAlerts.gs');
+if(nextState.hasExplicitManifest)loadedNames.push('appsscript.json');
+const srcSummary = shouldAppend && loadedNames.length > 0
+?loadedNames.join(' + ')
+:(labelParts.slice(0,3).join(', ')+(labelParts.length > 3?` (+${labelParts.length - 3})`:''));
 canonicalBundle ={
-loaded:Boolean(nextState.complete),
+loaded:Boolean(nextState.readyToSync),
+complete:Boolean(nextState.complete),
 loading:false,
 codeGs:nextState.codeGs,
 pushAlertsGs:nextState.pushAlertsGs,
 manifestJson:nextState.manifestJson || DEFAULT_CANONICAL_MANIFEST_JSON,
+hasExplicitManifest:Boolean(nextState.hasExplicitManifest),
 sourceLabel:srcSummary || canonicalBundle.sourceLabel || 'ไฟล์จากเครื่องแอดมิน',
 audit:nextState.audit,
 loadError:''
 };
+syncUpdateScopeDropdownOptions();
 renderCanonicalBundleCard();
 if(remoteInspectionState.rawFiles && canonicalBundle.loaded){
 const inspected = inspectRemoteFilesMap(remoteInspectionState.rawFiles);
@@ -1108,15 +1491,19 @@ renderRemoteAuditResultPanel();
 }
 if(canonicalBundle.loaded){
 if(canonicalBundle.audit && canonicalBundle.audit.ok){
-const okText = `✅ โหลดชุดโค้ดจากเครื่องแอดมิน (${canonicalBundle.sourceLabel}) เข้าหน่วยความจำสำเร็จ — พร้อมกดอัปเดตขึ้นโหนด Apps Script ได้ทันที`;
+if(canonicalBundle.complete){
+const okText = `✅ โหลดชุดโค้ดครบชุด (${canonicalBundle.sourceLabel}) เข้าหน่วยความจำสำเร็จ — พร้อมอัปเดตทั้งชุดหรือเลือกอัปเดตไฟล์เดี่ยวขึ้นโหนดได้ทันที`;
 setApiStatusFeedback('ok',okText);
-notifyToast('📂 โหลดชุดโค้ด Apps Script จากเครื่องแอดมินพร้อมซิงค์แล้ว');
+notifyToast('📂 โหลดชุดโค้ด Apps Script พร้อมซิงค์แล้ว');
+}else{
+const singleDesc = loadedNames.join(' + ')|| canonicalBundle.sourceLabel;
+const okSingleText = `✅ โหลดไฟล์เดี่ยว (${singleDesc}) เข้าหน่วยความจำสำเร็จ — กดปุ่ม "🚀 อัปเดตโค้ดขึ้น Apps Script" เพื่ออัปเดตเฉพาะไฟล์นี้ได้เลย (ระบบจะคงไฟล์อื่นบนโหนดปลายทางไว้อัตโนมัติ)`;
+setApiStatusFeedback('ok',okSingleText);
+notifyToast(`📂 โหลดไฟล์เดี่ยว ${singleDesc} พร้อมอัปเดตแล้ว`);
+}
 }else{
 setApiStatusFeedback('error','❌ พบข้อผิดพลาดในไฟล์ที่เลือก: ' +((canonicalBundle.audit && canonicalBundle.audit.errors)||[]).join(' | '));
 }
-}else{
-const missingFile = !nextState.hasCode?'Code.gs':'PushAlerts.gs';
-setApiStatusFeedback('warn',`📂 โหลด ${nextState.hasCode?'Code.gs':'PushAlerts.gs'} แล้ว — กรุณากดเลือกไฟล์ ${missingFile} เพิ่มอีก 1 ไฟล์เพื่อให้ครบชุด`);
 }
 }catch(err){
 canonicalBundle.loading = false;
@@ -1218,6 +1605,7 @@ const rawMasterSheet =(document.getElementById('peaGasMasterSheetInput')?.value 
 const preserveExtraFiles = document.getElementById('peaGasPreserveExtraChk')?.checked !== false;
 const autoSyncManifest = document.getElementById('peaGasSyncManifestChk')?.checked !== false;
 const targetDeploymentId =(document.getElementById('peaGasDeploymentSelect')?.value || '').trim();
+const updateScope =(document.getElementById('peaGasUpdateScopeSelect')?.value || 'auto').trim();
 return{
 rawScriptInput,
 nodeLabel,
@@ -1225,17 +1613,19 @@ isWorkerNode,
 rawMasterSheet,
 preserveExtraFiles,
 autoSyncManifest,
-targetDeploymentId
+targetDeploymentId,
+updateScope
 };
 }
-function getConfiguredLocalCodeGsOrThrow(){
-if(!canonicalBundle.loaded || !canonicalBundle.codeGs || !canonicalBundle.pushAlertsGs){
-throw new Error('กรุณากดปุ่ม "📂 เลือกไฟล์ .ZIP หรือไฟล์ .gs จากเครื่องแอดมิน" ด้านบนก่อนดำเนินการ');
+function getConfiguredLocalCodeGsOrThrow(fallbackMasterSheetId = ''){
+if(!canonicalBundle.loaded || !canonicalBundle.codeGs || !canonicalBundle.codeGs.trim()){
+throw new Error('ยังไม่ได้โหลดไฟล์ Code.gs ในหน่วยความจำ — กรุณากดปุ่ม "📂 เลือกไฟล์ .ZIP หรือ .gs จากเครื่อง" เพื่อเลือกไฟล์ Code.gs ก่อน');
 }
 const form = getSelectedNodeFormValues();
+const effectiveMasterSheet = form.rawMasterSheet || fallbackMasterSheetId || '';
 return applyNodeConfigToCodeGs(canonicalBundle.codeGs,{
 isWorkerNode:form.isWorkerNode,
-masterSpreadsheetId:form.rawMasterSheet
+masterSpreadsheetId:effectiveMasterSheet
 });
 }
 function setApiStatusFeedback(level,titleText,extraHtml){
@@ -1316,17 +1706,12 @@ function renderCanonicalBundleCard(){
 const box = document.getElementById('peaGasCanonicalSummaryBox');
 if(!box)return;
 if(canonicalBundle.loading){
-box.innerHTML = `<div class="text-xs text-slate-600 font-bold">⏳ กำลังอ่านและตรวจสอบชุดโค้ดจากเครื่องแอดมินในหน่วยความจำ (RAM)...</div>`;
+box.innerHTML = `<div class="text-xs text-slate-600 font-bold">⏳ กำลังอ่านและตรวจสอบไฟล์โค้ดจากเครื่องแอดมินในหน่วยความจำ (RAM)...</div>`;
 return;
 }
-const partialCode = Boolean(canonicalBundle.codeGs && canonicalBundle.codeGs.trim());
-const partialPush = Boolean(canonicalBundle.pushAlertsGs && canonicalBundle.pushAlertsGs.trim());
+const hasCode = Boolean(canonicalBundle.codeGs && canonicalBundle.codeGs.trim());
+const hasPush = Boolean(canonicalBundle.pushAlertsGs && canonicalBundle.pushAlertsGs.trim());
 if(!canonicalBundle.loaded || !canonicalBundle.audit){
-const partialBanner = (partialCode || partialPush)
-?`<div class="bg-amber-50 border border-amber-300 text-amber-900 rounded-lg px-3 py-2 text-[11px] font-bold">
-    📂 โหลดไฟล์แล้วบางส่วน: ${partialCode?'✅ Code.gs':'⏳ รอเลือก Code.gs'} • ${partialPush?'✅ PushAlerts.gs':'⏳ รอเลือก PushAlerts.gs'} (กดปุ่มเลือกไฟล์ด้านล่างเพื่อเพิ่มไฟล์ที่เหลือได้เลย)
-  </div>`
-:'';
 const errBanner = canonicalBundle.loadError
 ?`<div class="bg-rose-50 border border-rose-200 text-rose-700 rounded-lg px-3 py-2 text-[11px] font-bold">❌ ${escHtml(canonicalBundle.loadError)}</div>`
 :'';
@@ -1334,69 +1719,79 @@ box.innerHTML = `
             <div class="flex flex-wrap items-start justify-between gap-2.5">
                 <div class="space-y-1 min-w-0 flex-1">
                     <div class="text-xs font-extrabold text-emerald-950 flex flex-wrap items-center gap-1.5">
-                        <span>🛡️ โหมดซิงค์ปลอดภัยจากเครื่องแอดมิน (ไม่ต้องวางโฟลเดอร์ apps-script/ บนเว็บ)</span>
+                        <span>🛡️ โหมดซิงค์ปลอดภัยจากเครื่องแอดมิน (รองรับทั้งชุด .ZIP และอัปเดตไฟล์เดี่ยว)</span>
                         <span class="bg-emerald-100 text-emerald-800 border border-emerald-300 px-2 py-0.5 rounded-full text-[10px] font-extrabold">RAM-Only 100%</span>
                     </div>
                     <p class="text-[11px] text-slate-600 leading-relaxed">
-                        เลือกไฟล์ <b>.ZIP</b> ชุดอัปเดต หรือเลือกไฟล์ <b>Code.gs + PushAlerts.gs</b> จากคอมพิวเตอร์/มือถือแอดมิน (หรือลากไฟล์มาวางในกรอบนี้) เพื่อตรวจ Syntax V8 และซิงค์ขึ้นทุกโหนดโดยไม่เปิดเผยไฟล์โค้ดหลังบ้านบนหน้าเว็บสาธารณะ
+                        เลือกไฟล์ <b>.ZIP</b> ชุดอัปเดต หรือเลือก<b>ไฟล์เดี่ยวเพียง 1 ไฟล์</b> (เช่น เฉพาะ <b>Code.gs</b> หรือเฉพาะ <b>PushAlerts.gs</b> หรือ <b>appsscript.json</b>) เพื่อตรวจ Syntax V8 และอัปเดตเฉพาะไฟล์นั้นขึ้นโหนดโดยระบบจะคงไฟล์อื่นบนโหนดปลายทางไว้อัตโนมัติ
                     </p>
                 </div>
                 <div class="flex flex-wrap items-center gap-1.5 shrink-0">
-                    <button type="button" id="peaGasPickLocalBundleBtn" onclick="window.PeaAppsScriptSync.pickLocalFiles()" class="bg-emerald-600 hover:bg-emerald-700 text-white px-3.5 py-2 rounded-xl text-xs font-extrabold shadow-sm transition cursor-pointer">📂 เลือกไฟล์ .ZIP หรือ .gs จากเครื่อง</button>
+                    <button type="button" id="peaGasPickLocalBundleBtn" onclick="window.PeaAppsScriptSync.pickLocalFiles(false)" class="bg-emerald-600 hover:bg-emerald-700 text-white px-3.5 py-2 rounded-xl text-xs font-extrabold shadow-sm transition cursor-pointer">📂 เลือกไฟล์ .ZIP หรือไฟล์เดี่ยว (.gs)</button>
                     <button type="button" onclick="window.PeaAppsScriptSync.copyRawLocalFile('appsscript.json')" class="bg-white hover:bg-emerald-50 text-emerald-800 border border-emerald-300 px-2.5 py-2 rounded-xl text-[11px] font-bold transition">📋 คัดลอก appsscript.json</button>
                 </div>
             </div>
-            ${partialBanner}
             ${errBanner}`;
 return;
 }
 const a = canonicalBundle.audit;
+const isPartial = !canonicalBundle.complete;
 const badgeCls = a.ok
 ?'bg-emerald-100 text-emerald-800 border-emerald-300'
 :'bg-rose-100 text-rose-800 border-rose-300';
+const badgeLabel = !a.ok
+?'❌ พบข้อผิดพลาดในไฟล์ที่เลือก'
+:(isPartial?'✅ โหมดอัปเดตไฟล์เดี่ยว — V8 Syntax ผ่านพร้อมซิงค์':'✅ V8 Syntax & ความเชื่อมโยงครบชุดผ่าน 100%');
+const singleModeHint = isPartial && a.ok
+?`<div class="bg-indigo-50/90 border border-indigo-200 text-indigo-950 rounded-lg px-2.5 py-1.5 text-[11px] font-semibold">
+    🎯 <b>พร้อมอัปเดตไฟล์เดี่ยวทันที:</b> ระบบจะอัปเดตเฉพาะไฟล์ที่โหลดไว้ และดึงไฟล์ที่เหลือบนโหนดปลายทางมาผสานคงสภาพเดิมให้อัตโนมัติ 100% (หรือกด <b>"➕ เพิ่มไฟล์เข้าชุด"</b> หากต้องการอัปเดตหลายไฟล์พร้อมกัน)
+  </div>`
+:'';
 box.innerHTML = `
             <div class="flex flex-wrap items-center justify-between gap-2">
                 <div class="text-xs font-extrabold text-slate-800 flex flex-wrap items-center gap-1.5">
-                    <span>📂 ชุดโค้ดในหน่วยความจำแอดมิน:</span>
-                    <span class="text-emerald-800 bg-white border border-emerald-200 px-2 py-0.5 rounded-lg font-mono text-[11px]">${escHtml(canonicalBundle.sourceLabel || 'Code.gs + PushAlerts.gs')}</span>
+                    <span>📂 ไฟล์ในหน่วยความจำแอดมิน:</span>
+                    <span class="text-emerald-800 bg-white border border-emerald-200 px-2 py-0.5 rounded-lg font-mono text-[11px]">${escHtml(canonicalBundle.sourceLabel || 'ไฟล์จากเครื่องแอดมิน')}</span>
                 </div>
                 <span class="text-[11px] font-extrabold px-2.5 py-0.5 rounded-full border ${badgeCls}">
-                    ${a.ok?'✅ V8 Syntax & ความเชื่อมโยงผ่าน 100%':'❌ พบข้อผิดพลาดในไฟล์ที่เลือก'}
+                    ${badgeLabel}
                 </span>
             </div>
+            ${singleModeHint}
             <div class="grid grid-cols-2 sm:grid-cols-5 gap-2 pt-1 text-[11px]">
                 <div class="bg-white rounded-lg border border-slate-200 px-2.5 py-1.5">
                     <div class="text-slate-500">Code.gs (v6.9.5)</div>
-                    <div class="font-extrabold text-slate-800">${a.codeLines.toLocaleString()} บรรทัด</div>
+                    <div class="font-extrabold ${hasCode?'text-slate-800':'text-slate-400'}">${hasCode?`${a.codeLines.toLocaleString()} บรรทัด`:'คงไฟล์เดิมบนโหนด'}</div>
                 </div>
                 <div class="bg-white rounded-lg border border-slate-200 px-2.5 py-1.5">
                     <div class="text-slate-500">PushAlerts.gs (v2.2)</div>
-                    <div class="font-extrabold text-slate-800">${a.pushLines.toLocaleString()} บรรทัด</div>
+                    <div class="font-extrabold ${hasPush?'text-slate-800':'text-slate-400'}">${hasPush?`${a.pushLines.toLocaleString()} บรรทัด`:'คงไฟล์เดิมบนโหนด'}</div>
                 </div>
                 <div class="bg-white rounded-lg border border-slate-200 px-2.5 py-1.5">
                     <div class="text-slate-500">appsscript.json</div>
                     <div class="font-extrabold ${a.manifestComplete?'text-emerald-700':'text-amber-700'}">สิทธิ์ ${a.manifestScopesVerified}/${a.manifestScopesTotal} • V8</div>
                 </div>
                 <div class="bg-white rounded-lg border border-slate-200 px-2.5 py-1.5">
-                    <div class="text-slate-500">เชื่อมข้ามไฟล์</div>
+                    <div class="text-slate-500">จุดเชื่อมข้ามไฟล์</div>
                     <div class="font-extrabold text-emerald-700">${a.crossSymbolsVerified}/${a.crossSymbolsTotal} จุด</div>
                 </div>
                 <div class="bg-white rounded-lg border border-slate-200 px-2.5 py-1.5 col-span-2 sm:col-span-1">
-                    <div class="text-slate-500">API + Web Push</div>
-                    <div class="font-extrabold text-emerald-700">${a.codeActionsVerified + a.pushActionsVerified}/${a.codeActionsTotal + a.pushActionsTotal} คำสั่ง</div>
+                    <div class="text-slate-500">API ที่ตรวจในไฟล์นี้</div>
+                    <div class="font-extrabold text-emerald-700">${a.codeActionsVerified + a.pushActionsVerified}/${(a.codeActionsTotal + a.pushActionsTotal)|| 0} คำสั่ง</div>
                 </div>
             </div>
             <div class="flex flex-wrap items-center justify-between gap-1.5 pt-1">
                 <div class="flex flex-wrap items-center gap-1.5">
-                    <button type="button" onclick="window.PeaAppsScriptSync.copyRawLocalFile('Code.gs')" class="bg-slate-800 hover:bg-slate-900 text-white px-2.5 py-1.5 rounded-lg text-[11px] font-bold transition">📋 คัดลอก Code.gs ดิบ 100%</button>
-                    <button type="button" onclick="window.PeaAppsScriptSync.downloadRawLocalFile('Code.gs')" class="bg-white hover:bg-slate-100 text-slate-800 border border-slate-300 px-2.5 py-1.5 rounded-lg text-[11px] font-bold transition">⬇️ ดาวน์โหลด Code.gs</button>
-                    <button type="button" onclick="window.PeaAppsScriptSync.copyRawLocalFile('PushAlerts.gs')" class="bg-indigo-600 hover:bg-indigo-700 text-white px-2.5 py-1.5 rounded-lg text-[11px] font-bold transition">📋 คัดลอก PushAlerts.gs ดิบ 100%</button>
-                    <button type="button" onclick="window.PeaAppsScriptSync.downloadRawLocalFile('PushAlerts.gs')" class="bg-white hover:bg-slate-100 text-indigo-800 border border-indigo-200 px-2.5 py-1.5 rounded-lg text-[11px] font-bold transition">⬇️ ดาวน์โหลด PushAlerts.gs</button>
+                    ${hasCode?`<button type="button" onclick="window.PeaAppsScriptSync.copyRawLocalFile('Code.gs')" class="bg-slate-800 hover:bg-slate-900 text-white px-2.5 py-1.5 rounded-lg text-[11px] font-bold transition">📋 คัดลอก Code.gs ดิบ 100%</button>
+                    <button type="button" onclick="window.PeaAppsScriptSync.downloadRawLocalFile('Code.gs')" class="bg-white hover:bg-slate-100 text-slate-800 border border-slate-300 px-2.5 py-1.5 rounded-lg text-[11px] font-bold transition">⬇️ ดาวน์โหลด Code.gs</button>`:''}
+                    ${hasPush?`<button type="button" onclick="window.PeaAppsScriptSync.copyRawLocalFile('PushAlerts.gs')" class="bg-indigo-600 hover:bg-indigo-700 text-white px-2.5 py-1.5 rounded-lg text-[11px] font-bold transition">📋 คัดลอก PushAlerts.gs ดิบ 100%</button>
+                    <button type="button" onclick="window.PeaAppsScriptSync.downloadRawLocalFile('PushAlerts.gs')" class="bg-white hover:bg-slate-100 text-indigo-800 border border-indigo-200 px-2.5 py-1.5 rounded-lg text-[11px] font-bold transition">⬇️ ดาวน์โหลด PushAlerts.gs</button>`:''}
                     <button type="button" onclick="window.PeaAppsScriptSync.copyRawLocalFile('appsscript.json')" class="bg-emerald-700 hover:bg-emerald-800 text-white px-2.5 py-1.5 rounded-lg text-[11px] font-bold transition">📋 คัดลอก appsscript.json</button>
                     <button type="button" onclick="window.PeaAppsScriptSync.downloadRawLocalFile('appsscript.json')" class="bg-white hover:bg-slate-100 text-emerald-800 border border-emerald-300 px-2.5 py-1.5 rounded-lg text-[11px] font-bold transition">⬇️ ดาวน์โหลด appsscript.json</button>
                 </div>
                 <div class="flex flex-wrap items-center gap-1.5">
-                    <button type="button" onclick="window.PeaAppsScriptSync.pickLocalFiles()" class="bg-emerald-600 hover:bg-emerald-700 text-white px-2.5 py-1.5 rounded-lg text-[11px] font-extrabold transition">🔄 เปลี่ยนไฟล์ (.ZIP / .gs)</button>
+                    ${isPartial?`<button type="button" id="peaGasAppendLocalFileBtn" onclick="window.PeaAppsScriptSync.pickLocalFiles(true)" class="bg-indigo-600 hover:bg-indigo-700 text-white px-2.5 py-1.5 rounded-lg text-[11px] font-extrabold transition">➕ เพิ่มไฟล์เข้าชุด</button>`:''}
+                    <button type="button" onclick="window.PeaAppsScriptSync.pickLocalFiles(false)" class="bg-emerald-600 hover:bg-emerald-700 text-white px-2.5 py-1.5 rounded-lg text-[11px] font-extrabold transition">🔄 เลือกไฟล์ใหม่</button>
                     <button type="button" onclick="window.PeaAppsScriptSync.clearLocalFiles()" class="bg-rose-50 hover:bg-rose-100 text-rose-700 border border-rose-200 px-2.5 py-1.5 rounded-lg text-[11px] font-bold transition">🗑️ ล้างจาก RAM</button>
                 </div>
             </div>`;
@@ -1595,13 +1990,17 @@ a.detectedMasterSheetId &&
 a.pushMatchesCanonical &&
 /HYPER-SCALE BACKEND ENGINE v6\.9\.4/.test(remoteCodeText)
 );
+const loadedBoth = Boolean(canonicalBundle.codeGs && canonicalBundle.pushAlertsGs);
+const loadedMatchedRemote = loadedBoth
+?(a.codeMatchesCanonical && a.pushMatchesCanonical)
+:((canonicalBundle.codeGs?a.codeMatchesCanonical === true:true)&&(canonicalBundle.pushAlertsGs?a.pushMatchesCanonical === true:true)&&(Boolean(canonicalBundle.codeGs)|| Boolean(canonicalBundle.pushAlertsGs)));
 const syncCompareText = !canonicalBundle.loaded
-?`<span class="text-slate-600 font-bold">ℹ️ เลือกไฟล์ชุดอัปเดต (.ZIP หรือ .gs) จากเครื่องแอดมินในกล่องด้านบน หากต้องการเทียบเนื้อหาล่าสุดหรือกดอัปเดตทับโหนดนี้</span>`
-:((a.codeMatchesCanonical && a.pushMatchesCanonical)
-?`<span class="text-emerald-700 font-extrabold">✨ เนื้อหาโค้ดบนโหนดนี้ตรงกับไฟล์ชุดที่เลือกในเครื่องแอดมิน 100%</span>`
-:(isCompatibleV694Worker
+?`<span class="text-slate-600 font-bold">ℹ️ เลือกไฟล์ชุดอัปเดต (.ZIP หรือไฟล์เดี่ยว .gs) จากเครื่องแอดมินในกล่องด้านบน หากต้องการเทียบเนื้อหาล่าสุดหรือกดอัปเดตทับโหนดนี้</span>`
+:(loadedMatchedRemote
+?`<span class="text-emerald-700 font-extrabold">✨ เนื้อหาไฟล์บนโหนดนี้ตรงกับไฟล์ที่เลือกในเครื่องแอดมิน 100%</span>`
+:(isCompatibleV694Worker && loadedBoth
 ?`<span class="text-emerald-700 font-bold">✅ โหนดย่อยเป็น v6.9.4 + v2.2 ใช้งานร่วมกับระบบแบ่งโหนดอัตโนมัติของโหนดหลัก v6.9.5 ได้ปกติ (หรือกดอัปเดตเป็นรุ่นล่าสุดเมื่อสะดวก)</span>`
-:`<span class="text-amber-700 font-extrabold">⚡ โค้ดบน Apps Script ยังไม่ตรงกับไฟล์ชุดล่าสุดที่เลือกไว้ (กดปุ่ม "อัปเดตโค้ดต้นฉบับขึ้น Apps Script" เพื่ออัปเกรดทันที)</span>`));
+:`<span class="text-amber-700 font-extrabold">⚡ โค้ดบน Apps Script ยังไม่ตรงกับไฟล์ล่าสุดที่เลือกไว้ (กดปุ่ม "อัปเดตโค้ดขึ้น Apps Script" เพื่ออัปเกรดทันที)</span>`));
 const detectedExecUrl = extractLatestWebAppUrlFromDeployments(remoteInspectionState.deployments);
 const execUrlBannerHtml = detectedExecUrl
 ?`<div class="bg-indigo-50/70 border border-indigo-200 rounded-lg px-2.5 py-2 text-[11px] text-indigo-950 flex flex-wrap items-center justify-between gap-2">
@@ -1785,12 +2184,17 @@ isApiBusy = false;
 }
 async function requestPushToAppsScriptWithConfirm(){
 if(isApiBusy)return;
-if(!canonicalBundle.loaded || !canonicalBundle.codeGs || !canonicalBundle.pushAlertsGs){
-setApiStatusFeedback('warn','📂 กรุณาเลือกไฟล์ชุดอัปเดต (.ZIP หรือไฟล์ Code.gs + PushAlerts.gs) จากเครื่องแอดมินในกล่องสีเขียวด้านบนก่อนกดอัปเดตขึ้น Apps Script');
+if(!canonicalBundle.loaded){
+setApiStatusFeedback('warn','📂 กรุณาเลือกไฟล์ชุดอัปเดต (.ZIP) หรือไฟล์เดี่ยว (Code.gs / PushAlerts.gs / appsscript.json) จากเครื่องแอดมินในกล่องสีเขียวด้านบนก่อนกดอัปเดตขึ้น Apps Script');
 document.getElementById('peaGasPickLocalBundleBtn')?.focus?.();
 return;
 }
 const form = getSelectedNodeFormValues();
+const scopePlan = resolveEffectiveUpdateScope(form.updateScope,canonicalBundle);
+if(!scopePlan.ok){
+setApiStatusFeedback('warn','⚠️ ' + scopePlan.error);
+return;
+}
 const parsed = extractAppsScriptId(form.rawScriptInput);
 if(!parsed.ok){
 setApiStatusFeedback('error','❌ ' + parsed.error);
@@ -1800,46 +2204,79 @@ if(!cachedAccessToken){
 setApiStatusFeedback('warn','🔐 กรุณากดปุ่ม "Sign in with Google" ด้านบนก่อนสั่งอัปเดตโปรเจกต์ Apps Script');
 return;
 }
-let configuredCodeGs = '';
-try{
-configuredCodeGs = getConfiguredLocalCodeGsOrThrow();
-}catch(cfgErr){
-setApiStatusFeedback('error','❌ ' + String(cfgErr.message || cfgErr));
-return;
-}
-const preAudit = auditAppsScriptProject({
-codeGs:configuredCodeGs,
-pushAlertsGs:canonicalBundle.pushAlertsGs,
+const localSelectedPreAudit = auditPartialAppsScriptBundle({
+codeGs:scopePlan.updateCode?canonicalBundle.codeGs:'',
+pushAlertsGs:scopePlan.updatePush?canonicalBundle.pushAlertsGs:'',
 manifestJson:canonicalBundle.manifestJson,
-canonicalCodeGs:canonicalBundle.codeGs,
-canonicalPushGs:canonicalBundle.pushAlertsGs
+hasExplicitManifest:scopePlan.updateManifestOnly || scopePlan.preferLocalManifest
 });
-if(!preAudit.ok){
-setApiStatusFeedback('error','❌ ระบบบล็อกการส่งโค้ดเนื่องจากตรวจพบข้อผิดพลาด: ' + preAudit.errors.join(' | '));
+if(!localSelectedPreAudit.ok){
+setApiStatusFeedback('error','❌ ระบบบล็อกการส่งโค้ดเนื่องจากตรวจพบข้อผิดพลาดในไฟล์ที่เลือก: ' + localSelectedPreAudit.errors.join(' | '));
 return;
 }
 isApiBusy = true;
-setApiStatusFeedback('info','⏳ กำลังตรวจสอบรายการไฟล์ปลายทางบน Google Apps Script ก่อนขอยืนยัน...');
+setApiStatusFeedback('info','⏳ กำลังดึงรายการไฟล์ปัจจุบันบน Google Apps Script เพื่อผสานและตรวจความเชื่อมโยงข้ามไฟล์ก่อนขอยืนยัน...');
 try{
 const[projMeta,contentRes]= await Promise.all([
 callAppsScriptRestApi(`projects/${encodeURIComponent(parsed.scriptId)}`,'GET').catch(()=>({})),
 callAppsScriptRestApi(`projects/${encodeURIComponent(parsed.scriptId)}/content`,'GET')
 ]);
 const remoteFiles = Array.isArray(contentRes.files)?contentRes.files:[];
+const remoteInspected = inspectRemoteFilesMap(remoteFiles);
+const remoteCodeSrc = remoteInspected.effectiveCodeFile?String(remoteInspected.effectiveCodeFile.source || ''):'';
+const remoteDetectedSheetId = extractMasterSpreadsheetIdFromCodeGs(remoteCodeSrc);
+if(remoteDetectedSheetId){
+rememberMasterSheetId(remoteDetectedSheetId);
+const sheetInp = document.getElementById('peaGasMasterSheetInput');
+if(sheetInp && !sheetInp.value.trim()){
+sheetInp.value = remoteDetectedSheetId;
+}
+}
+let configuredCodeGs = '';
+let effectiveIsWorker = form.isWorkerNode;
+let cleanSheetId = form.isWorkerNode?extractSpreadsheetId(form.rawMasterSheet || remoteDetectedSheetId):'';
+if(scopePlan.updateCode){
+configuredCodeGs = getConfiguredLocalCodeGsOrThrow(remoteDetectedSheetId);
+}else{
+effectiveIsWorker = Boolean(remoteDetectedSheetId);
+cleanSheetId = remoteDetectedSheetId;
+}
 const payloadPlan = buildUpdatedProjectFilesPayload(remoteFiles,{
+updateCode:scopePlan.updateCode,
+updatePush:scopePlan.updatePush,
+updateManifestOnly:scopePlan.updateManifestOnly,
+preferLocalManifest:scopePlan.preferLocalManifest,
+explicitManifestJson:canonicalBundle.hasExplicitManifest?canonicalBundle.manifestJson:'',
 codeGs:configuredCodeGs,
 pushAlertsGs:canonicalBundle.pushAlertsGs,
 defaultManifestJson:canonicalBundle.manifestJson,
 preserveExtraFiles:form.preserveExtraFiles,
 autoSyncManifest:form.autoSyncManifest
 });
-const cleanSheetId = form.isWorkerNode?extractSpreadsheetId(form.rawMasterSheet):'';
+const mergedAudit = auditAppsScriptProject({
+codeGs:payloadPlan.effectiveCodeGs,
+pushAlertsGs:payloadPlan.effectivePushAlertsGs,
+manifestJson:payloadPlan.effectiveManifestJson
+});
+if(!mergedAudit.ok){
+setApiStatusFeedback(
+'error',
+'❌ ระบบบล็อกการอัปเดตเนื่องจากเมื่อผสานกับไฟล์เดิมบนโหนดแล้วพบจุดไม่เข้ากัน: ' + mergedAudit.errors.join(' | ') + ' (แนะนำให้อัปเดตทั้ง Code.gs และ PushAlerts.gs พร้อมกัน)'
+);
+return;
+}
 pendingPushPlan ={
 scriptId:parsed.scriptId,
 projectTitle:String(projMeta.title || form.nodeLabel || parsed.scriptId),
-isWorkerNode:form.isWorkerNode,
+isWorkerNode:effectiveIsWorker,
 masterSpreadsheetId:cleanSheetId,
 targetDeploymentId:form.targetDeploymentId,
+updateScope:scopePlan.scope,
+updateCode:payloadPlan.updateCode,
+updatePush:payloadPlan.updatePush,
+updateManifestOnly:payloadPlan.updateManifestOnly,
+updatedCoreNames:payloadPlan.updatedCoreNames,
+preservedCoreNames:payloadPlan.preservedCoreNames,
 filesPayload:payloadPlan.files,
 consolidatedThaiCode:payloadPlan.consolidatedThaiCode,
 manifestChanged:payloadPlan.manifestChanged,
@@ -1848,7 +2285,7 @@ manifestUpdatedWebapp:payloadPlan.manifestUpdatedWebapp,
 preservedExtraNames:payloadPlan.preservedExtraNames
 };
 openExplicitPushConfirmDialog(pendingPushPlan);
-setApiStatusFeedback('info','🛡️ กรุณาตรวจสอบรายละเอียดและกดยืนยันในหน้าต่างยืนยันการอัปเดต');
+setApiStatusFeedback('info','🛡️ กรุณาตรวจสอบรายละเอียดไฟล์ที่จะอัปเดตและไฟล์ที่จะคงสภาพเดิม แล้วกดยืนยัน');
 }catch(err){
 setApiStatusFeedback(
 'error',
@@ -1870,38 +2307,49 @@ dlg.setAttribute('aria-labelledby','peaGasConfirmTitle');
 dlg.className = 'fixed inset-0 bg-slate-950/65 hidden z-[1360] flex items-center justify-center p-4 backdrop-blur-sm';
 document.body.appendChild(dlg);
 }
+const codeLine = plan.updateCode
+?`<li class="text-slate-900">✏️ เขียนทับไฟล์ <b>Code.gs</b> (v6.9.5 — รองรับระบบแบ่งโหนดอัตโนมัติ &amp; ตรวจ V8 Syntax ผ่านแล้ว)</li>`
+:`<li class="text-indigo-800 font-semibold">🔒 คงไฟล์ <b>Code.gs</b> เดิมบนโหนดไว้ไม่เปลี่ยนแปลง (รักษาค่า MASTER_SPREADSHEET_ID เดิม 100%)</li>`;
+const pushLine = plan.updatePush
+?`<li class="text-slate-900">✏️ เขียนทับไฟล์ <b>PushAlerts.gs</b> (v2.2 — ระบบแจ้งเตือน FCM Web Push)</li>`
+:`<li class="text-indigo-800 font-semibold">🔒 คงไฟล์ <b>PushAlerts.gs</b> เดิมบนโหนดไว้ไม่เปลี่ยนแปลง</li>`;
 const depLine = plan.targetDeploymentId
-?`<li class="text-violet-800 font-bold">สร้าง Version ใหม่ และอัปเดตทับ Web App Deployment (${escHtml(plan.targetDeploymentId.slice(0,14))}...) โดยลิงก์ /exec เดิมไม่เปลี่ยน</li>`
-:`<li>บันทึกเฉพาะโค้ดร่าง (HEAD) บน Apps Script (ยังไม่เปลี่ยน Web App Deployment ที่กำลังรันอยู่จนกว่าจะกด Deploy)</li>`;
+?`<li class="text-violet-800 font-bold">🚀 สร้าง Version ใหม่ และอัปเดตทับ Web App Deployment (${escHtml(plan.targetDeploymentId.slice(0,14))}...) โดยลิงก์ /exec เดิมไม่เปลี่ยน</li>`
+:`<li>📝 บันทึกเฉพาะโค้ดร่าง (HEAD) บน Apps Script (ยังไม่เปลี่ยน Web App Deployment ที่กำลังรันอยู่จนกว่าจะกด Deploy)</li>`;
 const extraLine = plan.preservedExtraNames.length > 0
 ?`<li>คงไฟล์เสริมเดิมบนโปรเจกต์ไว้ไม่ลบ (${escHtml(plan.preservedExtraNames.join(', '))})</li>`
 :'';
 const thaiConsolidateLine = plan.consolidatedThaiCode
 ?`<li class="text-amber-800 font-semibold">ยุบรวมไฟล์เริ่มต้นภาษาไทย <code>รหัส.gs</code> เข้ากับ <code>Code.gs</code> เพื่อป้องกันฟังก์ชัน <code>doPost</code> ชนกัน</li>`
 :'';
-const manifestConfirmLine = plan.manifestChanged
-?`<li class="text-emerald-800 font-bold">อัปเดตไฟล์ <b>appsscript.json</b> อัตโนมัติ (${plan.manifestAddedScopes && plan.manifestAddedScopes.length > 0?`เติมสิทธิ์ oauthScopes ${plan.manifestAddedScopes.length} รายการ: ${escHtml(plan.manifestAddedScopes.map((s)=> s.split('/').pop()).join(', '))}`:'ตั้งค่า Web App / V8 Runtime ครบถ้วน'})</li>`
-:`<li>คงค่าไฟล์ <b>appsscript.json</b> เดิม (สิทธิ์ oauthScopes ครบ 4/4 รายการแล้ว)</li>`;
+const manifestConfirmLine =(plan.updateManifestOnly || plan.manifestChanged)
+?`<li class="text-emerald-800 font-bold">✏️ อัปเดตไฟล์ <b>appsscript.json</b> (${plan.manifestAddedScopes && plan.manifestAddedScopes.length > 0?`เติมสิทธิ์ oauthScopes ${plan.manifestAddedScopes.length} รายการ: ${escHtml(plan.manifestAddedScopes.map((s)=> s.split('/').pop()).join(', '))}`:'ตั้งค่า Web App / V8 Runtime ครบถ้วน'})</li>`
+:`<li>🔒 คงค่าไฟล์ <b>appsscript.json</b> เดิม (สิทธิ์ oauthScopes ครบ 4/4 รายการแล้ว)</li>`;
+const updatedSummaryLabel =(Array.isArray(plan.updatedCoreNames)&& plan.updatedCoreNames.length > 0)
+?plan.updatedCoreNames.join(' + ')
+:'ตรวจทานและบันทึกค่าเดิม';
+const isSingleFileMode = !(plan.updateCode && plan.updatePush);
 dlg.innerHTML = `
             <div class="bg-white rounded-2xl shadow-2xl w-full max-w-lg overflow-hidden border border-slate-200">
                 <div class="px-4 py-3 bg-gradient-to-r from-violet-700 to-indigo-700 text-white flex items-center justify-between">
-                    <h4 id="peaGasConfirmTitle" class="font-extrabold text-sm">🛡️ ยืนยันการเขียนทับไฟล์บน Google Apps Script</h4>
+                    <h4 id="peaGasConfirmTitle" class="font-extrabold text-sm">🛡️ ยืนยันการอัปเดตโปรเจกต์ Google Apps Script ${isSingleFileMode?'(โหมดไฟล์เดี่ยว)':''}</h4>
                     <button type="button" onclick="window.PeaAppsScriptSync.cancelConfirmedPush()" aria-label="ยกเลิกการอัปเดต" class="text-violet-100 hover:text-white text-xl font-bold leading-none">&times;</button>
                 </div>
                 <div class="p-4 space-y-3 text-xs text-slate-700">
                     <div class="bg-slate-50 border border-slate-200 rounded-xl p-3 space-y-1">
                         <div><b>โปรเจกต์ปลายทาง:</b> <span class="text-violet-800 font-extrabold">${escHtml(plan.projectTitle)}</span></div>
                         <div><b>Script ID:</b> <code class="bg-slate-200/70 px-1.5 py-0.5 rounded font-mono text-[11px]">${escHtml(plan.scriptId)}</code></div>
+                        <div><b>ไฟล์ที่จะเขียนอัปเดต:</b> <span class="text-emerald-800 font-extrabold">${escHtml(updatedSummaryLabel)}</span></div>
                         <div><b>การตั้งค่าโหนด:</b> ${plan.isWorkerNode
-?`<span class="text-indigo-700 font-bold">🛰️ Worker Node (ชี้ชีตหลัก MASTER_SPREADSHEET_ID = '${escHtml(plan.masterSpreadsheetId)}')</span>`
-:`<span class="text-amber-700 font-bold">👑 Master Node (โหนดชีตหลัก MASTER_SPREADSHEET_ID = '')</span>`}
+?`<span class="text-indigo-700 font-bold">🛰️ Worker Node (MASTER_SPREADSHEET_ID = '${escHtml(plan.masterSpreadsheetId)}'${plan.updateCode?'':' • คงค่าเดิมบนโหนด'})</span>`
+:`<span class="text-amber-700 font-bold">👑 Master Node (MASTER_SPREADSHEET_ID = ''${plan.updateCode?'':' • คงค่าเดิมบนโหนด'})</span>`}
                         </div>
                     </div>
                     <div class="space-y-1">
-                        <div class="font-extrabold text-slate-800">รายการไฟล์ที่จะถูกอัปเดต (${plan.filesPayload.length} ไฟล์):</div>
+                        <div class="font-extrabold text-slate-800">แผนผสานไฟล์บนโปรเจกต์ปลายทาง (รวม ${plan.filesPayload.length} ไฟล์ — ตรวจความเชื่อมโยงข้ามไฟล์ผ่านแล้ว):</div>
                         <ul class="list-disc pl-5 space-y-1 text-[11px]">
-                            <li>เขียนทับไฟล์ <b>Code.gs</b> (v6.9.5 — รองรับระบบแบ่งโหนดอัตโนมัติ &amp; ตรวจ V8 Syntax ผ่านแล้ว)</li>
-                            <li>เขียนทับไฟล์ <b>PushAlerts.gs</b> (v2.2 — ระบบแจ้งเตือน FCM Web Push)</li>
+                            ${codeLine}
+                            ${pushLine}
                             ${manifestConfirmLine}
                             ${thaiConsolidateLine}
                             ${extraLine}
@@ -1911,7 +2359,7 @@ dlg.innerHTML = `
                 </div>
                 <div class="px-4 py-3 bg-slate-50 border-t border-slate-200 flex items-center justify-end gap-2">
                     <button type="button" onclick="window.PeaAppsScriptSync.cancelConfirmedPush()" class="px-4 py-2 rounded-xl text-xs font-bold bg-white hover:bg-slate-100 text-slate-700 border border-slate-300 transition">ยกเลิก</button>
-                    <button type="button" id="peaGasConfirmExecuteBtn" onclick="window.PeaAppsScriptSync.executeConfirmedPush()" class="px-4 py-2 rounded-xl text-xs font-extrabold bg-violet-600 hover:bg-violet-700 text-white shadow-sm transition">✅ ยืนยันอัปเดตโปรเจกต์</button>
+                    <button type="button" id="peaGasConfirmExecuteBtn" onclick="window.PeaAppsScriptSync.executeConfirmedPush()" class="px-4 py-2 rounded-xl text-xs font-extrabold bg-violet-600 hover:bg-violet-700 text-white shadow-sm transition">✅ ยืนยันอัปเดต (${escHtml(updatedSummaryLabel)})</button>
                 </div>
             </div>`;
 dlg.classList.remove('hidden');
@@ -1926,7 +2374,10 @@ if(!plan || isApiBusy)return;
 pendingPushPlan = null;
 document.getElementById('peaGasConfirmModal')?.classList.add('hidden');
 isApiBusy = true;
-setApiStatusFeedback('info',`⏳ กำลังอัปโหลดไฟล์ Code.gs + PushAlerts.gs ขึ้นโปรเจกต์ "${plan.projectTitle}" โดยตรง...`);
+const updatedLabel =(Array.isArray(plan.updatedCoreNames)&& plan.updatedCoreNames.length > 0)
+?plan.updatedCoreNames.join(' + ')
+:'ไฟล์โปรเจกต์';
+setApiStatusFeedback('info',`⏳ กำลังอัปโหลด (${updatedLabel}) ขึ้นโปรเจกต์ "${plan.projectTitle}" โดยคงไฟล์อื่นบนโหนดไว้อัตโนมัติ...`);
 try{
 await callAppsScriptRestApi(
 `projects/${encodeURIComponent(plan.scriptId)}/content`,
@@ -1935,7 +2386,7 @@ await callAppsScriptRestApi(
 );
 let deploySummary = '';
 if(plan.targetDeploymentId){
-const verDesc = `PEA Smart Grid v6.9.5 + PushAlerts v2.2 (${plan.isWorkerNode?'Worker':'Master'})`;
+const verDesc = `PEA Smart Grid Sync [${updatedLabel}] (${plan.isWorkerNode?'Worker':'Master'})`;
 const verRes = await callAppsScriptRestApi(
 `projects/${encodeURIComponent(plan.scriptId)}/versions`,
 'POST',
@@ -1958,12 +2409,15 @@ description:verDesc
 deploySummary = ` พร้อมเผยแพร่ Version ${newVerNum} ทับลิงก์ Web App (/exec) เดิมเรียบร้อย!`;
 }
 }
-notifyToast('✅ อัปเดตโค้ดขึ้น Google Apps Script สำเร็จ!');
+notifyToast(`✅ อัปเดต ${updatedLabel} ขึ้น Google Apps Script สำเร็จ!`);
 isApiBusy = false;
 await pullAndAuditRemoteProject();
+const preservedHint =(Array.isArray(plan.preservedCoreNames)&& plan.preservedCoreNames.length > 0)
+?` (คงไฟล์เดิมบนโหนด: ${plan.preservedCoreNames.join(', ')})`
+:'';
 setApiStatusFeedback(
 'ok',
-`🎉 อัปเดต Code.gs (v6.9.5) และ PushAlerts.gs (v2.2) ขึ้นโปรเจกต์ "${plan.projectTitle}" สำเร็จ 100% โดยไม่มีโค้ดแหว่ง!${deploySummary}`,
+`🎉 อัปเดต ${updatedLabel} ขึ้นโปรเจกต์ "${plan.projectTitle}" สำเร็จ 100% โดยไม่มีโค้ดแหว่ง!${preservedHint}${deploySummary}`,
 `<div class="mt-1.5 pt-1.5 border-t border-emerald-200 text-[11px] text-emerald-950 bg-white/80 rounded-lg p-2">💡 <b>กรณีเพิ่งเปลี่ยนหมายเลขโปรเจกต์ GCP ครั้งแรกและยังล็อกอินหน้าเว็บไม่ได้:</b> ให้เปิดหน้าโปรเจกต์ใน <code>script.google.com</code> เมนูซ้าย <b>&lt; &gt; เครื่องมือแก้ไข</b> กดปุ่ม <b>▶️ เรียกใช้ (Run)</b> ด้านบน 1 ครั้ง ➔ กด <b>ตรวจสอบสิทธิ์ ➔ ขั้นสูง ➔ ไปที่ Sam Srikacha's Apps ➔ อนุญาต</b> เพียงครั้งเดียว ลิงก์ Web App (/exec) จะกลับมาล็อกอินได้ทันทีครับ</div>`
 );
 }catch(err){
@@ -2042,7 +2496,7 @@ modal.innerHTML = `
                 <div class="px-4 py-3 border-b flex justify-between items-center bg-gradient-to-r from-violet-700 via-indigo-700 to-slate-900 text-white">
                     <div>
                         <h3 id="peaGasStudioModalTitle" class="font-extrabold text-sm sm:text-base flex items-center gap-2">🔧 ศูนย์ตรวจสอบและซิงค์โค้ด Google Apps Script (Multi-Node API)</h3>
-                        <p class="text-[11px] text-violet-100 mt-0.5">ตรวจสอบ Syntax V8 &amp; สิทธิ์ appsscript.json สด หรืออัปเดต Code.gs + PushAlerts.gs + appsscript.json ขึ้นโหนดโดยไม่ผ่านการก๊อปวางแชท</p>
+                        <p class="text-[11px] text-violet-100 mt-0.5">ตรวจสอบ Syntax V8 &amp; สิทธิ์ appsscript.json สด หรืออัปเดตทั้งชุด (.ZIP) และอัปเดตไฟล์เดี่ยว (Code.gs / PushAlerts.gs / appsscript.json) ขึ้นโหนดได้ทันที</p>
                     </div>
                     <button type="button" onclick="window.PeaAppsScriptSync.closeModal()" aria-label="ปิดหน้าต่างศูนย์จัดการ Apps Script" class="text-violet-100 hover:text-white text-2xl font-bold leading-none px-1">&times;</button>
                 </div>
@@ -2099,8 +2553,18 @@ modal.innerHTML = `
                             </div>
                         </div>
 
+                        <div>
+                            <label for="peaGasUpdateScopeSelect" class="block text-[11px] font-bold text-slate-700 mb-1">ขอบเขตไฟล์ที่ต้องการอัปเดตขึ้นโหนด (รองรับอัปเดตไฟล์เดี่ยว)</label>
+                            <select id="peaGasUpdateScopeSelect" class="w-full px-3 py-2 border border-emerald-300 rounded-xl text-xs font-bold text-emerald-950 bg-emerald-50/60 focus:outline-none">
+                                <option value="auto">📦 อัตโนมัติตามไฟล์ที่เลือกไว้ (โหลดไฟล์เดียวอัปเดตไฟล์เดียว • โหลดครบอัปเดตครบ)</option>
+                                <option value="code_only">📄 อัปเดตเฉพาะไฟล์ Code.gs ไฟล์เดียว (คง PushAlerts.gs เดิมบนโหนด)</option>
+                                <option value="push_only">🔔 อัปเดตเฉพาะไฟล์ PushAlerts.gs ไฟล์เดียว (คง Code.gs เดิมบนโหนด)</option>
+                                <option value="manifest_only">⚙️ อัปเดตเฉพาะไฟล์ appsscript.json ไฟล์เดียว (คงโค้ด .gs เดิมบนโหนด)</option>
+                            </select>
+                        </div>
+
                         <div id="peaGasWorkerSheetWrap" class="hidden bg-indigo-50/70 border border-indigo-200 rounded-xl p-2.5">
-                            <label for="peaGasMasterSheetInput" class="block text-[11px] font-extrabold text-indigo-900 mb-1">🔗 Spreadsheet ID หรือลิงก์ Google Sheets ของชีตหลัก (สำหรับใส่ใน MASTER_SPREADSHEET_ID อัตโนมัติ)</label>
+                            <label for="peaGasMasterSheetInput" class="block text-[11px] font-extrabold text-indigo-900 mb-1">🔗 Spreadsheet ID หรือลิงก์ Google Sheets ของชีตหลัก (สำหรับใส่ใน MASTER_SPREADSHEET_ID อัตโนมัติเมื่ออัปเดต Code.gs)</label>
                             <input type="text" id="peaGasMasterSheetInput" placeholder="วาง Spreadsheet ID หรือลิงก์ https://docs.google.com/spreadsheets/d/.../edit ของโหนดแม่" class="w-full px-3 py-2 border border-indigo-300 rounded-lg text-xs font-mono bg-white focus:outline-none">
                         </div>
 
@@ -2111,13 +2575,13 @@ modal.innerHTML = `
                             </label>
                             <label class="flex items-start gap-2 text-xs text-slate-700 cursor-pointer select-none">
                                 <input type="checkbox" id="peaGasPreserveExtraChk" checked class="mt-0.5 rounded border-slate-300 text-violet-600">
-                                <span>คงไฟล์สคริปต์เสริมอื่นๆ บนโปรเจกต์ไว้ (อัปเดตเฉพาะ <b>Code.gs</b>, <b>PushAlerts.gs</b> และ <b>appsscript.json</b>)</span>
+                                <span>คงไฟล์สคริปต์เสริมอื่นๆ บนโปรเจกต์ไว้ (ไม่ลบไฟล์เดิมที่ไม่ได้เลือกอัปเดต)</span>
                             </label>
                         </div>
 
                         <div class="flex flex-wrap items-center gap-2 pt-1">
                             <button type="button" id="peaGasPullAuditBtn" onclick="window.PeaAppsScriptSync.pullAndAudit()" class="flex-1 min-w-[200px] bg-indigo-600 hover:bg-indigo-700 text-white font-extrabold py-2.5 px-4 rounded-xl text-xs shadow-sm transition">🔍 ดึงโค้ดสดจาก Apps Script มาตรวจความเชื่อมโยง</button>
-                            <button type="button" id="peaGasPushUpdateBtn" onclick="window.PeaAppsScriptSync.requestPush()" class="flex-1 min-w-[200px] bg-gradient-to-r from-violet-600 to-fuchsia-600 hover:from-violet-700 hover:to-fuchsia-700 text-white font-extrabold py-2.5 px-4 rounded-xl text-xs shadow-sm transition">🚀 อัปเดตโค้ดต้นฉบับขึ้น Apps Script</button>
+                            <button type="button" id="peaGasPushUpdateBtn" onclick="window.PeaAppsScriptSync.requestPush()" class="flex-1 min-w-[200px] bg-gradient-to-r from-violet-600 to-fuchsia-600 hover:from-violet-700 hover:to-fuchsia-700 text-white font-extrabold py-2.5 px-4 rounded-xl text-xs shadow-sm transition">🚀 อัปเดตโค้ดขึ้น Apps Script</button>
                         </div>
                     </div>
 

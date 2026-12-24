@@ -829,7 +829,8 @@ return Boolean(normalizeGasExecUrl(urlStr));
 }
 function isPlaceholderDefaultGasUrl(urlStr){
 const clean = normalizeGasExecUrl(urlStr);
-return !clean || clean === DEFAULT_PLACEHOLDER_GAS_URL;
+if(!clean)return true;
+return /\/s\/(?:YOUR_|REPLACE_|PLACEHOLDER|EXAMPLE|CHANGE_ME)/i.test(clean);
 }
 function readSavedAdminGasNodesSafe(){
 try{
@@ -862,13 +863,13 @@ const nodeUrl = normalizeGasExecUrl(node.webAppUrl);
 if(nodeUrl && !isPlaceholderDefaultGasUrl(nodeUrl))return nodeUrl;
 }
 }
-const configuredFallback = normalizeGasExecUrl(CLOUD_USER_API_URL);
-if(configuredFallback && !isPlaceholderDefaultGasUrl(configuredFallback)){
-return configuredFallback;
-}
 const lastWorkingMaster = normalizeGasExecUrl(rawStorageGet(LAST_WORKING_MASTER_URL_KEY));
 if(lastWorkingMaster && !isPlaceholderDefaultGasUrl(lastWorkingMaster)){
 return lastWorkingMaster;
+}
+const configuredFallback = normalizeGasExecUrl(CLOUD_USER_API_URL);
+if(configuredFallback && !isPlaceholderDefaultGasUrl(configuredFallback)){
+return configuredFallback;
 }
 return configuredFallback || CLOUD_USER_API_URL;
 }
@@ -5064,7 +5065,7 @@ retrySameNode = attempt === 0 && cIdx === candidates.length - 1;
 }else if(parsed?.status === 'error' && !parsed?.rateLimited && (typeof parsed?.authenticated !== 'boolean' || parsed?.usersDbMissing === true || parsed?.nodeConfigError === true)){
 lastServerErrorData = parsed;
 break;
-}else if(!cand.isMasterCandidate && parsed?.authenticated === false && !parsed?.rateLimited && candidates.slice(cIdx + 1).some(c => c.isMasterCandidate)){
+}else if(!cand.isMasterCandidate && parsed?.authenticated === false && !parsed?.rateLimited && cIdx < candidates.length - 1){
 fallbackWorkerDeniedData = parsed;
 fallbackWorkerDeniedCand = cand;
 break;
@@ -5252,18 +5253,29 @@ showToast(`🛡️ ส่งคำขอตรวจสอบรหัสถี�
 return false;
 }
 const curUser = normalizeUsernameFormat(rawStorageGet('elec_app_current_user')|| '');
-const candidates = getCandidateLoginApiUrls(curUser);
+const rawCandidates = getCandidateLoginApiUrls(curUser);
+const candidates =[
+...rawCandidates.filter(c => c.isMasterCandidate),
+...rawCandidates.filter(c => !c.isMasterCandidate)
+];
 if(rawStorageGet('elec_app_logged_in')=== 'true' && rawStorageGet('elec_app_session_token')){
+let sawExplicitUnverified = false;
 for(let i = 0;i < candidates.length;i++){
 const cand = candidates[i];
 try{
-const res = await fetchWithTimeout(buildScopedSheetUrl(cand.url,'',true),{
+const scopedVerifyUrl = buildScopedSheetUrl(cand.url,'',true);
+const reqAuthMeta = extractUrlAuthParams(scopedVerifyUrl);
+const res = await fetchWithTimeout(scopedVerifyUrl,{
 method:'POST',
 headers:{'Content-Type':'text/plain;charset=utf-8'},
 body:JSON.stringify({action:'verifyUserPassword',username:curUser,password:pwd})
 },12000,nativeFetch.bind(window));
 const d = await res.json();
-handleServerUnauthorizedIfNeeded(d,'');
+if(d?.unauthorized === true){
+if(!cand.isMasterCandidate && i < candidates.length - 1)continue;
+handleServerUnauthorizedIfNeeded(d,'',reqAuthMeta);
+return false;
+}
 if(d?.rateLimited === true){
 recordAuthAttemptFailure('chpw',true);
 showToast('⚠️ กรอกรหัสผ่านผิดเกินกำหนด กรุณารอ 5 นาที');
@@ -5275,12 +5287,18 @@ clearAuthAttemptFailures('chpw');
 return true;
 }
 if(d?.status === 'ok' && d?.verified === false){
+sawExplicitUnverified = true;
+if(!cand.isMasterCandidate && i < candidates.length - 1)continue;
 recordAuthAttemptFailure('chpw',false);
 return false;
 }
 }catch(_e){
 if(navigator.onLine === false)break;
 }
+}
+if(sawExplicitUnverified){
+recordAuthAttemptFailure('chpw',false);
+return false;
 }
 const localCands = curUser && curUser.toLowerCase()!== 'admin'?[curUser,'admin']:['admin'];
 for(const u of localCands){
@@ -5289,6 +5307,8 @@ if(await matchAccountLocally(u,pwd,getParsedUserAccounts()))return true;
 return false;
 }
 const targetUser = curUser || 'admin';
+let sawExplicitUnauth = false;
+let sawExplicitRateLimit = false;
 for(let i = 0;i < candidates.length;i++){
 const cand = candidates[i];
 try{
@@ -5304,13 +5324,23 @@ if(cand.isMasterCandidate)rememberWorkingMasterCloudApiUrl(cand.url);
 clearAuthAttemptFailures('chpw');
 return true;
 }
+if(d?.usersDbMissing === true || d?.nodeConfigError === true){
+continue;
+}
 if(d?.status === 'ok' && d?.authenticated === false){
+sawExplicitUnauth = true;
+if(d?.rateLimited)sawExplicitRateLimit = true;
+if(!cand.isMasterCandidate && i < candidates.length - 1 && !d?.rateLimited)continue;
 recordAuthAttemptFailure('chpw',Boolean(d?.rateLimited));
 return false;
 }
 }catch(_e){
 if(navigator.onLine === false)break;
 }
+}
+if(sawExplicitUnauth){
+recordAuthAttemptFailure('chpw',sawExplicitRateLimit);
+return false;
 }
 return Boolean(await matchAccountLocally(targetUser,pwd,getParsedUserAccounts()));
 }
@@ -5401,15 +5431,20 @@ message:`🛡️ ส่งคำขอถี่เกินกำหนด ก�
 const allCands = getCandidateLoginApiUrls(curUser);
 const orderedCands =[
 ...allCands.filter(c => c.isMasterCandidate && !isPlaceholderDefaultGasUrl(c.url)),
-...allCands.filter(c => !c.isMasterCandidate && !isPlaceholderDefaultGasUrl(c.url)),
-...allCands.filter(c => isPlaceholderDefaultGasUrl(c.url))
+...allCands.filter(c => c.isMasterCandidate && isPlaceholderDefaultGasUrl(c.url)),
+...allCands.filter(c => !c.isMasterCandidate)
 ];
 let sawLegacyUnsupported = false;
+let sawServerBusy = false;
 let lastConnFailed = false;
+let lastServerErrorMsg = '';
 for(let i = 0;i < orderedCands.length;i++){
 const cand = orderedCands[i];
+const hasRemainingMaster = orderedCands.slice(i + 1).some(c => c.isMasterCandidate);
 try{
-const res = await fetchWithTimeout(buildScopedSheetUrl(cand.url,'',true),{
+const scopedChpwUrl = buildScopedSheetUrl(cand.url,'',true);
+const reqAuthMeta = extractUrlAuthParams(scopedChpwUrl);
+const res = await fetchWithTimeout(scopedChpwUrl,{
 method:'POST',
 headers:{'Content-Type':'text/plain;charset=utf-8'},
 body:JSON.stringify({
@@ -5427,8 +5462,24 @@ lastConnFailed = true;
 continue;
 }
 const d = JSON.parse(txt);
+if(d?.requireMasterNode === true || d?.wrongNode === true || d?.usersDbMissing === true || d?.nodeConfigError === true){
+continue;
+}
+if(d?.busy === true || d?.code === 'SERVER_BUSY'){
+sawServerBusy = true;
+continue;
+}
+if(d?.forbidden === true){
+return{ok:false,status:'error',forbidden:true,message:d?.message || '⛔ บัญชีนี้ไม่อนุญาตให้เปลี่ยนรหัสผ่าน'};
+}
+if(d?.policyError === true || d?.policyRejected === true){
+return{ok:false,status:'error',policyError:true,message:d?.message || 'รหัสผ่านใหม่ไม่ผ่านเกณฑ์ความปลอดภัย'};
+}
 if(d?.unauthorized === true){
-handleServerUnauthorizedIfNeeded(d,'');
+if(!cand.isMasterCandidate && i < orderedCands.length - 1){
+continue;
+}
+handleServerUnauthorizedIfNeeded(d,'',reqAuthMeta);
 return{ok:false,status:'error',unauthorized:true,message:'เซสชันหมดอายุ กรุณาเข้าสู่ระบบใหม่อีกครั้ง'};
 }
 if(d?.rateLimited === true){
@@ -5441,9 +5492,9 @@ waitSec:lockAfter.waitSec || 300,
 message:d?.message || '🛡️ กรอกรหัสผ่านเดิมผิดเกินกำหนด ระบบระงับการเปลี่ยนรหัสชั่วคราว 5 นาที'
 };
 }
-if(d?.wrongOldPassword === true || d?.passwordChanged === false){
-if(d?.policyError === true || d?.policyRejected === true){
-return{ok:false,status:'error',policyError:true,message:d?.message || 'รหัสผ่านใหม่ไม่ผ่านเกณฑ์ความปลอดภัย'};
+if(d?.wrongOldPassword === true ||(d?.status === 'ok' && d?.passwordChanged === false)){
+if(!cand.isMasterCandidate && hasRemainingMaster){
+continue;
 }
 const lockAfter = recordAuthAttemptFailure('chpw',false);
 const suffix = lockAfter.locked && lockAfter.waitSec > 0
@@ -5490,13 +5541,34 @@ sessionToken:nextToken,
 message:d?.message || '🟢 เปลี่ยนรหัสผ่านสำเร็จ และเพิกถอนเซสชันเก่าบนอุปกรณ์อื่นเรียบร้อยแล้ว'
 };
 }
-if(/Unknown action|ไม่รู้จักคำสั่ง/i.test(String(d?.message || d?.error || ''))|| d?.passwordChanged === undefined){
+const rawErrMsg = String(d?.message || d?.error || '').trim();
+if(/Unknown action|ไม่รู้จักคำสั่ง/i.test(rawErrMsg)){
 sawLegacyUnsupported = true;
+if(hasRemainingMaster)continue;
+break;
+}
+if(d?.status === 'error' && rawErrMsg){
+if(!/สิทธิ์|Permission|Viewer|Read-only|Master/i.test(rawErrMsg)){
+lastServerErrorMsg = rawErrMsg;
+}
+continue;
+}
+if(d?.status === 'ok' && d?.passwordChanged === undefined){
+sawLegacyUnsupported = true;
+if(hasRemainingMaster)continue;
 break;
 }
 }catch(_err){
 lastConnFailed = true;
 }
+}
+if(sawServerBusy){
+return{
+ok:false,
+status:'error',
+busy:true,
+message:'⏳ คิวเซิร์ฟเวอร์หนาแน่นชั่วคราว กรุณารอสักครู่แล้วกดบันทึกรหัสผ่านใหม่อีกครั้ง'
+};
 }
 if(sawLegacyUnsupported){
 let verifiedOldOnLegacy = null;
@@ -5561,14 +5633,21 @@ return{
 ok:false,
 status:'error',
 legacyServer:true,
-message:'ℹ️ โหนด Google Apps Script ปัจจุบันยังเป็นเวอร์ชันเก่า กรุณาให้ผู้ดูแลระบบ (Admin) อัปเดตโค้ด Apps Script (v338) เพื่อเปิดใช้งานการเปลี่ยนรหัสผ่านด้วยตนเอง'
+message:'ℹ️ โหนดหลัก (Master Google Apps Script) ยังเป็นเวอร์ชันเก่า กรุณาให้ผู้ดูแลระบบ (Admin) อัปเดตโค้ด Apps Script (v340) เพื่อเปิดใช้งานการเปลี่ยนรหัสผ่านด้วยตนเอง'
+};
+}
+if(lastServerErrorMsg){
+return{
+ok:false,
+status:'error',
+message:'⚠️ ' + lastServerErrorMsg
 };
 }
 return{
 ok:false,
 status:'error',
 networkError:Boolean(lastConnFailed),
-message:'⚠️ ไม่สามารถเชื่อมต่อเซิร์ฟเวอร์เพื่อเปลี่ยนรหัสผ่านได้ในขณะนี้ กรุณาตรวจสอบอินเทอร์เน็ตแล้วลองใหม่'
+message:'⚠️ ไม่สามารถเชื่อมต่อโหนดหลัก (Master) เพื่อเปลี่ยนรหัสผ่านได้ในขณะนี้ กรุณาตรวจสอบอินเทอร์เน็ตแล้วลองใหม่'
 };
 }
 function closePeaLoginApiConfigModal(){
@@ -5597,14 +5676,15 @@ return;
 const customSet = Boolean(normalizeGasExecUrl(rawStorageGet('elec_cloud_user_api_url')|| rawStorageGet('elec_master_cloud_api_url')));
 const activeUrl = getMasterCloudApiUrl();
 const isDefaultPlaceholder = isPlaceholderDefaultGasUrl(activeUrl);
-const isConfirmedLiveMaster = Boolean(activeUrl && normalizeGasExecUrl(rawStorageGet(CONFIRMED_LIVE_MASTER_URL_KEY))=== activeUrl && !isMasterTemporarilyMarkedDead(activeUrl));
-const workerFallbacks = getCandidateLoginApiUrls('').filter(c => !isPlaceholderDefaultGasUrl(c.url));
+const masterTemporarilyDead = isMasterTemporarilyMarkedDead(activeUrl);
+const isConfirmedLiveMaster = Boolean(activeUrl && normalizeGasExecUrl(rawStorageGet(CONFIRMED_LIVE_MASTER_URL_KEY))=== activeUrl && !masterTemporarilyDead);
+const workerFallbacks = getCandidateLoginApiUrls('').filter(c => !c.isMasterCandidate && !isPlaceholderDefaultGasUrl(c.url));
 document.querySelectorAll('[data-pea-login-api-badge]').forEach(el =>{
 el.classList.remove('hidden');
-if(customSet){
+if(customSet && !masterTemporarilyDead){
 el.textContent = '🟢 กำหนดเอง';
 el.className = 'text-[10px] font-bold px-1.5 py-0.5 rounded-md bg-emerald-100 text-emerald-800 border border-emerald-300';
-}else if(!isDefaultPlaceholder || isConfirmedLiveMaster){
+}else if((!isDefaultPlaceholder && !masterTemporarilyDead)|| isConfirmedLiveMaster){
 el.textContent = '🟢 พร้อมเชื่อมต่อ';
 el.className = 'text-[10px] font-bold px-1.5 py-0.5 rounded-md bg-emerald-50 text-emerald-700 border border-emerald-200';
 }else if(workerFallbacks.length > 0){
@@ -6128,7 +6208,7 @@ getMqttSecurityStatus,mqttBus:sharedMqttMux,reconnectMqttWithLatestConfig,pushAd
 isJobCompletedShared,capJobsListPreservePending,getBranchJobResetMeta,
 getEffectiveResetCutoffForType,mergeJobResetMetaRecord,
 applyJobResetMetaToLocalStorage,resetCompletedJobsOnServer,
-getMasterCloudApiUrl,setCustomMasterCloudApiUrl,normalizeGasExecUrl,getCandidateLoginApiUrls,
+getMasterCloudApiUrl,setCustomMasterCloudApiUrl,normalizeGasExecUrl,isPlaceholderDefaultGasUrl,getCandidateLoginApiUrls,
 openPeaLoginApiConfigModal,closePeaLoginApiConfigModal,refreshLoginApiBadgeIndicators,
 getActiveCloudApiUrl,getWorkerUrlForGroupFromCache,getApiUrlForGroup,updateGroupNodesCache,readCachedGroupNodesMap,
 normalizePeaGroupName,stripPeaGroupSuffix,formatTechDisplayName,getUserGroupName,
@@ -6159,7 +6239,7 @@ syncClosedRegistryObject,saveClosedReportsRegistry:syncClosedRegistryObject,save
 getDeletedJobsRegistry,recordDeletedJobToRegistry,syncDeletedRegistryObject,
 getTechLocationsMap,mergeTechLocationsMap,calcHaversineKm,deepParseCoords,resolveGoogleShortLinkUniversal
 });
-if(!isPlaceholderDefaultGasUrl(CLOUD_USER_API_URL)){
+if(!isPlaceholderDefaultGasUrl(CLOUD_USER_API_URL)&& !normalizeGasExecUrl(rawStorageGet(LAST_WORKING_MASTER_URL_KEY))){
 rememberWorkingMasterCloudApiUrl(CLOUD_USER_API_URL);
 }
 if(typeof document !== 'undefined'){

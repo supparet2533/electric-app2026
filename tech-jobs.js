@@ -6251,11 +6251,20 @@ body:bodyStr,
 keepalive:bodyStr.length < 60000
 };
 const res = await techFetchWithTimeout(apiUrl,reqOpts,20000);
-const resData = await res.json().catch(()=> null);
+let resData = await res.json().catch(()=> null);
+let effectiveUrl = String(apiUrl).trim();
 if(resData && handleCloudNodeRoutingSignals(resData,targetGrp)=== 'wrongNode' && resData.targetApiUrl){
 const retryUrl = String(resData.targetApiUrl).trim();
 if(retryUrl && retryUrl !== apiUrl && /^https:\/\/(?:script\.google\.com\/(?:a\/macros\/[^/]+\/|macros\/)s\/[a-zA-Z0-9_-]{20,}|[a-z0-9-]+(?:\.[a-z0-9-]+)*\.workers\.dev(?:\/|$))/i.test(retryUrl)){
-await techFetchWithTimeout(retryUrl,reqOpts,20000);
+effectiveUrl = retryUrl;
+const retryRes = await techFetchWithTimeout(retryUrl,reqOpts,20000);
+resData = await retryRes.json().catch(()=> null);
+}
+}
+if(resData && resData.ok === false && resData.serviceAccountValid === false){
+const masterUrl = String(window.PeaCore?.getMasterCloudApiUrl?.()|| '').split('?')[0].trim();
+if(masterUrl && masterUrl !== effectiveUrl && /^https:\/\/(?:script\.google\.com\/(?:a\/macros\/[^/]+\/|macros\/)s\/[a-zA-Z0-9_-]{20,}|[a-z0-9-]+(?:\.[a-z0-9-]+)*\.workers\.dev(?:\/|$))/i.test(masterUrl)){
+await techFetchWithTimeout(masterUrl,reqOpts,20000);
 }
 }
 }catch(e){}

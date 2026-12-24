@@ -4814,14 +4814,29 @@ headers:{'Content-Type':'text/plain;charset=utf-8'},
 body:payloadStr
 },20000)
 .then(r => r.json())
-.then(resData =>{
+.then(async(resData)=>{
+let effectiveData = resData;
+let effectiveUrl = String(apiUrl).trim();
 if(resData?.wrongNode && resData?.targetApiUrl && String(resData.targetApiUrl).includes('script.google.com')){
-return mainFetchWithTimeout(String(resData.targetApiUrl).trim(),{
+effectiveUrl = String(resData.targetApiUrl).trim();
+const retryRes = await mainFetchWithTimeout(effectiveUrl,{
 method:'POST',
 keepalive:true,
 headers:{'Content-Type':'text/plain;charset=utf-8'},
 body:payloadStr
 },20000);
+effectiveData = await retryRes.json().catch(()=> null);
+}
+if(effectiveData && effectiveData.ok === false && effectiveData.serviceAccountValid === false){
+const masterUrl = String((typeof Core?.getMasterCloudApiUrl === 'function'?Core.getMasterCloudApiUrl():getActiveCloudApiUrl(true))|| '').trim();
+if(masterUrl && masterUrl !== effectiveUrl && masterUrl.includes('script.google.com')){
+return mainFetchWithTimeout(masterUrl,{
+method:'POST',
+keepalive:true,
+headers:{'Content-Type':'text/plain;charset=utf-8'},
+body:payloadStr
+},20000);
+}
 }
 })
 .catch(()=>{});

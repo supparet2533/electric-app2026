@@ -243,7 +243,7 @@ if(h.serviceAccountValid === false)return 'missing_sa';
 if(h.cronTriggerReady === false && h.cronActiveOrRelayed !== true)return 'missing_cron';
 return '';
 }
-function ingestBackendPushHealth(data){
+function ingestBackendPushHealth(data,sourceApiUrl = ''){
 if(!data || typeof data !== 'object' || data.beaconQueued || data.wrongNode)return;
 const hasModuleMissing = data.pushModuleMissing === true;
 const hasSaFlag = typeof data.serviceAccountValid === 'boolean';
@@ -251,13 +251,22 @@ const hasCronFlag = typeof data.cronTriggerReady === 'boolean';
 const hasRelayCronFlag = typeof data.cronActiveOrRelayed === 'boolean';
 if(!hasModuleMissing && !hasSaFlag && !hasCronFlag && !hasRelayCronFlag)return;
 const prev = readBackendPushHealth()||{};
+const isWorkerMissingLocalSaWithMasterRelay = Boolean(
+hasSaFlag &&
+data.serviceAccountValid === false &&
+data.nodeMode === 'worker' &&
+(prev.serviceAccountValid === true || Boolean(sourceApiUrl && getDistinctMasterMirrorApiUrl(sourceApiUrl)))
+);
+const resolvedSaValid = isWorkerMissingLocalSaWithMasterRelay
+?(typeof prev.serviceAccountValid === 'boolean'?prev.serviceAccountValid:undefined)
+:(hasSaFlag?data.serviceAccountValid:(typeof prev.serviceAccountValid === 'boolean'?prev.serviceAccountValid:undefined));
 const next ={
 pushModuleMissing:hasModuleMissing?true:((hasSaFlag || hasCronFlag || hasRelayCronFlag)?false:Boolean(prev.pushModuleMissing)),
-serviceAccountValid:hasSaFlag?data.serviceAccountValid:(typeof prev.serviceAccountValid === 'boolean'?prev.serviceAccountValid:undefined),
+serviceAccountValid:resolvedSaValid,
 cronTriggerReady:hasCronFlag?data.cronTriggerReady:(typeof prev.cronTriggerReady === 'boolean'?prev.cronTriggerReady:undefined),
 cronActiveOrRelayed:hasRelayCronFlag?data.cronActiveOrRelayed:(hasCronFlag && data.cronTriggerReady === true?true:(typeof prev.cronActiveOrRelayed === 'boolean'?prev.cronActiveOrRelayed:undefined)),
 lastCronRunAt:typeof data.lastCronRunAt === 'string'?data.lastCronRunAt:(prev.lastCronRunAt || ''),
-nodeMode:typeof data.nodeMode === 'string'?data.nodeMode:(prev.nodeMode || ''),
+nodeMode:isWorkerMissingLocalSaWithMasterRelay?(prev.nodeMode || 'worker'):(typeof data.nodeMode === 'string'?data.nodeMode:(prev.nodeMode || '')),
 updatedAt:Date.now()
 };
 safeLocalSet(PUSH_BACKEND_HEALTH_KEY,JSON.stringify(next));
@@ -327,6 +336,21 @@ null,
 false,
 false
 ).catch(()=>{});
+}
+function getAdminSelectedTargetBranchForTest(){
+if(!isAdminRolePush())return '';
+try{
+const pmSel = typeof document !== 'undefined'?document.getElementById('pmModalAdminBranchSelect'):null;
+if(pmSel && typeof pmSel.value === 'string'){
+return normPushGrpRaw(pmSel.value);
+}
+}catch(e){}
+const rawStored = String(rawGetPush('elec_app_current_group')|| '').trim();
+if(/^(all|admin|__all__|__admin_all__)$/i.test(rawStored))return '';
+const normStored = normPushGrpRaw(rawStored);
+if(normStored)return normStored;
+const fnGrp = typeof window.getCurrentUserGroup === 'function'?window.getCurrentUserGroup():'';
+return normPushGrpRaw(fnGrp);
 }
 function getExplicitActiveBranch(){
 if(isAdminAllBranchesMode())return '';
@@ -616,9 +640,19 @@ return postToGas(payload,targetGrp,nextNodeUrl,authOverride,false,false);
 }
 }
 if(!useUnloadBeacon && payload?.action !== 'pmPushUnregister'){
-ingestBackendPushHealth(data);
+ingestBackendPushHealth(data,apiUrl);
 }
 return{data,apiUrl};
+}
+async function postPushWithMasterRelayFallback(payload,targetGroupOverride = '',explicitUrlOverride = '',allowWrongNodeRetry = true){
+const first = await postToGas(payload,targetGroupOverride,explicitUrlOverride,null,false,allowWrongNodeRetry);
+if(!isBackendResponseOk(first.data)&& first.data?.serviceAccountValid === false && !payload?.localNodeOnly){
+const masterRelayUrl = getDistinctMasterMirrorApiUrl(first.apiUrl || explicitUrlOverride);
+if(masterRelayUrl){
+return postToGas(payload,targetGroupOverride,masterRelayUrl,null,false,false);
+}
+}
+return first;
 }
 function parseExplicitTzIsoMs(str){
 const s = String(str || '').trim();
@@ -2227,7 +2261,7 @@ if(wantAllBranches){
 testPayload.allBranches = true;
 testPayload.localNodeOnly = true;
 }
-const{data:testRes}= await postToGas(testPayload,wantAllBranches?'':grp,boundApiUrl,null,false,!wantAllBranches);
+const{data:testRes}= await postPushWithMasterRelayFallback(testPayload,wantAllBranches?'':grp,boundApiUrl,!wantAllBranches);
 if(isBackendResponseOk(testRes)){
 const cronHealthy = Boolean(
 testRes?.cronActiveOrRelayed === true ||
@@ -2280,24 +2314,49 @@ return null;
 }
 const cleanDelay = Math.max(0,Math.min(12,Math.round(Number(delaySec)|| 10)));
 const wantAllBranches = isAdminAllBranchesMode();
-const grp = getUserGroupForTokenBinding();
-const boundApiUrl = String(rawGetPush(PUSH_TOKEN_API_KEY)||(wantAllBranches?(getCloudUrlForGroup('')|| getCloudUrlForGroup(grp)):getCloudUrlForGroup(grp))|| '').trim();
+const adminTargetBranch = getAdminSelectedTargetBranchForTest();
+const isAdminSpecificBranchTest = Boolean(wantAllBranches && adminTargetBranch);
+const grp = isAdminSpecificBranchTest?adminTargetBranch:getUserGroupForTokenBinding();
+const masterOrBoundUrl = String(rawGetPush(PUSH_TOKEN_API_KEY)||(getCloudUrlForGroup('')|| getCloudUrlForGroup(grp))|| '').trim();
+const boundApiUrl = isAdminSpecificBranchTest
+?String(getCloudUrlForGroup(adminTargetBranch)|| masterOrBoundUrl).trim()
+:String(rawGetPush(PUSH_TOKEN_API_KEY)||(wantAllBranches?(getCloudUrlForGroup('')|| getCloudUrlForGroup(grp)):getCloudUrlForGroup(grp))|| '').trim();
 const pageFile = getCurrentPmPageTargetUrl();
 isTestingDelayedPush = true;
 updatePushBtnUI();
 try{
 if(wantAllBranches){
 safeLocalSet(PUSH_TOKEN_ALL_BRANCHES_KEY,'true');
-await syncAdminExtraWorkerRegistrations(savedToken,boundApiUrl,pageFile).catch(()=>{});
+await syncAdminExtraWorkerRegistrations(savedToken,masterOrBoundUrl || boundApiUrl,pageFile).catch(()=>{});
+if(isAdminSpecificBranchTest && boundApiUrl){
+const isDistinctWorker = Boolean(masterOrBoundUrl && areDifferentGasDeployments(boundApiUrl,masterOrBoundUrl));
+const ensureBranchRegPayload ={
+action:'pmPushRegister',
+token:savedToken,
+group:adminTargetBranch,
+allBranches:true,
+pageUrl:pageFile
+};
+if(isDistinctWorker)ensureBranchRegPayload.localNodeOnly = true;
+await postToGas(
+ensureBranchRegPayload,
+adminTargetBranch,
+boundApiUrl,
+null,
+false,
+!isDistinctWorker
+).catch(()=>{});
+}
 }else{
 await mirrorBranchTokenOnMasterQuietly(savedToken,grp,boundApiUrl,pageFile);
 }
 await syncStrippedScheduleToBackend(true,true).catch(()=>{});
 if(cleanDelay > 0){
 const isMobileUa = /Android|iPhone|iPad|iPod|Mobile/i.test(String(navigator?.userAgent || ''));
+const scopeHint = isAdminSpecificBranchTest?` (สาขา ${adminTargetBranch})`:'';
 notifyMsg(isMobileUa
-?`⏳ ระบบจะยิงแจ้งเตือนจริงในอีก ${cleanDelay} วินาที — กดปุ่มโฮมหรือปัดปิดแอปตอนนี้เลยครับ!`
-:`⏳ ระบบจะยิงแจ้งเตือนจริงในอีก ${cleanDelay} วินาที — ปิดเฉพาะแท็บเว็บแอปหรือพับจอลงได้เลย (บนคอมอย่าปิดโปรแกรมเบราว์เซอร์ทั้งหมด เว้นแต่เปิดโหมดรันเบื้องหลังของ Chrome ไว้)`);
+?`⏳ ระบบจะยิงแจ้งเตือนจริง${scopeHint}ในอีก ${cleanDelay} วินาที — กดปุ่มโฮมหรือปัดปิดแอปตอนนี้เลยครับ!`
+:`⏳ ระบบจะยิงแจ้งเตือนจริง${scopeHint}ในอีก ${cleanDelay} วินาที — ปิดเฉพาะแท็บเว็บแอปหรือพับจอลงได้เลย (บนคอมอย่าปิดโปรแกรมเบราว์เซอร์ทั้งหมด เว้นแต่เปิดโหมดรันเบื้องหลังของ Chrome ไว้)`);
 }
 const testPayload ={
 action:'pmPushTest',
@@ -2306,24 +2365,25 @@ group:grp,
 pageUrl:pageFile,
 delaySec:cleanDelay
 };
-if(wantAllBranches){
+const useGlobalLocalTest = Boolean(wantAllBranches && !isAdminSpecificBranchTest);
+if(useGlobalLocalTest){
 testPayload.allBranches = true;
 testPayload.localNodeOnly = true;
 }
-const{data:testRes}= await postToGas(
+const{data:testRes}= await postPushWithMasterRelayFallback(
 testPayload,
-wantAllBranches?'':grp,
+useGlobalLocalTest?'':grp,
 boundApiUrl,
-null,
-false,
-!wantAllBranches
+!useGlobalLocalTest
 );
 if(isBackendResponseOk(testRes)){
 const cronHealthy = Boolean(testRes?.cronActiveOrRelayed === true || testRes?.cronTriggerReady === true);
 if(testRes?.cronTriggerReady === false && !cronHealthy){
-notifyMsg('⚠️ ยิงแจ้งเตือนทดสอบสำเร็จ แต่โหนดหลักยังไม่ได้ตั้งเวลาปลุกแผน PM ทุก 1 นาที — กรุณากด Run ฟังก์ชัน setupPmPushTrigger ใน Apps Script 1 ครั้ง');
+notifyMsg('⚠️ ยิงแจ้งเตือนทดสอบสำเร็จ แต่โหนดยังไม่ได้ตั้งเวลาปลุกแผน PM ทุก 1 นาที — กรุณากด Run ฟังก์ชัน setupPmPushTrigger ใน Apps Script 1 ครั้ง');
 }else{
-notifyMsg('✅ ยิงแจ้งเตือนทดสอบหลังบ้านเข้าเครื่องเรียบร้อยแล้ว!');
+notifyMsg(isAdminSpecificBranchTest
+?`✅ ยิงแจ้งเตือนทดสอบหลังบ้านสาขา ${adminTargetBranch} เข้าเครื่องเรียบร้อยแล้ว!`
+:'✅ ยิงแจ้งเตือนทดสอบหลังบ้านเข้าเครื่องเรียบร้อยแล้ว!');
 }
 }else{
 notifyMsg('❌ ทดสอบส่งแจ้งเตือนไม่สำเร็จ: ' + extractBackendError(testRes,'ตรวจสอบ PushAlerts.gs และ FIREBASE_SERVICE_ACCOUNT_JSON ใน Apps Script'));
