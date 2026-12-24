@@ -9760,6 +9760,7 @@ const MODAL_CLEARANCE_SELECTORS =[
 '#peaEnterpriseSecurityModal',
 '#peaOfflineMapPreCacheModal',
 '#monthlyResetArchiveModal',
+'#peaWorkTrackingOverlay',
 '#customAlertModal',
 '#customConfirmModal',
 '#customPromptModal'
@@ -10564,7 +10565,7 @@ guardStyleEl.textContent = `
             body:has(#loginScreen:not(.hidden)) #peaLiveVoiceDock,
             body:has(#techLoginScreen:not(.hidden)) #peaLiveVoiceDock,
             body:has(#peaBootSplash:not(.splash-hide)) #peaLiveVoiceDock,
-            body:has(#peaGasStudioModal:not(.hidden), #peaGasConfirmModal:not(.hidden), #peaDutyRosterModal:not(.hidden), #inspectModal:not(.hidden), #techMaterialSummaryModal:not(.hidden), #techMaterialCatalogModal:not(.hidden), #pmPlanFormModal:not(.hidden), #peaUniversalGpsPickerModal:not(.hidden), #peaPinMainlineFuseModal:not(.hidden), #peaSystemManageDrawer:not(.hidden), #pmFormMiniMapWrap.fixed) #peaLiveVoiceDock:not([data-pea-voice-session-active="1"]) {
+            body:has(#peaWorkTrackingOverlay:not(.hidden), #peaGasStudioModal:not(.hidden), #peaGasConfirmModal:not(.hidden), #peaDutyRosterModal:not(.hidden), #inspectModal:not(.hidden), #techMaterialSummaryModal:not(.hidden), #techMaterialCatalogModal:not(.hidden), #pmPlanFormModal:not(.hidden), #peaUniversalGpsPickerModal:not(.hidden), #peaPinMainlineFuseModal:not(.hidden), #peaSystemManageDrawer:not(.hidden), #pmFormMiniMapWrap.fixed) #peaLiveVoiceDock:not([data-pea-voice-session-active="1"]) {
                 display: none !important;
             }
             #peaVoiceChatCartoonBox {

@@ -1,4 +1,4 @@
-const CACHE_NAME = 'pea-smart-tools-v340';
+const CACHE_NAME = 'pea-smart-tools-v341';
 const TILE_CACHE_NAME = 'pea-map-tiles-v2';
 const FONT_CACHE_NAME = 'pea-fonts-v1';
 const MAX_TILE_CACHE_ENTRIES = 3000;
@@ -45,6 +45,7 @@ const DEFERRED_FIELD_ASSETS =[
 './duty-roster.js',
 './incident-report.js',
 './damage-consent.js',
+'./work-tracking.js',
 './scada-phase-filter.js',
 './scada-grid-ops-core.js',
 './scada-engine.js',
@@ -291,7 +292,7 @@ const isTxLoadHtml = /(?:\/tx-load-form(?:\.html)?$|^\.\/tx-load-form\.html$)/i.
 if(isMainHtml || isOutageHtml || isMeterHtml || isTxLoadHtml){
 try{
 const text = new TextDecoder('utf-8').decode(buf);
-if(isMainHtml && !/(?:pea-config|pea-idb-store|shared-core|pea-field-suite|node-balancer|main-app|duty-roster|incident-report|damage-consent|tech-jobs|scada-phase-filter|scada-grid-ops-core|scada-engine|scada-fault-locator|scada-tie-advisor|scada-safety-guard|scada-kyt-guard|scada-ops-suite|pm-calendar|pea-lazy-modules|pea-live-voice-loader|pea-live-voice|pea-group-call)\.js/i.test(text)){
+if(isMainHtml && !/(?:pea-config|pea-idb-store|shared-core|pea-field-suite|node-balancer|main-app|duty-roster|incident-report|damage-consent|work-tracking|tech-jobs|scada-phase-filter|scada-grid-ops-core|scada-engine|scada-fault-locator|scada-tie-advisor|scada-safety-guard|scada-kyt-guard|scada-ops-suite|pm-calendar|pea-lazy-modules|pea-live-voice-loader|pea-live-voice|pea-group-call)\.js/i.test(text)){
 return false;
 }
 if(isOutageHtml && !text.includes('outageRadarMap'))return false;

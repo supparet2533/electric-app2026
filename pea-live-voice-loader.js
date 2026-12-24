@@ -31,7 +31,7 @@ return false;
 return false;
 }
 if(shouldSuppressNestedVoiceDock())return;
-const FULL_VOICE_SCRIPT_URL = 'pea-live-voice.js?v=340';
+const FULL_VOICE_SCRIPT_URL = 'pea-live-voice.js?v=341';
 const VOICE_DOCK_POS_STORAGE_KEY = 'elec_pea_voice_dock_pos_v1';
 let fullModuleLoadPromise = null;
 let isFullModuleLoaded = false;
@@ -50,7 +50,7 @@ const STUB_MODAL_CLEARANCE_SELECTORS =[
 '#peaKytModal','#peaDutyRosterModal','#peaGasStudioModal','#peaGasConfirmModal',
 '#peaScadaEngAuditModal','#peaLinePatrolModal','#peaShiftHandoverModal',
 '#peaEnterpriseSecurityModal','#peaOfflineMapPreCacheModal','#monthlyResetArchiveModal',
-'#customAlertModal','#customConfirmModal','#customPromptModal'
+'#peaWorkTrackingOverlay','#customAlertModal','#customConfirmModal','#customPromptModal'
 ];
 window.__peaVoiceLazyState ={
 loaded:false,
@@ -450,7 +450,7 @@ st.textContent = `
                 body:has(#loginScreen:not(.hidden)) #peaLiveVoiceDock,
                 body:has(#techLoginScreen:not(.hidden)) #peaLiveVoiceDock,
                 body:has(#peaBootSplash:not(.splash-hide)) #peaLiveVoiceDock,
-                body:has(#peaGasStudioModal:not(.hidden), #peaGasConfirmModal:not(.hidden), #peaDutyRosterModal:not(.hidden), #inspectModal:not(.hidden), #techMaterialSummaryModal:not(.hidden), #techMaterialCatalogModal:not(.hidden), #pmPlanFormModal:not(.hidden), #peaUniversalGpsPickerModal:not(.hidden), #peaPinMainlineFuseModal:not(.hidden), #peaSystemManageDrawer:not(.hidden), #pmFormMiniMapWrap.fixed) #peaLiveVoiceDock:not([data-pea-voice-session-active="1"]) {
+                body:has(#peaWorkTrackingOverlay:not(.hidden), #peaGasStudioModal:not(.hidden), #peaGasConfirmModal:not(.hidden), #peaDutyRosterModal:not(.hidden), #inspectModal:not(.hidden), #techMaterialSummaryModal:not(.hidden), #techMaterialCatalogModal:not(.hidden), #pmPlanFormModal:not(.hidden), #peaUniversalGpsPickerModal:not(.hidden), #peaPinMainlineFuseModal:not(.hidden), #peaSystemManageDrawer:not(.hidden), #pmFormMiniMapWrap.fixed) #peaLiveVoiceDock:not([data-pea-voice-session-active="1"]) {
                     display: none !important;
                 }
             `;

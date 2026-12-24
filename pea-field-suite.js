@@ -7,7 +7,7 @@
 })(typeof globalThis !== 'undefined' ? globalThis : this, function (root) {
   'use strict';
 
-  const SUITE_VERSION = 'v340';
+  const SUITE_VERSION = 'v341';
   const WATERMARK_PREF_KEY = 'elec_photo_gps_watermark_enabled_v1';
   const OFFLINE_PHOTO_QUEUE_KEY = 'elec_offline_photo_upload_queue_v1';
   const GPS_BATTERY_SAVER_PREF_KEY = 'elec_tech_gps_battery_saver_v1';

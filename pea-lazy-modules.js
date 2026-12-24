@@ -2,10 +2,10 @@
 'use strict';
 const pathLower = String(window.location?.pathname || '').toLowerCase();
 if(/(?:outage-map|meter-form|tx-load-form)\.html$/i.test(pathLower))return;
-const ASSET_VER = 'v=340';
+const ASSET_VER = 'v=341';
 const PM_CALENDAR_SCRIPT_URL = `pm-calendar.js?${ASSET_VER}`;
 const GROUP_CALL_SCRIPT_URL = `pea-group-call.js?${ASSET_VER}`;
-const APPS_SCRIPT_STUDIO_URL = 'apps-script-sync.js?v=340';
+const APPS_SCRIPT_STUDIO_URL = 'apps-script-sync.js?v=341';
 const DUTY_ROSTER_SCRIPT_URL = `duty-roster.js?${ASSET_VER}`;
 const NODE_BALANCER_SCRIPT_URL = `node-balancer.js?${ASSET_VER}`;
 const SCADA_PHASE_FILTER_URL = `scada-phase-filter.js?${ASSET_VER}`;
@@ -16,10 +16,11 @@ const SCADA_TIE_ADVISOR_URL = `scada-tie-advisor.js?${ASSET_VER}`;
 const SCADA_SAFETY_GUARD_URL = `scada-safety-guard.js?${ASSET_VER}`;
 const SCADA_KYT_GUARD_URL = `scada-kyt-guard.js?${ASSET_VER}`;
 const SCADA_OPS_SUITE_URL = `scada-ops-suite.js?${ASSET_VER}`;
-const INCIDENT_REPORT_SCRIPT_URL = 'incident-report.js?v=340';
-const DAMAGE_CONSENT_SCRIPT_URL = 'damage-consent.js?v=340';
-const FIELD_SUITE_SCRIPT_URL = 'pea-field-suite.js?v=340';
-const CARTOON_SCENE_SCRIPT_URL = 'pea-ai-cartoon-scene.js?v=340';
+const INCIDENT_REPORT_SCRIPT_URL = 'incident-report.js?v=341';
+const DAMAGE_CONSENT_SCRIPT_URL = 'damage-consent.js?v=341';
+const WORK_TRACKING_SCRIPT_URL = 'work-tracking.js?v=341';
+const FIELD_SUITE_SCRIPT_URL = 'pea-field-suite.js?v=341';
+const CARTOON_SCENE_SCRIPT_URL = 'pea-ai-cartoon-scene.js?v=341';
 const PENDING_OPEN_PM_SESSION_KEY = 'elec_pm_pending_open_after_login_v1';
 const AUTO_ONLINE_GC_SESSION_KEY = 'pea_group_call_auto_online_v1';
 const LEGACY_AUTO_ONLINE_GC_SESSION_KEY = 'elec_pea_gc_auto_online_v1';
@@ -38,6 +39,8 @@ let incidentReportLoadPromise = null;
 let isIncidentReportLoaded = Boolean(window.PeaIncidentReport && !window.PeaIncidentReport.__isPeaIrLazyStub);
 let damageConsentLoadPromise = null;
 let isDamageConsentLoaded = Boolean(window.PeaDamageConsent && !window.PeaDamageConsent.__isPeaDcLazyStub);
+let workTrackingLoadPromise = null;
+let isWorkTrackingLoaded = Boolean(window.PeaWorkTracking && !window.PeaWorkTracking.__isPeaWtLazyStub);
 let fieldSuiteLoadPromise = null;
 let isFieldSuiteLoaded = Boolean(window.PeaFieldSuite);
 let cartoonSceneLoadPromise = null;
@@ -483,6 +486,41 @@ return true;
 });
 return damageConsentLoadPromise;
 }
+function ensureWorkTrackingLoaded(showLoadingHint = true){
+if(isWorkTrackingLoaded ||(window.PeaWorkTracking && !window.PeaWorkTracking.__isPeaWtLazyStub)){
+isWorkTrackingLoaded = true;
+if(window.__peaLazyModulesState){
+window.__peaLazyModulesState.workTrackingLoaded = true;
+window.__peaLazyModulesState.workTrackingLoading = false;
+}
+return Promise.resolve(true);
+}
+if(workTrackingLoadPromise)return workTrackingLoadPromise;
+if(window.__peaLazyModulesState){
+window.__peaLazyModulesState.workTrackingLoading = true;
+}
+if(showLoadingHint){
+notifyToast('⏳ กำลังเปิดระบบติดตามงานไฟฟ้า...');
+}
+workTrackingLoadPromise = loadScriptUrlOnce(WORK_TRACKING_SCRIPT_URL).then((ok)=>{
+if(window.__peaLazyModulesState){
+window.__peaLazyModulesState.workTrackingLoading = false;
+}
+if(!ok){
+workTrackingLoadPromise = null;
+if(showLoadingHint){
+notifyToast('⚠️ โหลดระบบติดตามงานไฟฟ้าไม่สำเร็จ กรุณาตรวจสอบอินเทอร์เน็ตแล้วลองใหม่');
+}
+return false;
+}
+isWorkTrackingLoaded = true;
+if(window.__peaLazyModulesState){
+window.__peaLazyModulesState.workTrackingLoaded = true;
+}
+return true;
+});
+return workTrackingLoadPromise;
+}
 function ensureNodeBalancerLoaded(showLoadingHint = false){
 if(isNodeBalancerLoaded ||(window.PeaNodeBalancer && !window.PeaNodeBalancer.__isPeaNbLazyStub)){
 isNodeBalancerLoaded = true;
@@ -666,6 +704,9 @@ incidentReportScriptUrl:INCIDENT_REPORT_SCRIPT_URL,
 damageConsentLoaded:isDamageConsentLoaded,
 damageConsentLoading:false,
 damageConsentScriptUrl:DAMAGE_CONSENT_SCRIPT_URL,
+workTrackingLoaded:isWorkTrackingLoaded,
+workTrackingLoading:false,
+workTrackingScriptUrl:WORK_TRACKING_SCRIPT_URL,
 fieldSuiteLoaded:isFieldSuiteLoaded,
 fieldSuiteLoading:false,
 fieldSuiteScriptUrl:FIELD_SUITE_SCRIPT_URL,
@@ -688,6 +729,7 @@ ensureAppsScriptStudioLoaded,
 ensureDutyRosterLoaded,
 ensureIncidentReportLoaded,
 ensureDamageConsentLoaded,
+ensureWorkTrackingLoaded,
 ensureFieldSuiteLoaded,
 ensureCartoonSceneIdleLoaded,
 ensureNodeBalancerLoaded,
@@ -704,6 +746,7 @@ window.ensureAppsScriptStudioLoaded = ensureAppsScriptStudioLoaded;
 window.ensureDutyRosterLoaded = ensureDutyRosterLoaded;
 window.ensureIncidentReportLoaded = ensureIncidentReportLoaded;
 window.ensureDamageConsentLoaded = ensureDamageConsentLoaded;
+window.ensureWorkTrackingLoaded = ensureWorkTrackingLoaded;
 window.ensureFieldSuiteLoaded = ensureFieldSuiteLoaded;
 window.ensureCartoonSceneIdleLoaded = ensureCartoonSceneIdleLoaded;
 window.ensureNodeBalancerLoaded = ensureNodeBalancerLoaded;
@@ -1150,8 +1193,100 @@ removeWorker:makeNbActionStub('removeWorker',true),
 setAutoAssign:makeNbActionStub('setAutoAssign',false)
 };
 }
+function estimateBranchActiveWorkTrackingCount(){
+try{
+const normFn =(g)=>{
+if(window.PeaCore && typeof window.PeaCore.normalizePeaGroupName === 'function'){
+return window.PeaCore.normalizePeaGroupName(g)|| '';
+}
+if(window.PEA_SMART_GRID_CONFIG && typeof window.PEA_SMART_GRID_CONFIG.normalizeBranchName === 'function'){
+return window.PEA_SMART_GRID_CONFIG.normalizeBranchName(g)|| '';
+}
+return String(g || '').trim();
+};
+const activeGrp = normFn(window.PeaCore?.getCurrentUserGroup?.()|| rawGet('elec_app_current_group')|| rawGet('elec_last_logged_group_name')|| '')|| 'กฟส.บึง';
+const finalByType ={
+load:'ส่งผลแผนกบริการแล้ว/เสร็จสิ้น',
+voltage:'แล้วเสร็จ',
+pole:'แล้วเสร็จ',
+splice:'เชื่อมสายแล้ว/เสร็จสิ้น'
+};
+const byId = new Map();
+const ingestArr =(arr)=>{
+if(!Array.isArray(arr))return;
+arr.forEach((r)=>{
+if(!r || typeof r !== 'object' || !r.id)return;
+const prev = byId.get(r.id);
+const nextMs = Number(r.updatedAtMs)|| Date.parse(r.updatedAt || r.createdAt || '')|| 0;
+const prevMs = prev?(Number(prev.updatedAtMs)|| Date.parse(prev.updatedAt || prev.createdAt || '')|| 0):-1;
+if(!prev || nextMs >= prevMs)byId.set(r.id,r);
+});
+};
+try{ingestArr(JSON.parse(rawGet('elec_work_tracking_jobs_meta_v1')|| '[]'));}catch(e){}
+try{
+const tMap = JSON.parse(rawGet('elec_tech_locations_map')|| '{}');
+const shard = tMap && tMap['__SYSTEM_WORK_TRACKING__' + activeGrp];
+if(shard && Array.isArray(shard.records))ingestArr(shard.records);
+}catch(e){}
+let cnt = 0;
+byId.forEach((rec)=>{
+if(rec._deleted)return;
+const recGrp = normFn(rec.ownerGroup || '')|| 'กฟส.บึง';
+if(recGrp !== activeGrp)return;
+const fin = finalByType[rec.type]|| 'แล้วเสร็จ';
+if(String(rec.status || '').trim()!== fin)cnt++;
+});
+return cnt;
+}catch(e){
+return 0;
+}
+}
+function syncPreloadWorkTrackingBadges(){
+if(isWorkTrackingLoaded && window.PeaWorkTracking && typeof window.PeaWorkTracking.updateEntryBadgesInHostPages === 'function'){
+try{window.PeaWorkTracking.updateEntryBadgesInHostPages();}catch(e){}
+return;
+}
+const cnt = estimateBranchActiveWorkTrackingCount();
+['wtMainActiveCountBadge','wtMainHeaderCountBadge','wtTechActiveCountBadge','wtTechTabCountBadge','wtTechTabPhCountBadge'].forEach((id)=>{
+const el = document.getElementById(id);
+if(!el)return;
+el.textContent = String(cnt);
+el.classList.toggle('hidden',!(cnt > 0));
+});
+}
+if(typeof window.openWorkTrackingWorkspace !== 'function'){
+const wtOpenStub = function(...args){
+return ensureWorkTrackingLoaded(true).then((ok)=>{
+if(!ok)return false;
+const realFn = window.openWorkTrackingWorkspace;
+if(typeof realFn === 'function' && !realFn.__isPeaWtLazyStub){
+return realFn.apply(window,args);
+}
+if(window.PeaWorkTracking && !window.PeaWorkTracking.__isPeaWtLazyStub && typeof window.PeaWorkTracking.openWorkspace === 'function'){
+return window.PeaWorkTracking.openWorkspace(...args);
+}
+return false;
+});
+};
+wtOpenStub.__isPeaWtLazyStub = true;
+window.openWorkTrackingWorkspace = wtOpenStub;
+}
+if(typeof window.closeWorkTrackingWorkspace !== 'function'){
+const wtCloseStub = function(){return undefined;};
+wtCloseStub.__isPeaWtLazyStub = true;
+window.closeWorkTrackingWorkspace = wtCloseStub;
+}
+if(!window.PeaWorkTracking){
+window.PeaWorkTracking ={
+__isPeaWtLazyStub:true,
+openWorkspace:(...args)=> window.openWorkTrackingWorkspace(...args),
+closeWorkspace:()=> window.closeWorkTrackingWorkspace(),
+updateEntryBadgesInHostPages:syncPreloadWorkTrackingBadges
+};
+}
 function injectInstantPlaceholderButtons(){
 syncPlaceholderAdminGasBtn();
+syncPreloadWorkTrackingBadges();
 let scadaTouched = false;
 if(!isGcLoaded){
 const defaultBtnClass = 'bg-sky-600/95 hover:bg-sky-500 text-white px-2.5 py-1.5 rounded-xl text-xs font-bold transition shadow-sm flex items-center gap-1 border border-sky-300/45 whitespace-nowrap shrink-0';
@@ -1396,11 +1531,13 @@ estPinCount = adminAll
 }catch(e){}
 const phBar = document.createElement('div');
 phBar.id = 'mainViewSwitcherPlaceholder';
-phBar.className = 'grid grid-cols-3 gap-1.5 sm:gap-2 p-2 sm:p-2.5 bg-slate-100 border-b border-slate-200';
+phBar.className = 'grid grid-cols-2 sm:grid-cols-4 gap-1.5 sm:gap-2 p-2 sm:p-2.5 bg-slate-100 border-b border-slate-200';
+const estWtCnt = estimateBranchActiveWorkTrackingCount();
 phBar.innerHTML =
 `<button type="button" id="mainTabBtnPh-jobs" onclick="switchTechMainTab('jobs')" class="${activeTechMainTabName === 'jobs'?techTabActiveCls:techTabIdleCls}"><span>📋 รายการใบงานซ่อม</span></button>` +
 `<button type="button" id="mainTabBtnPh-map" onclick="switchTechMainTab('map')" class="${activeTechMainTabName === 'map'?techTabActiveCls:techTabIdleCls}"><span>⚡ แผนที่ อุปกรณ์ ไฟฟ้า</span><span class="bg-teal-700 text-white text-[10px] px-2 py-0.5 rounded-full font-extrabold shadow-sm shrink-0">${estPinCount}</span></button>` +
-`<button type="button" id="mainTabBtnPh-consent" onclick="switchTechMainTab('consent')" title="หนังสือยินยอมชดใช้ค่าเสียหาย" class="${activeTechMainTabName === 'consent'?techTabActiveCls:techTabIdleCls}"><span>📝 หนังสือยินยอมชดใช้</span></button>`;
+`<button type="button" id="mainTabBtnPh-consent" onclick="switchTechMainTab('consent')" title="หนังสือยินยอมชดใช้ค่าเสียหาย" class="${activeTechMainTabName === 'consent'?techTabActiveCls:techTabIdleCls}"><span>📝 หนังสือยินยอมชดใช้</span></button>` +
+`<button type="button" id="mainTabBtnPh-worktracking" onclick="openWorkTrackingWorkspace()" title="ระบบติดตามงานไฟฟ้า (ภายในกลุ่ม กฟส.)" class="py-2.5 px-1.5 sm:px-3 rounded-xl text-[11px] sm:text-xs leading-snug text-center font-extrabold transition-all flex items-center justify-center gap-1 sm:gap-1.5 bg-gradient-to-r from-indigo-950 via-indigo-900 to-purple-950 text-amber-200 border-2 border-amber-400 shadow-sm hover:brightness-110"><span>⚡ ระบบติดตามงานไฟฟ้า</span><span id="wtTechTabPhCountBadge" class="${estWtCnt > 0?'':'hidden '}bg-amber-400 text-slate-950 text-[10px] px-1.5 py-0.5 rounded-full font-extrabold shadow-sm shrink-0">${estWtCnt}</span></button>`;
 techApp.insertBefore(phBar,headerEl.nextSibling);
 }
 }
@@ -1417,7 +1554,7 @@ el.classList.remove('hidden');
 });
 }
 if(!document.getElementById('mainTabBtn-consent')){
-realSwitcher.className = 'grid grid-cols-3 gap-1.5 sm:gap-2 p-2 sm:p-2.5 bg-slate-100 border-b border-slate-200';
+realSwitcher.className = 'grid grid-cols-2 sm:grid-cols-4 gap-1.5 sm:gap-2 p-2 sm:p-2.5 bg-slate-100 border-b border-slate-200';
 const cBtn = document.createElement('button');
 cBtn.type = 'button';
 cBtn.id = 'mainTabBtn-consent';
@@ -1427,6 +1564,18 @@ cBtn.innerHTML = '<span>📝 หนังสือยินยอมชดใช
 cBtn.onclick =()=> window.switchTechMainTab('consent');
 realSwitcher.appendChild(cBtn);
 applyUnifiedTechSwitcherStyles(activeTechMainTabName);
+}
+if(!document.getElementById('mainTabBtn-worktracking')){
+realSwitcher.className = 'grid grid-cols-2 sm:grid-cols-4 gap-1.5 sm:gap-2 p-2 sm:p-2.5 bg-slate-100 border-b border-slate-200';
+const estWtReal = estimateBranchActiveWorkTrackingCount();
+const wtBtn = document.createElement('button');
+wtBtn.type = 'button';
+wtBtn.id = 'mainTabBtn-worktracking';
+wtBtn.title = 'ระบบติดตามงานไฟฟ้า (ภายในกลุ่ม กฟส.)';
+wtBtn.className = 'py-2.5 px-1.5 sm:px-3 rounded-xl text-[11px] sm:text-xs leading-snug text-center font-extrabold transition-all flex items-center justify-center gap-1 sm:gap-1.5 bg-gradient-to-r from-indigo-950 via-indigo-900 to-purple-950 text-amber-200 border-2 border-amber-400 shadow-sm hover:brightness-110';
+wtBtn.innerHTML = `<span>⚡ ระบบติดตามงานไฟฟ้า</span><span id="wtTechTabCountBadge" class="${estWtReal > 0?'':'hidden '}bg-amber-400 text-slate-950 text-[10px] px-1.5 py-0.5 rounded-full font-extrabold shadow-sm shrink-0">${estWtReal}</span>`;
+wtBtn.onclick =()=> window.openWorkTrackingWorkspace();
+realSwitcher.appendChild(wtBtn);
 }
 if(typeof window.switchTechMainTab === 'function' && !window.switchTechMainTab.__isPeaScadaCoreStub && !window.switchTechMainTab.__peaDcTechWrapped){
 const origSwitchTechTab = window.switchTechMainTab;
