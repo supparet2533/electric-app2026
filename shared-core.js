@@ -5028,6 +5028,8 @@ let wasServerBusy = false;
 let wasNodeAuthRequired = false;
 let wasEndpointUnreachable = false;
 let lastServerErrorData = null;
+let fallbackWorkerDeniedData = null;
+let fallbackWorkerDeniedCand = null;
 for(let cIdx = 0;cIdx < candidates.length;cIdx++){
 const cand = candidates[cIdx];
 let retrySameNode = false;
@@ -5059,8 +5061,12 @@ if(parsed?.busy === true || parsed?.code === 'SERVER_BUSY'){
 wasServerBusy = true;
 data = parsed;
 retrySameNode = attempt === 0 && cIdx === candidates.length - 1;
-}else if(parsed?.status === 'error' && !parsed?.rateLimited && typeof parsed?.authenticated !== 'boolean'){
+}else if(parsed?.status === 'error' && !parsed?.rateLimited && (typeof parsed?.authenticated !== 'boolean' || parsed?.usersDbMissing === true || parsed?.nodeConfigError === true)){
 lastServerErrorData = parsed;
+break;
+}else if(!cand.isMasterCandidate && parsed?.authenticated === false && !parsed?.rateLimited && candidates.slice(cIdx + 1).some(c => c.isMasterCandidate)){
+fallbackWorkerDeniedData = parsed;
+fallbackWorkerDeniedCand = cand;
 break;
 }else{
 if(cand.isMasterCandidate)clearMasterTemporarilyDead(cand.url);
@@ -5068,6 +5074,8 @@ wasServerBusy = false;
 wasNodeAuthRequired = false;
 wasEndpointUnreachable = false;
 lastServerErrorData = null;
+fallbackWorkerDeniedData = null;
+fallbackWorkerDeniedCand = null;
 data = parsed;
 winningCandidate = cand;
 break;
@@ -5094,11 +5102,16 @@ break;
 }
 if(winningCandidate || navigator.onLine === false)break;
 }
+if(!winningCandidate && fallbackWorkerDeniedData && fallbackWorkerDeniedCand && !lastServerErrorData){
+data = fallbackWorkerDeniedData;
+winningCandidate = fallbackWorkerDeniedCand;
+}
 if(!data || !winningCandidate){
 if(lastServerErrorData && navigator.onLine !== false){
 return{
 status:'error',
 serverError:true,
+usersDbMissing:Boolean(lastServerErrorData.usersDbMissing),
 busy:false,
 endpointBlocked:false,
 authenticated:false,
@@ -5136,10 +5149,11 @@ const candidatesForMatch = rawIncomingUsers?rawIncomingUsers.map(parseAccountRec
 authedUser = await matchAccountLocally(normU,pwd,candidatesForMatch);
 }
 if(!authedUser){
-if(data?.status === 'error' && !data?.rateLimited){
+if((data?.status === 'error' || data?.usersDbMissing === true || data?.nodeConfigError === true)&& !data?.rateLimited){
 return{
 status:'error',
 serverError:true,
+usersDbMissing:Boolean(data?.usersDbMissing),
 authenticated:false,
 rateLimited:false,
 waitSec:0,
