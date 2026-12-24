@@ -1097,6 +1097,7 @@ loginMo.observe(techLoginEl,{attributes:true,attributeFilter:['class','style']})
 const BUFFERABLE_POST_ACTIONS = new Set([
 'patchDelta','saveTxLoad','deleteTxLoad','saveMeterState','saveUsers','saveGroupNodes'
 ]);
+const ADMIN_ONLY_QUEUE_ACTIONS = new Set(['saveUsers','saveGroupNodes','runDriveBackupNow','setupWeeklyBackup']);
 let isFlushingOfflineQueue = false;
 const baseFetch = typeof window.fetch === 'function'?window.fetch.bind(window):null;
 function readOfflineQueue(){
@@ -1113,7 +1114,18 @@ localStorage.setItem(OFFLINE_QUEUE_STORAGE_KEY,JSON.stringify(capped));
 updatePendingSyncBadgesUI();
 }
 function countAllPendingSyncItems(){
-let count = readOfflineQueue().length;
+const curRole = String(rawGet('elec_app_current_role')|| 'user').split('::')[0].trim();
+const queue = readOfflineQueue();
+let count = 0;
+for(let i = 0;i < queue.length;i++){
+const it = queue[i];
+let act = String(it?.action || '').trim();
+if(!act && typeof it?.body === 'string'){
+try{act = String(JSON.parse(it.body)?.action || '').trim();}catch(_e){}
+}
+if(ADMIN_ONLY_QUEUE_ACTIONS.has(act)&& curRole !== 'admin')continue;
+count++;
+}
 try{
 for(let i = 0;i < localStorage.length;i++){
 const k = localStorage.key(i)|| '';
@@ -1139,7 +1151,7 @@ filtered.push({
 id:'oq_' + Date.now()+ '_' + Math.random().toString(36).slice(2,6),
 dedupeKey,
 action,
-url:urlStr,
+url:stripStaleUrlAuthQueryParams(urlStr),
 body:bodyStr,
 queuedAt:Date.now()
 });
@@ -1182,6 +1194,17 @@ badge.title = 'ขณะนี้ออฟไลน์ ข้อมูลที�
 badge.classList.add('hidden');
 badge.classList.remove('flex');
 }
+}
+function stripStaleUrlAuthQueryParams(rawUrlStr){
+const raw = String(rawUrlStr || '').trim();
+if(!raw || !raw.includes('?'))return raw;
+const qIdx = raw.indexOf('?');
+const base = raw.slice(0,qIdx);
+const query = raw.slice(qIdx + 1).split('&').filter(part =>{
+const key =(part.split('=')[0]|| '').trim();
+return key && !/^(?:authUser|authToken|sessionToken|adminUser|adminToken|role)$/i.test(key);
+});
+return query.length?`${base}?${query.join('&')}`:base;
 }
 function refreshOfflineBodyAuth(rawBodyStr){
 if(typeof rawBodyStr !== 'string' || !rawBodyStr)return rawBodyStr;
@@ -1262,6 +1285,10 @@ if(manualTrigger)notify('📡 ยังไม่มีสัญญาณอิ�
 updatePendingSyncBadgesUI();
 return{flushed:0,remaining:countAllPendingSyncItems()};
 }
+if(rawGet('elec_app_logged_in')!== 'true' || !String(rawGet('elec_app_session_token')|| '').trim()){
+updatePendingSyncBadgesUI();
+return{flushed:0,remaining:countAllPendingSyncItems()};
+}
 const queue = readOfflineQueue();
 if(!queue.length){
 if(typeof window.retryAllOfflineTechSyncNow === 'function' && manualTrigger){
@@ -1274,16 +1301,31 @@ isFlushingOfflineQueue = true;
 updatePendingSyncBadgesUI();
 const remaining =[];
 let flushed = 0;
+let skippedRoleDeferred = 0;
 let sawAuthFailure = false;
 let maxAttemptSeen = 0;
+const curRole = String(rawGet('elec_app_current_role')|| 'user').split('::')[0].trim();
 for(let idx = 0;idx < queue.length;idx++){
 const item = queue[idx];
+let itemAction = String(item.action || '').trim();
+if(!itemAction && typeof item.body === 'string'){
+try{itemAction = String(JSON.parse(item.body)?.action || '').trim();}catch(_e){}
+}
+if(ADMIN_ONLY_QUEUE_ACTIONS.has(itemAction)&& curRole !== 'admin'){
+skippedRoleDeferred++;
+remaining.push(item);
+continue;
+}
 if(idx > 0 && queue.length > 1){
 await new Promise((r)=> setTimeout(r,180 + Math.floor(Math.random()* 240)));
 }
 try{
 const refreshedBody = refreshOfflineBodyAuth(item.body);
-let targetUrl = item.url;
+let targetUrl = stripStaleUrlAuthQueryParams(item.url);
+if(ADMIN_ONLY_QUEUE_ACTIONS.has(itemAction)&& typeof window.getMasterCloudApiUrl === 'function'){
+const liveMaster = window.getMasterCloudApiUrl();
+if(liveMaster)targetUrl = stripStaleUrlAuthQueryParams(liveMaster);
+}
 let res = await baseFetch(targetUrl,{
 method:'POST',
 headers:{'Content-Type':'text/plain;charset=utf-8'},
@@ -1291,7 +1333,7 @@ body:refreshedBody
 });
 let check = await isGasResponseConfirmedSuccess(res);
 if(!check.ok && check.targetApiUrl && /^https:\/\/script\.google\.com\/macros\/s\//i.test(check.targetApiUrl)){
-targetUrl = check.targetApiUrl;
+targetUrl = stripStaleUrlAuthQueryParams(check.targetApiUrl);
 res = await baseFetch(targetUrl,{
 method:'POST',
 headers:{'Content-Type':'text/plain;charset=utf-8'},
@@ -1310,20 +1352,21 @@ remaining.push({...item,url:targetUrl,body:refreshedBody,attempts:nextAttempts})
 }catch(err){
 const nextAttempts =(Number(item.attempts)|| 0)+ 1;
 if(nextAttempts > maxAttemptSeen)maxAttemptSeen = nextAttempts;
-remaining.push({...item,attempts:nextAttempts});
+remaining.push({...item,url:stripStaleUrlAuthQueryParams(item.url),attempts:nextAttempts});
 }
 }
 isFlushingOfflineQueue = false;
 writeOfflineQueue(remaining);
-if(remaining.length > 0 && !sawAuthFailure){
+const actionableRemaining = remaining.length - skippedRoleDeferred;
+if(actionableRemaining > 0 && !sawAuthFailure){
 scheduleStormOfflineQueueRetry(maxAttemptSeen);
 }
 if(flushed > 0){
 notify(`✅ ซิงค์ข้อมูลออฟไลน์ขึ้นคลาวด์สำเร็จ ${flushed} รายการ`);
-}else if(manualTrigger && remaining.length > 0){
+}else if(manualTrigger && actionableRemaining > 0){
 notify(sawAuthFailure
 ?'🔑 เซสชันหมดอายุ กรุณาเข้าสู่ระบบใหม่เพื่อส่งข้อมูลที่ค้างซิงค์'
-:`⏳ โหมดรับมือพายุ: เก็บคิวไว้ ${remaining.length} รายการ และตั้งเวลาส่งซ้ำแบบสุ่มกระจายโหลดอัตโนมัติ`);
+:`⏳ โหมดรับมือพายุ: เก็บคิวไว้ ${actionableRemaining} รายการ และตั้งเวลาส่งซ้ำแบบสุ่มกระจายโหลดอัตโนมัติ`);
 }
 return{flushed,remaining:remaining.length};
 };

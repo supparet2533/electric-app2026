@@ -6,6 +6,8 @@ const CLOUD_USER_API_URL =
 (typeof window !== 'undefined' && window.PEA_FALLBACK_CLOUD_API_URL)||
 DEFAULT_PLACEHOLDER_GAS_URL;
 const LAST_WORKING_MASTER_URL_KEY = 'elec_last_working_master_api_url_v1';
+const CONFIRMED_LIVE_MASTER_URL_KEY = 'elec_confirmed_live_master_api_url_v1';
+const DEAD_MASTER_URL_SESSION_KEY = 'elec_dead_master_api_url_sess_v1';
 const SAVED_ADMIN_GAS_NODES_KEY = 'elec_admin_gas_nodes_v1';
 const ASSIGNED_WORKER_API_KEY = 'elec_assigned_worker_api_url';
 const GROUP_NODES_MAP_KEY = 'elec_group_nodes_route_map';
@@ -870,20 +872,62 @@ return lastWorkingMaster;
 }
 return configuredFallback || CLOUD_USER_API_URL;
 }
+function isMasterTemporarilyMarkedDead(urlStr){
+const clean = normalizeGasExecUrl(urlStr);
+if(!clean)return false;
+try{
+const raw = typeof sessionStorage !== 'undefined'?sessionStorage.getItem(DEAD_MASTER_URL_SESSION_KEY):null;
+if(!raw)return false;
+const parsed = JSON.parse(raw);
+if(parsed && parsed.url === clean &&(Date.now()- Number(parsed.ts || 0)< 120000))return true;
+}catch(_e){}
+return false;
+}
+function markMasterTemporarilyDead(urlStr){
+const clean = normalizeGasExecUrl(urlStr);
+if(!clean)return;
+try{
+if(typeof sessionStorage !== 'undefined'){
+sessionStorage.setItem(DEAD_MASTER_URL_SESSION_KEY,JSON.stringify({url:clean,ts:Date.now()}));
+}
+}catch(_e){}
+}
+function clearMasterTemporarilyDead(urlStr){
+const clean = normalizeGasExecUrl(urlStr);
+if(!clean)return;
+try{
+if(typeof sessionStorage !== 'undefined'){
+const raw = sessionStorage.getItem(DEAD_MASTER_URL_SESSION_KEY);
+if(raw){
+const parsed = JSON.parse(raw);
+if(!parsed || parsed.url === clean)sessionStorage.removeItem(DEAD_MASTER_URL_SESSION_KEY);
+}
+}
+}catch(_e){}
+}
 function rememberWorkingMasterCloudApiUrl(urlStr){
 const clean = normalizeGasExecUrl(urlStr);
-if(!clean || isPlaceholderDefaultGasUrl(clean))return;
+if(!clean)return;
 try{
+clearMasterTemporarilyDead(clean);
+const prevConfirmed = rawStorageGet(CONFIRMED_LIVE_MASTER_URL_KEY);
+rawStorageSet(CONFIRMED_LIVE_MASTER_URL_KEY,clean);
+if(!isPlaceholderDefaultGasUrl(clean)){
 rawStorageSet(LAST_WORKING_MASTER_URL_KEY,clean);
+}
 knownSessionGasUrls.add(clean);
+if(prevConfirmed !== clean && typeof refreshLoginApiBadgeIndicators === 'function'){
+refreshLoginApiBadgeIndicators();
+}
 }catch(_e){}
 }
 function setCustomMasterCloudApiUrl(urlOrEmpty){
 const raw = String(urlOrEmpty || '').trim();
 if(!raw){
-['elec_cloud_user_api_url','elec_master_cloud_api_url','elec_cloud_api_url','cloud_api_url_custom',LAST_WORKING_MASTER_URL_KEY].forEach(k =>{
+['elec_cloud_user_api_url','elec_master_cloud_api_url','elec_cloud_api_url','cloud_api_url_custom',LAST_WORKING_MASTER_URL_KEY,CONFIRMED_LIVE_MASTER_URL_KEY].forEach(k =>{
 try{nativeRemoveItem.call(localStorage,k);}catch(_e){}
 });
+try{if(typeof sessionStorage !== 'undefined')sessionStorage.removeItem(DEAD_MASTER_URL_SESSION_KEY);}catch(_e){}
 return{ok:true,cleared:true,activeUrl:getMasterCloudApiUrl()};
 }
 if(/\/dev(?:[?#]|$)/i.test(raw)){
@@ -915,7 +959,7 @@ seen.add(clean);
 out.push({url:clean,isMasterCandidate:Boolean(isMasterCandidate),source:String(source || '')});
 };
 const primaryMaster = getMasterCloudApiUrl();
-if(!isPlaceholderDefaultGasUrl(primaryMaster)){
+if(!isMasterTemporarilyMarkedDead(primaryMaster)){
 pushCandidate(primaryMaster,true,'master_primary');
 }
 pushCandidate(rawStorageGet(LAST_WORKING_MASTER_URL_KEY),true,'master_last_working');
@@ -4086,17 +4130,36 @@ return{user:recentLogoutAuthCache.user,token:recentLogoutAuthCache.token};
 }
 return{user:'',token:''};
 }
-function handleServerUnauthorizedIfNeeded(parsedJson,fallbackGroupOpt = ''){
+function extractUrlAuthParams(urlStr){
+const s = String(urlStr || '');
+const uMatch = s.match(/[?&]authUser=([^&#]*)/);
+const tMatch = s.match(/[?&]authToken=([^&#]*)/);
+return{
+user:uMatch?decodeUrlQueryParam(uMatch[1]|| ''):'',
+token:tMatch?decodeUrlQueryParam(tMatch[1]|| ''):''
+};
+}
+function isStaleRequestAuth_(reqAuthOpt){
+if(!reqAuthOpt || typeof reqAuthOpt !== 'object')return false;
+const curTok =(rawStorageGet('elec_app_session_token')|| '').trim();
+const curUsr =(rawStorageGet('elec_app_current_user')|| '').trim();
+const sentTok = String(reqAuthOpt.token || '').trim();
+const sentUsr = String(reqAuthOpt.user || '').trim();
+if(sentTok && curTok && sentTok !== curTok)return true;
+if(sentUsr && curUsr && !isUsernameMatchingAccount(sentUsr,curUsr))return true;
+return false;
+}
+function handleServerUnauthorizedIfNeeded(parsedJson,fallbackGroupOpt = '',reqAuthOpt = null){
 if(parsedJson?.mqttKey)applyServerMqttKey(parsedJson.mqttKey);
 if(parsedJson?.groupNodes || parsedJson?.targetApiUrl || parsedJson?.wrongNode){
 syncServerNodeRoutingMeta(parsedJson,false,fallbackGroupOpt);
 }
 if(!parsedJson || parsedJson.unauthorized !== true)return;
-if(rawStorageGet('elec_app_logged_in')!== 'true')return;
+if(rawStorageGet('elec_app_logged_in')!== 'true' || isStaleRequestAuth_(reqAuthOpt))return;
 if(typeof window.revokePeaBackgroundPushOnManualLogout === 'function'){
 try{window.revokePeaBackgroundPushOnManualLogout();}catch(e){}
 }
-['elec_app_logged_in','elec_app_session_token',MQTT_SECRET_STORAGE_KEY,ASSIGNED_WORKER_API_KEY].forEach(k => localStorage.removeItem(k));
+['elec_app_logged_in','elec_app_session_token','elec_app_session_sig_v1',MQTT_SECRET_STORAGE_KEY,ASSIGNED_WORKER_API_KEY].forEach(k => localStorage.removeItem(k));
 recentLogoutAuthCache ={user:'',token:'',workerUrl:'',ts:0};
 scopeSyncStateMap.clear();
 sheetMemoryCacheMap.clear();
@@ -4114,6 +4177,15 @@ const grp = explicitGroupOpt !== undefined?explicitGroupOpt:getCurrentUserGroup(
 const auth = getActiveAuthCredentialsForFetch();
 if(explicitGroupOpt !== undefined && /[?&]group=[^&#]*/.test(u)){
 u = u.replace(/([?&])group=[^&#]*/,`$1group=${encodeURIComponent(grp)}`);
+}
+if(!omitAutoGroup && /[?&]role=[^&#]*/.test(u)){
+u = u.replace(/([?&])role=[^&#]*/,`$1role=${encodeURIComponent(role)}`);
+}
+if(auth.user && /[?&]authUser=[^&#]*/.test(u)){
+u = u.replace(/([?&])authUser=[^&#]*/,`$1authUser=${encodeURIComponent(auth.user)}`);
+}
+if(auth.token && /[?&]authToken=[^&#]*/.test(u)){
+u = u.replace(/([?&])authToken=[^&#]*/,`$1authToken=${encodeURIComponent(auth.token)}`);
 }
 const sep = u.includes('?')?'&':'?';
 const extras =[];
@@ -4415,19 +4487,19 @@ if(!task)continue;
 const waiters = task.waiters ||[];
 inFlightPostGroupKey = firstKey;
 try{
-const{res,resText,built}= await enqueueSharedCloudWrite(async()=>{
+const{res,resText,built,dispatchedAuth}= await enqueueSharedCloudWrite(async()=>{
 const b = buildPatchDeltaFromSaveJobs(task.bodyObj,task.snap);
 const targetDeltaBase = b.payload.group
 ?getApiUrlForGroup(b.payload.group)
 :(b.meta.scopeSig.includes('::admin::')?getMasterCloudApiUrl():getActiveCloudApiUrl(false));
 const targetDeltaUrl = buildScopedSheetUrl(targetDeltaBase,b.payload.group);
 const postOut = await nativePostWithBackoff(targetDeltaUrl,b.payload,3);
-return{...postOut,built:b};
+return{...postOut,built:b,dispatchedAuth:extractUrlAuthParams(targetDeltaUrl)};
 });
 let ok = false;
 try{
 const j = JSON.parse(resText);
-handleServerUnauthorizedIfNeeded(j,built?.payload?.group || '');
+handleServerUnauthorizedIfNeeded(j,built?.payload?.group || '',dispatchedAuth);
 if(j?.status === 'ok' && j?.ok !== false && j?.patched !== false && !j?.skippedQuota && !j?.skippedBusyRam){
 ok = true;
 }
@@ -4710,7 +4782,10 @@ text = await res.text();
 let sanitizedCacheText = text;
 try{
 const data = JSON.parse(text);
-handleServerUnauthorizedIfNeeded(data,effectiveCacheGrp);
+if(data?.status === 'ok' && scopedUrl.split('?')[0]=== masterBase){
+rememberWorkingMasterCloudApiUrl(masterBase);
+}
+handleServerUnauthorizedIfNeeded(data,effectiveCacheGrp,extractUrlAuthParams(scopedUrl));
 if(!isSpecialGetAction && data?.status === 'ok' && data?.notModified === true && prevEtagSnap?.text){
 const nowTs = Date.now();
 prevEtagSnap.ts = nowTs;
@@ -4794,14 +4869,18 @@ try{
 const bodyObj = JSON.parse(reqInit.body);
 if(['verifyLogin','verifyPassword','verifyUserPassword','changeOwnPassword','login','saveUsers','saveGroupNodes','resolveShortUrl'].includes(bodyObj?.action)){
 if(bodyObj.action === 'saveUsers' || bodyObj.action === 'saveGroupNodes' || bodyObj.action === 'changeOwnPassword')invalidateSheetCaches();
+const reqAuthMeta = extractUrlAuthParams(scopedUrl);
 let authRes = await nativeFetch.call(window,scopedUrl,reqInit);
 try{
 const aJson = await authRes.clone().json();
+if(aJson?.status === 'ok' && scopedUrl.split('?')[0]=== masterBase){
+rememberWorkingMasterCloudApiUrl(masterBase);
+}
 if(aJson?.wrongNode === true && bodyObj?.action === 'resolveShortUrl'){
 syncServerNodeRoutingMeta(aJson,false,getCurrentUserGroup());
 authRes = await nativeFetch.call(window,buildScopedSheetUrl(getActiveCloudApiUrl(false)),reqInit);
 }
-handleServerUnauthorizedIfNeeded(await authRes.clone().json(),getCurrentUserGroup());
+handleServerUnauthorizedIfNeeded(await authRes.clone().json(),getCurrentUserGroup(),reqAuthMeta);
 }catch(e){}
 return authRes;
 }
@@ -4809,16 +4888,20 @@ if(isViewerRole()&& bodyObj?.action !== 'listTxLoads' && bodyObj?.action !== 'ge
 return new Response(JSON.stringify({status:'ok',skippedViewer:true}),{status:200,headers:{'Content-Type':'application/json'}});
 }
 if(bodyObj?.action === 'patchDelta' || bodyObj?.action === 'resetCompletedJobs'){
+const reqAuthMeta = extractUrlAuthParams(scopedUrl);
 let res = await nativeFetch.call(window,scopedUrl,reqInit);
 const retryGrp = hasExplicitBodyGroup?explicitBodyGroup:getCurrentUserGroup();
 try{
 const j = await res.clone().json();
+if(j?.status === 'ok' && scopedUrl.split('?')[0]=== masterBase){
+rememberWorkingMasterCloudApiUrl(masterBase);
+}
 if(j?.wrongNode === true){
 syncServerNodeRoutingMeta(j,false,retryGrp);
 const retryBase = retryGrp?getApiUrlForGroup(retryGrp):getActiveCloudApiUrl(false);
 res = await nativeFetch.call(window,buildScopedSheetUrl(retryBase,retryGrp),reqInit);
 }
-handleServerUnauthorizedIfNeeded(await res.clone().json(),retryGrp);
+handleServerUnauthorizedIfNeeded(await res.clone().json(),retryGrp,reqAuthMeta);
 }catch(e){}
 invalidateSheetCaches();
 return res;
@@ -4944,6 +5027,7 @@ let winningCandidate = null;
 let wasServerBusy = false;
 let wasNodeAuthRequired = false;
 let wasEndpointUnreachable = false;
+let lastServerErrorData = null;
 for(let cIdx = 0;cIdx < candidates.length;cIdx++){
 const cand = candidates[cIdx];
 let retrySameNode = false;
@@ -4960,10 +5044,12 @@ const isAuthBlocked = res.status === 401 || res.status === 403 ||
 (rawTxt.startsWith('<')&& /Access Denied|存取遭拒|ต้องมีสิทธิ์เข้าถึง|Authorization is required|权限|Sign in|Google Accounts/i.test(rawTxt));
 if(isAuthBlocked){
 wasNodeAuthRequired = true;
+if(cand.isMasterCandidate)markMasterTemporarilyDead(cand.url);
 break;
 }
 if(res.status === 404 ||(rawTxt.startsWith('<')&& /Page Not Found|ไม่พบไฟล์|Unable to open the file|Sorry, unable to open/i.test(rawTxt))){
 wasEndpointUnreachable = true;
+if(cand.isMasterCandidate)markMasterTemporarilyDead(cand.url);
 break;
 }
 const isHttpBusy =[408,429,500,502,503,504].includes(res.status);
@@ -4973,10 +5059,15 @@ if(parsed?.busy === true || parsed?.code === 'SERVER_BUSY'){
 wasServerBusy = true;
 data = parsed;
 retrySameNode = attempt === 0 && cIdx === candidates.length - 1;
+}else if(parsed?.status === 'error' && !parsed?.rateLimited && typeof parsed?.authenticated !== 'boolean'){
+lastServerErrorData = parsed;
+break;
 }else{
+if(cand.isMasterCandidate)clearMasterTemporarilyDead(cand.url);
 wasServerBusy = false;
 wasNodeAuthRequired = false;
 wasEndpointUnreachable = false;
+lastServerErrorData = null;
 data = parsed;
 winningCandidate = cand;
 break;
@@ -4986,11 +5077,13 @@ wasServerBusy = true;
 retrySameNode = attempt === 0 && cIdx === candidates.length - 1;
 }else{
 wasEndpointUnreachable = true;
+if(cand.isMasterCandidate)markMasterTemporarilyDead(cand.url);
 break;
 }
 }catch(_netOrParseErr){
 if(navigator.onLine === false)break;
 wasEndpointUnreachable = true;
+if(cand.isMasterCandidate)markMasterTemporarilyDead(cand.url);
 break;
 }
 if(retrySameNode){
@@ -5002,9 +5095,19 @@ break;
 if(winningCandidate || navigator.onLine === false)break;
 }
 if(!data || !winningCandidate){
-const localFallback = await matchAccountLocally(normU,pwd,getParsedUserAccounts());
-if(!localFallback){
+if(lastServerErrorData && navigator.onLine !== false){
+return{
+status:'error',
+serverError:true,
+busy:false,
+endpointBlocked:false,
+authenticated:false,
+message:lastServerErrorData.message || '⚠️ เซิร์ฟเวอร์ขัดข้องชั่วคราว กรุณาลองใหม่อีกครั้ง'
+};
+}
 const isOfflineNow = navigator.onLine === false;
+const localFallback = isOfflineNow?await matchAccountLocally(normU,pwd,getParsedUserAccounts()):null;
+if(!localFallback){
 let failMsg = '⚠️ ไม่สามารถเชื่อมต่อเซิร์ฟเวอร์ตรวจสอบรหัสผ่านได้ กรุณาตรวจสอบอินเทอร์เน็ตแล้วลองใหม่อีกครั้ง';
 if(isOfflineNow){
 failMsg = '📡 ขณะนี้อุปกรณ์ออฟไลน์ และยังไม่มีข้อมูลรหัสผ่านที่แคชไว้ในเครื่อง กรุณาเชื่อมต่ออินเทอร์เน็ตเพื่อเข้าสู่ระบบครั้งแรก';
@@ -5028,11 +5131,21 @@ rememberWorkingMasterCloudApiUrl(winningCandidate.url);
 }
 const rawIncomingUsers = Array.isArray(data?.users)?data.users:null;
 let authedUser =(data?.authenticated && data?.user)?parseAccountRecord(data.user):null;
-if(data?.authenticated === undefined){
+if(data?.authenticated === undefined && data?.status !== 'error'){
 const candidatesForMatch = rawIncomingUsers?rawIncomingUsers.map(parseAccountRecord):getParsedUserAccounts();
 authedUser = await matchAccountLocally(normU,pwd,candidatesForMatch);
 }
 if(!authedUser){
+if(data?.status === 'error' && !data?.rateLimited){
+return{
+status:'error',
+serverError:true,
+authenticated:false,
+rateLimited:false,
+waitSec:0,
+message:data?.message || '⚠️ เซิร์ฟเวอร์ขัดข้องชั่วคราว กรุณาลองใหม่อีกครั้ง'
+};
+}
 const nextLock = recordAuthAttemptFailure('login',Boolean(data?.rateLimited));
 const lockNotice = nextLock.locked && nextLock.waitSec > 0
 ?` (ระบบล็อกชั่วคราว ${nextLock.waitSec} วินาที เพื่อป้องกันการสุ่มรหัสผ่าน)`
@@ -5088,8 +5201,13 @@ isApplyingRemotePacket = false;
 }
 scheduleRealtimeRefresh('elec_labeled_places_list');
 }
-if(winningCandidate && !winningCandidate.isMasterCandidate && role !== 'admin' && !data?.targetApiUrl && isPlaceholderDefaultGasUrl(getMasterCloudApiUrl())){
+if(winningCandidate && !winningCandidate.isMasterCandidate && role !== 'admin' && !data?.targetApiUrl){
+const mappedBranchUrl = extractGroupNodeExecUrl(data?.groupNodes?.[grp]);
+if(mappedBranchUrl){
+data ={...data,targetApiUrl:mappedBranchUrl};
+}else if(winningCandidate.source === `branch_worker:${grp}` || winningCandidate.source === `cached_group_worker:${grp}`){
 data ={...data,targetApiUrl:winningCandidate.url};
+}
 }
 syncServerNodeRoutingMeta(data,true,grp);
 if(data?.mqttKey)applyServerMqttKey(data.mqttKey);
@@ -5429,7 +5547,7 @@ return{
 ok:false,
 status:'error',
 legacyServer:true,
-message:'ℹ️ โหนด Google Apps Script ปัจจุบันยังเป็นเวอร์ชันเก่า กรุณาให้ผู้ดูแลระบบ (Admin) อัปเดตโค้ด Apps Script (v337) เพื่อเปิดใช้งานการเปลี่ยนรหัสผ่านด้วยตนเอง'
+message:'ℹ️ โหนด Google Apps Script ปัจจุบันยังเป็นเวอร์ชันเก่า กรุณาให้ผู้ดูแลระบบ (Admin) อัปเดตโค้ด Apps Script (v338) เพื่อเปิดใช้งานการเปลี่ยนรหัสผ่านด้วยตนเอง'
 };
 }
 return{
@@ -5465,13 +5583,14 @@ return;
 const customSet = Boolean(normalizeGasExecUrl(rawStorageGet('elec_cloud_user_api_url')|| rawStorageGet('elec_master_cloud_api_url')));
 const activeUrl = getMasterCloudApiUrl();
 const isDefaultPlaceholder = isPlaceholderDefaultGasUrl(activeUrl);
+const isConfirmedLiveMaster = Boolean(activeUrl && normalizeGasExecUrl(rawStorageGet(CONFIRMED_LIVE_MASTER_URL_KEY))=== activeUrl && !isMasterTemporarilyMarkedDead(activeUrl));
 const workerFallbacks = getCandidateLoginApiUrls('').filter(c => !isPlaceholderDefaultGasUrl(c.url));
 document.querySelectorAll('[data-pea-login-api-badge]').forEach(el =>{
 el.classList.remove('hidden');
 if(customSet){
 el.textContent = '🟢 กำหนดเอง';
 el.className = 'text-[10px] font-bold px-1.5 py-0.5 rounded-md bg-emerald-100 text-emerald-800 border border-emerald-300';
-}else if(!isDefaultPlaceholder){
+}else if(!isDefaultPlaceholder || isConfirmedLiveMaster){
 el.textContent = '🟢 พร้อมเชื่อมต่อ';
 el.className = 'text-[10px] font-bold px-1.5 py-0.5 rounded-md bg-emerald-50 text-emerald-700 border border-emerald-200';
 }else if(workerFallbacks.length > 0){
@@ -5985,6 +6104,7 @@ createTrailingAsyncQueue,enterSimSandbox,exitSimSandbox,
 verifyLoginOnServer,verifyPasswordOnServer,changeOwnPasswordOnServer,validateNewPasswordPolicy,evaluatePasswordStrength,
 openPeaChangePasswordModal,closePeaChangePasswordModal,
 sealCurrentClientSession,clearClientSessionSeal,verifyClientSessionIntegrity,
+checkUnauthorizedResponse:handleServerUnauthorizedIfNeeded,
 getAuthLockoutState,recordAuthAttemptFailure,clearAuthAttemptFailures,hasDangerousProtoKeys,
 updateUserOnlineHeartbeat,getAccountsOnlineStatusList,
 cleanReopenedAndCancelledJobsInStorage,runWithGroupViewFilter,getStorageUsageStats,cleanTemporaryCacheSafe,

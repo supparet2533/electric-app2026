@@ -882,6 +882,11 @@ if(appliedUsers){
 if(statusEl)statusEl.textContent = `🟢 ซิงค์บัญชีจากชีตหลักล่าสุดแล้ว (${userAccountsList.length} บัญชี)`;
 return true;
 }
+if(statusEl && !silent){
+statusEl.textContent = data?.unauthorized
+?'🔒 เซสชันหมดอายุ กรุณาเข้าสู่ระบบใหม่'
+:`⚠️ ดึงข้อมูลบัญชีจากชีตหลักไม่สำเร็จ (${data?.message || 'ใช้ข้อมูลที่แคชในเครื่องชั่วคราว'})`;
+}
 }catch(err){
 if(statusEl && !silent)statusEl.textContent = '⚠️ ไม่สามารถเชื่อมต่อชีตหลัก (ใช้ข้อมูลในเครื่อง)';
 }finally{
@@ -927,11 +932,14 @@ if(data?.status === 'ok'){
 if(data.groupNodes)Core.updateGroupNodesCache?.(data.groupNodes);
 window.PeaNodeBalancer?.ingestServerNodeMetadata?.(data);
 refreshUserGroupSelectOptions();
-if(statusEl)statusEl.textContent = '🟢 บันทึกบัญชีสำเร็จ (เข้ารหัส SHA-256 & เชื่อมโหนด กฟส. อัตโนมัติแล้ว)';
+if(statusEl)statusEl.textContent = '🟢 บันทึกบัญชีสำเร็จ (เข้ารหัส PBKDF2 & เชื่อมโหนด กฟส. อัตโนมัติแล้ว)';
 return true;
 }
+if(statusEl){
+statusEl.textContent = `⚠️ บันทึกขึ้นชีตหลักยังไม่สำเร็จ (${data?.message || 'เก็บลงคิวรอซิงค์อัตโนมัติแล้ว'})`;
+}
 }catch(err){
-if(statusEl)statusEl.textContent = '⚠️ เกิดข้อผิดพลาดในการส่งข้อมูลขึ้น Google Sheets';
+if(statusEl)statusEl.textContent = '⚠️ เกิดข้อผิดพลาดในการส่งข้อมูลขึ้น Google Sheets (เก็บลงคิวรอซิงค์อัตโนมัติแล้ว)';
 }finally{
 isSavingUsersToCloud = false;
 }
