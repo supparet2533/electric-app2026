@@ -20,10 +20,10 @@
     <link rel="preconnect" href="https://script.googleusercontent.com" crossorigin>
     <link rel="preconnect" href="https://fonts.googleapis.com">
     <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
-    <link id="favIconPng" rel="icon" type="image/png" sizes="192x192" href="./icon-main-192.png?v=343">
-    <link id="appleTouchIconPng" rel="apple-touch-icon" sizes="192x192" href="./icon-main-maskable-192.png?v=343">
-    <link id="webManifestLink" rel="manifest" href="./manifest-main.json?v=343">
-    <link rel="stylesheet" href="./pea-tailwind.css?v=343">
+    <link id="favIconPng" rel="icon" type="image/png" sizes="192x192" href="./icon-main-192.png?v=344">
+    <link id="appleTouchIconPng" rel="apple-touch-icon" sizes="192x192" href="./icon-main-maskable-192.png?v=344">
+    <link id="webManifestLink" rel="manifest" href="./manifest-main.json?v=344">
+    <link rel="stylesheet" href="./pea-tailwind.css?v=344">
     <link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Prompt:wght@300;400;500;600;700&display=swap" media="print" onload="this.media='all'">
     <noscript><link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Prompt:wght@300;400;500;600;700&display=swap"></noscript>
 
@@ -433,11 +433,17 @@
                     <button type="button" onclick="switchTab('tab4')" id="btn-tab4" class="py-2 px-1.5 text-[11px] sm:text-xs font-semibold rounded-lg bg-blue-800 text-white/80 hover:bg-blue-700 transition text-center truncate">📊 สถิติกราฟ</button>
                     <button type="button" onclick="switchTab('tab5')" id="btn-tab5" title="ใบรายงานเหตุการณ์แก้กระแสไฟฟ้าขัดข้อง" aria-label="ใบรายงานเหตุการณ์" class="py-2 px-1.5 text-[11px] sm:text-xs font-semibold rounded-lg bg-blue-800 text-white/80 hover:bg-blue-700 transition text-center truncate">📄 ใบรายงานเหตุการณ์</button>
                     <button type="button" onclick="switchTab('tab6')" id="btn-tab6" title="หนังสือยินยอมชดใช้ค่าเสียหาย" aria-label="หนังสือยินยอมชดใช้" class="py-2 px-1.5 text-[11px] sm:text-xs font-semibold rounded-lg bg-blue-800 text-white/80 hover:bg-blue-700 transition text-center truncate">📝 หนังสือยินยอมชดใช้</button>
-                    <button type="button" onclick="if(typeof openWorkTrackingWorkspace==='function') openWorkTrackingWorkspace()" id="btn-work-tracking" title="ระบบติดตามงานไฟฟ้า (วัดโหลด • ไฟตก • ย้ายเสาเข้าที่ • เชื่อมสาย)" aria-label="ระบบติดตามงานไฟฟ้า" class="col-span-3 py-2.5 px-3 text-xs sm:text-sm font-extrabold rounded-xl bg-gradient-to-r from-indigo-950 via-indigo-900 to-purple-950 text-amber-200 border-2 border-amber-400 shadow-md hover:brightness-110 transition flex items-center justify-center gap-2">
-                        <span>⚡ ระบบติดตามงานไฟฟ้า</span>
-                        <span class="text-[10px] sm:text-[11px] font-semibold text-indigo-200 hidden sm:inline">(วัดโหลด • ไฟตก • ย้ายเสาเข้าที่ • เชื่อมสาย)</span>
-                        <span id="wtMainActiveCountBadge" class="hidden bg-amber-400 text-slate-950 text-[10px] font-extrabold px-2 py-0.5 rounded-full shadow-sm">0</span>
-                    </button>
+                    <div class="col-span-3 grid grid-cols-1 sm:grid-cols-2 gap-1.5">
+                        <button type="button" onclick="if(typeof openWorkTrackingWorkspace==='function') openWorkTrackingWorkspace()" id="btn-work-tracking" title="ระบบติดตามงานไฟฟ้า (วัดโหลด • ไฟตก • ย้ายเสาเข้าที่ • เชื่อมสาย)" aria-label="ระบบติดตามงานไฟฟ้า" class="py-2.5 px-3 text-xs sm:text-sm font-extrabold rounded-xl bg-gradient-to-r from-indigo-950 via-indigo-900 to-purple-950 text-amber-200 border-2 border-amber-400 shadow-md hover:brightness-110 transition flex items-center justify-center gap-1.5 min-w-0">
+                            <span class="truncate">⚡ ระบบติดตามงานไฟฟ้า</span>
+                            <span id="wtMainActiveCountBadge" class="hidden bg-amber-400 text-slate-950 text-[10px] font-extrabold px-2 py-0.5 rounded-full shadow-sm shrink-0">0</span>
+                        </button>
+                        <button type="button" onclick="if(typeof openOutageRadioWorkspace==='function') openOutageRadioWorkspace()" id="btn-outage-radio" title="ระบบฟอร์มวิทยุขอดับไฟฟ้า (จฟ.7 - ร.29) เชื่อมแผน PM ดับไฟ และผัง SCADA" aria-label="วิทยุขอดับไฟฟ้า" class="py-2.5 px-3 text-xs sm:text-sm font-extrabold rounded-xl bg-gradient-to-r from-purple-950 via-purple-900 to-purple-800 text-amber-200 border-2 border-amber-300 shadow-md hover:brightness-110 transition flex items-center justify-center gap-1.5 min-w-0">
+                            <span class="truncate">📻 วิทยุขอดับไฟฟ้า</span>
+                            <span class="text-[10px] sm:text-[11px] font-semibold text-purple-200 hidden sm:inline shrink-0">(ร.29)</span>
+                            <span id="orMainSavedCountBadge" class="hidden bg-amber-300 text-slate-950 text-[10px] font-extrabold px-2 py-0.5 rounded-full shadow-sm shrink-0">0</span>
+                        </button>
+                    </div>
                 </div>
             </div>
 
@@ -983,14 +989,14 @@
     <!-- 📦 โหลด MQTT & Sortable แบบไม่บล็อกหน้าจอ พร้อม IndexedDB Engine และโมดูลหลัก (สำหรับหน้าหลัก index.html) -->
     <script async src="https://cdn.jsdelivr.net/npm/mqtt@5.3.4/dist/mqtt.min.js" onload="window.postMessage({type:'PEA_MQTT_KEY_SYNC',sender:'pea_async_mqtt_ready'},window.location.origin||'*');window.dispatchEvent(new Event('online'));" onerror="var s=document.createElement('script');s.async=true;s.src='https://unpkg.com/mqtt@5.3.4/dist/mqtt.min.js';s.onload=function(){window.postMessage({type:'PEA_MQTT_KEY_SYNC',sender:'pea_async_mqtt_ready'},window.location.origin||'*');window.dispatchEvent(new Event('online'));};document.head.appendChild(s);"></script>
     <script async src="https://cdn.jsdelivr.net/npm/sortablejs@1.15.6/Sortable.min.js" onload="if(window.__peaInitSortable)window.__peaInitSortable();" onerror="var s=document.createElement('script');s.async=true;s.src='https://unpkg.com/sortablejs@1.15.6/Sortable.min.js';s.onload=function(){if(window.__peaInitSortable)window.__peaInitSortable();};document.head.appendChild(s);"></script>
-    <script src="pea-config.js?v=343"></script>
-    <script src="pea-idb-store.js?v=343"></script>
-    <script src="shared-core.js?v=343"></script>
-    <script src="main-app.js?v=343"></script>
-    <script src="pea-lazy-modules.js?v=343"></script>
-    <script src="pm-push.js?v=343"></script>
-    <script defer src="pea-v282-enhancements.js?v=343"></script>
-    <script defer src="pea-live-voice-loader.js?v=343"></script>
+    <script src="pea-config.js?v=344"></script>
+    <script src="pea-idb-store.js?v=344"></script>
+    <script src="shared-core.js?v=344"></script>
+    <script src="main-app.js?v=344"></script>
+    <script src="pea-lazy-modules.js?v=344"></script>
+    <script src="pm-push.js?v=344"></script>
+    <script defer src="pea-v282-enhancements.js?v=344"></script>
+    <script defer src="pea-live-voice-loader.js?v=344"></script>
 
     <!-- 🛡️ ระบบเฟดปิดหน้าเปิดตัวสายฟ้าสีทองอัตโนมัติ + ป้องกันลูกกลิ้งเมาส์เพี้ยน + ลงทะเบียน SW -->
     <script>
@@ -1084,7 +1090,7 @@
                         if (!hadSwController || isSwReloading) return;
                         const tag = (document.activeElement && document.activeElement.tagName) || '';
                         const hasOpenModalOrDock = Boolean(document.querySelector(
-                            '#peaWorkTrackingOverlay:not(.hidden), #peaLoginApiConfigModal:not(.hidden), #peaChangePasswordModal:not(.hidden), #peaGpsMapPickerModal:not(.hidden), #peaGlobalOmniboxModal:not(.hidden), #leftBrowserDock:not(.hidden), #stationModal:not(.hidden), #issueModal:not(.hidden), #tambonModal:not(.hidden), #apiKeyModal:not(.hidden), #meterLinkModal:not(.hidden), #backupModal:not(.hidden), #caModal:not(.hidden), #stripWordsModal:not(.hidden), #scadaCadImportModal:not(.hidden), #userManageModal:not(.hidden), #onlineUsersModal:not(.hidden), #pmCalendarModal:not(.hidden), #pmPlanFormModal:not(.hidden), #pmSimReturnFloatingBar:not(.hidden), #pmFallbackPromptModal:not(.hidden), #pmAlertPopupModal:not(.hidden), #pmPublicAnnounceModal:not(.hidden), #pmLiveRadarStatusModal:not(.hidden), #pmLineSummaryModal:not(.hidden), #pmLineShareReadyModal:not(.hidden), #pmAiKeyConfigModal:not(.hidden), #pmPhotoLightboxModal:not(.hidden), #peaLivePublicRadarModal:not(.hidden), #peaVoiceSubToolModal:not(.hidden), #peaVoiceExpandedCard:not(.hidden), #peaVoiceMiniStopBtn:not(.hidden), #peaVoiceScreenSharePreviewWrap:not(.hidden), #peaGroupCallModal:not(.hidden), #peaGroupCallFloatingBar:not(.hidden), #peaGroupCallRingBanner:not(.hidden), #peaGridSafetyModal:not(.hidden), #peaCriticalImpactAlertModal:not(.hidden), #peaSafetyMapPickBanner, #peaKytModal:not(.hidden), #peaDutyRosterModal:not(.hidden), #peaGasStudioModal:not(.hidden), #peaGasConfirmModal:not(.hidden), #peaScadaEngAuditModal:not(.hidden), #peaLinePatrolModal:not(.hidden), #peaShiftHandoverModal:not(.hidden), #peaPatrolMapPickBanner, #peaIrConfirmModal:not(.hidden), #peaIrLightboxModal:not(.hidden), #peaIrInstantShareModal:not(.hidden)'
+                            '#peaOutageRadioOverlay:not(.hidden), #peaWorkTrackingOverlay:not(.hidden), #peaLoginApiConfigModal:not(.hidden), #peaChangePasswordModal:not(.hidden), #peaGpsMapPickerModal:not(.hidden), #peaGlobalOmniboxModal:not(.hidden), #leftBrowserDock:not(.hidden), #stationModal:not(.hidden), #issueModal:not(.hidden), #tambonModal:not(.hidden), #apiKeyModal:not(.hidden), #meterLinkModal:not(.hidden), #backupModal:not(.hidden), #caModal:not(.hidden), #stripWordsModal:not(.hidden), #scadaCadImportModal:not(.hidden), #userManageModal:not(.hidden), #onlineUsersModal:not(.hidden), #pmCalendarModal:not(.hidden), #pmPlanFormModal:not(.hidden), #pmSimReturnFloatingBar:not(.hidden), #pmFallbackPromptModal:not(.hidden), #pmAlertPopupModal:not(.hidden), #pmPublicAnnounceModal:not(.hidden), #pmLiveRadarStatusModal:not(.hidden), #pmLineSummaryModal:not(.hidden), #pmLineShareReadyModal:not(.hidden), #pmAiKeyConfigModal:not(.hidden), #pmPhotoLightboxModal:not(.hidden), #peaLivePublicRadarModal:not(.hidden), #peaVoiceSubToolModal:not(.hidden), #peaVoiceExpandedCard:not(.hidden), #peaVoiceMiniStopBtn:not(.hidden), #peaVoiceScreenSharePreviewWrap:not(.hidden), #peaGroupCallModal:not(.hidden), #peaGroupCallFloatingBar:not(.hidden), #peaGroupCallRingBanner:not(.hidden), #peaGridSafetyModal:not(.hidden), #peaCriticalImpactAlertModal:not(.hidden), #peaSafetyMapPickBanner, #peaKytModal:not(.hidden), #peaDutyRosterModal:not(.hidden), #peaGasStudioModal:not(.hidden), #peaGasConfirmModal:not(.hidden), #peaScadaEngAuditModal:not(.hidden), #peaLinePatrolModal:not(.hidden), #peaShiftHandoverModal:not(.hidden), #peaPatrolMapPickBanner, #peaIrConfirmModal:not(.hidden), #peaIrLightboxModal:not(.hidden), #peaIrInstantShareModal:not(.hidden)'
                         )) || Boolean(window.__peaGroupCallState && (window.__peaGroupCallState.isOnline || window.__peaGroupCallState.inCall || window.__peaGroupCallState.isJoiningCall || window.__peaGroupCallState.isRinging));
                         const hasUnsavedFormDraft = [
                             'currA', 'currB', 'currC', 'currG', 'tab1QuickFaultAmpInput', 'tab1QuickFaultKmInput',

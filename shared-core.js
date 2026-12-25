@@ -38,6 +38,7 @@ const MAT_CATALOG_LOC_PREFIX = '__PEA_MAT_CATALOG__';
 const BRANCH_PREFS_LOC_PREFIX = '__BRANCH_PREFS_V1__';
 const AUDIT_TRAIL_LOC_PREFIX = '__SYS_AUDIT_TRAIL__';
 const WORK_TRACKING_LOC_PREFIX = '__SYSTEM_WORK_TRACKING__';
+const OUTAGE_RADIO_LOC_PREFIX = '__SYSTEM_OUTAGE_RADIO__';
 const DAMAGE_CONSENT_LOC_PREFIX = '__SYSTEM_DAMAGE_CONSENT__';
 const INCIDENT_REPORT_LOC_PREFIX = '__SYSTEM_INCIDENT_REPORTS__';
 const PRIV_MQTT_LOC_PREFIX = '__SYS_PRIV_MQTT__';
@@ -819,6 +820,7 @@ s.startsWith(MAT_CATALOG_LOC_PREFIX)||
 s.startsWith(BRANCH_PREFS_LOC_PREFIX)||
 s.startsWith(AUDIT_TRAIL_LOC_PREFIX)||
 s.startsWith(WORK_TRACKING_LOC_PREFIX)||
+s.startsWith(OUTAGE_RADIO_LOC_PREFIX)||
 s.startsWith(DAMAGE_CONSENT_LOC_PREFIX)||
 s.startsWith(INCIDENT_REPORT_LOC_PREFIX)||
 s.startsWith(PRIV_MQTT_LOC_PREFIX)||
@@ -2072,6 +2074,7 @@ if(s.startsWith(MAT_CATALOG_LOC_PREFIX))return normalizePeaGroupName(s.slice(MAT
 if(s.startsWith(BRANCH_PREFS_LOC_PREFIX))return normalizePeaGroupName(s.slice(BRANCH_PREFS_LOC_PREFIX.length)|| v?.group);
 if(s.startsWith(AUDIT_TRAIL_LOC_PREFIX))return normalizePeaGroupName(s.slice(AUDIT_TRAIL_LOC_PREFIX.length)|| v?.group);
 if(s.startsWith(WORK_TRACKING_LOC_PREFIX))return normalizePeaGroupName(s.slice(WORK_TRACKING_LOC_PREFIX.length)|| v?.group);
+if(s.startsWith(OUTAGE_RADIO_LOC_PREFIX))return normalizePeaGroupName(s.slice(OUTAGE_RADIO_LOC_PREFIX.length)|| v?.group);
 if(s.startsWith(DAMAGE_CONSENT_LOC_PREFIX))return normalizePeaGroupName(s.slice(DAMAGE_CONSENT_LOC_PREFIX.length)|| v?.group);
 if(s.startsWith(INCIDENT_REPORT_LOC_PREFIX))return normalizePeaGroupName(s.slice(INCIDENT_REPORT_LOC_PREFIX.length)|| v?.group);
 if(s === PRIV_MQTT_GLOBAL_KEY)return '';
@@ -2641,6 +2644,7 @@ uKey.startsWith(LINE_PATROL_LOC_PREFIX)||
 uKey.startsWith(SHIFT_HANDOVER_LOC_PREFIX)||
 uKey.startsWith(AUDIT_TRAIL_LOC_PREFIX)||
 uKey.startsWith(WORK_TRACKING_LOC_PREFIX)||
+uKey.startsWith(OUTAGE_RADIO_LOC_PREFIX)||
 uKey.startsWith(DAMAGE_CONSENT_LOC_PREFIX)||
 uKey.startsWith(INCIDENT_REPORT_LOC_PREFIX)
 ){
@@ -4409,6 +4413,7 @@ MAT_CATALOG_LOC_PREFIX,
 BRANCH_PREFS_LOC_PREFIX,
 AUDIT_TRAIL_LOC_PREFIX,
 WORK_TRACKING_LOC_PREFIX,
+OUTAGE_RADIO_LOC_PREFIX,
 DAMAGE_CONSENT_LOC_PREFIX,
 INCIDENT_REPORT_LOC_PREFIX,
 ...(isAdminScope?[PRIV_MQTT_LOC_PREFIX]:[])

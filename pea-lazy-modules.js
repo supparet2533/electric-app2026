@@ -2,10 +2,10 @@
 'use strict';
 const pathLower = String(window.location?.pathname || '').toLowerCase();
 if(/(?:outage-map|meter-form|tx-load-form)\.html$/i.test(pathLower))return;
-const ASSET_VER = 'v=343';
+const ASSET_VER = 'v=344';
 const PM_CALENDAR_SCRIPT_URL = `pm-calendar.js?${ASSET_VER}`;
 const GROUP_CALL_SCRIPT_URL = `pea-group-call.js?${ASSET_VER}`;
-const APPS_SCRIPT_STUDIO_URL = 'apps-script-sync.js?v=343';
+const APPS_SCRIPT_STUDIO_URL = 'apps-script-sync.js?v=344';
 const DUTY_ROSTER_SCRIPT_URL = `duty-roster.js?${ASSET_VER}`;
 const NODE_BALANCER_SCRIPT_URL = `node-balancer.js?${ASSET_VER}`;
 const SCADA_PHASE_FILTER_URL = `scada-phase-filter.js?${ASSET_VER}`;
@@ -16,11 +16,12 @@ const SCADA_TIE_ADVISOR_URL = `scada-tie-advisor.js?${ASSET_VER}`;
 const SCADA_SAFETY_GUARD_URL = `scada-safety-guard.js?${ASSET_VER}`;
 const SCADA_KYT_GUARD_URL = `scada-kyt-guard.js?${ASSET_VER}`;
 const SCADA_OPS_SUITE_URL = `scada-ops-suite.js?${ASSET_VER}`;
-const INCIDENT_REPORT_SCRIPT_URL = 'incident-report.js?v=343';
-const DAMAGE_CONSENT_SCRIPT_URL = 'damage-consent.js?v=343';
-const WORK_TRACKING_SCRIPT_URL = 'work-tracking.js?v=343';
-const FIELD_SUITE_SCRIPT_URL = 'pea-field-suite.js?v=343';
-const CARTOON_SCENE_SCRIPT_URL = 'pea-ai-cartoon-scene.js?v=343';
+const INCIDENT_REPORT_SCRIPT_URL = 'incident-report.js?v=344';
+const DAMAGE_CONSENT_SCRIPT_URL = 'damage-consent.js?v=344';
+const WORK_TRACKING_SCRIPT_URL = 'work-tracking.js?v=344';
+const OUTAGE_RADIO_SCRIPT_URL = 'outage-radio-form.js?v=344';
+const FIELD_SUITE_SCRIPT_URL = 'pea-field-suite.js?v=344';
+const CARTOON_SCENE_SCRIPT_URL = 'pea-ai-cartoon-scene.js?v=344';
 const PENDING_OPEN_PM_SESSION_KEY = 'elec_pm_pending_open_after_login_v1';
 const AUTO_ONLINE_GC_SESSION_KEY = 'pea_group_call_auto_online_v1';
 const LEGACY_AUTO_ONLINE_GC_SESSION_KEY = 'elec_pea_gc_auto_online_v1';
@@ -41,6 +42,8 @@ let damageConsentLoadPromise = null;
 let isDamageConsentLoaded = Boolean(window.PeaDamageConsent && !window.PeaDamageConsent.__isPeaDcLazyStub);
 let workTrackingLoadPromise = null;
 let isWorkTrackingLoaded = Boolean(window.PeaWorkTracking && !window.PeaWorkTracking.__isPeaWtLazyStub);
+let outageRadioLoadPromise = null;
+let isOutageRadioLoaded = Boolean(window.PeaOutageRadio && !window.PeaOutageRadio.__isPeaOrLazyStub);
 let fieldSuiteLoadPromise = null;
 let isFieldSuiteLoaded = Boolean(window.PeaFieldSuite);
 let cartoonSceneLoadPromise = null;
@@ -521,6 +524,42 @@ return true;
 });
 return workTrackingLoadPromise;
 }
+function ensureOutageRadioLoaded(showLoadingHint = true){
+if(isTechMainPage)return Promise.resolve(false);
+if(isOutageRadioLoaded ||(window.PeaOutageRadio && !window.PeaOutageRadio.__isPeaOrLazyStub)){
+isOutageRadioLoaded = true;
+if(window.__peaLazyModulesState){
+window.__peaLazyModulesState.outageRadioLoaded = true;
+window.__peaLazyModulesState.outageRadioLoading = false;
+}
+return Promise.resolve(true);
+}
+if(outageRadioLoadPromise)return outageRadioLoadPromise;
+if(window.__peaLazyModulesState){
+window.__peaLazyModulesState.outageRadioLoading = true;
+}
+if(showLoadingHint){
+notifyToast('⏳ กำลังเปิดระบบวิทยุขอดับไฟฟ้า (ร.29)...');
+}
+outageRadioLoadPromise = loadScriptUrlOnce(OUTAGE_RADIO_SCRIPT_URL).then((ok)=>{
+if(window.__peaLazyModulesState){
+window.__peaLazyModulesState.outageRadioLoading = false;
+}
+if(!ok){
+outageRadioLoadPromise = null;
+if(showLoadingHint){
+notifyToast('⚠️ โหลดระบบวิทยุขอดับไฟฟ้าไม่สำเร็จ กรุณาลองใหม่');
+}
+return false;
+}
+isOutageRadioLoaded = true;
+if(window.__peaLazyModulesState){
+window.__peaLazyModulesState.outageRadioLoaded = true;
+}
+return true;
+});
+return outageRadioLoadPromise;
+}
 function ensureNodeBalancerLoaded(showLoadingHint = false){
 if(isNodeBalancerLoaded ||(window.PeaNodeBalancer && !window.PeaNodeBalancer.__isPeaNbLazyStub)){
 isNodeBalancerLoaded = true;
@@ -707,6 +746,9 @@ damageConsentScriptUrl:DAMAGE_CONSENT_SCRIPT_URL,
 workTrackingLoaded:isWorkTrackingLoaded,
 workTrackingLoading:false,
 workTrackingScriptUrl:WORK_TRACKING_SCRIPT_URL,
+outageRadioLoaded:isOutageRadioLoaded,
+outageRadioLoading:false,
+outageRadioScriptUrl:OUTAGE_RADIO_SCRIPT_URL,
 fieldSuiteLoaded:isFieldSuiteLoaded,
 fieldSuiteLoading:false,
 fieldSuiteScriptUrl:FIELD_SUITE_SCRIPT_URL,
@@ -730,6 +772,7 @@ ensureDutyRosterLoaded,
 ensureIncidentReportLoaded,
 ensureDamageConsentLoaded,
 ensureWorkTrackingLoaded,
+ensureOutageRadioLoaded,
 ensureFieldSuiteLoaded,
 ensureCartoonSceneIdleLoaded,
 ensureNodeBalancerLoaded,
@@ -747,6 +790,7 @@ window.ensureDutyRosterLoaded = ensureDutyRosterLoaded;
 window.ensureIncidentReportLoaded = ensureIncidentReportLoaded;
 window.ensureDamageConsentLoaded = ensureDamageConsentLoaded;
 window.ensureWorkTrackingLoaded = ensureWorkTrackingLoaded;
+window.ensureOutageRadioLoaded = ensureOutageRadioLoaded;
 window.ensureFieldSuiteLoaded = ensureFieldSuiteLoaded;
 window.ensureCartoonSceneIdleLoaded = ensureCartoonSceneIdleLoaded;
 window.ensureNodeBalancerLoaded = ensureNodeBalancerLoaded;
@@ -1338,9 +1382,152 @@ closeWorkspace:()=> window.closeWorkTrackingWorkspace(),
 updateEntryBadgesInHostPages:syncPreloadWorkTrackingBadges
 };
 }
+function estimateBranchSavedOutageRadioCount(){
+if(isTechMainPage || !isLoggedIn())return 0;
+try{
+const normFn =(g)=>{
+const s = String(g || '').trim();
+if(!s || s === 'ทั้งหมด' || s === '__ALL__' || s === 'all')return '';
+if(window.PeaCore && typeof window.PeaCore.normalizePeaGroupName === 'function'){
+return String(window.PeaCore.normalizePeaGroupName(s)|| '').trim();
+}
+return /^(กฟส\.|กฟอ\.|กฟจ\.|กฟย\.)/.test(s)?s:('กฟส.' + s);
+};
+const activeGrp = normFn(
+(window.PeaCore && typeof window.PeaCore.getCurrentUserGroup === 'function' && window.PeaCore.getCurrentUserGroup())||
+rawGet('elec_app_current_group')||
+rawGet('elec_last_logged_group_name')||
+'กฟส.บึง'
+)|| 'กฟส.บึง';
+let allResetAtMs = 0;
+const yearResetAtMs ={};
+const mergeResetMeta =(m)=>{
+if(!m || typeof m !== 'object')return;
+allResetAtMs = Math.max(allResetAtMs,Number(m.allResetAtMs)|| 0);
+if(m.yearResetAtMs && typeof m.yearResetAtMs === 'object'){
+Object.keys(m.yearResetAtMs).forEach((yk)=>{
+const ts = Number(m.yearResetAtMs[yk])|| 0;
+if(ts > 0)yearResetAtMs[yk]= Math.max(Number(yearResetAtMs[yk])|| 0,ts);
+});
+}
+};
+try{
+const localResetMap = JSON.parse(rawGet('elec_outage_radio_reset_meta_v1')|| '{}');
+if(localResetMap && typeof localResetMap === 'object')mergeResetMeta(localResetMap[activeGrp]);
+}catch(e){}
+const byId = new Map();
+const getRecTs =(r)=> Number(r?.updatedAtMs)|| Date.parse(r?.updatedAt || r?.createdAt || '')|| 0;
+const ingestArr =(arr)=>{
+if(!Array.isArray(arr))return;
+arr.forEach((r)=>{
+if(!r || typeof r !== 'object' || !r.id)return;
+const prev = byId.get(r.id);
+const nextMs = getRecTs(r);
+const prevMs = prev?getRecTs(prev):-1;
+const nextDel = Boolean(r._deleted);
+const prevDel = Boolean(prev && prev._deleted);
+if(!prev || nextMs > prevMs ||(nextMs === prevMs &&(nextDel || !prevDel)))byId.set(r.id,r);
+});
+};
+try{ingestArr(JSON.parse(rawGet('elec_outage_radio_records_v1')|| '[]'));}catch(e){}
+try{
+const tMap = JSON.parse(rawGet('elec_tech_locations_map')|| '{}');
+const shard = tMap && tMap['__SYSTEM_OUTAGE_RADIO__' + activeGrp];
+if(shard && typeof shard === 'object'){
+mergeResetMeta(shard.annualResetMeta);
+if(typeof shard.recordsJson === 'string' && shard.recordsJson.trim()){
+const parsed = JSON.parse(shard.recordsJson);
+if(Array.isArray(parsed))ingestArr(parsed);
+}
+if(Array.isArray(shard.records))ingestArr(shard.records);
+}
+}catch(e){}
+let cnt = 0;
+byId.forEach((rec)=>{
+if(rec._deleted)return;
+const recGrp = normFn(rec.ownerGroup || '')|| 'กฟส.บึง';
+if(recGrp !== activeGrp)return;
+const recTs = getRecTs(rec);
+const yBe = String(rec.beYear || '');
+const cutoffMs = Math.max(allResetAtMs,Number(yearResetAtMs[yBe])|| 0);
+if(cutoffMs > 0 && recTs > 0 && recTs <= cutoffMs)return;
+cnt++;
+});
+return cnt;
+}catch(e){
+return 0;
+}
+}
+function syncPreloadOutageRadioBadges(){
+if(isTechMainPage)return;
+if(isOutageRadioLoaded && window.PeaOutageRadio && typeof window.PeaOutageRadio.updateEntryBadgesInHostPages === 'function'){
+try{window.PeaOutageRadio.updateEntryBadgesInHostPages();}catch(e){}
+return;
+}
+const cnt = estimateBranchSavedOutageRadioCount();
+['orMainSavedCountBadge','orPmHeaderCountBadge'].forEach((id)=>{
+const el = document.getElementById(id);
+if(!el)return;
+el.textContent = String(cnt);
+el.classList.toggle('hidden',!(cnt > 0));
+});
+}
+if(!isTechMainPage){
+if(typeof window.openOutageRadioWorkspace !== 'function'){
+const orOpenStub = function(...args){
+if(isTechMainPage || !isLoggedIn())return Promise.resolve(false);
+return ensureOutageRadioLoaded(true).then((ok)=>{
+if(!ok || !isLoggedIn())return false;
+const realFn = window.openOutageRadioWorkspace;
+if(typeof realFn === 'function' && !realFn.__isPeaOrLazyStub){
+return realFn.apply(window,args);
+}
+if(window.PeaOutageRadio && !window.PeaOutageRadio.__isPeaOrLazyStub && typeof window.PeaOutageRadio.openWorkspace === 'function'){
+return window.PeaOutageRadio.openWorkspace(...args);
+}
+return false;
+});
+};
+orOpenStub.__isPeaOrLazyStub = true;
+window.openOutageRadioWorkspace = orOpenStub;
+}
+if(typeof window.openOutageRadioFromPmPlan !== 'function'){
+const orPmStub = function(...args){
+if(isTechMainPage || !isLoggedIn())return Promise.resolve(false);
+return ensureOutageRadioLoaded(true).then((ok)=>{
+if(!ok || !isLoggedIn())return false;
+const realFn = window.openOutageRadioFromPmPlan;
+if(typeof realFn === 'function' && !realFn.__isPeaOrLazyStub){
+return realFn.apply(window,args);
+}
+if(window.PeaOutageRadio && !window.PeaOutageRadio.__isPeaOrLazyStub && typeof window.PeaOutageRadio.openFromPmPlan === 'function'){
+return window.PeaOutageRadio.openFromPmPlan(...args);
+}
+return false;
+});
+};
+orPmStub.__isPeaOrLazyStub = true;
+window.openOutageRadioFromPmPlan = orPmStub;
+}
+if(typeof window.closeOutageRadioWorkspace !== 'function'){
+const orCloseStub = function(){return undefined;};
+orCloseStub.__isPeaOrLazyStub = true;
+window.closeOutageRadioWorkspace = orCloseStub;
+}
+if(!window.PeaOutageRadio){
+window.PeaOutageRadio ={
+__isPeaOrLazyStub:true,
+openWorkspace:(...args)=> window.openOutageRadioWorkspace(...args),
+openFromPmPlan:(...args)=> window.openOutageRadioFromPmPlan(...args),
+closeWorkspace:()=> window.closeOutageRadioWorkspace(),
+updateEntryBadgesInHostPages:syncPreloadOutageRadioBadges
+};
+}
+}
 function injectInstantPlaceholderButtons(){
 syncPlaceholderAdminGasBtn();
 syncPreloadWorkTrackingBadges();
+syncPreloadOutageRadioBadges();
 let scadaTouched = false;
 if(!isGcLoaded){
 const defaultBtnClass = 'bg-sky-600/95 hover:bg-sky-500 text-white px-2.5 py-1.5 rounded-xl text-xs font-bold transition shadow-sm flex items-center gap-1 border border-sky-300/45 whitespace-nowrap shrink-0';
@@ -2071,10 +2258,13 @@ if(
 keys.includes('elec_tech_locations_map')||
 keys.includes('elec_work_tracking_jobs_meta_v1')||
 keys.includes('elec_work_tracking_reset_meta_v1')||
+keys.includes('elec_outage_radio_records_v1')||
+keys.includes('elec_outage_radio_reset_meta_v1')||
 keys.includes('elec_app_current_group')||
 keys.includes('elec_app_logged_in')
 ){
 syncPreloadWorkTrackingBadges();
+syncPreloadOutageRadioBadges();
 }
 });
 }
@@ -2089,10 +2279,13 @@ if(
 ev.key === 'elec_tech_locations_map' ||
 ev.key === 'elec_work_tracking_jobs_meta_v1' ||
 ev.key === 'elec_work_tracking_reset_meta_v1' ||
+ev.key === 'elec_outage_radio_records_v1' ||
+ev.key === 'elec_outage_radio_reset_meta_v1' ||
 ev.key === 'elec_app_current_group' ||
 ev.key === 'elec_app_logged_in'
 ){
 syncPreloadWorkTrackingBadges();
+syncPreloadOutageRadioBadges();
 }
 },{passive:true});
 const watchTimer = setInterval(()=>{

@@ -1,4 +1,4 @@
-const CACHE_NAME = 'pea-smart-tools-v343';
+const CACHE_NAME = 'pea-smart-tools-v344';
 const TILE_CACHE_NAME = 'pea-map-tiles-v2';
 const FONT_CACHE_NAME = 'pea-fonts-v1';
 const MAX_TILE_CACHE_ENTRIES = 3000;
@@ -46,6 +46,7 @@ const DEFERRED_FIELD_ASSETS =[
 './incident-report.js',
 './damage-consent.js',
 './work-tracking.js',
+'./outage-radio-form.js',
 './scada-phase-filter.js',
 './scada-grid-ops-core.js',
 './scada-engine.js',
