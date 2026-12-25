@@ -1,8 +1,10 @@
 (function (root) {
   'use strict';
 
-  const MODULE_VERSION = 'v341';
+  const MODULE_VERSION = 'v343';
+  const PROTECTED_ACTION_PASSCODE = 'SAMerror';
   const META_STORAGE_KEY = 'elec_work_tracking_jobs_meta_v1';
+  const RESET_META_STORAGE_KEY = 'elec_work_tracking_reset_meta_v1';
   const PHOTO_FALLBACK_STORAGE_KEY = 'elec_work_tracking_photos_fb_v1';
   const TECH_LOC_MAP_KEY = 'elec_tech_locations_map';
   const CLOUD_SHARD_PREFIX = '__SYSTEM_WORK_TRACKING__';
@@ -98,7 +100,11 @@
   const hydratingPhotoJobIds = new Set();
   let mediaDbPromise = null;
   let realtimeHooksInstalled = false;
+  let loginObserverInstalled = false;
   let isCloudPullInFlight = false;
+  let inFlightPullBranch = '';
+  let queuedForceCloudPull = false;
+  let queuedCloudPullDeferred = null;
   let lastCloudPullAtMs = 0;
   let wtBroadcastChannel = null;
   let workspaceHistoryPushed = false;
@@ -924,12 +930,205 @@
     };
   }
 
+  function normalizeAnnualResetMetaObj(rawObj) {
+    const src = rawObj && typeof rawObj === 'object' ? rawObj : {};
+    const allResetAtMs = Math.max(0, Number(src.allResetAtMs) || 0);
+    const yearResetAtMs = {};
+    if (src.yearResetAtMs && typeof src.yearResetAtMs === 'object') {
+      Object.keys(src.yearResetAtMs).forEach((yk) => {
+        const cleanY = String(yk || '').trim();
+        const ts = Math.max(0, Number(src.yearResetAtMs[yk]) || 0);
+        if (cleanY && ts > 0) yearResetAtMs[cleanY] = ts;
+      });
+    }
+    let maxYearMs = 0;
+    Object.keys(yearResetAtMs).forEach((yk) => {
+      if (yearResetAtMs[yk] > maxYearMs) maxYearMs = yearResetAtMs[yk];
+    });
+    const updatedAtMs = Math.max(Number(src.updatedAtMs) || 0, allResetAtMs, maxYearMs);
+    return {
+      allResetAtMs,
+      yearResetAtMs,
+      updatedAtMs,
+      updatedBy: String(src.updatedBy || '').trim().slice(0, 60)
+    };
+  }
+
+  function mergeAnnualResetMetaObjects(metaA, metaB) {
+    const a = normalizeAnnualResetMetaObj(metaA);
+    const b = normalizeAnnualResetMetaObj(metaB);
+    const yearResetAtMs = Object.assign({}, a.yearResetAtMs);
+    Object.keys(b.yearResetAtMs).forEach((yk) => {
+      const bTs = Number(b.yearResetAtMs[yk]) || 0;
+      if (bTs > (yearResetAtMs[yk] || 0)) yearResetAtMs[yk] = bTs;
+    });
+    const allResetAtMs = Math.max(a.allResetAtMs, b.allResetAtMs);
+    const bNewer = b.updatedAtMs >= a.updatedAtMs;
+    return normalizeAnnualResetMetaObj({
+      allResetAtMs,
+      yearResetAtMs,
+      updatedAtMs: Math.max(a.updatedAtMs, b.updatedAtMs, allResetAtMs),
+      updatedBy: bNewer ? b.updatedBy || a.updatedBy : a.updatedBy || b.updatedBy
+    });
+  }
+
+  function readAllAnnualResetMetaMap() {
+    try {
+      const raw = rawStorageGet(RESET_META_STORAGE_KEY);
+      if (!raw) return {};
+      const parsed = JSON.parse(raw);
+      return parsed && typeof parsed === 'object' && !Array.isArray(parsed) ? parsed : {};
+    } catch (_e) {
+      return {};
+    }
+  }
+
+  function writeAllAnnualResetMetaMap(mapObj) {
+    const cleanMap = {};
+    if (mapObj && typeof mapObj === 'object') {
+      Object.keys(mapObj).forEach((grp) => {
+        const cleanGrp = normalizeBranchName(grp);
+        if (!cleanGrp) return;
+        const norm = normalizeAnnualResetMetaObj(mapObj[grp]);
+        if (norm.updatedAtMs > 0) cleanMap[cleanGrp] = norm;
+      });
+    }
+    rawStorageSet(RESET_META_STORAGE_KEY, JSON.stringify(cleanMap));
+  }
+
+  function getBranchAnnualResetMeta(branchOpt) {
+    const targetBranch = normalizeBranchName(branchOpt) || getActiveBranch();
+    const map = readAllAnnualResetMetaMap();
+    return normalizeAnnualResetMetaObj(map[targetBranch]);
+  }
+
+  function recordBranchAnnualResetWatermark(branchName, yearBeOpt, cutoffMs, actorName) {
+    const cleanBranch = normalizeBranchName(branchName) || getActiveBranch();
+    const yearBe = String(yearBeOpt || 'all').trim() || 'all';
+    const ts = Math.max(Date.now(), Number(cutoffMs) || 0);
+    const map = readAllAnnualResetMetaMap();
+    const prev = normalizeAnnualResetMetaObj(map[cleanBranch]);
+    const nextPatch = {
+      allResetAtMs: yearBe === 'all' ? ts : prev.allResetAtMs,
+      yearResetAtMs: Object.assign({}, prev.yearResetAtMs),
+      updatedAtMs: ts,
+      updatedBy: String(actorName || prev.updatedBy || '').trim()
+    };
+    if (yearBe !== 'all') {
+      nextPatch.yearResetAtMs[yearBe] = Math.max(ts, Number(prev.yearResetAtMs[yearBe]) || 0);
+    }
+    const merged = mergeAnnualResetMetaObjects(prev, nextPatch);
+    map[cleanBranch] = merged;
+    writeAllAnnualResetMetaMap(map);
+    return merged;
+  }
+
+  function getBranchMaxResetCutoffMs(branchOpt) {
+    const meta = getBranchAnnualResetMeta(branchOpt);
+    let maxMs = Number(meta.allResetAtMs) || 0;
+    Object.keys(meta.yearResetAtMs || {}).forEach((yk) => {
+      const v = Number(meta.yearResetAtMs[yk]) || 0;
+      if (v > maxMs) maxMs = v;
+    });
+    return maxMs;
+  }
+
+  function getRecordEffectiveTimestampMs(rec) {
+    if (!rec || typeof rec !== 'object') return 0;
+    return (
+      Number(rec.updatedAtMs || rec.deletedAtMs) ||
+      Date.parse(rec.updatedAt || rec.createdAt || '') ||
+      0
+    );
+  }
+
+  function isRecordPurgedByAnnualReset(rec, branchResetMeta) {
+    if (!rec || typeof rec !== 'object' || !branchResetMeta || !(branchResetMeta.updatedAtMs > 0)) {
+      return false;
+    }
+    const yBe = getJobBuddhistEraYear(rec);
+    const cutoffMs = Math.max(
+      Number(branchResetMeta.allResetAtMs) || 0,
+      Number(branchResetMeta.yearResetAtMs?.[yBe]) || 0
+    );
+    if (!(cutoffMs > 0)) return false;
+    const recTs = getRecordEffectiveTimestampMs(rec);
+    return recTs > 0 ? recTs <= cutoffMs : true;
+  }
+
   function getBranchWorkOrders(branchOpt) {
     const targetBranch = normalizeBranchName(branchOpt) || getActiveBranch();
+    const resetMeta = getBranchAnnualResetMeta(targetBranch);
     return readAllSavedRecordsRaw()
-      .filter((r) => !r._deleted && (normalizeBranchName(r.ownerGroup) || 'กฟส.บึง') === targetBranch)
+      .filter(
+        (r) =>
+          !r._deleted &&
+          (normalizeBranchName(r.ownerGroup) || 'กฟส.บึง') === targetBranch &&
+          !isRecordPurgedByAnnualReset(r, resetMeta)
+      )
       .map((r) => normalizeLoadedJobRecord(r, targetBranch))
       .sort((a, b) => (b.updatedAtMs || 0) - (a.updatedAtMs || 0));
+  }
+
+  function healDuplicateBranchWorkOrderCodes(recordsArr) {
+    if (!Array.isArray(recordsArr) || recordsArr.length < 2) return recordsArr;
+    const byBranch = new Map();
+    recordsArr.forEach((rec) => {
+      if (!rec || rec._deleted || !rec.id) return;
+      const grp = normalizeBranchName(rec.ownerGroup) || 'กฟส.บึง';
+      if (!byBranch.has(grp)) byBranch.set(grp, []);
+      byBranch.get(grp).push(rec);
+    });
+
+    const reassignedById = new Map();
+    byBranch.forEach((list) => {
+      if (list.length < 2) return;
+      const codeCounts = new Map();
+      let maxWoNum = 0;
+      list.forEach((r) => {
+        const c = String(r.code || '').trim().toUpperCase();
+        if (c) codeCounts.set(c, (codeCounts.get(c) || 0) + 1);
+        const m = c.match(/^WO-(\d+)$/i);
+        if (m) {
+          const n = parseInt(m[1], 10);
+          if (Number.isFinite(n) && n > maxWoNum) maxWoNum = n;
+        }
+      });
+      const hasDup = Array.from(codeCounts.values()).some((cnt) => cnt > 1);
+      if (!hasDup) return;
+
+      const sortedChrono = list.slice().sort((a, b) => {
+        const aCreate = Date.parse(a.createdAt || '') || Number(a.updatedAtMs) || 0;
+        const bCreate = Date.parse(b.createdAt || '') || Number(b.updatedAtMs) || 0;
+        if (aCreate !== bCreate) return aCreate - bCreate;
+        return String(a.id).localeCompare(String(b.id));
+      });
+
+      const claimedCodes = new Set();
+      sortedChrono.forEach((r) => {
+        const curCode = String(r.code || '').trim().toUpperCase();
+        if (curCode && !claimedCodes.has(curCode)) {
+          claimedCodes.add(curCode);
+          return;
+        }
+        let nextCode = '';
+        do {
+          maxWoNum += 1;
+          nextCode = 'WO-' + String(maxWoNum).padStart(3, '0');
+        } while (claimedCodes.has(nextCode));
+        claimedCodes.add(nextCode);
+        const nextMs = Math.max(Date.now(), (Number(r.updatedAtMs) || 0) + 1);
+        reassignedById.set(r.id, {
+          ...r,
+          code: nextCode,
+          updatedAtMs: nextMs,
+          updatedAt: new Date(nextMs).toISOString()
+        });
+      });
+    });
+
+    if (reassignedById.size === 0) return recordsArr;
+    return recordsArr.map((rec) => (rec && reassignedById.has(rec.id) ? reassignedById.get(rec.id) : rec));
   }
 
   function mergeWorkTrackingRecords(localArr, incomingArr) {
@@ -940,19 +1139,24 @@
         if (!rec || typeof rec !== 'object' || !rec.id) return;
         const id = String(rec.id).trim();
         if (!id) return;
-        const ts =
-          Number(rec.updatedAtMs || rec.deletedAtMs || Date.parse(rec.updatedAt || '') || 0) || 0;
+        const ts = getRecordEffectiveTimestampMs(rec);
+        const nextIso = rec.updatedAt || (ts > 0 ? new Date(ts).toISOString() : new Date().toISOString());
         const prev = byId.get(id);
         if (!prev) {
-          byId.set(id, { ...rec, id, updatedAtMs: ts });
+          byId.set(id, { ...rec, id, updatedAtMs: ts, updatedAt: nextIso });
           return;
         }
-        const prevTs =
-          Number(prev.updatedAtMs || prev.deletedAtMs || Date.parse(prev.updatedAt || '') || 0) || 0;
-        if (ts >= prevTs) {
-          const merged = { ...prev, ...rec, id, updatedAtMs: ts };
+        const prevTs = getRecordEffectiveTimestampMs(prev);
+        const nextDel = Boolean(rec._deleted);
+        const prevDel = Boolean(prev._deleted);
+        if (ts > prevTs || (ts === prevTs && (nextDel || !prevDel))) {
+          const merged = { ...prev, ...rec, id, updatedAtMs: ts, updatedAt: nextIso };
           if (!merged._deleted) {
-            if (!merged.photoThumbDataUrl && prev.photoThumbDataUrl && merged.photoDriveFileId === prev.photoDriveFileId) {
+            if (
+              !merged.photoThumbDataUrl &&
+              prev.photoThumbDataUrl &&
+              merged.photoDriveFileId === prev.photoDriveFileId
+            ) {
               merged.photoThumbDataUrl = prev.photoThumbDataUrl;
             }
             if (!merged.photoDriveFileId && prev.photoDriveFileId && !rec._photoReplaced) {
@@ -965,40 +1169,66 @@
     };
     ingest(localArr);
     ingest(incomingArr);
-    return Array.from(byId.values()).sort(
+    const healed = healDuplicateBranchWorkOrderCodes(Array.from(byId.values()));
+    return healed.sort(
       (a, b) => (Number(b.updatedAtMs || 0) || 0) - (Number(a.updatedAtMs || 0) || 0)
     );
   }
 
   function compactBranchRecordsForCloudQuota(allRawRecords, branchName) {
     const cleanBranch = normalizeBranchName(branchName) || 'กฟส.บึง';
-    const branchRecs = (Array.isArray(allRawRecords) ? allRawRecords : [])
-      .filter((r) => r && r.id && (normalizeBranchName(r.ownerGroup) || 'กฟส.บึง') === cleanBranch)
-      .sort((a, b) => (Number(b.updatedAtMs || 0) || 0) - (Number(a.updatedAtMs || 0) || 0))
-      .slice(0, 60)
-      .map((r) => {
-        if (r._deleted) {
-          return {
-            id: r.id,
-            code: String(r.code || '').slice(0, 20),
-            ownerGroup: cleanBranch,
-            _deleted: true,
-            updatedAtMs: Number(r.updatedAtMs || Date.now()),
-            deletedAtMs: Number(r.deletedAtMs || r.updatedAtMs || Date.now()),
-            updatedBy: String(r.updatedBy || '').slice(0, 60)
-          };
-        }
-        const clean = normalizeLoadedJobRecord(r, cleanBranch);
-        return clean;
-      });
+    const resetMeta = getBranchAnnualResetMeta(cleanBranch);
+    const activeBucket = [];
+    const completedBucket = [];
+    const deletedBucket = [];
+
+    (Array.isArray(allRawRecords) ? allRawRecords : []).forEach((r) => {
+      if (!r || !r.id || (normalizeBranchName(r.ownerGroup) || 'กฟส.บึง') !== cleanBranch) return;
+      if (r._deleted || isRecordPurgedByAnnualReset(r, resetMeta)) {
+        const ts = Number(r.updatedAtMs || r.deletedAtMs || resetMeta.updatedAtMs || Date.now());
+        deletedBucket.push({
+          id: String(r.id).trim(),
+          code: String(r.code || '').slice(0, 20),
+          ownerGroup: cleanBranch,
+          _deleted: true,
+          updatedAt: String(r.updatedAt || new Date(ts).toISOString()),
+          updatedAtMs: ts,
+          deletedAtMs: Number(r.deletedAtMs || ts),
+          updatedBy: String(r.updatedBy || resetMeta.updatedBy || '').slice(0, 60)
+        });
+        return;
+      }
+      const clean = normalizeLoadedJobRecord(r, cleanBranch);
+      if (isJobCompleted(clean)) {
+        completedBucket.push(clean);
+      } else {
+        activeBucket.push(clean);
+      }
+    });
+
+    const sortDesc = (a, b) => (Number(b.updatedAtMs || 0) || 0) - (Number(a.updatedAtMs || 0) || 0);
+    activeBucket.sort(sortDesc);
+    completedBucket.sort(sortDesc);
+    deletedBucket.sort(sortDesc);
+
+    // Prioritize ALL active (incomplete) jobs first, then completed jobs, then recent tombstones
+    const branchRecs = activeBucket.concat(completedBucket, deletedBucket).slice(0, 100);
 
     let serialized = JSON.stringify(branchRecs);
     if (serialized.length <= 42000) return branchRecs;
 
-    // Trim inline thumbnails on records that already have Drive fileId (oldest first)
+    // Pass 1: Trim inline thumbnails ONLY on records that already have a safe Google Drive fileId (oldest/lowest-priority first)
     for (let i = branchRecs.length - 1; i >= 0 && serialized.length > 42000; i--) {
       const rec = branchRecs[i];
-      if (!rec._deleted && rec.photoThumbDataUrl && (rec.photoDriveFileId || i >= 4)) {
+      if (!rec._deleted && rec.photoThumbDataUrl && rec.photoDriveFileId) {
+        branchRecs[i] = { ...rec, photoThumbDataUrl: '' };
+        serialized = JSON.stringify(branchRecs);
+      }
+    }
+    // Pass 2: If still > 42KB, trim thumbnails on older completed/lower-priority items beyond top 6
+    for (let i = branchRecs.length - 1; i >= 6 && serialized.length > 42000; i--) {
+      const rec = branchRecs[i];
+      if (!rec._deleted && rec.photoThumbDataUrl) {
         branchRecs[i] = { ...rec, photoThumbDataUrl: '' };
         serialized = JSON.stringify(branchRecs);
       }
@@ -1009,17 +1239,30 @@
     return branchRecs;
   }
 
-  function parseShardRecordsArray(shardEntry) {
-    if (!shardEntry || typeof shardEntry !== 'object') return [];
+  function parseShardEnvelope(shardEntry) {
+    if (!shardEntry || typeof shardEntry !== 'object') {
+      return { records: [], annualResetMeta: null };
+    }
+    let records = Array.isArray(shardEntry.records) ? shardEntry.records : [];
+    let annualResetMeta =
+      shardEntry.annualResetMeta && typeof shardEntry.annualResetMeta === 'object'
+        ? shardEntry.annualResetMeta
+        : null;
     const raw = shardEntry.recordsJson;
     if (typeof raw === 'string' && raw.trim()) {
       try {
         const parsed = JSON.parse(raw);
-        if (Array.isArray(parsed)) return parsed;
-        if (parsed && Array.isArray(parsed.records)) return parsed.records;
+        if (Array.isArray(parsed)) {
+          records = parsed;
+        } else if (parsed && typeof parsed === 'object') {
+          if (Array.isArray(parsed.records)) records = parsed.records;
+          if (parsed.annualResetMeta && typeof parsed.annualResetMeta === 'object') {
+            annualResetMeta = mergeAnnualResetMetaObjects(annualResetMeta, parsed.annualResetMeta);
+          }
+        }
       } catch (_e) {}
     }
-    return Array.isArray(shardEntry.records) ? shardEntry.records : [];
+    return { records, annualResetMeta };
   }
 
   function ingestWorkOrdersFromTechLocMap(locMapOverride) {
@@ -1033,11 +1276,22 @@
       if (!locMap || typeof locMap !== 'object') return false;
 
       const cloudRecords = [];
+      const curResetMap = readAllAnnualResetMetaMap();
+      let resetMetaChanged = false;
+
       Object.keys(locMap).forEach((k) => {
         if (!String(k).startsWith(CLOUD_SHARD_PREFIX)) return;
         const shardBranch = normalizeBranchName(String(k).slice(CLOUD_SHARD_PREFIX.length)) || 'กฟส.บึง';
-        const arr = parseShardRecordsArray(locMap[k]);
-        arr.forEach((rec) => {
+        const { records, annualResetMeta } = parseShardEnvelope(locMap[k]);
+        if (annualResetMeta) {
+          const prevMeta = normalizeAnnualResetMetaObj(curResetMap[shardBranch]);
+          const mergedMeta = mergeAnnualResetMetaObjects(prevMeta, annualResetMeta);
+          if (JSON.stringify(mergedMeta) !== JSON.stringify(prevMeta)) {
+            curResetMap[shardBranch] = mergedMeta;
+            resetMetaChanged = true;
+          }
+        }
+        records.forEach((rec) => {
           if (rec && typeof rec === 'object' && rec.id) {
             cloudRecords.push({
               ...rec,
@@ -1047,10 +1301,39 @@
         });
       });
 
-      if (!cloudRecords.length) return false;
+      if (resetMetaChanged) {
+        writeAllAnnualResetMetaMap(curResetMap);
+      }
+
+      if (!cloudRecords.length && !resetMetaChanged) return false;
       const prevRaw = readAllSavedRecordsRaw();
-      const merged = mergeWorkTrackingRecords(prevRaw, cloudRecords);
-      if (JSON.stringify(merged) !== JSON.stringify(prevRaw)) {
+      let merged = mergeWorkTrackingRecords(prevRaw, cloudRecords);
+
+      // Apply branch-level annualResetMeta watermarks so >60/>100 pre-reset records never survive or resurrect
+      merged = merged.map((rec) => {
+        if (!rec || rec._deleted || !rec.id) return rec;
+        const recBranch = normalizeBranchName(rec.ownerGroup) || 'กฟส.บึง';
+        const bMeta = curResetMap[recBranch]
+          ? normalizeAnnualResetMetaObj(curResetMap[recBranch])
+          : null;
+        if (bMeta && isRecordPurgedByAnnualReset(rec, bMeta)) {
+          const ts = Math.max(Number(bMeta.updatedAtMs) || Date.now(), getRecordEffectiveTimestampMs(rec) + 1);
+          ramPhotoCache.delete(rec.id);
+          return {
+            id: rec.id,
+            code: rec.code,
+            ownerGroup: recBranch,
+            _deleted: true,
+            updatedAt: new Date(ts).toISOString(),
+            updatedAtMs: ts,
+            deletedAtMs: ts,
+            updatedBy: bMeta.updatedBy || rec.updatedBy || ''
+          };
+        }
+        return rec;
+      });
+
+      if (JSON.stringify(merged) !== JSON.stringify(prevRaw) || resetMetaChanged) {
         writeAllSavedRecordsRaw(merged);
         if (state.isOpen) renderAll();
         return true;
@@ -1103,17 +1386,111 @@
     return true;
   }
 
-  async function pushBranchWorkOrdersShardToCloud(branchOpt) {
-    if (isViewerReadOnly() || Boolean(root.PeaCore?.simSandbox?.active)) return false;
-    const safeGrp = normalizeBranchName(branchOpt) || getActiveBranch();
-    const shardKey = CLOUD_SHARD_PREFIX + safeGrp;
+  async function syncPendingBranchPhotosToDrive(branchName) {
+    const safeGrp = normalizeBranchName(branchName) || getActiveBranch();
+    if (
+      root.navigator?.onLine === false ||
+      isViewerReadOnly() ||
+      driveUploadBlockedBranches.has(safeGrp)
+    ) {
+      return false;
+    }
+    const auth = getAuthEnvelope();
+    if (!auth.authUser && !auth.authToken) return false;
 
-    ingestWorkOrdersFromTechLocMap();
+    const resetMeta = getBranchAnnualResetMeta(safeGrp);
+    const candidates = readAllSavedRecordsRaw()
+      .filter(
+        (r) =>
+          r &&
+          !r._deleted &&
+          r.id &&
+          !r.photoDriveFileId &&
+          (normalizeBranchName(r.ownerGroup) || 'กฟส.บึง') === safeGrp &&
+          !isRecordPurgedByAnnualReset(r, resetMeta)
+      )
+      .slice(0, 10);
+
+    let anyUploaded = false;
+    for (let i = 0; i < candidates.length; i++) {
+      if (root.navigator?.onLine === false || driveUploadBlockedBranches.has(safeGrp)) break;
+      const rec = candidates[i];
+      const fullPhoto = await loadPhotoForJob(rec.id);
+      if (!fullPhoto || !/^data:image\//i.test(fullPhoto)) continue;
+      const driveId = await uploadJobPhotoToDrive(rec, fullPhoto);
+      if (driveId) {
+        const latest = readAllSavedRecordsRaw();
+        const idx = latest.findIndex((x) => x && !x._deleted && x.id === rec.id);
+        if (idx >= 0) {
+          const nextMs = Math.max(Date.now(), (Number(latest[idx].updatedAtMs) || 0) + 1);
+          latest[idx] = {
+            ...latest[idx],
+            photoDriveFileId: driveId,
+            updatedAtMs: nextMs,
+            updatedAt: new Date(nextMs).toISOString()
+          };
+          writeAllSavedRecordsRaw(latest);
+          anyUploaded = true;
+        }
+      }
+    }
+    return anyUploaded;
+  }
+
+  async function fetchBranchRemoteLocMapFromCloud(targetBranch, timeoutMs) {
+    if (root.navigator?.onLine === false) return null;
+    const auth = getAuthEnvelope();
+    if (!auth.authUser && !auth.authToken) return null;
+    const safeGrp = normalizeBranchName(targetBranch) || getActiveBranch();
+    let baseUrl = resolveBranchCloudApiUrl(safeGrp);
+    if (!baseUrl) return null;
+
+    for (let hop = 0; hop < 2; hop++) {
+      const sep = baseUrl.includes('?') ? '&' : '?';
+      const getUrl =
+        `${baseUrl}${sep}group=${encodeURIComponent(safeGrp)}` +
+        `&authUser=${encodeURIComponent(auth.authUser)}` +
+        `&authToken=${encodeURIComponent(auth.authToken)}` +
+        `&role=${encodeURIComponent(auth.role)}` +
+        `&_wt_ts=${Date.now()}`;
+
+      const res = await wtFetchWithTimeout(getUrl, { method: 'GET' }, timeoutMs || 18000);
+      const data = res ? await res.json().catch(() => null) : null;
+      if (data && data.wrongNode === true && data.targetApiUrl && hop === 0) {
+        baseUrl = String(data.targetApiUrl).trim();
+        continue;
+      }
+      if (data && typeof data === 'object') {
+        if (data.techLocations && typeof data.techLocations === 'object') {
+          return data.techLocations;
+        }
+        if (Array.isArray(data.jobs)) {
+          const regRow = data.jobs.find(
+            (j) => j && (j.id === 'TECH_LOC_REGISTRY' || j.jobType === 'tech_loc')
+          );
+          if (regRow?.techLocations && typeof regRow.techLocations === 'object') {
+            return regRow.techLocations;
+          }
+        } else if (Array.isArray(data)) {
+          const regRow2 = data.find(
+            (j) => j && (j.id === 'TECH_LOC_REGISTRY' || j.jobType === 'tech_loc')
+          );
+          if (regRow2?.techLocations && typeof regRow2.techLocations === 'object') {
+            return regRow2.techLocations;
+          }
+        }
+      }
+      break;
+    }
+    return null;
+  }
+
+  function buildWorkTrackingShardPayload(safeGrp, nowIso) {
+    const shardKey = CLOUD_SHARD_PREFIX + safeGrp;
     const allRaw = readAllSavedRecordsRaw();
     const compactBranchRecs = compactBranchRecordsForCloudQuota(allRaw, safeGrp);
-    const nowIso = new Date().toISOString();
-
-    const shardPayload = {
+    const resetMeta = getBranchAnnualResetMeta(safeGrp);
+    const payload = {
       name: shardKey,
       username: '',
       group: safeGrp,
@@ -1127,7 +1504,13 @@
       updatedAt: nowIso,
       recordsJson: JSON.stringify(compactBranchRecs)
     };
+    if (resetMeta.updatedAtMs > 0) {
+      payload.annualResetMeta = resetMeta;
+    }
+    return payload;
+  }
 
+  function writeShardPayloadToLocalTechLocMap(shardKey, shardPayload) {
     try {
       const rawLoc = rawStorageGet(TECH_LOC_MAP_KEY);
       const locMap = rawLoc ? JSON.parse(rawLoc) : {};
@@ -1136,6 +1519,17 @@
         rawStorageSet(TECH_LOC_MAP_KEY, JSON.stringify(locMap));
       }
     } catch (_e) {}
+  }
+
+  async function pushBranchWorkOrdersShardToCloud(branchOpt) {
+    if (isViewerReadOnly() || Boolean(root.PeaCore?.simSandbox?.active)) return false;
+    const safeGrp = normalizeBranchName(branchOpt) || getActiveBranch();
+    const shardKey = CLOUD_SHARD_PREFIX + safeGrp;
+
+    ingestWorkOrdersFromTechLocMap();
+    let nowIso = new Date().toISOString();
+    let shardPayload = buildWorkTrackingShardPayload(safeGrp, nowIso);
+    writeShardPayloadToLocalTechLocMap(shardKey, shardPayload);
 
     try {
       wtBroadcastChannel?.postMessage({
@@ -1149,6 +1543,22 @@
     if (root.navigator?.onLine === false) return false;
 
     try {
+      // 1) Retry uploading any offline-queued full-res photos to Google Drive first
+      await syncPendingBranchPhotosToDrive(safeGrp);
+
+      // 2) Pull-Merge before Push so concurrent edits across devices in the same กฟส. never overwrite each other
+      try {
+        const remoteLocMap = await fetchBranchRemoteLocMapFromCloud(safeGrp, 10000);
+        if (remoteLocMap && remoteLocMap[shardKey]) {
+          ingestWorkOrdersFromTechLocMap({ [shardKey]: remoteLocMap[shardKey] });
+        }
+      } catch (_e) {}
+
+      // 3) Re-build merged shard payload and push patchDelta
+      nowIso = new Date().toISOString();
+      shardPayload = buildWorkTrackingShardPayload(safeGrp, nowIso);
+      writeShardPayloadToLocalTechLocMap(shardKey, shardPayload);
+
       if (typeof root.PeaCore?.unlockCloudWrite === 'function') {
         root.PeaCore.unlockCloudWrite(15000);
       }
@@ -1177,6 +1587,7 @@
       );
       if (out && isConfirmedGasPatchSuccess(out.res, out.json)) {
         clearBranchPendingCloudSync(safeGrp);
+        if (state.isOpen) renderAll();
         return true;
       }
     } catch (_e) {}
@@ -1184,7 +1595,22 @@
   }
 
   async function pullLatestWorkOrdersFromCloud(forceNow) {
-    if (isCloudPullInFlight || root.navigator?.onLine === false) return false;
+    if (root.navigator?.onLine === false) return false;
+    const requestedBranch = getActiveBranch();
+    if (isCloudPullInFlight) {
+      if (forceNow || requestedBranch !== inFlightPullBranch) {
+        queuedForceCloudPull = true;
+        if (!queuedCloudPullDeferred) {
+          let resolveFn = null;
+          const promise = new Promise((r) => {
+            resolveFn = r;
+          });
+          queuedCloudPullDeferred = { promise, resolve: resolveFn };
+        }
+        return queuedCloudPullDeferred.promise;
+      }
+      return false;
+    }
     const now = Date.now();
     if (!forceNow && now - lastCloudPullAtMs < 8000) {
       return ingestWorkOrdersFromTechLocMap();
@@ -1195,97 +1621,136 @@
     }
 
     isCloudPullInFlight = true;
+    inFlightPullBranch = requestedBranch;
     state.isSyncingCloud = true;
     syncCloudStatusButtonUI();
 
     try {
-      const safeGrp = getActiveBranch();
-      let baseUrl = resolveBranchCloudApiUrl(safeGrp);
-      if (!baseUrl) return false;
-
-      for (let hop = 0; hop < 2; hop++) {
-        const sep = baseUrl.includes('?') ? '&' : '?';
-        const getUrl =
-          `${baseUrl}${sep}group=${encodeURIComponent(safeGrp)}` +
-          `&authUser=${encodeURIComponent(auth.authUser)}` +
-          `&authToken=${encodeURIComponent(auth.authToken)}` +
-          `&role=${encodeURIComponent(auth.role)}` +
-          `&_wt_ts=${Date.now()}`;
-
-        const res = await wtFetchWithTimeout(getUrl, { method: 'GET' }, 18000);
-        const data = res ? await res.json().catch(() => null) : null;
-        if (data && data.wrongNode === true && data.targetApiUrl && hop === 0) {
-          baseUrl = String(data.targetApiUrl).trim();
-          continue;
-        }
-        let remoteLocMap = null;
-        if (data && typeof data === 'object') {
-          if (data.techLocations && typeof data.techLocations === 'object') {
-            remoteLocMap = data.techLocations;
-          } else if (Array.isArray(data.jobs)) {
-            const regRow = data.jobs.find(
-              (j) => j && (j.id === 'TECH_LOC_REGISTRY' || j.jobType === 'tech_loc')
-            );
-            if (regRow?.techLocations && typeof regRow.techLocations === 'object') {
-              remoteLocMap = regRow.techLocations;
+      const remoteLocMap = await fetchBranchRemoteLocMapFromCloud(requestedBranch, 18000);
+      if (remoteLocMap) {
+        lastCloudPullAtMs = Date.now();
+        try {
+          const curLocRaw = rawStorageGet(TECH_LOC_MAP_KEY);
+          const curLoc = curLocRaw ? JSON.parse(curLocRaw) : {};
+          let locTouched = false;
+          Object.keys(remoteLocMap).forEach((rk) => {
+            if (String(rk).startsWith(CLOUD_SHARD_PREFIX) && remoteLocMap[rk]) {
+              curLoc[rk] = remoteLocMap[rk];
+              locTouched = true;
             }
-          } else if (Array.isArray(data)) {
-            const regRow2 = data.find(
-              (j) => j && (j.id === 'TECH_LOC_REGISTRY' || j.jobType === 'tech_loc')
-            );
-            if (regRow2?.techLocations && typeof regRow2.techLocations === 'object') {
-              remoteLocMap = regRow2.techLocations;
-            }
+          });
+          if (locTouched) {
+            rawStorageSet(TECH_LOC_MAP_KEY, JSON.stringify(curLoc));
           }
-        }
-        if (remoteLocMap) {
-          lastCloudPullAtMs = Date.now();
-          try {
-            const curLocRaw = rawStorageGet(TECH_LOC_MAP_KEY);
-            const curLoc = curLocRaw ? JSON.parse(curLocRaw) : {};
-            let locTouched = false;
-            Object.keys(remoteLocMap).forEach((rk) => {
-              if (String(rk).startsWith(CLOUD_SHARD_PREFIX) && remoteLocMap[rk]) {
-                curLoc[rk] = remoteLocMap[rk];
-                locTouched = true;
-              }
-            });
-            if (locTouched) {
-              rawStorageSet(TECH_LOC_MAP_KEY, JSON.stringify(curLoc));
-            }
-          } catch (_e) {}
-          const changed = ingestWorkOrdersFromTechLocMap(remoteLocMap);
-          if (state.isOpen) renderAll();
-          return changed;
-        }
-        break;
+        } catch (_e) {}
+        const changed = ingestWorkOrdersFromTechLocMap(remoteLocMap);
+        if (state.isOpen) renderAll();
+        return changed;
       }
     } catch (_e) {
     } finally {
       isCloudPullInFlight = false;
-      state.isSyncingCloud = false;
-      syncCloudStatusButtonUI();
+      inFlightPullBranch = '';
+      const needFollowUp = queuedForceCloudPull || getActiveBranch() !== requestedBranch;
+      const deferred = queuedCloudPullDeferred;
+      queuedForceCloudPull = false;
+      queuedCloudPullDeferred = null;
+      if (needFollowUp && root.navigator?.onLine !== false) {
+        pullLatestWorkOrdersFromCloud(true)
+          .then((val) => deferred?.resolve(val))
+          .catch(() => deferred?.resolve(false));
+      } else {
+        state.isSyncingCloud = false;
+        syncCloudStatusButtonUI();
+        deferred?.resolve(false);
+      }
     }
     return false;
   }
 
   async function flushPendingWorkTrackingShards() {
     if (root.navigator?.onLine === false || isViewerReadOnly()) return;
-    const pending = readPendingSyncBranches();
+    const pendingSet = new Set(readPendingSyncBranches());
+    const activeBranch = getActiveBranch();
+    if (activeBranch) {
+      const hasUnuploadedPhoto = readAllSavedRecordsRaw().some(
+        (r) =>
+          r &&
+          !r._deleted &&
+          !r.photoDriveFileId &&
+          (normalizeBranchName(r.ownerGroup) || 'กฟส.บึง') === activeBranch &&
+          ramPhotoCache.has(r.id)
+      );
+      if (hasUnuploadedPhoto) pendingSet.add(activeBranch);
+    }
+    const pending = Array.from(pendingSet);
     for (let i = 0; i < pending.length; i++) {
       await pushBranchWorkOrdersShardToCloud(pending[i]);
+    }
+  }
+
+  function isHostLoginBlocking() {
+    if (rawStorageGet('elec_app_logged_in') !== 'true') return true;
+    const doc = root.document;
+    if (!doc || typeof doc.getElementById !== 'function') return false;
+    const mainLogin = doc.getElementById('loginScreen');
+    if (mainLogin && !mainLogin.classList?.contains?.('hidden')) return true;
+    const techLogin = doc.getElementById('techLoginScreen');
+    if (techLogin && !techLogin.classList?.contains?.('hidden')) return true;
+    return false;
+  }
+
+  function enforceLoginOverlaySafety() {
+    const doc = root.document;
+    if (doc && typeof doc.getElementById === 'function') {
+      ['loginScreen', 'techLoginScreen'].forEach((loginId) => {
+        const el = doc.getElementById(loginId);
+        if (el && el.style && el.style.visibility === 'hidden') {
+          el.style.visibility = '';
+        }
+      });
+    }
+    if (state.isOpen && isHostLoginBlocking()) {
+      closeWorkspace(true);
+    }
+  }
+
+  function installLoginOverlayObserverOnce() {
+    if (loginObserverInstalled) return;
+    const doc = root.document;
+    const Obs = root.MutationObserver || (typeof MutationObserver === 'function' ? MutationObserver : null);
+    if (!doc || typeof doc.getElementById !== 'function' || typeof Obs !== 'function') return;
+    const targets = ['loginScreen', 'techLoginScreen']
+      .map((id) => doc.getElementById(id))
+      .filter(Boolean);
+    if (!targets.length) return;
+    loginObserverInstalled = true;
+    try {
+      const obs = new Obs(() => {
+        enforceLoginOverlaySafety();
+      });
+      targets.forEach((el) => {
+        obs.observe(el, { attributes: true, attributeFilter: ['class', 'style'] });
+      });
+    } catch (_e) {
+      loginObserverInstalled = false;
     }
   }
 
   function installRealtimeSyncHooksOnce() {
     if (realtimeHooksInstalled) return;
     realtimeHooksInstalled = true;
+    installLoginOverlayObserverOnce();
 
     root.addEventListener?.('storage', (ev) => {
+      if (!ev || !ev.key || ev.key === 'elec_app_logged_in') {
+        enforceLoginOverlaySafety();
+      }
       if (
         !ev ||
         !ev.key ||
         ev.key === META_STORAGE_KEY ||
+        ev.key === RESET_META_STORAGE_KEY ||
         ev.key === TECH_LOC_MAP_KEY ||
         ev.key === 'elec_app_current_group'
       ) {
@@ -1319,12 +1784,16 @@
 
     if (root.PeaCore && typeof root.PeaCore.onRealtimeChange === 'function') {
       root.PeaCore.onRealtimeChange((keys) => {
+        if (Array.isArray(keys) && keys.includes('elec_app_logged_in')) {
+          enforceLoginOverlaySafety();
+        }
         if (
           Array.isArray(keys) &&
           keys.some(
             (k) =>
               k === TECH_LOC_MAP_KEY ||
               k === META_STORAGE_KEY ||
+              k === RESET_META_STORAGE_KEY ||
               k === 'elec_app_current_group' ||
               k === 'elec_app_current_role'
           )
@@ -1342,11 +1811,16 @@
   // =========================================================================
   function generateNextWorkOrderCode(branchName) {
     const cleanBranch = normalizeBranchName(branchName) || getActiveBranch();
-    const allBranchRaw = readAllSavedRecordsRaw().filter(
-      (r) => (normalizeBranchName(r?.ownerGroup) || 'กฟส.บึง') === cleanBranch
+    const resetMeta = getBranchAnnualResetMeta(cleanBranch);
+    const allBranchActiveOrCompleted = readAllSavedRecordsRaw().filter(
+      (r) =>
+        r &&
+        !r._deleted &&
+        (normalizeBranchName(r?.ownerGroup) || 'กฟส.บึง') === cleanBranch &&
+        !isRecordPurgedByAnnualReset(r, resetMeta)
     );
     let maxNum = 0;
-    allBranchRaw.forEach((r) => {
+    allBranchActiveOrCompleted.forEach((r) => {
       const m = String(r?.code || r?.id || '').match(/WO-(\d+)/i);
       if (m) {
         const n = parseInt(m[1], 10);
@@ -1439,7 +1913,7 @@
       ? normalizeBranchName(opts?.ownerGroup || input?.ownerGroup) || getActiveBranch()
       : getUserOwnBranch();
     const actor = String(opts?.actorName || getCurrentUserDisplayName()).trim();
-    const nowMs = Date.now();
+    const nowMs = Math.max(Date.now(), getBranchMaxResetCutoffMs(targetBranch) + 1);
     const nowIso = new Date(nowMs).toISOString();
     const code = generateNextWorkOrderCode(targetBranch);
     const id = `wt_${nowMs}_${Math.random().toString(36).slice(2, 7)}`;
@@ -1637,12 +2111,14 @@
     }
 
     const nowMs = Math.max(Date.now(), (Number(existing.updatedAtMs) || 0) + 1);
+    const nowIso = new Date(nowMs).toISOString();
     const actor = String(opts?.actorName || getCurrentUserDisplayName()).trim();
     allRaw[idx] = {
       id: existing.id,
       code: existing.code,
       ownerGroup: existing.ownerGroup,
       _deleted: true,
+      updatedAt: nowIso,
       updatedAtMs: nowMs,
       deletedAtMs: nowMs,
       updatedBy: actor
@@ -1686,6 +2162,377 @@
         .toLowerCase();
       return hay.includes(query);
     });
+  }
+
+  // =========================================================================
+  // 7B. ระบบยืนยันรหัส "SAMerror", ส่งออกไฟล์ Excel และล้างข้อมูลรายปี (เฉพาะกลุ่ม กฟส.)
+  // =========================================================================
+  function verifyWorkTrackingPasscode(rawInput) {
+    return String(rawInput || '').trim() === PROTECTED_ACTION_PASSCODE;
+  }
+
+  function getJobBuddhistEraYear(job) {
+    const raw = String(job?.createdAt || job?.updatedAt || '').trim();
+    if (raw) {
+      const d = new Date(raw);
+      if (!isNaN(d.getTime())) {
+        const y = d.getFullYear();
+        return String(y >= 2400 ? y : y + 543);
+      }
+      const m = raw.match(/^(\d{4})/);
+      if (m) {
+        const y2 = parseInt(m[1], 10);
+        if (Number.isFinite(y2)) return String(y2 >= 2400 ? y2 : y2 + 543);
+      }
+    }
+    const curY = new Date().getFullYear();
+    return String(curY >= 2400 ? curY : curY + 543);
+  }
+
+  function collectAvailableBuddhistYearsForBranch(branchOpt) {
+    const curY = new Date().getFullYear();
+    const curBe = String(curY >= 2400 ? curY : curY + 543);
+    const years = new Set([curBe]);
+    getBranchWorkOrders(branchOpt).forEach((j) => {
+      const y = getJobBuddhistEraYear(j);
+      if (y) years.add(y);
+    });
+    return Array.from(years).sort((a, b) => Number(b) - Number(a));
+  }
+
+  function sanitizeExcelCellValue(val) {
+    if (val === null || val === undefined) return '';
+    if (typeof val === 'number' && Number.isFinite(val)) return val;
+    if (root.PeaCore && typeof root.PeaCore.sanitizeCsvFormulaText === 'function') {
+      return root.PeaCore.sanitizeCsvFormulaText(val);
+    }
+    const s = String(val);
+    return /^[\s\u0000-\u001F]*[=+\-@]/.test(s) ? `'${s}` : s;
+  }
+
+  function filterBranchJobsByScopeAndYear(branchJobs, scopeOpt, yearBeOpt) {
+    const scope = String(scopeOpt || 'all').trim();
+    const yearBe = String(yearBeOpt || 'all').trim();
+    return (Array.isArray(branchJobs) ? branchJobs : []).filter((job) => {
+      if (!job) return false;
+      if (scope === 'active' && isJobCompleted(job)) return false;
+      if (scope === 'completed' && !isJobCompleted(job)) return false;
+      if (yearBe && yearBe !== 'all' && getJobBuddhistEraYear(job) !== yearBe) return false;
+      return true;
+    });
+  }
+
+  function buildWorkOrdersExcelSheetsData(jobsList, branchName, scopeOpt, yearBeOpt) {
+    const list = jobsList && typeof jobsList.length === 'number' ? Array.from(jobsList) : [];
+    const cleanBranch = normalizeBranchName(branchName) || getActiveBranch();
+    const scope = String(scopeOpt || 'all').trim();
+    const yearBe = String(yearBeOpt || 'all').trim();
+
+    const headers = [
+      'ลำดับ',
+      'รหัสใบงาน',
+      'สังกัด กฟส.',
+      'ปี พ.ศ.',
+      'ประเภทงานไฟฟ้า',
+      'สถานะการดำเนินงาน',
+      'กลุ่มสถานะ',
+      'สถานที่ / รายละเอียดหน้างาน',
+      'ผู้รับงาน',
+      'วันที่กำหนดปรับปรุง',
+      'ผู้เชื่อมสาย คนที่ 1',
+      'ผู้เชื่อมสาย คนที่ 2',
+      'หมายเหตุ / ผลการดำเนินงาน',
+      'ผู้บันทึกใบงาน',
+      'วันเวลาที่บันทึก',
+      'ผู้แก้ไขล่าสุด',
+      'วันเวลาอัปเดตล่าสุด',
+      'วันเวลาเสร็จสิ้น'
+    ];
+
+    const rows = list.map((job, idx) => {
+      const cfg = WORK_TYPES[job.type] || WORK_TYPES.load;
+      const done = isJobCompleted(job);
+      return [
+        idx + 1,
+        sanitizeExcelCellValue(job.code || job.id),
+        sanitizeExcelCellValue(job.ownerGroup || cleanBranch),
+        sanitizeExcelCellValue(getJobBuddhistEraYear(job)),
+        sanitizeExcelCellValue(cfg.label),
+        sanitizeExcelCellValue(job.status),
+        done ? 'เสร็จสิ้นแล้ว' : 'กำลังดำเนินการ',
+        sanitizeExcelCellValue(job.location),
+        sanitizeExcelCellValue(job.assignee || '-'),
+        sanitizeExcelCellValue(job.scheduledDate ? formatThaiDateOnly(job.scheduledDate) : '-'),
+        sanitizeExcelCellValue(job.splicer1 || '-'),
+        sanitizeExcelCellValue(job.splicer2 || '-'),
+        sanitizeExcelCellValue(job.note || '-'),
+        sanitizeExcelCellValue(job.createdBy || '-'),
+        sanitizeExcelCellValue(formatThaiDateTime(job.createdAt)),
+        sanitizeExcelCellValue(job.updatedBy || '-'),
+        sanitizeExcelCellValue(formatThaiDateTime(job.updatedAt)),
+        sanitizeExcelCellValue(done ? formatThaiDateTime(job.completedAt || job.updatedAt) : '-')
+      ];
+    });
+
+    const summaryHeaders = [
+      'หมวดงานไฟฟ้า',
+      'กำลังดำเนินการ (งาน)',
+      'ดำเนินการเสร็จสิ้น (งาน)',
+      'รวมทั้งหมด (งาน)',
+      'อัตราความสำเร็จ (%)'
+    ];
+
+    const summaryRows = TYPE_ORDER.map((typeKey) => {
+      const cfg = WORK_TYPES[typeKey];
+      const items = list.filter((j) => j.type === typeKey);
+      const comp = items.filter(isJobCompleted).length;
+      const act = items.length - comp;
+      const pct = items.length > 0 ? Math.round((comp / items.length) * 100) : 0;
+      return [cfg.label, act, comp, items.length, `${pct}%`];
+    });
+
+    const totalComp = list.filter(isJobCompleted).length;
+    const totalAct = list.length - totalComp;
+    const totalPct = list.length > 0 ? Math.round((totalComp / list.length) * 100) : 0;
+    summaryRows.push([
+      `รวมทั้งสิ้น (${cleanBranch})`,
+      totalAct,
+      totalComp,
+      list.length,
+      `${totalPct}%`
+    ]);
+
+    const now = new Date();
+    const beToday = `${now.getFullYear() >= 2400 ? now.getFullYear() : now.getFullYear() + 543}${String(
+      now.getMonth() + 1
+    ).padStart(2, '0')}${String(now.getDate()).padStart(2, '0')}`;
+    const safeBranchSlug = cleanBranch.replace(/[\\/:*?"<>|#%\r\n\s]+/g, '_');
+    const yearSlug = yearBe && yearBe !== 'all' ? `ปี${yearBe}` : 'ทุกปี';
+    const scopeSlug =
+      scope === 'active' ? 'กำลังดำเนินการ' : scope === 'completed' ? 'เสร็จสิ้น' : 'ทั้งหมด';
+    const filename = `ติดตามงานไฟฟ้า_${safeBranchSlug}_${scopeSlug}_${yearSlug}_${beToday}.xlsx`;
+
+    return {
+      branch: cleanBranch,
+      scope,
+      yearBe,
+      headers,
+      rows,
+      summaryHeaders,
+      summaryRows,
+      filename
+    };
+  }
+
+  function downloadWorkOrdersCsvFallback(headers, rows, csvFilename) {
+    if (root.PeaCore && typeof root.PeaCore.downloadCsvFallback === 'function') {
+      root.PeaCore.downloadCsvFallback(headers, rows, csvFilename);
+      return true;
+    }
+    const doc = root.document;
+    if (!doc?.createElement || typeof root.Blob !== 'function' || !root.URL?.createObjectURL) {
+      return false;
+    }
+    const esc = (v) => {
+      const s = String(sanitizeExcelCellValue(v ?? '')).replace(/"/g, '""');
+      return /[",\r\n]/.test(s) ? `"${s}"` : s;
+    };
+    const lines = [headers.map(esc).join(',')].concat(rows.map((r) => r.map(esc).join(',')));
+    const blob = new root.Blob(['\uFEFF' + lines.join('\r\n')], {
+      type: 'text/csv;charset=utf-8;'
+    });
+    const url = root.URL.createObjectURL(blob);
+    const a = doc.createElement('a');
+    a.href = url;
+    a.download = csvFilename;
+    doc.body?.appendChild?.(a);
+    a.click?.();
+    a.remove?.();
+    safeSetTimeout(() => {
+      try {
+        root.URL.revokeObjectURL(url);
+      } catch (_e) {}
+    }, 1500);
+    return true;
+  }
+
+  async function exportBranchWorkOrdersToExcel(opts) {
+    const options = opts && typeof opts === 'object' ? opts : {};
+    if (!verifyWorkTrackingPasscode(options.passcode)) {
+      return {
+        ok: false,
+        code: 'INVALID_PASSCODE',
+        message: 'รหัสยืนยันไม่ถูกต้อง กรุณาตรวจสอบตัวพิมพ์เล็ก-ใหญ่แล้วลองใหม่อีกครั้ง'
+      };
+    }
+
+    const targetBranch = isAdminUser()
+      ? normalizeBranchName(options.branch) || getActiveBranch()
+      : getUserOwnBranch();
+    const scope = String(options.scope || 'all').trim() || 'all';
+    const yearBe = String(options.yearBe || 'all').trim() || 'all';
+
+    const branchJobs = getBranchWorkOrders(targetBranch);
+    const filteredJobs = filterBranchJobsByScopeAndYear(branchJobs, scope, yearBe);
+    const sheetData = buildWorkOrdersExcelSheetsData(filteredJobs, targetBranch, scope, yearBe);
+
+    if (options.dryRun === true) {
+      return {
+        ok: true,
+        format: 'dry-run',
+        branch: targetBranch,
+        exportedCount: filteredJobs.length,
+        filename: sheetData.filename,
+        sheetData
+      };
+    }
+
+    try {
+      if (!root.XLSX && root.PeaCore && typeof root.PeaCore.ensureXlsxLoaded === 'function') {
+        await root.PeaCore.ensureXlsxLoaded();
+      }
+    } catch (_e) {}
+
+    if (root.XLSX && root.XLSX.utils && typeof root.XLSX.writeFile === 'function') {
+      const wb = root.XLSX.utils.book_new();
+      const aoaMain = [sheetData.headers, ...sheetData.rows];
+      const wsMain = root.XLSX.utils.aoa_to_sheet(aoaMain);
+      wsMain['!cols'] = sheetData.headers.map((hdr, colIdx) => {
+        let maxLen = String(hdr || '').length;
+        sheetData.rows.slice(0, 200).forEach((r) => {
+          const len = String(r[colIdx] ?? '').length;
+          if (len > maxLen) maxLen = len;
+        });
+        return { wch: Math.min(48, Math.max(12, maxLen + 3)) };
+      });
+      root.XLSX.utils.book_append_sheet(wb, wsMain, 'รวมใบงานทั้งหมด');
+
+      const aoaSummary = [sheetData.summaryHeaders, ...sheetData.summaryRows];
+      const wsSummary = root.XLSX.utils.aoa_to_sheet(aoaSummary);
+      wsSummary['!cols'] = [
+        { wch: 28 },
+        { wch: 22 },
+        { wch: 22 },
+        { wch: 18 },
+        { wch: 20 }
+      ];
+      root.XLSX.utils.book_append_sheet(wb, wsSummary, 'สรุปภาพรวม 4 หมวดงาน');
+
+      root.XLSX.writeFile(wb, sheetData.filename);
+      return {
+        ok: true,
+        format: 'xlsx',
+        branch: targetBranch,
+        exportedCount: filteredJobs.length,
+        filename: sheetData.filename,
+        sheetData
+      };
+    }
+
+    const csvFilename = sheetData.filename.replace(/\.xlsx$/i, '.csv');
+    const downloaded = downloadWorkOrdersCsvFallback(sheetData.headers, sheetData.rows, csvFilename);
+    return {
+      ok: true,
+      format: downloaded ? 'csv' : 'memory',
+      branch: targetBranch,
+      exportedCount: filteredJobs.length,
+      filename: csvFilename,
+      sheetData
+    };
+  }
+
+  async function performAnnualResetBranchWorkOrders(opts) {
+    const options = opts && typeof opts === 'object' ? opts : {};
+    if (isViewerReadOnly()) {
+      return {
+        ok: false,
+        code: 'READ_ONLY',
+        message: 'บัญชีผู้ชม (Viewer) เป็นโหมดอ่านอย่างเดียว ไม่สามารถล้างข้อมูลรายปีได้'
+      };
+    }
+    if (!verifyWorkTrackingPasscode(options.passcode)) {
+      return {
+        ok: false,
+        code: 'INVALID_PASSCODE',
+        message: 'รหัสยืนยันไม่ถูกต้อง กรุณาตรวจสอบตัวพิมพ์เล็ก-ใหญ่แล้วลองใหม่อีกครั้ง'
+      };
+    }
+
+    const targetBranch = isAdminUser()
+      ? normalizeBranchName(options.branch) || getActiveBranch()
+      : getUserOwnBranch();
+    const yearBe = String(options.yearBe || 'all').trim() || 'all';
+    const actor = String(options.actorName || getCurrentUserDisplayName()).trim();
+
+    const allRaw = readAllSavedRecordsRaw();
+    const matchedIndexes = [];
+    allRaw.forEach((rec, idx) => {
+      if (!rec || rec._deleted || !rec.id) return;
+      const recBranch = normalizeBranchName(rec.ownerGroup) || 'กฟส.บึง';
+      if (recBranch !== targetBranch) return;
+      const normalizedRec = normalizeLoadedJobRecord(rec, targetBranch);
+      if (yearBe !== 'all' && getJobBuddhistEraYear(normalizedRec) !== yearBe) return;
+      matchedIndexes.push({ idx, existing: normalizedRec });
+    });
+
+    let exportedBackup = false;
+    if (options.autoExport === true && matchedIndexes.length > 0) {
+      try {
+        const expRes = await exportBranchWorkOrdersToExcel({
+          passcode: options.passcode,
+          scope: 'all',
+          yearBe,
+          branch: targetBranch
+        });
+        exportedBackup = Boolean(expRes && expRes.ok);
+      } catch (_e) {
+        exportedBackup = false;
+      }
+    }
+
+    let rollingNowMs = Math.max(Date.now(), getBranchMaxResetCutoffMs(targetBranch) + 1);
+    const clearedIds = [];
+    matchedIndexes.forEach(({ idx, existing }) => {
+      rollingNowMs = Math.max(rollingNowMs + 1, (Number(existing.updatedAtMs) || 0) + 1);
+      clearedIds.push(existing.id);
+      const delIso = new Date(rollingNowMs).toISOString();
+      allRaw[idx] = {
+        id: existing.id,
+        code: existing.code,
+        ownerGroup: targetBranch,
+        _deleted: true,
+        updatedAt: delIso,
+        updatedAtMs: rollingNowMs,
+        deletedAtMs: rollingNowMs,
+        updatedBy: actor
+      };
+    });
+
+    const resetWatermark = recordBranchAnnualResetWatermark(
+      targetBranch,
+      yearBe,
+      rollingNowMs,
+      actor
+    );
+    writeAllSavedRecordsRaw(allRaw);
+    for (let i = 0; i < clearedIds.length; i++) {
+      await savePhotoForJob(clearedIds[i], '');
+    }
+
+    let cloudSyncPromise = Promise.resolve(false);
+    if (options.skipCloudSync !== true) {
+      cloudSyncPromise = pushBranchWorkOrdersShardToCloud(targetBranch).catch(() => false);
+    }
+
+    return {
+      ok: true,
+      clearedCount: clearedIds.length,
+      branch: targetBranch,
+      yearBe,
+      exportedBackup,
+      annualResetMeta: resetWatermark,
+      cloudSyncPromise
+    };
   }
 
   // =========================================================================
@@ -1861,17 +2708,48 @@
         outline: none;
         box-shadow: 0 0 0 3px rgba(79, 70, 229, 0.16);
       }
+      .pwt-filter-tabs-grid {
+        display: grid;
+        grid-template-columns: repeat(2, minmax(0, 1fr));
+        gap: 0.45rem;
+        width: 100%;
+        max-width: 100%;
+      }
+      .pwt-filter-tabs-grid > .pwt-filter-tab:first-child {
+        grid-column: 1 / -1;
+      }
+      @media (min-width: 640px) {
+        .pwt-filter-tabs-grid {
+          display: flex;
+          flex-wrap: wrap;
+          align-items: center;
+          gap: 0.5rem;
+        }
+        .pwt-filter-tabs-grid > .pwt-filter-tab:first-child {
+          grid-column: auto;
+        }
+      }
       .pwt-filter-tab {
-        padding: 0.42rem 0.8rem;
+        display: inline-flex;
+        align-items: center;
+        justify-content: center;
+        gap: 0.3rem;
+        min-width: 0;
+        max-width: 100%;
+        padding: 0.46rem 0.68rem;
         border-radius: 0.65rem;
-        font-size: 0.76rem;
+        font-size: 0.75rem;
+        line-height: 1.3;
         font-weight: 700;
+        text-align: center;
         border: 1px solid #cbd5e1;
         background: #ffffff;
         color: #334155;
         cursor: pointer;
         transition: all 0.15s ease;
-        white-space: nowrap;
+        white-space: normal;
+        overflow-wrap: anywhere;
+        word-break: break-word;
       }
       .pwt-filter-tab:hover {
         background: #f8fafc;
@@ -1901,8 +2779,6 @@
       const activeCount = branchJobs.filter((j) => !isJobCompleted(j)).length;
       [
         'wtMainActiveCountBadge',
-        'wtMainHeaderCountBadge',
-        'wtTechActiveCountBadge',
         'wtTechTabCountBadge',
         'wtTechTabPhCountBadge'
       ].forEach((id) => {
@@ -2018,6 +2894,12 @@
             <div class="flex flex-wrap items-center gap-2">
               <button type="button" id="peaWtScrollCreateBtn" class="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl text-xs sm:text-sm font-extrabold bg-amber-400 hover:bg-amber-300 text-indigo-950 shadow transition">
                 <span>➕ สร้างใบงานใหม่</span>
+              </button>
+              <button type="button" id="peaWtExportExcelBtn" class="inline-flex items-center gap-1.5 px-3 py-2 rounded-xl text-xs font-extrabold bg-emerald-500/90 hover:bg-emerald-500 text-white border border-emerald-300/40 shadow-sm transition">
+                📊 ส่งออก Excel
+              </button>
+              <button type="button" id="peaWtAnnualResetBtn" class="inline-flex items-center gap-1.5 px-3 py-2 rounded-xl text-xs font-extrabold bg-amber-500/20 hover:bg-amber-500/35 text-amber-100 border border-amber-300/45 transition">
+                🧹 ล้างข้อมูลรายปี
               </button>
               <button type="button" id="peaWtSyncCloudBtn" class="inline-flex items-center gap-1.5 px-3 py-2 rounded-xl text-xs font-bold bg-white/15 hover:bg-white/25 text-white border border-white/25 transition">
                 🔄 ซิงค์ข้อมูล กฟส.
@@ -2224,25 +3106,25 @@
 
           <!-- RIGHT COLUMN: ส่วนที่ 1 รายการงานกำลังดำเนินการ -->
           <section aria-label="รายการงานกำลังดำเนินการ" class="space-y-4 min-w-0">
-            <div class="pwt-card p-4 sm:p-5">
+            <div class="pwt-card p-4 sm:p-5 overflow-hidden">
               <div class="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-3 pb-3.5 border-b border-slate-200">
-                <div>
-                  <div class="flex items-center gap-2">
-                    <span class="w-3 h-3 rounded-full bg-amber-500"></span>
-                    <h2 class="text-lg font-extrabold text-slate-900">ส่วนที่ 1: รายการงานกำลังดำเนินการ</h2>
+                <div class="min-w-0">
+                  <div class="flex flex-wrap items-center gap-2">
+                    <span class="w-3 h-3 rounded-full bg-amber-500 shrink-0"></span>
+                    <h2 class="text-base sm:text-lg font-extrabold text-slate-900">ส่วนที่ 1: รายการงานกำลังดำเนินการ</h2>
                     <span id="peaWtActiveBadgeCount" class="px-2.5 py-0.5 text-xs font-extrabold rounded-md bg-amber-100 text-amber-800">0 งาน</span>
                   </div>
                   <p class="text-xs text-slate-500 mt-0.5">กดปุ่ม “แก้ไข / อัปเดต” เพื่อปรับสถานะ แก้ไขรายละเอียด หรือย้ายไปส่วนงานเสร็จสิ้น</p>
                 </div>
 
-                <form id="peaWtActiveSearchForm" class="flex items-center gap-1.5 w-full sm:w-auto">
+                <form id="peaWtActiveSearchForm" class="flex items-center gap-1.5 w-full sm:w-auto min-w-0">
                   <input
                     type="text"
                     id="peaWtActiveSearchInput"
                     aria-label="ค้นหาเฉพาะงานกำลังดำเนินการ"
                     placeholder="ค้นหาในงานกำลังดำเนินการ..."
-                    class="pwt-input text-xs"
-                    style="min-width:175px;padding-top:0.45rem;padding-bottom:0.45rem;"
+                    class="pwt-input text-xs flex-1 min-w-0"
+                    style="min-width:0;padding-top:0.45rem;padding-bottom:0.45rem;"
                   />
                   <button type="submit" class="px-3 py-2 rounded-xl bg-indigo-700 hover:bg-indigo-800 text-white text-xs font-extrabold shrink-0 transition">
                     🔍 ค้นหางาน
@@ -2250,7 +3132,7 @@
                 </form>
               </div>
 
-              <div class="flex items-center gap-1.5 overflow-x-auto pt-3.5 pb-1" id="peaWtActiveFilterTabs" role="tablist"></div>
+              <div class="pwt-filter-tabs-grid pt-3.5" id="peaWtActiveFilterTabs" role="tablist"></div>
             </div>
 
             <div id="peaWtActiveJobsList" class="space-y-3.5"></div>
@@ -2259,12 +3141,12 @@
 
         <!-- SECTION 2: ส่วนงานเสร็จสิ้น (แยกตามประเภทงาน 4 หมวด) -->
         <section aria-label="ส่วนงานเสร็จสิ้นแยกตามประเภทงาน" class="pt-4 border-t-2 border-slate-200 space-y-4">
-          <div class="pwt-card p-4 sm:p-6">
+          <div class="pwt-card p-4 sm:p-6 overflow-hidden">
             <div class="flex flex-col md:flex-row md:items-center md:justify-between gap-3 pb-4 border-b border-slate-200">
-              <div>
-                <div class="flex items-center gap-2.5">
-                  <span class="inline-flex items-center justify-center w-7 h-7 rounded-lg bg-emerald-100 text-emerald-700 font-bold text-sm">✓</span>
-                  <h2 class="text-lg sm:text-xl font-extrabold text-slate-900">
+              <div class="min-w-0">
+                <div class="flex flex-wrap items-center gap-2.5">
+                  <span class="inline-flex items-center justify-center w-7 h-7 rounded-lg bg-emerald-100 text-emerald-700 font-bold text-sm shrink-0">✓</span>
+                  <h2 class="text-base sm:text-xl font-extrabold text-slate-900">
                     ส่วนที่ 2: ส่วนงานเสร็จสิ้น (แยกตามประเภทงาน 4 หมวด)
                   </h2>
                   <span id="peaWtCompletedBadgeCount" class="px-2.5 py-0.5 text-xs font-extrabold rounded-md bg-emerald-100 text-emerald-800">0 งาน</span>
@@ -2274,14 +3156,14 @@
                 </p>
               </div>
 
-              <form id="peaWtCompletedSearchForm" class="flex items-center gap-1.5 w-full md:w-auto">
+              <form id="peaWtCompletedSearchForm" class="flex items-center gap-1.5 w-full md:w-auto min-w-0">
                 <input
                   type="text"
                   id="peaWtCompletedSearchInput"
                   aria-label="ค้นหาในงานเสร็จสิ้น"
                   placeholder="ค้นหาในงานเสร็จสิ้น..."
-                  class="pwt-input text-xs"
-                  style="min-width:185px;padding-top:0.45rem;padding-bottom:0.45rem;"
+                  class="pwt-input text-xs flex-1 min-w-0"
+                  style="min-width:0;padding-top:0.45rem;padding-bottom:0.45rem;"
                 />
                 <button type="submit" class="px-3 py-2 rounded-xl bg-emerald-700 hover:bg-emerald-800 text-white text-xs font-extrabold shrink-0 transition">
                   🔍 ค้นหางาน
@@ -2293,7 +3175,7 @@
             <div id="peaWtCompletedCategoryCards" class="pwt-kpi-grid mt-4"></div>
 
             <!-- แท็บกรองหมวดงานเสร็จสิ้น -->
-            <div id="peaWtCompletedFilterTabs" class="flex items-center gap-1.5 overflow-x-auto pt-4 pb-1" role="tablist"></div>
+            <div id="peaWtCompletedFilterTabs" class="pwt-filter-tabs-grid pt-4" role="tablist"></div>
 
             <!-- รายการการ์ดงานเสร็จสิ้น -->
             <div id="peaWtCompletedJobsContainer" class="mt-4 space-y-6"></div>
@@ -2423,6 +3305,134 @@
             <button type="button" id="peaWtCloseLightboxBtn" aria-label="ปิดรูปขยาย" class="w-9 h-9 rounded-full bg-white/15 hover:bg-white/30 text-white flex items-center justify-center text-lg font-bold shrink-0">✕</button>
           </div>
           <img id="peaWtLightboxImg" src="" alt="รูปถ่ายหน้างานขยาย" class="max-h-[78dvh] w-auto max-w-full rounded-xl shadow-2xl border border-white/20 object-contain bg-slate-900" />
+        </div>
+      </div>
+
+      <!-- MODAL 4: ส่งออกไฟล์ Excel (ป้องกันด้วยรหัสยืนยัน) -->
+      <div id="peaWtExportExcelModal" class="pwt-modal-backdrop hidden" role="dialog" aria-modal="true" aria-labelledby="peaWtExportModalTitle">
+        <div class="pwt-modal-panel" style="max-width:28rem;">
+          <div style="background:linear-gradient(90deg,#065f46,#047857);" class="px-5 py-3.5 text-white flex items-center justify-between">
+            <div>
+              <span id="peaWtExportBranchBadge" class="text-[11px] font-bold px-2 py-0.5 rounded bg-amber-300 text-slate-950">กฟส.</span>
+              <h3 id="peaWtExportModalTitle" class="text-base font-extrabold mt-1">📊 ส่งออกข้อมูลใบงานเป็น Excel (.xlsx)</h3>
+            </div>
+            <button type="button" id="peaWtCloseExportModalBtn" aria-label="ปิดหน้าต่างส่งออก Excel" class="w-8 h-8 rounded-lg bg-white/15 hover:bg-white/25 flex items-center justify-center text-lg font-bold">✕</button>
+          </div>
+
+          <form id="peaWtExportExcelForm" class="p-5 space-y-3.5 overflow-y-auto" novalidate>
+            <div>
+              <label for="peaWtExportScopeSelect" class="block text-xs font-bold text-slate-700 mb-1">ขอบเขตใบงานที่ต้องการส่งออก</label>
+              <select id="peaWtExportScopeSelect" class="pwt-input font-semibold">
+                <option value="all">📋 ใบงานทั้งหมด (กำลังดำเนินการ + เสร็จสิ้น)</option>
+                <option value="active">⏳ เฉพาะใบงานกำลังดำเนินการ (คงค้าง)</option>
+                <option value="completed">✅ เฉพาะใบงานที่ดำเนินการเสร็จสิ้นแล้ว</option>
+              </select>
+            </div>
+
+            <div>
+              <label for="peaWtExportYearSelect" class="block text-xs font-bold text-slate-700 mb-1">เลือกปี พ.ศ.</label>
+              <select id="peaWtExportYearSelect" class="pwt-input font-semibold"></select>
+            </div>
+
+            <div id="peaWtExportCountPreview" class="p-3 rounded-xl bg-emerald-50 border border-emerald-200 text-xs font-bold text-emerald-900"></div>
+
+            <div>
+              <label for="peaWtExportPasscodeInput" class="block text-xs font-bold text-slate-700 mb-1">
+                🔑 รหัสยืนยันการส่งออก Excel <span class="text-rose-600">*</span>
+              </label>
+              <div class="flex items-center gap-2">
+                <input
+                  type="password"
+                  id="peaWtExportPasscodeInput"
+                  autocomplete="off"
+                  placeholder="กรอกรหัสยืนยันเพื่อส่งออกไฟล์..."
+                  class="pwt-input flex-1"
+                />
+                <button
+                  type="button"
+                  id="peaWtToggleExportPassBtn"
+                  aria-label="แสดงหรือซ่อนรหัสยืนยันการส่งออก"
+                  class="px-3 py-2.5 rounded-xl border border-slate-300 bg-slate-100 hover:bg-slate-200 text-xs font-bold text-slate-700 shrink-0"
+                >👁️ แสดง</button>
+              </div>
+            </div>
+
+            <div id="peaWtExportErrorBox" role="alert" class="hidden p-3 rounded-xl bg-rose-50 border border-rose-200 text-xs font-bold text-rose-700"></div>
+
+            <div class="flex items-center justify-end gap-2 pt-2 border-t border-slate-200">
+              <button type="button" id="peaWtCancelExportBtn" class="px-3.5 py-2 rounded-xl border border-slate-300 text-slate-700 font-bold text-xs hover:bg-slate-50">
+                ยกเลิก
+              </button>
+              <button type="submit" id="peaWtConfirmExportBtn" class="px-4 py-2 rounded-xl bg-emerald-700 hover:bg-emerald-800 text-white font-extrabold text-xs shadow">
+                📊 ดาวน์โหลดไฟล์ Excel
+              </button>
+            </div>
+          </form>
+        </div>
+      </div>
+
+      <!-- MODAL 5: ระบบล้างข้อมูลรายปี (ป้องกันด้วยรหัสยืนยัน + เฉพาะกลุ่ม กฟส. ปัจจุบัน) -->
+      <div id="peaWtAnnualResetModal" class="pwt-modal-backdrop hidden" role="dialog" aria-modal="true" aria-labelledby="peaWtAnnualResetTitle">
+        <div class="pwt-modal-panel" style="max-width:29rem;">
+          <div style="background:linear-gradient(90deg,#9f1239,#be123c);" class="px-5 py-3.5 text-white flex items-center justify-between">
+            <div>
+              <span id="peaWtAnnualResetBranchBadge" class="text-[11px] font-bold px-2 py-0.5 rounded bg-amber-300 text-slate-950">กฟส.</span>
+              <h3 id="peaWtAnnualResetTitle" class="text-base font-extrabold mt-1">🧹 ระบบล้างข้อมูลใบงานรายปี</h3>
+            </div>
+            <button type="button" id="peaWtCloseAnnualResetBtn" aria-label="ปิดหน้าต่างล้างข้อมูลรายปี" class="w-8 h-8 rounded-lg bg-white/15 hover:bg-white/25 flex items-center justify-center text-lg font-bold">✕</button>
+          </div>
+
+          <form id="peaWtAnnualResetForm" class="p-5 space-y-3.5 overflow-y-auto" novalidate>
+            <div class="p-3 rounded-xl bg-amber-50 border border-amber-200 text-xs text-amber-950 leading-relaxed">
+              <b>ขอบเขตความปลอดภัย:</b> ระบบจะล้างข้อมูลเฉพาะใบงานภายในกลุ่ม <b id="peaWtAnnualResetBranchText"></b> เท่านั้น (ไม่กระทบข้อมูลของ กฟส. อื่น) และซิงค์สถานะการล้างขึ้นคลาวด์อัตโนมัติ
+            </div>
+
+            <div>
+              <label for="peaWtAnnualResetYearSelect" class="block text-xs font-bold text-slate-700 mb-1">เลือกปี พ.ศ. ที่ต้องการล้างข้อมูล</label>
+              <select id="peaWtAnnualResetYearSelect" class="pwt-input font-bold"></select>
+            </div>
+
+            <div id="peaWtAnnualResetCountPreview" class="p-3 rounded-xl bg-rose-50 border border-rose-200 text-xs font-bold text-rose-900"></div>
+
+            <label class="flex items-start gap-2.5 p-3 rounded-xl bg-slate-50 border border-slate-200 cursor-pointer">
+              <input type="checkbox" id="peaWtAnnualResetAutoExportChk" checked class="mt-0.5 rounded border-slate-300" />
+              <span class="text-xs font-semibold text-slate-700">
+                ส่งออกไฟล์ Excel สำรองข้อมูลอัตโนมัติก่อนดำเนินการล้างข้อมูล
+              </span>
+            </label>
+
+            <div>
+              <label for="peaWtAnnualResetPasscodeInput" class="block text-xs font-bold text-slate-700 mb-1">
+                🔑 รหัสยืนยันการล้างข้อมูลรายปี <span class="text-rose-600">*</span>
+              </label>
+              <div class="flex items-center gap-2">
+                <input
+                  type="password"
+                  id="peaWtAnnualResetPasscodeInput"
+                  autocomplete="off"
+                  placeholder="กรอกรหัสยืนยันเพื่อล้างข้อมูล..."
+                  class="pwt-input flex-1"
+                />
+                <button
+                  type="button"
+                  id="peaWtToggleResetPassBtn"
+                  aria-label="แสดงหรือซ่อนรหัสยืนยันการล้างข้อมูล"
+                  class="px-3 py-2.5 rounded-xl border border-slate-300 bg-slate-100 hover:bg-slate-200 text-xs font-bold text-slate-700 shrink-0"
+                >👁️ แสดง</button>
+              </div>
+            </div>
+
+            <div id="peaWtAnnualResetErrorBox" role="alert" class="hidden p-3 rounded-xl bg-rose-50 border border-rose-200 text-xs font-bold text-rose-700"></div>
+
+            <div class="flex items-center justify-end gap-2 pt-2 border-t border-slate-200">
+              <button type="button" id="peaWtCancelAnnualResetBtn" class="px-3.5 py-2 rounded-xl border border-slate-300 text-slate-700 font-bold text-xs hover:bg-slate-50">
+                ยกเลิก
+              </button>
+              <button type="submit" id="peaWtConfirmAnnualResetBtn" class="px-4 py-2 rounded-xl bg-rose-600 hover:bg-rose-700 text-white font-extrabold text-xs shadow">
+                🧹 ยืนยันล้างข้อมูลรายปี
+              </button>
+            </div>
+          </form>
         </div>
       </div>
 
@@ -2577,6 +3587,14 @@
       await pullLatestWorkOrdersFromCloud(true);
       renderAll();
       notify(`ซิงค์ข้อมูลใบงาน ${getActiveBranch()} ล่าสุดเรียบร้อยแล้ว`);
+    });
+
+    overlay.querySelector('#peaWtExportExcelBtn')?.addEventListener('click', () => {
+      openExportExcelModal();
+    });
+
+    overlay.querySelector('#peaWtAnnualResetBtn')?.addEventListener('click', () => {
+      openAnnualResetModal();
     });
 
     overlay.querySelector('#peaWtAdminBranchSelect')?.addEventListener('change', (ev) => {
@@ -2802,6 +3820,103 @@
       if (ev.target.id === 'peaWtLightboxModal') closeLightbox();
     });
 
+    // Export Excel Modal Events
+    overlay.querySelector('#peaWtCloseExportModalBtn')?.addEventListener('click', closeExportExcelModal);
+    overlay.querySelector('#peaWtCancelExportBtn')?.addEventListener('click', closeExportExcelModal);
+    overlay.querySelector('#peaWtExportExcelModal')?.addEventListener('click', (ev) => {
+      if (ev.target.id === 'peaWtExportExcelModal') closeExportExcelModal();
+    });
+    overlay.querySelector('#peaWtExportScopeSelect')?.addEventListener('change', syncExportExcelCountPreview);
+    overlay.querySelector('#peaWtExportYearSelect')?.addEventListener('change', syncExportExcelCountPreview);
+    overlay.querySelector('#peaWtToggleExportPassBtn')?.addEventListener('click', () => {
+      const inp = doc.getElementById('peaWtExportPasscodeInput');
+      const btn = doc.getElementById('peaWtToggleExportPassBtn');
+      if (!inp || !btn) return;
+      const show = inp.type === 'password';
+      inp.type = show ? 'text' : 'password';
+      btn.textContent = show ? '🙈 ซ่อน' : '👁️ แสดง';
+    });
+    overlay.querySelector('#peaWtExportExcelForm')?.addEventListener('submit', async (ev) => {
+      ev.preventDefault();
+      const errBox = doc.getElementById('peaWtExportErrorBox');
+      if (errBox) errBox.classList.add('hidden');
+      const passcode = doc.getElementById('peaWtExportPasscodeInput')?.value || '';
+      const scope = doc.getElementById('peaWtExportScopeSelect')?.value || 'all';
+      const yearBe = doc.getElementById('peaWtExportYearSelect')?.value || 'all';
+      const btn = doc.getElementById('peaWtConfirmExportBtn');
+      if (btn) btn.disabled = true;
+      try {
+        const res = await exportBranchWorkOrdersToExcel({
+          passcode,
+          scope,
+          yearBe,
+          branch: getActiveBranch()
+        });
+        if (!res.ok) {
+          if (errBox) {
+            errBox.textContent = '⚠️ ' + res.message;
+            errBox.classList.remove('hidden');
+          }
+          notify(res.message, 'error');
+          return;
+        }
+        closeExportExcelModal();
+        notify(`ส่งออกไฟล์ ${res.filename} (${res.exportedCount} ใบงาน) เรียบร้อยแล้ว`);
+      } finally {
+        if (btn) btn.disabled = false;
+      }
+    });
+
+    // Annual Reset Modal Events
+    overlay.querySelector('#peaWtCloseAnnualResetBtn')?.addEventListener('click', closeAnnualResetModal);
+    overlay.querySelector('#peaWtCancelAnnualResetBtn')?.addEventListener('click', closeAnnualResetModal);
+    overlay.querySelector('#peaWtAnnualResetModal')?.addEventListener('click', (ev) => {
+      if (ev.target.id === 'peaWtAnnualResetModal') closeAnnualResetModal();
+    });
+    overlay.querySelector('#peaWtAnnualResetYearSelect')?.addEventListener('change', syncAnnualResetCountPreview);
+    overlay.querySelector('#peaWtToggleResetPassBtn')?.addEventListener('click', () => {
+      const inp = doc.getElementById('peaWtAnnualResetPasscodeInput');
+      const btn = doc.getElementById('peaWtToggleResetPassBtn');
+      if (!inp || !btn) return;
+      const show = inp.type === 'password';
+      inp.type = show ? 'text' : 'password';
+      btn.textContent = show ? '🙈 ซ่อน' : '👁️ แสดง';
+    });
+    overlay.querySelector('#peaWtAnnualResetForm')?.addEventListener('submit', async (ev) => {
+      ev.preventDefault();
+      const errBox = doc.getElementById('peaWtAnnualResetErrorBox');
+      if (errBox) errBox.classList.add('hidden');
+      const passcode = doc.getElementById('peaWtAnnualResetPasscodeInput')?.value || '';
+      const yearBe = doc.getElementById('peaWtAnnualResetYearSelect')?.value || 'all';
+      const autoExport = Boolean(doc.getElementById('peaWtAnnualResetAutoExportChk')?.checked);
+      const btn = doc.getElementById('peaWtConfirmAnnualResetBtn');
+      if (btn) btn.disabled = true;
+      try {
+        const res = await performAnnualResetBranchWorkOrders({
+          passcode,
+          yearBe,
+          autoExport,
+          branch: getActiveBranch()
+        });
+        if (!res.ok) {
+          if (errBox) {
+            errBox.textContent = '⚠️ ' + res.message;
+            errBox.classList.remove('hidden');
+          }
+          notify(res.message, 'error');
+          return;
+        }
+        closeAnnualResetModal();
+        renderAll();
+        const yrText = yearBe === 'all' ? 'ทุกปี' : `ปี พ.ศ. ${yearBe}`;
+        notify(
+          `🧹 ล้างข้อมูลใบงาน ${res.branch} (${yrText}) จำนวน ${res.clearedCount} งาน เรียบร้อยแล้ว`
+        );
+      } finally {
+        if (btn) btn.disabled = false;
+      }
+    });
+
     // Delegated clicks inside lists (Edit, Photo Zoom, Filter Tabs)
     overlay.addEventListener('click', (ev) => {
       const editBtn = ev.target.closest('[data-pwt-edit-id]');
@@ -2931,6 +4046,132 @@
     root.document?.getElementById('peaWtLightboxModal')?.classList.add('hidden');
   }
 
+  function syncExportExcelCountPreview() {
+    const doc = root.document;
+    if (!doc) return;
+    const activeBranch = getActiveBranch();
+    const scope = doc.getElementById('peaWtExportScopeSelect')?.value || 'all';
+    const yearBe = doc.getElementById('peaWtExportYearSelect')?.value || 'all';
+    const matched = filterBranchJobsByScopeAndYear(getBranchWorkOrders(activeBranch), scope, yearBe);
+    const activeCnt = matched.filter((j) => !isJobCompleted(j)).length;
+    const compCnt = matched.length - activeCnt;
+    const preview = doc.getElementById('peaWtExportCountPreview');
+    if (preview) {
+      preview.textContent = `พร้อมส่งออกข้อมูลกลุ่ม ${activeBranch}: รวม ${matched.length} ใบงาน (กำลังดำเนินการ ${activeCnt} • เสร็จสิ้น ${compCnt})`;
+    }
+  }
+
+  function openExportExcelModal() {
+    const doc = root.document;
+    if (!doc) return;
+    const activeBranch = getActiveBranch();
+    const badge = doc.getElementById('peaWtExportBranchBadge');
+    if (badge) badge.textContent = `สังกัด ${activeBranch}`;
+
+    const years = collectAvailableBuddhistYearsForBranch(activeBranch);
+    const yearSel = doc.getElementById('peaWtExportYearSelect');
+    if (yearSel) {
+      yearSel.innerHTML =
+        `<option value="all">📅 ทุกปี พ.ศ. รวมทั้งหมด</option>` +
+        years.map((y) => `<option value="${escapeHtml(y)}">📅 เฉพาะปี พ.ศ. ${escapeHtml(y)}</option>`).join('');
+      yearSel.value = 'all';
+    }
+    const scopeSel = doc.getElementById('peaWtExportScopeSelect');
+    if (scopeSel) scopeSel.value = 'all';
+
+    const passInp = doc.getElementById('peaWtExportPasscodeInput');
+    if (passInp) {
+      passInp.value = '';
+      passInp.type = 'password';
+    }
+    const toggleBtn = doc.getElementById('peaWtToggleExportPassBtn');
+    if (toggleBtn) toggleBtn.textContent = '👁️ แสดง';
+    doc.getElementById('peaWtExportErrorBox')?.classList.add('hidden');
+
+    syncExportExcelCountPreview();
+    doc.getElementById('peaWtExportExcelModal')?.classList.remove('hidden');
+    safeSetTimeout(() => passInp?.focus?.(), 60);
+  }
+
+  function closeExportExcelModal() {
+    const doc = root.document;
+    if (!doc) return;
+    const passInp = doc.getElementById('peaWtExportPasscodeInput');
+    if (passInp) passInp.value = '';
+    doc.getElementById('peaWtExportErrorBox')?.classList.add('hidden');
+    doc.getElementById('peaWtExportExcelModal')?.classList.add('hidden');
+  }
+
+  function syncAnnualResetCountPreview() {
+    const doc = root.document;
+    if (!doc) return;
+    const activeBranch = getActiveBranch();
+    const yearBe = doc.getElementById('peaWtAnnualResetYearSelect')?.value || 'all';
+    const matched = filterBranchJobsByScopeAndYear(getBranchWorkOrders(activeBranch), 'all', yearBe);
+    const activeCnt = matched.filter((j) => !isJobCompleted(j)).length;
+    const compCnt = matched.length - activeCnt;
+    const preview = doc.getElementById('peaWtAnnualResetCountPreview');
+    if (preview) {
+      const yrLabel = yearBe === 'all' ? 'ทุกปี พ.ศ.' : `ปี พ.ศ. ${yearBe}`;
+      preview.textContent = `รายการที่จะถูกล้างใน ${activeBranch} (${yrLabel}): รวม ${matched.length} ใบงาน (กำลังดำเนินการ ${activeCnt} • เสร็จสิ้น ${compCnt})`;
+    }
+  }
+
+  function openAnnualResetModal() {
+    if (isViewerReadOnly()) {
+      notify('บัญชีผู้ชม (Viewer) ไม่สามารถล้างข้อมูลรายปีได้', 'error');
+      return;
+    }
+    const doc = root.document;
+    if (!doc) return;
+    const activeBranch = getActiveBranch();
+    const badge = doc.getElementById('peaWtAnnualResetBranchBadge');
+    if (badge) badge.textContent = `สังกัด ${activeBranch}`;
+    const brTxt = doc.getElementById('peaWtAnnualResetBranchText');
+    if (brTxt) brTxt.textContent = activeBranch;
+
+    const branchJobs = getBranchWorkOrders(activeBranch);
+    const years = collectAvailableBuddhistYearsForBranch(activeBranch);
+    const yearSel = doc.getElementById('peaWtAnnualResetYearSelect');
+    if (yearSel) {
+      const yearOpts = years
+        .map((y) => {
+          const cnt = branchJobs.filter((j) => getJobBuddhistEraYear(j) === y).length;
+          return `<option value="${escapeHtml(y)}">🗓️ ล้างข้อมูลเฉพาะปี พ.ศ. ${escapeHtml(y)} (${cnt} งาน)</option>`;
+        })
+        .join('');
+      yearSel.innerHTML =
+        yearOpts +
+        `<option value="all">🧹 ล้างข้อมูลทั้งหมดทุกปีของ ${escapeHtml(activeBranch)} (${branchJobs.length} งาน)</option>`;
+      yearSel.value = years[0] || 'all';
+    }
+
+    const autoChk = doc.getElementById('peaWtAnnualResetAutoExportChk');
+    if (autoChk) autoChk.checked = true;
+
+    const passInp = doc.getElementById('peaWtAnnualResetPasscodeInput');
+    if (passInp) {
+      passInp.value = '';
+      passInp.type = 'password';
+    }
+    const toggleBtn = doc.getElementById('peaWtToggleResetPassBtn');
+    if (toggleBtn) toggleBtn.textContent = '👁️ แสดง';
+    doc.getElementById('peaWtAnnualResetErrorBox')?.classList.add('hidden');
+
+    syncAnnualResetCountPreview();
+    doc.getElementById('peaWtAnnualResetModal')?.classList.remove('hidden');
+    safeSetTimeout(() => passInp?.focus?.(), 60);
+  }
+
+  function closeAnnualResetModal() {
+    const doc = root.document;
+    if (!doc) return;
+    const passInp = doc.getElementById('peaWtAnnualResetPasscodeInput');
+    if (passInp) passInp.value = '';
+    doc.getElementById('peaWtAnnualResetErrorBox')?.classList.add('hidden');
+    doc.getElementById('peaWtAnnualResetModal')?.classList.add('hidden');
+  }
+
   // =========================================================================
   // 13. การเรนเดอร์ UI ทั้งหมด (KPI + ส่วนที่ 1 งานกำลังดำเนินการ + ส่วนที่ 2 งานเสร็จสิ้น 4 หมวด)
   // =========================================================================
@@ -2972,6 +4213,7 @@
     doc.getElementById('peaWtViewerReadOnlyNotice')?.classList.toggle('hidden', !viewerReadOnly);
     doc.getElementById('peaWtCreateJobForm')?.classList.toggle('hidden', viewerReadOnly);
     doc.getElementById('peaWtScrollCreateBtn')?.classList.toggle('hidden', viewerReadOnly);
+    doc.getElementById('peaWtAnnualResetBtn')?.classList.toggle('hidden', viewerReadOnly);
 
     // Populate branch staff autocomplete suggestions
     const dl = doc.getElementById('peaWtStaffSuggestionsList');
@@ -3079,10 +4321,10 @@
     const cfg = WORK_TYPES[job.type];
     const currentIndex = cfg.statuses.indexOf(job.status);
     return `
-      <div class="mt-3 pt-2.5 border-t border-slate-100">
-        <div class="flex items-center justify-between text-[11px] text-slate-500 mb-1.5">
+      <div class="mt-3 pt-2.5 border-t border-slate-100 min-w-0">
+        <div class="flex flex-wrap items-center justify-between gap-1 text-[11px] text-slate-500 mb-1.5">
           <span class="font-semibold">ความคืบหน้าขั้นตอน (${currentIndex + 1}/${cfg.statuses.length})</span>
-          <span class="font-bold text-slate-800">${escapeHtml(job.status)}</span>
+          <span class="font-bold text-slate-800 break-words">${escapeHtml(job.status)}</span>
         </div>
         <div class="flex flex-wrap items-center gap-1.5">
           ${cfg.statuses
@@ -3095,9 +4337,9 @@
                 ? `pwt-type-pill-${cfg.themeKey} font-semibold`
                 : 'bg-slate-100 text-slate-400 border border-slate-200';
               return `
-                <span class="inline-flex items-center gap-1 px-2 py-0.5 rounded-md text-[11px] ${cls}">
-                  <span>${idx < currentIndex ? '✓' : idx + 1 + '.'}</span>
-                  <span>${escapeHtml(step)}</span>
+                <span class="inline-flex items-center gap-1 px-2 py-0.5 rounded-md text-[11px] max-w-full break-words ${cls}">
+                  <span class="shrink-0">${idx < currentIndex ? '✓' : idx + 1 + '.'}</span>
+                  <span class="break-words">${escapeHtml(step)}</span>
                 </span>
               `;
             })
@@ -3484,6 +4726,11 @@
   // =========================================================================
   function openWorkspace(opts) {
     installRealtimeSyncHooksOnce();
+    installLoginOverlayObserverOnce();
+    enforceLoginOverlaySafety();
+    if (isHostLoginBlocking()) {
+      return false;
+    }
     ingestWorkOrdersFromTechLocMap();
     const overlay = ensureWorkspaceDomMounted();
     if (!overlay) return false;
@@ -3499,9 +4746,13 @@
     if (root.document?.body) {
       root.document.body.style.overflow = 'hidden';
     }
-    ['mainAppContent', 'techMainApp', 'loginScreen', 'techLoginScreen'].forEach((bgId) => {
+    ['mainAppContent', 'techMainApp'].forEach((bgId) => {
       const el = root.document?.getElementById?.(bgId);
       if (el && el.style) el.style.visibility = 'hidden';
+    });
+    ['loginScreen', 'techLoginScreen'].forEach((loginId) => {
+      const el = root.document?.getElementById?.(loginId);
+      if (el && el.style) el.style.visibility = '';
     });
     try {
       if (root.history && typeof root.history.pushState === 'function' && !workspaceHistoryPushed) {
@@ -3521,6 +4772,8 @@
     closeEditModal();
     closeDeleteConfirmModal();
     closeLightbox();
+    closeExportExcelModal();
+    closeAnnualResetModal();
     const overlay = root.document?.getElementById('peaWorkTrackingOverlay');
     if (overlay) overlay.classList.add('hidden');
     ['mainAppContent', 'techMainApp', 'loginScreen', 'techLoginScreen'].forEach((bgId) => {
@@ -3549,24 +4802,37 @@
     WORK_TYPES,
     TYPE_ORDER,
     META_STORAGE_KEY,
+    RESET_META_STORAGE_KEY,
     CLOUD_SHARD_PREFIX,
     normalizeBranchName,
     getUserOwnBranch,
     getActiveBranch,
     setAdminActiveBranch,
     isJobCompleted,
+    isHostLoginBlocking,
+    generateNextWorkOrderCode,
+    getBranchAnnualResetMeta,
+    compactBranchRecordsForCloudQuota,
     validateWorkOrderInput,
     createWorkOrderRecord,
     updateWorkOrderRecord,
     deleteWorkOrderRecord,
     getBranchWorkOrders,
     filterWorkOrders,
+    verifyWorkTrackingPasscode,
+    getJobBuddhistEraYear,
+    buildWorkOrdersExcelSheetsData,
+    exportBranchWorkOrdersToExcel,
+    performAnnualResetBranchWorkOrders,
     mergeWorkTrackingRecords,
     ingestWorkOrdersFromTechLocMap,
     pushBranchWorkOrdersShardToCloud,
     pullLatestWorkOrdersFromCloud,
+    flushPendingWorkTrackingShards,
     applyGlobalSearchQuery,
     openEditModal,
+    openExportExcelModal,
+    openAnnualResetModal,
     openWorkspace,
     closeWorkspace,
     renderAll,

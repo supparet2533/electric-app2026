@@ -31,7 +31,7 @@ return false;
 return false;
 }
 if(shouldSuppressNestedVoiceDock())return;
-const FULL_VOICE_SCRIPT_URL = 'pea-live-voice.js?v=341';
+const FULL_VOICE_SCRIPT_URL = 'pea-live-voice.js?v=343';
 const VOICE_DOCK_POS_STORAGE_KEY = 'elec_pea_voice_dock_pos_v1';
 let fullModuleLoadPromise = null;
 let isFullModuleLoaded = false;

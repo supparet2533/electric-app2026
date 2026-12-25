@@ -2,10 +2,10 @@
 'use strict';
 const pathLower = String(window.location?.pathname || '').toLowerCase();
 if(/(?:outage-map|meter-form|tx-load-form)\.html$/i.test(pathLower))return;
-const ASSET_VER = 'v=341';
+const ASSET_VER = 'v=343';
 const PM_CALENDAR_SCRIPT_URL = `pm-calendar.js?${ASSET_VER}`;
 const GROUP_CALL_SCRIPT_URL = `pea-group-call.js?${ASSET_VER}`;
-const APPS_SCRIPT_STUDIO_URL = 'apps-script-sync.js?v=341';
+const APPS_SCRIPT_STUDIO_URL = 'apps-script-sync.js?v=343';
 const DUTY_ROSTER_SCRIPT_URL = `duty-roster.js?${ASSET_VER}`;
 const NODE_BALANCER_SCRIPT_URL = `node-balancer.js?${ASSET_VER}`;
 const SCADA_PHASE_FILTER_URL = `scada-phase-filter.js?${ASSET_VER}`;
@@ -16,11 +16,11 @@ const SCADA_TIE_ADVISOR_URL = `scada-tie-advisor.js?${ASSET_VER}`;
 const SCADA_SAFETY_GUARD_URL = `scada-safety-guard.js?${ASSET_VER}`;
 const SCADA_KYT_GUARD_URL = `scada-kyt-guard.js?${ASSET_VER}`;
 const SCADA_OPS_SUITE_URL = `scada-ops-suite.js?${ASSET_VER}`;
-const INCIDENT_REPORT_SCRIPT_URL = 'incident-report.js?v=341';
-const DAMAGE_CONSENT_SCRIPT_URL = 'damage-consent.js?v=341';
-const WORK_TRACKING_SCRIPT_URL = 'work-tracking.js?v=341';
-const FIELD_SUITE_SCRIPT_URL = 'pea-field-suite.js?v=341';
-const CARTOON_SCENE_SCRIPT_URL = 'pea-ai-cartoon-scene.js?v=341';
+const INCIDENT_REPORT_SCRIPT_URL = 'incident-report.js?v=343';
+const DAMAGE_CONSENT_SCRIPT_URL = 'damage-consent.js?v=343';
+const WORK_TRACKING_SCRIPT_URL = 'work-tracking.js?v=343';
+const FIELD_SUITE_SCRIPT_URL = 'pea-field-suite.js?v=343';
+const CARTOON_SCENE_SCRIPT_URL = 'pea-ai-cartoon-scene.js?v=343';
 const PENDING_OPEN_PM_SESSION_KEY = 'elec_pm_pending_open_after_login_v1';
 const AUTO_ONLINE_GC_SESSION_KEY = 'pea_group_call_auto_online_v1';
 const LEGACY_AUTO_ONLINE_GC_SESSION_KEY = 'elec_pea_gc_auto_online_v1';
@@ -1211,28 +1211,81 @@ voltage:'แล้วเสร็จ',
 pole:'แล้วเสร็จ',
 splice:'เชื่อมสายแล้ว/เสร็จสิ้น'
 };
+const getRecBeYear =(rec)=>{
+const raw = String(rec?.createdAt || rec?.updatedAt || '').trim();
+if(raw){
+const d = new Date(raw);
+if(!isNaN(d.getTime())){
+const y = d.getFullYear();
+return String(y >= 2400?y:y + 543);
+}
+const m = raw.match(/^(\d{4})/);
+if(m){
+const y2 = parseInt(m[1],10);
+if(Number.isFinite(y2))return String(y2 >= 2400?y2:y2 + 543);
+}
+}
+const curY = new Date().getFullYear();
+return String(curY >= 2400?curY:curY + 543);
+};
+let allResetAtMs = 0;
+const yearResetAtMs ={};
+const mergeResetMeta =(metaObj)=>{
+if(!metaObj || typeof metaObj !== 'object')return;
+const aMs = Number(metaObj.allResetAtMs)|| 0;
+if(aMs > allResetAtMs)allResetAtMs = aMs;
+if(metaObj.yearResetAtMs && typeof metaObj.yearResetAtMs === 'object'){
+Object.keys(metaObj.yearResetAtMs).forEach((yk)=>{
+const yMs = Number(metaObj.yearResetAtMs[yk])|| 0;
+if(yMs >(yearResetAtMs[yk]|| 0))yearResetAtMs[yk]= yMs;
+});
+}
+};
+try{
+const localResetMap = JSON.parse(rawGet('elec_work_tracking_reset_meta_v1')|| '{}');
+if(localResetMap && typeof localResetMap === 'object')mergeResetMeta(localResetMap[activeGrp]);
+}catch(e){}
 const byId = new Map();
+const getRecTs =(r)=> Number(r?.updatedAtMs || r?.deletedAtMs)|| Date.parse(r?.updatedAt || r?.createdAt || '')|| 0;
 const ingestArr =(arr)=>{
 if(!Array.isArray(arr))return;
 arr.forEach((r)=>{
 if(!r || typeof r !== 'object' || !r.id)return;
 const prev = byId.get(r.id);
-const nextMs = Number(r.updatedAtMs)|| Date.parse(r.updatedAt || r.createdAt || '')|| 0;
-const prevMs = prev?(Number(prev.updatedAtMs)|| Date.parse(prev.updatedAt || prev.createdAt || '')|| 0):-1;
-if(!prev || nextMs >= prevMs)byId.set(r.id,r);
+const nextMs = getRecTs(r);
+const prevMs = prev?getRecTs(prev):-1;
+const nextDel = Boolean(r._deleted);
+const prevDel = Boolean(prev && prev._deleted);
+if(!prev || nextMs > prevMs ||(nextMs === prevMs &&(nextDel || !prevDel)))byId.set(r.id,r);
 });
 };
 try{ingestArr(JSON.parse(rawGet('elec_work_tracking_jobs_meta_v1')|| '[]'));}catch(e){}
 try{
 const tMap = JSON.parse(rawGet('elec_tech_locations_map')|| '{}');
 const shard = tMap && tMap['__SYSTEM_WORK_TRACKING__' + activeGrp];
-if(shard && Array.isArray(shard.records))ingestArr(shard.records);
+if(shard && typeof shard === 'object'){
+mergeResetMeta(shard.annualResetMeta);
+if(typeof shard.recordsJson === 'string' && shard.recordsJson.trim()){
+const parsed = JSON.parse(shard.recordsJson);
+if(Array.isArray(parsed)){
+ingestArr(parsed);
+}else if(parsed && typeof parsed === 'object'){
+mergeResetMeta(parsed.annualResetMeta);
+if(Array.isArray(parsed.records))ingestArr(parsed.records);
+}
+}
+if(Array.isArray(shard.records))ingestArr(shard.records);
+}
 }catch(e){}
 let cnt = 0;
 byId.forEach((rec)=>{
 if(rec._deleted)return;
 const recGrp = normFn(rec.ownerGroup || '')|| 'กฟส.บึง';
 if(recGrp !== activeGrp)return;
+const recTs = getRecTs(rec);
+const yBe = getRecBeYear(rec);
+const cutoffMs = Math.max(allResetAtMs,Number(yearResetAtMs[yBe])|| 0);
+if(cutoffMs > 0 && recTs > 0 && recTs <= cutoffMs)return;
 const fin = finalByType[rec.type]|| 'แล้วเสร็จ';
 if(String(rec.status || '').trim()!== fin)cnt++;
 });
@@ -1247,7 +1300,7 @@ try{window.PeaWorkTracking.updateEntryBadgesInHostPages();}catch(e){}
 return;
 }
 const cnt = estimateBranchActiveWorkTrackingCount();
-['wtMainActiveCountBadge','wtMainHeaderCountBadge','wtTechActiveCountBadge','wtTechTabCountBadge','wtTechTabPhCountBadge'].forEach((id)=>{
+['wtMainActiveCountBadge','wtTechTabCountBadge','wtTechTabPhCountBadge'].forEach((id)=>{
 const el = document.getElementById(id);
 if(!el)return;
 el.textContent = String(cnt);
@@ -1256,8 +1309,9 @@ el.classList.toggle('hidden',!(cnt > 0));
 }
 if(typeof window.openWorkTrackingWorkspace !== 'function'){
 const wtOpenStub = function(...args){
+if(!isLoggedIn())return Promise.resolve(false);
 return ensureWorkTrackingLoaded(true).then((ok)=>{
-if(!ok)return false;
+if(!ok || !isLoggedIn())return false;
 const realFn = window.openWorkTrackingWorkspace;
 if(typeof realFn === 'function' && !realFn.__isPeaWtLazyStub){
 return realFn.apply(window,args);
@@ -2013,12 +2067,32 @@ if(keys.includes('elec_app_logged_in')|| keys.includes('elec_app_current_role'))
 syncPlaceholderAdminGasBtn();
 if(isLoggedIn())scheduleLoggedInBackgroundHydration();
 }
+if(
+keys.includes('elec_tech_locations_map')||
+keys.includes('elec_work_tracking_jobs_meta_v1')||
+keys.includes('elec_work_tracking_reset_meta_v1')||
+keys.includes('elec_app_current_group')||
+keys.includes('elec_app_logged_in')
+){
+syncPreloadWorkTrackingBadges();
+}
 });
 }
 window.addEventListener('storage',(ev)=>{
 if(!ev || !ev.key || ev.key === 'elec_app_logged_in' || ev.key === 'elec_app_current_role'){
 syncPlaceholderAdminGasBtn();
 if(isLoggedIn())scheduleLoggedInBackgroundHydration();
+}
+if(
+!ev ||
+!ev.key ||
+ev.key === 'elec_tech_locations_map' ||
+ev.key === 'elec_work_tracking_jobs_meta_v1' ||
+ev.key === 'elec_work_tracking_reset_meta_v1' ||
+ev.key === 'elec_app_current_group' ||
+ev.key === 'elec_app_logged_in'
+){
+syncPreloadWorkTrackingBadges();
 }
 },{passive:true});
 const watchTimer = setInterval(()=>{

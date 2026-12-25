@@ -37,6 +37,9 @@ const SHIFT_HANDOVER_LOC_PREFIX = '__SHIFT_HANDOVER_V1__';
 const MAT_CATALOG_LOC_PREFIX = '__PEA_MAT_CATALOG__';
 const BRANCH_PREFS_LOC_PREFIX = '__BRANCH_PREFS_V1__';
 const AUDIT_TRAIL_LOC_PREFIX = '__SYS_AUDIT_TRAIL__';
+const WORK_TRACKING_LOC_PREFIX = '__SYSTEM_WORK_TRACKING__';
+const DAMAGE_CONSENT_LOC_PREFIX = '__SYSTEM_DAMAGE_CONSENT__';
+const INCIDENT_REPORT_LOC_PREFIX = '__SYSTEM_INCIDENT_REPORTS__';
 const PRIV_MQTT_LOC_PREFIX = '__SYS_PRIV_MQTT__';
 const PRIV_MQTT_GLOBAL_KEY = '__SYS_PRIV_MQTT____ALL__';
 const MQTT_SECRET_STORAGE_KEY = 'elec_mqtt_secret_key';
@@ -815,6 +818,9 @@ s.startsWith(SHIFT_HANDOVER_LOC_PREFIX)||
 s.startsWith(MAT_CATALOG_LOC_PREFIX)||
 s.startsWith(BRANCH_PREFS_LOC_PREFIX)||
 s.startsWith(AUDIT_TRAIL_LOC_PREFIX)||
+s.startsWith(WORK_TRACKING_LOC_PREFIX)||
+s.startsWith(DAMAGE_CONSENT_LOC_PREFIX)||
+s.startsWith(INCIDENT_REPORT_LOC_PREFIX)||
 s.startsWith(PRIV_MQTT_LOC_PREFIX)||
 Boolean(itemObj &&(itemObj.isSystemRegistry || itemObj.isSystemShard));
 }
@@ -2065,6 +2071,9 @@ if(s.startsWith(SHIFT_HANDOVER_LOC_PREFIX))return normalizePeaGroupName(s.slice(
 if(s.startsWith(MAT_CATALOG_LOC_PREFIX))return normalizePeaGroupName(s.slice(MAT_CATALOG_LOC_PREFIX.length)|| v?.group);
 if(s.startsWith(BRANCH_PREFS_LOC_PREFIX))return normalizePeaGroupName(s.slice(BRANCH_PREFS_LOC_PREFIX.length)|| v?.group);
 if(s.startsWith(AUDIT_TRAIL_LOC_PREFIX))return normalizePeaGroupName(s.slice(AUDIT_TRAIL_LOC_PREFIX.length)|| v?.group);
+if(s.startsWith(WORK_TRACKING_LOC_PREFIX))return normalizePeaGroupName(s.slice(WORK_TRACKING_LOC_PREFIX.length)|| v?.group);
+if(s.startsWith(DAMAGE_CONSENT_LOC_PREFIX))return normalizePeaGroupName(s.slice(DAMAGE_CONSENT_LOC_PREFIX.length)|| v?.group);
+if(s.startsWith(INCIDENT_REPORT_LOC_PREFIX))return normalizePeaGroupName(s.slice(INCIDENT_REPORT_LOC_PREFIX.length)|| v?.group);
 if(s === PRIV_MQTT_GLOBAL_KEY)return '';
 if(s.startsWith(PRIV_MQTT_LOC_PREFIX))return normalizePeaGroupName(s.slice(PRIV_MQTT_LOC_PREFIX.length)|| v?.group);
 const directGrp = normalizePeaGroupName(v?.group || getUserGroupName(s)|| getUserGroupName(v?.username));
@@ -2630,19 +2639,51 @@ uKey.startsWith(GRID_SAFETY_LOC_PREFIX)||
 uKey.startsWith(KYT_LOC_PREFIX)||
 uKey.startsWith(LINE_PATROL_LOC_PREFIX)||
 uKey.startsWith(SHIFT_HANDOVER_LOC_PREFIX)||
-uKey.startsWith(AUDIT_TRAIL_LOC_PREFIX)
+uKey.startsWith(AUDIT_TRAIL_LOC_PREFIX)||
+uKey.startsWith(WORK_TRACKING_LOC_PREFIX)||
+uKey.startsWith(DAMAGE_CONSENT_LOC_PREFIX)||
+uKey.startsWith(INCIDENT_REPORT_LOC_PREFIX)
 ){
 const lItem = localMap[uKey];
 const parseRecArr =(entry)=>{
 const rawJson = entry?.recordsJson || entry?.payloadJson || '';
 if(typeof rawJson === 'string' && rawJson.trim()){
 try{
-const arr = JSON.parse(rawJson);
-if(Array.isArray(arr))return arr;
+const parsed = JSON.parse(rawJson);
+if(Array.isArray(parsed))return parsed;
+if(parsed && Array.isArray(parsed.records))return parsed.records;
 }catch(e){}
 }
 return Array.isArray(entry?.records)?entry.records:null;
 };
+const mergeResetMetaPair =(mA,mB)=>{
+if(!mA && !mB)return null;
+const a = mA && typeof mA === 'object'?mA:{};
+const b = mB && typeof mB === 'object'?mB:{};
+const yearResetAtMs = Object.assign({},a.yearResetAtMs && typeof a.yearResetAtMs === 'object'?a.yearResetAtMs:{});
+if(b.yearResetAtMs && typeof b.yearResetAtMs === 'object'){
+Object.keys(b.yearResetAtMs).forEach((yk)=>{
+const ts = Number(b.yearResetAtMs[yk])|| 0;
+if(ts >(Number(yearResetAtMs[yk])|| 0))yearResetAtMs[yk]= ts;
+});
+}
+const allResetAtMs = Math.max(Number(a.allResetAtMs)|| 0,Number(b.allResetAtMs)|| 0);
+let maxY = 0;
+Object.keys(yearResetAtMs).forEach((yk)=>{if((Number(yearResetAtMs[yk])|| 0)> maxY)maxY = Number(yearResetAtMs[yk]);});
+const updatedAtMs = Math.max(Number(a.updatedAtMs)|| 0,Number(b.updatedAtMs)|| 0,allResetAtMs,maxY);
+if(!(updatedAtMs > 0))return null;
+const bNewer =(Number(b.updatedAtMs)|| 0)>=(Number(a.updatedAtMs)|| 0);
+return{
+allResetAtMs,
+yearResetAtMs,
+updatedAtMs,
+updatedBy:String((bNewer?(b.updatedBy || a.updatedBy):(a.updatedBy || b.updatedBy))|| '').slice(0,60)
+};
+};
+const getRecOrderMs =(rec)=> Math.max(
+Number(rec?.updatedAtMs || rec?.deletedAtMs || 0)|| 0,
+parseThaiOrIsoDateMs(rec?.updatedAt || rec?.createdAt || rec?.ts)
+);
 const lArr = parseRecArr(lItem);
 const cArr = parseRecArr(cItem);
 if(uKey.startsWith(AUDIT_TRAIL_LOC_PREFIX)&& Array.isArray(cArr)&& typeof window.__peaIngestCloudAuditShard === 'function'){
@@ -2658,8 +2699,8 @@ if(!prev){
 byId.set(rec.id,rec);
 return;
 }
-const prevMs = parseThaiOrIsoDateMs(prev.updatedAt || prev.createdAt || prev.ts);
-const nextMs = parseThaiOrIsoDateMs(rec.updatedAt || rec.createdAt || rec.ts);
+const prevMs = getRecOrderMs(prev);
+const nextMs = getRecOrderMs(rec);
 const nextDel = Boolean(rec._deleted || rec.deleted);
 const prevDel = Boolean(prev._deleted || prev.deleted);
 if(nextMs > prevMs ||(nextMs === prevMs &&(nextDel || !prevDel))){
@@ -2673,12 +2714,13 @@ const cap =(uKey.startsWith(GRID_SAFETY_LOC_PREFIX)|| uKey.startsWith(AUDIT_TRAI
 ?400
 :(uKey.startsWith(KYT_LOC_PREFIX)?250:(uKey.startsWith(LINE_PATROL_LOC_PREFIX)?200:150));
 const mergedArr = Array.from(byId.values())
-.sort((a,b)=> parseThaiOrIsoDateMs(b?.updatedAt || b?.createdAt || b?.ts)- parseThaiOrIsoDateMs(a?.updatedAt || a?.createdAt || a?.ts))
+.sort((a,b)=> getRecOrderMs(b)- getRecOrderMs(a))
 .slice(0,cap);
+const mergedResetMeta = mergeResetMetaPair(lItem?.annualResetMeta,cItem?.annualResetMeta);
 const cT = Math.max(parseThaiOrIsoDateMs(cItem.updatedAt),parseThaiOrIsoDateMs(cItem.lastSeenAt));
 const lT = Math.max(parseThaiOrIsoDateMs(lItem?.updatedAt),parseThaiOrIsoDateMs(lItem?.lastSeenAt));
 const bestIso =(cT >= lT?(cItem.updatedAt || cItem.lastSeenAt):(lItem?.updatedAt || lItem?.lastSeenAt))|| new Date().toISOString();
-localMap[uKey]={
+const nextShardObj ={
 ...(lItem ||{}),
 ...cItem,
 isSystemRegistry:true,
@@ -2687,6 +2729,8 @@ recordsJson:JSON.stringify(mergedArr),
 updatedAt:bestIso,
 lastSeenAt:bestIso
 };
+if(mergedResetMeta)nextShardObj.annualResetMeta = mergedResetMeta;
+localMap[uKey]= nextShardObj;
 return;
 }
 }
@@ -4364,6 +4408,9 @@ SHIFT_HANDOVER_LOC_PREFIX,
 MAT_CATALOG_LOC_PREFIX,
 BRANCH_PREFS_LOC_PREFIX,
 AUDIT_TRAIL_LOC_PREFIX,
+WORK_TRACKING_LOC_PREFIX,
+DAMAGE_CONSENT_LOC_PREFIX,
+INCIDENT_REPORT_LOC_PREFIX,
 ...(isAdminScope?[PRIV_MQTT_LOC_PREFIX]:[])
 ];
 const cloudLocMap = st.lastCloudTechLocSnapshot?.techLocations ||{};

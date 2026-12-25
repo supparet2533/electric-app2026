@@ -16,9 +16,9 @@
     <meta name="theme-color" content="#0f766e">
     <meta name="referrer" content="strict-origin-when-cross-origin">
 
-    <link id="favIconPng" rel="icon" type="image/png" sizes="192x192" href="./icon-tech-192.png?v=341">
-    <link id="appleTouchIconPng" rel="apple-touch-icon" sizes="192x192" href="./icon-tech-maskable-192.png?v=341">
-    <link id="webManifestLink" rel="manifest" href="./manifest.json?v=341">
+    <link id="favIconPng" rel="icon" type="image/png" sizes="192x192" href="./icon-tech-192.png?v=343">
+    <link id="appleTouchIconPng" rel="apple-touch-icon" sizes="192x192" href="./icon-tech-maskable-192.png?v=343">
+    <link id="webManifestLink" rel="manifest" href="./manifest.json?v=343">
 
     <script>
         (function () {
@@ -53,7 +53,7 @@
     <link rel="preconnect" href="https://a.tile.openstreetmap.org" crossorigin>
     <link rel="dns-prefetch" href="//mt0.google.com">
     <link rel="dns-prefetch" href="//mt1.google.com">
-    <link rel="stylesheet" href="./pea-tailwind.css?v=341">
+    <link rel="stylesheet" href="./pea-tailwind.css?v=343">
     <link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Prompt:wght@300;400;500;600;700&display=swap" media="print" onload="this.media='all'">
     <noscript><link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Prompt:wght@300;400;500;600;700&display=swap"></noscript>
     <link rel="stylesheet" href="https://cdn.jsdelivr.net/npm/leaflet@1.9.4/dist/leaflet.css" media="print" onload="this.media='all'" onerror="this.onerror=null;this.media='all';this.href='https://unpkg.com/leaflet@1.9.4/dist/leaflet.css';" />
@@ -254,7 +254,6 @@
                     <button type="button" id="gpsToggleBtn" onclick="toggleGpsTracking()" class="bg-white/20 hover:bg-white/30 text-white px-2.5 py-1.5 rounded-xl text-xs font-bold transition shadow-sm">📍 GPS: เปิด</button>
                     <button type="button" id="gpsBatterySaverBtn" onclick="if(typeof toggleGpsBatterySaverMode==='function') toggleGpsBatterySaverMode()" class="bg-emerald-500/85 hover:bg-emerald-500 text-white px-2.5 py-1.5 rounded-xl text-xs font-bold transition shadow-sm border border-emerald-200/40 whitespace-nowrap" title="โหมดประหยัดแบต GPS อัจฉริยะ (ลดความถี่เมื่อจอดนิ่งหรือพับจอ)">🔋 ประหยัดแบต GPS</button>
                     <button type="button" id="soundAlertToggleBtn" onclick="toggleSoundAlert()" class="bg-white/20 hover:bg-white/30 text-white px-2.5 py-1.5 rounded-xl text-xs font-bold transition shadow-sm">🔔 เสียง: เปิด</button>
-                    <button type="button" id="openWorkTrackingTechBtn" onclick="if(typeof openWorkTrackingWorkspace==='function') openWorkTrackingWorkspace()" title="เปิดระบบติดตามงานไฟฟ้า (ภายในกลุ่ม กฟส.)" class="bg-indigo-950/95 hover:bg-indigo-900 text-amber-200 px-2.5 py-1.5 rounded-xl text-xs font-extrabold transition shadow-sm flex items-center gap-1 border border-amber-300/70 whitespace-nowrap">⚡ <span>ระบบติดตามงานไฟฟ้า</span><span id="wtTechActiveCountBadge" class="hidden bg-amber-400 text-slate-950 text-[10px] font-extrabold px-1.5 rounded-full">0</span></button>
                     <button type="button" id="openTxLoadDrawerTechBtn" onclick="openTechTxLoadDrawer()" class="bg-indigo-500/90 hover:bg-indigo-600 text-white px-2.5 py-1.5 rounded-xl text-xs font-bold transition shadow-sm flex items-center gap-1">📊 <span>วัดโหลด</span></button>
                     <button type="button" id="openDutyRosterTechBtn" onclick="if(typeof openPeaDutyRosterModal==='function') openPeaDutyRosterModal('daily')" class="bg-violet-600/95 hover:bg-violet-500 text-white px-2.5 py-1.5 rounded-xl text-xs font-bold transition shadow-sm flex items-center gap-1 border border-violet-300/40 whitespace-nowrap">📅 <span>ตารางเวร</span></button>
                     <button type="button" id="openMatSummaryTopBtn" onclick="openMaterialSummaryModal()" class="bg-emerald-500/95 hover:bg-emerald-500 text-white px-2.5 py-1.5 rounded-xl text-xs font-bold transition shadow-sm flex items-center gap-1 border border-white/25">📦 <span>สรุปพัสดุ</span></button>
@@ -512,15 +511,15 @@
     <!-- 📦 โหลดไลบรารีแผนที่และ MQTT แบบไม่บล็อกการแสดงรายการใบงาน พร้อมโมดูลระบบครบตามลำดับ -->
     <script async src="https://cdn.jsdelivr.net/npm/leaflet@1.9.4/dist/leaflet.js" onload="if(typeof window.renderJobCards==='function')window.renderJobCards(true);if(typeof window.switchTechMainTab==='function'&&(document.getElementById('labeledMapViewWrapper')?.classList.contains('hidden')===false||new URLSearchParams(window.location.search).get('tab')==='map'))window.switchTechMainTab('map');" onerror="var s=document.createElement('script');s.async=true;s.src='https://unpkg.com/leaflet@1.9.4/dist/leaflet.js';s.onload=function(){if(typeof window.renderJobCards==='function')window.renderJobCards(true);if(typeof window.switchTechMainTab==='function'&&(document.getElementById('labeledMapViewWrapper')?.classList.contains('hidden')===false||new URLSearchParams(window.location.search).get('tab')==='map'))window.switchTechMainTab('map');};document.head.appendChild(s);"></script>
     <script async src="https://cdn.jsdelivr.net/npm/mqtt@5.3.4/dist/mqtt.min.js" onload="window.postMessage({type:'PEA_MQTT_KEY_SYNC',sender:'pea_async_mqtt_ready'},window.location.origin||'*');window.dispatchEvent(new Event('online'));" onerror="var s=document.createElement('script');s.async=true;s.src='https://unpkg.com/mqtt@5.3.4/dist/mqtt.min.js';s.onload=function(){window.postMessage({type:'PEA_MQTT_KEY_SYNC',sender:'pea_async_mqtt_ready'},window.location.origin||'*');window.dispatchEvent(new Event('online'));};document.head.appendChild(s);"></script>
-    <script src="pea-config.js?v=341"></script>
-    <script src="pea-idb-store.js?v=341"></script>
-    <script src="shared-core.js?v=341"></script>
-    <script src="tech-materials.js?v=341"></script>
-    <script src="tech-jobs.js?v=341"></script>
-    <script src="pea-lazy-modules.js?v=341"></script>
-    <script src="pm-push.js?v=341"></script>
-    <script defer src="pea-v282-enhancements.js?v=341"></script>
-    <script defer src="pea-live-voice-loader.js?v=341"></script>
+    <script src="pea-config.js?v=343"></script>
+    <script src="pea-idb-store.js?v=343"></script>
+    <script src="shared-core.js?v=343"></script>
+    <script src="tech-materials.js?v=343"></script>
+    <script src="tech-jobs.js?v=343"></script>
+    <script src="pea-lazy-modules.js?v=343"></script>
+    <script src="pm-push.js?v=343"></script>
+    <script defer src="pea-v282-enhancements.js?v=343"></script>
+    <script defer src="pea-live-voice-loader.js?v=343"></script>
 
     <!-- 🛡️ ป้องกันลูกกลิ้งเมาส์เลื่อนค่าตัวเลขเพี้ยนขณะซูมแผนที่ + ลงทะเบียน Service Worker -->
     <script>

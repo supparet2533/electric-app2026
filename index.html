@@ -20,10 +20,10 @@
     <link rel="preconnect" href="https://script.googleusercontent.com" crossorigin>
     <link rel="preconnect" href="https://fonts.googleapis.com">
     <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
-    <link id="favIconPng" rel="icon" type="image/png" sizes="192x192" href="./icon-main-192.png?v=341">
-    <link id="appleTouchIconPng" rel="apple-touch-icon" sizes="192x192" href="./icon-main-maskable-192.png?v=341">
-    <link id="webManifestLink" rel="manifest" href="./manifest-main.json?v=341">
-    <link rel="stylesheet" href="./pea-tailwind.css?v=341">
+    <link id="favIconPng" rel="icon" type="image/png" sizes="192x192" href="./icon-main-192.png?v=343">
+    <link id="appleTouchIconPng" rel="apple-touch-icon" sizes="192x192" href="./icon-main-maskable-192.png?v=343">
+    <link id="webManifestLink" rel="manifest" href="./manifest-main.json?v=343">
+    <link rel="stylesheet" href="./pea-tailwind.css?v=343">
     <link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Prompt:wght@300;400;500;600;700&display=swap" media="print" onload="this.media='all'">
     <noscript><link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Prompt:wght@300;400;500;600;700&display=swap"></noscript>
 
@@ -354,7 +354,6 @@
                 <p class="text-slate-500 text-sm leading-relaxed mb-6">บันทึกการแจ้งเหตุ เชื่อมผังวงจร SCADA คำนวณขนาดฟิวส์ และวิเคราะห์สถิติข้อมูลแบบเรียลไทม์พร้อมผู้ช่วย AI</p>
                 <div class="flex flex-wrap gap-2.5 text-[11px] font-semibold text-slate-600">
                     <button type="button" onclick="openScadaDiagramWorkspace()" class="flex items-center gap-1 bg-teal-600 hover:bg-teal-700 text-white px-3 py-1.5 rounded-lg shadow-sm transition">⚡ เปิดผังวงจร SCADA</button>
-                    <button type="button" onclick="if(typeof openWorkTrackingWorkspace==='function') openWorkTrackingWorkspace()" class="flex items-center gap-1 bg-indigo-950 hover:bg-indigo-900 text-amber-300 border border-amber-400/70 px-3 py-1.5 rounded-lg shadow-sm transition">⚡ ระบบติดตามงานไฟฟ้า</button>
                     <button type="button" onclick="if(typeof openPmCalendarModal==='function') openPmCalendarModal()" class="flex items-center gap-1 bg-indigo-600 hover:bg-indigo-700 text-white px-3 py-1.5 rounded-lg shadow-sm transition">📅 ปฏิทินแผน PM</button>
                     <button type="button" id="peaGroupCallLeftHeroBtn" onclick="if(typeof openPeaGroupCallModal==='function') openPeaGroupCallModal()" class="flex items-center gap-1 bg-sky-600 hover:bg-sky-700 text-white px-3 py-1.5 rounded-lg shadow-sm transition">📞 โทรกลุ่ม</button>
                     <button type="button" onclick="openLeftWebBrowser()" class="flex items-center gap-1 bg-blue-600 hover:bg-blue-700 text-white px-3 py-1.5 rounded-lg shadow-sm transition">🌐 เปิดเว็บฝั่งซ้าย</button>
@@ -418,7 +417,6 @@
                         <button type="button" id="mainGlobalSearchBtn" onclick="if(typeof window.openPeaGlobalOmnibox==='function') window.openPeaGlobalOmnibox('all')" aria-label="ค้นหารวมทุกหมวด (Ctrl+K)" title="ค้นหารวมใบงาน หม้อแปลง สวิตช์ SCADA แผน PM และพิกัด (Ctrl+K)" class="bg-slate-900/55 hover:bg-slate-900/80 text-white px-2.5 py-1.5 rounded-xl text-xs transition shadow-sm flex items-center gap-1 font-semibold border border-white/25 whitespace-nowrap">🔍 <span>ค้นหารวม</span></button>
                         <a href="page2.html" class="bg-teal-500/90 hover:bg-teal-600 text-white px-2.5 py-1.5 rounded-xl text-xs transition shadow-sm flex items-center gap-1 font-semibold">🛠️ <span>หน้าช่าง</span></a>
                         <a href="tx-load-form.html" class="bg-emerald-500/90 hover:bg-emerald-600 text-white px-2.5 py-1.5 rounded-xl text-xs transition shadow-sm flex items-center gap-1 font-semibold">📊 <span>วัดโหลด</span></a>
-                        <button type="button" id="wtMainHeaderBtn" onclick="if(typeof openWorkTrackingWorkspace==='function') openWorkTrackingWorkspace()" title="เปิดระบบติดตามงานไฟฟ้า (ภายในกลุ่ม กฟส.)" class="bg-indigo-950/90 hover:bg-indigo-900 text-amber-200 px-2.5 py-1.5 rounded-xl text-xs font-bold transition shadow-sm flex items-center gap-1 border border-amber-300/60 whitespace-nowrap">⚡ <span>ติดตามงานไฟฟ้า</span><span id="wtMainHeaderCountBadge" class="hidden bg-amber-400 text-slate-950 text-[10px] font-extrabold px-1.5 rounded-full">0</span></button>
                         <button type="button" id="peaGroupCallMainBtn" onclick="if(typeof openPeaGroupCallModal==='function') openPeaGroupCallModal()" class="bg-sky-600/95 hover:bg-sky-500 text-white px-2.5 py-1.5 rounded-xl text-xs font-bold transition shadow-sm flex items-center gap-1 border border-sky-300/45 whitespace-nowrap shrink-0">📞 <span>โทรกลุ่ม</span></button>
                         <button type="button" id="pmMainHeaderBtn" onclick="if(typeof openPmCalendarModal==='function') openPmCalendarModal()" class="bg-indigo-500/95 hover:bg-indigo-600 text-white px-2.5 py-1.5 rounded-xl text-xs transition shadow-sm flex items-center gap-1 font-semibold border border-indigo-300/50">📅 <span>ปฏิทินแผน PM</span><span id="pmMainAlertCountBadge" class="hidden bg-rose-500 text-white text-[10px] font-extrabold px-1.5 rounded-full">0</span></button>
                         <button type="button" id="mainHeaderPushPermBtn" onclick="if(typeof window.requestPmBrowserNotificationPermission==='function') window.requestPmBrowserNotificationPermission(); else if(typeof window.requestPmPushPermission==='function') window.requestPmPushPermission();" aria-label="เปิดรับแจ้งเตือนบนมือถือแม้ปิดแอป" class="bg-amber-500/95 hover:bg-amber-600 text-white px-2.5 py-1.5 rounded-xl text-xs transition shadow-sm flex items-center gap-1 font-semibold border border-amber-200/50 whitespace-nowrap">📲 <span>แจ้งเตือนปิดแอป</span></button>
@@ -985,14 +983,14 @@
     <!-- 📦 โหลด MQTT & Sortable แบบไม่บล็อกหน้าจอ พร้อม IndexedDB Engine และโมดูลหลัก (สำหรับหน้าหลัก index.html) -->
     <script async src="https://cdn.jsdelivr.net/npm/mqtt@5.3.4/dist/mqtt.min.js" onload="window.postMessage({type:'PEA_MQTT_KEY_SYNC',sender:'pea_async_mqtt_ready'},window.location.origin||'*');window.dispatchEvent(new Event('online'));" onerror="var s=document.createElement('script');s.async=true;s.src='https://unpkg.com/mqtt@5.3.4/dist/mqtt.min.js';s.onload=function(){window.postMessage({type:'PEA_MQTT_KEY_SYNC',sender:'pea_async_mqtt_ready'},window.location.origin||'*');window.dispatchEvent(new Event('online'));};document.head.appendChild(s);"></script>
     <script async src="https://cdn.jsdelivr.net/npm/sortablejs@1.15.6/Sortable.min.js" onload="if(window.__peaInitSortable)window.__peaInitSortable();" onerror="var s=document.createElement('script');s.async=true;s.src='https://unpkg.com/sortablejs@1.15.6/Sortable.min.js';s.onload=function(){if(window.__peaInitSortable)window.__peaInitSortable();};document.head.appendChild(s);"></script>
-    <script src="pea-config.js?v=341"></script>
-    <script src="pea-idb-store.js?v=341"></script>
-    <script src="shared-core.js?v=341"></script>
-    <script src="main-app.js?v=341"></script>
-    <script src="pea-lazy-modules.js?v=341"></script>
-    <script src="pm-push.js?v=341"></script>
-    <script defer src="pea-v282-enhancements.js?v=341"></script>
-    <script defer src="pea-live-voice-loader.js?v=341"></script>
+    <script src="pea-config.js?v=343"></script>
+    <script src="pea-idb-store.js?v=343"></script>
+    <script src="shared-core.js?v=343"></script>
+    <script src="main-app.js?v=343"></script>
+    <script src="pea-lazy-modules.js?v=343"></script>
+    <script src="pm-push.js?v=343"></script>
+    <script defer src="pea-v282-enhancements.js?v=343"></script>
+    <script defer src="pea-live-voice-loader.js?v=343"></script>
 
     <!-- 🛡️ ระบบเฟดปิดหน้าเปิดตัวสายฟ้าสีทองอัตโนมัติ + ป้องกันลูกกลิ้งเมาส์เพี้ยน + ลงทะเบียน SW -->
     <script>
