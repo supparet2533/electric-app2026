@@ -1,11 +1,12 @@
 (function (root) {
   'use strict';
 
-  const MODULE_VERSION = 'v344';
+  const MODULE_VERSION = 'v345';
   const PROTECTED_ACTION_PASSCODE = 'SAMerror';
   const RECORDS_STORAGE_KEY = 'elec_outage_radio_records_v1';
   const RESET_META_STORAGE_KEY = 'elec_outage_radio_reset_meta_v1';
   const BRANCH_DEFAULTS_STORAGE_KEY = 'elec_outage_radio_branch_defaults_v1';
+  const DIAGRAM_CACHE_STORAGE_KEY = 'elec_outage_radio_diagrams_v1';
   const TECH_LOC_MAP_KEY = 'elec_tech_locations_map';
   const CLOUD_SHARD_PREFIX = '__SYSTEM_OUTAGE_RADIO__';
   const PENDING_CLOUD_SYNC_KEY = 'elec_pending_sync_outage_radio_v1';
@@ -131,6 +132,90 @@
 
   function uid() {
     return 'or_' + Date.now().toString(36) + '_' + Math.random().toString(36).slice(2, 7);
+  }
+
+  function generateRandomSignToken() {
+    const chars = '0123456789abcdef';
+    let out = '';
+    try {
+      if (root.crypto && typeof root.crypto.getRandomValues === 'function') {
+        const buf = new Uint8Array(16);
+        root.crypto.getRandomValues(buf);
+        for (let i = 0; i < buf.length; i++) {
+          out += buf[i].toString(16).padStart(2, '0');
+        }
+        return out;
+      }
+    } catch (_e) {}
+    for (let i = 0; i < 32; i++) {
+      out += chars[Math.floor(Math.random() * chars.length)];
+    }
+    return out;
+  }
+
+  async function ensureLocalSarabunFontsReadyOr() {
+    try {
+      if (root.PeaFieldSuite && typeof root.PeaFieldSuite.ensureLocalSarabunFontsReady === 'function') {
+        return await root.PeaFieldSuite.ensureLocalSarabunFontsReady(root.document);
+      }
+      const doc = root.document;
+      if (!doc || !doc.head || typeof doc.createElement !== 'function') return true;
+      if (!doc.getElementById('peaLocalSarabunFontFaces')) {
+        const st = doc.createElement('style');
+        st.id = 'peaLocalSarabunFontFaces';
+        st.textContent = [
+          "@font-face{font-family:'Sarabun';font-style:normal;font-weight:400;font-display:swap;src:url('./sarabun-thai-400.woff2') format('woff2');unicode-range:U+02D7,U+0303,U+0331,U+0E01-0E5B,U+200C-200D,U+25CC;}",
+          "@font-face{font-family:'Sarabun';font-style:normal;font-weight:400;font-display:swap;src:url('./sarabun-latin-400.woff2') format('woff2');unicode-range:U+0000-00FF,U+0131,U+0152-0153,U+02BB-02BC,U+02C6,U+02DA,U+02DC,U+0304,U+0308,U+0329,U+2000-206F,U+20AC,U+2122,U+2191,U+2193,U+2212,U+2215,U+FEFF,U+FFFD;}",
+          "@font-face{font-family:'Sarabun';font-style:normal;font-weight:600;font-display:swap;src:url('./sarabun-thai-700.woff2') format('woff2');unicode-range:U+02D7,U+0303,U+0331,U+0E01-0E5B,U+200C-200D,U+25CC;}",
+          "@font-face{font-family:'Sarabun';font-style:normal;font-weight:700;font-display:swap;src:url('./sarabun-thai-700.woff2') format('woff2');unicode-range:U+02D7,U+0303,U+0331,U+0E01-0E5B,U+200C-200D,U+25CC;}",
+          "@font-face{font-family:'Sarabun';font-style:normal;font-weight:700;font-display:swap;src:url('./sarabun-latin-700.woff2') format('woff2');unicode-range:U+0000-00FF,U+0131,U+0152-0153,U+02BB-02BC,U+02C6,U+02DA,U+02DC,U+0304,U+0308,U+0329,U+2000-206F,U+20AC,U+2122,U+2191,U+2193,U+2212,U+2215,U+FEFF,U+FFFD;}"
+        ].join('\n');
+        doc.head.appendChild(st);
+      }
+      if (doc.fonts && typeof doc.fonts.load === 'function') {
+        const sample = 'การไฟฟ้าส่วนภูมิภาค วิทยุขอดับไฟ ๐๑๒๓๔๕๖๗๘๙ PEA BNF05';
+        await Promise.race([
+          Promise.all([
+            doc.fonts.load('400 14px "Sarabun"', sample).catch(() => null),
+            doc.fonts.load('700 18px "Sarabun"', sample).catch(() => null)
+          ]),
+          new Promise((r) => safeSetTimeout(r, 1500))
+        ]);
+      }
+    } catch (_e) {}
+    return true;
+  }
+
+  async function ensureLeafletReadyOr() {
+    if (root.L && typeof root.L.map === 'function') return root.L;
+    const doc = root.document;
+    if (typeof root.ensureLeafletReady === 'function') {
+      try {
+        await Promise.race([
+          root.ensureLeafletReady(),
+          new Promise((r) => safeSetTimeout(r, 2500))
+        ]);
+        if (root.L && typeof root.L.map === 'function') return root.L;
+      } catch (_e) {}
+    }
+    if (!doc || !doc.head) return null;
+    const ok = await loadExternalScriptOnce(
+      'https://cdn.jsdelivr.net/npm/leaflet@1.9.4/dist/leaflet.js',
+      () => Boolean(root.L && typeof root.L.map === 'function'),
+      2000
+    );
+    if (!ok) return null;
+    if (!doc.querySelector('link[href*="leaflet"]')) {
+      const lnk = doc.createElement('link');
+      lnk.rel = 'stylesheet';
+      lnk.crossOrigin = 'anonymous';
+      lnk.href = 'https://cdn.jsdelivr.net/npm/leaflet@1.9.4/dist/leaflet.css';
+      lnk.onerror = () => {
+        try { lnk.remove(); } catch (_e) {}
+      };
+      doc.head.appendChild(lnk);
+    }
+    return root.L;
   }
 
   // กฎขอบเขตหน้าจอ: ห้ามเปิดหรือแสดงระบบวิทยุขอดับไฟฟ้าใน "หน้าช่าง" (page2.html) โดยเด็ดขาด
@@ -577,8 +662,66 @@
       approveCopySubstation: '',
       approverName: '',
 
+      managerSig: '',
+      footerMiniSig: '',
+      signToken: '',
+
+      includeDiagramPage2: false,
+      diagramBgImage: '',
+      diagramStyle: 'official_white',
+      diagramFooterOverride: '',
+      diagramAnnotations: [],
+
       sourcePmPlanId: ''
     };
+  }
+
+  function normalizeDiagramAnnotationItem(rawItem, idx) {
+    if (!rawItem || typeof rawItem !== 'object') return null;
+    const allowedTypes = new Set(['line', 'dashed_line', 'freehand', 'arrow', 'box', 'dashed_box', 'callout']);
+    const type = allowedTypes.has(String(rawItem.type || '').trim())
+      ? String(rawItem.type).trim()
+      : 'line';
+    const rawPts = Array.isArray(rawItem.points) ? rawItem.points : [];
+    const points = [];
+    for (let i = 0; i < rawPts.length && points.length < 180; i++) {
+      const pt = rawPts[i];
+      if (!Array.isArray(pt) || pt.length < 2) continue;
+      const nx = Number(pt[0]);
+      const ny = Number(pt[1]);
+      if (!Number.isFinite(nx) || !Number.isFinite(ny)) continue;
+      points.push([
+        Math.max(0, Math.min(1, Number(nx.toFixed(4)))),
+        Math.max(0, Math.min(1, Number(ny.toFixed(4))))
+      ]);
+    }
+    if (type === 'callout') {
+      if (!points.length) points.push([0.55, 0.72]);
+    } else if (points.length < 2) {
+      return null;
+    }
+    const rawCol = String(rawItem.color || '#000000').trim();
+    const color = /^#[0-9a-fA-F]{3,8}$/.test(rawCol) ? rawCol : '#000000';
+    const width = Math.max(1.5, Math.min(18, Number(rawItem.width) || 6));
+    const text = String(rawItem.text || '').trim().slice(0, 260);
+    return {
+      id: String(rawItem.id || `ann_${idx}_${Date.now().toString(36)}`).trim(),
+      type,
+      color,
+      width,
+      points,
+      text
+    };
+  }
+
+  function sanitizeSignatureDataUrl(rawSig) {
+    const s = String(rawSig || '').trim();
+    if (!s) return '';
+    if (s.length > 95000) return '';
+    if (/^data:image\/(?:png|jpeg|jpg|webp|svg\+xml);base64,/i.test(s) || /^data:image\/svg\+xml;utf8,/i.test(s)) {
+      return s;
+    }
+    return '';
   }
 
   function normalizeFormPayload(rawForm, fallbackBranch) {
@@ -586,13 +729,23 @@
     const src = rawForm && typeof rawForm === 'object' ? rawForm : {};
     const out = Object.assign({}, base);
     Object.keys(base).forEach((k) => {
-      if (k === 'feeders') return;
+      if (k === 'feeders' || k === 'diagramAnnotations') return;
       if (typeof base[k] === 'boolean') {
         out[k] = src[k] === undefined ? base[k] : Boolean(src[k]);
       } else if (src[k] !== undefined && src[k] !== null) {
         out[k] = String(src[k]);
       }
     });
+    out.managerSig = sanitizeSignatureDataUrl(src.managerSig);
+    out.footerMiniSig = sanitizeSignatureDataUrl(src.footerMiniSig);
+    out.signToken = String(src.signToken || '').trim().slice(0, 96);
+    out.diagramStyle = src.diagramStyle === 'map_dark' ? 'map_dark' : 'official_white';
+    const rawBg = String(src.diagramBgImage || '').trim();
+    out.diagramBgImage = /^data:image\//i.test(rawBg) ? rawBg : '';
+    out.diagramAnnotations = (Array.isArray(src.diagramAnnotations) ? src.diagramAnnotations : [])
+      .map((item, idx) => normalizeDiagramAnnotationItem(item, idx))
+      .filter(Boolean)
+      .slice(0, 80);
     const rawFeeders = Array.isArray(src.feeders) && src.feeders.length > 0 ? src.feeders : base.feeders;
     out.feeders = rawFeeders.map((f, idx) => normalizeFeederItem(f, idx));
     if (!out.signerManual) {
@@ -836,6 +989,17 @@
     });
   }
 
+  function classifyScadaPinVoltageOr(rawPin) {
+    const vRaw = String(rawPin?.scadaNode?.v || rawPin?.voltage || '').toUpperCase();
+    const fRaw = String(rawPin?.scadaNode?.f || rawPin?.scadaNode?.circuit || rawPin?.feeder || '').toUpperCase();
+    const cRaw = String(rawPin?.scadaNode?.code || rawPin?.code || rawPin?.name || '').toUpperCase();
+    const tRaw = String(rawPin?.scadaNode?.t || rawPin?.category || '').toUpperCase();
+    if (/115/.test(vRaw) || /115/.test(fRaw) || /(?:YB|YS|115|ไลน์\s*\d)/i.test(cRaw) || /115/.test(tRaw)) {
+      return '115kV';
+    }
+    return '22kV';
+  }
+
   function readBranchScadaPinsList(branchOpt) {
     const targetBranch = normalizeBranchName(branchOpt) || getActiveBranch();
     let delMap = {};
@@ -865,16 +1029,203 @@
         const name = String(p.name || p.label || code).trim();
         const circuit = String(p.scadaNode?.f || p.scadaNode?.circuit || p.feeder || '').trim();
         const eqType = String(p.scadaNode?.t || p.category || '').trim().toUpperCase();
+        const switchState = String(p.scadaNode?.st || 'C').trim().toUpperCase();
+        const lat = Number(p.lat);
+        const lon = Number(p.lon ?? p.lng);
+        const voltage = classifyScadaPinVoltageOr(p);
+        const scadaLines = [];
+        const rawPolylines = [];
+        if (Array.isArray(p.scadaLines)) {
+          p.scadaLines.forEach((e) => {
+            if (Array.isArray(e)) {
+              const poly = e
+                .filter((pt) => Array.isArray(pt) && pt.length >= 2 && Number.isFinite(Number(pt[0])) && Number.isFinite(Number(pt[1])))
+                .map((pt) => [Number(pt[0]), Number(pt[1])]);
+              if (poly.length >= 2) rawPolylines.push(poly);
+            } else if (e && e.to) {
+              scadaLines.push({
+                to: String(e.to),
+                col: String(e.col || '').trim(),
+                off: Boolean(e.off),
+                st: String(e.st || '').trim(),
+                fd: String(e.fd || '').trim(),
+                w: Array.isArray(e.w)
+                  ? e.w
+                      .filter((pt) => Array.isArray(pt) && pt.length >= 2 && Number.isFinite(Number(pt[0])) && Number.isFinite(Number(pt[1])))
+                      .map((pt) => [Number(pt[0]), Number(pt[1])])
+                  : []
+              });
+            }
+          });
+        }
         return {
           id: String(p.id),
           code: code || name,
           name,
           circuit,
-          eqType
+          eqType,
+          switchState,
+          voltage,
+          lat: Number.isFinite(lat) ? lat : NaN,
+          lon: Number.isFinite(lon) ? lon : NaN,
+          scadaLines,
+          rawPolylines
         };
       })
       .filter((p) => Boolean(p.code))
       .sort((a, b) => a.code.localeCompare(b.code, 'th'));
+  }
+
+  function matchScadaPinsForFeederOr(branchPins, feeder) {
+    if (!feeder || !Array.isArray(branchPins) || !branchPins.length) return [];
+    const byId = new Map(branchPins.map((p) => [p.id, p]));
+    const matched = [];
+    const seen = new Set();
+    const pushPin = (p) => {
+      if (p && !seen.has(p.id)) {
+        seen.add(p.id);
+        matched.push(p);
+      }
+    };
+
+    const tokens = String(feeder.fromTo || '')
+      .split(/\s*ถึง\s*|\s*->\s*|\s*→\s*/)
+      .map((s) => s.trim())
+      .filter((s) => Boolean(s) && !/^(?:จุดปลด\s*pg|จุดปลดpg|ต้นสาย|ปลายสาย)$/i.test(s));
+
+    const normTok = (s) => String(s || '').replace(/[\s\-_]+/g, '').toUpperCase();
+    const pinIds = Array.isArray(feeder.pinIds) ? feeder.pinIds : [];
+
+    if (tokens.length > 0) {
+      tokens.forEach((tok, tIdx) => {
+        const cleanT = normTok(tok);
+        if (!cleanT) return;
+        if (pinIds[tIdx] && byId.has(pinIds[tIdx])) {
+          const cand = byId.get(pinIds[tIdx]);
+          if (normTok(cand.code) === cleanT || normTok(cand.name) === cleanT) {
+            pushPin(cand);
+            return;
+          }
+        }
+        const exact = branchPins.find((p) => normTok(p.code) === cleanT || normTok(p.name) === cleanT);
+        if (exact) {
+          pushPin(exact);
+          return;
+        }
+        const partial = branchPins.find(
+          (p) => cleanT.length >= 4 && (normTok(p.code).includes(cleanT) || cleanT.includes(normTok(p.code)))
+        );
+        if (partial) pushPin(partial);
+      });
+    }
+
+    pinIds.forEach((pid) => {
+      if (byId.has(pid)) pushPin(byId.get(pid));
+    });
+
+    if (!matched.length && feeder.feederName) {
+      const fNorm = normTok(feeder.feederName);
+      branchPins
+        .filter((p) => normTok(p.circuit) === fNorm)
+        .slice(0, 12)
+        .forEach(pushPin);
+    }
+    return matched;
+  }
+
+  function traceScadaCorridorBetweenPinsOr(branchPins, orderedTargets, preferredCircuit) {
+    const validTargets = (Array.isArray(orderedTargets) ? orderedTargets : []).filter(
+      (p) => p && Number.isFinite(p.lat) && Number.isFinite(p.lon)
+    );
+    if (!validTargets.length) return [];
+    if (validTargets.length === 1) return [[validTargets[0].lat, validTargets[0].lon]];
+
+    const byId = new Map((Array.isArray(branchPins) ? branchPins : []).map((p) => [p.id, p]));
+    validTargets.forEach((t) => {
+      if (!byId.has(t.id)) byId.set(t.id, t);
+    });
+
+    const adj = new Map();
+    const addEdge = (u, item) => {
+      if (!adj.has(u)) adj.set(u, []);
+      adj.get(u).push(item);
+    };
+    const polyDist = (pts) => {
+      let s = 0;
+      for (let i = 0; i < pts.length - 1; i++) {
+        s += Math.hypot(pts[i + 1][0] - pts[i][0], pts[i + 1][1] - pts[i][1]);
+      }
+      return Math.max(1e-6, s);
+    };
+    const wantCir = String(preferredCircuit || '').trim().toUpperCase();
+
+    for (const p of byId.values()) {
+      if (!Number.isFinite(p.lat) || !Number.isFinite(p.lon) || !Array.isArray(p.scadaLines)) continue;
+      for (const e of p.scadaLines) {
+        const dst = byId.get(e.to);
+        if (!dst || !Number.isFinite(dst.lat) || !Number.isFinite(dst.lon)) continue;
+        const coords = [[p.lat, p.lon], ...(Array.isArray(e.w) ? e.w : []), [dst.lat, dst.lon]];
+        const edgeFd = String(e.fd || p.circuit || '').trim().toUpperCase();
+        const penalty = wantCir && edgeFd && edgeFd !== wantCir ? 2.4 : 1.0;
+        const cost = polyDist(coords) * penalty;
+        addEdge(p.id, { toId: dst.id, coords, cost });
+        addEdge(dst.id, { toId: p.id, coords: coords.slice().reverse(), cost });
+      }
+    }
+
+    const shortestLeg = (a, b) => {
+      if (a.id === b.id) return [[a.lat, a.lon]];
+      const dist = new Map([[a.id, 0]]);
+      const prev = new Map();
+      const vis = new Set();
+      const q = [{ id: a.id, d: 0 }];
+      while (q.length > 0) {
+        q.sort((x, y) => x.d - y.d);
+        const cur = q.shift();
+        if (vis.has(cur.id)) continue;
+        vis.add(cur.id);
+        if (cur.id === b.id) break;
+        const nbs = adj.get(cur.id) || [];
+        for (const nb of nbs) {
+          if (vis.has(nb.toId)) continue;
+          const nd = cur.d + nb.cost;
+          if (nd < (dist.get(nb.toId) ?? Infinity)) {
+            dist.set(nb.toId, nd);
+            prev.set(nb.toId, { fromId: cur.id, coords: nb.coords });
+            q.push({ id: nb.toId, d: nd });
+          }
+        }
+      }
+      if (!prev.has(b.id)) return [[a.lat, a.lon], [b.lat, b.lon]];
+      const segs = [];
+      let curId = b.id;
+      let guard = 0;
+      while (curId !== a.id && guard++ < 220) {
+        const st = prev.get(curId);
+        if (!st) break;
+        segs.push(st.coords);
+        curId = st.fromId;
+      }
+      segs.reverse();
+      const out = [];
+      segs.forEach((seg) => {
+        seg.forEach((pt, idx) => {
+          if (out.length > 0 && idx === 0) return;
+          out.push(pt);
+        });
+      });
+      return out;
+    };
+
+    const full = [];
+    for (let i = 0; i < validTargets.length - 1; i++) {
+      const leg = shortestLeg(validTargets[i], validTargets[i + 1]);
+      leg.forEach((pt, j) => {
+        if (full.length > 0 && j === 0) return;
+        full.push(pt);
+      });
+    }
+    return full;
   }
 
   // ================= Persistence, Annual Reset Watermarks & Cloud Shard Sync =================
@@ -1148,6 +1499,46 @@
     rawStorageSet(PENDING_CLOUD_SYNC_KEY, JSON.stringify(next));
   }
 
+  function readLocalDiagramCacheMap() {
+    try {
+      const raw = rawStorageGet(DIAGRAM_CACHE_STORAGE_KEY);
+      if (!raw) return {};
+      const parsed = JSON.parse(raw);
+      return parsed && typeof parsed === 'object' ? parsed : {};
+    } catch (_e) {
+      return {};
+    }
+  }
+
+  function saveDiagramBgImageToLocalCache(recordId, dataUrl) {
+    const id = String(recordId || '').trim();
+    if (!id) return;
+    try {
+      const map = readLocalDiagramCacheMap();
+      if (!dataUrl) {
+        delete map[id];
+      } else {
+        map[id] = { img: String(dataUrl), ts: Date.now() };
+      }
+      const keys = Object.keys(map).sort((a, b) => (Number(map[b]?.ts) || 0) - (Number(map[a]?.ts) || 0));
+      const trimmed = {};
+      keys.slice(0, 12).forEach((k) => {
+        trimmed[k] = map[k];
+      });
+      rawStorageSet(DIAGRAM_CACHE_STORAGE_KEY, JSON.stringify(trimmed));
+    } catch (_e) {}
+  }
+
+  function readDiagramBgImageFromLocalCache(recordId) {
+    const id = String(recordId || '').trim();
+    if (!id) return '';
+    const map = readLocalDiagramCacheMap();
+    const hit = map[id];
+    if (hit && typeof hit === 'object' && typeof hit.img === 'string') return hit.img;
+    if (typeof hit === 'string') return hit;
+    return '';
+  }
+
   function buildOutageRadioShardPayload(branchOpt, nowIsoOpt) {
     const safeGrp = normalizeBranchName(branchOpt) || getActiveBranch();
     const nowIso = nowIsoOpt || new Date().toISOString();
@@ -1158,11 +1549,42 @@
       .filter((r) => !isRecordClearedByAnnualResetMeta(r, resetMeta))
       .sort((a, b) => (Number(b.updatedAtMs) || 0) - (Number(a.updatedAtMs) || 0));
 
-    const activeList = allForBranch.filter((r) => !r._deleted).slice(0, 80);
-    const tombstones = allForBranch.filter((r) => r._deleted).slice(0, 35);
-    const compactRecords = [...activeList, ...tombstones].sort(
+    // Keep vector diagramAnnotations + signatures on cloud shard while omitting bulky raster diagramBgImage
+    // so recordsJson stays safely within Google Sheets 50,000-character cell limits.
+    const sanitizeForShard = (rec, idx) => {
+      if (!rec || rec._deleted) return rec;
+      const clone = JSON.parse(JSON.stringify(rec));
+      if (clone.data && typeof clone.data === 'object') {
+        if (clone.data.diagramBgImage) {
+          saveDiagramBgImageToLocalCache(clone.id, clone.data.diagramBgImage);
+          clone.data.diagramBgImage = '';
+        }
+        if (idx >= 25) {
+          clone.data.managerSig = '';
+          clone.data.footerMiniSig = '';
+        }
+      }
+      return clone;
+    };
+
+    let activeList = allForBranch.filter((r) => !r._deleted).slice(0, 80).map(sanitizeForShard);
+    let tombstones = allForBranch.filter((r) => r._deleted).slice(0, 35);
+    let compactRecords = [...activeList, ...tombstones].sort(
       (a, b) => (Number(b.updatedAtMs) || 0) - (Number(a.updatedAtMs) || 0)
     );
+    let recordsJson = JSON.stringify(compactRecords);
+
+    while (recordsJson.length > 43000 && activeList.length > 5) {
+      if (tombstones.length > 5) {
+        tombstones = tombstones.slice(0, Math.max(5, tombstones.length - 10));
+      } else {
+        activeList = activeList.slice(0, activeList.length - 5);
+      }
+      compactRecords = [...activeList, ...tombstones].sort(
+        (a, b) => (Number(b.updatedAtMs) || 0) - (Number(a.updatedAtMs) || 0)
+      );
+      recordsJson = JSON.stringify(compactRecords);
+    }
 
     return {
       isSystemRegistry: true,
@@ -1174,7 +1596,7 @@
       lastSeenAt: nowIso,
       annualResetMeta: resetMeta,
       branchDefaults,
-      recordsJson: JSON.stringify(compactRecords)
+      recordsJson
     };
   }
 
@@ -1440,17 +1862,29 @@
     return str;
   }
 
-  function loadExternalScriptOnce(url, globalCheckFn) {
+  function loadExternalScriptOnce(url, globalCheckFn, timeoutMs) {
     if (globalCheckFn()) return Promise.resolve(true);
     const doc = root.document;
     if (!doc || typeof doc.createElement !== 'function') return Promise.resolve(false);
+    const waitMs = Number.isFinite(Number(timeoutMs)) && Number(timeoutMs) > 0 ? Number(timeoutMs) : 2800;
     return new Promise((resolve) => {
+      let done = false;
       const s = doc.createElement('script');
+      const finish = (ok, removeNode) => {
+        if (done) return;
+        done = true;
+        safeClearTimeout(tid);
+        if (removeNode) {
+          try { s.remove(); } catch (_e) {}
+        }
+        resolve(Boolean(ok));
+      };
+      const tid = safeSetTimeout(() => finish(globalCheckFn(), !globalCheckFn()), waitMs);
       s.src = url;
       s.async = true;
       s.crossOrigin = 'anonymous';
-      s.onload = () => resolve(Boolean(globalCheckFn()));
-      s.onerror = () => resolve(false);
+      s.onload = () => finish(globalCheckFn(), false);
+      s.onerror = () => finish(false, true);
       (doc.head || doc.body).appendChild(s);
     });
   }
@@ -1516,26 +1950,9 @@
     return new Uint8Array(0);
   }
 
-  function encodeSingleJpegA4Pdf14Bytes(jpegDataUrl, pxWidth, pxHeight) {
-    if (
-      root.PeaFieldSuite &&
-      typeof root.PeaFieldSuite.encodeJpegPagesToPdf14Bytes === 'function'
-    ) {
-      const b64 = String(jpegDataUrl || '').replace(/^data:image\/jpeg;base64,/, '');
-      return root.PeaFieldSuite.encodeJpegPagesToPdf14Bytes([
-        {
-          width: pxWidth || 1588,
-          height: pxHeight || 2245,
-          jpegBytes: base64ToUint8Local(b64)
-        }
-      ]);
-    }
-
-    const A4_W_PT = 595.28;
-    const A4_H_PT = 841.89;
-    const jpgBytes = base64ToUint8Local(jpegDataUrl);
-    const pxW = Math.max(1, Math.round(Number(pxWidth) || 1588));
-    const pxH = Math.max(1, Math.round(Number(pxHeight) || 2245));
+  function encodeMixedOrientationA4Pdf14Bytes(pageItems) {
+    const pages = (Array.isArray(pageItems) ? pageItems : []).filter(Boolean);
+    if (!pages.length) return new Uint8Array(0);
 
     const chunks = [];
     let byteOffset = 0;
@@ -1549,37 +1966,60 @@
       byteOffset += b.length;
     };
 
-    const offsets = [0, 0, 0, 0, 0, 0];
+    // Object 1: Catalog, Object 2: Pages
+    // Each page i (0..N-1) gets 3 objects: pageObj (3 + i*3), contentObj (4 + i*3), imageObj (5 + i*3)
+    const totalObjs = 2 + pages.length * 3;
+    const offsets = new Array(totalObjs + 1).fill(0);
+
     pushStr('%PDF-1.4\n%\xE2\xE3\xCF\xD3\n');
     offsets[1] = byteOffset;
     pushStr('1 0 obj\n<< /Type /Catalog /Pages 2 0 R >>\nendobj\n');
+
+    const kidsRefs = pages.map((_, idx) => `${3 + idx * 3} 0 R`).join(' ');
     offsets[2] = byteOffset;
-    pushStr('2 0 obj\n<< /Type /Pages /Count 1 /Kids [ 3 0 R ] >>\nendobj\n');
-    offsets[3] = byteOffset;
-    pushStr(
-      `3 0 obj\n<< /Type /Page /Parent 2 0 R /MediaBox [0 0 ${A4_W_PT} ${A4_H_PT}] ` +
-      `/Resources << /ProcSet [/PDF /ImageC] /XObject << /Im1 5 0 R >> >> /Contents 4 0 R >>\nendobj\n`
-    );
-    const streamCmd = `q\n${A4_W_PT} 0 0 ${A4_H_PT} 0 0 cm\n/Im1 Do\nQ\n`;
-    const streamBytes = utf8ToBytesLocal(streamCmd);
-    offsets[4] = byteOffset;
-    pushStr(`4 0 obj\n<< /Length ${streamBytes.length} >>\nstream\n`);
-    pushBytes(streamBytes);
-    pushStr('endstream\nendobj\n');
-    offsets[5] = byteOffset;
-    pushStr(
-      `5 0 obj\n<< /Type /XObject /Subtype /Image /Width ${pxW} /Height ${pxH} ` +
-      `/ColorSpace /DeviceRGB /BitsPerComponent 8 /Filter /DCTDecode /Length ${jpgBytes.length} >>\nstream\n`
-    );
-    pushBytes(jpgBytes);
-    pushStr('\nendstream\nendobj\n');
+    pushStr(`2 0 obj\n<< /Type /Pages /Count ${pages.length} /Kids [ ${kidsRefs} ] >>\nendobj\n`);
+
+    pages.forEach((pg, idx) => {
+      const pageObjId = 3 + idx * 3;
+      const contentObjId = 4 + idx * 3;
+      const imgObjId = 5 + idx * 3;
+      const pxW = Math.max(1, Math.round(Number(pg.width) || 1588));
+      const pxH = Math.max(1, Math.round(Number(pg.height) || 2246));
+      const isLandscape = pg.landscape === true || pxW > pxH;
+      const pageW = isLandscape ? 841.89 : 595.28;
+      const pageH = isLandscape ? 595.28 : 841.89;
+      const jpgBytes = pg.jpegBytes instanceof Uint8Array
+        ? pg.jpegBytes
+        : base64ToUint8Local(pg.jpegDataUrl || '');
+
+      offsets[pageObjId] = byteOffset;
+      pushStr(
+        `${pageObjId} 0 obj\n<< /Type /Page /Parent 2 0 R /MediaBox [0 0 ${pageW} ${pageH}] ` +
+        `/Resources << /ProcSet [/PDF /ImageC] /XObject << /Im${idx + 1} ${imgObjId} 0 R >> >> /Contents ${contentObjId} 0 R >>\nendobj\n`
+      );
+
+      const streamCmd = `q\n${pageW} 0 0 ${pageH} 0 0 cm\n/Im${idx + 1} Do\nQ\n`;
+      const streamBytes = utf8ToBytesLocal(streamCmd);
+      offsets[contentObjId] = byteOffset;
+      pushStr(`${contentObjId} 0 obj\n<< /Length ${streamBytes.length} >>\nstream\n`);
+      pushBytes(streamBytes);
+      pushStr('endstream\nendobj\n');
+
+      offsets[imgObjId] = byteOffset;
+      pushStr(
+        `${imgObjId} 0 obj\n<< /Type /XObject /Subtype /Image /Width ${pxW} /Height ${pxH} ` +
+        `/ColorSpace /DeviceRGB /BitsPerComponent 8 /Filter /DCTDecode /Length ${jpgBytes.length} >>\nstream\n`
+      );
+      pushBytes(jpgBytes);
+      pushStr('\nendstream\nendobj\n');
+    });
 
     const xrefStart = byteOffset;
-    pushStr('xref\n0 6\n0000000000 65535 f \n');
-    for (let id = 1; id <= 5; id++) {
+    pushStr(`xref\n0 ${totalObjs + 1}\n0000000000 65535 f \n`);
+    for (let id = 1; id <= totalObjs; id++) {
       pushStr(`${String(offsets[id]).padStart(10, '0')} 00000 n \n`);
     }
-    pushStr(`trailer\n<< /Size 6 /Root 1 0 R >>\nstartxref\n${xrefStart}\n%%EOF\n`);
+    pushStr(`trailer\n<< /Size ${totalObjs + 1} /Root 1 0 R >>\nstartxref\n${xrefStart}\n%%EOF\n`);
 
     const out = new Uint8Array(byteOffset);
     let pos = 0;
@@ -1588,6 +2028,16 @@
       pos += chunks[i].length;
     }
     return out;
+  }
+
+  function encodeSingleJpegA4Pdf14Bytes(jpegDataUrl, pxWidth, pxHeight) {
+    return encodeMixedOrientationA4Pdf14Bytes([
+      {
+        jpegDataUrl,
+        width: pxWidth || 1588,
+        height: pxHeight || 2246
+      }
+    ]);
   }
 
   function buildExcelWorkbookDataForBranch(branchOpt, currentFormOpt, yearFilterOpt) {
@@ -1732,6 +2182,15 @@
     pmPickerQuery: '',
     scadaPinPickerFeederId: '',
     scadaPinPickerQuery: '',
+    scadaPinPickerTab: 'map', // 'map' | 'list'
+    activeSignatureSlot: 'manager', // 'manager' | 'footer'
+    sigPenColor: '#1e3a8a',
+    shareSignTargetSlot: 'both', // 'manager' | 'footer' | 'both'
+    annTool: 'line', // 'line' | 'dashed_line' | 'freehand' | 'arrow' | 'dashed_box' | 'callout'
+    annColor: '#000000',
+    annWidth: 7,
+    annCalloutDraftText: '',
+    remoteSignCtx: null,
     pendingProtectedAction: '', // 'excel' | 'annual_reset'
     deleteTargetRecordId: '',
     isSaving: false,
@@ -1739,11 +2198,15 @@
     isExportingPdf: false
   };
 
+  let scadaPickerMapInstance = null;
+  let scadaPickerBaseLayerGroup = null;
+  let scadaPickerChainLayerGroup = null;
+
   function showToast(msg) {
     const text = String(msg || '').trim();
     if (!text) return;
     const toastEl = root.document?.getElementById?.('orWorkspaceToast');
-    if (toastEl && state.isOpen) {
+    if (toastEl && (state.isOpen || state.remoteSignCtx)) {
       toastEl.textContent = text;
       toastEl.classList.remove('opacity-0', 'pointer-events-none', 'translate-y-2');
       toastEl.classList.add('opacity-100', 'translate-y-0');
@@ -1785,36 +2248,61 @@
         font-family: 'Prompt', 'Sarabun', sans-serif;
         z-index: 1465 !important;
       }
+      body[data-outage-radio-open="true"] #peaStudioFloatingZipFab,
+      body[data-outage-radio-open="true"] #peaLiveVoiceDock:not([data-pea-voice-session-active="1"]),
+      body:has(#peaOutageRadioOverlay:not(.hidden), #orRemoteLineSignOverlay:not(.hidden)) #peaStudioFloatingZipFab,
+      body:has(#peaOutageRadioOverlay:not(.hidden), #orRemoteLineSignOverlay:not(.hidden)) #peaLiveVoiceDock:not([data-pea-voice-session-active="1"]) {
+        display: none !important;
+      }
       #peaOutageRadioOverlay.hidden,
-      #peaOutageRadioOverlay .hidden {
+      #peaOutageRadioOverlay .hidden,
+      #orRemoteLineSignOverlay.hidden,
+      #orRemoteLineSignOverlay .hidden {
         display: none !important;
       }
       #orExportPdfModal,
       #orPmPlanPickerModal,
       #orScadaPinPickerModal,
       #orBranchDefaultsModal,
-      #orDeleteConfirmModal {
+      #orDeleteConfirmModal,
+      #orLineShareSignModal,
+      #orDiagramAnnotateModal {
         z-index: 1480 !important;
       }
-      #orProtectedActionModal {
-        z-index: 1485 !important;
+      #orProtectedActionModal,
+      #orSignaturePadModal {
+        z-index: 1488 !important;
+      }
+      #orRemoteLineSignOverlay {
+        font-family: 'Prompt', 'Sarabun', sans-serif;
+        z-index: 9998 !important;
       }
       #orWorkspaceToast {
-        z-index: 1495 !important;
+        z-index: 10005 !important;
         right: 1.25rem;
       }
       /* Scoped utilities not present in precompiled pea-tailwind.css */
-      #peaOutageRadioOverlay .bg-\\[\\#742882\\] { background-color: #742882; }
-      #peaOutageRadioOverlay .hover\\:bg-\\[\\#5e1f6a\\]:hover { background-color: #5e1f6a; }
-      #peaOutageRadioOverlay .text-\\[\\#742882\\] { color: #742882; }
+      #peaOutageRadioOverlay .bg-\\[\\#742882\\], #orRemoteLineSignOverlay .bg-\\[\\#742882\\] { background-color: #742882; }
+      #peaOutageRadioOverlay .hover\\:bg-\\[\\#5e1f6a\\]:hover, #orRemoteLineSignOverlay .hover\\:bg-\\[\\#5e1f6a\\]:hover { background-color: #5e1f6a; }
+      #peaOutageRadioOverlay .text-\\[\\#742882\\], #orRemoteLineSignOverlay .text-\\[\\#742882\\] { color: #742882; }
+      #peaOutageRadioOverlay .bg-\\[\\#06C755\\], #orRemoteLineSignOverlay .bg-\\[\\#06C755\\] { background-color: #06C755; }
+      #peaOutageRadioOverlay .hover\\:bg-\\[\\#05b04b\\]:hover, #orRemoteLineSignOverlay .hover\\:bg-\\[\\#05b04b\\]:hover { background-color: #05b04b; }
       #peaOutageRadioOverlay .bg-\\[\\#323639\\] { background-color: #323639; }
       #peaOutageRadioOverlay .border-\\[\\#323639\\] { border-color: #323639; }
       #peaOutageRadioOverlay .border-t-4 { border-top-width: 4px; border-top-style: solid; }
       #peaOutageRadioOverlay .bg-indigo-800 { background-color: #3730a3; }
+      #peaOutageRadioOverlay .bg-sky-700 { background-color: #0369a1; }
       #peaOutageRadioOverlay .bg-sky-800 { background-color: #075985; }
+      #peaOutageRadioOverlay .hover\\:bg-sky-800:hover { background-color: #075985; }
+      #peaOutageRadioOverlay .hover\\:bg-sky-50:hover { background-color: #f0f9ff; }
       #peaOutageRadioOverlay .bg-emerald-800 { background-color: #065f46; }
+      #peaOutageRadioOverlay .border-black, .pea-or-a4-sheet .border-black, .pea-or-a4-landscape-sheet .border-black { border-color: #000000; }
+      #peaOutageRadioOverlay .my-auto { margin-top: auto; margin-bottom: auto; }
+      #peaOutageRadioOverlay .text-white\\/90, #orRemoteLineSignOverlay .text-white\\/90 { color: rgba(255, 255, 255, 0.9); }
+      #peaOutageRadioOverlay .z-\\[1488\\], #orRemoteLineSignOverlay .z-\\[1488\\] { z-index: 1488; }
       #peaOutageRadioOverlay .bg-purple-950\\/80 { background-color: rgba(59, 7, 100, 0.8); }
       #peaOutageRadioOverlay .bg-sky-50\\/80 { background-color: rgba(240, 249, 255, 0.8); }
+      #peaOutageRadioOverlay .bg-emerald-50\\/80 { background-color: rgba(236, 253, 245, 0.8); }
       #peaOutageRadioOverlay .bg-slate-50\\/40 { background-color: rgba(248, 250, 252, 0.4); }
       #peaOutageRadioOverlay .hover\\:border-purple-300:hover { border-color: #d8b4fe; }
       #peaOutageRadioOverlay .hover\\:border-sky-400:hover { border-color: #38bdf8; }
@@ -1823,12 +2311,32 @@
       #peaOutageRadioOverlay .focus\\:ring-purple-500:focus { box-shadow: 0 0 0 2px rgba(168, 85, 247, 0.45); border-color: #a855f7; }
       #peaOutageRadioOverlay .max-h-\\[86vh\\] { max-height: 86vh; }
       #peaOutageRadioOverlay .max-h-\\[84vh\\] { max-height: 84vh; }
+      #peaOutageRadioOverlay .max-h-\\[92vh\\] { max-height: 92vh; }
       #peaOutageRadioOverlay .min-w-\\[48px\\] { min-width: 48px; }
       #peaOutageRadioOverlay .mx-1\\.5 { margin-left: 0.375rem; margin-right: 0.375rem; }
       #peaOutageRadioOverlay .p-10 { padding: 2.5rem; }
       #peaOutageRadioOverlay .translate-y-2 { transform: translateY(0.5rem); }
       #peaOutageRadioOverlay .translate-y-0 { transform: translateY(0); }
+      #peaOutageRadioOverlay .max-w-4xl { max-width: 56rem; }
+      #peaOutageRadioOverlay .max-w-5xl { max-width: 64rem; }
+      #peaOutageRadioOverlay [role="dialog"] {
+        box-sizing: border-box;
+        min-width: 0;
+        max-width: calc(100vw - 1.5rem);
+      }
+      #orScadaPickerLeafletMap {
+        position: relative;
+        overflow: hidden;
+        width: 100%;
+        max-width: 100%;
+        height: 340px;
+        background: #0f172a;
+        border-radius: 0.75rem;
+      }
       @media (min-width: 640px) {
+        #orScadaPickerLeafletMap { height: 420px; }
+        #orScadaPinPickerModal > [role="dialog"] { max-width: min(56rem, calc(100vw - 2rem)); }
+        #orDiagramAnnotateModal > [role="dialog"] { max-width: min(64rem, calc(100vw - 2rem)); }
         #peaOutageRadioOverlay .sm\\:col-span-8 { grid-column: span 8 / span 8; }
         #peaOutageRadioOverlay .sm\\:grid-cols-6 { grid-template-columns: repeat(6, minmax(0, 1fr)); }
       }
@@ -1841,7 +2349,21 @@
         #peaOutageRadioOverlay .md\\:items-center { align-items: center; }
         #peaOutageRadioOverlay .md\\:pt-5 { padding-top: 1.25rem; }
       }
-      /* Official A4 Sheet Scoped Layout & Arbitrary Utilities (Live Preview + Offscreen PDF + Print Stage) */
+      .or-scada-pin-tip {
+        background: rgba(15, 23, 42, 0.92) !important;
+        color: #f8fafc !important;
+        border: 1px solid #38bdf8 !important;
+        border-radius: 6px !important;
+        padding: 1px 5px !important;
+        font-size: 10.5px !important;
+        font-weight: 700 !important;
+        box-shadow: 0 2px 6px rgba(0,0,0,0.35) !important;
+      }
+      .or-scada-pin-tip-115 {
+        border-color: #f59e0b !important;
+        color: #fef08a !important;
+      }
+      /* Official A4 Sheet Scoped Layout & Arbitrary Utilities */
       .pea-or-a4-sheet .col-span-4 { grid-column: span 4 / span 4; }
       .pea-or-a4-sheet .col-span-6 { grid-column: span 6 / span 6; }
       .pea-or-a4-sheet .col-span-8 { grid-column: span 8 / span 8; }
@@ -1893,7 +2415,7 @@
         width: 100%;
         overflow-x: auto;
         overflow-y: hidden;
-        padding: 18px 10px 24px 10px;
+        padding: 18px 10px 28px 10px;
         -webkit-overflow-scrolling: touch;
       }
       #or-a4-scale-box {
@@ -1901,8 +2423,17 @@
         margin: 0 auto;
         transform-origin: top left;
       }
+      #orA4LiveMount {
+        display: flex;
+        flex-direction: column;
+        align-items: center;
+        gap: 22px;
+        transform-origin: top left;
+      }
       .pea-or-a4-sheet {
         font-family: 'Sarabun', sans-serif !important;
+        -webkit-text-size-adjust: 100% !important;
+        text-size-adjust: 100% !important;
         width: 794px !important;
         min-width: 794px !important;
         max-width: 794px !important;
@@ -1916,6 +2447,66 @@
         line-height: 1.4;
         transform-origin: top left;
         box-sizing: border-box;
+      }
+      .pea-or-a4-landscape-sheet {
+        font-family: 'Sarabun', sans-serif !important;
+        -webkit-text-size-adjust: 100% !important;
+        text-size-adjust: 100% !important;
+        width: 1123px !important;
+        min-width: 1123px !important;
+        max-width: 1123px !important;
+        height: 794px !important;
+        min-height: 794px !important;
+        background: #ffffff;
+        color: #000000;
+        padding: 22px 28px 20px 28px;
+        box-shadow: 0 10px 32px rgba(0, 0, 0, 0.48), 0 2px 6px rgba(0, 0, 0, 0.28);
+        position: relative;
+        box-sizing: border-box;
+        display: flex;
+        flex-direction: column;
+        justify-content: space-between;
+      }
+      .pea-or-mgr-sig-wrap {
+        position: relative;
+        min-height: 44px;
+        display: flex;
+        align-items: flex-end;
+        justify-content: center;
+      }
+      .pea-or-mgr-sig-img {
+        max-height: 52px;
+        max-width: 190px;
+        width: auto;
+        height: auto;
+        object-fit: contain;
+        display: block;
+        margin: 0 auto -8px auto;
+        pointer-events: none;
+      }
+      .pea-or-footer-mini-sig-img {
+        max-height: 32px;
+        max-width: 108px;
+        width: auto;
+        height: auto;
+        object-fit: contain;
+        display: inline-block;
+        vertical-align: middle;
+      }
+      .pea-or-sig-spot-btn {
+        font-family: 'Prompt', 'Sarabun', sans-serif;
+        font-size: 10.5px;
+        font-weight: 700;
+        color: #6b21a8;
+        background: rgba(243, 232, 255, 0.88);
+        border: 1px dashed #a855f7;
+        border-radius: 6px;
+        padding: 2px 8px;
+        cursor: pointer;
+        transition: background 0.15s;
+      }
+      .pea-or-sig-spot-btn:hover {
+        background: #e9d5ff;
       }
       .pea-or-logo-img {
         max-width: 138px;
@@ -1962,7 +2553,7 @@
         font-weight: 600;
       }
       .pea-or-a4-sheet.official-black-mode,
-      .pea-or-a4-sheet.official-black-mode * {
+      .pea-or-a4-sheet.official-black-mode *:not(.pea-or-sig-spot-btn) {
         color: #000000 !important;
       }
       .pea-or-dot-field {
@@ -2011,10 +2602,20 @@
         display: none;
       }
       @page {
+        margin: 0;
+      }
+      @page orPortraitPage {
         size: A4 portrait;
         margin: 0;
       }
+      @page orLandscapePage {
+        size: A4 landscape;
+        margin: 0;
+      }
       @media print {
+        .pea-or-sig-spot-btn {
+          display: none !important;
+        }
         body.pea-or-printing {
           background: #ffffff !important;
           margin: 0 !important;
@@ -2025,16 +2626,28 @@
         }
         body.pea-or-printing > #peaOutageRadioPrintStage {
           display: block !important;
-          width: 210mm !important;
           margin: 0 !important;
           padding: 0 !important;
           background: #ffffff !important;
         }
         body.pea-or-printing #peaOutageRadioPrintStage .pea-or-a4-sheet {
+          page: orPortraitPage;
           width: 210mm !important;
           min-width: 210mm !important;
           max-width: 210mm !important;
           min-height: 296mm !important;
+          box-shadow: none !important;
+          margin: 0 !important;
+          page-break-inside: avoid !important;
+        }
+        body.pea-or-printing #peaOutageRadioPrintStage .pea-or-a4-landscape-sheet {
+          page: orLandscapePage;
+          page-break-before: always !important;
+          width: 297mm !important;
+          min-width: 297mm !important;
+          max-width: 297mm !important;
+          height: 209mm !important;
+          min-height: 209mm !important;
           box-shadow: none !important;
           margin: 0 !important;
           page-break-inside: avoid !important;
@@ -2049,6 +2662,7 @@
     const d = normalizeFormPayload(formObj || state.form, getActiveBranch());
     const opts = options && typeof options === 'object' ? options : {};
     const highlightMode = opts.highlight !== undefined ? Boolean(opts.highlight) : Boolean(state.highlightPreview);
+    const interactiveSigs = opts.interactiveSigs !== undefined ? Boolean(opts.interactiveSigs) : true;
     const sheetIdAttr = opts.sheetId ? ` id="${escapeHtml(opts.sheetId)}"` : '';
     const feeders = d.feeders && d.feeders.length > 0
       ? d.feeders
@@ -2103,6 +2717,25 @@
 
     const signerDisp = d.signerName || d.senderName || '';
     const signerPosDisp = d.signerPos || d.senderPos || '';
+
+    const managerSigBlockHtml = d.managerSig
+      ? `<div class="pea-or-mgr-sig-wrap">${
+          interactiveSigs
+            ? `<button type="button" data-or-open-sig="manager" aria-label="แก้ไขลายเซ็น ${escapeHtml(signerPosDisp || 'ผจก.กฟส.')}" class="bg-transparent border-0 p-0 cursor-pointer"><img src="${escapeHtml(d.managerSig)}" alt="ลายเซ็นอิเล็กทรอนิกส์ผู้ส่ง" class="pea-or-mgr-sig-img"></button>`
+            : `<img src="${escapeHtml(d.managerSig)}" alt="ลายเซ็นอิเล็กทรอนิกส์ผู้ส่ง" class="pea-or-mgr-sig-img">`
+        }</div>`
+      : interactiveSigs
+        ? `<div class="pea-or-mgr-sig-wrap"><button type="button" data-or-open-sig="manager" class="pea-or-sig-spot-btn">✍️ แตะเซ็นชื่อ (${escapeHtml(signerPosDisp || 'ผจก.กฟส.')})</button></div>`
+        : `<div style="height:18px;"></div>`;
+
+    // จุดต่อท้าย "จฟ.7 - ร.29" เล็กๆ — จุดนี้แค่เซ็น จะไม่มีชื่อกำกับ ไม่มีวงเล็บ ไม่มีเส้นประ
+    const footerMiniSigHtml = d.footerMiniSig
+      ? interactiveSigs
+        ? `<button type="button" data-or-open-sig="footer" aria-label="แก้ไขลายเซ็นท้าย จฟ.7 - ร.29" class="bg-transparent border-0 p-0 ml-2 cursor-pointer inline-flex items-center"><img src="${escapeHtml(d.footerMiniSig)}" alt="ลายเซ็นกำกับ" class="pea-or-footer-mini-sig-img"></button>`
+        : `<img src="${escapeHtml(d.footerMiniSig)}" alt="ลายเซ็นกำกับ" class="pea-or-footer-mini-sig-img ml-2">`
+      : interactiveSigs
+        ? `<button type="button" data-or-open-sig="footer" class="pea-or-sig-spot-btn ml-2">✍️ เซ็นกำกับ (เล็ก)</button>`
+        : '';
 
     return `
       <div${sheetIdAttr} class="pea-or-a4-sheet${sizeCls}${modeCls}" data-or-feeder-count="${rowCount}">
@@ -2215,7 +2848,7 @@
           </div>
         </div>
 
-        <!-- 6. e-Respond / ปลด DDE / แจ้ง กฟผ. / ลายเซ็นผู้ส่ง -->
+        <!-- 6. e-Respond / ปลด DDE / แจ้ง กฟผ. / ลายเซ็นอิเล็กทรอนิกส์ผู้ส่ง (ผจก.กฟส.) -->
         <div class="or-sec-gap mt-2 grid grid-cols-12 text-[12.2px] items-start">
           <div class="col-span-7 pl-8 space-y-1">
             <div class="flex items-baseline gap-1">
@@ -2242,7 +2875,8 @@
             </div>
           </div>
 
-          <div class="col-span-5 pt-4 text-center space-y-0.5">
+          <div class="col-span-5 pt-0.5 text-center space-y-0.5">
+            ${managerSigBlockHtml}
             <div>.......................................................</div>
             <div>(<span>${escapeHtml(signerDisp)}</span>)</div>
             <div>${escapeHtml(signerPosDisp)}</div>
@@ -2318,12 +2952,12 @@
             <div class="col-span-5 text-center space-y-0.5">
               <div>.......................................................</div>
               <div>(<span>${escapeHtml(d.dispatchHeadName || '...................................................')}</span>)</div>
-              <div class="text-right pr-7">หผ.คฟ.</div>
+              <div class="text-center">หผ.คฟ.</div>
             </div>
           </div>
         </div>
 
-        <!-- 8. สำหรับผู้อนุมัติ & รหัสฟอร์ม จฟ.7 - ร.29 -->
+        <!-- 8. สำหรับผู้อนุมัติ & รหัสฟอร์ม จฟ.7 - ร.29 + จุดเซ็นกำกับเล็กท้ายฟอร์ม (ไม่มีชื่อกำกับ) -->
         <div class="or-sec-gap mt-1.5 text-[12px] space-y-0.5">
           <div class="pl-4 underline font-semibold">สำหรับผู้อนุมัติ</div>
           <div class="grid grid-cols-12 items-baseline">
@@ -2362,14 +2996,644 @@
             </div>
           </div>
 
-          <div class="pt-1 text-[11.5px] font-medium">จฟ.7 - ร.29</div>
+          <div class="pt-1 flex items-center text-[11.5px] font-medium">
+            <span>จฟ.7 - ร.29</span>
+            ${footerMiniSigHtml}
+          </div>
         </div>
       </div>
     `;
   }
 
-  // Fallback Canvas 2D renderer when html2canvas CDN is offline
-  async function renderFallbackA4Canvas2D(formObj, highlightMode) {
+  // ================= Landscape A4 Page 2 SCADA Diagram & Vector Annotations =================
+  function getFeederOutageLegendColor(feeder, idx) {
+    const v = String(feeder?.voltagePrefix || '').toUpperCase();
+    const fn = String(feeder?.feederName || '').toUpperCase();
+    if (/115/.test(v) || /115|ไลน์/.test(fn)) return '#000000';
+    if (idx === 0) return '#dc2626';
+    if (idx === 1) return '#dc2626';
+    return getSeqTheme(idx).hex;
+  }
+
+  function buildDiagramAnnotationsSvgOverlay(annotations, boxW, boxH) {
+    const list = Array.isArray(annotations) ? annotations : [];
+    if (!list.length) return '';
+    const W = Number(boxW) || 1067;
+    const H = Number(boxH) || 642;
+    const parts = [];
+    list.forEach((ann, i) => {
+      if (!ann || !Array.isArray(ann.points) || !ann.points.length) return;
+      const col = escapeHtml(ann.color || '#000000');
+      const sw = Math.max(2, Number(ann.width) || 6);
+      const pts = ann.points.map((p) => [Math.round(p[0] * W), Math.round(p[1] * H)]);
+
+      if ((ann.type === 'line' || ann.type === 'dashed_line' || ann.type === 'freehand') && pts.length >= 2) {
+        const dStr = pts.map((p, idx) => `${idx === 0 ? 'M' : 'L'}${p[0]} ${p[1]}`).join(' ');
+        const dashAttr = ann.type === 'dashed_line' ? ` stroke-dasharray="${sw * 2.2} ${sw * 1.4}"` : '';
+        parts.push(`<path d="${dStr}" fill="none" stroke="${col}" stroke-width="${sw}" stroke-linecap="round" stroke-linejoin="round"${dashAttr}/>`);
+      } else if (ann.type === 'arrow' && pts.length >= 2) {
+        const [x1, y1] = pts[0];
+        const [x2, y2] = pts[pts.length - 1];
+        const ang = Math.atan2(y2 - y1, x2 - x1);
+        const headLen = Math.max(14, sw * 2.8);
+        const ax1 = Math.round(x2 - headLen * Math.cos(ang - Math.PI / 6));
+        const ay1 = Math.round(y2 - headLen * Math.sin(ang - Math.PI / 6));
+        const ax2 = Math.round(x2 - headLen * Math.cos(ang + Math.PI / 6));
+        const ay2 = Math.round(y2 - headLen * Math.sin(ang + Math.PI / 6));
+        parts.push(
+          `<line x1="${x1}" y1="${y1}" x2="${x2}" y2="${y2}" stroke="${col}" stroke-width="${sw}" stroke-linecap="round"/>` +
+          `<polygon points="${x2},${y2} ${ax1},${ay1} ${ax2},${ay2}" fill="${col}"/>`
+        );
+      } else if ((ann.type === 'box' || ann.type === 'dashed_box') && pts.length >= 2) {
+        const [x1, y1] = pts[0];
+        const [x2, y2] = pts[pts.length - 1];
+        const rx = Math.min(x1, x2);
+        const ry = Math.min(y1, y2);
+        const rw = Math.max(6, Math.abs(x2 - x1));
+        const rh = Math.max(6, Math.abs(y2 - y1));
+        const dashAttr = ann.type === 'dashed_box' ? ` stroke-dasharray="${sw * 2.2} ${sw * 1.5}"` : '';
+        parts.push(`<rect x="${rx}" y="${ry}" width="${rw}" height="${rh}" fill="none" stroke="${col}" stroke-width="${sw}"${dashAttr}/>`);
+      } else if (ann.type === 'callout') {
+        const [cx, cy] = pts[0];
+        const lines = String(ann.text || 'พื้นที่ปฏิบัติงาน')
+          .split(/\r?\n/)
+          .map((s) => s.trim())
+          .filter(Boolean);
+        const maxChars = Math.max(12, ...lines.map((l) => l.length));
+        const bw = Math.min(460, Math.max(180, maxChars * 9.6 + 26));
+        const bh = Math.max(44, lines.length * 22 + 18);
+        const bx = Math.max(6, Math.min(W - bw - 6, cx - bw / 2));
+        const by = Math.max(6, Math.min(H - bh - 6, cy - bh / 2));
+        const tspans = lines
+          .map((ln, lIdx) => `<tspan x="${Math.round(bx + 13)}" dy="${lIdx === 0 ? 0 : 21}">${escapeHtml(ln)}</tspan>`)
+          .join('');
+        parts.push(
+          `<g data-or-ann-idx="${i}">` +
+            `<rect x="${Math.round(bx)}" y="${Math.round(by)}" width="${Math.round(bw)}" height="${Math.round(bh)}" rx="3" fill="#ffffff" fill-opacity="0.96" stroke="${col}" stroke-width="2.6"/>` +
+            `<text x="${Math.round(bx + 13)}" y="${Math.round(by + 23)}" font-family="Sarabun,sans-serif" font-size="15.5" font-weight="700" fill="#000000">${tspans}</text>` +
+          `</g>`
+        );
+      }
+    });
+    return `<svg viewBox="0 0 ${W} ${H}" style="position:absolute;inset:0;width:100%;height:100%;pointer-events:none;" xmlns="http://www.w3.org/2000/svg">${parts.join('')}</svg>`;
+  }
+
+  function drawDiagramAnnotationsOnCanvas2D(ctx, annotations, areaX, areaY, areaW, areaH, fontFamily) {
+    const list = Array.isArray(annotations) ? annotations : [];
+    if (!list.length) return;
+    const FONT = fontFamily || "'Sarabun', sans-serif";
+    ctx.save();
+    ctx.beginPath();
+    ctx.rect(areaX, areaY, areaW, areaH);
+    ctx.clip();
+
+    list.forEach((ann) => {
+      if (!ann || !Array.isArray(ann.points) || !ann.points.length) return;
+      const col = ann.color || '#000000';
+      const sw = Math.max(2, (Number(ann.width) || 6) * (areaW / 1067));
+      const pts = ann.points.map((p) => [areaX + p[0] * areaW, areaY + p[1] * areaH]);
+
+      ctx.save();
+      ctx.strokeStyle = col;
+      ctx.fillStyle = col;
+      ctx.lineWidth = sw;
+      ctx.lineCap = 'round';
+      ctx.lineJoin = 'round';
+
+      if ((ann.type === 'line' || ann.type === 'dashed_line' || ann.type === 'freehand') && pts.length >= 2) {
+        if (ann.type === 'dashed_line') ctx.setLineDash([sw * 2.2, sw * 1.4]);
+        ctx.beginPath();
+        pts.forEach((p, idx) => {
+          if (idx === 0) ctx.moveTo(p[0], p[1]);
+          else ctx.lineTo(p[0], p[1]);
+        });
+        ctx.stroke();
+      } else if (ann.type === 'arrow' && pts.length >= 2) {
+        const [x1, y1] = pts[0];
+        const [x2, y2] = pts[pts.length - 1];
+        const ang = Math.atan2(y2 - y1, x2 - x1);
+        const headLen = Math.max(14 * (areaW / 1067), sw * 2.8);
+        ctx.beginPath();
+        ctx.moveTo(x1, y1);
+        ctx.lineTo(x2, y2);
+        ctx.stroke();
+        ctx.beginPath();
+        ctx.moveTo(x2, y2);
+        ctx.lineTo(x2 - headLen * Math.cos(ang - Math.PI / 6), y2 - headLen * Math.sin(ang - Math.PI / 6));
+        ctx.lineTo(x2 - headLen * Math.cos(ang + Math.PI / 6), y2 - headLen * Math.sin(ang + Math.PI / 6));
+        ctx.closePath();
+        ctx.fill();
+      } else if ((ann.type === 'box' || ann.type === 'dashed_box') && pts.length >= 2) {
+        const [x1, y1] = pts[0];
+        const [x2, y2] = pts[pts.length - 1];
+        if (ann.type === 'dashed_box') ctx.setLineDash([sw * 2.2, sw * 1.5]);
+        ctx.strokeRect(Math.min(x1, x2), Math.min(y1, y2), Math.abs(x2 - x1), Math.abs(y2 - y1));
+      } else if (ann.type === 'callout') {
+        const sc = areaW / 1067;
+        const [cx, cy] = pts[0];
+        const lines = String(ann.text || 'พื้นที่ปฏิบัติงาน')
+          .split(/\r?\n/)
+          .map((s) => s.trim())
+          .filter(Boolean);
+        ctx.font = `700 ${Math.round(15.5 * sc)}px ${FONT}`;
+        let maxLineW = 140 * sc;
+        lines.forEach((ln) => {
+          const w = ctx.measureText(ln).width;
+          if (w > maxLineW) maxLineW = w;
+        });
+        const bw = Math.min(areaW - 16 * sc, maxLineW + 28 * sc);
+        const lineH = 21 * sc;
+        const bh = Math.max(44 * sc, lines.length * lineH + 18 * sc);
+        const bx = Math.max(areaX + 6 * sc, Math.min(areaX + areaW - bw - 6 * sc, cx - bw / 2));
+        const by = Math.max(areaY + 6 * sc, Math.min(areaY + areaH - bh - 6 * sc, cy - bh / 2));
+        ctx.fillStyle = 'rgba(255,255,255,0.96)';
+        ctx.fillRect(bx, by, bw, bh);
+        ctx.lineWidth = 2.6 * sc;
+        ctx.strokeStyle = col;
+        ctx.strokeRect(bx, by, bw, bh);
+        ctx.fillStyle = '#000000';
+        ctx.textAlign = 'left';
+        ctx.textBaseline = 'alphabetic';
+        lines.forEach((ln, lIdx) => {
+          ctx.fillText(ln, bx + 13 * sc, by + 23 * sc + lIdx * lineH);
+        });
+      }
+      ctx.restore();
+    });
+    ctx.restore();
+  }
+
+  function generateScadaOutageDiagramDataUrl(formObj, options) {
+    const doc = root.document;
+    if (!doc || typeof doc.createElement !== 'function') return '';
+    const d = normalizeFormPayload(formObj || state.form, getActiveBranch());
+    const opts = options && typeof options === 'object' ? options : {};
+    const branch = opts.branch || getActiveBranch();
+    const darkMode = (opts.style || d.diagramStyle) === 'map_dark';
+    const W = 1600;
+    const H = 964;
+    const cv = doc.createElement('canvas');
+    cv.width = W;
+    cv.height = H;
+    const ctx = typeof cv.getContext === 'function' ? cv.getContext('2d') : null;
+    if (!ctx) return '';
+
+    const FONT = "'Sarabun', 'Prompt', sans-serif";
+    ctx.fillStyle = darkMode ? '#0f172a' : '#ffffff';
+    ctx.fillRect(0, 0, W, H);
+
+    // Subtle engineering coordinate grid
+    ctx.strokeStyle = darkMode ? 'rgba(148,163,184,0.12)' : 'rgba(148,163,184,0.22)';
+    ctx.lineWidth = 1;
+    for (let gx = 60; gx < W; gx += 80) {
+      ctx.beginPath(); ctx.moveTo(gx, 0); ctx.lineTo(gx, H); ctx.stroke();
+    }
+    for (let gy = 60; gy < H; gy += 80) {
+      ctx.beginPath(); ctx.moveTo(0, gy); ctx.lineTo(W, gy); ctx.stroke();
+    }
+
+    const pins = readBranchScadaPinsList(branch).filter(
+      (p) => Number.isFinite(p.lat) && Number.isFinite(p.lon)
+    );
+    const feeders = d.feeders && d.feeders.length ? d.feeders : [];
+
+    // Resolve matched outage pins & corridors per feeder
+    const feederCorridors = [];
+    const matchedPinIds = new Set();
+    feeders.forEach((f, idx) => {
+      const matched = matchScadaPinsForFeederOr(pins, f);
+      matched.forEach((p) => matchedPinIds.add(p.id));
+      const coords = traceScadaCorridorBetweenPinsOr(pins, matched, f.feederName);
+      feederCorridors.push({
+        feeder: f,
+        idx,
+        matched,
+        coords,
+        color: getFeederOutageLegendColor(f, idx)
+      });
+    });
+
+    // Determine geographic viewport bounds (from live scadaWin if provided, else focused around matched pins, else all branch pins)
+    let minLat = Infinity, maxLat = -Infinity, minLon = Infinity, maxLon = -Infinity;
+    const expandBounds = (la, lo) => {
+      if (!Number.isFinite(la) || !Number.isFinite(lo)) return;
+      if (la < minLat) minLat = la;
+      if (la > maxLat) maxLat = la;
+      if (lo < minLon) minLon = lo;
+      if (lo > maxLon) maxLon = lo;
+    };
+
+    if (opts.bounds && Number.isFinite(opts.bounds.south) && Number.isFinite(opts.bounds.north)) {
+      expandBounds(opts.bounds.south, opts.bounds.west);
+      expandBounds(opts.bounds.north, opts.bounds.east);
+    } else {
+      feederCorridors.forEach((fc) => {
+        fc.coords.forEach((pt) => expandBounds(pt[0], pt[1]));
+        fc.matched.forEach((p) => expandBounds(p.lat, p.lon));
+      });
+      if (!Number.isFinite(minLat)) {
+        pins.forEach((p) => expandBounds(p.lat, p.lon));
+      } else {
+        // Expand by ~35% margin so nearby upstream/downstream context switches are also visible!
+        const latSpan0 = Math.max(0.004, maxLat - minLat);
+        const lonSpan0 = Math.max(0.004, maxLon - minLon);
+        minLat -= latSpan0 * 0.42;
+        maxLat += latSpan0 * 0.42;
+        minLon -= lonSpan0 * 0.42;
+        maxLon += lonSpan0 * 0.42;
+      }
+    }
+
+    if (Number.isFinite(minLat) && pins.length > 0) {
+      const padX = 95;
+      const padY = 85;
+      const availW = W - padX * 2;
+      const availH = H - padY * 2;
+      const midLat = (minLat + maxLat) / 2;
+      const cosLat = Math.max(0.25, Math.cos((midLat * Math.PI) / 180));
+      const latSpan = Math.max(0.0025, maxLat - minLat);
+      const lonSpan = Math.max(0.0025, maxLon - minLon);
+      const scale = Math.min(availW / (lonSpan * cosLat), availH / latSpan);
+      const usedW = lonSpan * cosLat * scale;
+      const usedH = latSpan * scale;
+      const offX = padX + (availW - usedW) / 2;
+      const offY = padY + (availH - usedH) / 2;
+
+      const project = (la, lo) => [
+        offX + (lo - minLon) * cosLat * scale,
+        offY + (maxLat - la) * scale
+      ];
+
+      const byId = new Map(pins.map((p) => [p.id, p]));
+
+      // 1) Draw all branch SCADA background circuit lines
+      pins.forEach((p) => {
+        if (!Array.isArray(p.scadaLines)) return;
+        p.scadaLines.forEach((edge) => {
+          const dst = byId.get(edge.to);
+          if (!dst) return;
+          const pts = [[p.lat, p.lon], ...(edge.w || []), [dst.lat, dst.lon]].map((pt) => project(pt[0], pt[1]));
+          ctx.save();
+          const is115 = p.voltage === '115kV' || dst.voltage === '115kV';
+          ctx.strokeStyle = darkMode
+            ? (edge.col || (is115 ? '#fbbf24' : '#38bdf8'))
+            : (is115 ? '#475569' : '#64748b');
+          ctx.globalAlpha = darkMode ? 0.58 : 0.55;
+          ctx.lineWidth = is115 ? 3.4 : 2.3;
+          if (edge.off || p.switchState === 'O') ctx.setLineDash([8, 6]);
+          ctx.beginPath();
+          pts.forEach((xy, i) => (i === 0 ? ctx.moveTo(xy[0], xy[1]) : ctx.lineTo(xy[0], xy[1])));
+          ctx.stroke();
+          ctx.restore();
+        });
+      });
+
+      // 2) Draw thick highlighted Outage Corridors (matching sample PDF thick black/red outage lines!)
+      feederCorridors.forEach((fc) => {
+        if (fc.coords.length >= 2) {
+          const pts = fc.coords.map((pt) => project(pt[0], pt[1]));
+          ctx.save();
+          ctx.strokeStyle = darkMode && fc.color === '#000000' ? '#fde047' : fc.color;
+          ctx.lineWidth = /115/.test(String(fc.feeder.voltagePrefix || fc.feeder.feederName)) ? 10 : 7.5;
+          ctx.lineCap = 'round';
+          ctx.lineJoin = 'round';
+          ctx.beginPath();
+          pts.forEach((xy, i) => (i === 0 ? ctx.moveTo(xy[0], xy[1]) : ctx.lineTo(xy[0], xy[1])));
+          ctx.stroke();
+          ctx.restore();
+        }
+      });
+
+      // 3) Draw SCADA equipment nodes & labels
+      pins.forEach((p) => {
+        const [px, py] = project(p.lat, p.lon);
+        if (px < -30 || px > W + 30 || py < -30 || py > H + 30) return;
+        const isOutagePin = matchedPinIds.has(p.id);
+        const r = isOutagePin ? 8.5 : 4.5;
+        ctx.save();
+        ctx.beginPath();
+        ctx.arc(px, py, r, 0, Math.PI * 2);
+        ctx.fillStyle = isOutagePin ? '#dc2626' : (darkMode ? '#38bdf8' : '#334155');
+        ctx.fill();
+        ctx.lineWidth = isOutagePin ? 2.6 : 1.4;
+        ctx.strokeStyle = darkMode ? '#0f172a' : '#ffffff';
+        ctx.stroke();
+
+        if (isOutagePin || pins.length <= 45) {
+          ctx.font = isOutagePin ? `700 15px ${FONT}` : `600 11.5px ${FONT}`;
+          const lbl = p.code;
+          const tw = ctx.measureText(lbl).width;
+          const lx = Math.max(8, Math.min(W - tw - 16, px - tw / 2));
+          const ly = py - (isOutagePin ? 15 : 10);
+          if (isOutagePin) {
+            ctx.fillStyle = darkMode ? 'rgba(15,23,42,0.92)' : 'rgba(255,255,255,0.94)';
+            ctx.fillRect(lx - 5, ly - 15, tw + 10, 20);
+            ctx.strokeStyle = '#dc2626';
+            ctx.lineWidth = 1.5;
+            ctx.strokeRect(lx - 5, ly - 15, tw + 10, 20);
+            ctx.fillStyle = darkMode ? '#fef08a' : '#000000';
+          } else {
+            ctx.fillStyle = darkMode ? '#cbd5e1' : '#334155';
+          }
+          ctx.fillText(lbl, lx, ly);
+        }
+        ctx.restore();
+      });
+    } else {
+      // Clean schematic single-line diagram fallback when branch has no GPS pins yet
+      ctx.save();
+      const startY = 190;
+      const stepY = Math.min(180, Math.max(110, Math.floor(600 / Math.max(1, feeders.length))));
+      // Substation busbar on left
+      ctx.strokeStyle = darkMode ? '#f8fafc' : '#0f172a';
+      ctx.lineWidth = 7;
+      ctx.beginPath();
+      ctx.moveTo(150, 110);
+      ctx.lineTo(150, H - 110);
+      ctx.stroke();
+      ctx.font = `700 22px ${FONT}`;
+      ctx.fillStyle = darkMode ? '#fde047' : '#0f172a';
+      ctx.fillText(`สฟฟ.${d.substation || stripBranchShortLabel(branch)}`, 86, 86);
+
+      feeders.forEach((f, idx) => {
+        const y = startY + idx * stepY;
+        const col = darkMode && getFeederOutageLegendColor(f, idx) === '#000000'
+          ? '#fde047'
+          : getFeederOutageLegendColor(f, idx);
+        const tokens = String(f.fromTo || '')
+          .split(/\s*ถึง\s*|\s*->\s*|\s*→\s*/)
+          .map((s) => s.trim())
+          .filter(Boolean);
+        const nodes = tokens.length ? tokens : [f.feederName || `ฟีดเดอร์ ${idx + 1}`];
+
+        // Feeder breaker near busbar
+        ctx.strokeStyle = darkMode ? '#94a3b8' : '#334155';
+        ctx.lineWidth = 3.5;
+        ctx.beginPath();
+        ctx.moveTo(150, y);
+        ctx.lineTo(270, y);
+        ctx.stroke();
+        ctx.fillStyle = darkMode ? '#1e293b' : '#ffffff';
+        ctx.strokeRect(210, y - 14, 36, 28);
+
+        ctx.font = `700 18px ${FONT}`;
+        ctx.fillStyle = col;
+        ctx.fillText(`${f.voltagePrefix ? f.voltagePrefix + ' : ' : ''}${f.feederName || `ลำดับ ${idx + 1}`}`, 170, y - 24);
+
+        // Outage section thick line
+        const endX = W - 130;
+        ctx.strokeStyle = col;
+        ctx.lineWidth = /115/.test(String(f.voltagePrefix || f.feederName)) ? 10 : 7.5;
+        ctx.beginPath();
+        ctx.moveTo(270, y);
+        ctx.lineTo(endX, y);
+        ctx.stroke();
+
+        const gap = nodes.length > 1 ? (endX - 310) / (nodes.length - 1) : 0;
+        nodes.forEach((tok, nIdx) => {
+          const nx = nodes.length > 1 ? 290 + nIdx * gap : (270 + endX) / 2;
+          ctx.fillStyle = '#ffffff';
+          ctx.strokeStyle = col;
+          ctx.lineWidth = 3;
+          ctx.beginPath();
+          ctx.arc(nx, y, 9, 0, Math.PI * 2);
+          ctx.fill();
+          ctx.stroke();
+
+          ctx.font = `700 15.5px ${FONT}`;
+          ctx.fillStyle = darkMode ? '#f8fafc' : '#000000';
+          ctx.textAlign = 'center';
+          ctx.fillText(tok, nx, y + (nIdx % 2 === 0 ? 32 : -22));
+          ctx.textAlign = 'left';
+        });
+      });
+      ctx.restore();
+    }
+
+    // Header tag top-left
+    ctx.save();
+    ctx.font = `700 16px ${FONT}`;
+    const hdrText = `ผังสกาด้าจำลองจุดไฟดับ — สฟฟ.${d.substation || stripBranchShortLabel(branch)} (${d.outageDateText || d.docDateText || ''})`;
+    const hdrW = Math.min(W - 36, Math.max(380, Math.ceil(ctx.measureText(hdrText).width) + 24));
+    ctx.fillStyle = darkMode ? 'rgba(15,23,42,0.88)' : 'rgba(255,255,255,0.92)';
+    ctx.fillRect(18, 16, hdrW, 38);
+    ctx.strokeStyle = darkMode ? '#475569' : '#cbd5e1';
+    ctx.lineWidth = 1.4;
+    ctx.strokeRect(18, 16, hdrW, 38);
+    ctx.fillStyle = darkMode ? '#f8fafc' : '#0f172a';
+    ctx.fillText(hdrText, 28, 41);
+    ctx.restore();
+
+    try {
+      return cv.toDataURL('image/jpeg', 0.84);
+    } catch (_e) {
+      return '';
+    }
+  }
+
+  function resolveEffectiveDiagramBgImage(formObj) {
+    const d = formObj || state.form;
+    if (d?.diagramBgImage && /^data:image\//i.test(d.diagramBgImage)) {
+      return d.diagramBgImage;
+    }
+    if (state.currentRecordId) {
+      const cached = readDiagramBgImageFromLocalCache(state.currentRecordId);
+      if (cached && /^data:image\//i.test(cached)) return cached;
+    }
+    if (d?.includeDiagramPage2) {
+      return generateScadaOutageDiagramDataUrl(d);
+    }
+    return '';
+  }
+
+  function buildLandscapeDiagramA4SheetHtml(formObj, options) {
+    const d = normalizeFormPayload(formObj || state.form, getActiveBranch());
+    const opts = options && typeof options === 'object' ? options : {};
+    const sheetIdAttr = opts.sheetId ? ` id="${escapeHtml(opts.sheetId)}"` : '';
+    const bgSrc = resolveEffectiveDiagramBgImage(d);
+    const svgOverlay = buildDiagramAnnotationsSvgOverlay(d.diagramAnnotations, 1067, 636);
+    const feeders = (d.feeders || []).filter((f) => Boolean(formatOutageAreaLine(f)));
+    const customFooter = String(d.diagramFooterOverride || '').trim();
+
+    const legendRowsHtml = customFooter
+      ? customFooter
+          .split(/\r?\n/)
+          .filter(Boolean)
+          .map((ln, idx) => {
+            const barCol = idx === 0 ? '#000000' : '#dc2626';
+            return `<div style="display:flex;align-items:center;gap:10px;font-size:15.5px;font-weight:600;line-height:1.35;">
+              <span style="min-width:74px;font-weight:700;">${idx === 0 ? 'พื้นที่ไฟดับ' : ''}</span>
+              <span style="display:inline-block;width:28px;height:7px;background:${barCol};flex-shrink:0;"></span>
+              <span style="word-break:break-word;">${escapeHtml(ln)}</span>
+            </div>`;
+          })
+          .join('')
+      : (feeders.length ? feeders : [{ voltagePrefix: '', feederName: '-', fromTo: '' }])
+          .map((f, idx) => {
+            const barCol = getFeederOutageLegendColor(f, idx);
+            return `<div style="display:flex;align-items:center;gap:10px;font-size:15.5px;font-weight:600;line-height:1.35;">
+              <span style="min-width:74px;font-weight:700;">${idx === 0 ? 'พื้นที่ไฟดับ' : ''}</span>
+              <span style="display:inline-block;width:28px;height:7px;background:${barCol};flex-shrink:0;"></span>
+              <span style="word-break:break-word;">${escapeHtml(formatOutageAreaLine(f) || '-')}</span>
+            </div>`;
+          })
+          .join('');
+
+    return `
+      <div${sheetIdAttr} class="pea-or-a4-landscape-sheet" data-or-page="2-landscape">
+        <div style="position:relative;width:1067px;height:636px;border:1.4px solid #cbd5e1;background:#ffffff;overflow:hidden;">
+          ${
+            bgSrc
+              ? `<img src="${escapeHtml(bgSrc)}" alt="ผังสกาด้าจำลองจุดไฟดับ" style="width:100%;height:100%;object-fit:contain;display:block;">`
+              : `<div style="width:100%;height:100%;display:flex;align-items:center;justify-content:center;color:#64748b;font-size:15px;">ยังไม่ได้จับภาพผังสกาด้าจำลอง</div>`
+          }
+          ${svgOverlay}
+        </div>
+        <div style="margin-top:10px;padding:8px 14px;border:1.3px solid #334155;min-height:96px;display:flex;flex-direction:column;justify-content:center;gap:4px;">
+          ${legendRowsHtml}
+        </div>
+      </div>
+    `;
+  }
+
+  // ================= Native High-DPI Canvas 2D Renderers (100% Mobile-Safe, Zero Baseline Drop) =================
+  function loadImageForCanvasOr(srcUrl, timeoutMs) {
+    if (!srcUrl || typeof root.Image !== 'function') return Promise.resolve(null);
+    return new Promise((resolve) => {
+      const img = new root.Image();
+      const timer = safeSetTimeout(() => resolve(null), timeoutMs || 1800);
+      img.onload = () => {
+        safeClearTimeout(timer);
+        resolve(img);
+      };
+      img.onerror = () => {
+        safeClearTimeout(timer);
+        resolve(null);
+      };
+      img.src = srcUrl;
+    });
+  }
+
+  function wrapCanvasTextSmartOr(ctx, text, maxW) {
+    const raw = String(text ?? '');
+    if (!raw.trim()) return [''];
+    const paragraphs = raw.split(/\r?\n/);
+    const lines = [];
+    const safeMaxW = Math.max(18, maxW);
+
+    paragraphs.forEach((para) => {
+      const clean = para.trim();
+      if (!clean) {
+        lines.push('');
+        return;
+      }
+      // Split into natural tokens around spaces and Thai connectors like " ถึง " while keeping delimiters
+      const tokens = clean.split(/(\s+)/).filter((t) => t.length > 0);
+      let cur = '';
+
+      const pushBrokenLongWord = (word) => {
+        let chunk = '';
+        for (const ch of Array.from(word)) {
+          const test = chunk + ch;
+          if (chunk && ctx.measureText(test).width > safeMaxW) {
+            lines.push(chunk);
+            chunk = ch;
+          } else {
+            chunk = test;
+          }
+        }
+        return chunk;
+      };
+
+      tokens.forEach((tok) => {
+        const candidate = cur + tok;
+        if (ctx.measureText(candidate).width <= safeMaxW) {
+          cur = candidate;
+        } else if (!cur.trim()) {
+          cur = pushBrokenLongWord(tok.trim());
+        } else {
+          lines.push(cur.trimEnd());
+          const trimmedTok = tok.trimStart();
+          if (!trimmedTok) {
+            cur = '';
+          } else if (ctx.measureText(trimmedTok).width > safeMaxW) {
+            cur = pushBrokenLongWord(trimmedTok);
+          } else {
+            cur = trimmedTok;
+          }
+        }
+      });
+      if (cur) lines.push(cur.trimEnd());
+    });
+
+    return lines.length ? lines : [''];
+  }
+
+  function drawDottedBaselineOr(ctx, x1, x2, y) {
+    if (x2 <= x1 + 2) return;
+    ctx.save();
+    ctx.strokeStyle = '#334155';
+    ctx.lineWidth = 0.95;
+    ctx.setLineDash([1.6, 2.4]);
+    ctx.beginPath();
+    ctx.moveTo(x1, y);
+    ctx.lineTo(x2, y);
+    ctx.stroke();
+    ctx.restore();
+  }
+
+  function drawFittedFieldOnDotsOr(ctx, val, x1, x2, baseY, opts) {
+    const o = opts || {};
+    drawDottedBaselineOr(ctx, x1, x2, baseY);
+    const txt = String(val ?? '').trim();
+    if (!txt) return;
+    const availW = Math.max(12, x2 - x1 - 6);
+    const baseSize = o.fontSize || 12.4;
+    const weight = o.fontWeight || 500;
+    const fontFam = o.fontFamily || "'Sarabun', sans-serif";
+    let sz = baseSize;
+    ctx.save();
+    ctx.font = `${weight} ${sz}px ${fontFam}`;
+    while (sz > 9.2 && ctx.measureText(txt).width > availW) {
+      sz = Number((sz - 0.4).toFixed(1));
+      ctx.font = `${weight} ${sz}px ${fontFam}`;
+    }
+    ctx.fillStyle = o.color || '#000000';
+    ctx.textBaseline = 'alphabetic';
+    if (o.align === 'center') {
+      ctx.textAlign = 'center';
+      ctx.fillText(txt, (x1 + x2) / 2, baseY - 2.6, availW + 2);
+    } else {
+      ctx.textAlign = 'left';
+      ctx.fillText(txt, x1 + 3, baseY - 2.6, availW + 2);
+    }
+    ctx.restore();
+  }
+
+  function drawVectorCheckboxOr(ctx, x, y, size, checked) {
+    ctx.save();
+    ctx.fillStyle = '#ffffff';
+    ctx.fillRect(x, y, size, size);
+    ctx.strokeStyle = '#000000';
+    ctx.lineWidth = 1.3;
+    ctx.strokeRect(x, y, size, size);
+    if (checked) {
+      ctx.strokeStyle = '#000000';
+      ctx.lineWidth = 1.9;
+      ctx.lineCap = 'round';
+      ctx.lineJoin = 'round';
+      ctx.beginPath();
+      ctx.moveTo(x + size * 0.2, y + size * 0.54);
+      ctx.lineTo(x + size * 0.43, y + size * 0.78);
+      ctx.lineTo(x + size * 0.82, y + size * 0.22);
+      ctx.stroke();
+    }
+    ctx.restore();
+  }
+
+  async function renderOfficialPage1Canvas2D(formObj, highlightMode) {
+    await ensureLocalSarabunFontsReadyOr();
+    const logoUrl = await ensureLogoDataUrlReady();
     const d = normalizeFormPayload(formObj || state.form, getActiveBranch());
     const doc = root.document;
     const SCALE = 2;
@@ -2385,157 +3649,668 @@
     ctx.fillRect(0, 0, W, H);
 
     const FONT = "'Sarabun', 'TH Sarabun New', sans-serif";
-    const redOrBlack = highlightMode ? '#dc2626' : '#000000';
+    const hlRed = highlightMode ? '#dc2626' : '#000000';
+    const feeders = d.feeders && d.feeders.length > 0
+      ? d.feeders
+      : [{ id: 'f0', voltagePrefix: '', feederName: '', fromTo: '', pinIds: [] }];
+    const nRows = feeders.length;
+    const isUltra = nRows >= 5;
+    const isCompact = nRows >= 3 && !isUltra;
 
-    // Draw PEA logo if available
-    try {
-      const logoUrl = await ensureLogoDataUrlReady();
-      if (logoUrl && typeof root.Image === 'function') {
-        await new Promise((resolve) => {
-          const img = new root.Image();
-          const t = safeSetTimeout(resolve, 1200);
-          img.onload = () => {
-            safeClearTimeout(t);
-            try {
-              const ratio = Math.min(130 / (img.naturalWidth || 260), 62 / (img.naturalHeight || 135));
-              ctx.drawImage(img, 42, 20, Math.round((img.naturalWidth || 260) * ratio), Math.round((img.naturalHeight || 135) * ratio));
-            } catch (_e) {}
-            resolve();
-          };
-          img.onerror = () => { safeClearTimeout(t); resolve(); };
-          img.src = logoUrl;
-        });
-      }
-    } catch (_e) {}
+    const L = 42;
+    const R = W - 40; // 754
+    const CW = R - L; // 712
+    const fsBase = isUltra ? 11.4 : isCompact ? 12.0 : 12.5;
+    const rowGap = isUltra ? 17.5 : isCompact ? 19.5 : 21;
 
+    // Preload images (Logo + Signatures)
+    const [logoImg, mgrSigImg, footerSigImg] = await Promise.all([
+      loadImageForCanvasOr(logoUrl, 1400),
+      d.managerSig ? loadImageForCanvasOr(d.managerSig, 1200) : Promise.resolve(null),
+      d.footerMiniSig ? loadImageForCanvasOr(d.footerMiniSig, 1200) : Promise.resolve(null)
+    ]);
+
+    // 1. Header Logo & Title
+    let curY = isUltra ? 16 : 20;
+    const logoMaxH = isUltra ? 50 : isCompact ? 58 : 66;
+    if (logoImg) {
+      const nw = logoImg.naturalWidth || 260;
+      const nh = logoImg.naturalHeight || 135;
+      const ratio = Math.min(138 / nw, logoMaxH / nh);
+      ctx.drawImage(logoImg, L, curY, Math.round(nw * ratio), Math.round(nh * ratio));
+    }
     ctx.fillStyle = '#000000';
-    ctx.font = `700 18px ${FONT}`;
+    ctx.font = `700 17.8px ${FONT}`;
     ctx.textAlign = 'center';
-    ctx.fillText('วิทยุขอดับไฟ', W / 2, 68);
+    ctx.textBaseline = 'alphabetic';
+    ctx.fillText('วิทยุขอดับไฟ', W / 2, curY + logoMaxH - 6);
     ctx.textAlign = 'left';
 
-    ctx.font = `400 13px ${FONT}`;
-    ctx.fillText(`ชื่อผู้รับ: ${d.receiverName}   ตำแหน่ง: ${d.receiverPos}`, 42, 102);
-    ctx.fillText(`ชื่อผู้ส่ง: ${d.senderName}   ตำแหน่ง: ${d.senderPos}`, 42, 122);
-    ctx.fillStyle = redOrBlack;
-    ctx.fillText(`วันที่: ${d.docDateText}`, 42, 142);
+    curY += logoMaxH + (isUltra ? 16 : 20);
 
+    // 2. Two-column Receiver/Sender Header Grid
+    const splitX = L + Math.round(CW * 0.585); // ~458
+    const hdrTopY = curY - 13;
+
+    const drawLabelAndReturnEndX = (txt, x, y, weight) => {
+      ctx.fillStyle = '#000000';
+      ctx.font = `${weight || 400} ${fsBase}px ${FONT}`;
+      ctx.textAlign = 'left';
+      ctx.textBaseline = 'alphabetic';
+      ctx.fillText(txt, x, y);
+      return x + ctx.measureText(txt).width + 3;
+    };
+
+    // Row 1 Left & Right
+    let lx = drawLabelAndReturnEndX('ชื่อผู้รับ.....', L, curY);
+    const posLbl1 = 'ตำแหน่ง .....';
+    ctx.font = `400 ${fsBase}px ${FONT}`;
+    const posLbl1W = ctx.measureText(posLbl1).width;
+    const posBox1Start = splitX - 10 - 96;
+    const posLbl1X = posBox1Start - posLbl1W - 3;
+    drawFittedFieldOnDotsOr(ctx, d.receiverName, lx, posLbl1X - 4, curY, { color: hlRed, fontSize: fsBase, fontWeight: 600, fontFamily: FONT });
+    drawLabelAndReturnEndX(posLbl1, posLbl1X, curY);
+    drawFittedFieldOnDotsOr(ctx, d.receiverPos, posBox1Start, splitX - 10, curY, { color: hlRed, fontSize: fsBase, fontWeight: 600, fontFamily: FONT });
+
+    let rx = drawLabelAndReturnEndX('วันที่รับ', splitX + 10, curY);
+    const rByLblW = ctx.measureText('ผู้รับ').width;
+    const rByBoxStart = R - 82;
+    const rByLblX = rByBoxStart - rByLblW - 4;
+    drawFittedFieldOnDotsOr(ctx, d.recvLogDate, rx, rByLblX - 4, curY, { fontSize: fsBase, fontFamily: FONT });
+    drawLabelAndReturnEndX('ผู้รับ', rByLblX, curY);
+    drawFittedFieldOnDotsOr(ctx, d.recvLogBy, rByBoxStart, R, curY, { fontSize: fsBase, fontFamily: FONT });
+
+    // Row 2 Left & Right
+    curY += rowGap;
+    lx = drawLabelAndReturnEndX('ชื่อผู้ส่ง.....', L, curY);
+    const posLbl2 = 'ตำแหน่ง...';
+    const posLbl2W = ctx.measureText(posLbl2).width;
+    const posBox2Start = splitX - 10 - 96;
+    const posLbl2X = posBox2Start - posLbl2W - 3;
+    drawFittedFieldOnDotsOr(ctx, d.senderName, lx, posLbl2X - 4, curY, { fontSize: fsBase, fontFamily: FONT });
+    drawLabelAndReturnEndX(posLbl2, posLbl2X, curY);
+    drawFittedFieldOnDotsOr(ctx, d.senderPos, posBox2Start, splitX - 10, curY, { fontSize: fsBase, fontFamily: FONT });
+
+    rx = drawLabelAndReturnEndX('วันที่ส่ง', splitX + 10, curY);
+    const sByLblW = ctx.measureText('ผู้ส่ง').width;
+    const sByBoxStart = R - 82;
+    const sByLblX = sByBoxStart - sByLblW - 4;
+    drawFittedFieldOnDotsOr(ctx, d.sendLogDate, rx, sByLblX - 4, curY, { fontSize: fsBase, fontFamily: FONT });
+    drawLabelAndReturnEndX('ผู้ส่ง', sByLblX, curY);
+    drawFittedFieldOnDotsOr(ctx, d.sendLogBy, sByBoxStart, R, curY, { fontSize: fsBase, fontFamily: FONT });
+
+    // Row 3 Left (วันที่)
+    curY += rowGap;
+    lx = drawLabelAndReturnEndX('วันที่', L, curY);
+    drawFittedFieldOnDotsOr(ctx, d.docDateText, lx + 2, lx + 185, curY, { color: hlRed, fontSize: fsBase, fontWeight: 600, fontFamily: FONT });
+
+    const hdrBottomY = curY + 7;
     ctx.strokeStyle = '#000000';
-    ctx.lineWidth = 1.6;
+    ctx.lineWidth = 1.3;
     ctx.beginPath();
-    ctx.moveTo(42, 152);
-    ctx.lineTo(W - 40, 152);
+    ctx.moveTo(splitX, hdrTopY);
+    ctx.lineTo(splitX, hdrBottomY);
     ctx.stroke();
 
-    ctx.fillStyle = '#000000';
-    ctx.fillText(`เลขที่: ${d.docNumber || '-'}`, 42, 174);
-    ctx.fillText(
-      `ด้วยการไฟฟ้า ${d.peaBranch} จะขอดับไฟเพื่อปฏิบัติงานในระบบจำหน่ายแรงสูงสถานีไฟฟ้า ${d.substation}`,
+    ctx.lineWidth = 1.8;
+    ctx.beginPath();
+    ctx.moveTo(L, hdrBottomY);
+    ctx.lineTo(R, hdrBottomY);
+    ctx.stroke();
+
+    // 3. Intro Lines (เลขที่ / ด้วยการไฟฟ้า... / ตามแผนผังสังเขปแนบ...)
+    curY = hdrBottomY + rowGap - 1;
+    lx = drawLabelAndReturnEndX('เลขที่', L, curY);
+    drawFittedFieldOnDotsOr(ctx, d.docNumber, lx + 2, lx + 132, curY, { fontSize: fsBase, fontFamily: FONT });
+
+    curY += rowGap;
+    lx = drawLabelAndReturnEndX('ด้วยการไฟฟ้า', L + 42, curY);
+    const branchBoxEnd = lx + 92;
+    drawFittedFieldOnDotsOr(ctx, d.peaBranch, lx, branchBoxEnd, curY, { align: 'center', fontSize: fsBase, fontFamily: FONT });
+    const midIntroEnd = drawLabelAndReturnEndX('จะขอดับไฟเพื่อปฏิบัติงานในระบบจำหน่ายแรงสูงสถานีไฟฟ้า', branchBoxEnd + 5, curY);
+    drawFittedFieldOnDotsOr(ctx, d.substation, midIntroEnd, Math.min(R, midIntroEnd + 138), curY, {
+      align: 'center',
+      color: hlRed,
+      fontWeight: 600,
+      fontSize: fsBase,
+      fontFamily: FONT
+    });
+
+    curY += rowGap;
+    lx = drawLabelAndReturnEndX('ตามแผนผังสังเขปแนบ จำนวน', L, curY);
+    drawFittedFieldOnDotsOr(ctx, d.mapSheets, lx + 2, lx + 56, curY, {
+      align: 'center',
+      color: hlRed,
+      fontWeight: 600,
+      fontSize: fsBase,
+      fontFamily: FONT
+    });
+    drawLabelAndReturnEndX('แผ่น ดังนี้', lx + 62, curY);
+
+    // 4. Main 8-Column Official Table
+    const tblTopY = curY + 8;
+    const colWidths = [
+      Math.round(CW * 0.06),  // 0: ลำดับ
+      Math.round(CW * 0.12),  // 1: ฟีดเดอร์
+      Math.round(CW * 0.16),  // 2: ว.ด.ป.
+      Math.round(CW * 0.075), // 3: ตั้งแต่
+      Math.round(CW * 0.075), // 4: ถึง
+      Math.round(CW * 0.18),  // 5: ลักษณะงาน...
+      Math.round(CW * 0.24)   // 6: ขอดับไฟจาก-ถึง...
+    ];
+    colWidths.push(CW - colWidths.reduce((a, b) => a + b, 0)); // 7: ผู้ควบคุม
+    const colX = [L];
+    for (let i = 0; i < colWidths.length; i++) colX.push(colX[i] + colWidths[i]);
+
+    const thH1 = isUltra ? 20 : 22;
+    const thH2 = isUltra ? 20 : 22;
+    const thTotalH = thH1 + thH2;
+
+    const drawCenteredMultiLine = (linesArr, cx, topY, boxH, lineH, fontStr, colorStr) => {
+      ctx.save();
+      ctx.font = fontStr;
+      ctx.fillStyle = colorStr || '#000000';
+      ctx.textAlign = 'center';
+      ctx.textBaseline = 'middle';
+      const totalTextH = linesArr.length * lineH;
+      let startMidY = topY + (boxH - totalTextH) / 2 + lineH / 2;
+      linesArr.forEach((ln) => {
+        ctx.fillText(ln, cx, startMidY);
+        startMidY += lineH;
+      });
+      ctx.restore();
+    };
+
+    const thFont = `600 ${isUltra ? 11.0 : 11.6}px ${FONT}`;
+    // Table Header Borders
+    ctx.strokeStyle = '#000000';
+    ctx.lineWidth = 1.2;
+    [0, 1, 2, 5, 6, 7].forEach((ci) => {
+      ctx.strokeRect(colX[ci], tblTopY, colWidths[ci], thTotalH);
+    });
+    // เวลา spanned header (cols 3..4)
+    ctx.strokeRect(colX[3], tblTopY, colWidths[3] + colWidths[4], thH1);
+    ctx.strokeRect(colX[3], tblTopY + thH1, colWidths[3], thH2);
+    ctx.strokeRect(colX[4], tblTopY + thH1, colWidths[4], thH2);
+
+    drawCenteredMultiLine(['ลำดับ'], colX[0] + colWidths[0] / 2, tblTopY, thTotalH, 14, thFont);
+    drawCenteredMultiLine(['ฟีดเดอร์'], colX[1] + colWidths[1] / 2, tblTopY, thTotalH, 14, thFont);
+    drawCenteredMultiLine(['ว.ด.ป.'], colX[2] + colWidths[2] / 2, tblTopY, thTotalH, 14, thFont);
+    drawCenteredMultiLine(['เวลา'], colX[3] + (colWidths[3] + colWidths[4]) / 2, tblTopY, thH1, 13, thFont);
+    drawCenteredMultiLine(['ตั้งแต่'], colX[3] + colWidths[3] / 2, tblTopY + thH1, thH2, 13, thFont);
+    drawCenteredMultiLine(['ถึง'], colX[4] + colWidths[4] / 2, tblTopY + thH1, thH2, 13, thFont);
+    drawCenteredMultiLine(['ลักษณะงานที่ปฏิบัติ,', 'ปริมาณงานและ', 'สถานที่'], colX[5] + colWidths[5] / 2, tblTopY, thTotalH, 13.2, thFont);
+    drawCenteredMultiLine(['ขอดับไฟจาก-ถึง', '(รหัสอุปกรณ์หรือ', 'สถานที่ปลด DDE)'], colX[6] + colWidths[6] / 2, tblTopY, thTotalH, 13.2, thFont);
+    drawCenteredMultiLine(['ผู้ควบคุม'], colX[7] + colWidths[7] / 2, tblTopY, thTotalH, 14, thFont);
+
+    // Measure body row heights dynamically so long device codes NEVER clip or touch cell lines
+    const cellFs = isUltra ? 10.6 : isCompact ? 11.2 : 11.6;
+    const detailFs = isUltra ? 10.2 : 11.0;
+    const cellLineH = isUltra ? 13.2 : 14.4;
+    const padV = isUltra ? 6 : 8;
+
+    ctx.font = `600 ${detailFs}px ${FONT}`;
+    const perRowDetailLines = feeders.map((f) => wrapCanvasTextSmartOr(ctx, f.fromTo, colWidths[6] - 10));
+    ctx.font = `700 ${cellFs}px ${FONT}`;
+    const perRowFeederLines = feeders.map((f) => wrapCanvasTextSmartOr(ctx, f.feederName, colWidths[1] - 8));
+
+    ctx.font = `600 ${cellFs}px ${FONT}`;
+    const dateLines = wrapCanvasTextSmartOr(ctx, d.outageDateText, colWidths[2] - 10);
+    const workLines = wrapCanvasTextSmartOr(ctx, d.workDesc, colWidths[5] - 10);
+    const ctrlLines = wrapCanvasTextSmartOr(ctx, d.controller, colWidths[7] - 8);
+
+    const rowHeights = feeders.map((_, idx) => {
+      const nLines = Math.max(1, perRowDetailLines[idx].length, perRowFeederLines[idx].length);
+      return Math.max(isUltra ? 24 : 30, nLines * cellLineH + padV * 2);
+    });
+
+    const minMergedBodyH = Math.max(
       72,
-      194
+      Math.max(dateLines.length, workLines.length, ctrlLines.length) * cellLineH + padV * 2
     );
-    ctx.fillText(`ตามแผนผังสังเขปแนบ จำนวน ${d.mapSheets || '1'} แผ่น ดังนี้`, 42, 214);
+    let totalBodyH = rowHeights.reduce((a, b) => a + b, 0);
+    if (totalBodyH < minMergedBodyH) {
+      const extraEach = (minMergedBodyH - totalBodyH) / rowHeights.length;
+      for (let i = 0; i < rowHeights.length; i++) rowHeights[i] += extraEach;
+      totalBodyH = minMergedBodyH;
+    }
 
-    // Simple crisp table
-    let y = 230;
-    ctx.strokeRect(42, y, W - 82, 28);
-    ctx.font = `700 12px ${FONT}`;
-    ctx.fillText('ลำดับ | ฟีดเดอร์ | ว.ด.ป. | เวลา | ลักษณะงาน | ขอดับไฟจาก-ถึง | ผู้ควบคุม', 50, y + 18);
-    y += 28;
-    const feeders = d.feeders && d.feeders.length ? d.feeders : [{ feederName: '', fromTo: '' }];
-    feeders.forEach((f, idx) => {
-      const rowH = 38;
-      ctx.strokeRect(42, y, W - 82, rowH);
-      ctx.fillStyle = highlightMode ? getSeqTheme(idx).hex : '#000000';
-      ctx.font = `600 11.5px ${FONT}`;
-      const summary = `${idx + 1}. ${f.feederName || '-'} | ${idx === 0 ? `${d.outageDateText} (${d.timeStart}-${d.timeEnd}) | ${d.workDesc} | ` : ''}${f.fromTo || '-'} | ${d.controller}`;
-      ctx.fillText(summary.slice(0, 105), 48, y + 23);
-      y += rowH;
+    // Cap table body height if huge so bottom sections never fall off Page 1
+    const maxAllowedBodyH = isUltra ? 250 : 285;
+    if (totalBodyH > maxAllowedBodyH) {
+      const ratioH = maxAllowedBodyH / totalBodyH;
+      for (let i = 0; i < rowHeights.length; i++) rowHeights[i] = Math.max(20, rowHeights[i] * ratioH);
+      totalBodyH = rowHeights.reduce((a, b) => a + b, 0);
+    }
+
+    const bodyTopY = tblTopY + thTotalH;
+    let rY = bodyTopY;
+    feeders.forEach((_, idx) => {
+      const rh = rowHeights[idx];
+      const theme = getSeqTheme(idx);
+      const seqCol = highlightMode ? theme.hex : '#000000';
+
+      ctx.strokeStyle = '#000000';
+      ctx.lineWidth = 1.15;
+      ctx.strokeRect(colX[0], rY, colWidths[0], rh);
+      ctx.strokeRect(colX[1], rY, colWidths[1], rh);
+      ctx.strokeRect(colX[6], rY, colWidths[6], rh);
+
+      drawCenteredMultiLine([String(idx + 1)], colX[0] + colWidths[0] / 2, rY, rh, cellLineH, `700 ${cellFs}px ${FONT}`, seqCol);
+      drawCenteredMultiLine(perRowFeederLines[idx], colX[1] + colWidths[1] / 2, rY, rh, cellLineH, `700 ${cellFs}px ${FONT}`, seqCol);
+      drawCenteredMultiLine(perRowDetailLines[idx], colX[6] + colWidths[6] / 2, rY, rh, cellLineH, `600 ${detailFs}px ${FONT}`, seqCol);
+      rY += rh;
     });
 
-    y += 22;
-    ctx.fillStyle = redOrBlack;
-    ctx.fillText(`ผู้ประสานงานการดับไฟ: ${d.coordinatorName}   ตำแหน่ง: ${d.coordinatorPos}`, 42, y);
-    y += 22;
-    ctx.fillStyle = '#000000';
-    ctx.font = `700 12px ${FONT}`;
-    ctx.fillText('บริเวณไฟดับ:', 42, y);
-    ctx.font = `400 11.5px ${FONT}`;
-    feeders.forEach((f, idx) => {
-      y += 18;
-      ctx.fillStyle = highlightMode ? getSeqTheme(idx).hex : '#000000';
-      ctx.fillText(formatOutageAreaLine(f).slice(0, 110), 120, y);
+    // Merged spans across all rows: cols 2, 3, 4, 5, 7
+    [2, 3, 4, 5, 7].forEach((ci) => {
+      ctx.strokeStyle = '#000000';
+      ctx.lineWidth = 1.15;
+      ctx.strokeRect(colX[ci], bodyTopY, colWidths[ci], totalBodyH);
+    });
+    drawCenteredMultiLine(dateLines, colX[2] + colWidths[2] / 2, bodyTopY, totalBodyH, cellLineH, `600 ${cellFs}px ${FONT}`, hlRed);
+    drawCenteredMultiLine([String(d.timeStart || '')], colX[3] + colWidths[3] / 2, bodyTopY, totalBodyH, cellLineH, `600 ${cellFs}px ${FONT}`, hlRed);
+    drawCenteredMultiLine([String(d.timeEnd || '')], colX[4] + colWidths[4] / 2, bodyTopY, totalBodyH, cellLineH, `600 ${cellFs}px ${FONT}`, hlRed);
+    drawCenteredMultiLine(workLines, colX[5] + colWidths[5] / 2, bodyTopY, totalBodyH, cellLineH, `600 ${cellFs}px ${FONT}`, hlRed);
+    drawCenteredMultiLine(ctrlLines, colX[7] + colWidths[7] / 2, bodyTopY, totalBodyH, cellLineH, `600 ${cellFs}px ${FONT}`, hlRed);
+
+    // Outer table crisp frame
+    ctx.strokeStyle = '#000000';
+    ctx.lineWidth = 1.8;
+    ctx.strokeRect(L, tblTopY, CW, thTotalH + totalBodyH);
+
+    curY = bodyTopY + totalBodyH + (isUltra ? 15 : 19);
+
+    // 5. Coordinator & บริเวณไฟดับ
+    const coordSplitX = L + Math.round(CW * 0.66);
+    lx = drawLabelAndReturnEndX('ผู้ประสานงานการดับไฟ ชื่อ.', L, curY);
+    drawFittedFieldOnDotsOr(ctx, d.coordinatorName, lx + 2, coordSplitX - 10, curY, {
+      color: hlRed,
+      fontWeight: 600,
+      fontSize: fsBase,
+      fontFamily: FONT
+    });
+    rx = drawLabelAndReturnEndX('ตำแหน่ง', coordSplitX, curY);
+    drawFittedFieldOnDotsOr(ctx, d.coordinatorPos, rx + 2, R, curY, {
+      color: hlRed,
+      fontWeight: 600,
+      fontSize: fsBase,
+      fontFamily: FONT
     });
 
+    curY += rowGap;
+    const areaLblRightX = L + 112;
     ctx.fillStyle = '#000000';
+    ctx.font = `700 ${fsBase}px ${FONT}`;
+    ctx.textAlign = 'right';
+    ctx.fillText('บริเวณไฟดับ', areaLblRightX - 8, curY);
+    ctx.textAlign = 'left';
+
+    const areaFs = isUltra ? 10.6 : 11.4;
+    const areaStep = isUltra ? 15.5 : 17.5;
+    ctx.font = `600 ${areaFs}px ${FONT}`;
+    feeders.forEach((f, idx) => {
+      const lineStr = formatOutageAreaLine(f);
+      const seqCol = highlightMode ? getSeqTheme(idx).hex : '#000000';
+      const wrappedArea = wrapCanvasTextSmartOr(ctx, lineStr, R - areaLblRightX - 6);
+      wrappedArea.slice(0, 2).forEach((wLn, wIdx) => {
+        if (idx > 0 || wIdx > 0) curY += areaStep;
+        drawDottedBaselineOr(ctx, areaLblRightX, R, curY + 2);
+        ctx.fillStyle = seqCol;
+        ctx.font = `600 ${areaFs}px ${FONT}`;
+        ctx.fillText(wLn, areaLblRightX + 3, curY - 1);
+      });
+      if (!wrappedArea.length && idx > 0) {
+        curY += areaStep;
+        drawDottedBaselineOr(ctx, areaLblRightX, R, curY + 2);
+      }
+    });
+
+    // 6. e-Respond / ปลด DDE / แจ้ง กฟผ. / ลายเซ็น ผจก.กฟส.
+    curY += rowGap + 2;
+    const sec6TopY = curY;
+    const leftIndent = L + 30;
+    lx = drawLabelAndReturnEndX('หมายเลข e-Respond', leftIndent, curY);
+    drawFittedFieldOnDotsOr(ctx, d.eRespondNo, lx + 2, lx + 138, curY, { fontSize: fsBase, fontFamily: FONT });
+
+    curY += rowGap;
+    lx = drawLabelAndReturnEndX('ปลด DDE โดย', leftIndent, curY);
+    drawVectorCheckboxOr(ctx, lx + 4, curY - 12, 14, d.ddeHotline);
+    lx = drawLabelAndReturnEndX('วิธีฮอทไลน์', lx + 23, curY);
+    drawVectorCheckboxOr(ctx, lx + 14, curY - 12, 14, d.ddeDead);
+    drawLabelAndReturnEndX('ดับไฟปลด', lx + 33, curY);
+
+    curY += rowGap;
+    ctx.fillStyle = hlRed;
+    ctx.font = `600 ${fsBase}px ${FONT}`;
+    const egatTxt = d.egatLabel || 'แจ้ง กฟผ.ดับไฟ';
+    ctx.fillText(egatTxt, leftIndent, curY);
+    const egatEnd = leftIndent + ctx.measureText(egatTxt).width + 8;
+    drawVectorCheckboxOr(ctx, egatEnd, curY - 12, 14, d.egatNotify);
+
+    curY += rowGap;
+    drawLabelAndReturnEndX(`ประกาศดับไฟบน web : ${d.webNotice || 'www.pea.co.th'}`, leftIndent, curY);
+
+    // Right signature block (ผจก.กฟส.) with Electronic Signature above dotted line
+    const sigCenterX = L + Math.round(CW * 0.79);
+    const sigLineY = sec6TopY + rowGap * 1.65;
+    if (mgrSigImg) {
+      const nw = mgrSigImg.naturalWidth || 240;
+      const nh = mgrSigImg.naturalHeight || 80;
+      const ratio = Math.min(175 / nw, 48 / nh);
+      const dw = Math.round(nw * ratio);
+      const dh = Math.round(nh * ratio);
+      ctx.drawImage(mgrSigImg, Math.round(sigCenterX - dw / 2), Math.round(sigLineY - dh - 3), dw, dh);
+    }
+    const signerDisp = d.signerName || d.senderName || '';
+    const signerPosDisp = d.signerPos || d.senderPos || '';
+    ctx.fillStyle = '#000000';
+    ctx.font = `400 ${fsBase}px ${FONT}`;
+    ctx.textAlign = 'center';
+    ctx.fillText('.......................................................', sigCenterX, sigLineY);
+    ctx.fillText(`(${signerDisp})`, sigCenterX, sigLineY + rowGap - 2);
+    ctx.fillText(signerPosDisp, sigCenterX, sigLineY + (rowGap - 2) * 2);
+    ctx.textAlign = 'left';
+
+    // 7. สำหรับแผนกควบคุมการจ่ายไฟ (ผคฟ.) กฟก.2
+    curY = Math.max(curY, sigLineY + (rowGap - 2) * 2) + (isUltra ? 16 : 20);
+    const sec7Fs = isUltra ? 11.2 : 11.9;
+    const sec7Gap = isUltra ? 16.5 : 18.5;
+
+    ctx.fillStyle = '#000000';
+    ctx.font = `700 ${sec7Fs}px ${FONT}`;
+    const sec7Hdr = 'สำหรับแผนกควบคุมการจ่ายไฟ (ผคฟ.) กฟก.2';
+    ctx.fillText(sec7Hdr, L, curY);
+    const sec7HdrW = ctx.measureText(sec7Hdr).width;
+    ctx.strokeStyle = '#000000';
+    ctx.lineWidth = 1;
+    ctx.beginPath(); ctx.moveTo(L, curY + 2); ctx.lineTo(L + sec7HdrW, curY + 2); ctx.stroke();
+
+    curY += sec7Gap;
+    ctx.font = `400 ${sec7Fs}px ${FONT}`;
+    ctx.fillText(`เรียน ${d.dispatchTo || 'อก.ปบ.(ก.2)'}`, L + 26, curY);
+
+    curY += sec7Gap;
+    ctx.fillText('ผคฟ.พิจารณาแล้วเห็นควร', L + 54, curY);
+
+    const drawSwitchingPair = (itemVal, fdVal, fromVal, toVal, dtVal, tsVal, teVal, ordVal) => {
+      curY += sec7Gap;
+      ctx.font = `400 ${sec7Fs}px ${FONT}`;
+      let sx = L + 26;
+      ctx.fillStyle = '#000000';
+      const p1 = '.../...อนุมัติให้ดับไฟตามคำขอข้อ';
+      ctx.fillText(p1, sx, curY);
+      sx += ctx.measureText(p1).width + 3;
+      drawFittedFieldOnDotsOr(ctx, itemVal, sx, sx + 50, curY, { align: 'center', fontSize: sec7Fs, fontFamily: FONT });
+      sx += 54;
+      ctx.fillText('ฟีดเดอร์', sx, curY);
+      sx += ctx.measureText('ฟีดเดอร์').width + 3;
+      drawFittedFieldOnDotsOr(ctx, fdVal, sx, sx + 68, curY, { align: 'center', fontSize: sec7Fs, fontFamily: FONT });
+      sx += 72;
+      ctx.fillText('จาก', sx, curY);
+      sx += ctx.measureText('จาก').width + 3;
+      drawFittedFieldOnDotsOr(ctx, fromVal, sx, sx + 86, curY, { align: 'center', fontSize: sec7Fs, fontFamily: FONT });
+      sx += 90;
+      ctx.fillText('ถึง', sx, curY);
+      sx += ctx.measureText('ถึง').width + 3;
+      drawFittedFieldOnDotsOr(ctx, toVal, sx, R, curY, { align: 'center', fontSize: sec7Fs, fontFamily: FONT });
+
+      curY += sec7Gap;
+      sx = L + 38;
+      ctx.fillText('ในวันที่', sx, curY);
+      sx += ctx.measureText('ในวันที่').width + 3;
+      drawFittedFieldOnDotsOr(ctx, dtVal, sx, sx + 66, curY, { align: 'center', fontSize: sec7Fs, fontFamily: FONT });
+      sx += 70;
+      ctx.fillText('ตั้งแต่เวลา', sx, curY);
+      sx += ctx.measureText('ตั้งแต่เวลา').width + 3;
+      drawFittedFieldOnDotsOr(ctx, tsVal, sx, sx + 52, curY, { align: 'center', fontSize: sec7Fs, fontFamily: FONT });
+      sx += 56;
+      ctx.fillText('น. ถึง', sx, curY);
+      sx += ctx.measureText('น. ถึง').width + 3;
+      drawFittedFieldOnDotsOr(ctx, teVal, sx, sx + 52, curY, { align: 'center', fontSize: sec7Fs, fontFamily: FONT });
+      sx += 56;
+      const ordLbl = 'น. ตามใบสั่งทำสวิชชิ่งเลขที่';
+      ctx.fillText(ordLbl, sx, curY);
+      sx += ctx.measureText(ordLbl).width + 3;
+      drawFittedFieldOnDotsOr(ctx, ordVal, sx, R, curY, { align: 'center', fontSize: sec7Fs, fontFamily: FONT });
+    };
+
+    drawSwitchingPair(d.sw1Item, d.sw1Feeder, d.sw1From, d.sw1To, d.sw1Date, d.sw1TimeStart, d.sw1TimeEnd, d.sw1OrderNo);
+    drawSwitchingPair(d.sw2Item, d.sw2Feeder, d.sw2From, d.sw2To, d.sw2Date, d.sw2TimeStart, d.sw2TimeEnd, d.sw2OrderNo);
+
+    curY += sec7Gap;
+    let cx = L + 38;
+    ctx.font = `400 ${sec7Fs}px ${FONT}`;
+    ctx.fillStyle = '#000000';
+    const stfLbl = 'พนักงานศูนย์ฯ นาย';
+    ctx.fillText(stfLbl, cx, curY);
+    cx += ctx.measureText(stfLbl).width + 3;
+    drawFittedFieldOnDotsOr(ctx, d.centerStaff, cx, cx + 195, curY, { fontSize: sec7Fs, fontFamily: FONT });
+    cx += 200;
+    const cwLbl = 'ประสานงานการขอดับไฟกับ';
+    ctx.fillText(cwLbl, cx, curY);
+    cx += ctx.measureText(cwLbl).width + 3;
+    drawFittedFieldOnDotsOr(ctx, d.centerCoordWith, cx, R, curY, { fontSize: sec7Fs, fontFamily: FONT });
+
+    curY += sec7Gap;
+    const cDateStartX = R - 265;
+    ctx.fillText('วันที่', cDateStartX, curY);
+    drawFittedFieldOnDotsOr(ctx, d.centerDate, cDateStartX + ctx.measureText('วันที่').width + 4, R - 18, curY, { fontSize: sec7Fs, fontFamily: FONT });
+
+    curY += sec7Gap;
+    ctx.fillText('จึงเรียนมาเพื่อโปรดพิจารณาอนุมัติ และลงนามในใบสั่งทำสวิชชิ่ง', L + 60, curY);
+
+    // หผ.คฟ. Signature Block — หผ.คฟ. อยู่ตรงกลางช่องเซ็นชื่อ
+    curY += sec7Gap + 4;
+    ctx.textAlign = 'center';
+    ctx.fillText('.......................................................', sigCenterX, curY);
+    curY += sec7Gap - 1;
+    ctx.fillText(`(${d.dispatchHeadName || '...................................................'})`, sigCenterX, curY);
+    curY += sec7Gap - 1;
+    ctx.fillText('หผ.คฟ.', sigCenterX, curY);
+    ctx.textAlign = 'left';
+
+    // 8. สำหรับผู้อนุมัติ & จฟ.7 - ร.29 + จุดเซ็นกำกับเล็กท้ายฟอร์ม (ไม่มีชื่อกำกับ)
+    curY += sec7Gap;
+    ctx.font = `700 ${sec7Fs}px ${FONT}`;
+    const appHdr = 'สำหรับผู้อนุมัติ';
+    ctx.fillText(appHdr, L + 14, curY);
+    const appHdrW = ctx.measureText(appHdr).width;
+    ctx.beginPath(); ctx.moveTo(L + 14, curY + 2); ctx.lineTo(L + 14 + appHdrW, curY + 2); ctx.stroke();
+
+    curY += sec7Gap;
+    ctx.font = `400 ${sec7Fs}px ${FONT}`;
+    const refLbl = 'ที่ ก.2 กปบ.(คฟ.)(ศ.)/';
+    ctx.fillText(refLbl, L + 14, curY);
+    const refEnd = L + 14 + ctx.measureText(refLbl).width + 3;
+    drawFittedFieldOnDotsOr(ctx, d.approveDocRef, refEnd, refEnd + 135, curY, { fontSize: sec7Fs, fontFamily: FONT });
+
+    const rightCol8X = L + Math.round(CW * 0.61);
+    const stpLbl = 'ขั้นตอนสวิชชิ่ง';
+    ctx.fillText(stpLbl, rightCol8X, curY);
+    const stpEnd = rightCol8X + ctx.measureText(stpLbl).width + 3;
+    drawFittedFieldOnDotsOr(ctx, d.approveStepSheets, stpEnd, stpEnd + 44, curY, { align: 'center', fontSize: sec7Fs, fontFamily: FONT });
+    ctx.fillText('แผ่น', stpEnd + 49, curY);
+
+    curY += sec7Gap;
+    const toMgrLbl = 'เรียน ผจก.';
+    ctx.fillText(toMgrLbl, L + 14, curY);
+    const toMgrEnd = L + 14 + ctx.measureText(toMgrLbl).width + 3;
+    drawFittedFieldOnDotsOr(ctx, d.approveToMgr, toMgrEnd, toMgrEnd + 165, curY, { fontSize: sec7Fs, fontFamily: FONT });
+
+    const mapAttLbl = 'แผนผังแนบ';
+    ctx.fillText(mapAttLbl, rightCol8X, curY);
+    const mapAttEnd = rightCol8X + ctx.measureText(mapAttLbl).width + 3;
+    drawFittedFieldOnDotsOr(ctx, d.approveMapSheets, mapAttEnd, mapAttEnd + 48, curY, { align: 'center', fontSize: sec7Fs, fontFamily: FONT });
+    ctx.fillText('แผ่น', mapAttEnd + 53, curY);
+
+    curY += sec7Gap;
+    ctx.font = `700 ${sec7Fs + 0.5}px ${FONT}`;
+    const okTxt = 'อนุมัติ';
+    ctx.fillText(okTxt, L + 54, curY);
+    ctx.beginPath(); ctx.moveTo(L + 54, curY + 2); ctx.lineTo(L + 54 + ctx.measureText(okTxt).width, curY + 2); ctx.stroke();
+
+    curY += sec7Gap + 2;
+    ctx.font = `400 ${sec7Fs}px ${FONT}`;
+    const appSigCenterX = L + 175;
+    ctx.textAlign = 'center';
+    ctx.fillText('....................................................', appSigCenterX, curY);
+
+    const copyLbl = 'สำเนาเรียน สฟฟ.';
+    ctx.textAlign = 'left';
+    const copyX = L + Math.round(CW * 0.53);
+    ctx.fillText(copyLbl, copyX, curY + 6);
+    const copyEnd = copyX + ctx.measureText(copyLbl).width + 3;
+    drawFittedFieldOnDotsOr(ctx, d.approveCopySubstation, copyEnd, copyEnd + 115, curY + 6, { fontSize: sec7Fs, fontFamily: FONT });
+
+    curY += sec7Gap - 1;
+    ctx.textAlign = 'center';
+    ctx.fillText(`(${d.approverName || '..................................................'})`, appSigCenterX, curY);
+    ctx.textAlign = 'left';
+
+    // Footer code จฟ.7 - ร.29 + จุดเซ็นกำกับเล็กต่อท้าย (เฉพาะลายเซ็น ไม่มีชื่อกำกับ)
+    const footerY = Math.min(H - 18, curY + sec7Gap + 2);
     ctx.font = `500 11.5px ${FONT}`;
-    ctx.fillText('จฟ.7 - ร.29', 42, H - 24);
+    ctx.fillStyle = '#000000';
+    const formCodeTxt = 'จฟ.7 - ร.29';
+    ctx.fillText(formCodeTxt, L, footerY);
+
+    if (footerSigImg) {
+      const codeEndX = L + ctx.measureText(formCodeTxt).width + 10;
+      const nw = footerSigImg.naturalWidth || 160;
+      const nh = footerSigImg.naturalHeight || 60;
+      const ratio = Math.min(104 / nw, 31 / nh);
+      const dw = Math.round(nw * ratio);
+      const dh = Math.round(nh * ratio);
+      ctx.drawImage(footerSigImg, codeEndX, Math.round(footerY - dh + 6), dw, dh);
+    }
+
     return canvas;
   }
 
-  async function renderSinglePageA4PdfBytes(formObj, highlightMode) {
-    await ensureLogoDataUrlReady();
+  async function renderOfficialLandscapePage2Canvas2D(formObj) {
+    await ensureLocalSarabunFontsReadyOr();
+    const d = normalizeFormPayload(formObj || state.form, getActiveBranch());
     const doc = root.document;
-    const html2canvasFn = await ensureHtml2CanvasLoaded();
+    const SCALE = 2;
+    const W = 1123;
+    const H = 794;
+    const canvas = doc.createElement('canvas');
+    canvas.width = W * SCALE;
+    canvas.height = H * SCALE;
+    const ctx = canvas.getContext('2d');
+    ctx.scale(SCALE, SCALE);
 
-    let finalCanvas = null;
-    if (html2canvasFn && doc?.body) {
-      const stage = doc.createElement('div');
-      stage.style.cssText =
-        'position:fixed;left:-9999px;top:0;width:794px;background:#ffffff;z-index:-1;pointer-events:none;';
-      stage.innerHTML = buildOfficialA4SheetHtml(formObj || state.form, {
-        highlight: Boolean(highlightMode),
-        sheetId: 'orOffscreenPdfSheet'
-      });
-      doc.body.appendChild(stage);
-      try {
-        const sheetEl = stage.querySelector('#orOffscreenPdfSheet') || stage.firstElementChild;
-        const captured = await html2canvasFn(sheetEl, {
-          scale: 2,
-          useCORS: true,
-          backgroundColor: '#ffffff',
-          logging: false,
-          width: 794,
-          windowWidth: 900
-        });
-        // Fit onto strictly 1 A4 page (1588 x 2245 px at scale 2)
-        const targetW = 1588;
-        const targetH = 2245;
-        if (captured.height <= targetH + 6) {
-          const outCv = doc.createElement('canvas');
-          outCv.width = targetW;
-          outCv.height = targetH;
-          const octx = outCv.getContext('2d');
-          octx.fillStyle = '#ffffff';
-          octx.fillRect(0, 0, targetW, targetH);
-          octx.drawImage(captured, 0, 0, targetW, Math.min(targetH, captured.height));
-          finalCanvas = outCv;
-        } else {
-          const ratio = Math.min(targetW / captured.width, targetH / captured.height);
-          const drawW = Math.round(captured.width * ratio);
-          const drawH = Math.round(captured.height * ratio);
-          const outCv = doc.createElement('canvas');
-          outCv.width = targetW;
-          outCv.height = targetH;
-          const octx = outCv.getContext('2d');
-          octx.fillStyle = '#ffffff';
-          octx.fillRect(0, 0, targetW, targetH);
-          octx.drawImage(captured, Math.round((targetW - drawW) / 2), 0, drawW, drawH);
-          finalCanvas = outCv;
-        }
-      } catch (_e) {
-        finalCanvas = null;
-      } finally {
-        stage.remove();
+    ctx.fillStyle = '#ffffff';
+    ctx.fillRect(0, 0, W, H);
+
+    const FONT = "'Sarabun', 'TH Sarabun New', sans-serif";
+    const boxX = 28;
+    const boxY = 22;
+    const boxW = W - 56; // 1067
+    const boxH = 636;
+
+    const bgSrc = resolveEffectiveDiagramBgImage(d) || generateScadaOutageDiagramDataUrl(d);
+    const bgImg = await loadImageForCanvasOr(bgSrc, 2200);
+    if (bgImg) {
+      const nw = bgImg.naturalWidth || boxW;
+      const nh = bgImg.naturalHeight || boxH;
+      const ratio = Math.min(boxW / nw, boxH / nh);
+      const dw = Math.round(nw * ratio);
+      const dh = Math.round(nh * ratio);
+      ctx.drawImage(bgImg, boxX + Math.round((boxW - dw) / 2), boxY + Math.round((boxH - dh) / 2), dw, dh);
+    }
+
+    // Draw user-added outage line / arrow / box / callout annotations
+    drawDiagramAnnotationsOnCanvas2D(ctx, d.diagramAnnotations, boxX, boxY, boxW, boxH, FONT);
+
+    ctx.strokeStyle = '#64748b';
+    ctx.lineWidth = 1.2;
+    ctx.strokeRect(boxX, boxY, boxW, boxH);
+
+    // Bottom Outage Area Legend Footer Strip (matching Pages 2 & 3 of วิทยุดับไฟวันที่10มกราคม2570.pdf)
+    const footY = boxY + boxH + 10;
+    const footH = H - footY - 18;
+    ctx.strokeStyle = '#1e293b';
+    ctx.lineWidth = 1.3;
+    ctx.strokeRect(boxX, footY, boxW, footH);
+
+    const customFooter = String(d.diagramFooterOverride || '').trim();
+    const legendEntries = customFooter
+      ? customFooter.split(/\r?\n/).filter(Boolean).map((ln, idx) => ({
+          color: idx === 0 ? '#000000' : '#dc2626',
+          text: ln
+        }))
+      : (d.feeders || [])
+          .map((f, idx) => ({
+            color: getFeederOutageLegendColor(f, idx),
+            text: formatOutageAreaLine(f)
+          }))
+          .filter((item) => Boolean(item.text));
+
+    if (!legendEntries.length) {
+      legendEntries.push({ color: '#000000', text: '-' });
+    }
+
+    const maxRows = Math.min(4, legendEntries.length);
+    const legFs = maxRows >= 3 ? 13.5 : 15.5;
+    const legLineH = maxRows >= 3 ? 20 : 25;
+    let ly = footY + Math.max(22, (footH - maxRows * legLineH) / 2 + legFs * 0.72);
+
+    legendEntries.slice(0, maxRows).forEach((entry, idx) => {
+      ctx.fillStyle = '#000000';
+      ctx.font = `700 ${legFs}px ${FONT}`;
+      ctx.textAlign = 'left';
+      ctx.textBaseline = 'alphabetic';
+      if (idx === 0) {
+        ctx.fillText('พื้นที่ไฟดับ', boxX + 14, ly);
       }
+      const barX = boxX + 94;
+      ctx.fillStyle = entry.color;
+      ctx.fillRect(barX, ly - legFs * 0.58, 28, 6.5);
+
+      ctx.fillStyle = '#000000';
+      ctx.font = `600 ${legFs}px ${FONT}`;
+      const wrapped = wrapCanvasTextSmartOr(ctx, entry.text, boxW - 146);
+      ctx.fillText(wrapped[0] || '', barX + 38, ly);
+      if (wrapped[1] && maxRows <= 2) {
+        ly += legLineH - 3;
+        ctx.fillText(wrapped[1], barX + 38, ly);
+      }
+      ly += legLineH;
+    });
+
+    return canvas;
+  }
+
+  async function renderOutageRadioPdfBytes(formObj, highlightMode) {
+    const d = normalizeFormPayload(formObj || state.form, getActiveBranch());
+    const page1Canvas = await renderOfficialPage1Canvas2D(d, Boolean(highlightMode));
+    const pdfPages = [
+      {
+        jpegDataUrl: page1Canvas.toDataURL('image/jpeg', 0.94),
+        width: page1Canvas.width,
+        height: page1Canvas.height,
+        landscape: false
+      }
+    ];
+
+    if (d.includeDiagramPage2) {
+      const page2Canvas = await renderOfficialLandscapePage2Canvas2D(d);
+      pdfPages.push({
+        jpegDataUrl: page2Canvas.toDataURL('image/jpeg', 0.92),
+        width: page2Canvas.width,
+        height: page2Canvas.height,
+        landscape: true
+      });
     }
 
-    if (!finalCanvas) {
-      finalCanvas = await renderFallbackA4Canvas2D(formObj || state.form, Boolean(highlightMode));
-    }
+    return encodeMixedOrientationA4Pdf14Bytes(pdfPages);
+  }
 
-    const jpegDataUrl = finalCanvas.toDataURL('image/jpeg', 0.94);
-    return encodeSingleJpegA4Pdf14Bytes(jpegDataUrl, finalCanvas.width, finalCanvas.height);
+  // Backward-compatible alias used by tests & external callers
+  async function renderSinglePageA4PdfBytes(formObj, highlightMode) {
+    return renderOutageRadioPdfBytes(formObj, highlightMode);
   }
 
   function triggerBlobDownload(blob, fileName) {
@@ -2558,10 +4333,15 @@
     if (state.isExportingPdf) return false;
     state.isExportingPdf = true;
     closeExportPdfModal();
-    showToast('⏳ กำลังสร้างไฟล์ PDF ขนาด A4 หน้าเดียว...');
+    const hasPage2 = Boolean(state.form?.includeDiagramPage2);
+    showToast(
+      hasPage2
+        ? '⏳ กำลังสร้างไฟล์ PDF (แผ่นที่ 1 ร.29 + แผ่นที่ 2 ผังสกาด้าแนวนอน)...'
+        : '⏳ กำลังสร้างไฟล์ PDF ขนาด A4 หน้าเดียวคมชัด...'
+    );
     try {
       const useHighlight = modeKey === 'highlight';
-      const pdfBytes = await renderSinglePageA4PdfBytes(state.form, useHighlight);
+      const pdfBytes = await renderOutageRadioPdfBytes(state.form, useHighlight);
       const sub = String(state.form?.substation || stripBranchShortLabel(getActiveBranch()) || 'PEA')
         .replace(/[\\/:*?"<>|#%\s]+/g, '_');
       const suffix = useHighlight ? 'ไฮไลท์สี' : 'เอกสารราชการ';
@@ -2589,10 +4369,15 @@
       stage.id = 'peaOutageRadioPrintStage';
       doc.body.appendChild(stage);
     }
-    stage.innerHTML = buildOfficialA4SheetHtml(state.form, {
+    const page1Html = buildOfficialA4SheetHtml(state.form, {
       highlight: useHighlight,
+      interactiveSigs: false,
       sheetId: 'orIsolatedPrintSheet'
     });
+    const page2Html = state.form?.includeDiagramPage2
+      ? buildLandscapeDiagramA4SheetHtml(state.form, { sheetId: 'orIsolatedPrintSheet2' })
+      : '';
+    stage.innerHTML = page1Html + page2Html;
     doc.body.classList.add('pea-or-printing');
     const cleanup = () => {
       doc.body.classList.remove('pea-or-printing');
@@ -2787,6 +4572,9 @@
                 <button type="button" id="orSaveRecordBtn" class="px-3.5 py-1.5 rounded-lg text-xs font-bold bg-emerald-600 hover:bg-emerald-700 text-white shadow-sm transition whitespace-nowrap shrink-0">
                   💾 บันทึกข้อมูล
                 </button>
+                <button type="button" id="orShareLineSignBtn" class="px-3 py-1.5 rounded-lg text-xs font-bold bg-[#06C755] hover:bg-[#05b04b] text-white shadow-sm transition whitespace-nowrap shrink-0">
+                  💬 แชร์ลิงก์เข้า LINE เพื่อเซ็น
+                </button>
                 <button type="button" id="orExportExcelProtectedBtn" class="px-3 py-1.5 rounded-lg text-xs font-bold bg-teal-50 hover:bg-teal-100 text-teal-800 border border-teal-300 transition whitespace-nowrap shrink-0">
                   📊 ส่งออก Excel
                 </button>
@@ -2899,7 +4687,7 @@
                 <div class="grid grid-cols-1 md:grid-cols-12 gap-3 pt-2 border-t border-slate-100">
                   <div class="md:col-span-7">
                     <label for="orInpCoordinatorName" class="block text-xs font-semibold text-rose-700 mb-1">ผู้ประสานงานการดับไฟ ชื่อ (พร้อมเบอร์โทร)</label>
-                    <input id="orInpCoordinatorName" data-or-field="coordinatorName" type="text" placeholder="เช่น นายสุพจน์ ธรรมดา 0971906681" class="w-full px-3 py-2 text-sm rounded-lg border border-rose-300 focus:ring-2 focus:ring-rose-500 outline-none">
+                    <input id="orInpCoordinatorName" data-or-field="coordinatorName" type="text" placeholder="" class="w-full px-3 py-2 text-sm rounded-lg border border-rose-300 focus:ring-2 focus:ring-rose-500 outline-none">
                   </div>
                   <div class="md:col-span-5">
                     <label for="orInpCoordinatorPos" class="block text-xs font-semibold text-rose-700 mb-1">ตำแหน่งผู้ประสานงาน</label>
@@ -2927,6 +4715,27 @@
                     </div>
                   </div>
                 </div>
+
+                <!-- Electronic Signatures & LINE Share Bar -->
+                <div class="pt-3 border-t border-slate-100 flex flex-wrap items-center justify-between gap-2">
+                  <div class="flex flex-wrap items-center gap-2">
+                    <button type="button" data-or-open-sig="manager" id="orBtnSignManager" class="px-3 py-1.5 rounded-lg text-xs font-bold bg-purple-50 hover:bg-purple-100 text-purple-800 border border-purple-300 transition">
+                      ✍️ เซ็นชื่อจุด ผจก.กฟส.
+                    </button>
+                    <button type="button" id="orBtnClearManagerSig" class="hidden px-2 py-1 rounded-lg text-[11px] font-semibold bg-rose-50 hover:bg-rose-100 text-rose-700 border border-rose-200">
+                      ลบลายเซ็น ผจก.
+                    </button>
+                    <button type="button" data-or-open-sig="footer" id="orBtnSignFooterMini" class="px-3 py-1.5 rounded-lg text-xs font-bold bg-slate-100 hover:bg-slate-200 text-slate-800 border border-slate-300 transition">
+                      ✍️ เซ็นกำกับจุดเล็กท้าย จฟ.7 - ร.29 (แค่เซ็น ไม่มีชื่อกำกับ)
+                    </button>
+                    <button type="button" id="orBtnClearFooterSig" class="hidden px-2 py-1 rounded-lg text-[11px] font-semibold bg-rose-50 hover:bg-rose-100 text-rose-700 border border-rose-200">
+                      ลบลายเซ็นท้าย ร.29
+                    </button>
+                  </div>
+                  <button type="button" id="orShareLineSignInlineBtn" class="px-3 py-1.5 rounded-lg text-xs font-bold bg-[#06C755] hover:bg-[#05b04b] text-white shadow-sm transition">
+                    💬 แชร์ลิงก์เข้า LINE เพื่อเซ็นอิเล็กทรอนิกส์
+                  </button>
+                </div>
               </div>
             </section>
 
@@ -2953,6 +4762,45 @@
                   <button type="button" id="orAddFeederBottomBtn" class="px-4 py-2 rounded-lg text-xs font-bold text-sky-700 bg-sky-50 hover:bg-sky-100 border border-dashed border-sky-400 transition">
                     + เพิ่มลำดับฟีดเดอร์ต่อท้าย
                   </button>
+                </div>
+              </div>
+            </section>
+
+            <!-- CATEGORY 2.5: PAGE 2 LANDSCAPE A4 SCADA OUTAGE DIAGRAM & LINE DRAWING STUDIO -->
+            <section class="bg-white rounded-xl border border-slate-200 shadow-sm overflow-hidden">
+              <div class="bg-emerald-50/80 border-b border-emerald-200 px-4 py-2.5 flex flex-wrap items-center justify-between gap-2">
+                <div class="flex items-center gap-2 flex-wrap">
+                  <span class="px-2 py-0.5 rounded bg-emerald-700 text-white text-[11px] font-bold">แผ่นที่ 2 (A4 แนวนอน)</span>
+                  <h2 class="font-bold text-slate-900 text-sm">ผังสังเขปจุดไฟดับจากผังสกาด้าจำลอง &amp; วาดเส้นพื้นที่ดับไฟต่อท้าย ร.29</h2>
+                </div>
+                <label class="inline-flex items-center gap-2 text-xs font-bold text-emerald-900 cursor-pointer select-none">
+                  <input id="orChkIncludeDiagramPage2" data-or-field="includeDiagramPage2" type="checkbox" class="w-4 h-4 rounded accent-purple-700">
+                  <span>แนบแผ่นที่ 2 (A4 แนวนอน) ต่อท้ายไฟล์ PDF</span>
+                </label>
+              </div>
+              <div class="p-4 space-y-3">
+                <div class="flex flex-wrap items-center gap-2">
+                  <button type="button" id="orGenScadaDiagramBtn" class="px-3 py-1.5 rounded-lg text-xs font-bold bg-emerald-600 hover:bg-emerald-700 text-white shadow-sm transition">
+                    ⚡ ดึงรูปจุดไฟดับจากผังสกาด้าจำลองเข้าแผ่นที่ 2
+                  </button>
+                  <button type="button" id="orSimAndCaptureScadaBtn" class="px-3 py-1.5 rounded-lg text-xs font-bold bg-amber-100 hover:bg-amber-200 text-amber-950 border border-amber-300 transition">
+                    🧪 เปิดผังสกาด้าจำลองเพื่อเลื่อนมุมแล้วจับภาพ
+                  </button>
+                  <button type="button" id="orOpenDiagramAnnotateBtn" class="px-3 py-1.5 rounded-lg text-xs font-bold bg-[#742882] hover:bg-[#5e1f6a] text-white shadow-sm transition">
+                    ✏️ ลากเส้นพื้นที่ดับไฟ / วางกล่องข้อความบนรูป
+                  </button>
+                  <label class="px-3 py-1.5 rounded-lg text-xs font-semibold bg-slate-100 hover:bg-slate-200 text-slate-700 border border-slate-300 cursor-pointer transition">
+                    📷 อัปโหลดรูปผังสังเขป
+                    <input id="orUploadDiagramFileInput" type="file" accept="image/*" class="sr-only">
+                  </label>
+                  <select id="orDiagramStyleSelect" data-or-field="diagramStyle" aria-label="รูปแบบพื้นหลังผังสกาด้า" class="px-2.5 py-1.5 rounded-lg text-xs font-semibold border border-slate-300 bg-white">
+                    <option value="official_white">พื้นขาวเอกสารราชการ (ตามตัวอย่าง PDF)</option>
+                    <option value="map_dark">พื้นเข้มสกาด้า (Dark SCADA)</option>
+                  </select>
+                </div>
+                <div>
+                  <label for="orInpDiagramFooterOverride" class="block text-[11px] font-semibold text-slate-600 mb-1">ข้อความแถบ "พื้นที่ไฟดับ" ด้านล่างแผ่นที่ 2 (เว้นว่างเพื่อดึงจากรายการฟีดเดอร์อัตโนมัติ)</label>
+                  <textarea id="orInpDiagramFooterOverride" data-or-field="diagramFooterOverride" rows="2" placeholder="เว้นว่างไว้เพื่อดึงจากบริเวณไฟดับอัตโนมัติ เช่น 115kV : BWI ไลน์6 : BWI6YB-01 ถึง ..." class="w-full px-3 py-1.5 text-xs rounded-lg border border-slate-300 outline-none resize-y"></textarea>
                 </div>
               </div>
             </section>
@@ -3070,7 +4918,7 @@
             <div class="bg-[#323639] text-white px-3 sm:px-6 py-2.5 shadow-md">
               <div class="max-w-7xl mx-auto flex flex-wrap items-center justify-between gap-2">
                 <div class="flex items-center gap-2">
-                  <span class="text-xs sm:text-sm font-semibold">ตัวอย่างเอกสารจริง A4 (จฟ.7 - ร.29)</span>
+                  <span id="orPreviewHeaderLabel" class="text-xs sm:text-sm font-semibold">ตัวอย่างเอกสารจริง A4 (จฟ.7 - ร.29)</span>
                   <span id="orPreviewCompactHint" class="hidden text-[11px] text-amber-300 font-medium">โหมดย่อพอดี 1 หน้า A4</span>
                 </div>
 
@@ -3142,13 +4990,13 @@
       <div id="orExportPdfModal" class="hidden fixed inset-0 z-[1440] bg-slate-950/65 backdrop-blur-xs flex items-center justify-center p-4">
         <div role="dialog" aria-modal="true" aria-labelledby="orExportModalTitle" class="bg-white rounded-2xl max-w-lg w-full shadow-2xl border border-slate-200 overflow-hidden">
           <div class="bg-[#742882] text-white px-5 py-3.5 flex items-center justify-between">
-            <h3 id="orExportModalTitle" class="font-bold text-sm sm:text-base">เลือกรูปแบบการพิมพ์ / บันทึกไฟล์ PDF (A4 หน้าเดียว)</h3>
+            <h3 id="orExportModalTitle" class="font-bold text-sm sm:text-base">เลือกรูปแบบการพิมพ์ / บันทึกไฟล์ PDF</h3>
             <button type="button" id="orCloseExportModalBtn" aria-label="ปิดหน้าต่างส่งออก PDF" class="text-white/80 hover:text-white text-xl font-bold leading-none">&times;</button>
           </div>
           <div class="p-4 space-y-3">
             <div class="p-3.5 rounded-xl border border-slate-200 bg-slate-50/70 space-y-2">
-              <div class="font-bold text-slate-900 text-sm">1. โหมดเอกสารราชการ (ตัวอักษรสีดำล้วนทั้งฉบับ)</div>
-              <p class="text-xs text-slate-600">ปรับข้อมูลทุกช่องและทุกลำดับฟีดเดอร์เป็นสีดำคมชัด สำหรับยื่นอนุมัติและเก็บเข้าแฟ้มทางการ</p>
+              <div class="font-bold text-slate-900 text-sm">1. โหมดเอกสารราชการ (ตัวอักษรสีดำล้วนคมชัด ไม่ตกบรรทัดบนมือถือ)</div>
+              <p class="text-xs text-slate-600">เรนเดอร์ความละเอียดสูงพร้อมลายเซ็นอิเล็กทรอนิกส์ และหน้า A4 แนวนอนแผ่นที่ 2 (เมื่อเปิดแนบผังสกาด้า)</p>
               <div class="flex flex-wrap gap-2 pt-1">
                 <button type="button" data-or-pdf-dl="official" class="px-3.5 py-2 rounded-lg bg-[#742882] hover:bg-[#5e1f6a] text-white text-xs font-bold shadow-sm transition">
                   ⬇️ ดาวน์โหลดไฟล์ .PDF (ขาว-ดำราชการ)
@@ -3192,22 +5040,53 @@
         </div>
       </div>
 
-      <!-- MODAL 3: SCADA PIN PICKER FOR FEEDER ROW -->
-      <div id="orScadaPinPickerModal" class="hidden fixed inset-0 z-[1450] bg-slate-950/65 backdrop-blur-xs flex items-center justify-center p-4">
-        <div role="dialog" aria-modal="true" aria-labelledby="orScadaPinPickerTitle" class="bg-white rounded-2xl max-w-xl w-full max-h-[84vh] shadow-2xl border border-slate-200 flex flex-col overflow-hidden">
-          <div class="bg-sky-800 text-white px-5 py-3 flex items-center justify-between shrink-0">
-            <h3 id="orScadaPinPickerTitle" class="font-bold text-sm">📍 เลือกรหัสอุปกรณ์จากผัง SCADA ต่อท้ายแนวขอดับไฟ</h3>
+      <!-- MODAL 3: SCADA PIN PICKER (INTERACTIVE SCADA CIRCUIT MAP + SEARCHABLE LIST) -->
+      <div id="orScadaPinPickerModal" class="hidden fixed inset-0 z-[1450] bg-slate-950/65 backdrop-blur-xs flex items-center justify-center p-3 sm:p-4">
+        <div role="dialog" aria-modal="true" aria-labelledby="orScadaPinPickerTitle" class="bg-white rounded-2xl max-w-4xl w-full max-h-[92vh] shadow-2xl border border-slate-200 flex flex-col overflow-hidden">
+          <div class="bg-sky-800 text-white px-4 sm:px-5 py-3 flex items-center justify-between shrink-0">
+            <div>
+              <h3 id="orScadaPinPickerTitle" class="font-bold text-sm">🗺️ เลือกหมุดอุปกรณ์จากแผนที่ "ผังวงจร SCADA" หรือรายชื่อหมุด</h3>
+              <p id="orScadaPinPickerSubtitle" class="text-[11px] text-sky-200">แตะหมุดสวิตช์บนแผนที่ผังวงจร SCADA เพื่อต่อท้ายแนวขอดับไฟอัตโนมัติ</p>
+            </div>
             <button type="button" id="orCloseScadaPinPickerBtn" aria-label="ปิดหน้าต่างเลือกหมุด SCADA" class="text-white/80 hover:text-white text-xl font-bold leading-none">&times;</button>
           </div>
+
           <div class="p-3 border-b border-slate-200 bg-slate-50 shrink-0 space-y-2">
-            <input id="orScadaPinSearchInput" type="search" placeholder="🔍 พิมพ์ค้นหารหัสสวิตช์ / หมุดอุปกรณ์ เช่น BNF5VS, จุดปลดPG..." class="w-full px-3 py-2 text-sm rounded-lg border border-slate-300 bg-white outline-none">
-            <div class="flex flex-wrap gap-1.5 text-[11px]">
-              <button type="button" data-or-quick-token="จุดปลดPG" class="px-2.5 py-1 rounded bg-white hover:bg-sky-50 border border-slate-300 font-semibold text-slate-700">+ จุดปลดPG</button>
-              <button type="button" data-or-quick-token="ต้นสาย" class="px-2.5 py-1 rounded bg-white hover:bg-sky-50 border border-slate-300 font-semibold text-slate-700">+ ต้นสาย</button>
-              <button type="button" data-or-quick-token="ปลายสาย" class="px-2.5 py-1 rounded bg-white hover:bg-sky-50 border border-slate-300 font-semibold text-slate-700">+ ปลายสาย</button>
+            <div class="flex flex-wrap items-center justify-between gap-2">
+              <div class="inline-flex rounded-lg border border-slate-300 bg-white p-0.5 text-xs">
+                <button type="button" id="orScadaTabMapBtn" class="px-3 py-1 rounded-md font-bold bg-sky-700 text-white transition">
+                  🗺️ แผนที่ผังวงจร SCADA
+                </button>
+                <button type="button" id="orScadaTabListBtn" class="px-3 py-1 rounded-md font-semibold text-slate-700 hover:bg-slate-100 transition">
+                  📋 ค้นหาจากรายชื่อหมุด
+                </button>
+              </div>
+              <div class="flex flex-wrap gap-1.5 text-[11px]">
+                <button type="button" data-or-quick-token="จุดปลดPG" class="px-2.5 py-1 rounded bg-white hover:bg-sky-50 border border-slate-300 font-semibold text-slate-700">+ จุดปลดPG</button>
+                <button type="button" data-or-quick-token="ต้นสาย" class="px-2.5 py-1 rounded bg-white hover:bg-sky-50 border border-slate-300 font-semibold text-slate-700">+ ต้นสาย</button>
+                <button type="button" data-or-quick-token="ปลายสาย" class="px-2.5 py-1 rounded bg-white hover:bg-sky-50 border border-slate-300 font-semibold text-slate-700">+ ปลายสาย</button>
+                <button type="button" id="orScadaUndoLastTokenBtn" class="px-2.5 py-1 rounded bg-rose-50 hover:bg-rose-100 border border-rose-300 font-bold text-rose-700">⏪ ลบตัวท้าย</button>
+              </div>
+            </div>
+
+            <div class="text-xs bg-white border border-sky-200 rounded-lg px-3 py-1.5 flex flex-wrap items-center justify-between gap-2">
+              <div class="min-w-0 flex-1">
+                <span class="font-bold text-sky-900">แนวขอดับไฟที่เลือก: </span>
+                <span id="orScadaActiveChainPreview" class="text-slate-800 font-semibold break-words">-</span>
+              </div>
+              <button type="button" id="orScadaDoneConfirmBtn" class="px-3 py-1 rounded-lg bg-emerald-600 hover:bg-emerald-700 text-white font-bold text-xs shrink-0">เสร็จสิ้น</button>
             </div>
           </div>
-          <div id="orScadaPinListBody" class="p-3 overflow-y-auto flex-1 space-y-1.5"></div>
+
+          <div id="orScadaMapTabPanel" class="p-3 flex-1 overflow-y-auto space-y-2">
+            <div id="orScadaPickerLeafletMap" data-testid="or-scada-picker-map"></div>
+            <p id="orScadaMapStatusHint" class="text-[11px] text-slate-500">💡 คลิกที่จุดหมุดสวิตช์บนผังวงจร SCADA เพื่อเพิ่มรหัสอุปกรณ์ต่อท้าย "ถึง ..." ได้ทันที</p>
+          </div>
+
+          <div id="orScadaListTabPanel" class="hidden p-3 flex-1 overflow-y-auto flex flex-col gap-2">
+            <input id="orScadaPinSearchInput" type="search" placeholder="🔍 พิมพ์ค้นหารหัสสวิตช์ / หมุดอุปกรณ์ เช่น BNF5VS, BWI6YS..." class="w-full px-3 py-2 text-sm rounded-lg border border-slate-300 bg-white outline-none shrink-0">
+            <div id="orScadaPinListBody" class="overflow-y-auto flex-1 space-y-1.5"></div>
+          </div>
         </div>
       </div>
 
@@ -3309,6 +5188,127 @@
         </div>
       </div>
 
+      <!-- MODAL 7: ELECTRONIC SIGNATURE PAD -->
+      <div id="orSignaturePadModal" class="hidden fixed inset-0 z-[1488] bg-slate-950/70 backdrop-blur-xs flex items-center justify-center p-4">
+        <div role="dialog" aria-modal="true" aria-labelledby="orSigPadModalTitle" class="bg-white rounded-2xl max-w-lg w-full shadow-2xl border border-slate-200 overflow-hidden">
+          <div class="bg-[#742882] text-white px-5 py-3.5 flex items-center justify-between">
+            <h3 id="orSigPadModalTitle" class="font-bold text-sm">✍️ ลงลายเซ็นอิเล็กทรอนิกส์</h3>
+            <button type="button" id="orCloseSigPadModalBtn" aria-label="ปิดหน้าต่างลงลายเซ็น" class="text-white/80 hover:text-white text-xl font-bold leading-none">&times;</button>
+          </div>
+          <div class="p-4 space-y-3 text-xs">
+            <p id="orSigPadSlotHint" class="text-slate-600 font-medium"></p>
+            <div class="border-2 border-dashed border-slate-300 rounded-xl bg-slate-50 p-2 flex flex-col items-center">
+              <canvas id="orSigPadCanvas" width="480" height="175" data-testid="or-sig-pad-canvas" style="width:100%;max-width:480px;height:175px;background:#ffffff;border-radius:8px;touch-action:none;cursor:crosshair;"></canvas>
+            </div>
+            <div class="flex flex-wrap items-center justify-between gap-2">
+              <div class="flex items-center gap-1.5">
+                <span class="font-semibold text-slate-700">สีปากกา:</span>
+                <button type="button" data-or-sig-color="#1e3a8a" class="px-2.5 py-1 rounded-lg border border-slate-300 font-bold text-blue-900 bg-blue-50">น้ำเงินราชการ</button>
+                <button type="button" data-or-sig-color="#0f172a" class="px-2.5 py-1 rounded-lg border border-slate-300 font-bold text-slate-900 bg-white">ดำ</button>
+                <label class="px-2.5 py-1 rounded-lg border border-slate-300 bg-slate-100 hover:bg-slate-200 font-semibold text-slate-700 cursor-pointer">
+                  📁 เลือกรูปลายเซ็น
+                  <input id="orSigUploadFileInput" type="file" accept="image/*" class="sr-only">
+                </label>
+              </div>
+              <button type="button" id="orClearSigCanvasBtn" class="px-3 py-1 rounded-lg bg-rose-50 hover:bg-rose-100 text-rose-700 border border-rose-200 font-bold">ล้างแผ่นเซ็น</button>
+            </div>
+            <div class="flex justify-end gap-2 pt-2 border-t border-slate-100">
+              <button type="button" id="orCancelSigPadBtn" class="px-3.5 py-2 rounded-lg bg-slate-100 hover:bg-slate-200 text-slate-700 font-semibold">ยกเลิก</button>
+              <button type="button" id="orConfirmSigPadBtn" class="px-4 py-2 rounded-lg bg-emerald-600 hover:bg-emerald-700 text-white font-bold shadow-sm">✅ ใช้ลายเซ็นนี้</button>
+            </div>
+          </div>
+        </div>
+      </div>
+
+      <!-- MODAL 8: SHARE LINK TO LINE FOR ELECTRONIC SIGNATURE -->
+      <div id="orLineShareSignModal" class="hidden fixed inset-0 z-[1480] bg-slate-950/70 backdrop-blur-xs flex items-center justify-center p-4">
+        <div role="dialog" aria-modal="true" aria-labelledby="orLineShareModalTitle" class="bg-white rounded-2xl max-w-lg w-full shadow-2xl border border-slate-200 overflow-hidden">
+          <div class="bg-[#06C755] text-white px-5 py-3.5 flex items-center justify-between">
+            <h3 id="orLineShareModalTitle" class="font-bold text-sm">💬 แชร์ลิงก์เข้า LINE เพื่อให้เซ็นลายเซ็นอิเล็กทรอนิกส์</h3>
+            <button type="button" id="orCloseLineShareModalBtn" aria-label="ปิดหน้าต่างแชร์ลิงก์ LINE" class="text-white/90 hover:text-white text-xl font-bold leading-none">&times;</button>
+          </div>
+          <div class="p-4 space-y-3 text-xs">
+            <p class="text-slate-600 leading-relaxed">ระบบบันทึกใบวิทยุขอดับไฟฟ้าขึ้นคลาวด์และสร้างลิงก์เฉพาะสำหรับเซ็นอนุมัติ ผู้รับกดเปิดจาก LINE เพื่อเซ็นชื่อบนมือถือได้ทันที</p>
+            <div>
+              <label for="orLineShareSlotSelect" class="block font-bold text-slate-800 mb-1">เลือกจุดที่ต้องการให้ผู้รับเซ็น</label>
+              <select id="orLineShareSlotSelect" class="w-full px-3 py-2 rounded-lg border border-slate-300 bg-white text-sm font-semibold outline-none">
+                <option value="manager">จุดที่ 1: ช่องลงนาม ผจก.กฟส. (เหนือชื่อผู้ส่ง)</option>
+                <option value="footer">จุดที่ 2: จุดเล็กต่อท้าย "จฟ.7 - ร.29" (แค่เซ็น ไม่มีชื่อกำกับ)</option>
+                <option value="both">ให้เลือกเซ็นได้ทั้ง 2 จุด</option>
+              </select>
+            </div>
+            <div>
+              <label for="orLineShareUrlInput" class="block font-bold text-slate-800 mb-1">ลิงก์สำหรับส่งให้ผู้ลงนาม</label>
+              <input id="orLineShareUrlInput" type="text" readonly class="w-full px-3 py-2 rounded-lg border border-slate-300 bg-slate-50 text-xs font-mono text-slate-700 outline-none">
+            </div>
+            <div class="flex flex-wrap items-center justify-end gap-2 pt-2 border-t border-slate-100">
+              <button type="button" id="orCopyLineShareUrlBtn" class="px-3.5 py-2 rounded-lg bg-slate-800 hover:bg-slate-900 text-white font-bold">
+                📋 คัดลอกลิงก์
+              </button>
+              <a id="orLineDirectShareAnchor" href="https://line.me/R/share" target="_blank" rel="noopener noreferrer" class="px-4 py-2 rounded-lg bg-[#06C755] hover:bg-[#05b04b] text-white font-bold shadow-sm inline-flex items-center gap-1.5 no-underline">
+                💬 ส่งเข้าแอป LINE
+              </a>
+            </div>
+          </div>
+        </div>
+      </div>
+
+      <!-- MODAL 9: SCADA DIAGRAM OUTAGE LINE & CALLOUT ANNOTATION STUDIO -->
+      <div id="orDiagramAnnotateModal" class="hidden fixed inset-0 z-[1485] bg-slate-950/75 backdrop-blur-xs flex items-center justify-center p-2 sm:p-4">
+        <div role="dialog" aria-modal="true" aria-labelledby="orDiagramAnnotateTitle" class="bg-white rounded-2xl max-w-5xl w-full max-h-[92vh] shadow-2xl border border-slate-200 flex flex-col overflow-hidden">
+          <div class="bg-[#742882] text-white px-4 sm:px-5 py-3 flex items-center justify-between shrink-0">
+            <div>
+              <h3 id="orDiagramAnnotateTitle" class="font-bold text-sm">✏️ ลากเส้นพื้นที่ดับไฟ &amp; วางกล่องข้อความบนผังสกาด้าจำลอง (แผ่นที่ 2 A4 แนวนอน)</h3>
+              <p class="text-[11px] text-purple-200">ลากเมาส์หรือนิ้วบนภาพเพื่อเน้นแนวสายไฟดับ ลูกศรชี้จุด หรือกรอบข้อความพื้นที่ปฏิบัติงาน</p>
+            </div>
+            <button type="button" id="orCloseDiagramAnnotateBtn" aria-label="ปิดหน้าต่างวาดเส้นผังสกาด้า" class="text-white/80 hover:text-white text-xl font-bold leading-none">&times;</button>
+          </div>
+
+          <div class="p-2.5 border-b border-slate-200 bg-slate-50 shrink-0 space-y-2 text-xs">
+            <div class="flex flex-wrap items-center justify-between gap-2">
+              <div class="flex flex-wrap items-center gap-1">
+                <button type="button" data-or-ann-tool="line" class="px-2.5 py-1 rounded-lg font-bold bg-[#742882] text-white">📏 เส้นทึบดับไฟ</button>
+                <button type="button" data-or-ann-tool="dashed_line" class="px-2.5 py-1 rounded-lg font-semibold bg-white border border-slate-300 text-slate-700">➖ เส้นประ</button>
+                <button type="button" data-or-ann-tool="freehand" class="px-2.5 py-1 rounded-lg font-semibold bg-white border border-slate-300 text-slate-700">✍️ วาดอิสระ</button>
+                <button type="button" data-or-ann-tool="arrow" class="px-2.5 py-1 rounded-lg font-semibold bg-white border border-slate-300 text-slate-700">↗️ ลูกศรชี้จุด</button>
+                <button type="button" data-or-ann-tool="dashed_box" class="px-2.5 py-1 rounded-lg font-semibold bg-white border border-slate-300 text-slate-700">⬜ กรอบประพื้นที่งาน</button>
+                <button type="button" data-or-ann-tool="callout" class="px-2.5 py-1 rounded-lg font-semibold bg-white border border-slate-300 text-slate-700">🗂️ วางกล่องข้อความ</button>
+              </div>
+              <div class="flex flex-wrap items-center gap-1.5">
+                <button type="button" data-or-ann-color="#000000" aria-label="สีดำ" class="w-6 h-6 rounded-full border-2 border-slate-400" style="background:#000000;"></button>
+                <button type="button" data-or-ann-color="#dc2626" aria-label="สีแดง" class="w-6 h-6 rounded-full border-2 border-white shadow" style="background:#dc2626;"></button>
+                <button type="button" data-or-ann-color="#1d4ed8" aria-label="สีน้ำเงิน" class="w-6 h-6 rounded-full border-2 border-white shadow" style="background:#1d4ed8;"></button>
+                <button type="button" data-or-ann-color="#7c3aed" aria-label="สีม่วง" class="w-6 h-6 rounded-full border-2 border-white shadow" style="background:#7c3aed;"></button>
+                <button type="button" data-or-ann-color="#ea580c" aria-label="สีส้ม" class="w-6 h-6 rounded-full border-2 border-white shadow" style="background:#ea580c;"></button>
+                <select id="orAnnWidthSelect" aria-label="ความหนาเส้น" class="px-2 py-1 rounded border border-slate-300 bg-white font-semibold">
+                  <option value="4">หนา 4px</option>
+                  <option value="7" selected>หนา 7px</option>
+                  <option value="10">หนา 10px</option>
+                  <option value="13">หนา 13px</option>
+                </select>
+                <button type="button" id="orAnnUndoBtn" class="px-2.5 py-1 rounded-lg bg-white hover:bg-slate-100 border border-slate-300 font-bold text-slate-700">↩️ ย้อนกลับ</button>
+                <button type="button" id="orAnnClearAllBtn" class="px-2.5 py-1 rounded-lg bg-rose-50 hover:bg-rose-100 border border-rose-200 font-bold text-rose-700">🗑️ ล้างเส้น</button>
+              </div>
+            </div>
+            <div id="orAnnCalloutInputWrap" class="hidden flex items-center gap-2">
+              <label for="orAnnCalloutTextInput" class="font-bold text-purple-900 shrink-0">ข้อความในกล่อง (แตะบนรูปเพื่อวาง):</label>
+              <input id="orAnnCalloutTextInput" type="text" placeholder="เช่น พื้นที่ปฏิบัติงาน ย้ายเสา 115 kV หน้าโรงเรียนบ่อวิน วันที่ 10 ม.ค. 2570" class="flex-1 px-3 py-1.5 rounded-lg border border-purple-300 bg-white outline-none">
+            </div>
+          </div>
+
+          <div class="p-3 bg-slate-800 flex-1 overflow-auto flex items-center justify-center">
+            <canvas id="orDiagramAnnotateCanvas" width="1067" height="636" data-testid="or-diagram-annotate-canvas" style="width:100%;max-width:960px;aspect-ratio:1067/636;background:#ffffff;border-radius:6px;touch-action:none;cursor:crosshair;box-shadow:0 8px 24px rgba(0,0,0,0.4);"></canvas>
+          </div>
+
+          <div class="px-4 py-2.5 bg-white border-t border-slate-200 flex items-center justify-between shrink-0 text-xs">
+            <span id="orAnnCountLabel" class="text-slate-600 font-semibold">เส้นที่วาดเพิ่มเติม: 0 รายการ</span>
+            <button type="button" id="orSaveDiagramAnnotateBtn" class="px-4 py-2 rounded-lg bg-emerald-600 hover:bg-emerald-700 text-white font-bold shadow-sm">
+              ✅ บันทึกเส้นบนแผ่นที่ 2
+            </button>
+          </div>
+        </div>
+      </div>
+
       <!-- Toast -->
       <div id="orWorkspaceToast" class="fixed bottom-5 right-5 z-[1490] bg-slate-900 text-white px-4 py-2.5 rounded-xl shadow-xl text-xs font-semibold opacity-0 pointer-events-none translate-y-2 transition-all duration-200"></div>
     `;
@@ -3336,22 +5336,27 @@
     if (!doc) return;
     const viewer = doc.getElementById('or-pdf-viewer-canvas');
     const scaleBox = doc.getElementById('or-a4-scale-box');
-    const page = doc.getElementById('or-a4-page');
+    const mount = doc.getElementById('orA4LiveMount');
+    const page1 = doc.getElementById('or-a4-page');
     const zoomLabel = doc.getElementById('orZoomPercentLabel');
-    if (!viewer || !scaleBox || !page) return;
+    if (!viewer || !scaleBox || !mount || !page1) return;
 
+    const hasPage2 = Boolean(state.form?.includeDiagramPage2);
+    const maxDocW = hasPage2 ? 1123 : 794;
     const availW = Math.max(280, (viewer.clientWidth || 830) - 20);
     let scale = 1;
     if (state.zoomMode === 'fit') {
-      scale = availW < 794 ? availW / 794 : 1;
+      scale = availW < maxDocW ? availW / maxDocW : 1;
       state.manualZoom = scale;
     } else {
-      scale = Math.max(0.35, Math.min(1.5, Number(state.manualZoom) || 1));
+      scale = Math.max(0.28, Math.min(1.5, Number(state.manualZoom) || 1));
     }
-    page.style.transform = `scale(${scale})`;
-    const pageHeight = Math.max(1123, page.offsetHeight || 1123);
-    scaleBox.style.width = `${Math.round(794 * scale)}px`;
-    scaleBox.style.height = `${Math.round(pageHeight * scale)}px`;
+    mount.style.width = `${maxDocW}px`;
+    mount.style.transform = `scale(${scale})`;
+    const page1H = Math.max(1123, page1.offsetHeight || 1123);
+    const totalH = hasPage2 ? page1H + 22 + 794 : page1H;
+    scaleBox.style.width = `${Math.round(maxDocW * scale)}px`;
+    scaleBox.style.height = `${Math.round(totalH * scale)}px`;
     if (zoomLabel) zoomLabel.textContent = `${Math.round(scale * 100)}%`;
   }
 
@@ -3360,10 +5365,29 @@
     if (!doc) return;
     const mount = doc.getElementById('orA4LiveMount');
     if (!mount) return;
-    mount.innerHTML = buildOfficialA4SheetHtml(state.form, {
+    const page1Html = buildOfficialA4SheetHtml(state.form, {
       highlight: state.highlightPreview,
+      interactiveSigs: true,
       sheetId: 'or-a4-page'
     });
+    const hasPage2 = Boolean(state.form?.includeDiagramPage2);
+    const page2Html = hasPage2
+      ? buildLandscapeDiagramA4SheetHtml(state.form, { sheetId: 'or-a4-page-2' })
+      : '';
+    mount.innerHTML = page1Html + page2Html;
+
+    const hdrLbl = doc.getElementById('orPreviewHeaderLabel');
+    if (hdrLbl) {
+      hdrLbl.textContent = hasPage2
+        ? 'ตัวอย่างเอกสารจริง A4 (แผ่นที่ 1: ร.29 แนวตั้ง + แผ่นที่ 2: ผังสกาด้า A4 แนวนอน)'
+        : 'ตัวอย่างเอกสารจริง A4 (จฟ.7 - ร.29)';
+    }
+    const expTitle = doc.getElementById('orExportModalTitle');
+    if (expTitle) {
+      expTitle.textContent = hasPage2
+        ? 'เลือกรูปแบบการพิมพ์ / บันทึกไฟล์ PDF (2 หน้า: ร.29 + ผังสกาด้า A4 แนวนอน)'
+        : 'เลือกรูปแบบการพิมพ์ / บันทึกไฟล์ PDF (A4 หน้าเดียว)';
+    }
     const modeBtn = doc.getElementById('orToggleColorModeBtn');
     if (modeBtn) {
       modeBtn.textContent = state.highlightPreview
@@ -3374,6 +5398,12 @@
     if (compactHint) {
       compactHint.classList.toggle('hidden', !((state.form?.feeders?.length || 1) >= 3));
     }
+
+    const clrMgrBtn = doc.getElementById('orBtnClearManagerSig');
+    const clrFootBtn = doc.getElementById('orBtnClearFooterSig');
+    if (clrMgrBtn) clrMgrBtn.classList.toggle('hidden', !state.form?.managerSig);
+    if (clrFootBtn) clrFootBtn.classList.toggle('hidden', !state.form?.footerMiniSig);
+
     updateA4ScaleBox();
   }
 
@@ -3434,9 +5464,12 @@
                 </span>
                 <span class="text-xs font-semibold" style="color:${theme.hex};">สี${theme.name} (เชื่อมตาราง + บริเวณไฟดับ)</span>
               </div>
-              <div class="flex items-center gap-1">
+              <div class="flex flex-wrap items-center gap-1">
+                <button type="button" data-or-f-pickmap="${idx}" class="px-2.5 py-1 rounded-lg bg-sky-700 hover:bg-sky-800 text-white text-[11px] font-bold shadow-xs transition">
+                  🗺️ เลือกบนแผนที่ผัง SCADA
+                </button>
                 <button type="button" data-or-f-pickpin="${idx}" class="px-2.5 py-1 rounded-lg bg-white hover:bg-sky-50 text-sky-800 border border-sky-300 text-[11px] font-bold transition">
-                  📍 เลือกหมุด SCADA
+                  📍 รายชื่อหมุด
                 </button>
                 ${
                   idx > 0
@@ -3689,18 +5722,22 @@
   }
 
   // ================= Record Save / Load / Delete =================
-  function saveCurrentFormRecord() {
+  function saveCurrentFormRecord(opts) {
+    const options = opts && typeof opts === 'object' ? opts : {};
     if (isViewerReadOnly()) {
-      showToast('🔒 บัญชีผู้ชม (Viewer) ไม่สามารถบันทึกหรือแก้ไขข้อมูลได้');
+      if (!options.silent) showToast('🔒 บัญชีผู้ชม (Viewer) ไม่สามารถบันทึกหรือแก้ไขข้อมูลได้');
       return null;
     }
     const branch = getActiveBranch();
+    if (state.form && !state.form.signToken) {
+      state.form.signToken = generateRandomSignToken();
+    }
     const cleanForm = normalizeFormPayload(state.form, branch);
     const hasAnyFeeder = cleanForm.feeders.some(
       (f) => String(f.feederName || '').trim() || String(f.fromTo || '').trim()
     );
-    if (!String(cleanForm.substation || '').trim() && !String(cleanForm.workDesc || '').trim() && !hasAnyFeeder) {
-      showToast('⚠️ กรุณาระบุสถานีไฟฟ้า ลักษณะงาน หรือฟีดเดอร์อย่างน้อย 1 ช่องก่อนบันทึก');
+    if (!options.allowDraftForShare && !String(cleanForm.substation || '').trim() && !String(cleanForm.workDesc || '').trim() && !hasAnyFeeder) {
+      if (!options.silent) showToast('⚠️ กรุณาระบุสถานีไฟฟ้า ลักษณะงาน หรือฟีดเดอร์อย่างน้อย 1 ช่องก่อนบันทึก');
       return null;
     }
 
@@ -3714,6 +5751,10 @@
     if (!recId || existingIdx < 0) {
       recId = uid();
       state.currentRecordId = recId;
+    }
+
+    if (cleanForm.diagramBgImage) {
+      saveDiagramBgImageToLocalCache(recId, cleanForm.diagramBgImage);
     }
 
     const prev = existingIdx >= 0 ? all[existingIdx] : null;
@@ -3742,7 +5783,9 @@
     renderSavedCountBadgesInWorkspace();
     syncFormInputsFromState();
     pushBranchOutageRadioShardToCloud(branch).catch(() => {});
-    showToast(`💾 บันทึกใบวิทยุขอดับไฟฟ้า (${branch}) เรียบร้อยแล้ว`);
+    if (!options.silent) {
+      showToast(`💾 บันทึกใบวิทยุขอดับไฟฟ้า (${branch}) เรียบร้อยแล้ว`);
+    }
     return savedRec;
   }
 
@@ -3754,9 +5797,16 @@
     }
     state.currentRecordId = asCopy ? '' : rec.id;
     state.form = normalizeFormPayload(JSON.parse(JSON.stringify(rec.data)), rec.ownerGroup);
+    if (!state.form.diagramBgImage) {
+      const cachedImg = readDiagramBgImageFromLocalCache(rec.id);
+      if (cachedImg) state.form.diagramBgImage = cachedImg;
+    }
     if (asCopy) {
       state.form.docDateText = formatThaiDateShortText(new Date());
       state.form.docNumber = '';
+      state.form.signToken = generateRandomSignToken();
+      state.form.managerSig = '';
+      state.form.footerMiniSig = '';
     }
     switchWorkspaceTab('form');
     syncFormInputsFromState();
@@ -3784,6 +5834,7 @@
       };
     });
     writeAllSavedRecordsRaw(all);
+    saveDiagramBgImageToLocalCache(targetId, '');
     if (state.currentRecordId === targetId) {
       state.currentRecordId = '';
       syncFormInputsFromState();
@@ -3797,7 +5848,7 @@
     return true;
   }
 
-  // ================= Modals: Export PDF, PM Picker, SCADA Pin Picker, Branch Defaults, Protected SAMerror =================
+  // ================= Modals: Export PDF, PM Picker, SCADA Map & Pin Picker =================
   function openExportPdfModal() {
     root.document?.getElementById?.('orExportPdfModal')?.classList.remove('hidden');
   }
@@ -3891,7 +5942,41 @@
     return true;
   }
 
-  function openScadaPinPickerForFeeder(feederIdx) {
+  function updateScadaPickerActiveChainBanner() {
+    const doc = root.document;
+    const el = doc?.getElementById?.('orScadaActiveChainPreview');
+    if (!el || !state.form) return;
+    const feeder = state.form.feeders.find((f) => f.id === state.scadaPinPickerFeederId);
+    el.textContent = feeder ? (formatOutageAreaLine(feeder) || feeder.fromTo || '-') : '-';
+  }
+
+  function switchScadaPinPickerTab(tabMode) {
+    state.scadaPinPickerTab = tabMode === 'list' ? 'list' : 'map';
+    const doc = root.document;
+    if (!doc) return;
+    const isMap = state.scadaPinPickerTab === 'map';
+    doc.getElementById('orScadaMapTabPanel')?.classList.toggle('hidden', !isMap);
+    doc.getElementById('orScadaListTabPanel')?.classList.toggle('hidden', isMap);
+    const mapBtn = doc.getElementById('orScadaTabMapBtn');
+    const listBtn = doc.getElementById('orScadaTabListBtn');
+    if (mapBtn) {
+      mapBtn.className = isMap
+        ? 'px-3 py-1 rounded-md font-bold bg-sky-700 text-white transition'
+        : 'px-3 py-1 rounded-md font-semibold text-slate-700 hover:bg-slate-100 transition';
+    }
+    if (listBtn) {
+      listBtn.className = !isMap
+        ? 'px-3 py-1 rounded-md font-bold bg-sky-700 text-white transition'
+        : 'px-3 py-1 rounded-md font-semibold text-slate-700 hover:bg-slate-100 transition';
+    }
+    if (isMap) {
+      renderScadaPinPickerLeafletMap();
+    } else {
+      renderScadaPinPickerList();
+    }
+  }
+
+  function openScadaPinPickerForFeeder(feederIdx, preferredTab) {
     const doc = root.document;
     const modal = doc?.getElementById?.('orScadaPinPickerModal');
     const feeder = state.form?.feeders?.[feederIdx];
@@ -3900,32 +5985,403 @@
     state.scadaPinPickerQuery = '';
     const inp = doc.getElementById('orScadaPinSearchInput');
     if (inp) inp.value = '';
-    renderScadaPinPickerList();
+    const sub = doc.getElementById('orScadaPinPickerSubtitle');
+    if (sub) {
+      sub.textContent = `กำลังเลือกหมุดเข้า ลำดับที่ ${feederIdx + 1} (${getActiveBranch()}) — แตะหมุดบนแผนที่ผังวงจร SCADA เพื่อต่อท้าย "ถึง ..."`;
+    }
     modal.classList.remove('hidden');
+    updateScadaPickerActiveChainBanner();
+    switchScadaPinPickerTab(preferredTab || 'map');
   }
 
   function closeScadaPinPickerModal() {
     root.document?.getElementById?.('orScadaPinPickerModal')?.classList.add('hidden');
   }
 
+  function appendPinFromScadaMapToFeeder(feederIdxOrId, pinOrToken, pinIdOpt) {
+    if (!state.form || !Array.isArray(state.form.feeders)) return false;
+    const feeder =
+      typeof feederIdxOrId === 'number'
+        ? state.form.feeders[feederIdxOrId]
+        : state.form.feeders.find((f) => f.id === feederIdxOrId);
+    if (!feeder) return false;
+
+    let cleanTok = '';
+    let resolvedPin = null;
+    const pins = readBranchScadaPinsList();
+    if (pinOrToken && typeof pinOrToken === 'object') {
+      resolvedPin = pinOrToken;
+      cleanTok = String(pinOrToken.code || pinOrToken.name || '').trim();
+    } else {
+      cleanTok = String(pinOrToken || '').trim();
+      resolvedPin = pins.find((p) => (pinIdOpt && p.id === pinIdOpt) || p.code === cleanTok) || null;
+    }
+    if (!cleanTok) return false;
+
+    const cur = String(feeder.fromTo || '').trim();
+    const curTokens = cur
+      .split(/\s*ถึง\s*/)
+      .map((s) => s.trim())
+      .filter(Boolean);
+    if (curTokens[curTokens.length - 1] !== cleanTok) {
+      feeder.fromTo = cur ? `${cur} ถึง ${cleanTok}` : cleanTok;
+    }
+
+    const effPinId = resolvedPin?.id || pinIdOpt || '';
+    if (effPinId) {
+      if (!Array.isArray(feeder.pinIds)) feeder.pinIds = [];
+      if (!feeder.pinIds.includes(effPinId)) feeder.pinIds.push(effPinId);
+    }
+
+    if (resolvedPin) {
+      if (!String(feeder.feederName || '').trim() && resolvedPin.circuit) {
+        feeder.feederName = resolvedPin.circuit;
+      }
+      const rawVolt = String(resolvedPin.voltage || resolvedPin.voltageLevel || '').trim();
+      if (!String(feeder.voltagePrefix || '').trim() && rawVolt) {
+        feeder.voltagePrefix = /115/i.test(rawVolt) ? '115kV' : '22kV';
+      }
+    }
+
+    syncFormInputsFromState();
+    updateScadaPickerActiveChainBanner();
+    refreshScadaPickerHighlightChainLayer();
+    showToast(`📍 เพิ่มหมุด "${cleanTok}" เข้าแนวขอดับไฟแล้ว`);
+    return true;
+  }
+
   function appendTokenToActivePickerFeeder(tokenText, pinIdOpt) {
-    const cleanTok = String(tokenText || '').trim();
-    if (!cleanTok || !state.form) return;
+    return appendPinFromScadaMapToFeeder(state.scadaPinPickerFeederId, tokenText, pinIdOpt);
+  }
+
+  function undoLastTokenOnActivePickerFeeder() {
+    if (!state.form) return;
     const feeder = state.form.feeders.find((f) => f.id === state.scadaPinPickerFeederId);
     if (!feeder) return;
-    const cur = String(feeder.fromTo || '').trim();
-    feeder.fromTo = cur ? `${cur} ถึง ${cleanTok}` : cleanTok;
-    if (pinIdOpt) {
-      if (!Array.isArray(feeder.pinIds)) feeder.pinIds = [];
-      if (!feeder.pinIds.includes(pinIdOpt)) feeder.pinIds.push(pinIdOpt);
-    }
-    if (!feeder.feederName) {
-      const pins = readBranchScadaPinsList();
-      const matched = pins.find((p) => p.id === pinIdOpt || p.code === cleanTok);
-      if (matched?.circuit) feeder.feederName = matched.circuit;
+    const tokens = String(feeder.fromTo || '')
+      .split(/\s*ถึง\s*/)
+      .map((s) => s.trim())
+      .filter(Boolean);
+    if (!tokens.length) return;
+    tokens.pop();
+    feeder.fromTo = tokens.join(' ถึง ');
+    if (Array.isArray(feeder.pinIds) && feeder.pinIds.length > 0) {
+      feeder.pinIds.pop();
     }
     syncFormInputsFromState();
-    showToast(`➕ เพิ่ม "${cleanTok}" เข้าแนวขอดับไฟแล้ว`);
+    updateScadaPickerActiveChainBanner();
+    refreshScadaPickerHighlightChainLayer();
+  }
+
+  function renderOfflineSvgScadaPickerMap(container, hint) {
+    if (!container) return;
+    const branch = getActiveBranch();
+    const pins = readBranchScadaPinsList(branch).filter(
+      (p) => Number.isFinite(p.lat) && Number.isFinite(p.lon)
+    );
+    container.dataset.orOfflineSvgMap = '1';
+    if (!pins.length) {
+      container.innerHTML = `<div class="w-full h-full flex items-center justify-center text-slate-300 text-xs font-semibold p-4 text-center">ยังไม่มีหมุดพิกัดผังวงจร SCADA ในสาขา ${escapeHtml(branch)}</div>`;
+      if (hint) {
+        hint.textContent = `ℹ️ ยังไม่มีหมุดพิกัดผังวงจร SCADA ในสาขา ${branch} (สามารถพิมพ์รหัสอุปกรณ์เอง หรือใช้แท็บรายชื่อหมุดได้)`;
+      }
+      return;
+    }
+
+    const W = 760;
+    const H = 390;
+    const PAD_X = 70;
+    const PAD_Y = 52;
+    let minLat = Infinity;
+    let maxLat = -Infinity;
+    let minLon = Infinity;
+    let maxLon = -Infinity;
+    pins.forEach((p) => {
+      if (p.lat < minLat) minLat = p.lat;
+      if (p.lat > maxLat) maxLat = p.lat;
+      if (p.lon < minLon) minLon = p.lon;
+      if (p.lon > maxLon) maxLon = p.lon;
+    });
+    const latSpan = Math.max(0.004, maxLat - minLat);
+    const lonSpan = Math.max(0.004, maxLon - minLon);
+    const proj = (lat, lon) => [
+      Math.round((PAD_X + ((lon - minLon) / lonSpan) * (W - PAD_X * 2)) * 10) / 10,
+      Math.round((H - PAD_Y - ((lat - minLat) / latSpan) * (H - PAD_Y * 2)) * 10) / 10
+    ];
+
+    const byId = new Map(pins.map((p) => [p.id, p]));
+    const feeder = state.form?.feeders?.find((f) => f.id === state.scadaPinPickerFeederId);
+    const preferredCircuit = String(feeder?.feederName || '').trim().toLowerCase();
+    const matched = feeder ? matchScadaPinsForFeederOr(pins, feeder) : [];
+    const matchedIds = new Set(matched.map((p) => p.id));
+    const corridorCoords = feeder ? traceScadaCorridorBetweenPinsOr(pins, matched, feeder.feederName) : [];
+
+    const edgeSvg = [];
+    pins.forEach((p) => {
+      if (Array.isArray(p.scadaLines)) {
+        p.scadaLines.forEach((edge) => {
+          const dst = byId.get(edge.to);
+          if (!dst) return;
+          const pts = [[p.lat, p.lon], ...(edge.w || []), [dst.lat, dst.lon]].map(([la, lo]) => proj(la, lo).join(','));
+          const is115 = p.voltage === '115kV' || dst.voltage === '115kV';
+          const col = edge.col || (is115 ? '#fbbf24' : '#38bdf8');
+          const dash = edge.off || p.switchState === 'O' ? ' stroke-dasharray="6 5"' : '';
+          edgeSvg.push(`<polyline points="${pts.join(' ')}" fill="none" stroke="${escapeHtml(col)}" stroke-width="${is115 ? '3.4' : '2.4'}" stroke-opacity="0.82"${dash} />`);
+        });
+      }
+      if (Array.isArray(p.rawPolylines)) {
+        p.rawPolylines.forEach((poly) => {
+          const pts = poly.map(([la, lo]) => proj(la, lo).join(','));
+          const is115 = p.voltage === '115kV';
+          edgeSvg.push(`<polyline points="${pts.join(' ')}" fill="none" stroke="${is115 ? '#fbbf24' : '#38bdf8'}" stroke-width="${is115 ? '3.2' : '2.2'}" stroke-opacity="0.78" />`);
+        });
+      }
+    });
+
+    let corridorSvg = '';
+    if (corridorCoords.length >= 2) {
+      const cPts = corridorCoords.map(([la, lo]) => proj(la, lo).join(',')).join(' ');
+      corridorSvg = `<polyline points="${cPts}" fill="none" stroke="#ef4444" stroke-width="6.5" stroke-linecap="round" stroke-linejoin="round" stroke-opacity="0.94" />`;
+    }
+
+    const nodeSvg = pins.map((p, idx) => {
+      const [cx, cy] = proj(p.lat, p.lon);
+      const is115 = p.voltage === '115kV';
+      const isSel = matchedIds.has(p.id);
+      const isPref = preferredCircuit && String(p.circuit || '').toLowerCase() === preferredCircuit;
+      const r = isSel ? 9.5 : (isPref ? 8 : 6.8);
+      const stroke = isSel ? '#fef08a' : (is115 ? '#fbbf24' : '#38bdf8');
+      const fill = isSel ? '#dc2626' : (p.switchState === 'O' ? '#0f172a' : (is115 ? '#f59e0b' : '#0284c7'));
+      const labelY = idx % 2 === 0 ? cy - 13 : cy + 20;
+      return `
+        <g role="button" tabindex="0" data-or-svg-pin-id="${escapeHtml(p.id)}" aria-label="เลือกหมุด ${escapeHtml(p.code)}" style="cursor:pointer;">
+          <circle cx="${cx}" cy="${cy}" r="16" fill="transparent" />
+          <circle cx="${cx}" cy="${cy}" r="${r}" fill="${fill}" stroke="${stroke}" stroke-width="2.4" />
+          <rect x="${cx - 46}" y="${labelY - 11}" width="92" height="15" rx="4" fill="#0f172a" fill-opacity="0.88" stroke="${stroke}" stroke-width="0.9" />
+          <text x="${cx}" y="${labelY}" text-anchor="middle" fill="${isSel ? '#fef08a' : '#f8fafc'}" font-size="10.5" font-weight="700" font-family="Prompt, Sarabun, sans-serif">${escapeHtml(p.code)}</text>
+        </g>`;
+    });
+
+    container.innerHTML = `
+      <svg viewBox="0 0 ${W} ${H}" class="w-full h-full select-none" style="background:#0b1120;display:block;">
+        <defs>
+          <pattern id="orScadaSvgGrid" width="38" height="38" patternUnits="userSpaceOnUse">
+            <path d="M 38 0 L 0 0 0 38" fill="none" stroke="#1e293b" stroke-width="0.9" />
+          </pattern>
+        </defs>
+        <rect width="${W}" height="${H}" fill="url(#orScadaSvgGrid)" />
+        <text x="14" y="22" fill="#94a3b8" font-size="11" font-weight="700" font-family="Prompt, Sarabun, sans-serif">⚡ ผังวงจร SCADA (${escapeHtml(branch)}) — แตะที่หมุดอุปกรณ์เพื่อเพิ่มเข้าแนวขอดับไฟ</text>
+        ${edgeSvg.join('')}
+        ${corridorSvg}
+        ${nodeSvg.join('')}
+      </svg>
+    `;
+
+    container.querySelectorAll('[data-or-svg-pin-id]').forEach((el) => {
+      const triggerPick = () => {
+        const pid = el.getAttribute('data-or-svg-pin-id');
+        const pinObj = byId.get(pid);
+        if (pinObj) {
+          appendPinFromScadaMapToFeeder(state.scadaPinPickerFeederId, pinObj, pinObj.id);
+        }
+      };
+      el.addEventListener('click', triggerPick);
+      el.addEventListener('keydown', (ev) => {
+        if (ev.key === 'Enter' || ev.key === ' ') {
+          ev.preventDefault();
+          triggerPick();
+        }
+      });
+    });
+
+    if (hint) {
+      hint.textContent = `💡 แสดงผังวงจร SCADA ของ ${branch} จำนวน ${pins.length} จุด — แตะที่หมุดสวิตช์บนผังเพื่อต่อท้ายแนวขอดับไฟได้เลย`;
+    }
+  }
+
+  function refreshScadaPickerHighlightChainLayer() {
+    const doc = root.document;
+    const container = doc?.getElementById?.('orScadaPickerLeafletMap');
+    const L = root.L;
+    if (!L || !scadaPickerMapInstance || !scadaPickerChainLayerGroup) {
+      if (container && container.dataset?.orOfflineSvgMap === '1') {
+        renderOfflineSvgScadaPickerMap(container, doc?.getElementById?.('orScadaMapStatusHint'));
+      }
+      return;
+    }
+    scadaPickerChainLayerGroup.clearLayers();
+    const feeder = state.form?.feeders?.find((f) => f.id === state.scadaPinPickerFeederId);
+    if (!feeder) return;
+    const pins = readBranchScadaPinsList().filter((p) => Number.isFinite(p.lat) && Number.isFinite(p.lon));
+    const matched = matchScadaPinsForFeederOr(pins, feeder);
+    const coords = traceScadaCorridorBetweenPinsOr(pins, matched, feeder.feederName);
+    if (coords.length >= 2) {
+      L.polyline(coords, {
+        color: '#ef4444',
+        weight: 6,
+        opacity: 0.92
+      }).addTo(scadaPickerChainLayerGroup);
+    }
+    matched.forEach((p, idx) => {
+      L.circleMarker([p.lat, p.lon], {
+        radius: 10,
+        color: '#fef08a',
+        weight: 2.5,
+        fillColor: '#dc2626',
+        fillOpacity: 0.95
+      })
+        .bindTooltip(`${idx + 1}. ${p.code}`, { permanent: false, direction: 'top' })
+        .addTo(scadaPickerChainLayerGroup);
+    });
+  }
+
+  async function renderScadaPinPickerLeafletMap() {
+    const doc = root.document;
+    const container = doc?.getElementById?.('orScadaPickerLeafletMap');
+    const hint = doc?.getElementById?.('orScadaMapStatusHint');
+    if (!container) return;
+
+    const L = await ensureLeafletReadyOr();
+    if (!L) {
+      renderOfflineSvgScadaPickerMap(container, hint);
+      return;
+    }
+    delete container.dataset.orOfflineSvgMap;
+
+    if (!scadaPickerMapInstance) {
+      scadaPickerMapInstance = L.map(container, {
+        zoomControl: true,
+        attributionControl: false,
+        fadeAnimation: false,
+        zoomAnimation: false,
+        markerZoomAnimation: false
+      }).setView([13.095, 101.08], 12);
+
+      L.tileLayer('https://mt1.google.com/vt/lyrs=y&x={x}&y={y}&z={z}', {
+        maxZoom: 20
+      }).addTo(scadaPickerMapInstance);
+
+      scadaPickerBaseLayerGroup = L.layerGroup().addTo(scadaPickerMapInstance);
+      scadaPickerChainLayerGroup = L.layerGroup().addTo(scadaPickerMapInstance);
+    }
+
+    safeSetTimeout(() => {
+      try { scadaPickerMapInstance.invalidateSize(); } catch (_e) {}
+    }, 80);
+
+    scadaPickerBaseLayerGroup.clearLayers();
+    scadaPickerChainLayerGroup.clearLayers();
+
+    const branch = getActiveBranch();
+    const pins = readBranchScadaPinsList(branch).filter(
+      (p) => Number.isFinite(p.lat) && Number.isFinite(p.lon)
+    );
+
+    if (!pins.length) {
+      if (hint) {
+        hint.textContent = `ℹ️ ยังไม่มีหมุดพิกัดผังวงจร SCADA ในสาขา ${branch} (สามารถพิมพ์รหัสอุปกรณ์เอง หรือเพิ่มหมุดในหน้าผังวงจร SCADA ได้)`;
+      }
+      return;
+    }
+
+    const byId = new Map(pins.map((p) => [p.id, p]));
+    // Render SCADA circuit lines
+    pins.forEach((p) => {
+      if (Array.isArray(p.scadaLines)) {
+        p.scadaLines.forEach((edge) => {
+          const dst = byId.get(edge.to);
+          if (!dst) return;
+          const pts = [[p.lat, p.lon], ...(edge.w || []), [dst.lat, dst.lon]];
+          const is115 = p.voltage === '115kV' || dst.voltage === '115kV';
+          L.polyline(pts, {
+            color: edge.col || (is115 ? '#fbbf24' : '#38bdf8'),
+            weight: is115 ? 3.5 : 2.4,
+            opacity: 0.85,
+            dashArray: edge.off || p.switchState === 'O' ? '6, 6' : null
+          }).addTo(scadaPickerBaseLayerGroup);
+        });
+      }
+      if (Array.isArray(p.rawPolylines)) {
+        p.rawPolylines.forEach((poly) => {
+          const is115 = p.voltage === '115kV';
+          L.polyline(poly, {
+            color: is115 ? '#fbbf24' : '#38bdf8',
+            weight: is115 ? 3.2 : 2.2,
+            opacity: 0.82
+          }).addTo(scadaPickerBaseLayerGroup);
+        });
+      }
+    });
+
+    const feeder = state.form?.feeders?.find((f) => f.id === state.scadaPinPickerFeederId);
+    const preferredCircuit = String(feeder?.feederName || '').trim().toLowerCase();
+    const boundsPts = [];
+    const preferredPts = [];
+
+    pins.forEach((p) => {
+      const is115 = p.voltage === '115kV';
+      const isPref = preferredCircuit && String(p.circuit || '').toLowerCase() === preferredCircuit;
+      boundsPts.push([p.lat, p.lon]);
+      if (isPref) preferredPts.push([p.lat, p.lon]);
+
+      const marker = L.circleMarker([p.lat, p.lon], {
+        radius: isPref ? 8.5 : 7,
+        color: is115 ? '#fbbf24' : '#38bdf8',
+        weight: 2.2,
+        fillColor: p.switchState === 'O' ? '#0f172a' : (is115 ? '#f59e0b' : '#0284c7'),
+        fillOpacity: 0.95
+      });
+
+      marker.bindTooltip(
+        `<button type="button" data-or-map-pin-id="${escapeHtml(p.id)}" aria-label="เลือกหมุด ${escapeHtml(p.code)}" style="all:unset;cursor:pointer;display:inline-block;">${escapeHtml(p.code)}${p.circuit ? ` (${escapeHtml(p.circuit)})` : ''}</button>`,
+        {
+          permanent: pins.length <= 40 || isPref,
+          interactive: true,
+          direction: 'top',
+          offset: [0, -6],
+          className: is115 ? 'or-scada-pin-tip or-scada-pin-tip-115' : 'or-scada-pin-tip'
+        }
+      );
+
+      marker.on('click', () => {
+        appendPinFromScadaMapToFeeder(state.scadaPinPickerFeederId, p, p.id);
+      });
+
+      marker.addTo(scadaPickerBaseLayerGroup);
+    });
+
+    if (!container._orTooltipDelegationBound) {
+      container._orTooltipDelegationBound = true;
+      container.addEventListener('click', (ev) => {
+        const btn = ev.target?.closest?.('[data-or-map-pin-id]');
+        if (!btn) return;
+        ev.preventDefault();
+        ev.stopPropagation();
+        const pid = btn.getAttribute('data-or-map-pin-id');
+        const pinObj = readBranchScadaPinsList(getActiveBranch()).find((x) => x.id === pid);
+        if (pinObj) {
+          appendPinFromScadaMapToFeeder(state.scadaPinPickerFeederId, pinObj, pinObj.id);
+        }
+      });
+    }
+
+    refreshScadaPickerHighlightChainLayer();
+
+    const fitPts = preferredPts.length >= 2 ? preferredPts : boundsPts;
+    if (fitPts.length >= 2) {
+      safeSetTimeout(() => {
+        try {
+          scadaPickerMapInstance.invalidateSize();
+          scadaPickerMapInstance.fitBounds(fitPts, { padding: [56, 56], maxZoom: 15 });
+        } catch (_e) {}
+      }, 110);
+    } else if (fitPts.length === 1) {
+      scadaPickerMapInstance.setView(fitPts[0], 14);
+    }
+
+    if (hint) {
+      hint.textContent = `💡 แสดงหมุดผังวงจร SCADA ของ ${branch} จำนวน ${pins.length} จุด — แตะที่หมุดหรือป้ายชื่อสวิตช์บนแผนที่เพื่อต่อท้ายแนวขอดับไฟได้เลย`;
+    }
   }
 
   function renderScadaPinPickerList() {
@@ -3963,13 +6419,63 @@
         <button type="button" data-or-pick-pin-code="${escapeHtml(p.code)}" data-or-pick-pin-id="${escapeHtml(p.id)}" class="w-full px-3 py-2 rounded-lg border border-slate-200 hover:border-sky-400 hover:bg-sky-50 flex items-center justify-between gap-2 text-left transition">
           <div class="min-w-0">
             <div class="text-xs font-bold text-slate-900 truncate">${escapeHtml(p.code)}</div>
-            <div class="text-[11px] text-slate-500 truncate">${escapeHtml(p.name)}${p.circuit ? ` · วงจร ${escapeHtml(p.circuit)}` : ''}</div>
+            <div class="text-[11px] text-slate-500 truncate">${escapeHtml(p.name)}${p.circuit ? ` · วงจร ${escapeHtml(p.circuit)}` : ''}${p.voltage ? ` · ${escapeHtml(p.voltage)}` : ''}</div>
           </div>
           <span class="text-[11px] font-bold text-sky-700 shrink-0">+ ต่อท้าย "ถึง"</span>
         </button>
       `
       )
       .join('');
+  }
+
+  function captureOrGenerateScadaDiagramIntoPage2(boundsOpt, openAnnotateAfter) {
+    if (!state.form) return false;
+    state.form.includeDiagramPage2 = true;
+    const dataUrl = generateScadaOutageDiagramDataUrl(state.form, {
+      branch: getActiveBranch(),
+      style: state.form.diagramStyle || 'official_white',
+      bounds: boundsOpt || null
+    });
+    if (dataUrl) {
+      state.form.diagramBgImage = dataUrl;
+      if (state.currentRecordId) {
+        saveDiagramBgImageToLocalCache(state.currentRecordId, dataUrl);
+      }
+    }
+    syncFormInputsFromState();
+    showToast('📸 ดึงรูปจุดไฟดับเข้าแผ่นที่ 2 (A4 แนวนอน) เรียบร้อยแล้ว');
+    if (openAnnotateAfter) {
+      openDiagramAnnotateModal();
+    }
+    return true;
+  }
+
+  function captureLiveScadaWindowIntoPage2(scadaWin) {
+    let bounds = null;
+    try {
+      const lMap = scadaWin?.__labeledLeafletMap;
+      if (lMap && typeof lMap.getBounds === 'function') {
+        const b = lMap.getBounds();
+        bounds = {
+          south: b.getSouth(),
+          north: b.getNorth(),
+          west: b.getWest(),
+          east: b.getEast()
+        };
+      }
+    } catch (_e) {}
+
+    try {
+      if (typeof root.closePmScadaReturnAndRestore === 'function') {
+        root.closePmScadaReturnAndRestore();
+      }
+    } catch (_e) {}
+
+    const ov = root.document?.getElementById?.('peaOutageRadioOverlay');
+    if (ov && state.isOpen && !isHostLoginBlocking()) {
+      ov.classList.remove('hidden');
+    }
+    captureOrGenerateScadaDiagramIntoPage2(bounds, true);
   }
 
   async function launchScadaSimulationFromCurrentForm() {
@@ -4019,6 +6525,10 @@
       equipGroups22kV,
       equipGroups115kV,
       returnButtonLabel: '↩️ กลับหน้าวิทยุขอดับไฟฟ้า',
+      extraActionLabel: '📸 จับภาพผังนี้เข้าแผ่นที่ 2 (A4 แนวนอน)',
+      onExtraActionCallback: (scadaWin) => {
+        captureLiveScadaWindowIntoPage2(scadaWin);
+      },
       onReturnCallback: () => {
         const ov = root.document?.getElementById?.('peaOutageRadioOverlay');
         if (ov && state.isOpen && !isHostLoginBlocking()) {
@@ -4028,6 +6538,521 @@
       }
     });
     return true;
+  }
+
+  // ================= Electronic Signature Pad (ผจก.กฟส. & จุดเล็กท้าย จฟ.7 - ร.29) =================
+  let sigPadDrawing = false;
+  let sigPadHasInk = false;
+  let sigPadBound = false;
+
+  function ensureSignaturePadEventsBound() {
+    if (sigPadBound) return;
+    const doc = root.document;
+    const canvas = doc?.getElementById?.('orSigPadCanvas');
+    if (!canvas) return;
+    sigPadBound = true;
+
+    const getPt = (ev) => {
+      const rect = canvas.getBoundingClientRect();
+      const clientX = ev.touches?.[0]?.clientX ?? ev.clientX ?? 0;
+      const clientY = ev.touches?.[0]?.clientY ?? ev.clientY ?? 0;
+      return [
+        ((clientX - rect.left) / Math.max(1, rect.width)) * canvas.width,
+        ((clientY - rect.top) / Math.max(1, rect.height)) * canvas.height
+      ];
+    };
+
+    const startDraw = (ev) => {
+      ev.preventDefault();
+      const ctx = canvas.getContext('2d');
+      if (!ctx) return;
+      sigPadDrawing = true;
+      sigPadHasInk = true;
+      const [x, y] = getPt(ev);
+      ctx.strokeStyle = state.sigPenColor || '#1e3a8a';
+      ctx.lineWidth = state.activeSignatureSlot === 'footer' ? 2.6 : 2.9;
+      ctx.lineCap = 'round';
+      ctx.lineJoin = 'round';
+      ctx.beginPath();
+      ctx.moveTo(x, y);
+      ctx.lineTo(x + 0.1, y + 0.1);
+      ctx.stroke();
+    };
+
+    const moveDraw = (ev) => {
+      if (!sigPadDrawing) return;
+      ev.preventDefault();
+      const ctx = canvas.getContext('2d');
+      if (!ctx) return;
+      const [x, y] = getPt(ev);
+      ctx.lineTo(x, y);
+      ctx.stroke();
+    };
+
+    const endDraw = () => {
+      sigPadDrawing = false;
+    };
+
+    canvas.addEventListener('mousedown', startDraw);
+    canvas.addEventListener('mousemove', moveDraw);
+    root.addEventListener?.('mouseup', endDraw);
+    canvas.addEventListener('touchstart', startDraw, { passive: false });
+    canvas.addEventListener('touchmove', moveDraw, { passive: false });
+    canvas.addEventListener('touchend', endDraw);
+  }
+
+  function clearSigPadCanvas() {
+    const canvas = root.document?.getElementById?.('orSigPadCanvas');
+    const ctx = canvas?.getContext?.('2d');
+    if (!canvas || !ctx) return;
+    ctx.clearRect(0, 0, canvas.width, canvas.height);
+    sigPadHasInk = false;
+  }
+
+  async function openSignaturePadModal(slotKey) {
+    if (isViewerReadOnly()) {
+      showToast('🔒 บัญชีผู้ชม (Viewer) ไม่สามารถลงลายเซ็นได้');
+      return;
+    }
+    const doc = root.document;
+    const modal = doc?.getElementById?.('orSignaturePadModal');
+    if (!modal || !state.form) return;
+    state.activeSignatureSlot = slotKey === 'footer' ? 'footer' : 'manager';
+    ensureSignaturePadEventsBound();
+    clearSigPadCanvas();
+
+    const titleEl = doc.getElementById('orSigPadModalTitle');
+    const hintEl = doc.getElementById('orSigPadSlotHint');
+    if (state.activeSignatureSlot === 'footer') {
+      if (titleEl) titleEl.textContent = '✍️ เซ็นกำกับจุดเล็กต่อท้าย "จฟ.7 - ร.29"';
+      if (hintEl) hintEl.textContent = 'จุดนี้จะแสดงเฉพาะรูปลายเซ็นขนาดเล็กต่อท้ายคำว่า "จฟ.7 - ร.29" เท่านั้น (ไม่มีชื่อกำกับ ไม่มีวงเล็บ)';
+    } else {
+      const signer = state.form.signerName || state.form.senderName || 'ผู้ส่ง';
+      const pos = state.form.signerPos || state.form.senderPos || 'ผจก.กฟส.';
+      if (titleEl) titleEl.textContent = `✍️ ลงลายเซ็นอิเล็กทรอนิกส์ (${pos})`;
+      if (hintEl) hintEl.textContent = `ลายเซ็นจะแสดงเหนือชื่อ (${signer}) ตำแหน่ง ${pos}`;
+    }
+
+    const existingUrl = state.activeSignatureSlot === 'footer' ? state.form.footerMiniSig : state.form.managerSig;
+    if (existingUrl) {
+      const img = await loadImageForCanvasOr(existingUrl, 1200);
+      const canvas = doc.getElementById('orSigPadCanvas');
+      const ctx = canvas?.getContext?.('2d');
+      if (img && canvas && ctx) {
+        const ratio = Math.min((canvas.width - 24) / (img.naturalWidth || 200), (canvas.height - 20) / (img.naturalHeight || 80));
+        const dw = Math.round((img.naturalWidth || 200) * ratio);
+        const dh = Math.round((img.naturalHeight || 80) * ratio);
+        ctx.drawImage(img, Math.round((canvas.width - dw) / 2), Math.round((canvas.height - dh) / 2), dw, dh);
+        sigPadHasInk = true;
+      }
+    }
+
+    modal.classList.remove('hidden');
+  }
+
+  function closeSignaturePadModal() {
+    root.document?.getElementById?.('orSignaturePadModal')?.classList.add('hidden');
+  }
+
+  function exportTrimmedSignaturePngDataUrl(sourceCanvas, maxWidthPx, maxHeightPx) {
+    if (!sourceCanvas) return '';
+    const ctx = sourceCanvas.getContext('2d');
+    if (!ctx) return '';
+    const w = sourceCanvas.width;
+    const h = sourceCanvas.height;
+    const imgData = ctx.getImageData(0, 0, w, h).data;
+    let minX = w, minY = h, maxX = -1, maxY = -1;
+    for (let y = 0; y < h; y++) {
+      for (let x = 0; x < w; x++) {
+        const alpha = imgData[(y * w + x) * 4 + 3];
+        if (alpha > 14) {
+          if (x < minX) minX = x;
+          if (x > maxX) maxX = x;
+          if (y < minY) minY = y;
+          if (y > maxY) maxY = y;
+        }
+      }
+    }
+    if (maxX < minX || maxY < minY) return '';
+    const pad = 6;
+    const sx = Math.max(0, minX - pad);
+    const sy = Math.max(0, minY - pad);
+    const sw = Math.min(w - sx, maxX - minX + 1 + pad * 2);
+    const sh = Math.min(h - sy, maxY - minY + 1 + pad * 2);
+
+    const maxW = maxWidthPx || 320;
+    const maxH = maxHeightPx || 110;
+    const ratio = Math.min(1, maxW / sw, maxH / sh);
+    const out = root.document.createElement('canvas');
+    out.width = Math.max(16, Math.round(sw * ratio));
+    out.height = Math.max(12, Math.round(sh * ratio));
+    out.getContext('2d').drawImage(sourceCanvas, sx, sy, sw, sh, 0, 0, out.width, out.height);
+    return out.toDataURL('image/png');
+  }
+
+  function confirmSignaturePadSelection() {
+    if (!state.form) return;
+    const canvas = root.document?.getElementById?.('orSigPadCanvas');
+    const trimmed = sigPadHasInk
+      ? exportTrimmedSignaturePngDataUrl(
+          canvas,
+          state.activeSignatureSlot === 'footer' ? 220 : 340,
+          state.activeSignatureSlot === 'footer' ? 76 : 115
+        )
+      : '';
+
+    if (state.activeSignatureSlot === 'footer') {
+      state.form.footerMiniSig = trimmed;
+    } else {
+      state.form.managerSig = trimmed;
+    }
+    closeSignaturePadModal();
+    renderA4LivePreview();
+    if (state.currentRecordId) {
+      saveCurrentFormRecord({ silent: true, allowDraftForShare: true });
+    }
+    showToast(trimmed ? '✍️ บันทึกลายเซ็นอิเล็กทรอนิกส์ลงเอกสารแล้ว' : '🗑️ ล้างลายเซ็นแล้ว');
+  }
+
+  function handleSigFileInputUpload(fileObj) {
+    if (!fileObj || typeof root.FileReader !== 'function') return;
+    const reader = new root.FileReader();
+    reader.onload = async () => {
+      const img = await loadImageForCanvasOr(String(reader.result || ''), 2000);
+      const canvas = root.document?.getElementById?.('orSigPadCanvas');
+      const ctx = canvas?.getContext?.('2d');
+      if (!img || !canvas || !ctx) return;
+      ctx.clearRect(0, 0, canvas.width, canvas.height);
+      const ratio = Math.min((canvas.width - 20) / (img.naturalWidth || 200), (canvas.height - 16) / (img.naturalHeight || 80));
+      const dw = Math.round((img.naturalWidth || 200) * ratio);
+      const dh = Math.round((img.naturalHeight || 80) * ratio);
+      ctx.drawImage(img, Math.round((canvas.width - dw) / 2), Math.round((canvas.height - dh) / 2), dw, dh);
+      sigPadHasInk = true;
+    };
+    reader.readAsDataURL(fileObj);
+  }
+
+  // ================= LINE Share Link Modal for Electronic Signature =================
+  function encodeCompactSignSummaryBase64(formObj) {
+    try {
+      const d = formObj || {};
+      const mini = {
+        sub: String(d.substation || '').slice(0, 45),
+        br: String(d.peaBranch || '').slice(0, 30),
+        dt: String(d.outageDateText || d.docDateText || '').slice(0, 50),
+        ts: String(d.timeStart || '').slice(0, 12),
+        te: String(d.timeEnd || '').slice(0, 12),
+        wk: String(d.workDesc || '').slice(0, 110),
+        sn: String(d.signerName || d.senderName || '').slice(0, 55),
+        sp: String(d.signerPos || d.senderPos || '').slice(0, 45),
+        fd: (d.feeders || []).slice(0, 4).map((f) => formatOutageAreaLine(f).slice(0, 85))
+      };
+      const json = JSON.stringify(mini);
+      if (typeof root.btoa === 'function') {
+        return root.btoa(unescape(encodeURIComponent(json)));
+      }
+      if (typeof Buffer !== 'undefined') {
+        return Buffer.from(json, 'utf8').toString('base64');
+      }
+    } catch (_e) {}
+    return '';
+  }
+
+  function decodeCompactSignSummaryBase64(b64Str) {
+    const raw = String(b64Str || '').trim();
+    if (!raw) return null;
+    try {
+      let json = '';
+      if (typeof root.atob === 'function') {
+        json = decodeURIComponent(escape(root.atob(raw)));
+      } else if (typeof Buffer !== 'undefined') {
+        json = Buffer.from(raw, 'base64').toString('utf8');
+      }
+      const parsed = JSON.parse(json);
+      return parsed && typeof parsed === 'object' ? parsed : null;
+    } catch (_e) {
+      return null;
+    }
+  }
+
+  function buildOutageRadioSignShareUrl(recordObj, slotKey, baseOriginHrefOpt) {
+    const rec = recordObj && typeof recordObj === 'object' ? recordObj : null;
+    if (!rec || !rec.id) return '';
+    const grp = normalizeBranchName(rec.ownerGroup) || getActiveBranch();
+    const d = rec.data || {};
+    const signToken = String(d.signToken || '').trim() || generateRandomSignToken();
+    const slot = slotKey === 'manager' || slotKey === 'footer' ? slotKey : 'both';
+    const rawBase = String(baseOriginHrefOpt || root.location?.href || 'http://localhost:3000/index.html').split('#')[0].split('?')[0];
+    const basePage = /\/(?:page2|outage-map|meter-form|tx-load-form)\.html$/i.test(rawBase)
+      ? rawBase.replace(/\/[^/]+$/, '/index.html')
+      : rawBase;
+    const summaryB64 = encodeCompactSignSummaryBase64(d);
+    return (
+      `${basePage}?or_sign=${encodeURIComponent(rec.id)}` +
+      `&grp=${encodeURIComponent(grp)}` +
+      `&slot=${encodeURIComponent(slot)}` +
+      `&st=${encodeURIComponent(signToken)}` +
+      (summaryB64 ? `&ors=${encodeURIComponent(summaryB64)}` : '')
+    );
+  }
+
+  function refreshLineShareModalLinks(savedRec) {
+    const doc = root.document;
+    if (!doc || !savedRec) return;
+    const slotSel = doc.getElementById('orLineShareSlotSelect');
+    const urlInp = doc.getElementById('orLineShareUrlInput');
+    const lineAnchor = doc.getElementById('orLineDirectShareAnchor');
+    const slot = String(slotSel?.value || state.shareSignTargetSlot || 'both');
+    state.shareSignTargetSlot = slot;
+    const shareUrl = buildOutageRadioSignShareUrl(savedRec, slot);
+    if (urlInp) urlInp.value = shareUrl;
+    if (lineAnchor) {
+      const rd = savedRec.data || {};
+      const msg =
+        `ขออนุญาตส่งใบวิทยุขอดับไฟฟ้า (จฟ.7 - ร.29) เพื่อลงลายเซ็นอิเล็กทรอนิกส์\n` +
+        `สฟฟ.${rd.substation || '-'} (${rd.outageDateText || rd.docDateText || '-'})\n` +
+        `${shareUrl}`;
+      lineAnchor.href = `https://line.me/R/share?text=${encodeURIComponent(msg)}`;
+    }
+  }
+
+  function openLineShareSignModal() {
+    if (isViewerReadOnly()) {
+      showToast('🔒 บัญชีผู้ชมไม่สามารถสร้างลิงก์ขออนุมัติลายเซ็นได้');
+      return;
+    }
+    const savedRec = saveCurrentFormRecord({ silent: true, allowDraftForShare: true });
+    if (!savedRec) {
+      showToast('⚠️ ไม่สามารถบันทึกใบวิทยุเพื่อสร้างลิงก์แชร์ได้');
+      return;
+    }
+    state.__activeShareRecord = savedRec;
+    const doc = root.document;
+    const modal = doc?.getElementById?.('orLineShareSignModal');
+    if (!modal) return;
+    refreshLineShareModalLinks(savedRec);
+    modal.classList.remove('hidden');
+  }
+
+  function closeLineShareSignModal() {
+    root.document?.getElementById?.('orLineShareSignModal')?.classList.add('hidden');
+  }
+
+  async function copyLineShareUrlToClipboard() {
+    const doc = root.document;
+    const inp = doc?.getElementById?.('orLineShareUrlInput');
+    const url = String(inp?.value || '').trim();
+    if (!url) return false;
+    try {
+      if (root.navigator?.clipboard?.writeText) {
+        await root.navigator.clipboard.writeText(url);
+        showToast('📋 คัดลอกลิงก์สำหรับส่งใน LINE เรียบร้อยแล้ว');
+        return true;
+      }
+    } catch (_e) {}
+    try {
+      inp.focus();
+      inp.select();
+      doc.execCommand?.('copy');
+      showToast('📋 คัดลอกลิงก์สำหรับส่งใน LINE เรียบร้อยแล้ว');
+      return true;
+    } catch (_e2) {}
+    return false;
+  }
+
+  // ================= SCADA Diagram Outage Line & Callout Annotation Studio =================
+  let annWorkingList = [];
+  let annDraftStroke = null;
+  let annBgImageCached = null;
+  let annCanvasBound = false;
+
+  function updateAnnotateToolbarUI() {
+    const doc = root.document;
+    if (!doc) return;
+    doc.querySelectorAll('[data-or-ann-tool]').forEach((btn) => {
+      const active = btn.getAttribute('data-or-ann-tool') === state.annTool;
+      btn.className = active
+        ? 'px-2.5 py-1 rounded-lg font-bold bg-[#742882] text-white'
+        : 'px-2.5 py-1 rounded-lg font-semibold bg-white border border-slate-300 text-slate-700';
+    });
+    doc.querySelectorAll('[data-or-ann-color]').forEach((btn) => {
+      const active = btn.getAttribute('data-or-ann-color') === state.annColor;
+      btn.style.outline = active ? '2.5px solid #742882' : 'none';
+      btn.style.outlineOffset = '2px';
+    });
+    const calloutWrap = doc.getElementById('orAnnCalloutInputWrap');
+    if (calloutWrap) calloutWrap.classList.toggle('hidden', state.annTool !== 'callout');
+    const cntLbl = doc.getElementById('orAnnCountLabel');
+    if (cntLbl) cntLbl.textContent = `เส้นที่วาดเพิ่มเติม: ${annWorkingList.length} รายการ`;
+  }
+
+  function redrawDiagramAnnotateCanvas() {
+    const canvas = root.document?.getElementById?.('orDiagramAnnotateCanvas');
+    const ctx = canvas?.getContext?.('2d');
+    if (!canvas || !ctx) return;
+    const W = canvas.width;
+    const H = canvas.height;
+    ctx.fillStyle = '#ffffff';
+    ctx.fillRect(0, 0, W, H);
+    if (annBgImageCached) {
+      const nw = annBgImageCached.naturalWidth || W;
+      const nh = annBgImageCached.naturalHeight || H;
+      const ratio = Math.min(W / nw, H / nh);
+      const dw = Math.round(nw * ratio);
+      const dh = Math.round(nh * ratio);
+      ctx.drawImage(annBgImageCached, Math.round((W - dw) / 2), Math.round((H - dh) / 2), dw, dh);
+    }
+    const toRender = annDraftStroke ? [...annWorkingList, annDraftStroke] : annWorkingList;
+    drawDiagramAnnotationsOnCanvas2D(ctx, toRender, 0, 0, W, H, "'Sarabun', 'Prompt', sans-serif");
+  }
+
+  function ensureDiagramAnnotateCanvasBound() {
+    if (annCanvasBound) return;
+    const doc = root.document;
+    const canvas = doc?.getElementById?.('orDiagramAnnotateCanvas');
+    if (!canvas) return;
+    annCanvasBound = true;
+
+    const getNormPt = (ev) => {
+      const rect = canvas.getBoundingClientRect();
+      const clientX = ev.touches?.[0]?.clientX ?? ev.clientX ?? 0;
+      const clientY = ev.touches?.[0]?.clientY ?? ev.clientY ?? 0;
+      const nx = Math.max(0, Math.min(1, (clientX - rect.left) / Math.max(1, rect.width)));
+      const ny = Math.max(0, Math.min(1, (clientY - rect.top) / Math.max(1, rect.height)));
+      return [Number(nx.toFixed(4)), Number(ny.toFixed(4))];
+    };
+
+    const onDown = (ev) => {
+      ev.preventDefault();
+      const pt = getNormPt(ev);
+      if (state.annTool === 'callout') {
+        const inp = doc.getElementById('orAnnCalloutTextInput');
+        const defaultTxt =
+          String(inp?.value || '').trim() ||
+          `${state.form?.workDesc || 'พื้นที่ปฏิบัติงาน'}\n${state.form?.outageDateText || state.form?.docDateText || ''}`.trim();
+        annWorkingList.push({
+          id: uid(),
+          type: 'callout',
+          color: state.annColor || '#1d4ed8',
+          width: 3,
+          points: [pt],
+          text: defaultTxt
+        });
+        updateAnnotateToolbarUI();
+        redrawDiagramAnnotateCanvas();
+        return;
+      }
+      annDraftStroke = {
+        id: uid(),
+        type: state.annTool || 'line',
+        color: state.annColor || '#000000',
+        width: Number(state.annWidth) || 7,
+        points: [pt, pt],
+        text: ''
+      };
+      redrawDiagramAnnotateCanvas();
+    };
+
+    const onMove = (ev) => {
+      if (!annDraftStroke) return;
+      ev.preventDefault();
+      const pt = getNormPt(ev);
+      if (annDraftStroke.type === 'freehand') {
+        annDraftStroke.points.push(pt);
+      } else {
+        annDraftStroke.points[1] = pt;
+      }
+      redrawDiagramAnnotateCanvas();
+    };
+
+    const onUp = () => {
+      if (!annDraftStroke) return;
+      const pts = annDraftStroke.points;
+      if (pts.length >= 2) {
+        const dx = Math.abs(pts[pts.length - 1][0] - pts[0][0]);
+        const dy = Math.abs(pts[pts.length - 1][1] - pts[0][1]);
+        if (dx > 0.006 || dy > 0.006 || pts.length > 3) {
+          annWorkingList.push(annDraftStroke);
+        }
+      }
+      annDraftStroke = null;
+      updateAnnotateToolbarUI();
+      redrawDiagramAnnotateCanvas();
+    };
+
+    canvas.addEventListener('mousedown', onDown);
+    canvas.addEventListener('mousemove', onMove);
+    root.addEventListener?.('mouseup', onUp);
+    canvas.addEventListener('touchstart', onDown, { passive: false });
+    canvas.addEventListener('touchmove', onMove, { passive: false });
+    canvas.addEventListener('touchend', onUp);
+  }
+
+  async function openDiagramAnnotateModal() {
+    if (!state.form) return;
+    const doc = root.document;
+    const modal = doc?.getElementById?.('orDiagramAnnotateModal');
+    if (!modal) return;
+    state.form.includeDiagramPage2 = true;
+    if (!state.form.diagramBgImage) {
+      state.form.diagramBgImage = generateScadaOutageDiagramDataUrl(state.form, {
+        branch: getActiveBranch(),
+        style: state.form.diagramStyle || 'official_white'
+      });
+    }
+    annWorkingList = JSON.parse(JSON.stringify(state.form.diagramAnnotations || []));
+    annDraftStroke = null;
+    ensureDiagramAnnotateCanvasBound();
+    annBgImageCached = await loadImageForCanvasOr(resolveEffectiveDiagramBgImage(state.form), 2200);
+    const calloutInp = doc.getElementById('orAnnCalloutTextInput');
+    if (calloutInp && !calloutInp.value) {
+      calloutInp.value = `${state.form.workDesc || 'พื้นที่ปฏิบัติงาน'} ${state.form.outageDateText || ''}`.trim();
+    }
+    updateAnnotateToolbarUI();
+    redrawDiagramAnnotateCanvas();
+    modal.classList.remove('hidden');
+  }
+
+  function closeDiagramAnnotateModal() {
+    annDraftStroke = null;
+    root.document?.getElementById?.('orDiagramAnnotateModal')?.classList.add('hidden');
+  }
+
+  function commitDiagramAnnotationsToForm() {
+    if (!state.form) return;
+    state.form.includeDiagramPage2 = true;
+    state.form.diagramAnnotations = annWorkingList
+      .map((item) => normalizeDiagramAnnotationItem(item))
+      .filter(Boolean);
+    closeDiagramAnnotateModal();
+    syncFormInputsFromState();
+    showToast(`✏️ บันทึกเส้นพื้นที่ดับไฟบนแผ่นที่ 2 (${state.form.diagramAnnotations.length} รายการ) แล้ว`);
+  }
+
+  function handleDiagramImageFileUpload(fileObj) {
+    if (!fileObj || !state.form || typeof root.FileReader !== 'function') return;
+    const reader = new root.FileReader();
+    reader.onload = async () => {
+      const img = await loadImageForCanvasOr(String(reader.result || ''), 3000);
+      if (!img) return;
+      const cv = root.document.createElement('canvas');
+      const maxW = 1600;
+      const maxH = 980;
+      const ratio = Math.min(1, maxW / (img.naturalWidth || maxW), maxH / (img.naturalHeight || maxH));
+      cv.width = Math.max(200, Math.round((img.naturalWidth || maxW) * ratio));
+      cv.height = Math.max(150, Math.round((img.naturalHeight || maxH) * ratio));
+      const ctx = cv.getContext('2d');
+      ctx.fillStyle = '#ffffff';
+      ctx.fillRect(0, 0, cv.width, cv.height);
+      ctx.drawImage(img, 0, 0, cv.width, cv.height);
+      const dataUrl = cv.toDataURL('image/jpeg', 0.86);
+      state.form.includeDiagramPage2 = true;
+      state.form.diagramBgImage = dataUrl;
+      if (state.currentRecordId) saveDiagramBgImageToLocalCache(state.currentRecordId, dataUrl);
+      syncFormInputsFromState();
+      showToast('📷 อัปโหลดรูปผังสังเขปเข้าแผ่นที่ 2 (A4 แนวนอน) แล้ว');
+    };
+    reader.readAsDataURL(fileObj);
   }
 
   function openBranchDefaultsModal() {
@@ -4227,9 +7252,84 @@
     });
 
     overlay.querySelector('#orCloseScadaPinPickerBtn')?.addEventListener('click', () => closeScadaPinPickerModal());
+    overlay.querySelector('#orScadaDoneConfirmBtn')?.addEventListener('click', () => closeScadaPinPickerModal());
+    overlay.querySelector('#orScadaTabMapBtn')?.addEventListener('click', () => switchScadaPinPickerTab('map'));
+    overlay.querySelector('#orScadaTabListBtn')?.addEventListener('click', () => switchScadaPinPickerTab('list'));
+    overlay.querySelector('#orScadaUndoLastTokenBtn')?.addEventListener('click', () => undoLastTokenOnActivePickerFeeder());
     overlay.querySelector('#orScadaPinSearchInput')?.addEventListener('input', (ev) => {
       state.scadaPinPickerQuery = ev.target.value || '';
       renderScadaPinPickerList();
+    });
+
+    // Electronic Signature Pad & LINE Share events
+    overlay.querySelector('#orShareLineSignBtn')?.addEventListener('click', () => openLineShareSignModal());
+    overlay.querySelector('#orShareLineSignInlineBtn')?.addEventListener('click', () => openLineShareSignModal());
+    overlay.querySelector('#orCloseLineShareModalBtn')?.addEventListener('click', () => closeLineShareSignModal());
+    overlay.querySelector('#orLineShareSlotSelect')?.addEventListener('change', () => {
+      if (state.__activeShareRecord) refreshLineShareModalLinks(state.__activeShareRecord);
+    });
+    overlay.querySelector('#orCopyLineShareUrlBtn')?.addEventListener('click', () => copyLineShareUrlToClipboard());
+
+    overlay.querySelector('#orCloseSigPadModalBtn')?.addEventListener('click', () => closeSignaturePadModal());
+    overlay.querySelector('#orCancelSigPadBtn')?.addEventListener('click', () => closeSignaturePadModal());
+    overlay.querySelector('#orClearSigCanvasBtn')?.addEventListener('click', () => clearSigPadCanvas());
+    overlay.querySelector('#orConfirmSigPadBtn')?.addEventListener('click', () => confirmSignaturePadSelection());
+    overlay.querySelector('#orSigUploadFileInput')?.addEventListener('change', (ev) => {
+      const f = ev.target?.files?.[0];
+      if (f) handleSigFileInputUpload(f);
+      ev.target.value = '';
+    });
+    overlay.querySelector('#orBtnClearManagerSig')?.addEventListener('click', () => {
+      if (!state.form || isViewerReadOnly()) return;
+      state.form.managerSig = '';
+      renderA4LivePreview();
+      showToast('🗑️ ลบลายเซ็นจุด ผจก.กฟส. แล้ว');
+    });
+    overlay.querySelector('#orBtnClearFooterSig')?.addEventListener('click', () => {
+      if (!state.form || isViewerReadOnly()) return;
+      state.form.footerMiniSig = '';
+      renderA4LivePreview();
+      showToast('🗑️ ลบลายเซ็นจุดเล็กท้าย จฟ.7 - ร.29 แล้ว');
+    });
+
+    // Page 2 Landscape A4 SCADA Diagram & Outage Line Annotation Studio events
+    overlay.querySelector('#orGenScadaDiagramBtn')?.addEventListener('click', () => {
+      captureOrGenerateScadaDiagramIntoPage2(null, false);
+    });
+    overlay.querySelector('#orSimAndCaptureScadaBtn')?.addEventListener('click', () => {
+      launchScadaSimulationFromCurrentForm();
+    });
+    overlay.querySelector('#orOpenDiagramAnnotateBtn')?.addEventListener('click', () => {
+      openDiagramAnnotateModal();
+    });
+    overlay.querySelector('#orUploadDiagramFileInput')?.addEventListener('change', (ev) => {
+      const f = ev.target?.files?.[0];
+      if (f) handleDiagramImageFileUpload(f);
+      ev.target.value = '';
+    });
+    overlay.querySelector('#orDiagramStyleSelect')?.addEventListener('change', (ev) => {
+      if (!state.form) return;
+      state.form.diagramStyle = ev.target.value === 'map_dark' ? 'map_dark' : 'official_white';
+      if (state.form.includeDiagramPage2) {
+        captureOrGenerateScadaDiagramIntoPage2(null, false);
+      }
+    });
+    overlay.querySelector('#orCloseDiagramAnnotateBtn')?.addEventListener('click', () => closeDiagramAnnotateModal());
+    overlay.querySelector('#orSaveDiagramAnnotateBtn')?.addEventListener('click', () => commitDiagramAnnotationsToForm());
+    overlay.querySelector('#orAnnWidthSelect')?.addEventListener('change', (ev) => {
+      state.annWidth = Math.max(2, Math.min(24, Number(ev.target.value) || 7));
+    });
+    overlay.querySelector('#orAnnUndoBtn')?.addEventListener('click', () => {
+      if (annWorkingList.length > 0) {
+        annWorkingList.pop();
+        updateAnnotateToolbarUI();
+        redrawDiagramAnnotateCanvas();
+      }
+    });
+    overlay.querySelector('#orAnnClearAllBtn')?.addEventListener('click', () => {
+      annWorkingList = [];
+      updateAnnotateToolbarUI();
+      redrawDiagramAnnotateCanvas();
     });
 
     overlay.querySelector('#orNewBlankFormBtn')?.addEventListener('click', () => {
@@ -4241,6 +7341,7 @@
 
     overlay.querySelector('#orDetachEditAsNewBtn')?.addEventListener('click', () => {
       state.currentRecordId = '';
+      if (state.form) state.form.signToken = generateRandomSignToken();
       syncFormInputsFromState();
       showToast('📋 แยกเป็นใบใหม่แล้ว กดบันทึกเพื่อสร้างรายการใหม่ได้เลย');
     });
@@ -4313,7 +7414,7 @@
     });
     overlay.querySelector('#orZoomOutBtn')?.addEventListener('click', () => {
       state.zoomMode = 'manual';
-      state.manualZoom = Math.max(0.35, Math.round((state.manualZoom - 0.1) * 10) / 10);
+      state.manualZoom = Math.max(0.28, Math.round((state.manualZoom - 0.1) * 10) / 10);
       updateA4ScaleBox();
     });
     overlay.querySelector('#orZoomFitBtn')?.addEventListener('click', () => {
@@ -4378,6 +7479,12 @@
       if (fieldKey) {
         if (t.type === 'checkbox') {
           state.form[fieldKey] = Boolean(t.checked);
+          if (fieldKey === 'includeDiagramPage2' && state.form.includeDiagramPage2 && !state.form.diagramBgImage) {
+            state.form.diagramBgImage = generateScadaOutageDiagramDataUrl(state.form, {
+              branch: getActiveBranch(),
+              style: state.form.diagramStyle || 'official_white'
+            });
+          }
         } else {
           state.form[fieldKey] = t.value;
           if (fieldKey === 'senderName' && !state.form.signerManual) {
@@ -4416,15 +7523,39 @@
       const fieldKey = t.getAttribute?.('data-or-field');
       if (fieldKey && t.type === 'checkbox') {
         state.form[fieldKey] = Boolean(t.checked);
+        if (fieldKey === 'includeDiagramPage2' && state.form.includeDiagramPage2 && !state.form.diagramBgImage) {
+          state.form.diagramBgImage = generateScadaOutageDiagramDataUrl(state.form, {
+            branch: getActiveBranch(),
+            style: state.form.diagramStyle || 'official_white'
+          });
+        }
         renderA4LivePreview();
       }
     });
 
-    // Click delegation for dynamic buttons inside cards/modals/history
+    // Click delegation for dynamic buttons inside cards/modals/history/A4 preview
     overlay.addEventListener('click', (ev) => {
       const btn = ev.target?.closest?.('button');
       if (!btn || !state.form) return;
 
+      if (btn.hasAttribute('data-or-open-sig')) {
+        openSignaturePadModal(btn.getAttribute('data-or-open-sig'));
+        return;
+      }
+      if (btn.hasAttribute('data-or-sig-color')) {
+        state.sigPenColor = btn.getAttribute('data-or-sig-color') || '#1e3a8a';
+        return;
+      }
+      if (btn.hasAttribute('data-or-ann-tool')) {
+        state.annTool = btn.getAttribute('data-or-ann-tool') || 'line';
+        updateAnnotateToolbarUI();
+        return;
+      }
+      if (btn.hasAttribute('data-or-ann-color')) {
+        state.annColor = btn.getAttribute('data-or-ann-color') || '#000000';
+        updateAnnotateToolbarUI();
+        return;
+      }
       if (btn.hasAttribute('data-or-f-vchip')) {
         const idx = Number(btn.getAttribute('data-or-f-idx'));
         const val = btn.getAttribute('data-or-f-vchip') || '';
@@ -4457,8 +7588,12 @@
         }
         return;
       }
+      if (btn.hasAttribute('data-or-f-pickmap')) {
+        openScadaPinPickerForFeeder(Number(btn.getAttribute('data-or-f-pickmap')), 'map');
+        return;
+      }
       if (btn.hasAttribute('data-or-f-pickpin')) {
-        openScadaPinPickerForFeeder(Number(btn.getAttribute('data-or-f-pickpin')));
+        openScadaPinPickerForFeeder(Number(btn.getAttribute('data-or-f-pickpin')), 'list');
         return;
       }
       if (btn.hasAttribute('data-or-quick-token')) {
@@ -4503,6 +7638,314 @@
     });
   }
 
+  // ================= Incoming LINE Share Link (?or_sign=) Handler & Remote Sign Overlay =================
+  async function fetchOutageRecordBySignTokenFromCloud(branchName, recordId, signToken) {
+    const safeGrp = normalizeBranchName(branchName) || 'กฟส.บึง';
+    let apiUrl = resolveBranchCloudApiUrl(safeGrp);
+    if (!apiUrl || typeof root.fetch !== 'function') return null;
+    for (let hop = 0; hop < 2; hop++) {
+      const sep = apiUrl.includes('?') ? '&' : '?';
+      const url =
+        `${apiUrl}${sep}action=getOutageRadioForSign` +
+        `&group=${encodeURIComponent(safeGrp)}` +
+        `&recordId=${encodeURIComponent(recordId)}` +
+        `&signToken=${encodeURIComponent(signToken)}` +
+        `&_t=${Date.now()}`;
+      const res = await orFetchWithTimeout(url, { method: 'GET' }, 15000);
+      const json = res ? await res.json().catch(() => null) : null;
+      if (json && json.wrongNode === true && json.targetApiUrl && hop === 0) {
+        apiUrl = String(json.targetApiUrl).trim();
+        continue;
+      }
+      if (json && json.ok && json.record) {
+        return normalizeSavedOutageRecord(json.record, safeGrp);
+      }
+      break;
+    }
+    return null;
+  }
+
+  function clearSignQueryParamsFromAddressBar() {
+    if (!root.history?.replaceState || !root.location?.href) return;
+    try {
+      const u = new URL(root.location.href);
+      ['or_sign', 'grp', 'slot', 'st', 'ors'].forEach((k) => u.searchParams.delete(k));
+      root.history.replaceState({}, '', u.pathname + u.search + u.hash);
+    } catch (_e) {}
+  }
+
+  function mountRemoteLineSignOverlay(ctxObj) {
+    const doc = root.document;
+    if (!doc?.body) return false;
+    injectOutageRadioStyles();
+    state.remoteSignCtx = ctxObj;
+
+    let ov = doc.getElementById('orRemoteLineSignOverlay');
+    if (ov) ov.remove();
+
+    const d = ctxObj.form;
+    const slotDefault = ctxObj.slot === 'footer' ? 'footer' : 'manager';
+    const allowSlotSwitch = ctxObj.slot === 'both';
+
+    ov = doc.createElement('div');
+    ov.id = 'orRemoteLineSignOverlay';
+    ov.className = 'fixed inset-0 bg-slate-950/80 backdrop-blur-xs flex items-center justify-center p-3 overflow-y-auto';
+    ov.innerHTML = `
+      <div role="dialog" aria-modal="true" aria-labelledby="orRemoteSignTitle" class="bg-white rounded-2xl max-w-xl w-full shadow-2xl border border-slate-200 overflow-hidden my-auto">
+        <div class="bg-[#742882] text-white px-5 py-3.5 flex items-center justify-between">
+          <div>
+            <h2 id="orRemoteSignTitle" class="font-bold text-sm sm:text-base">✍️ ลงลายเซ็นอิเล็กทรอนิกส์ — วิทยุขอดับไฟฟ้า (จฟ.7 - ร.29)</h2>
+            <p class="text-[11px] text-purple-200">${escapeHtml(ctxObj.branch)} · สถานีไฟฟ้า ${escapeHtml(d.substation || '-')}</p>
+          </div>
+          <button type="button" id="orCloseRemoteSignBtn" aria-label="ปิดหน้าลงลายเซ็น" class="text-white/80 hover:text-white text-xl font-bold leading-none">&times;</button>
+        </div>
+
+        <div class="p-4 space-y-3 text-xs">
+          <div class="p-3 rounded-xl bg-slate-50 border border-slate-200 space-y-1">
+            <div class="font-bold text-slate-900 text-sm">สฟฟ.${escapeHtml(d.substation || '-')} — ${escapeHtml(d.outageDateText || d.docDateText || '-')} (${escapeHtml(d.timeStart || '-')}-${escapeHtml(d.timeEnd || '-')} น.)</div>
+            <div class="text-slate-700">${escapeHtml(d.workDesc || '-')}</div>
+            <div class="text-sky-800 font-semibold">${(d.feeders || []).map((f) => escapeHtml(formatOutageAreaLine(f))).filter(Boolean).join('<br>') || '-'}</div>
+          </div>
+
+          <div class="${allowSlotSwitch ? '' : 'hidden'}">
+            <label for="orRemoteSlotSelect" class="block font-bold text-slate-800 mb-1">เลือกตำแหน่งที่จะเซ็น</label>
+            <select id="orRemoteSlotSelect" class="w-full px-3 py-2 rounded-lg border border-slate-300 bg-white text-xs font-bold">
+              <option value="manager" ${slotDefault === 'manager' ? 'selected' : ''}>ช่องลงนาม ${escapeHtml(d.signerPos || d.senderPos || 'ผจก.กฟส.')} (${escapeHtml(d.signerName || d.senderName || 'ผู้ส่ง')})</option>
+              <option value="footer" ${slotDefault === 'footer' ? 'selected' : ''}>จุดเล็กต่อท้าย "จฟ.7 - ร.29" (แค่เซ็น ไม่มีชื่อกำกับ)</option>
+            </select>
+          </div>
+
+          <div class="border-2 border-dashed border-purple-300 rounded-xl bg-slate-50 p-2 flex flex-col items-center">
+            <canvas id="orRemoteSigCanvas" width="480" height="175" style="width:100%;max-width:480px;height:175px;background:#ffffff;border-radius:8px;touch-action:none;cursor:crosshair;"></canvas>
+          </div>
+
+          <div class="flex flex-wrap items-center justify-between gap-2">
+            <button type="button" id="orRemoteClearSigBtn" class="px-3 py-1.5 rounded-lg bg-rose-50 hover:bg-rose-100 text-rose-700 border border-rose-200 font-bold">ล้างแผ่นเซ็น</button>
+            <div class="flex flex-wrap items-center gap-2">
+              <button type="button" id="orRemoteDownloadPdfBtn" class="px-3 py-2 rounded-lg bg-slate-800 hover:bg-slate-900 text-white font-bold">⬇️ ดู/บันทึก PDF</button>
+              <button type="button" id="orRemoteSubmitSigBtn" class="px-4 py-2 rounded-lg bg-[#06C755] hover:bg-[#05b04b] text-white font-bold shadow-sm">✅ ยืนยันส่งลายเซ็นเข้าระบบ</button>
+            </div>
+          </div>
+          <p id="orRemoteSignStatusMsg" class="text-center font-bold text-emerald-700 hidden"></p>
+        </div>
+      </div>
+    `;
+    doc.body.appendChild(ov);
+
+    const rCanvas = ov.querySelector('#orRemoteSigCanvas');
+    let rDrawing = false;
+    let rHasInk = false;
+    const getPt = (ev) => {
+      const rect = rCanvas.getBoundingClientRect();
+      const cx = ev.touches?.[0]?.clientX ?? ev.clientX ?? 0;
+      const cy = ev.touches?.[0]?.clientY ?? ev.clientY ?? 0;
+      return [((cx - rect.left) / Math.max(1, rect.width)) * rCanvas.width, ((cy - rect.top) / Math.max(1, rect.height)) * rCanvas.height];
+    };
+    const startR = (ev) => {
+      ev.preventDefault();
+      const c = rCanvas.getContext('2d');
+      rDrawing = true;
+      rHasInk = true;
+      const [x, y] = getPt(ev);
+      c.strokeStyle = '#1e3a8a';
+      c.lineWidth = 2.8;
+      c.lineCap = 'round';
+      c.lineJoin = 'round';
+      c.beginPath();
+      c.moveTo(x, y);
+      c.lineTo(x + 0.1, y + 0.1);
+      c.stroke();
+    };
+    const moveR = (ev) => {
+      if (!rDrawing) return;
+      ev.preventDefault();
+      const [x, y] = getPt(ev);
+      rCanvas.getContext('2d').lineTo(x, y);
+      rCanvas.getContext('2d').stroke();
+    };
+    const endR = () => { rDrawing = false; };
+    rCanvas.addEventListener('mousedown', startR);
+    rCanvas.addEventListener('mousemove', moveR);
+    root.addEventListener?.('mouseup', endR);
+    rCanvas.addEventListener('touchstart', startR, { passive: false });
+    rCanvas.addEventListener('touchmove', moveR, { passive: false });
+    rCanvas.addEventListener('touchend', endR);
+
+    ov.querySelector('#orRemoteClearSigBtn')?.addEventListener('click', () => {
+      rCanvas.getContext('2d').clearRect(0, 0, rCanvas.width, rCanvas.height);
+      rHasInk = false;
+    });
+    ov.querySelector('#orCloseRemoteSignBtn')?.addEventListener('click', () => {
+      state.remoteSignCtx = null;
+      ov.remove();
+      clearSignQueryParamsFromAddressBar();
+    });
+
+    const applyLocalRemoteSigToForm = () => {
+      const chosenSlot = ov.querySelector('#orRemoteSlotSelect')?.value || slotDefault;
+      const png = rHasInk
+        ? exportTrimmedSignaturePngDataUrl(rCanvas, chosenSlot === 'footer' ? 220 : 340, chosenSlot === 'footer' ? 76 : 115)
+        : '';
+      if (png) {
+        if (chosenSlot === 'footer') d.footerMiniSig = png;
+        else d.managerSig = png;
+      }
+      return { chosenSlot, png };
+    };
+
+    ov.querySelector('#orRemoteDownloadPdfBtn')?.addEventListener('click', async () => {
+      applyLocalRemoteSigToForm();
+      const pdfBytes = await renderOutageRadioPdfBytes(d, false);
+      triggerBlobDownload(new Blob([pdfBytes], { type: 'application/pdf' }), `วิทยุขอดับไฟ_ร29_${d.substation || 'ลงนามแล้ว'}.pdf`);
+    });
+
+    ov.querySelector('#orRemoteSubmitSigBtn')?.addEventListener('click', async () => {
+      const statusEl = ov.querySelector('#orRemoteSignStatusMsg');
+      const { chosenSlot, png } = applyLocalRemoteSigToForm();
+      if (!png) {
+        if (statusEl) {
+          statusEl.textContent = '⚠️ กรุณาเซ็นชื่อในกรอบด้านบนก่อนกดยืนยัน';
+          statusEl.className = 'text-center font-bold text-rose-600';
+        }
+        return;
+      }
+
+      // Persist locally as well in case same browser logs in later
+      const all = readAllSavedRecordsRaw();
+      const hitIdx = all.findIndex((r) => r && r.id === ctxObj.recordId);
+      if (hitIdx >= 0 && all[hitIdx].data) {
+        if (chosenSlot === 'footer') all[hitIdx].data.footerMiniSig = png;
+        else all[hitIdx].data.managerSig = png;
+        all[hitIdx].updatedAt = new Date().toISOString();
+        all[hitIdx].updatedAtMs = Date.now();
+        writeAllSavedRecordsRaw(all);
+      }
+
+      if (statusEl) {
+        statusEl.textContent = '⏳ กำลังส่งลายเซ็นบันทึกเข้าใบวิทยุขอดับไฟฟ้า...';
+        statusEl.className = 'text-center font-bold text-purple-700';
+      }
+
+      const payload = {
+        action: 'submitOutageRadioSignature',
+        group: ctxObj.branch,
+        recordId: ctxObj.recordId,
+        signToken: ctxObj.signToken,
+        signedBy: d.signerName || d.senderName || 'LINE Electronic Sign'
+      };
+      if (chosenSlot === 'footer') payload.footerMiniSig = png;
+      else payload.managerSig = png;
+
+      const out = await postGasActionForBranch(payload, ctxObj.branch, 20000).catch(() => null);
+      if (out && out.json && out.json.ok) {
+        if (statusEl) {
+          statusEl.textContent = '✅ บันทึกลายเซ็นอิเล็กทรอนิกส์เข้าใบวิทยุขอดับไฟฟ้าเรียบร้อยแล้ว!';
+          statusEl.className = 'text-center font-bold text-emerald-700';
+        }
+        clearSignQueryParamsFromAddressBar();
+      } else if (statusEl) {
+        statusEl.textContent = '✅ บันทึกลายเซ็นลงเอกสารในเครื่องแล้ว (สามารถกด "ดู/บันทึก PDF" เพื่อส่งต่อใน LINE ได้ทันที)';
+        statusEl.className = 'text-center font-bold text-emerald-700';
+      }
+    });
+
+    return true;
+  }
+
+  async function handleIncomingSignUrlIfPresent(searchStrOpt) {
+    if (isTechHostPage()) return false;
+    const rawSearch = typeof searchStrOpt === 'string' ? searchStrOpt : String(root.location?.search || '');
+    if (!rawSearch || !rawSearch.includes('or_sign=')) return false;
+
+    let params;
+    try {
+      params = new URLSearchParams(rawSearch);
+    } catch (_e) {
+      return false;
+    }
+    const recId = String(params.get('or_sign') || '').trim();
+    if (!recId) return false;
+    const branch = normalizeBranchName(params.get('grp')) || getActiveBranch();
+    const slot = String(params.get('slot') || 'manager').trim();
+    const signToken = String(params.get('st') || '').trim();
+    const fallbackSummary = decodeCompactSignSummaryBase64(params.get('ors') || '');
+
+    const buildFallbackForm = () => {
+      const f = createBlankFormForBranch(branch);
+      if (fallbackSummary) {
+        if (fallbackSummary.sub) f.substation = fallbackSummary.sub;
+        if (fallbackSummary.br) f.peaBranch = fallbackSummary.br;
+        if (fallbackSummary.dt) f.outageDateText = fallbackSummary.dt;
+        if (fallbackSummary.ts) f.timeStart = fallbackSummary.ts;
+        if (fallbackSummary.te) f.timeEnd = fallbackSummary.te;
+        if (fallbackSummary.wk) f.workDesc = fallbackSummary.wk;
+        if (fallbackSummary.sn) {
+          f.senderName = fallbackSummary.sn;
+          f.signerName = fallbackSummary.sn;
+        }
+        if (fallbackSummary.sp) {
+          f.senderPos = fallbackSummary.sp;
+          f.signerPos = fallbackSummary.sp;
+        }
+        if (Array.isArray(fallbackSummary.fd) && fallbackSummary.fd.length) {
+          f.feeders = fallbackSummary.fd.map((line, i) => ({
+            id: `f_${i}`,
+            voltagePrefix: '',
+            feederName: line.split(':')[0]?.trim() || `ลำดับ ${i + 1}`,
+            fromTo: line,
+            pinIds: []
+          }));
+        }
+      }
+      if (signToken) f.signToken = signToken;
+      return f;
+    };
+
+    // Case 1: Logged-in staff on index.html -> open directly in full workspace + open Signature Pad!
+    if (!isHostLoginBlocking()) {
+      ingestOutageRadioFromTechLocMap();
+      let rec = readAllSavedRecordsRaw().find((r) => r && !r._deleted && r.id === recId) || null;
+      if (!rec && signToken.length >= 16) {
+        rec = await fetchOutageRecordBySignTokenFromCloud(branch, recId, signToken).catch(() => null);
+      }
+      if (!rec) {
+        await pullLatestOutageRadioFromCloud(true).catch(() => {});
+        rec = readAllSavedRecordsRaw().find((r) => r && !r._deleted && r.id === recId) || null;
+      }
+      if (isAdminRole()) state.adminSelectedBranch = branch;
+      openWorkspace({ tab: 'form' });
+      if (rec) {
+        loadRecordIntoEditor(rec.id, false);
+      } else {
+        state.currentRecordId = recId;
+        state.form = buildFallbackForm();
+        syncFormInputsFromState();
+      }
+      clearSignQueryParamsFromAddressBar();
+      safeSetTimeout(() => {
+        openSignaturePadModal(slot === 'footer' ? 'footer' : 'manager');
+      }, 150);
+      return true;
+    }
+
+    // Case 2: Opened directly from LINE while not logged in -> fetch via signToken & mount Remote Sign Overlay
+    let remoteRec = readAllSavedRecordsRaw().find((r) => r && !r._deleted && r.id === recId) || null;
+    if (!remoteRec && signToken.length >= 16) {
+      remoteRec = await fetchOutageRecordBySignTokenFromCloud(branch, recId, signToken).catch(() => null);
+    }
+    const formForSign = remoteRec
+      ? normalizeFormPayload(remoteRec.data, branch)
+      : buildFallbackForm();
+
+    return mountRemoteLineSignOverlay({
+      recordId: recId,
+      branch,
+      slot,
+      signToken,
+      form: formForSign
+    });
+  }
+
   // ================= Lifecycle: Open / Close / Open From PM Plan =================
   function installRealtimeHooks() {
     if (realtimeHooksInstalled) return;
@@ -4514,6 +7957,7 @@
         if (!Array.isArray(keys)) return;
         if (keys.includes('elec_app_logged_in')) {
           if (enforceLoginOverlaySafety()) return;
+          handleIncomingSignUrlIfPresent().catch(() => {});
         }
         if (keys.includes(TECH_LOC_MAP_KEY) || keys.includes(RECORDS_STORAGE_KEY)) {
           ingestOutageRadioFromTechLocMap();
@@ -4571,6 +8015,9 @@
       if (!state.isOpen || ev.key !== 'Escape') return;
       const doc = root.document;
       const modalIds = [
+        'orSignaturePadModal',
+        'orDiagramAnnotateModal',
+        'orLineShareSignModal',
         'orProtectedActionModal',
         'orDeleteConfirmModal',
         'orScadaPinPickerModal',
@@ -4596,6 +8043,7 @@
     installRealtimeHooks();
     ingestOutageRadioFromTechLocMap();
     ensureLogoDataUrlReady().catch(() => {});
+    ensureLocalSarabunFontsReadyOr().catch(() => {});
 
     const overlay = ensureWorkspaceMounted();
     if (!overlay) return false;
@@ -4674,6 +8122,11 @@
     ingestOutageRadioFromTechLocMap();
     updateEntryBadgesInHostPages();
     installRealtimeHooks();
+    if (String(root.location?.search || '').includes('or_sign=')) {
+      safeSetTimeout(() => {
+        handleIncomingSignUrlIfPresent().catch(() => {});
+      }, 60);
+    }
   }
 
   const PublicApi = {
@@ -4684,10 +8137,20 @@
     updateEntryBadgesInHostPages,
     convertPmPlanToOutageRadioForm,
     buildOfficialA4SheetHtml,
+    buildLandscapeDiagramA4SheetHtml,
+    generateScadaOutageDiagramDataUrl,
     buildExcelWorkbookDataForBranch,
     verifyProtectedPasscode,
     executeAnnualResetWithPasscode,
     renderSinglePageA4PdfBytes,
+    renderOutageRadioPdfBytes,
+    renderOfficialPage1Canvas2D,
+    renderOfficialLandscapePage2Canvas2D,
+    encodeMixedOrientationA4Pdf14Bytes,
+    appendPinFromScadaMapToFeeder,
+    buildOutageRadioSignShareUrl,
+    handleIncomingSignUrlIfPresent,
+    captureOrGenerateScadaDiagramIntoPage2,
     saveCurrentFormRecord,
     loadRecordIntoEditor,
     confirmDeleteSavedRecord,

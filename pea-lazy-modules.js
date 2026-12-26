@@ -2,10 +2,10 @@
 'use strict';
 const pathLower = String(window.location?.pathname || '').toLowerCase();
 if(/(?:outage-map|meter-form|tx-load-form)\.html$/i.test(pathLower))return;
-const ASSET_VER = 'v=344';
+const ASSET_VER = 'v=345';
 const PM_CALENDAR_SCRIPT_URL = `pm-calendar.js?${ASSET_VER}`;
 const GROUP_CALL_SCRIPT_URL = `pea-group-call.js?${ASSET_VER}`;
-const APPS_SCRIPT_STUDIO_URL = 'apps-script-sync.js?v=344';
+const APPS_SCRIPT_STUDIO_URL = 'apps-script-sync.js?v=345';
 const DUTY_ROSTER_SCRIPT_URL = `duty-roster.js?${ASSET_VER}`;
 const NODE_BALANCER_SCRIPT_URL = `node-balancer.js?${ASSET_VER}`;
 const SCADA_PHASE_FILTER_URL = `scada-phase-filter.js?${ASSET_VER}`;
@@ -16,12 +16,12 @@ const SCADA_TIE_ADVISOR_URL = `scada-tie-advisor.js?${ASSET_VER}`;
 const SCADA_SAFETY_GUARD_URL = `scada-safety-guard.js?${ASSET_VER}`;
 const SCADA_KYT_GUARD_URL = `scada-kyt-guard.js?${ASSET_VER}`;
 const SCADA_OPS_SUITE_URL = `scada-ops-suite.js?${ASSET_VER}`;
-const INCIDENT_REPORT_SCRIPT_URL = 'incident-report.js?v=344';
-const DAMAGE_CONSENT_SCRIPT_URL = 'damage-consent.js?v=344';
-const WORK_TRACKING_SCRIPT_URL = 'work-tracking.js?v=344';
-const OUTAGE_RADIO_SCRIPT_URL = 'outage-radio-form.js?v=344';
-const FIELD_SUITE_SCRIPT_URL = 'pea-field-suite.js?v=344';
-const CARTOON_SCENE_SCRIPT_URL = 'pea-ai-cartoon-scene.js?v=344';
+const INCIDENT_REPORT_SCRIPT_URL = 'incident-report.js?v=345';
+const DAMAGE_CONSENT_SCRIPT_URL = 'damage-consent.js?v=345';
+const WORK_TRACKING_SCRIPT_URL = 'work-tracking.js?v=345';
+const OUTAGE_RADIO_SCRIPT_URL = 'outage-radio-form.js?v=345';
+const FIELD_SUITE_SCRIPT_URL = 'pea-field-suite.js?v=345';
+const CARTOON_SCENE_SCRIPT_URL = 'pea-ai-cartoon-scene.js?v=345';
 const PENDING_OPEN_PM_SESSION_KEY = 'elec_pm_pending_open_after_login_v1';
 const AUTO_ONLINE_GC_SESSION_KEY = 'pea_group_call_auto_online_v1';
 const LEGACY_AUTO_ONLINE_GC_SESSION_KEY = 'elec_pea_gc_auto_online_v1';
@@ -2238,10 +2238,25 @@ if(!hasDeferredScadaSuite)scheduleServiceWorkerDeferredCacheWarm();
 };
 idleHydrationTimer = setTimeout(startSequentialIdleLoad,1600);
 }
+function hasOutageRadioSignUrlParam(){
+if(!isIndexMainPage || isTechMainPage)return false;
+try{
+const q = new URLSearchParams(window.location.search || '');
+if(String(q.get('or_sign')|| '').trim())return true;
+}catch(e){}
+return false;
+}
 function bootPeaLazyModules(){
 const nestedSubframe = isNestedAppSubframe();
 injectInstantPlaceholderButtons();
 wireIndexFormEarlyPrewarmHooks();
+if(hasOutageRadioSignUrlParam()){
+ensureOutageRadioLoaded(false).then(()=>{
+if(typeof window.PeaOutageRadio?.handleIncomingSignUrlIfPresent === 'function'){
+window.PeaOutageRadio.handleIncomingSignUrlIfPresent();
+}
+});
+}
 if(isLoggedIn()){
 scheduleLoggedInBackgroundHydration();
 }else if(!nestedSubframe){

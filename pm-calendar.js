@@ -6115,16 +6115,35 @@ equipGroups22kV:chains.groups22,
 equipGroups115kV:chains.groups115
 });
 }
-function ensurePmSimReturnFloatingBar(summaryText,customBtnLabel){
+let currentPmSimExtraActionCb = null;
+function triggerPmSimExtraAction(){
+const cb = currentPmSimExtraActionCb;
+if(typeof cb !== 'function')return;
+let scadaWin = null;
+try{
+const iframe = document.getElementById('leftBrowserIframe');
+scadaWin =(document.getElementById('techMainApp')&& typeof window.toggleScadaSimMode === 'function')?window:iframe?.contentWindow;
+}catch(e){}
+Promise.resolve(cb(scadaWin)).finally(()=>{
+returnFromScadaSimToPmModal();
+});
+}
+window.triggerPmSimExtraAction = triggerPmSimExtraAction;
+function ensurePmSimReturnFloatingBar(summaryText,customBtnLabel,extraBtnLabel,onExtraBtnCb){
+currentPmSimExtraActionCb = typeof onExtraBtnCb === 'function'?onExtraBtnCb:null;
 let bar = document.getElementById('pmSimReturnFloatingBar');
 if(!bar){
 bar = document.createElement('div');
 bar.id = 'pmSimReturnFloatingBar';
-bar.className = 'fixed top-3 right-3 left-3 sm:left-auto sm:max-w-lg z-[1485] bg-slate-900/95 text-white border-2 border-amber-400 rounded-2xl shadow-2xl px-3.5 py-2.5 flex flex-col sm:flex-row items-stretch sm:items-center justify-between gap-2 backdrop-blur-md';
+bar.className = 'fixed top-3 right-3 left-3 sm:left-auto sm:max-w-xl z-[1485] bg-slate-900/95 text-white border-2 border-amber-400 rounded-2xl shadow-2xl px-3.5 py-2.5 flex flex-col sm:flex-row items-stretch sm:items-center justify-between gap-2 backdrop-blur-md';
 document.body.appendChild(bar);
 }
 const btnLabel = String(customBtnLabel || '').trim()|| '↩️ กลับหน้าต่างแผนงาน PM';
-bar.innerHTML = `<div class="min-w-0 flex-1 space-y-0.5"><div class="text-[11px] font-extrabold text-amber-300">🧪 จำลองจุดไฟดับแผนงาน PM บนผัง SCADA</div><div class="text-[11px] text-slate-100 font-semibold break-words">${safeEscHtml(summaryText)}</div></div><button type="button" id="pmReturnFromScadaSimBtn" onclick="returnFromScadaSimToPmModal()" class="shrink-0 bg-amber-400 hover:bg-amber-300 text-slate-950 font-extrabold text-xs px-3 py-1.5 rounded-xl shadow transition whitespace-nowrap">${safeEscHtml(btnLabel)}</button>`;
+const cleanExtraLbl = String(extraBtnLabel || '').trim();
+const extraBtnHtml =(cleanExtraLbl && currentPmSimExtraActionCb)
+?`<button type="button" id="pmExtraScadaSimActionBtn" onclick="triggerPmSimExtraAction()" class="shrink-0 bg-emerald-500 hover:bg-emerald-400 text-slate-950 font-extrabold text-xs px-3 py-1.5 rounded-xl shadow transition whitespace-nowrap">${safeEscHtml(cleanExtraLbl)}</button>`
+:'';
+bar.innerHTML = `<div class="min-w-0 flex-1 space-y-0.5"><div class="text-[11px] font-extrabold text-amber-300">🧪 จำลองจุดไฟดับแผนงาน PM บนผัง SCADA</div><div class="text-[11px] text-slate-100 font-semibold break-words">${safeEscHtml(summaryText)}</div></div><div class="flex flex-wrap items-center gap-1.5 shrink-0">${extraBtnHtml}<button type="button" id="pmReturnFromScadaSimBtn" onclick="returnFromScadaSimToPmModal()" class="shrink-0 bg-amber-400 hover:bg-amber-300 text-slate-950 font-extrabold text-xs px-3 py-1.5 rounded-xl shadow transition whitespace-nowrap">${safeEscHtml(btnLabel)}</button></div>`;
 bar.classList.remove('hidden');
 }
 function clearScadaWinPmSimOverlay(scadaWin){
@@ -6234,6 +6253,8 @@ let fallbackLat = NaN;
 let fallbackLon = NaN;
 let customReturnBtnLabel = '';
 let customOnReturnCb = null;
+let customExtraActionLabel = '';
+let customOnExtraActionCb = null;
 if(planIdOrDraft && typeof planIdOrDraft === 'object' && planIdOrDraft.__customOutageSim){
 const chains = getPlanEquipChains(planIdOrDraft);
 simGroups22 = chains.groups22;
@@ -6245,6 +6266,8 @@ ownerGrp = normPmGrp(planIdOrDraft.ownerGroup || getActivePmGroup());
 planTitle = planIdOrDraft.title || 'วิทยุขอดับไฟฟ้า (ร.29)';
 customReturnBtnLabel = String(planIdOrDraft.returnButtonLabel || '');
 customOnReturnCb = typeof planIdOrDraft.onReturnCallback === 'function'?planIdOrDraft.onReturnCallback:null;
+customExtraActionLabel = String(planIdOrDraft.extraActionLabel || '');
+customOnExtraActionCb = typeof planIdOrDraft.onExtraActionCallback === 'function'?planIdOrDraft.onExtraActionCallback:null;
 }else if(planIdOrDraft === '__FORM_DRAFT__'){
 simGroups22 = collectCleanPmEquipGroups('22kV');
 simGroups115 = collectCleanPmEquipGroups('115kV');
@@ -6310,7 +6333,7 @@ wasTechJobsTab,
 activatedSimByPm:false,
 onReturnCallback:customOnReturnCb
 };
-ensurePmSimReturnFloatingBar(summaryLine,customReturnBtnLabel);
+ensurePmSimReturnFloatingBar(summaryLine,customReturnBtnLabel,customExtraActionLabel,customOnExtraActionCb);
 const scadaWin = await resolveTargetScadaSimulationWindow();
 if(!scadaWin || typeof scadaWin.toggleScadaSimMode !== 'function'){
 returnFromScadaSimToPmModal();
