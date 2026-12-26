@@ -1,7 +1,7 @@
 (function (root) {
   'use strict';
 
-  const MODULE_VERSION = 'v347';
+  const MODULE_VERSION = 'v348';
   const PROTECTED_ACTION_PASSCODE = 'SAMerror';
   const RECORDS_STORAGE_KEY = 'elec_outage_radio_records_v1';
   const RESET_META_STORAGE_KEY = 'elec_outage_radio_reset_meta_v1';
@@ -719,12 +719,79 @@
 
       includeDiagramPage2: false,
       diagramBgImage: '',
+      diagramBgSource: 'auto',
+      diagramBounds: null,
+      diagramTopoSnap: null,
+      _diagramFingerprint: '',
       diagramStyle: 'official_white',
       diagramFooterOverride: '',
       diagramAnnotations: [],
 
       sourcePmPlanId: ''
     };
+  }
+
+  function normalizeDiagramBoundsObj(rawBounds) {
+    if (!rawBounds || typeof rawBounds !== 'object') return null;
+    const south = Number(rawBounds.south);
+    const north = Number(rawBounds.north);
+    const west = Number(rawBounds.west);
+    const east = Number(rawBounds.east);
+    if (![south, north, west, east].every(Number.isFinite)) return null;
+    if (north <= south || east <= west) return null;
+    return {
+      south: Number(south.toFixed(6)),
+      north: Number(north.toFixed(6)),
+      west: Number(west.toFixed(6)),
+      east: Number(east.toFixed(6))
+    };
+  }
+
+  function normalizeDiagramTopoSnapObj(rawSnap) {
+    if (!rawSnap || typeof rawSnap !== 'object' || !Array.isArray(rawSnap.pins) || !rawSnap.pins.length) {
+      return null;
+    }
+    const pins = [];
+    for (let i = 0; i < rawSnap.pins.length && pins.length < 60; i++) {
+      const p = rawSnap.pins[i];
+      if (!p || typeof p !== 'object' || !p.id) continue;
+      const lat = Number(p.lat);
+      const lon = Number(p.lon);
+      if (!Number.isFinite(lat) || !Number.isFinite(lon)) continue;
+      const scadaLines = Array.isArray(p.scadaLines)
+        ? p.scadaLines
+            .filter((e) => e && e.to)
+            .slice(0, 12)
+            .map((e) => ({
+              to: String(e.to),
+              col: String(e.col || '').slice(0, 16),
+              off: Boolean(e.off),
+              fd: String(e.fd || '').slice(0, 24),
+              w: Array.isArray(e.w)
+                ? e.w
+                    .filter((pt) => Array.isArray(pt) && pt.length >= 2 && Number.isFinite(Number(pt[0])) && Number.isFinite(Number(pt[1])))
+                    .slice(0, 16)
+                    .map((pt) => [Number(Number(pt[0]).toFixed(5)), Number(Number(pt[1]).toFixed(5))])
+                : []
+            }))
+        : [];
+      pins.push({
+        id: String(p.id).slice(0, 64),
+        code: String(p.code || p.name || p.id).slice(0, 48),
+        name: String(p.name || p.code || '').slice(0, 64),
+        circuit: String(p.circuit || '').slice(0, 32),
+        eqType: String(p.eqType || '').slice(0, 16),
+        isTTap: Boolean(p.isTTap),
+        pinColorHex: String(p.pinColorHex || '').slice(0, 16),
+        switchState: String(p.switchState || 'C').slice(0, 4),
+        voltage: p.voltage === '115kV' ? '115kV' : '22kV',
+        lat: Number(lat.toFixed(5)),
+        lon: Number(lon.toFixed(5)),
+        scadaLines,
+        rawPolylines: []
+      });
+    }
+    return pins.length ? { pins } : null;
   }
 
   function normalizeDiagramAnnotationItem(rawItem, idx) {
@@ -780,7 +847,7 @@
     const src = rawForm && typeof rawForm === 'object' ? rawForm : {};
     const out = Object.assign({}, base);
     Object.keys(base).forEach((k) => {
-      if (k === 'feeders' || k === 'diagramAnnotations') return;
+      if (k === 'feeders' || k === 'diagramAnnotations' || k === 'diagramBounds' || k === 'diagramTopoSnap') return;
       if (typeof base[k] === 'boolean') {
         out[k] = src[k] === undefined ? base[k] : Boolean(src[k]);
       } else if (src[k] !== undefined && src[k] !== null) {
@@ -791,6 +858,13 @@
     out.footerMiniSig = sanitizeSignatureDataUrl(src.footerMiniSig);
     out.signToken = String(src.signToken || '').trim().slice(0, 96);
     out.diagramStyle = src.diagramStyle === 'map_dark' ? 'map_dark' : 'official_white';
+    out.diagramBgSource =
+      src.diagramBgSource === 'upload' || src.diagramBgSource === 'live_capture'
+        ? src.diagramBgSource
+        : 'auto';
+    out.diagramBounds = normalizeDiagramBoundsObj(src.diagramBounds);
+    out.diagramTopoSnap = normalizeDiagramTopoSnapObj(src.diagramTopoSnap);
+    out._diagramFingerprint = String(src._diagramFingerprint || '').trim();
     const rawBg = String(src.diagramBgImage || '').trim();
     out.diagramBgImage = /^data:image\//i.test(rawBg) ? rawBg : '';
     out.diagramAnnotations = (Array.isArray(src.diagramAnnotations) ? src.diagramAnnotations : [])
@@ -972,23 +1046,45 @@
       workDesc = pubPlaces;
     }
 
+    const freshBlank = createBlankFormForBranch(ownerGroup);
     return normalizeFormPayload(
-      Object.assign({}, baseForm, {
+      Object.assign({}, freshBlank, {
         receiverName: baseForm.receiverName || defs.receiverName,
         receiverPos: baseForm.receiverPos || defs.receiverPos,
         senderName: baseForm.senderName || defs.senderName,
         senderPos: baseForm.senderPos || defs.senderPos || `ผจก.${ownerGroup}`,
-        docDateText: baseForm.docDateText || formatThaiDateShortText(new Date()),
+        signerName: baseForm.signerManual
+          ? baseForm.signerName
+          : baseForm.senderName || defs.senderName,
+        signerPos: baseForm.signerManual
+          ? baseForm.signerPos
+          : baseForm.senderPos || defs.senderPos || `ผจก.${ownerGroup}`,
+        signerManual: Boolean(baseForm.signerManual),
+        docDateText: formatThaiDateShortText(new Date()),
         peaBranch: shortBranch,
         substation: inferSubstationFromFeedersAndBranch(feeders, ownerGroup, defs),
-        outageDateText: outageDateText || baseForm.outageDateText,
+        outageDateText: outageDateText || freshBlank.outageDateText,
         timeStart: parsedTimes.timeStart,
         timeEnd: parsedTimes.timeEnd,
-        workDesc: workDesc || baseForm.workDesc,
+        workDesc: workDesc || '',
         controller: ownerGroup,
         feeders,
-        coordinatorName: parsedCoord || baseForm.coordinatorName || defs.coordinatorName,
+        coordinatorName: parsedCoord || defs.coordinatorName,
         coordinatorPos: baseForm.coordinatorPos || defs.coordinatorPos,
+        dispatchTo: baseForm.dispatchTo || defs.dispatchTo || 'อก.ปบ.(ก.2)',
+        managerSig: '',
+        footerMiniSig: '',
+        signToken: '',
+        docNumber: '',
+        eRespondNo: '',
+        includeDiagramPage2: false,
+        diagramBgImage: '',
+        diagramBgSource: 'auto',
+        diagramBounds: null,
+        diagramTopoSnap: null,
+        _diagramFingerprint: '',
+        diagramFooterOverride: '',
+        diagramAnnotations: [],
         sourcePmPlanId: String(plan.id || '').trim()
       }),
       ownerGroup
@@ -1013,6 +1109,20 @@
       });
     };
 
+    const ingestPmShardObj = (shard, fallbackGrp) => {
+      if (!shard || typeof shard !== 'object') return;
+      if (shard.pmPlansMap && typeof shard.pmPlansMap === 'object') {
+        ingestArr(Object.values(shard.pmPlansMap), fallbackGrp);
+      }
+      if (Array.isArray(shard.plans)) {
+        ingestArr(shard.plans, fallbackGrp);
+      } else if (typeof shard.plansJson === 'string' && shard.plansJson.trim()) {
+        try {
+          ingestArr(JSON.parse(shard.plansJson), fallbackGrp);
+        } catch (_e2) {}
+      }
+    };
+
     try {
       const rawPm = rawStorageGet(PM_STORAGE_KEY);
       if (rawPm) ingestArr(JSON.parse(rawPm), targetBranch);
@@ -1022,12 +1132,13 @@
       const locRaw = rawStorageGet(TECH_LOC_MAP_KEY);
       if (locRaw) {
         const locMap = JSON.parse(locRaw);
-        const shard = locMap && locMap[PM_LOC_PREFIX + targetBranch];
-        if (shard) {
-          if (Array.isArray(shard.plans)) ingestArr(shard.plans, targetBranch);
-          else if (typeof shard.plansJson === 'string') {
-            try { ingestArr(JSON.parse(shard.plansJson), targetBranch); } catch (_e2) {}
-          }
+        if (locMap && typeof locMap === 'object') {
+          ingestPmShardObj(locMap[PM_LOC_PREFIX + targetBranch], targetBranch);
+          Object.keys(locMap).forEach((k) => {
+            if (!String(k).startsWith(PM_LOC_PREFIX) || k === PM_LOC_PREFIX + targetBranch) return;
+            const shardGrp = normalizeBranchName(String(k).slice(PM_LOC_PREFIX.length)) || targetBranch;
+            ingestPmShardObj(locMap[k], shardGrp);
+          });
         }
       }
     } catch (_e) {}
@@ -1196,6 +1307,59 @@
         .forEach(pushPin);
     }
     return matched;
+  }
+
+  function reconcileFeederPinIdsWithFromTo(feeder, branchOpt) {
+    if (!feeder || typeof feeder !== 'object') return [];
+    const branchPins = readBranchScadaPinsList(branchOpt || getActiveBranch());
+    const rawTokens = String(feeder.fromTo || '')
+      .split(/\s*ถึง\s*|\s*->\s*|\s*→\s*/)
+      .map((s) => s.trim())
+      .filter((s) => Boolean(s) && !/^(?:จุดปลด\s*pg|จุดปลดpg|ต้นสาย|ปลายสาย)$/i.test(s));
+
+    if (!rawTokens.length) {
+      feeder.pinIds = [];
+      return feeder.pinIds;
+    }
+
+    if (!branchPins.length) {
+      // No local SCADA pins hydrated yet: keep existing pinIds bounded to equipment token count
+      const existing = Array.isArray(feeder.pinIds) ? feeder.pinIds.filter(Boolean) : [];
+      if (existing.length > rawTokens.length) {
+        feeder.pinIds = existing.slice(0, rawTokens.length);
+      }
+      return feeder.pinIds || [];
+    }
+
+    const normTok = (s) => String(s || '').replace(/[\s\-_]+/g, '').toUpperCase();
+    const byId = new Map(branchPins.map((p) => [p.id, p]));
+    const prevPinIds = Array.isArray(feeder.pinIds) ? feeder.pinIds.filter(Boolean) : [];
+    const nextIds = [];
+    const pushUnique = (id) => {
+      if (id && !nextIds.includes(id)) nextIds.push(id);
+    };
+
+    rawTokens.forEach((tok) => {
+      const cleanT = normTok(tok);
+      if (!cleanT) return;
+      // 1) Prefer an existing pinId whose code/name matches this token
+      const existingHit = prevPinIds.find((pid) => {
+        const cand = byId.get(pid);
+        return cand && (normTok(cand.code) === cleanT || normTok(cand.name) === cleanT);
+      });
+      if (existingHit) {
+        pushUnique(existingHit);
+        return;
+      }
+      // 2) Exact code/name match in branch SCADA pins
+      const exact = branchPins.find((p) => normTok(p.code) === cleanT || normTok(p.name) === cleanT);
+      if (exact) {
+        pushUnique(exact.id);
+      }
+    });
+
+    feeder.pinIds = nextIds;
+    return nextIds;
   }
 
   function traceScadaCorridorBetweenPinsOr(branchPins, orderedTargets, preferredCircuit) {
@@ -1650,6 +1814,12 @@
       if (!rec || rec._deleted) return rec;
       const clone = JSON.parse(JSON.stringify(rec));
       if (clone.data && typeof clone.data === 'object') {
+        delete clone.data._diagramFingerprint;
+        if (clone.data.includeDiagramPage2 && clone.data.diagramBgSource !== 'upload' && idx < 10) {
+          clone.data.diagramTopoSnap = buildCompactDiagramTopoSnapForForm(clone.data, safeGrp);
+        } else {
+          clone.data.diagramTopoSnap = null;
+        }
         if (clone.data.diagramBgImage) {
           saveDiagramBgImageToLocalCache(clone.id, clone.data.diagramBgImage);
           clone.data.diagramBgImage = '';
@@ -1770,6 +1940,32 @@
           if (!ex || inc.updatedAtMs > exMs || (inc._deleted && !ex._deleted && inc.updatedAtMs >= exMs)) {
             byId.set(inc.id, inc);
             touched = true;
+          } else if (ex && !ex._deleted && !inc._deleted && ex.data && inc.data) {
+            // Preserve newly submitted remote LINE signatures even if local creator saved an edit before the 15s poll ran (T3 > T2)
+            const sameToken =
+              !inc.data.signToken || !ex.data.signToken || inc.data.signToken === ex.data.signToken;
+            if (sameToken) {
+              if (
+                inc.data.managerSig &&
+                !ex.data.managerSig &&
+                state._explicitClearedMgrSigForId !== ex.id
+              ) {
+                ex.data.managerSig = inc.data.managerSig;
+                touched = true;
+              }
+              if (
+                inc.data.footerMiniSig &&
+                !ex.data.footerMiniSig &&
+                state._explicitClearedFootSigForId !== ex.id
+              ) {
+                ex.data.footerMiniSig = inc.data.footerMiniSig;
+                touched = true;
+              }
+              if (inc.data.diagramTopoSnap && !ex.data.diagramTopoSnap) {
+                ex.data.diagramTopoSnap = inc.data.diagramTopoSnap;
+                touched = true;
+              }
+            }
           }
         });
       }
@@ -1792,16 +1988,25 @@
 
     // Auto-merge newly arrived electronic signatures from cloud into the currently open document!
     if (state.currentRecordId && state.form) {
-      const activeRec = byId.get(String(state.currentRecordId));
+      const activeIdStr = String(state.currentRecordId);
+      const activeRec = byId.get(activeIdStr);
       if (activeRec && !activeRec._deleted && activeRec.data) {
         let sigSyncedLive = false;
         const incMgr = String(activeRec.data.managerSig || '');
         const incFoot = String(activeRec.data.footerMiniSig || '');
-        if (incMgr && incMgr !== String(state.form.managerSig || '')) {
+        if (
+          incMgr &&
+          incMgr !== String(state.form.managerSig || '') &&
+          state._explicitClearedMgrSigForId !== activeIdStr
+        ) {
           state.form.managerSig = incMgr;
           sigSyncedLive = true;
         }
-        if (incFoot && incFoot !== String(state.form.footerMiniSig || '')) {
+        if (
+          incFoot &&
+          incFoot !== String(state.form.footerMiniSig || '') &&
+          state._explicitClearedFootSigForId !== activeIdStr
+        ) {
           state.form.footerMiniSig = incFoot;
           sigSyncedLive = true;
         }
@@ -3335,6 +3540,159 @@
     return adaptScadaWireColorForWhiteBg(rawCol, fallback);
   }
 
+  function computeDiagramTopoFingerprint(formObj, branchOpt) {
+    const d = formObj || state.form || {};
+    const branch = normalizeBranchName(branchOpt) || getActiveBranch();
+    const localPinsCount = readBranchScadaPinsList(branch).length;
+    const snapCount = Array.isArray(d.diagramTopoSnap?.pins) ? d.diagramTopoSnap.pins.length : 0;
+    const fSig = (Array.isArray(d.feeders) ? d.feeders : [])
+      .map(
+        (f) =>
+          `${String(f.voltagePrefix || '').trim()}|${String(f.feederName || '').trim()}|${String(f.fromTo || '').trim()}|${Array.isArray(f.pinIds) ? f.pinIds.join(',') : ''}`
+      )
+      .join(';;');
+    const b = d.diagramBgSource === 'live_capture' && d.diagramBounds ? d.diagramBounds : null;
+    const bSig = b ? `${b.south},${b.north},${b.west},${b.east}` : 'auto';
+    return [
+      branch,
+      String(d.substation || '').trim(),
+      String(d.outageDateText || d.docDateText || '').trim(),
+      String(d.diagramStyle || 'official_white'),
+      String(d.diagramBgSource || 'auto'),
+      bSig,
+      `p:${localPinsCount || snapCount}`,
+      fSig
+    ].join('||');
+  }
+
+  function buildCompactDiagramTopoSnapForForm(formObj, branchOpt) {
+    const d = formObj || state.form;
+    if (!d || typeof d !== 'object') return null;
+    const branch = normalizeBranchName(branchOpt) || getActiveBranch();
+    let pins = readBranchScadaPinsList(branch).filter(
+      (p) => Number.isFinite(p.lat) && Number.isFinite(p.lon)
+    );
+    if (!pins.length && Array.isArray(d.diagramTopoSnap?.pins) && d.diagramTopoSnap.pins.length > 0) {
+      return normalizeDiagramTopoSnapObj(d.diagramTopoSnap);
+    }
+    if (!pins.length) return null;
+
+    const feeders = Array.isArray(d.feeders) ? d.feeders : [];
+    const matchedIds = new Set();
+    let minLat = Infinity, maxLat = -Infinity, minLon = Infinity, maxLon = -Infinity;
+    const expand = (la, lo) => {
+      if (!Number.isFinite(la) || !Number.isFinite(lo)) return;
+      if (la < minLat) minLat = la;
+      if (la > maxLat) maxLat = la;
+      if (lo < minLon) minLon = lo;
+      if (lo > maxLon) maxLon = lo;
+    };
+
+    if (
+      d.diagramBgSource === 'live_capture' &&
+      d.diagramBounds &&
+      Number.isFinite(d.diagramBounds.south) &&
+      Number.isFinite(d.diagramBounds.north)
+    ) {
+      expand(d.diagramBounds.south, d.diagramBounds.west);
+      expand(d.diagramBounds.north, d.diagramBounds.east);
+    }
+
+    feeders.forEach((f) => {
+      const matched = matchScadaPinsForFeederOr(pins, f);
+      matched.forEach((p) => {
+        matchedIds.add(p.id);
+        expand(p.lat, p.lon);
+      });
+      const coords = traceScadaCorridorBetweenPinsOr(pins, matched, f.feederName);
+      coords.forEach((pt) => expand(pt[0], pt[1]));
+    });
+
+    if (!Number.isFinite(minLat)) {
+      pins.slice(0, 48).forEach((p) => expand(p.lat, p.lon));
+    } else {
+      const latSpan = Math.max(0.004, maxLat - minLat);
+      const lonSpan = Math.max(0.004, maxLon - minLon);
+      minLat -= latSpan * 0.48;
+      maxLat += latSpan * 0.48;
+      minLon -= lonSpan * 0.48;
+      maxLon += lonSpan * 0.48;
+    }
+
+    const inViewport = pins.filter(
+      (p) =>
+        matchedIds.has(p.id) ||
+        (p.lat >= minLat && p.lat <= maxLat && p.lon >= minLon && p.lon <= maxLon)
+    );
+    const prioritized = inViewport
+      .slice()
+      .sort((a, b) => {
+        const am = matchedIds.has(a.id) ? 0 : 1;
+        const bm = matchedIds.has(b.id) ? 0 : 1;
+        if (am !== bm) return am - bm;
+        const at = a.isTTap ? 1 : 0;
+        const bt = b.isTTap ? 1 : 0;
+        return at - bt;
+      })
+      .slice(0, 50);
+
+    const keepIds = new Set(prioritized.map((p) => p.id));
+    const q5 = (n) => Math.round(Number(n) * 100000) / 100000;
+    const snapPins = prioritized.map((p) => ({
+      id: p.id,
+      code: p.code || '',
+      name: p.code || p.name || '',
+      circuit: p.circuit || '',
+      voltage: p.voltage === '115kV' ? '115kV' : '22kV',
+      pinColorHex: p.pinColorHex || '',
+      switchState: p.switchState || '',
+      isTTap: Boolean(p.isTTap),
+      lat: q5(p.lat),
+      lon: q5(p.lon),
+      scadaLines: (Array.isArray(p.scadaLines) ? p.scadaLines : [])
+        .filter((e) => e && keepIds.has(String(e.to || '')))
+        .slice(0, 10)
+        .map((e) => ({
+          to: String(e.to),
+          col: String(e.col || ''),
+          fd: String(e.fd || ''),
+          off: Boolean(e.off),
+          w: Array.isArray(e.w)
+            ? e.w.slice(0, 8).map((pt) => [q5(pt[0]), q5(pt[1])])
+            : []
+        }))
+    }));
+
+    return normalizeDiagramTopoSnapObj({ pins: snapPins });
+  }
+
+  function refreshAutoDiagramBgIfNeeded(formObj, branchOpt) {
+    const d = formObj || state.form;
+    if (!d || typeof d !== 'object' || !d.includeDiagramPage2) return '';
+    if (d.diagramBgSource === 'upload') return String(d.diagramBgImage || '');
+    const branch = normalizeBranchName(branchOpt) || getActiveBranch();
+    const fp = computeDiagramTopoFingerprint(d, branch);
+    if (d.diagramBgImage && /^data:image\//i.test(d.diagramBgImage) && d._diagramFingerprint === fp) {
+      return d.diagramBgImage;
+    }
+    const bounds =
+      d.diagramBgSource === 'live_capture' && d.diagramBounds ? d.diagramBounds : null;
+    const freshUrl = generateScadaOutageDiagramDataUrl(d, {
+      branch,
+      style: d.diagramStyle || 'official_white',
+      bounds
+    });
+    if (freshUrl) {
+      d.diagramBgImage = freshUrl;
+      d._diagramFingerprint = fp;
+      d.diagramTopoSnap = buildCompactDiagramTopoSnapForForm(d, branch) || d.diagramTopoSnap || null;
+      if (d === state.form && state.currentRecordId) {
+        saveDiagramBgImageToLocalCache(state.currentRecordId, freshUrl);
+      }
+    }
+    return freshUrl || String(d.diagramBgImage || '');
+  }
+
   function generateScadaOutageDiagramDataUrl(formObj, options) {
     const doc = root.document;
     if (!doc || typeof doc.createElement !== 'function') return '';
@@ -3364,9 +3722,14 @@
       ctx.beginPath(); ctx.moveTo(0, gy); ctx.lineTo(W, gy); ctx.stroke();
     }
 
-    const pins = readBranchScadaPinsList(branch).filter(
+    let pins = readBranchScadaPinsList(branch).filter(
       (p) => Number.isFinite(p.lat) && Number.isFinite(p.lon)
     );
+    if (!pins.length && Array.isArray(d.diagramTopoSnap?.pins) && d.diagramTopoSnap.pins.length > 0) {
+      pins = d.diagramTopoSnap.pins.filter(
+        (p) => Number.isFinite(p.lat) && Number.isFinite(p.lon)
+      );
+    }
     const feeders = d.feeders && d.feeders.length ? d.feeders : [];
 
     // Resolve matched outage pins & corridors per feeder
@@ -3574,49 +3937,103 @@
         const gap = r + (isOutagePin ? 5 : 4);
 
         const candidateAnchors = [
-          [px - boxW / 2, py - gap - boxH],                 // top center
-          [px - boxW / 2, py + gap],                        // bottom center
-          [px + gap + 2, py - boxH / 2],                    // right center
-          [px - gap - 2 - boxW, py - boxH / 2],             // left center
-          [px + gap, py - gap - boxH],                      // top-right
-          [px + gap, py + gap],                             // bottom-right
-          [px - gap - boxW, py - gap - boxH],               // top-left
-          [px - gap - boxW, py + gap],                      // bottom-left
-          [px - boxW / 2, py - gap - boxH - 20],            // upper ring top
-          [px - boxW / 2, py + gap + 20],                   // lower ring bottom
-          [px + gap + 16, py - gap - boxH - 12],            // outer top-right
-          [px + gap + 16, py + gap + 12],                   // outer bottom-right
-          [px - gap - 16 - boxW, py - gap - boxH - 12],     // outer top-left
-          [px - gap - 16 - boxW, py + gap + 12],            // outer bottom-left
-          [px - boxW / 2, py - gap - boxH - 40],            // far top
-          [px - boxW / 2, py + gap + 40]                    // far bottom
+          [px - boxW / 2, py - gap - boxH],                 // 0: top center
+          [px - boxW / 2, py + gap],                        // 1: bottom center
+          [px + gap + 2, py - boxH / 2],                    // 2: right center
+          [px - gap - 2 - boxW, py - boxH / 2],             // 3: left center
+          [px + gap, py - gap - boxH],                      // 4: top-right
+          [px + gap, py + gap],                             // 5: bottom-right
+          [px - gap - boxW, py - gap - boxH],               // 6: top-left
+          [px - gap - boxW, py + gap],                      // 7: bottom-left
+          [px - boxW / 2, py - gap - boxH - 20],            // 8: ring-2 top
+          [px - boxW / 2, py + gap + 20],                   // 9: ring-2 bottom
+          [px + gap + 16, py - gap - boxH - 12],            // 10: ring-2 top-right
+          [px + gap + 16, py + gap + 12],                   // 11: ring-2 bottom-right
+          [px - gap - 16 - boxW, py - gap - boxH - 12],     // 12: ring-2 top-left
+          [px - gap - 16 - boxW, py + gap + 12],            // 13: ring-2 bottom-left
+          [px + gap + 28, py - boxH / 2],                   // 14: ring-2 right
+          [px - gap - 28 - boxW, py - boxH / 2],            // 15: ring-2 left
+          [px - boxW / 2, py - gap - boxH - 40],            // 16: ring-3 top
+          [px - boxW / 2, py + gap + 40],                   // 17: ring-3 bottom
+          [px + gap + 32, py - gap - boxH - 28],            // 18: ring-3 top-right
+          [px + gap + 32, py + gap + 28],                   // 19: ring-3 bottom-right
+          [px - gap - 32 - boxW, py - gap - boxH - 28],     // 20: ring-3 top-left
+          [px - gap - 32 - boxW, py + gap + 28],            // 21: ring-3 bottom-left
+          [px + gap + 54, py - boxH / 2 - 14],              // 22: ring-3 right-up
+          [px + gap + 54, py - boxH / 2 + 14],              // 23: ring-3 right-down
+          [px - gap - 54 - boxW, py - boxH / 2 - 14],       // 24: ring-3 left-up
+          [px - gap - 54 - boxW, py - boxH / 2 + 14],       // 25: ring-3 left-down
+          [px - boxW / 2, py - gap - boxH - 62],            // 26: ring-4 top
+          [px - boxW / 2, py + gap + 62],                   // 27: ring-4 bottom
+          [px + gap + 48, py - gap - boxH - 48],            // 28: ring-4 top-right
+          [px + gap + 48, py + gap + 48],                   // 29: ring-4 bottom-right
+          [px - gap - 48 - boxW, py - gap - boxH - 48],     // 30: ring-4 top-left
+          [px - gap - 48 - boxW, py + gap + 48],            // 31: ring-4 bottom-left
+          [px - boxW / 2 + 44, py - gap - boxH - 64],       // 32: ring-4 top-east
+          [px - boxW / 2 - 44, py - gap - boxH - 64],       // 33: ring-4 top-west
+          [px - boxW / 2 + 44, py + gap + 64],              // 34: ring-4 bottom-east
+          [px - boxW / 2 - 44, py + gap + 64]               // 35: ring-4 bottom-west
         ];
 
         let bestBox = null;
         let bestPenalty = Infinity;
+        let bestLabelCollision = Infinity;
 
-        for (let ci = 0; ci < candidateAnchors.length; ci++) {
-          const rawX = candidateAnchors[ci][0];
-          const rawY = candidateAnchors[ci][1];
+        const evaluateCandidatePos = (rawX, rawY, orderIdx) => {
           const bx = Math.max(8, Math.min(W - boxW - 8, rawX));
           const by = Math.max(8, Math.min(H - boxH - 8, rawY));
           const cand = { x1: bx, y1: by, x2: bx + boxW, y2: by + boxH };
 
           let labelCollision = 0;
           for (let li = 0; li < placedLabelBoxes.length; li++) {
-            labelCollision += calcOverlapArea(cand, placedLabelBoxes[li]) * 50;
+            labelCollision += calcOverlapArea(cand, placedLabelBoxes[li]) * 80;
           }
           let markerCollision = 0;
           for (let mi = 0; mi < occupiedBoxes.length; mi++) {
             markerCollision += calcOverlapArea(cand, occupiedBoxes[mi]) * (occupiedBoxes[mi].weight || 2);
           }
-          const distPenalty = ci * 1.5 + (Math.abs(bx - rawX) + Math.abs(by - rawY)) * 0.4;
-          const totalPenalty = labelCollision + markerCollision + distPenalty;
+          const distFromPin = Math.hypot((bx + boxW / 2) - px, (by + boxH / 2) - py);
+          const clampPenalty = (Math.abs(bx - rawX) + Math.abs(by - rawY)) * 0.6;
+          const totalPenalty = labelCollision + markerCollision + orderIdx * 1.2 + distFromPin * 0.18 + clampPenalty;
 
           if (totalPenalty < bestPenalty) {
             bestPenalty = totalPenalty;
             bestBox = cand;
-            if (labelCollision === 0 && markerCollision === 0) break;
+            bestLabelCollision = labelCollision;
+          }
+          return labelCollision === 0 && markerCollision === 0;
+        };
+
+        for (let ci = 0; ci < candidateAnchors.length; ci++) {
+          if (evaluateCandidatePos(candidateAnchors[ci][0], candidateAnchors[ci][1], ci)) {
+            break;
+          }
+        }
+
+        // If ultra-dense cluster (15-50+ switches packed together) still had label-on-label overlap,
+        // expand outward on a boxW/boxH-proportioned lattice sorted by distance from (px, py)
+        if (bestLabelCollision > 0) {
+          const stepX = boxW + 8;
+          const stepY = boxH + 6;
+          const spiralOffsets = [];
+          for (let gx = -4; gx <= 4; gx++) {
+            for (let gy = -8; gy <= 8; gy++) {
+              if (gx === 0 && gy === 0) continue;
+              const ox = gx * stepX;
+              const oy = gy * stepY + (gy > 0 ? gap : -gap);
+              spiralOffsets.push({ ox, oy, d: Math.hypot(ox, oy) });
+            }
+          }
+          spiralOffsets.sort((a, b) => a.d - b.d);
+          for (let si = 0; si < spiralOffsets.length; si++) {
+            const rawX = px - boxW / 2 + spiralOffsets[si].ox;
+            const rawY = py - boxH / 2 + spiralOffsets[si].oy;
+            if (evaluateCandidatePos(rawX, rawY, candidateAnchors.length + si)) {
+              break;
+            }
+            if (bestLabelCollision === 0) {
+              break;
+            }
           }
         }
 
@@ -3626,6 +4043,24 @@
           bestBox = { x1: bx, y1: by, x2: bx + boxW, y2: by + boxH };
         }
 
+        // Draw subtle leader line if label was nudged away from a crowded switch cluster
+        const nearX = Math.max(bestBox.x1, Math.min(bestBox.x2, px));
+        const nearY = Math.max(bestBox.y1, Math.min(bestBox.y2, py));
+        const distToBox = Math.hypot(nearX - px, nearY - py);
+        const drewLeader = distToBox > r + 5.5;
+        if (drewLeader) {
+          ctx.save();
+          ctx.strokeStyle = isOutagePin
+            ? '#dc2626'
+            : (darkMode ? 'rgba(148,163,184,0.75)' : 'rgba(100,116,139,0.82)');
+          ctx.lineWidth = isOutagePin ? 1.45 : 1.1;
+          ctx.beginPath();
+          ctx.moveTo(px, py);
+          ctx.lineTo(nearX, nearY);
+          ctx.stroke();
+          ctx.restore();
+        }
+
         placedLabelBoxes.push({
           x1: bestBox.x1 - 2,
           y1: bestBox.y1 - 2,
@@ -3633,25 +4068,10 @@
           y2: bestBox.y2 + 2,
           code: lbl,
           isOutagePin,
+          drewLeader,
+          distToBox,
           rawBox: bestBox
         });
-
-        // Draw subtle leader line if label was nudged away from a crowded switch cluster
-        const nearX = Math.max(bestBox.x1, Math.min(bestBox.x2, px));
-        const nearY = Math.max(bestBox.y1, Math.min(bestBox.y2, py));
-        const distToBox = Math.hypot(nearX - px, nearY - py);
-        if (distToBox > r + 9) {
-          ctx.save();
-          ctx.strokeStyle = isOutagePin
-            ? '#dc2626'
-            : (darkMode ? 'rgba(148,163,184,0.7)' : 'rgba(100,116,139,0.75)');
-          ctx.lineWidth = isOutagePin ? 1.4 : 1.05;
-          ctx.beginPath();
-          ctx.moveTo(px, py);
-          ctx.lineTo(nearX, nearY);
-          ctx.stroke();
-          ctx.restore();
-        }
 
         // Draw crisp label pill & equipment code text
         ctx.fillStyle = isOutagePin
@@ -3769,14 +4189,26 @@
 
   function resolveEffectiveDiagramBgImage(formObj) {
     const d = formObj || state.form;
-    if (d?.diagramBgImage && /^data:image\//i.test(d.diagramBgImage)) {
+    if (!d) return '';
+    if (d.diagramBgSource === 'upload') {
+      if (d.diagramBgImage && /^data:image\//i.test(d.diagramBgImage)) return d.diagramBgImage;
+      if (state.currentRecordId) {
+        const cached = readDiagramBgImageFromLocalCache(state.currentRecordId);
+        if (cached && /^data:image\//i.test(cached)) return cached;
+      }
+    }
+    if (d.includeDiagramPage2) {
+      const refreshed = refreshAutoDiagramBgIfNeeded(d, getActiveBranch());
+      if (refreshed && /^data:image\//i.test(refreshed)) return refreshed;
+    }
+    if (d.diagramBgImage && /^data:image\//i.test(d.diagramBgImage)) {
       return d.diagramBgImage;
     }
     if (state.currentRecordId) {
       const cached = readDiagramBgImageFromLocalCache(state.currentRecordId);
       if (cached && /^data:image\//i.test(cached)) return cached;
     }
-    if (d?.includeDiagramPage2) {
+    if (d.includeDiagramPage2) {
       return generateScadaOutageDiagramDataUrl(d);
     }
     return '';
@@ -3990,14 +4422,15 @@
       ? d.feeders
       : [{ id: 'f0', voltagePrefix: '', feederName: '', fromTo: '', pinIds: [] }];
     const nRows = feeders.length;
+    const isDense = nRows >= 7;
     const isUltra = nRows >= 5;
     const isCompact = nRows >= 3 && !isUltra;
 
     const L = 42;
     const R = W - 40; // 754
     const CW = R - L; // 712
-    const fsBase = isUltra ? 11.4 : isCompact ? 12.0 : 12.5;
-    const rowGap = isUltra ? 17.5 : isCompact ? 19.5 : 21;
+    const fsBase = isDense ? 10.6 : isUltra ? 11.4 : isCompact ? 12.0 : 12.5;
+    const rowGap = isDense ? 15.2 : isUltra ? 17.5 : isCompact ? 19.5 : 21;
 
     // Preload images (Logo + Signatures)
     const [logoImg, mgrSigImg, footerSigImg] = await Promise.all([
@@ -4007,8 +4440,8 @@
     ]);
 
     // 1. Header Logo & Title
-    let curY = isUltra ? 16 : 20;
-    const logoMaxH = isUltra ? 50 : isCompact ? 58 : 66;
+    let curY = isDense ? 13 : isUltra ? 16 : 20;
+    const logoMaxH = isDense ? 42 : isUltra ? 50 : isCompact ? 58 : 66;
     if (logoImg) {
       const nw = logoImg.naturalWidth || 260;
       const nh = logoImg.naturalHeight || 135;
@@ -4016,13 +4449,13 @@
       ctx.drawImage(logoImg, L, curY, Math.round(nw * ratio), Math.round(nh * ratio));
     }
     ctx.fillStyle = '#000000';
-    ctx.font = `700 17.8px ${FONT}`;
+    ctx.font = `700 ${isDense ? 16.8 : 17.8}px ${FONT}`;
     ctx.textAlign = 'center';
     ctx.textBaseline = 'alphabetic';
     ctx.fillText('วิทยุขอดับไฟ', W / 2, curY + logoMaxH - 6);
     ctx.textAlign = 'left';
 
-    curY += logoMaxH + (isUltra ? 16 : 20);
+    curY += logoMaxH + (isDense ? 13 : isUltra ? 16 : 20);
 
     // 2. Two-column Receiver/Sender Header Grid
     const splitX = L + Math.round(CW * 0.585); // ~458
@@ -4138,26 +4571,37 @@
     const colX = [L];
     for (let i = 0; i < colWidths.length; i++) colX.push(colX[i] + colWidths[i]);
 
-    const thH1 = isUltra ? 20 : 22;
-    const thH2 = isUltra ? 20 : 22;
+    const thH1 = isDense ? 18 : isUltra ? 20 : 22;
+    const thH2 = isDense ? 18 : isUltra ? 20 : 22;
     const thTotalH = thH1 + thH2;
 
-    const drawCenteredMultiLine = (linesArr, cx, topY, boxH, lineH, fontStr, colorStr) => {
+    const drawCenteredMultiLine = (linesArr, cx, topY, boxH, lineH, fontStr, colorStr, maxWOpt) => {
       ctx.save();
       ctx.font = fontStr;
       ctx.fillStyle = colorStr || '#000000';
       ctx.textAlign = 'center';
       ctx.textBaseline = 'middle';
-      const totalTextH = linesArr.length * lineH;
+      const maxFitLines = Math.max(1, Math.floor((boxH - 2) / Math.max(8, lineH)));
+      let safeLines = Array.isArray(linesArr) ? linesArr.slice() : [''];
+      if (safeLines.length > maxFitLines) {
+        safeLines = safeLines
+          .slice(0, maxFitLines - 1)
+          .concat([safeLines.slice(maxFitLines - 1).join(' ')]);
+      }
+      const totalTextH = safeLines.length * lineH;
       let startMidY = topY + (boxH - totalTextH) / 2 + lineH / 2;
-      linesArr.forEach((ln) => {
-        ctx.fillText(ln, cx, startMidY);
+      safeLines.forEach((ln) => {
+        if (maxWOpt && maxWOpt > 10) {
+          ctx.fillText(ln, cx, startMidY, maxWOpt);
+        } else {
+          ctx.fillText(ln, cx, startMidY);
+        }
         startMidY += lineH;
       });
       ctx.restore();
     };
 
-    const thFont = `600 ${isUltra ? 11.0 : 11.6}px ${FONT}`;
+    const thFont = `600 ${isDense ? 10.4 : isUltra ? 11.0 : 11.6}px ${FONT}`;
     // Table Header Borders
     ctx.strokeStyle = '#000000';
     ctx.lineWidth = 1.2;
@@ -4169,21 +4613,21 @@
     ctx.strokeRect(colX[3], tblTopY + thH1, colWidths[3], thH2);
     ctx.strokeRect(colX[4], tblTopY + thH1, colWidths[4], thH2);
 
-    drawCenteredMultiLine(['ลำดับ'], colX[0] + colWidths[0] / 2, tblTopY, thTotalH, 14, thFont);
-    drawCenteredMultiLine(['ฟีดเดอร์'], colX[1] + colWidths[1] / 2, tblTopY, thTotalH, 14, thFont);
-    drawCenteredMultiLine(['ว.ด.ป.'], colX[2] + colWidths[2] / 2, tblTopY, thTotalH, 14, thFont);
-    drawCenteredMultiLine(['เวลา'], colX[3] + (colWidths[3] + colWidths[4]) / 2, tblTopY, thH1, 13, thFont);
-    drawCenteredMultiLine(['ตั้งแต่'], colX[3] + colWidths[3] / 2, tblTopY + thH1, thH2, 13, thFont);
-    drawCenteredMultiLine(['ถึง'], colX[4] + colWidths[4] / 2, tblTopY + thH1, thH2, 13, thFont);
-    drawCenteredMultiLine(['ลักษณะงานที่ปฏิบัติ,', 'ปริมาณงานและ', 'สถานที่'], colX[5] + colWidths[5] / 2, tblTopY, thTotalH, 13.2, thFont);
-    drawCenteredMultiLine(['ขอดับไฟจาก-ถึง', '(รหัสอุปกรณ์หรือ', 'สถานที่ปลด DDE)'], colX[6] + colWidths[6] / 2, tblTopY, thTotalH, 13.2, thFont);
-    drawCenteredMultiLine(['ผู้ควบคุม'], colX[7] + colWidths[7] / 2, tblTopY, thTotalH, 14, thFont);
+    drawCenteredMultiLine(['ลำดับ'], colX[0] + colWidths[0] / 2, tblTopY, thTotalH, 13, thFont);
+    drawCenteredMultiLine(['ฟีดเดอร์'], colX[1] + colWidths[1] / 2, tblTopY, thTotalH, 13, thFont);
+    drawCenteredMultiLine(['ว.ด.ป.'], colX[2] + colWidths[2] / 2, tblTopY, thTotalH, 13, thFont);
+    drawCenteredMultiLine(['เวลา'], colX[3] + (colWidths[3] + colWidths[4]) / 2, tblTopY, thH1, 12, thFont);
+    drawCenteredMultiLine(['ตั้งแต่'], colX[3] + colWidths[3] / 2, tblTopY + thH1, thH2, 12, thFont);
+    drawCenteredMultiLine(['ถึง'], colX[4] + colWidths[4] / 2, tblTopY + thH1, thH2, 12, thFont);
+    drawCenteredMultiLine(['ลักษณะงานที่ปฏิบัติ,', 'ปริมาณงานและ', 'สถานที่'], colX[5] + colWidths[5] / 2, tblTopY, thTotalH, isDense ? 11.5 : 13.2, thFont);
+    drawCenteredMultiLine(['ขอดับไฟจาก-ถึง', '(รหัสอุปกรณ์หรือ', 'สถานที่ปลด DDE)'], colX[6] + colWidths[6] / 2, tblTopY, thTotalH, isDense ? 11.5 : 13.2, thFont);
+    drawCenteredMultiLine(['ผู้ควบคุม'], colX[7] + colWidths[7] / 2, tblTopY, thTotalH, 13, thFont);
 
     // Measure body row heights dynamically so long device codes NEVER clip or touch cell lines
-    const cellFs = isUltra ? 10.6 : isCompact ? 11.2 : 11.6;
-    const detailFs = isUltra ? 10.2 : 11.0;
-    const cellLineH = isUltra ? 13.2 : 14.4;
-    const padV = isUltra ? 6 : 8;
+    let cellFs = isDense ? 9.8 : isUltra ? 10.6 : isCompact ? 11.2 : 11.6;
+    let detailFs = isDense ? 9.4 : isUltra ? 10.2 : 11.0;
+    let cellLineH = isDense ? 11.6 : isUltra ? 13.2 : 14.4;
+    const padV = isDense ? 4 : isUltra ? 6 : 8;
 
     ctx.font = `600 ${detailFs}px ${FONT}`;
     const perRowDetailLines = feeders.map((f) => wrapCanvasTextSmartOr(ctx, f.fromTo, colWidths[6] - 10));
@@ -4197,11 +4641,11 @@
 
     const rowHeights = feeders.map((_, idx) => {
       const nLines = Math.max(1, perRowDetailLines[idx].length, perRowFeederLines[idx].length);
-      return Math.max(isUltra ? 24 : 30, nLines * cellLineH + padV * 2);
+      return Math.max(isDense ? 20 : isUltra ? 24 : 30, nLines * cellLineH + padV * 2);
     });
 
     const minMergedBodyH = Math.max(
-      72,
+      isDense ? 64 : 72,
       Math.max(dateLines.length, workLines.length, ctrlLines.length) * cellLineH + padV * 2
     );
     let totalBodyH = rowHeights.reduce((a, b) => a + b, 0);
@@ -4211,11 +4655,15 @@
       totalBodyH = minMergedBodyH;
     }
 
-    // Cap table body height if huge so bottom sections never fall off Page 1
-    const maxAllowedBodyH = isUltra ? 250 : 285;
+    // Cap table body height if huge so bottom sections never fall off Page 1, scaling cell font proportionally
+    const maxAllowedBodyH = isDense ? 226 : isUltra ? 250 : 285;
     if (totalBodyH > maxAllowedBodyH) {
       const ratioH = maxAllowedBodyH / totalBodyH;
-      for (let i = 0; i < rowHeights.length; i++) rowHeights[i] = Math.max(20, rowHeights[i] * ratioH);
+      const fontScale = Math.max(0.76, ratioH);
+      cellFs = Number((cellFs * fontScale).toFixed(1));
+      detailFs = Number((detailFs * fontScale).toFixed(1));
+      cellLineH = Number((cellLineH * fontScale).toFixed(1));
+      for (let i = 0; i < rowHeights.length; i++) rowHeights[i] = Math.max(18, rowHeights[i] * ratioH);
       totalBodyH = rowHeights.reduce((a, b) => a + b, 0);
     }
 
@@ -4232,9 +4680,9 @@
       ctx.strokeRect(colX[1], rY, colWidths[1], rh);
       ctx.strokeRect(colX[6], rY, colWidths[6], rh);
 
-      drawCenteredMultiLine([String(idx + 1)], colX[0] + colWidths[0] / 2, rY, rh, cellLineH, `700 ${cellFs}px ${FONT}`, seqCol);
-      drawCenteredMultiLine(perRowFeederLines[idx], colX[1] + colWidths[1] / 2, rY, rh, cellLineH, `700 ${cellFs}px ${FONT}`, seqCol);
-      drawCenteredMultiLine(perRowDetailLines[idx], colX[6] + colWidths[6] / 2, rY, rh, cellLineH, `600 ${detailFs}px ${FONT}`, seqCol);
+      drawCenteredMultiLine([String(idx + 1)], colX[0] + colWidths[0] / 2, rY, rh, cellLineH, `700 ${cellFs}px ${FONT}`, seqCol, colWidths[0] - 4);
+      drawCenteredMultiLine(perRowFeederLines[idx], colX[1] + colWidths[1] / 2, rY, rh, cellLineH, `700 ${cellFs}px ${FONT}`, seqCol, colWidths[1] - 6);
+      drawCenteredMultiLine(perRowDetailLines[idx], colX[6] + colWidths[6] / 2, rY, rh, cellLineH, `600 ${detailFs}px ${FONT}`, seqCol, colWidths[6] - 8);
       rY += rh;
     });
 
@@ -4244,18 +4692,18 @@
       ctx.lineWidth = 1.15;
       ctx.strokeRect(colX[ci], bodyTopY, colWidths[ci], totalBodyH);
     });
-    drawCenteredMultiLine(dateLines, colX[2] + colWidths[2] / 2, bodyTopY, totalBodyH, cellLineH, `600 ${cellFs}px ${FONT}`, hlRed);
-    drawCenteredMultiLine([String(d.timeStart || '')], colX[3] + colWidths[3] / 2, bodyTopY, totalBodyH, cellLineH, `600 ${cellFs}px ${FONT}`, hlRed);
-    drawCenteredMultiLine([String(d.timeEnd || '')], colX[4] + colWidths[4] / 2, bodyTopY, totalBodyH, cellLineH, `600 ${cellFs}px ${FONT}`, hlRed);
-    drawCenteredMultiLine(workLines, colX[5] + colWidths[5] / 2, bodyTopY, totalBodyH, cellLineH, `600 ${cellFs}px ${FONT}`, hlRed);
-    drawCenteredMultiLine(ctrlLines, colX[7] + colWidths[7] / 2, bodyTopY, totalBodyH, cellLineH, `600 ${cellFs}px ${FONT}`, hlRed);
+    drawCenteredMultiLine(dateLines, colX[2] + colWidths[2] / 2, bodyTopY, totalBodyH, cellLineH, `600 ${cellFs}px ${FONT}`, hlRed, colWidths[2] - 8);
+    drawCenteredMultiLine([String(d.timeStart || '')], colX[3] + colWidths[3] / 2, bodyTopY, totalBodyH, cellLineH, `600 ${cellFs}px ${FONT}`, hlRed, colWidths[3] - 4);
+    drawCenteredMultiLine([String(d.timeEnd || '')], colX[4] + colWidths[4] / 2, bodyTopY, totalBodyH, cellLineH, `600 ${cellFs}px ${FONT}`, hlRed, colWidths[4] - 4);
+    drawCenteredMultiLine(workLines, colX[5] + colWidths[5] / 2, bodyTopY, totalBodyH, cellLineH, `600 ${cellFs}px ${FONT}`, hlRed, colWidths[5] - 8);
+    drawCenteredMultiLine(ctrlLines, colX[7] + colWidths[7] / 2, bodyTopY, totalBodyH, cellLineH, `600 ${cellFs}px ${FONT}`, hlRed, colWidths[7] - 6);
 
     // Outer table crisp frame
     ctx.strokeStyle = '#000000';
     ctx.lineWidth = 1.8;
     ctx.strokeRect(L, tblTopY, CW, thTotalH + totalBodyH);
 
-    curY = bodyTopY + totalBodyH + (isUltra ? 15 : 19);
+    curY = bodyTopY + totalBodyH + (isDense ? 12 : isUltra ? 15 : 19);
 
     // 5. Coordinator & บริเวณไฟดับ
     const coordSplitX = L + Math.round(CW * 0.66);
@@ -4276,25 +4724,32 @@
 
     curY += rowGap;
     const areaLblRightX = L + 112;
+    const areaAvailW = R - areaLblRightX - 6;
     ctx.fillStyle = '#000000';
     ctx.font = `700 ${fsBase}px ${FONT}`;
     ctx.textAlign = 'right';
     ctx.fillText('บริเวณไฟดับ', areaLblRightX - 8, curY);
     ctx.textAlign = 'left';
 
-    const areaFs = isUltra ? 10.6 : 11.4;
-    const areaStep = isUltra ? 15.5 : 17.5;
+    const areaFs = isDense ? 9.6 : isUltra ? 10.6 : 11.4;
+    const areaStep = isDense ? 13.0 : isUltra ? 15.5 : 17.5;
+    const maxAreaLinesPerFeeder = isDense ? 2 : 3;
     ctx.font = `600 ${areaFs}px ${FONT}`;
     feeders.forEach((f, idx) => {
       const lineStr = formatOutageAreaLine(f);
       const seqCol = highlightMode ? getSeqTheme(idx).hex : '#000000';
-      const wrappedArea = wrapCanvasTextSmartOr(ctx, lineStr, R - areaLblRightX - 6);
-      wrappedArea.slice(0, 2).forEach((wLn, wIdx) => {
+      let wrappedArea = wrapCanvasTextSmartOr(ctx, lineStr, areaAvailW);
+      if (wrappedArea.length > maxAreaLinesPerFeeder) {
+        wrappedArea = wrappedArea
+          .slice(0, maxAreaLinesPerFeeder - 1)
+          .concat([wrappedArea.slice(maxAreaLinesPerFeeder - 1).join(' ')]);
+      }
+      wrappedArea.forEach((wLn, wIdx) => {
         if (idx > 0 || wIdx > 0) curY += areaStep;
         drawDottedBaselineOr(ctx, areaLblRightX, R, curY + 2);
         ctx.fillStyle = seqCol;
         ctx.font = `600 ${areaFs}px ${FONT}`;
-        ctx.fillText(wLn, areaLblRightX + 3, curY - 1);
+        ctx.fillText(wLn, areaLblRightX + 3, curY - 1, areaAvailW);
       });
       if (!wrappedArea.length && idx > 0) {
         curY += areaStep;
@@ -4303,7 +4758,7 @@
     });
 
     // 6. e-Respond / ปลด DDE / แจ้ง กฟผ. / ลายเซ็น ผจก.กฟส.
-    curY += rowGap + 2;
+    curY += rowGap + (isDense ? 0 : 2);
     const sec6TopY = curY;
     const leftIndent = L + 30;
     lx = drawLabelAndReturnEndX('หมายเลข e-Respond', leftIndent, curY);
@@ -4333,7 +4788,7 @@
     if (mgrSigImg) {
       const nw = mgrSigImg.naturalWidth || 240;
       const nh = mgrSigImg.naturalHeight || 80;
-      const ratio = Math.min(175 / nw, 48 / nh);
+      const ratio = Math.min(175 / nw, (isDense ? 40 : 48) / nh);
       const dw = Math.round(nw * ratio);
       const dh = Math.round(nh * ratio);
       ctx.drawImage(mgrSigImg, Math.round(sigCenterX - dw / 2), Math.round(sigLineY - dh - 3), dw, dh);
@@ -4348,10 +4803,12 @@
     ctx.fillText(signerPosDisp, sigCenterX, sigLineY + (rowGap - 2) * 2);
     ctx.textAlign = 'left';
 
-    // 7. สำหรับแผนกควบคุมการจ่ายไฟ (ผคฟ.) กฟก.2
-    curY = Math.max(curY, sigLineY + (rowGap - 2) * 2) + (isUltra ? 16 : 20);
-    const sec7Fs = isUltra ? 11.2 : 11.9;
-    const sec7Gap = isUltra ? 16.5 : 18.5;
+    // 7. สำหรับแผนกควบคุมการจ่ายไฟ (ผคฟ.) กฟก.2 (dynamically fitted to remaining vertical space on Page 1)
+    curY = Math.max(curY, sigLineY + (rowGap - 2) * 2) + (isDense ? 11 : isUltra ? 16 : 20);
+    const availForSec78 = Math.max(210, (H - 20) - curY);
+    const targetSec7Gap = isDense ? 14.2 : isUltra ? 16.5 : 18.5;
+    const sec7Gap = Math.min(targetSec7Gap, Math.max(11.4, Number((availForSec78 / 19.6).toFixed(2))));
+    const sec7Fs = sec7Gap < 14.5 ? Math.max(9.6, Number((sec7Gap * 0.72).toFixed(1))) : (isUltra ? 11.2 : 11.9);
 
     ctx.fillStyle = '#000000';
     ctx.font = `700 ${sec7Fs}px ${FONT}`;
@@ -4541,10 +4998,29 @@
     ctx.fillRect(0, 0, W, H);
 
     const FONT = "'Sarabun', 'TH Sarabun New', sans-serif";
+    const customFooter = String(d.diagramFooterOverride || '').trim();
+    const legendEntries = customFooter
+      ? customFooter.split(/\r?\n/).filter(Boolean).map((ln, idx) => ({
+          color: idx === 0 ? '#000000' : '#dc2626',
+          text: ln
+        }))
+      : (d.feeders || [])
+          .map((f, idx) => ({
+            color: getFeederOutageLegendColor(f, idx),
+            text: formatOutageAreaLine(f)
+          }))
+          .filter((item) => Boolean(item.text));
+
+    if (!legendEntries.length) {
+      legendEntries.push({ color: '#000000', text: '-' });
+    }
+
+    const totalLegendRows = legendEntries.length;
+    const extraLegendRows = Math.max(0, totalLegendRows - 5);
     const boxX = 28;
     const boxY = 22;
     const boxW = W - 56; // 1067
-    const boxH = 636;
+    const boxH = Math.max(516, 636 - extraLegendRows * 15);
 
     const bgSrc = resolveEffectiveDiagramBgImage(d) || generateScadaOutageDiagramDataUrl(d);
     const bgImg = await loadImageForCanvasOr(bgSrc, 2200);
@@ -4564,36 +5040,30 @@
     ctx.lineWidth = 1.2;
     ctx.strokeRect(boxX, boxY, boxW, boxH);
 
-    // Bottom Outage Area Legend Footer Strip (matching Pages 2 & 3 of วิทยุดับไฟวันที่10มกราคม2570.pdf)
+    // Bottom Outage Area Legend Footer Strip (renders ALL feeders cleanly without truncating at 4)
     const footY = boxY + boxH + 10;
     const footH = H - footY - 18;
     ctx.strokeStyle = '#1e293b';
     ctx.lineWidth = 1.3;
     ctx.strokeRect(boxX, footY, boxW, footH);
 
-    const customFooter = String(d.diagramFooterOverride || '').trim();
-    const legendEntries = customFooter
-      ? customFooter.split(/\r?\n/).filter(Boolean).map((ln, idx) => ({
-          color: idx === 0 ? '#000000' : '#dc2626',
-          text: ln
-        }))
-      : (d.feeders || [])
-          .map((f, idx) => ({
-            color: getFeederOutageLegendColor(f, idx),
-            text: formatOutageAreaLine(f)
-          }))
-          .filter((item) => Boolean(item.text));
+    const availLegH = Math.max(60, footH - 12);
+    const legLineH =
+      totalLegendRows <= 2
+        ? 25
+        : totalLegendRows <= 4
+          ? 20
+          : Math.max(12.2, Math.min(17.5, Number((availLegH / totalLegendRows).toFixed(2))));
+    const legFs =
+      totalLegendRows <= 2
+        ? 15.5
+        : totalLegendRows <= 4
+          ? 13.5
+          : Math.max(9.6, Math.min(12.4, Number((legLineH * 0.74).toFixed(1))));
+    const legMaxTextW = boxW - 146;
+    let ly = footY + Math.max(14, (footH - totalLegendRows * legLineH) / 2 + legFs * 0.76);
 
-    if (!legendEntries.length) {
-      legendEntries.push({ color: '#000000', text: '-' });
-    }
-
-    const maxRows = Math.min(4, legendEntries.length);
-    const legFs = maxRows >= 3 ? 13.5 : 15.5;
-    const legLineH = maxRows >= 3 ? 20 : 25;
-    let ly = footY + Math.max(22, (footH - maxRows * legLineH) / 2 + legFs * 0.72);
-
-    legendEntries.slice(0, maxRows).forEach((entry, idx) => {
+    legendEntries.forEach((entry, idx) => {
       ctx.fillStyle = '#000000';
       ctx.font = `700 ${legFs}px ${FONT}`;
       ctx.textAlign = 'left';
@@ -4603,15 +5073,17 @@
       }
       const barX = boxX + 94;
       ctx.fillStyle = entry.color;
-      ctx.fillRect(barX, ly - legFs * 0.58, 28, 6.5);
+      ctx.fillRect(barX, ly - legFs * 0.58, 28, Math.max(4.5, Math.min(6.5, legFs * 0.44)));
 
       ctx.fillStyle = '#000000';
       ctx.font = `600 ${legFs}px ${FONT}`;
-      const wrapped = wrapCanvasTextSmartOr(ctx, entry.text, boxW - 146);
-      ctx.fillText(wrapped[0] || '', barX + 38, ly);
-      if (wrapped[1] && maxRows <= 2) {
+      const wrapped = wrapCanvasTextSmartOr(ctx, entry.text, legMaxTextW);
+      if (wrapped.length > 1 && totalLegendRows <= 2) {
+        ctx.fillText(wrapped[0] || '', barX + 38, ly, legMaxTextW);
         ly += legLineH - 3;
-        ctx.fillText(wrapped[1], barX + 38, ly);
+        ctx.fillText(wrapped.slice(1).join(' '), barX + 38, ly, legMaxTextW);
+      } else {
+        ctx.fillText(entry.text, barX + 38, ly, legMaxTextW);
       }
       ly += legLineH;
     });
@@ -4697,6 +5169,9 @@
   function executeIsolatedDirectPrint(modeKey) {
     const doc = root.document;
     if (!doc?.body) return;
+    if (typeof state._printCleanupFn === 'function') {
+      state._printCleanupFn();
+    }
     closeExportPdfModal();
     const useHighlight = modeKey === 'highlight';
     let stage = doc.getElementById('peaOutageRadioPrintStage');
@@ -4715,17 +5190,67 @@
       : '';
     stage.innerHTML = page1Html + page2Html;
     doc.body.classList.add('pea-or-printing');
+
+    let cleaned = false;
+    let fallbackTimer = 0;
+    let armFocusTimer = 0;
+    let resumeTimer = 0;
+    const mql = typeof root.matchMedia === 'function' ? root.matchMedia('print') : null;
+
     const cleanup = () => {
+      if (cleaned) return;
+      cleaned = true;
+      state._printCleanupFn = null;
+      safeClearTimeout(fallbackTimer);
+      safeClearTimeout(armFocusTimer);
+      safeClearTimeout(resumeTimer);
       doc.body.classList.remove('pea-or-printing');
       if (stage) stage.innerHTML = '';
       root.removeEventListener?.('afterprint', cleanup);
+      root.removeEventListener?.('focus', onWindowResumeAfterDialog);
+      doc.removeEventListener?.('visibilitychange', onVisibilityResumeAfterDialog);
+      if (mql) {
+        if (typeof mql.removeEventListener === 'function') mql.removeEventListener('change', onMqlChange);
+        else if (typeof mql.removeListener === 'function') mql.removeListener(onMqlChange);
+      }
     };
+
+    const onMqlChange = (ev) => {
+      if (ev && ev.matches === false) {
+        safeClearTimeout(resumeTimer);
+        resumeTimer = safeSetTimeout(cleanup, 300);
+      }
+    };
+    const onWindowResumeAfterDialog = () => {
+      safeClearTimeout(resumeTimer);
+      resumeTimer = safeSetTimeout(cleanup, 400);
+    };
+    const onVisibilityResumeAfterDialog = () => {
+      if (doc.visibilityState === 'visible') {
+        safeClearTimeout(resumeTimer);
+        resumeTimer = safeSetTimeout(cleanup, 400);
+      }
+    };
+
+    state._printCleanupFn = cleanup;
     root.addEventListener?.('afterprint', cleanup);
+    if (mql) {
+      if (typeof mql.addEventListener === 'function') mql.addEventListener('change', onMqlChange);
+      else if (typeof mql.addListener === 'function') mql.addListener(onMqlChange);
+    }
+    // Keep print stage alive throughout non-blocking iOS/Android mobile print preview dialogs
+    fallbackTimer = safeSetTimeout(cleanup, 60000);
+
     safeSetTimeout(() => {
+      armFocusTimer = safeSetTimeout(() => {
+        if (cleaned) return;
+        root.addEventListener?.('focus', onWindowResumeAfterDialog);
+        doc.addEventListener?.('visibilitychange', onVisibilityResumeAfterDialog);
+      }, 1600);
       try {
         if (typeof root.print === 'function') root.print();
-      } finally {
-        safeSetTimeout(cleanup, 900);
+      } catch (_e) {
+        cleanup();
       }
     }, 120);
   }
@@ -5705,6 +6230,9 @@
     if (!doc) return;
     const mount = doc.getElementById('orA4LiveMount');
     if (!mount) return;
+    if (state.form?.includeDiagramPage2 && state.form?.diagramBgSource !== 'upload') {
+      refreshAutoDiagramBgIfNeeded(state.form, getActiveBranch());
+    }
     const page1Html = buildOfficialA4SheetHtml(state.form, {
       highlight: state.highlightPreview,
       interactiveSigs: true,
@@ -6064,6 +6592,17 @@
   }
 
   // ================= Record Save / Load / Delete =================
+  function hasActiveIncomingSignTokenAccess() {
+    const ctx = state.__incomingSignTokenCtx;
+    return Boolean(
+      ctx &&
+        ctx.recordId &&
+        ctx.recordId === state.currentRecordId &&
+        typeof ctx.signToken === 'string' &&
+        ctx.signToken.length >= 16
+    );
+  }
+
   function saveCurrentFormRecord(opts) {
     const options = opts && typeof opts === 'object' ? opts : {};
     if (isViewerReadOnly()) {
@@ -6089,17 +6628,42 @@
     const all = readAllSavedRecordsRaw();
     let recId = String(state.currentRecordId || '').trim();
     let existingIdx = recId ? all.findIndex((r) => r && r.id === recId) : -1;
+    const wasDraftClear = !recId;
 
     if (!recId || existingIdx < 0) {
       recId = uid();
       state.currentRecordId = recId;
     }
 
+    const prev = existingIdx >= 0 ? all[existingIdx] : null;
+    if (prev && !prev._deleted && prev.data) {
+      const sameToken =
+        !prev.data.signToken || !cleanForm.signToken || prev.data.signToken === cleanForm.signToken;
+      if (sameToken) {
+        const explicitlyClearedMgr =
+          state._explicitClearedMgrSigForId === recId ||
+          (wasDraftClear && state._explicitClearedMgrSigForId === '__draft__');
+        const explicitlyClearedFoot =
+          state._explicitClearedFootSigForId === recId ||
+          (wasDraftClear && state._explicitClearedFootSigForId === '__draft__');
+        if (!cleanForm.managerSig && prev.data.managerSig && !explicitlyClearedMgr) {
+          cleanForm.managerSig = prev.data.managerSig;
+        }
+        if (!cleanForm.footerMiniSig && prev.data.footerMiniSig && !explicitlyClearedFoot) {
+          cleanForm.footerMiniSig = prev.data.footerMiniSig;
+        }
+      }
+    }
+
+    if (cleanForm.includeDiagramPage2 && cleanForm.diagramBgSource !== 'upload') {
+      cleanForm.diagramTopoSnap =
+        buildCompactDiagramTopoSnapForForm(cleanForm, branch) || cleanForm.diagramTopoSnap || null;
+    }
+
     if (cleanForm.diagramBgImage) {
       saveDiagramBgImageToLocalCache(recId, cleanForm.diagramBgImage);
     }
 
-    const prev = existingIdx >= 0 ? all[existingIdx] : null;
     const savedRec = normalizeSavedOutageRecord(
       {
         id: recId,
@@ -6121,6 +6685,8 @@
       all.unshift(savedRec);
     }
     writeAllSavedRecordsRaw(all);
+    state._explicitClearedMgrSigForId = '';
+    state._explicitClearedFootSigForId = '';
     state.form = JSON.parse(JSON.stringify(cleanForm));
     renderSavedCountBadgesInWorkspace();
     syncFormInputsFromState();
@@ -6140,6 +6706,8 @@
       return false;
     }
     state.currentRecordId = asCopy ? '' : rec.id;
+    state._explicitClearedMgrSigForId = '';
+    state._explicitClearedFootSigForId = '';
     state.form = normalizeFormPayload(JSON.parse(JSON.stringify(rec.data)), rec.ownerGroup);
     if (!state.form.diagramBgImage) {
       const cachedImg = readDiagramBgImageFromLocalCache(rec.id);
@@ -6148,9 +6716,11 @@
     if (asCopy) {
       state.form.docDateText = formatThaiDateShortText(new Date());
       state.form.docNumber = '';
+      state.form.eRespondNo = '';
       state.form.signToken = generateRandomSignToken();
       state.form.managerSig = '';
       state.form.footerMiniSig = '';
+      state.form._diagramFingerprint = '';
     }
     switchWorkspaceTab('form');
     syncFormInputsFromState();
@@ -6376,6 +6946,7 @@
       if (!Array.isArray(feeder.pinIds)) feeder.pinIds = [];
       if (!feeder.pinIds.includes(effPinId)) feeder.pinIds.push(effPinId);
     }
+    reconcileFeederPinIdsWithFromTo(feeder, getActiveBranch());
 
     if (resolvedPin) {
       if (!String(feeder.feederName || '').trim() && resolvedPin.circuit) {
@@ -6409,9 +6980,7 @@
     if (!tokens.length) return;
     tokens.pop();
     feeder.fromTo = tokens.join(' ถึง ');
-    if (Array.isArray(feeder.pinIds) && feeder.pinIds.length > 0) {
-      feeder.pinIds.pop();
-    }
+    reconcileFeederPinIdsWithFromTo(feeder, getActiveBranch());
     syncFormInputsFromState();
     updateScadaPickerActiveChainBanner();
     refreshScadaPickerHighlightChainLayer();
@@ -6774,14 +7343,20 @@
 
   function captureOrGenerateScadaDiagramIntoPage2(boundsOpt, openAnnotateAfter) {
     if (!state.form) return false;
+    const branch = getActiveBranch();
+    const normBounds = boundsOpt ? normalizeDiagramBoundsObj(boundsOpt) : null;
     state.form.includeDiagramPage2 = true;
+    state.form.diagramBgSource = normBounds ? 'live_capture' : 'auto';
+    state.form.diagramBounds = normBounds;
     const dataUrl = generateScadaOutageDiagramDataUrl(state.form, {
-      branch: getActiveBranch(),
+      branch,
       style: state.form.diagramStyle || 'official_white',
-      bounds: boundsOpt || null
+      bounds: normBounds
     });
     if (dataUrl) {
       state.form.diagramBgImage = dataUrl;
+      state.form._diagramFingerprint = computeDiagramTopoFingerprint(state.form, branch);
+      state.form.diagramTopoSnap = buildCompactDiagramTopoSnapForForm(state.form, branch) || state.form.diagramTopoSnap || null;
       if (state.currentRecordId) {
         saveDiagramBgImageToLocalCache(state.currentRecordId, dataUrl);
       }
@@ -6954,7 +7529,7 @@
   }
 
   async function openSignaturePadModal(slotKey) {
-    if (isViewerReadOnly()) {
+    if (isViewerReadOnly() && !hasActiveIncomingSignTokenAccess()) {
       showToast('🔒 บัญชีผู้ชม (Viewer) ไม่สามารถลงลายเซ็นได้');
       return;
     }
@@ -7046,16 +7621,22 @@
         )
       : '';
 
+    const clearTargetId = String(state.currentRecordId || '__draft__');
     if (slotKey === 'footer') {
       state.form.footerMiniSig = trimmed;
+      state._explicitClearedFootSigForId = trimmed ? '' : clearTargetId;
     } else {
       state.form.managerSig = trimmed;
+      state._explicitClearedMgrSigForId = trimmed ? '' : clearTargetId;
     }
     closeSignaturePadModal();
     renderA4LivePreview();
 
     const incomingCtx = state.__incomingSignTokenCtx;
-    if (incomingCtx && incomingCtx.recordId === state.currentRecordId && incomingCtx.signToken && trimmed) {
+    const hasTokenPost = Boolean(
+      incomingCtx && incomingCtx.recordId === state.currentRecordId && incomingCtx.signToken && trimmed
+    );
+    if (hasTokenPost) {
       const tokenPayload = {
         action: 'submitOutageRadioSignature',
         group: incomingCtx.branch || getActiveBranch(),
@@ -7068,6 +7649,9 @@
       postGasActionForBranch(tokenPayload, tokenPayload.group, 20000, incomingCtx.gasId)
         .then((out) => {
           if (out && out.json && out.json.ok) {
+            if (out.json.record) {
+              upsertFetchedRecordIntoLocalStore(normalizeSavedOutageRecord(out.json.record, tokenPayload.group));
+            }
             showToast('✅ บันทึกลายเซ็นอิเล็กทรอนิกส์เข้าระบบคลาวด์เรียบร้อยแล้ว!');
           }
         })
@@ -7075,7 +7659,11 @@
     }
 
     if (state.currentRecordId && !isViewerReadOnly()) {
-      saveCurrentFormRecord({ silent: true, allowDraftForShare: true });
+      saveCurrentFormRecord({
+        silent: true,
+        allowDraftForShare: true,
+        skipAutoPush: hasTokenPost
+      });
     }
     showToast(trimmed ? '✍️ บันทึกลายเซ็นอิเล็กทรอนิกส์ลงเอกสารแล้ว' : '🗑️ ล้างลายเซ็นแล้ว');
   }
@@ -7414,11 +8002,8 @@
     const modal = doc?.getElementById?.('orDiagramAnnotateModal');
     if (!modal) return;
     state.form.includeDiagramPage2 = true;
-    if (!state.form.diagramBgImage) {
-      state.form.diagramBgImage = generateScadaOutageDiagramDataUrl(state.form, {
-        branch: getActiveBranch(),
-        style: state.form.diagramStyle || 'official_white'
-      });
+    if (state.form.diagramBgSource !== 'upload') {
+      refreshAutoDiagramBgIfNeeded(state.form, getActiveBranch());
     }
     annWorkingList = JSON.parse(JSON.stringify(state.form.diagramAnnotations || []));
     annDraftStroke = null;
@@ -7467,6 +8052,10 @@
       ctx.drawImage(img, 0, 0, cv.width, cv.height);
       const dataUrl = cv.toDataURL('image/jpeg', 0.86);
       state.form.includeDiagramPage2 = true;
+      state.form.diagramBgSource = 'upload';
+      state.form.diagramBounds = null;
+      state.form.diagramTopoSnap = null;
+      state.form._diagramFingerprint = '';
       state.form.diagramBgImage = dataUrl;
       if (state.currentRecordId) saveDiagramBgImageToLocalCache(state.currentRecordId, dataUrl);
       syncFormInputsFromState();
@@ -7705,12 +8294,14 @@
     overlay.querySelector('#orBtnClearManagerSig')?.addEventListener('click', () => {
       if (!state.form || isViewerReadOnly()) return;
       state.form.managerSig = '';
+      state._explicitClearedMgrSigForId = String(state.currentRecordId || '__draft__');
       renderA4LivePreview();
       showToast('🗑️ ลบลายเซ็นจุด ผจก.กฟส. แล้ว');
     });
     overlay.querySelector('#orBtnClearFooterSig')?.addEventListener('click', () => {
       if (!state.form || isViewerReadOnly()) return;
       state.form.footerMiniSig = '';
+      state._explicitClearedFootSigForId = String(state.currentRecordId || '__draft__');
       renderA4LivePreview();
       showToast('🗑️ ลบลายเซ็นจุดเล็กท้าย จฟ.7 - ร.29 แล้ว');
     });
@@ -7733,8 +8324,14 @@
     overlay.querySelector('#orDiagramStyleSelect')?.addEventListener('change', (ev) => {
       if (!state.form) return;
       state.form.diagramStyle = ev.target.value === 'map_dark' ? 'map_dark' : 'official_white';
+      if (state.form.diagramBgSource === 'upload') {
+        showToast('📷 คงรูปผังที่อัปโหลดเองไว้ (หากต้องการใช้ผังสกาด้าอัตโนมัติ กดปุ่ม "สร้าง/อัปเดตผังจุดไฟดับอัตโนมัติ")');
+        return;
+      }
       if (state.form.includeDiagramPage2) {
-        captureOrGenerateScadaDiagramIntoPage2(null, false);
+        const keepBounds =
+          state.form.diagramBgSource === 'live_capture' ? state.form.diagramBounds : null;
+        captureOrGenerateScadaDiagramIntoPage2(keepBounds, false);
       }
     });
     overlay.querySelector('#orCloseDiagramAnnotateBtn')?.addEventListener('click', () => closeDiagramAnnotateModal());
@@ -7902,11 +8499,8 @@
       if (fieldKey) {
         if (t.type === 'checkbox') {
           state.form[fieldKey] = Boolean(t.checked);
-          if (fieldKey === 'includeDiagramPage2' && state.form.includeDiagramPage2 && !state.form.diagramBgImage) {
-            state.form.diagramBgImage = generateScadaOutageDiagramDataUrl(state.form, {
-              branch: getActiveBranch(),
-              style: state.form.diagramStyle || 'official_white'
-            });
+          if (fieldKey === 'includeDiagramPage2' && state.form.includeDiagramPage2 && state.form.diagramBgSource !== 'upload') {
+            refreshAutoDiagramBgIfNeeded(state.form, getActiveBranch());
           }
         } else {
           state.form[fieldKey] = t.value;
@@ -7932,6 +8526,9 @@
         const fItem = state.form.feeders[idx];
         if (fItem) {
           fItem[fProp] = t.value;
+          if (fProp === 'fromTo') {
+            reconcileFeederPinIdsWithFromTo(fItem, getActiveBranch());
+          }
           const card = t.closest('div.rounded-xl');
           const previewSpan = card?.querySelector?.('.or-f-area-preview');
           if (previewSpan) previewSpan.textContent = formatOutageAreaLine(fItem) || '-';
@@ -7946,11 +8543,8 @@
       const fieldKey = t.getAttribute?.('data-or-field');
       if (fieldKey && t.type === 'checkbox') {
         state.form[fieldKey] = Boolean(t.checked);
-        if (fieldKey === 'includeDiagramPage2' && state.form.includeDiagramPage2 && !state.form.diagramBgImage) {
-          state.form.diagramBgImage = generateScadaOutageDiagramDataUrl(state.form, {
-            branch: getActiveBranch(),
-            style: state.form.diagramStyle || 'official_white'
-          });
+        if (fieldKey === 'includeDiagramPage2' && state.form.includeDiagramPage2 && state.form.diagramBgSource !== 'upload') {
+          refreshAutoDiagramBgIfNeeded(state.form, getActiveBranch());
         }
         renderA4LivePreview();
       }
@@ -8413,8 +9007,9 @@
       return f;
     };
 
-    // Case 1: Logged-in staff on index.html -> open directly in full workspace + open Signature Pad!
-    if (!isHostLoginBlocking()) {
+    // Case 1: Logged-in editable staff on index.html -> open directly in full workspace + open Signature Pad!
+    // (If browser is logged in as read-only Viewer, route to Case 2 Remote Sign Overlay so valid signToken holders can sign cleanly!)
+    if (!isHostLoginBlocking() && !isViewerReadOnly()) {
       ingestOutageRadioFromTechLocMap();
       let rec = null;
       if (signToken.length >= 16) {
@@ -8711,6 +9306,13 @@
     renderOfficialLandscapePage2Canvas2D,
     encodeMixedOrientationA4Pdf14Bytes,
     appendPinFromScadaMapToFeeder,
+    undoLastTokenOnActivePickerFeeder,
+    reconcileFeederPinIdsWithFromTo,
+    readBranchPmPlansList,
+    executeIsolatedDirectPrint,
+    buildCompactDiagramTopoSnapForForm,
+    computeDiagramTopoFingerprint,
+    refreshAutoDiagramBgIfNeeded,
     buildOutageRadioSignShareUrl,
     extractGasDeploymentIdFromUrl,
     buildValidatedGasUrlFromDeploymentId,

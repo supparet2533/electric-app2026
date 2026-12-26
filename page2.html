@@ -16,9 +16,9 @@
     <meta name="theme-color" content="#0f766e">
     <meta name="referrer" content="strict-origin-when-cross-origin">
 
-    <link id="favIconPng" rel="icon" type="image/png" sizes="192x192" href="./icon-tech-192.png?v=347">
-    <link id="appleTouchIconPng" rel="apple-touch-icon" sizes="192x192" href="./icon-tech-maskable-192.png?v=347">
-    <link id="webManifestLink" rel="manifest" href="./manifest.json?v=347">
+    <link id="favIconPng" rel="icon" type="image/png" sizes="192x192" href="./icon-tech-192.png?v=348">
+    <link id="appleTouchIconPng" rel="apple-touch-icon" sizes="192x192" href="./icon-tech-maskable-192.png?v=348">
+    <link id="webManifestLink" rel="manifest" href="./manifest.json?v=348">
 
     <script>
         (function () {
@@ -53,7 +53,7 @@
     <link rel="preconnect" href="https://a.tile.openstreetmap.org" crossorigin>
     <link rel="dns-prefetch" href="//mt0.google.com">
     <link rel="dns-prefetch" href="//mt1.google.com">
-    <link rel="stylesheet" href="./pea-tailwind.css?v=347">
+    <link rel="stylesheet" href="./pea-tailwind.css?v=348">
     <link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Prompt:wght@300;400;500;600;700&display=swap" media="print" onload="this.media='all'">
     <noscript><link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Prompt:wght@300;400;500;600;700&display=swap"></noscript>
     <link rel="stylesheet" href="https://cdn.jsdelivr.net/npm/leaflet@1.9.4/dist/leaflet.css" media="print" onload="this.media='all'" onerror="this.onerror=null;this.media='all';this.href='https://unpkg.com/leaflet@1.9.4/dist/leaflet.css';" />
@@ -511,15 +511,15 @@
     <!-- 📦 โหลดไลบรารีแผนที่และ MQTT แบบไม่บล็อกการแสดงรายการใบงาน พร้อมโมดูลระบบครบตามลำดับ -->
     <script async src="https://cdn.jsdelivr.net/npm/leaflet@1.9.4/dist/leaflet.js" onload="if(typeof window.renderJobCards==='function')window.renderJobCards(true);if(typeof window.switchTechMainTab==='function'&&(document.getElementById('labeledMapViewWrapper')?.classList.contains('hidden')===false||new URLSearchParams(window.location.search).get('tab')==='map'))window.switchTechMainTab('map');" onerror="var s=document.createElement('script');s.async=true;s.src='https://unpkg.com/leaflet@1.9.4/dist/leaflet.js';s.onload=function(){if(typeof window.renderJobCards==='function')window.renderJobCards(true);if(typeof window.switchTechMainTab==='function'&&(document.getElementById('labeledMapViewWrapper')?.classList.contains('hidden')===false||new URLSearchParams(window.location.search).get('tab')==='map'))window.switchTechMainTab('map');};document.head.appendChild(s);"></script>
     <script async src="https://cdn.jsdelivr.net/npm/mqtt@5.3.4/dist/mqtt.min.js" onload="window.postMessage({type:'PEA_MQTT_KEY_SYNC',sender:'pea_async_mqtt_ready'},window.location.origin||'*');window.dispatchEvent(new Event('online'));" onerror="var s=document.createElement('script');s.async=true;s.src='https://unpkg.com/mqtt@5.3.4/dist/mqtt.min.js';s.onload=function(){window.postMessage({type:'PEA_MQTT_KEY_SYNC',sender:'pea_async_mqtt_ready'},window.location.origin||'*');window.dispatchEvent(new Event('online'));};document.head.appendChild(s);"></script>
-    <script src="pea-config.js?v=347"></script>
-    <script src="pea-idb-store.js?v=347"></script>
-    <script src="shared-core.js?v=347"></script>
-    <script src="tech-materials.js?v=347"></script>
-    <script src="tech-jobs.js?v=347"></script>
-    <script src="pea-lazy-modules.js?v=347"></script>
-    <script src="pm-push.js?v=347"></script>
-    <script defer src="pea-v282-enhancements.js?v=347"></script>
-    <script defer src="pea-live-voice-loader.js?v=347"></script>
+    <script src="pea-config.js?v=348"></script>
+    <script src="pea-idb-store.js?v=348"></script>
+    <script src="shared-core.js?v=348"></script>
+    <script src="tech-materials.js?v=348"></script>
+    <script src="tech-jobs.js?v=348"></script>
+    <script src="pea-lazy-modules.js?v=348"></script>
+    <script src="pm-push.js?v=348"></script>
+    <script defer src="pea-v282-enhancements.js?v=348"></script>
+    <script defer src="pea-live-voice-loader.js?v=348"></script>
 
     <!-- 🛡️ ป้องกันลูกกลิ้งเมาส์เลื่อนค่าตัวเลขเพี้ยนขณะซูมแผนที่ + ลงทะเบียน Service Worker -->
     <script>
