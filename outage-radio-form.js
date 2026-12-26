@@ -1,7 +1,7 @@
 (function (root) {
   'use strict';
 
-  const MODULE_VERSION = 'v346';
+  const MODULE_VERSION = 'v347';
   const PROTECTED_ACTION_PASSCODE = 'SAMerror';
   const RECORDS_STORAGE_KEY = 'elec_outage_radio_records_v1';
   const RESET_META_STORAGE_KEY = 'elec_outage_radio_reset_meta_v1';
@@ -44,6 +44,37 @@
     { name: 'เขียวน้ำทะเล', hex: '#0d9488', border: '#2dd4bf', bg: '#f0fdfa', badge: '#0d9488' },
     { name: 'คราม', hex: '#4f46e5', border: '#818cf8', bg: '#eef2ff', badge: '#4f46e5' },
     { name: 'น้ำตาลทอง', hex: '#b45309', border: '#f59e0b', bg: '#fef3c7', badge: '#b45309' }
+  ];
+
+  const PIN_KEY_TO_HEX_OR = {
+    rose: '#f43f5e',
+    red: '#ef4444',
+    orange: '#f97316',
+    amber: '#f59e0b',
+    emerald: '#10b981',
+    teal: '#0d9488',
+    sky: '#0ea5e9',
+    blue: '#2563eb',
+    indigo: '#4f46e5',
+    violet: '#8b5cf6',
+    fuchsia: '#d946ef',
+    pink: '#ec4899',
+    lime: '#65a30d',
+    brown: '#a16207',
+    slate: '#475569'
+  };
+
+  const SCADA_FEEDER_WIRE_PALETTE_OR = [
+    '#10b981',
+    '#0284c7',
+    '#f97316',
+    '#7c3aed',
+    '#0d9488',
+    '#2563eb',
+    '#d97706',
+    '#db2777',
+    '#65a30d',
+    '#a16207'
   ];
 
   // โลโก้การไฟฟ้าส่วนภูมิภาคชุดเดียวกับใบรายงานเหตุการณ์ (incident-report.js)
@@ -1045,11 +1076,23 @@
         return grp === targetBranch;
       })
       .map((p) => {
-        const code = String(p.scadaNode?.code || p.code || p.name || p.label || p.id).trim();
-        const name = String(p.name || p.label || code).trim();
-        const circuit = String(p.scadaNode?.f || p.scadaNode?.circuit || p.feeder || '').trim();
+        const rawName = String(p.name || p.label || '').trim();
         const eqType = String(p.scadaNode?.t || p.category || '').trim().toUpperCase();
+        const rawScadaId = String(p.scadaNode?.id || p.scadaNode?.code || '').trim();
+        const isAutoTapId = /^(?:[A-Z0-9_-]+-)?TAP-[A-Z0-9]{3,12}$/i.test(rawScadaId);
+        const isTTap = Boolean(
+          p.isTTap === true ||
+          eqType === 'TAP' ||
+          isAutoTapId ||
+          /^(?:•\s*)?t-tap\b|จุดแทป|แทปสาย|แทปกลางสาย|หมุดแทป/i.test(rawName)
+        );
+        const cleanScadaCode = !isAutoTapId ? rawScadaId : '';
+        const code = String(cleanScadaCode || p.code || rawName || p.id).trim();
+        const name = String(rawName || code).trim();
+        const circuit = String(p.scadaNode?.f || p.scadaNode?.circuit || p.feeder || '').trim();
         const switchState = String(p.scadaNode?.st || 'C').trim().toUpperCase();
+        const pinColorKey = String(p.pinColor || '').trim().toLowerCase();
+        const pinColorHex = String(p.scadaNode?.col || PIN_KEY_TO_HEX_OR[pinColorKey] || '').trim();
         const lat = Number(p.lat);
         const lon = Number(p.lon ?? p.lng);
         const voltage = classifyScadaPinVoltageOr(p);
@@ -1084,6 +1127,8 @@
           name,
           circuit,
           eqType,
+          isTTap,
+          pinColorHex,
           switchState,
           voltage,
           lat: Number.isFinite(lat) ? lat : NaN,
@@ -1926,7 +1971,7 @@
     return false;
   }
 
-  // ================= Passcode Validation (SAMerror) & Excel / PDF Encoders =================
+  // ================= Passcode Validation & Excel / PDF Encoders =================
   function verifyProtectedPasscode(inputStr) {
     return String(inputStr ?? '').trim() === PROTECTED_ACTION_PASSCODE;
   }
@@ -3238,6 +3283,58 @@
     ctx.restore();
   }
 
+  function adaptScadaWireColorForWhiteBg(rawHex, fallbackHex) {
+    const clean = String(rawHex || '').trim();
+    let hex = '';
+    if (/^#[0-9a-fA-F]{6}$/.test(clean)) {
+      hex = clean;
+    } else if (/^#[0-9a-fA-F]{3}$/.test(clean)) {
+      hex = '#' + clean[1] + clean[1] + clean[2] + clean[2] + clean[3] + clean[3];
+    } else if (/^#[0-9a-fA-F]{8}$/.test(clean)) {
+      hex = clean.slice(0, 7);
+    }
+    if (!hex) return fallbackHex || '#0284c7';
+    const r = parseInt(hex.slice(1, 3), 16);
+    const g = parseInt(hex.slice(3, 5), 16);
+    const b = parseInt(hex.slice(5, 7), 16);
+    const lum = (0.299 * r + 0.587 * g + 0.114 * b) / 255;
+    // Keep vivid SCADA feeder wire colors untouched; only slightly deepen ultra-pale near-white tints so they stay legible on white paper
+    if (lum <= 0.80) return hex;
+    const factor = 0.68 / Math.max(0.81, lum);
+    const nr = Math.max(0, Math.min(255, Math.round(r * factor)));
+    const ng = Math.max(0, Math.min(255, Math.round(g * factor)));
+    const nb = Math.max(0, Math.min(255, Math.round(b * factor)));
+    return (
+      '#' +
+      nr.toString(16).padStart(2, '0') +
+      ng.toString(16).padStart(2, '0') +
+      nb.toString(16).padStart(2, '0')
+    );
+  }
+
+  function resolveCircuitPaletteColorOr(circuitStr) {
+    const s = String(circuitStr || '').trim().toUpperCase();
+    if (!s) return '';
+    let h = 0;
+    for (let i = 0; i < s.length; i++) {
+      h = (h * 31 + s.charCodeAt(i)) >>> 0;
+    }
+    return SCADA_FEEDER_WIRE_PALETTE_OR[h % SCADA_FEEDER_WIRE_PALETTE_OR.length];
+  }
+
+  function resolveScadaEdgeStrokeColorOr(edge, srcPin, dstPin, darkMode, is115) {
+    const rawCol =
+      String(edge?.col || '').trim() ||
+      String(srcPin?.pinColorHex || '').trim() ||
+      String(dstPin?.pinColorHex || '').trim() ||
+      resolveCircuitPaletteColorOr(edge?.fd || srcPin?.circuit || dstPin?.circuit);
+    if (darkMode) {
+      return rawCol || (is115 ? '#fbbf24' : '#38bdf8');
+    }
+    const fallback = is115 ? '#d97706' : '#0284c7';
+    return adaptScadaWireColorForWhiteBg(rawCol, fallback);
+  }
+
   function generateScadaOutageDiagramDataUrl(formObj, options) {
     const doc = root.document;
     if (!doc || typeof doc.createElement !== 'function') return '';
@@ -3341,8 +3438,27 @@
 
       const byId = new Map(pins.map((p) => [p.id, p]));
 
-      // 1) Draw all branch SCADA background circuit lines
+      // 1) Draw all branch SCADA background circuit lines (preserving true feeder wire colors on white background!)
+      const nodeWireColorMap = new Map();
       pins.forEach((p) => {
+        if (Array.isArray(p.rawPolylines) && p.rawPolylines.length > 0) {
+          const is115Raw = p.voltage === '115kV';
+          const rawStroke = resolveScadaEdgeStrokeColorOr(null, p, null, darkMode, is115Raw);
+          if (!nodeWireColorMap.has(p.id)) nodeWireColorMap.set(p.id, rawStroke);
+          p.rawPolylines.forEach((poly) => {
+            const pts = poly.map((pt) => project(pt[0], pt[1]));
+            ctx.save();
+            ctx.strokeStyle = rawStroke;
+            ctx.globalAlpha = darkMode ? 0.72 : 0.92;
+            ctx.lineWidth = is115Raw ? 3.5 : 2.6;
+            ctx.lineCap = 'round';
+            ctx.lineJoin = 'round';
+            ctx.beginPath();
+            pts.forEach((xy, i) => (i === 0 ? ctx.moveTo(xy[0], xy[1]) : ctx.lineTo(xy[0], xy[1])));
+            ctx.stroke();
+            ctx.restore();
+          });
+        }
         if (!Array.isArray(p.scadaLines)) return;
         p.scadaLines.forEach((edge) => {
           const dst = byId.get(edge.to);
@@ -3350,11 +3466,14 @@
           const pts = [[p.lat, p.lon], ...(edge.w || []), [dst.lat, dst.lon]].map((pt) => project(pt[0], pt[1]));
           ctx.save();
           const is115 = p.voltage === '115kV' || dst.voltage === '115kV';
-          ctx.strokeStyle = darkMode
-            ? (edge.col || (is115 ? '#fbbf24' : '#38bdf8'))
-            : (is115 ? '#475569' : '#64748b');
-          ctx.globalAlpha = darkMode ? 0.58 : 0.55;
-          ctx.lineWidth = is115 ? 3.4 : 2.3;
+          const wireStroke = resolveScadaEdgeStrokeColorOr(edge, p, dst, darkMode, is115);
+          if (!nodeWireColorMap.has(p.id)) nodeWireColorMap.set(p.id, wireStroke);
+          if (!nodeWireColorMap.has(dst.id)) nodeWireColorMap.set(dst.id, wireStroke);
+          ctx.strokeStyle = wireStroke;
+          ctx.globalAlpha = darkMode ? 0.72 : 0.92;
+          ctx.lineWidth = is115 ? 3.5 : 2.6;
+          ctx.lineCap = 'round';
+          ctx.lineJoin = 'round';
           if (edge.off || p.switchState === 'O') ctx.setLineDash([8, 6]);
           ctx.beginPath();
           pts.forEach((xy, i) => (i === 0 ? ctx.moveTo(xy[0], xy[1]) : ctx.lineTo(xy[0], xy[1])));
@@ -3363,15 +3482,23 @@
         });
       });
 
-      // 2) Draw thick highlighted Outage Corridors (matching sample PDF thick black/red outage lines!)
+      // 2) Draw thick highlighted Outage Corridors with crisp halo casing so they pop cleanly over colored wires
       feederCorridors.forEach((fc) => {
         if (fc.coords.length >= 2) {
           const pts = fc.coords.map((pt) => project(pt[0], pt[1]));
+          const mainW = /115/.test(String(fc.feeder.voltagePrefix || fc.feeder.feederName)) ? 10 : 7.5;
+          const mainCol = darkMode && fc.color === '#000000' ? '#fde047' : fc.color;
           ctx.save();
-          ctx.strokeStyle = darkMode && fc.color === '#000000' ? '#fde047' : fc.color;
-          ctx.lineWidth = /115/.test(String(fc.feeder.voltagePrefix || fc.feeder.feederName)) ? 10 : 7.5;
           ctx.lineCap = 'round';
           ctx.lineJoin = 'round';
+          ctx.strokeStyle = darkMode ? 'rgba(15,23,42,0.88)' : 'rgba(255,255,255,0.94)';
+          ctx.lineWidth = mainW + 3.8;
+          ctx.beginPath();
+          pts.forEach((xy, i) => (i === 0 ? ctx.moveTo(xy[0], xy[1]) : ctx.lineTo(xy[0], xy[1])));
+          ctx.stroke();
+
+          ctx.strokeStyle = mainCol;
+          ctx.lineWidth = mainW;
           ctx.beginPath();
           pts.forEach((xy, i) => (i === 0 ? ctx.moveTo(xy[0], xy[1]) : ctx.lineTo(xy[0], xy[1])));
           ctx.stroke();
@@ -3379,41 +3506,175 @@
         }
       });
 
-      // 3) Draw SCADA equipment nodes & labels
+      // 3) Draw SCADA equipment nodes & non-overlapping equipment code labels
+      const visibleNodes = [];
       pins.forEach((p) => {
         const [px, py] = project(p.lat, p.lon);
-        if (px < -30 || px > W + 30 || py < -30 || py > H + 30) return;
+        if (px < -24 || px > W + 24 || py < -24 || py > H + 24) return;
         const isOutagePin = matchedPinIds.has(p.id);
-        const r = isOutagePin ? 8.5 : 4.5;
+        const isTapJunction = Boolean(p.isTTap && !isOutagePin);
+        const r = isOutagePin ? 8.5 : (isTapJunction ? 3.1 : 5.0);
+        const nodeWireCol =
+          nodeWireColorMap.get(p.id) ||
+          resolveScadaEdgeStrokeColorOr(null, p, null, darkMode, p.voltage === '115kV');
+
         ctx.save();
         ctx.beginPath();
         ctx.arc(px, py, r, 0, Math.PI * 2);
-        ctx.fillStyle = isOutagePin ? '#dc2626' : (darkMode ? '#38bdf8' : '#334155');
+        ctx.fillStyle = isOutagePin ? '#dc2626' : (darkMode ? '#38bdf8' : nodeWireCol);
         ctx.fill();
-        ctx.lineWidth = isOutagePin ? 2.6 : 1.4;
+        ctx.lineWidth = isOutagePin ? 2.6 : (isTapJunction ? 1.0 : 1.6);
         ctx.strokeStyle = darkMode ? '#0f172a' : '#ffffff';
         ctx.stroke();
+        ctx.restore();
 
-        if (isOutagePin || pins.length <= 45) {
-          ctx.font = isOutagePin ? `700 15px ${FONT}` : `600 11.5px ${FONT}`;
-          const lbl = p.code;
-          const tw = ctx.measureText(lbl).width;
-          const lx = Math.max(8, Math.min(W - tw - 16, px - tw / 2));
-          const ly = py - (isOutagePin ? 15 : 10);
-          if (isOutagePin) {
-            ctx.fillStyle = darkMode ? 'rgba(15,23,42,0.92)' : 'rgba(255,255,255,0.94)';
-            ctx.fillRect(lx - 5, ly - 15, tw + 10, 20);
-            ctx.strokeStyle = '#dc2626';
-            ctx.lineWidth = 1.5;
-            ctx.strokeRect(lx - 5, ly - 15, tw + 10, 20);
-            ctx.fillStyle = darkMode ? '#fef08a' : '#000000';
-          } else {
-            ctx.fillStyle = darkMode ? '#cbd5e1' : '#334155';
-          }
-          ctx.fillText(lbl, lx, ly);
+        visibleNodes.push({ p, px, py, r, isOutagePin, isTapJunction, nodeWireCol });
+      });
+
+      // Reserve header box and switch marker circles for 2D collision-avoidance label placement
+      const occupiedBoxes = [
+        { x1: 14, y1: 12, x2: Math.min(W - 20, 760), y2: 60, weight: 8 }
+      ];
+      visibleNodes.forEach((vn) => {
+        if (!vn.isTapJunction) {
+          occupiedBoxes.push({
+            x1: vn.px - vn.r - 2,
+            y1: vn.py - vn.r - 2,
+            x2: vn.px + vn.r + 2,
+            y2: vn.py + vn.r + 2,
+            weight: vn.isOutagePin ? 5 : 2
+          });
         }
+      });
+
+      const placedLabelBoxes = [];
+      const labelNodes = visibleNodes
+        .filter((vn) => !vn.isTapJunction && Boolean(String(vn.p.code || '').trim()))
+        .sort((a, b) => {
+          if (a.isOutagePin !== b.isOutagePin) return a.isOutagePin ? -1 : 1;
+          return a.py - b.py || a.px - b.px;
+        });
+
+      const calcOverlapArea = (a, b) => {
+        const ox = Math.max(0, Math.min(a.x2, b.x2) - Math.max(a.x1, b.x1));
+        const oy = Math.max(0, Math.min(a.y2, b.y2) - Math.max(a.y1, b.y1));
+        return ox * oy;
+      };
+
+      labelNodes.forEach((vn) => {
+        const { p, px, py, r, isOutagePin, nodeWireCol } = vn;
+        const lbl = String(p.code || '').trim();
+        if (!lbl) return;
+        ctx.save();
+        ctx.font = isOutagePin ? `700 14.5px ${FONT}` : `600 11.5px ${FONT}`;
+        const tw = Math.ceil(ctx.measureText(lbl).width);
+        const padH = isOutagePin ? 6 : 4.5;
+        const boxW = tw + padH * 2;
+        const boxH = isOutagePin ? 21 : 17;
+        const gap = r + (isOutagePin ? 5 : 4);
+
+        const candidateAnchors = [
+          [px - boxW / 2, py - gap - boxH],                 // top center
+          [px - boxW / 2, py + gap],                        // bottom center
+          [px + gap + 2, py - boxH / 2],                    // right center
+          [px - gap - 2 - boxW, py - boxH / 2],             // left center
+          [px + gap, py - gap - boxH],                      // top-right
+          [px + gap, py + gap],                             // bottom-right
+          [px - gap - boxW, py - gap - boxH],               // top-left
+          [px - gap - boxW, py + gap],                      // bottom-left
+          [px - boxW / 2, py - gap - boxH - 20],            // upper ring top
+          [px - boxW / 2, py + gap + 20],                   // lower ring bottom
+          [px + gap + 16, py - gap - boxH - 12],            // outer top-right
+          [px + gap + 16, py + gap + 12],                   // outer bottom-right
+          [px - gap - 16 - boxW, py - gap - boxH - 12],     // outer top-left
+          [px - gap - 16 - boxW, py + gap + 12],            // outer bottom-left
+          [px - boxW / 2, py - gap - boxH - 40],            // far top
+          [px - boxW / 2, py + gap + 40]                    // far bottom
+        ];
+
+        let bestBox = null;
+        let bestPenalty = Infinity;
+
+        for (let ci = 0; ci < candidateAnchors.length; ci++) {
+          const rawX = candidateAnchors[ci][0];
+          const rawY = candidateAnchors[ci][1];
+          const bx = Math.max(8, Math.min(W - boxW - 8, rawX));
+          const by = Math.max(8, Math.min(H - boxH - 8, rawY));
+          const cand = { x1: bx, y1: by, x2: bx + boxW, y2: by + boxH };
+
+          let labelCollision = 0;
+          for (let li = 0; li < placedLabelBoxes.length; li++) {
+            labelCollision += calcOverlapArea(cand, placedLabelBoxes[li]) * 50;
+          }
+          let markerCollision = 0;
+          for (let mi = 0; mi < occupiedBoxes.length; mi++) {
+            markerCollision += calcOverlapArea(cand, occupiedBoxes[mi]) * (occupiedBoxes[mi].weight || 2);
+          }
+          const distPenalty = ci * 1.5 + (Math.abs(bx - rawX) + Math.abs(by - rawY)) * 0.4;
+          const totalPenalty = labelCollision + markerCollision + distPenalty;
+
+          if (totalPenalty < bestPenalty) {
+            bestPenalty = totalPenalty;
+            bestBox = cand;
+            if (labelCollision === 0 && markerCollision === 0) break;
+          }
+        }
+
+        if (!bestBox) {
+          const bx = Math.max(8, Math.min(W - boxW - 8, px - boxW / 2));
+          const by = Math.max(8, Math.min(H - boxH - 8, py - gap - boxH));
+          bestBox = { x1: bx, y1: by, x2: bx + boxW, y2: by + boxH };
+        }
+
+        placedLabelBoxes.push({
+          x1: bestBox.x1 - 2,
+          y1: bestBox.y1 - 2,
+          x2: bestBox.x2 + 2,
+          y2: bestBox.y2 + 2,
+          code: lbl,
+          isOutagePin,
+          rawBox: bestBox
+        });
+
+        // Draw subtle leader line if label was nudged away from a crowded switch cluster
+        const nearX = Math.max(bestBox.x1, Math.min(bestBox.x2, px));
+        const nearY = Math.max(bestBox.y1, Math.min(bestBox.y2, py));
+        const distToBox = Math.hypot(nearX - px, nearY - py);
+        if (distToBox > r + 9) {
+          ctx.save();
+          ctx.strokeStyle = isOutagePin
+            ? '#dc2626'
+            : (darkMode ? 'rgba(148,163,184,0.7)' : 'rgba(100,116,139,0.75)');
+          ctx.lineWidth = isOutagePin ? 1.4 : 1.05;
+          ctx.beginPath();
+          ctx.moveTo(px, py);
+          ctx.lineTo(nearX, nearY);
+          ctx.stroke();
+          ctx.restore();
+        }
+
+        // Draw crisp label pill & equipment code text
+        ctx.fillStyle = isOutagePin
+          ? (darkMode ? 'rgba(15,23,42,0.94)' : 'rgba(255,255,255,0.96)')
+          : (darkMode ? 'rgba(15,23,42,0.84)' : 'rgba(255,255,255,0.92)');
+        ctx.fillRect(bestBox.x1, bestBox.y1, boxW, boxH);
+        ctx.strokeStyle = isOutagePin
+          ? '#dc2626'
+          : (darkMode ? '#475569' : adaptScadaWireColorForWhiteBg(nodeWireCol, '#94a3b8'));
+        ctx.lineWidth = isOutagePin ? 1.6 : 1.0;
+        ctx.strokeRect(bestBox.x1, bestBox.y1, boxW, boxH);
+
+        ctx.fillStyle = isOutagePin
+          ? (darkMode ? '#fef08a' : '#000000')
+          : (darkMode ? '#e2e8f0' : '#0f172a');
+        ctx.textBaseline = 'alphabetic';
+        ctx.fillText(lbl, bestBox.x1 + padH, bestBox.y1 + (isOutagePin ? 15.5 : 12.5));
         ctx.restore();
       });
+
+      if (Array.isArray(opts._debugLabelBoxes)) {
+        placedLabelBoxes.forEach((b) => opts._debugLabelBoxes.push(b));
+      }
     } else {
       // Clean schematic single-line diagram fallback when branch has no GPS pins yet
       ctx.save();
@@ -4869,7 +5130,7 @@
                     <input id="orUploadDiagramFileInput" type="file" accept="image/*" class="sr-only">
                   </label>
                   <select id="orDiagramStyleSelect" data-or-field="diagramStyle" aria-label="รูปแบบพื้นหลังผังสกาด้า" class="px-2.5 py-1.5 rounded-lg text-xs font-semibold border border-slate-300 bg-white">
-                    <option value="official_white">พื้นขาวเอกสารราชการ (ตามตัวอย่าง PDF)</option>
+                    <option value="official_white">พื้นขาวคงสีสายไฟเอกสารราชการ (ตามตัวอย่าง PDF)</option>
                     <option value="map_dark">พื้นเข้มสกาด้า (Dark SCADA)</option>
                   </select>
                 </div>
@@ -5028,7 +5289,7 @@
             <div class="flex flex-wrap items-center justify-between gap-2">
               <div>
                 <h2 class="text-base font-bold text-slate-900">ประวัติใบวิทยุขอดับไฟฟ้าภายในกลุ่ม <span id="orHistoryBranchTitle" class="text-[#742882]">กฟส.บึง</span></h2>
-                <p class="text-xs text-slate-500">ค้นหางาน ดึงกลับมาแก้ไขภายหลัง ส่งออก Excel หรือล้างข้อมูลรายปี (ยืนยันรหัส SAMerror)</p>
+                <p class="text-xs text-slate-500">ค้นหางาน ดึงกลับมาแก้ไขภายหลัง ส่งออก Excel หรือล้างข้อมูลรายปี</p>
               </div>
               <div class="flex flex-wrap items-center gap-1.5">
                 <button type="button" id="orSyncCloudNowBtn" class="px-3 py-1.5 rounded-lg text-xs font-semibold bg-slate-100 hover:bg-slate-200 text-slate-700 border border-slate-300 transition whitespace-nowrap shrink-0">
@@ -5216,7 +5477,7 @@
         </div>
       </div>
 
-      <!-- MODAL 5: PROTECTED PASSCODE MODAL ("SAMerror") FOR EXCEL EXPORT & ANNUAL RESET -->
+      <!-- MODAL 5: PROTECTED PASSCODE MODAL FOR EXCEL EXPORT & ANNUAL RESET -->
       <div id="orProtectedActionModal" class="hidden fixed inset-0 z-[1460] bg-slate-950/70 backdrop-blur-xs flex items-center justify-center p-4">
         <div role="dialog" aria-modal="true" aria-labelledby="orProtectedModalTitle" class="bg-white rounded-2xl max-w-md w-full shadow-2xl border border-slate-200 overflow-hidden">
           <div id="orProtectedModalHeader" class="bg-slate-900 text-white px-5 py-3.5 flex items-center justify-between">
