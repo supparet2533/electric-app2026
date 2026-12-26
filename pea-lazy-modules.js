@@ -2263,7 +2263,7 @@ function hasOutageRadioSignUrlParam(){
 if(!isIndexMainPage || isTechMainPage)return false;
 try{
 const q = new URLSearchParams(window.location.search || '');
-if(String(q.get('or_sign')|| '').trim())return true;
+if(String(q.get('r29')|| q.get('or_sign')|| '').trim())return true;
 }catch(e){}
 return false;
 }

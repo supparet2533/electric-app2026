@@ -2722,6 +2722,9 @@ footerMiniSigSignedAtMs:Number(lData.footerMiniSigSignedAtMs)|| lFootSigned
 if(!wData.diagramTopoSnap && lData.diagramTopoSnap && wData.includeDiagramPage2 !== false){
 patchedData = Object.assign({},patchedData || wData,{diagramTopoSnap:lData.diagramTopoSnap});
 }
+if(!wData.signShortCode && lData.signShortCode){
+patchedData = Object.assign({},patchedData || wData,{signShortCode:String(lData.signShortCode).slice(0,16)});
+}
 return patchedData?Object.assign({},winnerRec,{data:patchedData}):winnerRec;
 };
 const byId = new Map();

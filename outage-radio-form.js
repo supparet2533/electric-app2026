@@ -208,6 +208,29 @@
     return out;
   }
 
+  function generateRandomSignShortCode(lenOpt) {
+    const len = Math.max(8, Math.min(14, Number(lenOpt) || 8));
+    const alphabet = 'ABCDEFGHJKLMNPQRSTUVWXYZabcdefghijkmnopqrstuvwxyz23456789';
+    let out = '';
+    try {
+      if (root.crypto && typeof root.crypto.getRandomValues === 'function') {
+        const buf = new Uint8Array(len * 2);
+        root.crypto.getRandomValues(buf);
+        for (let i = 0; i < buf.length && out.length < len; i++) {
+          const maxUnbiased = 256 - (256 % alphabet.length);
+          if (buf[i] < maxUnbiased) {
+            out += alphabet[buf[i] % alphabet.length];
+          }
+        }
+        if (out.length === len) return out;
+      }
+    } catch (_e) {}
+    while (out.length < len) {
+      out += alphabet[Math.floor(Math.random() * alphabet.length)];
+    }
+    return out;
+  }
+
   async function ensureLocalSarabunFontsReadyOr() {
     try {
       if (root.PeaFieldSuite && typeof root.PeaFieldSuite.ensureLocalSarabunFontsReady === 'function') {
@@ -724,6 +747,7 @@
       managerSigClearedAtMs: 0,
       footerMiniSigClearedAtMs: 0,
       signToken: '',
+      signShortCode: '',
 
       includeDiagramPage2: false,
       diagramBgImage: '',
@@ -880,6 +904,7 @@
     out.managerSigClearedAtMs = Math.max(0, Number(src.managerSigClearedAtMs) || 0);
     out.footerMiniSigClearedAtMs = Math.max(0, Number(src.footerMiniSigClearedAtMs) || 0);
     out.signToken = String(src.signToken || '').trim().slice(0, 96);
+    out.signShortCode = String(src.signShortCode || '').trim().replace(/[^A-Za-z0-9]/g, '').slice(0, 16);
     out.diagramStyle = src.diagramStyle === 'map_dark' ? 'map_dark' : 'official_white';
     out.diagramBgSource =
       src.diagramBgSource === 'upload' || src.diagramBgSource === 'live_capture'
@@ -1098,6 +1123,7 @@
         managerSig: '',
         footerMiniSig: '',
         signToken: '',
+        signShortCode: '',
         docNumber: '',
         eRespondNo: '',
         includeDiagramPage2: false,
@@ -1996,6 +2022,9 @@
                 if (ex.data.diagramTopoSnap && !inc.data.diagramTopoSnap && inc.data.includeDiagramPage2 !== false) {
                   inc.data.diagramTopoSnap = ex.data.diagramTopoSnap;
                 }
+                if (ex.data.signShortCode && !inc.data.signShortCode) {
+                  inc.data.signShortCode = ex.data.signShortCode;
+                }
               }
             }
             byId.set(inc.id, inc);
@@ -2588,7 +2617,8 @@
     deleteTargetRecordId: '',
     isSaving: false,
     isSyncingCloud: false,
-    isExportingPdf: false
+    isExportingPdf: false,
+    __verifiedShortCodeByRecId: {}
   };
 
   let scadaPickerMapInstance = null;
@@ -6681,6 +6711,9 @@
     if (state.form && !state.form.signToken) {
       state.form.signToken = generateRandomSignToken();
     }
+    if (state.form && !/^[A-Za-z0-9]{8,16}$/.test(String(state.form.signShortCode || ''))) {
+      state.form.signShortCode = generateRandomSignShortCode();
+    }
     const cleanForm = normalizeFormPayload(state.form, branch);
     const hasAnyFeeder = cleanForm.feeders.some(
       (f) => String(f.feederName || '').trim() || String(f.fromTo || '').trim()
@@ -6708,6 +6741,9 @@
       const sameToken =
         !prev.data.signToken || !cleanForm.signToken || prev.data.signToken === cleanForm.signToken;
       if (sameToken) {
+        if (/^[A-Za-z0-9]{8,16}$/.test(String(prev.data.signShortCode || ''))) {
+          cleanForm.signShortCode = String(prev.data.signShortCode);
+        }
         const explicitlyClearedMgr =
           state._explicitClearedMgrSigForId === recId ||
           (wasDraftClear && state._explicitClearedMgrSigForId === '__draft__');
@@ -6796,6 +6832,7 @@
       state.form.docNumber = '';
       state.form.eRespondNo = '';
       state.form.signToken = generateRandomSignToken();
+      state.form.signShortCode = generateRandomSignShortCode();
       state.form.managerSig = '';
       state.form.footerMiniSig = '';
       state.form._diagramFingerprint = '';
@@ -7717,14 +7754,18 @@
 
     const incomingCtx = state.__incomingSignTokenCtx;
     const hasTokenPost = Boolean(
-      incomingCtx && incomingCtx.recordId === state.currentRecordId && incomingCtx.signToken && trimmed
+      incomingCtx &&
+        incomingCtx.recordId === state.currentRecordId &&
+        (incomingCtx.signToken || incomingCtx.shortCode) &&
+        trimmed
     );
     if (hasTokenPost) {
       const tokenPayload = {
         action: 'submitOutageRadioSignature',
         group: incomingCtx.branch || getActiveBranch(),
         recordId: incomingCtx.recordId,
-        signToken: incomingCtx.signToken,
+        signToken: incomingCtx.signToken || '',
+        shortCode: incomingCtx.shortCode || '',
         signedBy: getCurrentUsername() || state.form.signerName || state.form.senderName || 'Electronic Sign'
       };
       if (slotKey === 'footer') tokenPayload.footerMiniSig = trimmed;
@@ -7812,27 +7853,261 @@
     }
   }
 
-  function buildOutageRadioSignShareUrl(recordObj, slotKey, baseOriginHrefOpt) {
+  const KNOWN_SIGN_GAS_PRESETS = Object.freeze({
+    '0': 'AKfycbzLEIlMtJ2u9U8XsSCAbta_Df2mmhzlNN-O2ZKrxH4RiN8-DTyw8bIIn2PCzl9eokpI',
+    '1': 'AKfycbzNiV4tHcvUjbG1EdAn9DBGj6wt2FogjykZRnZl9vCQkNYj06acvMEB2JwNI37lT00fww'
+  });
+
+  function resolveSignGasPresetCode(gasId) {
+    const clean = String(gasId || '').trim();
+    if (!clean) return '0';
+    const keys = Object.keys(KNOWN_SIGN_GAS_PRESETS);
+    for (let i = 0; i < keys.length; i++) {
+      if (KNOWN_SIGN_GAS_PRESETS[keys[i]] === clean) return keys[i];
+    }
+    return 'x';
+  }
+
+  function resolveGasIdFromPresetCode(nodeChar, explicitGidParam) {
+    const explicit = extractGasDeploymentIdFromUrl(buildValidatedGasUrlFromDeploymentId(explicitGidParam || ''));
+    if (explicit) return explicit;
+    const c = String(nodeChar || '').trim();
+    if (c && Object.prototype.hasOwnProperty.call(KNOWN_SIGN_GAS_PRESETS, c)) {
+      return KNOWN_SIGN_GAS_PRESETS[c];
+    }
+    return '';
+  }
+
+  function encodeBytesToBase64Url(bytes) {
+    let bin = '';
+    for (let i = 0; i < bytes.length; i++) bin += String.fromCharCode(bytes[i]);
+    let b64 = '';
+    if (typeof root.btoa === 'function') b64 = root.btoa(bin);
+    else if (typeof Buffer !== 'undefined') b64 = Buffer.from(bytes).toString('base64');
+    return b64.replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/g, '');
+  }
+
+  function decodeBase64UrlToBytes(b64u) {
+    const raw = String(b64u || '').trim().replace(/-/g, '+').replace(/_/g, '/');
+    if (!raw) return new Uint8Array(0);
+    const padLen = (4 - (raw.length % 4)) % 4;
+    const padded = raw + '='.repeat(padLen);
+    if (typeof root.atob === 'function') {
+      const bin = root.atob(padded);
+      const out = new Uint8Array(bin.length);
+      for (let i = 0; i < bin.length; i++) out[i] = bin.charCodeAt(i) & 0xff;
+      return out;
+    }
+    if (typeof Buffer !== 'undefined') {
+      return new Uint8Array(Buffer.from(padded, 'base64'));
+    }
+    return new Uint8Array(0);
+  }
+
+  function encodeUtf8ToBase64Url(str) {
+    const s = String(str || '');
+    if (!s) return '';
+    try {
+      if (typeof TextEncoder === 'function') {
+        return encodeBytesToBase64Url(new TextEncoder().encode(s));
+      }
+      const utf8Bin = unescape(encodeURIComponent(s));
+      const bytes = new Uint8Array(utf8Bin.length);
+      for (let i = 0; i < utf8Bin.length; i++) bytes[i] = utf8Bin.charCodeAt(i) & 0xff;
+      return encodeBytesToBase64Url(bytes);
+    } catch (_e) {
+      return '';
+    }
+  }
+
+  function decodeBase64UrlToUtf8(b64u) {
+    const raw = String(b64u || '').trim();
+    if (!raw) return '';
+    try {
+      const bytes = decodeBase64UrlToBytes(raw);
+      if (!bytes.length) return '';
+      if (typeof TextDecoder === 'function') {
+        return new TextDecoder('utf-8').decode(bytes);
+      }
+      let bin = '';
+      for (let i = 0; i < bytes.length; i++) bin += String.fromCharCode(bytes[i]);
+      return decodeURIComponent(escape(bin));
+    } catch (_e) {
+      return '';
+    }
+  }
+
+  function compressRecordIdForUrl(recId) {
+    const s = String(recId || '').trim();
+    if (s.startsWith('or_') && /^[A-Za-z0-9_-]+$/.test(s.slice(3))) {
+      return s.slice(3);
+    }
+    return '~' + s;
+  }
+
+  function decompressRecordIdFromUrl(compactId) {
+    const s = String(compactId || '').trim();
+    if (!s) return '';
+    if (s.startsWith('~')) return s.slice(1);
+    return s.startsWith('or_') ? s : 'or_' + s;
+  }
+
+  function compressSignTokenForUrl(signToken) {
+    const s = String(signToken || '').trim();
+    if (/^[0-9a-f]{32}$/.test(s)) {
+      const bytes = new Uint8Array(16);
+      for (let i = 0; i < 16; i++) {
+        bytes[i] = parseInt(s.slice(i * 2, i * 2 + 2), 16);
+      }
+      return encodeBytesToBase64Url(bytes);
+    }
+    return '~' + s.replace(/\./g, '%2E');
+  }
+
+  function decompressSignTokenFromUrl(compactTok) {
+    const s = String(compactTok || '').trim();
+    if (!s) return '';
+    if (s.startsWith('~')) return s.slice(1).replace(/%2E/gi, '.');
+    if (/^[A-Za-z0-9_-]{22}$/.test(s)) {
+      const bytes = decodeBase64UrlToBytes(s);
+      if (bytes.length === 16) {
+        let hex = '';
+        for (let i = 0; i < 16; i++) hex += bytes[i].toString(16).padStart(2, '0');
+        return hex;
+      }
+    }
+    return s;
+  }
+
+  function normalizeShortSignBaseUrl(rawHref) {
+    const rawBase = String(rawHref || root.location?.href || 'http://localhost:3000/').split('#')[0].split('?')[0];
+    const indexMapped = /\/(?:page2|outage-map|meter-form|tx-load-form)\.html$/i.test(rawBase)
+      ? rawBase.replace(/\/[^/]+$/, '/index.html')
+      : rawBase;
+    if (/^https?:\/\//i.test(indexMapped) && /\/index\.html$/i.test(indexMapped)) {
+      return indexMapped.replace(/\/index\.html$/i, '/');
+    }
+    return indexMapped;
+  }
+
+  function buildOutageRadioSignShareUrl(recordObj, slotKey, baseOriginHrefOpt, buildOpts) {
     const rec = recordObj && typeof recordObj === 'object' ? recordObj : null;
     if (!rec || !rec.id) return '';
+    const opts = buildOpts && typeof buildOpts === 'object' ? buildOpts : {};
     const grp = normalizeBranchName(rec.ownerGroup) || getActiveBranch();
     const d = rec.data || {};
     const signToken = String(d.signToken || '').trim() || generateRandomSignToken();
+    const signShortCode = /^[A-Za-z0-9]{8,16}$/.test(String(d.signShortCode || '').trim())
+      ? String(d.signShortCode).trim()
+      : generateRandomSignShortCode();
     const slot = slotKey === 'manager' || slotKey === 'footer' ? slotKey : 'both';
-    const rawBase = String(baseOriginHrefOpt || root.location?.href || 'http://localhost:3000/index.html').split('#')[0].split('?')[0];
-    const basePage = /\/(?:page2|outage-map|meter-form|tx-load-form)\.html$/i.test(rawBase)
-      ? rawBase.replace(/\/[^/]+$/, '/index.html')
-      : rawBase;
     const activeGasId = extractGasDeploymentIdFromUrl(resolveBranchCloudApiUrl(grp));
-    const summaryB64 = encodeCompactSignSummaryBase64(d);
-    return (
-      `${basePage}?or_sign=${encodeURIComponent(rec.id)}` +
-      `&grp=${encodeURIComponent(grp)}` +
-      `&slot=${encodeURIComponent(slot)}` +
-      `&st=${encodeURIComponent(signToken)}` +
-      (activeGasId ? `&gid=${encodeURIComponent(activeGasId)}` : '') +
-      (summaryB64 ? `&ors=${encodeURIComponent(summaryB64)}` : '')
-    );
+
+    if (opts.legacyFull === true) {
+      const rawBase = String(baseOriginHrefOpt || root.location?.href || 'http://localhost:3000/index.html').split('#')[0].split('?')[0];
+      const legacyBase = /\/(?:page2|outage-map|meter-form|tx-load-form)\.html$/i.test(rawBase)
+        ? rawBase.replace(/\/[^/]+$/, '/index.html')
+        : rawBase;
+      const summaryB64 = encodeCompactSignSummaryBase64(d);
+      return (
+        `${legacyBase}?or_sign=${encodeURIComponent(rec.id)}` +
+        `&grp=${encodeURIComponent(grp)}` +
+        `&slot=${encodeURIComponent(slot)}` +
+        `&st=${encodeURIComponent(signToken)}` +
+        (activeGasId ? `&gid=${encodeURIComponent(activeGasId)}` : '') +
+        (summaryB64 ? `&ors=${encodeURIComponent(summaryB64)}` : '')
+      );
+    }
+
+    const basePage = normalizeShortSignBaseUrl(baseOriginHrefOpt);
+    const nodeChar = resolveSignGasPresetCode(activeGasId);
+    const slotChar = slot === 'manager' ? 'm' : slot === 'footer' ? 'f' : 'b';
+    const grpB64 = grp && grp !== 'กฟส.บึง' ? encodeUtf8ToBase64Url(grp) : '';
+    const grpSuffix = grpB64 ? `&g=${encodeURIComponent(grpB64)}` : '';
+    const gidSuffix = nodeChar === 'x' && activeGasId ? `&gid=${encodeURIComponent(activeGasId)}` : '';
+    const verifiedCode = state.__verifiedShortCodeByRecId ? state.__verifiedShortCodeByRecId[rec.id] : '';
+    const useShortCode =
+      opts.useShortCode === true ||
+      (opts.useShortCode !== false && Boolean(signShortCode && verifiedCode === signShortCode));
+
+    if (useShortCode) {
+      return `${basePage}?r29=${nodeChar}${slotChar}${signShortCode}${grpSuffix}${gidSuffix}`;
+    }
+
+    const compactRecId = compressRecordIdForUrl(rec.id);
+    const compactTok = compressSignTokenForUrl(signToken);
+    return `${basePage}?r29=${nodeChar}${slotChar}.${encodeURIComponent(compactRecId)}.${encodeURIComponent(compactTok)}${grpSuffix}${gidSuffix}`;
+  }
+
+  function parseOutageRadioSignQueryParams(rawSearchStr) {
+    const rawSearch = String(rawSearchStr || '').trim();
+    if (!rawSearch || (!rawSearch.includes('r29=') && !rawSearch.includes('or_sign='))) return null;
+    let params;
+    try {
+      const UrlParamsCtor = root.URLSearchParams || (typeof URLSearchParams === 'function' ? URLSearchParams : null);
+      if (!UrlParamsCtor) return null;
+      params = new UrlParamsCtor(rawSearch);
+    } catch (_e) {
+      return null;
+    }
+
+    const r29Val = String(params.get('r29') || '').trim();
+    if (r29Val.length >= 4) {
+      const nodeChar = r29Val.charAt(0);
+      const slotChar = r29Val.charAt(1);
+      const slot = slotChar === 'f' ? 'footer' : slotChar === 'b' ? 'both' : 'manager';
+      const decodedGrp = params.get('g') ? decodeBase64UrlToUtf8(params.get('g')) : '';
+      const branch = normalizeBranchName(decodedGrp || params.get('grp') || '') || 'กฟส.บึง';
+      const gasId = resolveGasIdFromPresetCode(nodeChar, params.get('gid') || '');
+      const fallbackSummary = decodeCompactSignSummaryBase64(params.get('ors') || '');
+
+      if (r29Val.charAt(2) === '.') {
+        const rest = r29Val.slice(3);
+        const lastDot = rest.lastIndexOf('.');
+        if (lastDot <= 0 || lastDot >= rest.length - 1) return null;
+        const recId = decompressRecordIdFromUrl(rest.slice(0, lastDot));
+        const signToken = decompressSignTokenFromUrl(rest.slice(lastDot + 1));
+        if (!recId) return null;
+        return {
+          mode: 'compact',
+          recId,
+          shortCode: '',
+          signToken,
+          slot,
+          branch,
+          gasId,
+          fallbackSummary
+        };
+      }
+
+      const shortCode = r29Val.slice(2);
+      if (/^[A-Za-z0-9]{8,16}$/.test(shortCode)) {
+        return {
+          mode: 'short',
+          recId: '',
+          shortCode,
+          signToken: '',
+          slot,
+          branch,
+          gasId,
+          fallbackSummary
+        };
+      }
+      return null;
+    }
+
+    const legacyRecId = String(params.get('or_sign') || '').trim();
+    if (!legacyRecId) return null;
+    return {
+      mode: 'legacy',
+      recId: legacyRecId,
+      shortCode: '',
+      signToken: String(params.get('st') || '').trim(),
+      slot: String(params.get('slot') || 'manager').trim(),
+      branch: normalizeBranchName(params.get('grp')) || getActiveBranch(),
+      gasId: extractGasDeploymentIdFromUrl(buildValidatedGasUrlFromDeploymentId(params.get('gid') || '')),
+      fallbackSummary: decodeCompactSignSummaryBase64(params.get('ors') || '')
+    };
   }
 
   function refreshLineShareModalLinks(savedRec) {
@@ -7890,13 +8165,50 @@
     }
   }
 
+  async function verifyCloudOutageRadioShortCode(branchName, expectedRecId, shortCode) {
+    const cleanCode = String(shortCode || '').trim();
+    if (!/^[A-Za-z0-9]{8,16}$/.test(cleanCode)) return false;
+    const safeGrp = normalizeBranchName(branchName) || 'กฟส.บึง';
+    let apiUrl = resolveBranchCloudApiUrl(safeGrp);
+    if (!apiUrl || typeof root.fetch !== 'function') return false;
+    for (let hop = 0; hop < 2; hop++) {
+      const sep = apiUrl.includes('?') ? '&' : '?';
+      const url =
+        `${apiUrl}${sep}action=getOutageRadioForSign` +
+        `&group=${encodeURIComponent(safeGrp)}` +
+        `&sc=${encodeURIComponent(cleanCode)}` +
+        `&probe=1` +
+        `&_t=${Date.now()}`;
+      const res = await orFetchWithTimeout(url, { method: 'GET' }, 7000);
+      const json = res ? await res.json().catch(() => null) : null;
+      if (json && json.wrongNode === true && json.targetApiUrl && hop === 0 && isTrustedGasHopUrl(json.targetApiUrl)) {
+        apiUrl = String(json.targetApiUrl).trim();
+        continue;
+      }
+      if (json && json.ok && json.shortReady === true && (!expectedRecId || !json.recordId || json.recordId === expectedRecId)) {
+        return true;
+      }
+      break;
+    }
+    return false;
+  }
+
   async function syncActiveShareRecordToCloud() {
     const rec = state.__activeShareRecord;
     if (!rec) return false;
-    setLineShareModalSyncState('syncing', '⏳ กำลังซิงค์ใบวิทยุและรหัสอนุมัติขึ้นระบบคลาวด์ กรุณารอสักครู่...');
+    setLineShareModalSyncState('syncing', '⏳ กำลังซิงค์ใบวิทยุและสร้างลิงก์สั้นขึ้นระบบคลาวด์ กรุณารอสักครู่...');
     const ok = await pushBranchOutageRadioShardToCloud(rec.ownerGroup).catch(() => false);
     if (ok) {
-      setLineShareModalSyncState('ok', '✅ ซิงค์ขึ้นระบบคลาวด์เรียบร้อย! ส่งลิงก์เข้า LINE ให้ผู้รับเซ็นข้ามเครื่องได้ทันที');
+      const sc = String(rec.data?.signShortCode || '').trim();
+      if (/^[A-Za-z0-9]{8,16}$/.test(sc)) {
+        const shortReady = await verifyCloudOutageRadioShortCode(rec.ownerGroup, rec.id, sc).catch(() => false);
+        if (shortReady) {
+          if (!state.__verifiedShortCodeByRecId) state.__verifiedShortCodeByRecId = {};
+          state.__verifiedShortCodeByRecId[rec.id] = sc;
+          refreshLineShareModalLinks(rec);
+        }
+      }
+      setLineShareModalSyncState('ok', '✅ ซิงค์ขึ้นระบบคลาวด์เรียบร้อย! ส่งลิงก์สั้นเข้า LINE ให้ผู้รับเซ็นข้ามเครื่องได้ทันที');
       return true;
     }
     setLineShareModalSyncState(
@@ -8448,7 +8760,10 @@
 
     overlay.querySelector('#orDetachEditAsNewBtn')?.addEventListener('click', () => {
       state.currentRecordId = '';
-      if (state.form) state.form.signToken = generateRandomSignToken();
+      if (state.form) {
+        state.form.signToken = generateRandomSignToken();
+        state.form.signShortCode = generateRandomSignShortCode();
+      }
       syncFormInputsFromState();
       showToast('📋 แยกเป็นใบใหม่แล้ว กดบันทึกเพื่อสร้างรายการใหม่ได้เลย');
     });
@@ -8742,19 +9057,26 @@
     });
   }
 
-  // ================= Incoming LINE Share Link (?or_sign=) Handler & Remote Sign Overlay =================
-  async function fetchOutageRecordBySignTokenFromCloud(branchName, recordId, signToken, gasIdHintOpt) {
+  // ================= Incoming LINE Share Link (?r29= / ?or_sign=) Handler & Remote Sign Overlay =================
+  async function fetchOutageRecordBySignTokenFromCloud(branchName, recordId, signToken, gasIdHintOpt, shortCodeOpt) {
     const safeGrp = normalizeBranchName(branchName) || 'กฟส.บึง';
     let apiUrl = resolveBranchCloudApiUrl(safeGrp, gasIdHintOpt);
     if (!apiUrl || typeof root.fetch !== 'function') return null;
+    const cleanShort = String(shortCodeOpt || '').trim();
+    const useShortOnly = !recordId && /^[A-Za-z0-9]{8,16}$/.test(cleanShort);
     for (let hop = 0; hop < 2; hop++) {
       const sep = apiUrl.includes('?') ? '&' : '?';
-      const url =
-        `${apiUrl}${sep}action=getOutageRadioForSign` +
-        `&group=${encodeURIComponent(safeGrp)}` +
-        `&recordId=${encodeURIComponent(recordId)}` +
-        `&signToken=${encodeURIComponent(signToken)}` +
-        `&_t=${Date.now()}`;
+      const url = useShortOnly
+        ? `${apiUrl}${sep}action=getOutageRadioForSign` +
+          `&group=${encodeURIComponent(safeGrp)}` +
+          `&sc=${encodeURIComponent(cleanShort)}` +
+          `&_t=${Date.now()}`
+        : `${apiUrl}${sep}action=getOutageRadioForSign` +
+          `&group=${encodeURIComponent(safeGrp)}` +
+          `&recordId=${encodeURIComponent(recordId)}` +
+          `&signToken=${encodeURIComponent(signToken)}` +
+          (cleanShort ? `&sc=${encodeURIComponent(cleanShort)}` : '') +
+          `&_t=${Date.now()}`;
       const res = await orFetchWithTimeout(url, { method: 'GET' }, 15000);
       const json = res ? await res.json().catch(() => null) : null;
       if (json && json.wrongNode === true && json.targetApiUrl && hop === 0 && isTrustedGasHopUrl(json.targetApiUrl)) {
@@ -8775,7 +9097,7 @@
       const UrlCtor = root.URL || (typeof URL === 'function' ? URL : null);
       if (!UrlCtor) return;
       const u = new UrlCtor(root.location.href);
-      ['or_sign', 'grp', 'slot', 'st', 'gid', 'ors'].forEach((k) => u.searchParams.delete(k));
+      ['r29', 'g', 'or_sign', 'grp', 'slot', 'st', 'gid', 'ors'].forEach((k) => u.searchParams.delete(k));
       root.history.replaceState({}, '', u.pathname + u.search + u.hash);
     } catch (_e) {}
   }
@@ -8970,9 +9292,12 @@
         return;
       }
 
-      if (!ctxObj.signToken || String(ctxObj.signToken).length < 16) {
+      const hasValidSignAuth =
+        (ctxObj.signToken && String(ctxObj.signToken).length >= 16) ||
+        (ctxObj.shortCode && /^[A-Za-z0-9]{8,16}$/.test(String(ctxObj.shortCode)));
+      if (!hasValidSignAuth) {
         if (statusEl) {
-          statusEl.textContent = '❌ ลิงก์นี้ไม่มีรหัสยืนยันเอกสาร (st) กรุณาขอลิงก์ใหม่จากผู้สร้างเอกสาร';
+          statusEl.textContent = '❌ ลิงก์นี้ไม่มีรหัสยืนยันเอกสาร กรุณาขอลิงก์ใหม่จากผู้สร้างเอกสาร';
           statusEl.className = 'p-2.5 rounded-xl bg-rose-50 border border-rose-200 text-center font-bold text-rose-700 leading-relaxed';
         }
         return;
@@ -8980,7 +9305,12 @@
 
       // Persist locally as well in case same browser logs in later
       const all = readAllSavedRecordsRaw();
-      const hitIdx = all.findIndex((r) => r && r.id === ctxObj.recordId);
+      const hitIdx = all.findIndex(
+        (r) =>
+          r &&
+          ((ctxObj.recordId && r.id === ctxObj.recordId) ||
+            (ctxObj.shortCode && r.data && r.data.signShortCode === ctxObj.shortCode))
+      );
       if (hitIdx >= 0 && all[hitIdx].data) {
         const signNowMs = Date.now();
         if (chosenSlot === 'footer') {
@@ -9011,8 +9341,9 @@
       const payload = {
         action: 'submitOutageRadioSignature',
         group: ctxObj.branch,
-        recordId: ctxObj.recordId,
-        signToken: ctxObj.signToken,
+        recordId: ctxObj.recordId || '',
+        signToken: ctxObj.signToken || '',
+        shortCode: ctxObj.shortCode || '',
         signedBy: d.signerName || d.senderName || 'LINE Electronic Sign'
       };
       if (chosenSlot === 'footer') payload.footerMiniSig = png;
@@ -9023,7 +9354,11 @@
 
       if (out && out.json && out.json.ok) {
         if (out.json.record) {
-          upsertFetchedRecordIntoLocalStore(normalizeSavedOutageRecord(out.json.record, ctxObj.branch));
+          const normCloudRec = normalizeSavedOutageRecord(out.json.record, ctxObj.branch);
+          upsertFetchedRecordIntoLocalStore(normCloudRec);
+          ctxObj.recordId = normCloudRec.id || ctxObj.recordId;
+          ctxObj.signToken = normCloudRec.data?.signToken || ctxObj.signToken;
+          ctxObj.form = normalizeFormPayload(normCloudRec.data, ctxObj.branch);
         }
         try {
           orBroadcastChannel?.postMessage({ type: 'or_records_updated', branch: ctxObj.branch, ts: Date.now() });
@@ -9054,24 +9389,13 @@
     if (isTechHostPage()) return false;
     const isExplicitSearchCall = typeof searchStrOpt === 'string';
     const rawSearch = isExplicitSearchCall ? searchStrOpt : String(root.location?.search || '');
-    if (!rawSearch || !rawSearch.includes('or_sign=')) return false;
+    const parsedSign = parseOutageRadioSignQueryParams(rawSearch);
+    if (!parsedSign) return false;
 
-    let params;
-    try {
-      const UrlParamsCtor = root.URLSearchParams || (typeof URLSearchParams === 'function' ? URLSearchParams : null);
-      if (!UrlParamsCtor) return false;
-      params = new UrlParamsCtor(rawSearch);
-    } catch (_e) {
-      return false;
-    }
-    const recId = String(params.get('or_sign') || '').trim();
-    if (!recId) return false;
-    const branch = normalizeBranchName(params.get('grp')) || getActiveBranch();
-    const slot = String(params.get('slot') || 'manager').trim();
-    const signToken = String(params.get('st') || '').trim();
-    const gasId = extractGasDeploymentIdFromUrl(buildValidatedGasUrlFromDeploymentId(params.get('gid') || ''));
+    const { recId, shortCode, signToken, slot, branch, gasId, fallbackSummary } = parsedSign;
+    const hasCloudCred = signToken.length >= 16 || /^[A-Za-z0-9]{8,16}$/.test(shortCode);
     const authModeKey = !isHostLoginBlocking() && !isViewerReadOnly() ? 'staff' : 'guest';
-    const signReqKey = `${recId}|${branch}|${slot}|${signToken}|${gasId}|${authModeKey}`;
+    const signReqKey = `${recId || shortCode}|${branch}|${slot}|${signToken || shortCode}|${gasId}|${authModeKey}`;
 
     if (activeIncomingSignPromise && activeIncomingSignKey === signReqKey) {
       return activeIncomingSignPromise;
@@ -9080,7 +9404,17 @@
       return false;
     }
 
-    const fallbackSummary = decodeCompactSignSummaryBase64(params.get('ors') || '');
+    const findMatchingLocalRecord = (idCand, scCand) => {
+      const list = readAllSavedRecordsRaw();
+      return (
+        list.find(
+          (r) =>
+            r &&
+            !r._deleted &&
+            ((idCand && r.id === idCand) || (scCand && r.data && r.data.signShortCode === scCand))
+        ) || null
+      );
+    };
 
     const buildFallbackForm = () => {
       const f = createBlankFormForBranch(branch);
@@ -9110,6 +9444,7 @@
         }
       }
       if (signToken) f.signToken = signToken;
+      if (shortCode) f.signShortCode = shortCode;
       return f;
     };
 
@@ -9118,22 +9453,34 @@
         lastConsumedLocationSignKey = signReqKey;
       }
       // Case 1: Logged-in editable staff on index.html -> open directly in full workspace + open Signature Pad!
-      // (If browser is logged in as read-only Viewer, route to Case 2 Remote Sign Overlay so valid signToken holders can sign cleanly!)
+      // (If browser is logged in as read-only Viewer, route to Case 2 Remote Sign Overlay so valid signToken/shortCode holders can sign cleanly!)
       if (!isHostLoginBlocking() && !isViewerReadOnly()) {
         ingestOutageRadioFromTechLocMap();
         let rec = null;
-        if (signToken.length >= 16) {
-          rec = await fetchOutageRecordBySignTokenFromCloud(branch, recId, signToken, gasId).catch(() => null);
+        if (hasCloudCred) {
+          rec = await fetchOutageRecordBySignTokenFromCloud(branch, recId, signToken, gasId, shortCode).catch(() => null);
           if (rec) upsertFetchedRecordIntoLocalStore(rec);
         }
         if (!rec) {
-          rec = readAllSavedRecordsRaw().find((r) => r && !r._deleted && r.id === recId) || null;
+          rec = findMatchingLocalRecord(recId, shortCode);
         }
         if (!rec) {
           await pullLatestOutageRadioFromCloud(true).catch(() => {});
-          rec = readAllSavedRecordsRaw().find((r) => r && !r._deleted && r.id === recId) || null;
+          rec = findMatchingLocalRecord(recId, shortCode);
         }
-        state.__incomingSignTokenCtx = signToken.length >= 16 ? { recordId: recId, branch, signToken, gasId } : null;
+        const resolvedRecId = rec?.id || recId;
+        const resolvedSignToken = signToken || rec?.data?.signToken || '';
+        const resolvedShortCode = shortCode || rec?.data?.signShortCode || '';
+        state.__incomingSignTokenCtx =
+          resolvedSignToken.length >= 16 || resolvedShortCode.length >= 8
+            ? {
+                recordId: resolvedRecId,
+                branch,
+                signToken: resolvedSignToken,
+                shortCode: resolvedShortCode,
+                gasId
+              }
+            : null;
         if (isAdminRole()) state.adminSelectedBranch = branch;
         openWorkspace({ tab: 'form' });
         if (rec) {
@@ -9144,7 +9491,7 @@
             syncFormInputsFromState();
           }
         } else {
-          state.currentRecordId = recId;
+          state.currentRecordId = resolvedRecId;
           state.form = buildFallbackForm();
           syncFormInputsFromState();
         }
@@ -9155,24 +9502,25 @@
         return true;
       }
 
-      // Case 2: Opened directly from LINE while not logged in -> fetch via signToken & mount Remote Sign Overlay
+      // Case 2: Opened directly from LINE while not logged in -> fetch via signToken/shortCode & mount Remote Sign Overlay
       let remoteRec = null;
-      if (signToken.length >= 16) {
-        remoteRec = await fetchOutageRecordBySignTokenFromCloud(branch, recId, signToken, gasId).catch(() => null);
+      if (hasCloudCred) {
+        remoteRec = await fetchOutageRecordBySignTokenFromCloud(branch, recId, signToken, gasId, shortCode).catch(() => null);
         if (remoteRec) upsertFetchedRecordIntoLocalStore(remoteRec);
       }
       if (!remoteRec) {
-        remoteRec = readAllSavedRecordsRaw().find((r) => r && !r._deleted && r.id === recId) || null;
+        remoteRec = findMatchingLocalRecord(recId, shortCode);
       }
       const formForSign = remoteRec
         ? normalizeFormPayload(remoteRec.data, branch)
         : buildFallbackForm();
 
       return mountRemoteLineSignOverlay({
-        recordId: recId,
+        recordId: remoteRec?.id || recId,
         branch,
         slot,
-        signToken,
+        signToken: signToken || remoteRec?.data?.signToken || '',
+        shortCode: shortCode || remoteRec?.data?.signShortCode || '',
         gasId,
         form: formForSign
       });
@@ -9401,7 +9749,8 @@
     ingestOutageRadioFromTechLocMap();
     updateEntryBadgesInHostPages();
     installRealtimeHooks();
-    if (String(root.location?.search || '').includes('or_sign=')) {
+    const initSearch = String(root.location?.search || '');
+    if (initSearch.includes('r29=') || initSearch.includes('or_sign=')) {
       safeSetTimeout(() => {
         handleIncomingSignUrlIfPresent().catch(() => {});
       }, 60);
@@ -9435,6 +9784,8 @@
     computeDiagramTopoFingerprint,
     refreshAutoDiagramBgIfNeeded,
     buildOutageRadioSignShareUrl,
+    parseOutageRadioSignQueryParams,
+    verifyCloudOutageRadioShortCode,
     extractGasDeploymentIdFromUrl,
     buildValidatedGasUrlFromDeploymentId,
     handleIncomingSignUrlIfPresent,
