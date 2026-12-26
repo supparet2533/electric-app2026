@@ -2694,6 +2694,36 @@ if(uKey.startsWith(AUDIT_TRAIL_LOC_PREFIX)&& Array.isArray(cArr)&& typeof window
 try{window.__peaIngestCloudAuditShard(cArr,extractLocItemBranchGroup(uKey,cItem));}catch(e){}
 }
 if(Array.isArray(lArr)&& Array.isArray(cArr)){
+const isOutageRadioShard = uKey.startsWith(OUTAGE_RADIO_LOC_PREFIX);
+const preserveOrSigFields =(winnerRec,loserRec,loserMs)=>{
+if(!isOutageRadioShard || !winnerRec || !loserRec)return winnerRec;
+if(winnerRec._deleted || winnerRec.deleted || loserRec._deleted || loserRec.deleted)return winnerRec;
+const wData = winnerRec.data;
+const lData = loserRec.data;
+if(!wData || typeof wData !== 'object' || !lData || typeof lData !== 'object')return winnerRec;
+if(lData.signToken && wData.signToken && lData.signToken !== wData.signToken)return winnerRec;
+let patchedData = null;
+const wMgrCleared = Number(wData.managerSigClearedAtMs)|| 0;
+const lMgrSigned = Number(lData.managerSigSignedAtMs)|| loserMs || 0;
+if(!wData.managerSig && lData.managerSig && !(wMgrCleared > 0 && wMgrCleared >= lMgrSigned)){
+patchedData = Object.assign({},patchedData || wData,{
+managerSig:lData.managerSig,
+managerSigSignedAtMs:Number(lData.managerSigSignedAtMs)|| lMgrSigned
+});
+}
+const wFootCleared = Number(wData.footerMiniSigClearedAtMs)|| 0;
+const lFootSigned = Number(lData.footerMiniSigSignedAtMs)|| loserMs || 0;
+if(!wData.footerMiniSig && lData.footerMiniSig && !(wFootCleared > 0 && wFootCleared >= lFootSigned)){
+patchedData = Object.assign({},patchedData || wData,{
+footerMiniSig:lData.footerMiniSig,
+footerMiniSigSignedAtMs:Number(lData.footerMiniSigSignedAtMs)|| lFootSigned
+});
+}
+if(!wData.diagramTopoSnap && lData.diagramTopoSnap && wData.includeDiagramPage2 !== false){
+patchedData = Object.assign({},patchedData || wData,{diagramTopoSnap:lData.diagramTopoSnap});
+}
+return patchedData?Object.assign({},winnerRec,{data:patchedData}):winnerRec;
+};
 const byId = new Map();
 const ingest =(arr)=>{
 arr.forEach((rec)=>{
@@ -2708,7 +2738,9 @@ const nextMs = getRecOrderMs(rec);
 const nextDel = Boolean(rec._deleted || rec.deleted);
 const prevDel = Boolean(prev._deleted || prev.deleted);
 if(nextMs > prevMs ||(nextMs === prevMs &&(nextDel || !prevDel))){
-byId.set(rec.id,rec);
+byId.set(rec.id,preserveOrSigFields(rec,prev,prevMs));
+}else{
+byId.set(rec.id,preserveOrSigFields(prev,rec,nextMs));
 }
 });
 };
@@ -2716,7 +2748,7 @@ ingest(lArr);
 ingest(cArr);
 const cap =(uKey.startsWith(GRID_SAFETY_LOC_PREFIX)|| uKey.startsWith(AUDIT_TRAIL_LOC_PREFIX))
 ?400
-:(uKey.startsWith(KYT_LOC_PREFIX)?250:(uKey.startsWith(LINE_PATROL_LOC_PREFIX)?200:150));
+:(uKey.startsWith(KYT_LOC_PREFIX)?250:(uKey.startsWith(LINE_PATROL_LOC_PREFIX)?200:(isOutageRadioShard?120:150)));
 const mergedArr = Array.from(byId.values())
 .sort((a,b)=> getRecOrderMs(b)- getRecOrderMs(a))
 .slice(0,cap);
@@ -2733,6 +2765,13 @@ recordsJson:JSON.stringify(mergedArr),
 updatedAt:bestIso,
 lastSeenAt:bestIso
 };
+if(isOutageRadioShard &&(lItem?.branchDefaults || cItem?.branchDefaults)){
+const lDef = lItem?.branchDefaults && typeof lItem.branchDefaults === 'object'?lItem.branchDefaults:null;
+const cDef = cItem?.branchDefaults && typeof cItem.branchDefaults === 'object'?cItem.branchDefaults:null;
+const lDefMs = Number(lDef?.updatedAtMs)|| 0;
+const cDefMs = Number(cDef?.updatedAtMs)|| 0;
+nextShardObj.branchDefaults =(cDef &&(!lDef || cDefMs >= lDefMs))?cDef:(lDef || cDef);
+}
 if(mergedResetMeta)nextShardObj.annualResetMeta = mergedResetMeta;
 localMap[uKey]= nextShardObj;
 return;

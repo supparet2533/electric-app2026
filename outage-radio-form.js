@@ -1,7 +1,7 @@
 (function (root) {
   'use strict';
 
-  const MODULE_VERSION = 'v348';
+  const MODULE_VERSION = 'v349';
   const PROTECTED_ACTION_PASSCODE = 'SAMerror';
   const RECORDS_STORAGE_KEY = 'elec_outage_radio_records_v1';
   const RESET_META_STORAGE_KEY = 'elec_outage_radio_reset_meta_v1';
@@ -10,7 +10,8 @@
   const TECH_LOC_MAP_KEY = 'elec_tech_locations_map';
   const CLOUD_SHARD_PREFIX = '__SYSTEM_OUTAGE_RADIO__';
   const PENDING_CLOUD_SYNC_KEY = 'elec_pending_sync_outage_radio_v1';
-  const PM_STORAGE_KEY = 'elec_pm_maintenance_plans_v1';
+  const PM_STORAGE_KEY = 'elec_pm_calendar_plans_v1';
+  const LEGACY_PM_STORAGE_KEY = 'elec_pm_maintenance_plans_v1';
   const PM_LOC_PREFIX = '__PM_SCHEDULE__';
 
   const FALLBACK_CLOUD_API_URL =
@@ -105,6 +106,9 @@
   let workspaceLivePollTimer = 0;
   let sheetJsLoadPromise = null;
   let html2CanvasLoadPromise = null;
+  let activeIncomingSignPromise = null;
+  let activeIncomingSignKey = '';
+  let lastConsumedLocationSignKey = '';
 
   try {
     if (typeof root.BroadcastChannel === 'function') {
@@ -715,6 +719,10 @@
 
       managerSig: '',
       footerMiniSig: '',
+      managerSigSignedAtMs: 0,
+      footerMiniSigSignedAtMs: 0,
+      managerSigClearedAtMs: 0,
+      footerMiniSigClearedAtMs: 0,
       signToken: '',
 
       includeDiagramPage2: false,
@@ -847,7 +855,18 @@
     const src = rawForm && typeof rawForm === 'object' ? rawForm : {};
     const out = Object.assign({}, base);
     Object.keys(base).forEach((k) => {
-      if (k === 'feeders' || k === 'diagramAnnotations' || k === 'diagramBounds' || k === 'diagramTopoSnap') return;
+      if (
+        k === 'feeders' ||
+        k === 'diagramAnnotations' ||
+        k === 'diagramBounds' ||
+        k === 'diagramTopoSnap' ||
+        k === 'managerSigSignedAtMs' ||
+        k === 'footerMiniSigSignedAtMs' ||
+        k === 'managerSigClearedAtMs' ||
+        k === 'footerMiniSigClearedAtMs'
+      ) {
+        return;
+      }
       if (typeof base[k] === 'boolean') {
         out[k] = src[k] === undefined ? base[k] : Boolean(src[k]);
       } else if (src[k] !== undefined && src[k] !== null) {
@@ -856,6 +875,10 @@
     });
     out.managerSig = sanitizeSignatureDataUrl(src.managerSig);
     out.footerMiniSig = sanitizeSignatureDataUrl(src.footerMiniSig);
+    out.managerSigSignedAtMs = Math.max(0, Number(src.managerSigSignedAtMs) || 0);
+    out.footerMiniSigSignedAtMs = Math.max(0, Number(src.footerMiniSigSignedAtMs) || 0);
+    out.managerSigClearedAtMs = Math.max(0, Number(src.managerSigClearedAtMs) || 0);
+    out.footerMiniSigClearedAtMs = Math.max(0, Number(src.footerMiniSigClearedAtMs) || 0);
     out.signToken = String(src.signToken || '').trim().slice(0, 96);
     out.diagramStyle = src.diagramStyle === 'map_dark' ? 'map_dark' : 'official_white';
     out.diagramBgSource =
@@ -1126,6 +1149,11 @@
     try {
       const rawPm = rawStorageGet(PM_STORAGE_KEY);
       if (rawPm) ingestArr(JSON.parse(rawPm), targetBranch);
+    } catch (_e) {}
+
+    try {
+      const rawLegacyPm = rawStorageGet(LEGACY_PM_STORAGE_KEY);
+      if (rawLegacyPm) ingestArr(JSON.parse(rawLegacyPm), targetBranch);
     } catch (_e) {}
 
     try {
@@ -1937,7 +1965,39 @@
           if (isRecordClearedByAnnualResetMeta(inc, effResetMeta)) return;
           const ex = byId.get(inc.id);
           const exMs = ex ? Number(ex.updatedAtMs) || Date.parse(ex.updatedAt || '') || 0 : -1;
-          if (!ex || inc.updatedAtMs > exMs || (inc._deleted && !ex._deleted && inc.updatedAtMs >= exMs)) {
+          const incWins = !ex || inc.updatedAtMs > exMs || (inc._deleted && !ex._deleted && inc.updatedAtMs >= exMs);
+          if (incWins) {
+            if (ex && !ex._deleted && !inc._deleted && ex.data && inc.data) {
+              const sameToken =
+                !inc.data.signToken || !ex.data.signToken || inc.data.signToken === ex.data.signToken;
+              if (sameToken) {
+                const incMgrClearedMs = Number(inc.data.managerSigClearedAtMs) || 0;
+                const exMgrSignedMs = Number(ex.data.managerSigSignedAtMs) || exMs || 0;
+                if (
+                  ex.data.managerSig &&
+                  !inc.data.managerSig &&
+                  !(incMgrClearedMs > 0 && incMgrClearedMs >= exMgrSignedMs) &&
+                  state._explicitClearedMgrSigForId !== inc.id
+                ) {
+                  inc.data.managerSig = ex.data.managerSig;
+                  inc.data.managerSigSignedAtMs = Number(ex.data.managerSigSignedAtMs) || exMgrSignedMs;
+                }
+                const incFootClearedMs = Number(inc.data.footerMiniSigClearedAtMs) || 0;
+                const exFootSignedMs = Number(ex.data.footerMiniSigSignedAtMs) || exMs || 0;
+                if (
+                  ex.data.footerMiniSig &&
+                  !inc.data.footerMiniSig &&
+                  !(incFootClearedMs > 0 && incFootClearedMs >= exFootSignedMs) &&
+                  state._explicitClearedFootSigForId !== inc.id
+                ) {
+                  inc.data.footerMiniSig = ex.data.footerMiniSig;
+                  inc.data.footerMiniSigSignedAtMs = Number(ex.data.footerMiniSigSignedAtMs) || exFootSignedMs;
+                }
+                if (ex.data.diagramTopoSnap && !inc.data.diagramTopoSnap && inc.data.includeDiagramPage2 !== false) {
+                  inc.data.diagramTopoSnap = ex.data.diagramTopoSnap;
+                }
+              }
+            }
             byId.set(inc.id, inc);
             touched = true;
           } else if (ex && !ex._deleted && !inc._deleted && ex.data && inc.data) {
@@ -1945,20 +2005,28 @@
             const sameToken =
               !inc.data.signToken || !ex.data.signToken || inc.data.signToken === ex.data.signToken;
             if (sameToken) {
+              const exMgrClearedMs = Number(ex.data.managerSigClearedAtMs) || 0;
+              const incMgrSignedMs = Number(inc.data.managerSigSignedAtMs) || inc.updatedAtMs || 0;
               if (
                 inc.data.managerSig &&
                 !ex.data.managerSig &&
+                !(exMgrClearedMs > 0 && exMgrClearedMs >= incMgrSignedMs) &&
                 state._explicitClearedMgrSigForId !== ex.id
               ) {
                 ex.data.managerSig = inc.data.managerSig;
+                ex.data.managerSigSignedAtMs = Number(inc.data.managerSigSignedAtMs) || incMgrSignedMs;
                 touched = true;
               }
+              const exFootClearedMs = Number(ex.data.footerMiniSigClearedAtMs) || 0;
+              const incFootSignedMs = Number(inc.data.footerMiniSigSignedAtMs) || inc.updatedAtMs || 0;
               if (
                 inc.data.footerMiniSig &&
                 !ex.data.footerMiniSig &&
+                !(exFootClearedMs > 0 && exFootClearedMs >= incFootSignedMs) &&
                 state._explicitClearedFootSigForId !== ex.id
               ) {
                 ex.data.footerMiniSig = inc.data.footerMiniSig;
+                ex.data.footerMiniSigSignedAtMs = Number(inc.data.footerMiniSigSignedAtMs) || incFootSignedMs;
                 touched = true;
               }
               if (inc.data.diagramTopoSnap && !ex.data.diagramTopoSnap) {
@@ -6647,10 +6715,20 @@
           state._explicitClearedFootSigForId === recId ||
           (wasDraftClear && state._explicitClearedFootSigForId === '__draft__');
         if (!cleanForm.managerSig && prev.data.managerSig && !explicitlyClearedMgr) {
-          cleanForm.managerSig = prev.data.managerSig;
+          const prevSignedMs = Number(prev.data.managerSigSignedAtMs) || Number(prev.updatedAtMs) || 0;
+          const curClearedMs = Number(cleanForm.managerSigClearedAtMs) || 0;
+          if (!(curClearedMs > 0 && curClearedMs >= prevSignedMs)) {
+            cleanForm.managerSig = prev.data.managerSig;
+            cleanForm.managerSigSignedAtMs = Number(prev.data.managerSigSignedAtMs) || prevSignedMs;
+          }
         }
         if (!cleanForm.footerMiniSig && prev.data.footerMiniSig && !explicitlyClearedFoot) {
-          cleanForm.footerMiniSig = prev.data.footerMiniSig;
+          const prevSignedMs = Number(prev.data.footerMiniSigSignedAtMs) || Number(prev.updatedAtMs) || 0;
+          const curClearedMs = Number(cleanForm.footerMiniSigClearedAtMs) || 0;
+          if (!(curClearedMs > 0 && curClearedMs >= prevSignedMs)) {
+            cleanForm.footerMiniSig = prev.data.footerMiniSig;
+            cleanForm.footerMiniSigSignedAtMs = Number(prev.data.footerMiniSigSignedAtMs) || prevSignedMs;
+          }
         }
       }
     }
@@ -7622,11 +7700,16 @@
       : '';
 
     const clearTargetId = String(state.currentRecordId || '__draft__');
+    const sigActionMs = Date.now();
     if (slotKey === 'footer') {
       state.form.footerMiniSig = trimmed;
+      state.form.footerMiniSigSignedAtMs = trimmed ? sigActionMs : 0;
+      state.form.footerMiniSigClearedAtMs = trimmed ? 0 : sigActionMs;
       state._explicitClearedFootSigForId = trimmed ? '' : clearTargetId;
     } else {
       state.form.managerSig = trimmed;
+      state.form.managerSigSignedAtMs = trimmed ? sigActionMs : 0;
+      state.form.managerSigClearedAtMs = trimmed ? 0 : sigActionMs;
       state._explicitClearedMgrSigForId = trimmed ? '' : clearTargetId;
     }
     closeSignaturePadModal();
@@ -8294,6 +8377,8 @@
     overlay.querySelector('#orBtnClearManagerSig')?.addEventListener('click', () => {
       if (!state.form || isViewerReadOnly()) return;
       state.form.managerSig = '';
+      state.form.managerSigSignedAtMs = 0;
+      state.form.managerSigClearedAtMs = Date.now();
       state._explicitClearedMgrSigForId = String(state.currentRecordId || '__draft__');
       renderA4LivePreview();
       showToast('🗑️ ลบลายเซ็นจุด ผจก.กฟส. แล้ว');
@@ -8301,6 +8386,8 @@
     overlay.querySelector('#orBtnClearFooterSig')?.addEventListener('click', () => {
       if (!state.form || isViewerReadOnly()) return;
       state.form.footerMiniSig = '';
+      state.form.footerMiniSigSignedAtMs = 0;
+      state.form.footerMiniSigClearedAtMs = Date.now();
       state._explicitClearedFootSigForId = String(state.currentRecordId || '__draft__');
       renderA4LivePreview();
       showToast('🗑️ ลบลายเซ็นจุดเล็กท้าย จฟ.7 - ร.29 แล้ว');
@@ -8895,10 +8982,18 @@
       const all = readAllSavedRecordsRaw();
       const hitIdx = all.findIndex((r) => r && r.id === ctxObj.recordId);
       if (hitIdx >= 0 && all[hitIdx].data) {
-        if (chosenSlot === 'footer') all[hitIdx].data.footerMiniSig = png;
-        else all[hitIdx].data.managerSig = png;
-        all[hitIdx].updatedAt = new Date().toISOString();
-        all[hitIdx].updatedAtMs = Date.now();
+        const signNowMs = Date.now();
+        if (chosenSlot === 'footer') {
+          all[hitIdx].data.footerMiniSig = png;
+          all[hitIdx].data.footerMiniSigSignedAtMs = signNowMs;
+          all[hitIdx].data.footerMiniSigClearedAtMs = 0;
+        } else {
+          all[hitIdx].data.managerSig = png;
+          all[hitIdx].data.managerSigSignedAtMs = signNowMs;
+          all[hitIdx].data.managerSigClearedAtMs = 0;
+        }
+        all[hitIdx].updatedAt = new Date(signNowMs).toISOString();
+        all[hitIdx].updatedAtMs = signNowMs;
         writeAllSavedRecordsRaw(all);
       }
 
@@ -8957,7 +9052,8 @@
 
   async function handleIncomingSignUrlIfPresent(searchStrOpt) {
     if (isTechHostPage()) return false;
-    const rawSearch = typeof searchStrOpt === 'string' ? searchStrOpt : String(root.location?.search || '');
+    const isExplicitSearchCall = typeof searchStrOpt === 'string';
+    const rawSearch = isExplicitSearchCall ? searchStrOpt : String(root.location?.search || '');
     if (!rawSearch || !rawSearch.includes('or_sign=')) return false;
 
     let params;
@@ -8974,6 +9070,16 @@
     const slot = String(params.get('slot') || 'manager').trim();
     const signToken = String(params.get('st') || '').trim();
     const gasId = extractGasDeploymentIdFromUrl(buildValidatedGasUrlFromDeploymentId(params.get('gid') || ''));
+    const authModeKey = !isHostLoginBlocking() && !isViewerReadOnly() ? 'staff' : 'guest';
+    const signReqKey = `${recId}|${branch}|${slot}|${signToken}|${gasId}|${authModeKey}`;
+
+    if (activeIncomingSignPromise && activeIncomingSignKey === signReqKey) {
+      return activeIncomingSignPromise;
+    }
+    if (!isExplicitSearchCall && lastConsumedLocationSignKey === signReqKey) {
+      return false;
+    }
+
     const fallbackSummary = decodeCompactSignSummaryBase64(params.get('ors') || '');
 
     const buildFallbackForm = () => {
@@ -9007,65 +9113,80 @@
       return f;
     };
 
-    // Case 1: Logged-in editable staff on index.html -> open directly in full workspace + open Signature Pad!
-    // (If browser is logged in as read-only Viewer, route to Case 2 Remote Sign Overlay so valid signToken holders can sign cleanly!)
-    if (!isHostLoginBlocking() && !isViewerReadOnly()) {
-      ingestOutageRadioFromTechLocMap();
-      let rec = null;
-      if (signToken.length >= 16) {
-        rec = await fetchOutageRecordBySignTokenFromCloud(branch, recId, signToken, gasId).catch(() => null);
-        if (rec) upsertFetchedRecordIntoLocalStore(rec);
+    const runFlow = async () => {
+      if (!isExplicitSearchCall) {
+        lastConsumedLocationSignKey = signReqKey;
       }
-      if (!rec) {
-        rec = readAllSavedRecordsRaw().find((r) => r && !r._deleted && r.id === recId) || null;
-      }
-      if (!rec) {
-        await pullLatestOutageRadioFromCloud(true).catch(() => {});
-        rec = readAllSavedRecordsRaw().find((r) => r && !r._deleted && r.id === recId) || null;
-      }
-      state.__incomingSignTokenCtx = signToken.length >= 16 ? { recordId: recId, branch, signToken, gasId } : null;
-      if (isAdminRole()) state.adminSelectedBranch = branch;
-      openWorkspace({ tab: 'form' });
-      if (rec) {
-        const loaded = loadRecordIntoEditor(rec.id, false);
-        if (!loaded) {
-          state.currentRecordId = rec.id;
-          state.form = normalizeFormPayload(JSON.parse(JSON.stringify(rec.data)), branch);
+      // Case 1: Logged-in editable staff on index.html -> open directly in full workspace + open Signature Pad!
+      // (If browser is logged in as read-only Viewer, route to Case 2 Remote Sign Overlay so valid signToken holders can sign cleanly!)
+      if (!isHostLoginBlocking() && !isViewerReadOnly()) {
+        ingestOutageRadioFromTechLocMap();
+        let rec = null;
+        if (signToken.length >= 16) {
+          rec = await fetchOutageRecordBySignTokenFromCloud(branch, recId, signToken, gasId).catch(() => null);
+          if (rec) upsertFetchedRecordIntoLocalStore(rec);
+        }
+        if (!rec) {
+          rec = readAllSavedRecordsRaw().find((r) => r && !r._deleted && r.id === recId) || null;
+        }
+        if (!rec) {
+          await pullLatestOutageRadioFromCloud(true).catch(() => {});
+          rec = readAllSavedRecordsRaw().find((r) => r && !r._deleted && r.id === recId) || null;
+        }
+        state.__incomingSignTokenCtx = signToken.length >= 16 ? { recordId: recId, branch, signToken, gasId } : null;
+        if (isAdminRole()) state.adminSelectedBranch = branch;
+        openWorkspace({ tab: 'form' });
+        if (rec) {
+          const loaded = loadRecordIntoEditor(rec.id, false);
+          if (!loaded) {
+            state.currentRecordId = rec.id;
+            state.form = normalizeFormPayload(JSON.parse(JSON.stringify(rec.data)), branch);
+            syncFormInputsFromState();
+          }
+        } else {
+          state.currentRecordId = recId;
+          state.form = buildFallbackForm();
           syncFormInputsFromState();
         }
-      } else {
-        state.currentRecordId = recId;
-        state.form = buildFallbackForm();
-        syncFormInputsFromState();
+        clearSignQueryParamsFromAddressBar();
+        safeSetTimeout(() => {
+          openSignaturePadModal(slot === 'footer' ? 'footer' : 'manager');
+        }, 150);
+        return true;
       }
-      clearSignQueryParamsFromAddressBar();
-      safeSetTimeout(() => {
-        openSignaturePadModal(slot === 'footer' ? 'footer' : 'manager');
-      }, 150);
-      return true;
-    }
 
-    // Case 2: Opened directly from LINE while not logged in -> fetch via signToken & mount Remote Sign Overlay
-    let remoteRec = null;
-    if (signToken.length >= 16) {
-      remoteRec = await fetchOutageRecordBySignTokenFromCloud(branch, recId, signToken, gasId).catch(() => null);
-      if (remoteRec) upsertFetchedRecordIntoLocalStore(remoteRec);
-    }
-    if (!remoteRec) {
-      remoteRec = readAllSavedRecordsRaw().find((r) => r && !r._deleted && r.id === recId) || null;
-    }
-    const formForSign = remoteRec
-      ? normalizeFormPayload(remoteRec.data, branch)
-      : buildFallbackForm();
+      // Case 2: Opened directly from LINE while not logged in -> fetch via signToken & mount Remote Sign Overlay
+      let remoteRec = null;
+      if (signToken.length >= 16) {
+        remoteRec = await fetchOutageRecordBySignTokenFromCloud(branch, recId, signToken, gasId).catch(() => null);
+        if (remoteRec) upsertFetchedRecordIntoLocalStore(remoteRec);
+      }
+      if (!remoteRec) {
+        remoteRec = readAllSavedRecordsRaw().find((r) => r && !r._deleted && r.id === recId) || null;
+      }
+      const formForSign = remoteRec
+        ? normalizeFormPayload(remoteRec.data, branch)
+        : buildFallbackForm();
 
-    return mountRemoteLineSignOverlay({
-      recordId: recId,
-      branch,
-      slot,
-      signToken,
-      gasId,
-      form: formForSign
+      return mountRemoteLineSignOverlay({
+        recordId: recId,
+        branch,
+        slot,
+        signToken,
+        gasId,
+        form: formForSign
+      });
+    };
+
+    activeIncomingSignKey = signReqKey;
+    const p = runFlow().finally(() => {
+      if (activeIncomingSignPromise === p) {
+        activeIncomingSignPromise = null;
+        activeIncomingSignKey = '';
+      }
     });
+    activeIncomingSignPromise = p;
+    return p;
   }
 
   // ================= Lifecycle: Open / Close / Open From PM Plan =================

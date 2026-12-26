@@ -7317,6 +7317,16 @@ elec_scada_line_patrol_v1:Core.rawStorageGet('elec_scada_line_patrol_v1')|| '[]'
 elec_scada_shift_handover_v1:Core.rawStorageGet('elec_scada_shift_handover_v1')|| '[]',
 elec_tx_load_records_v1:Core.rawStorageGet('elec_tx_load_records_v1')|| '[]',
 elec_scada_22kv_feeder_calib_v1:Core.rawStorageGet('elec_scada_22kv_feeder_calib_v1')|| '{}',
+elec_incident_reports_meta_v1:Core.rawStorageGet('elec_incident_reports_meta_v1')|| '[]',
+elec_incident_report_default_signer_v1:Core.rawStorageGet('elec_incident_report_default_signer_v1')|| '{}',
+elec_damage_consents_meta_v1:Core.rawStorageGet('elec_damage_consents_meta_v1')|| '[]',
+elec_damage_consent_office_profiles_v1:Core.rawStorageGet('elec_damage_consent_office_profiles_v1')|| '{}',
+elec_damage_consent_default_witness_v1:Core.rawStorageGet('elec_damage_consent_default_witness_v1')|| '{}',
+elec_work_tracking_jobs_meta_v1:Core.rawStorageGet('elec_work_tracking_jobs_meta_v1')|| '[]',
+elec_work_tracking_reset_meta_v1:Core.rawStorageGet('elec_work_tracking_reset_meta_v1')|| '{}',
+elec_outage_radio_records_v1:Core.rawStorageGet('elec_outage_radio_records_v1')|| '[]',
+elec_outage_radio_reset_meta_v1:Core.rawStorageGet('elec_outage_radio_reset_meta_v1')|| '{}',
+elec_outage_radio_branch_defaults_v1:Core.rawStorageGet('elec_outage_radio_branch_defaults_v1')|| '{}',
 elec_pea_material_catalog_v1:Core.rawStorageGet('elec_pea_material_catalog_v1')|| '',
 elec_pea_material_scoped_map_v1:JSON.stringify(collectScopedMaterialCatalogBackupMap()),
 stationList_custom:JSON.stringify(stationsList),
@@ -7384,6 +7394,17 @@ elec_scada_line_patrol_v1:JSON.parse(Core.rawStorageGet('elec_scada_line_patrol_
 elec_scada_shift_handover_v1:JSON.parse(Core.rawStorageGet('elec_scada_shift_handover_v1')|| '[]'),
 elec_tx_load_records_v1:JSON.parse(Core.rawStorageGet('elec_tx_load_records_v1')|| '[]'),
 elec_scada_22kv_feeder_calib_v1:JSON.parse(Core.rawStorageGet('elec_scada_22kv_feeder_calib_v1')|| '{}'),
+elec_incident_reports_meta_v1:JSON.parse(Core.rawStorageGet('elec_incident_reports_meta_v1')|| '[]'),
+elec_incident_report_default_signer_v1:JSON.parse(Core.rawStorageGet('elec_incident_report_default_signer_v1')|| '{}'),
+elec_damage_consents_meta_v1:JSON.parse(Core.rawStorageGet('elec_damage_consents_meta_v1')|| '[]'),
+elec_damage_consent_office_profiles_v1:JSON.parse(Core.rawStorageGet('elec_damage_consent_office_profiles_v1')|| '{}'),
+elec_damage_consent_default_witness_v1:JSON.parse(Core.rawStorageGet('elec_damage_consent_default_witness_v1')|| '{}'),
+elec_work_tracking_jobs_meta_v1:JSON.parse(Core.rawStorageGet('elec_work_tracking_jobs_meta_v1')|| '[]'),
+elec_work_tracking_reset_meta_v1:JSON.parse(Core.rawStorageGet('elec_work_tracking_reset_meta_v1')|| '{}'),
+elec_outage_radio_records_v1:JSON.parse(Core.rawStorageGet('elec_outage_radio_records_v1')|| '[]'),
+elec_outage_radio_reset_meta_v1:JSON.parse(Core.rawStorageGet('elec_outage_radio_reset_meta_v1')|| '{}'),
+elec_outage_radio_branch_defaults_v1:JSON.parse(Core.rawStorageGet('elec_outage_radio_branch_defaults_v1')|| '{}'),
+elec_outage_radio_diagrams_v1:JSON.parse(Core.rawStorageGet('elec_outage_radio_diagrams_v1')|| '{}'),
 elec_pea_material_catalog_v1:parsedMatCat,
 elec_pea_material_scoped_map_v1:collectScopedMaterialCatalogBackupMap(),
 elec_paste_strip_words:stripWordsList,
@@ -7668,6 +7689,66 @@ recordsJson:JSON.stringify({version:1,updatedAt:nowIso,fields:restoredPrefsField
 };
 locChanged = true;
 }
+const reviveLazySystemArrayShard =(rawKey,shardPrefix,capLimit,extraBuilderFn)=>{
+const list = parseVal(rawMap[rawKey]);
+if(!Array.isArray(list)|| list.length === 0)return;
+const byBranch ={};
+list.forEach((r)=>{
+if(!r || typeof r !== 'object' || !r.id)return;
+const rGrp = normGrp(r.ownerGroup || r.peaBranch || r.branch || defaultGrp)|| defaultGrp;
+r.ownerGroup = rGrp;
+r.updatedAt = nowIso;
+r.updatedAtMs = nowMs;
+(byBranch[rGrp]= byBranch[rGrp]||[]).push({...r});
+});
+Object.entries(byBranch).forEach(([safeGrp,recs])=>{
+let trimmed = recs.slice(0,capLimit);
+if(shardPrefix === '__SYSTEM_OUTAGE_RADIO__'){
+trimmed = trimmed.map((item)=>{
+if(!item || typeof item !== 'object')return item;
+const copy ={...item};
+if(copy.data && typeof copy.data === 'object'){
+copy.data ={...copy.data};
+delete copy.data.diagramBgImage;
+}
+return copy;
+});
+while(trimmed.length > 1 && JSON.stringify(trimmed).length > 43000)trimmed.pop();
+}
+const shardKey = shardPrefix + safeGrp;
+const extra = typeof extraBuilderFn === 'function'?(extraBuilderFn(safeGrp)||{}) :{};
+locMap[shardKey]={
+...(locMap[shardKey]||{}),
+...extra,
+name:shardKey,
+username:'',
+group:safeGrp,
+isSystemRegistry:true,
+isSystemShard:true,
+isOnline:false,
+gpsDisabled:true,
+lat:null,
+lon:null,
+lastSeenAt:nowIso,
+updatedAt:nowIso,
+recordsJson:JSON.stringify(trimmed)
+};
+locChanged = true;
+});
+rawMap[rawKey]= isStringValues?JSON.stringify(list):list;
+};
+const wtResetMap = parseVal(rawMap.elec_work_tracking_reset_meta_v1)||{};
+const orResetMap = parseVal(rawMap.elec_outage_radio_reset_meta_v1)||{};
+const orDefsMap = parseVal(rawMap.elec_outage_radio_branch_defaults_v1)||{};
+reviveLazySystemArrayShard('elec_incident_reports_meta_v1','__SYSTEM_INCIDENT_REPORTS__',100);
+reviveLazySystemArrayShard('elec_damage_consents_meta_v1','__SYSTEM_DAMAGE_CONSENT__',100);
+reviveLazySystemArrayShard('elec_work_tracking_jobs_meta_v1','__SYSTEM_WORK_TRACKING__',100,(g)=> wtResetMap[g]?{annualResetMeta:wtResetMap[g]}:null);
+reviveLazySystemArrayShard('elec_outage_radio_records_v1','__SYSTEM_OUTAGE_RADIO__',60,(g)=>{
+const ex ={};
+if(orResetMap[g])ex.annualResetMeta = orResetMap[g];
+if(orDefsMap[g])ex.branchDefaults = orDefsMap[g];
+return ex;
+});
 if(locChanged)localStorage.setItem('elec_tech_locations_map',JSON.stringify(locMap));
 }
 function importBackupJson(event){
@@ -7680,7 +7761,7 @@ const parsed = JSON.parse(e.target.result),d = parsed.data || parsed;
 showCustomConfirm('⚠️ ยืนยันการกู้คืนข้อมูลทับข้อมูลปัจจุบันหรือไม่?',async()=>{
 if(d.overdue_ca_list === undefined && d.elec_ca_overdue_list !== undefined)d.overdue_ca_list = d.elec_ca_overdue_list;
 reviveRestoredBackupRecords(d,false);
-const jsonKeys =['elec_deleted_labeled_places_map','elec_labeled_places_list','elec_deleted_equip_audit_logs','elec_system_audit_trail_v1','elec_pm_calendar_plans_v1','elec_pm_inline_photos_v1','elec_duty_roster_schedules_v1','elec_grid_safety_registry_v1','elec_kyt_zero_accident_logs_v1','elec_scada_line_patrol_v1','elec_scada_shift_handover_v1','elec_tx_load_records_v1','elec_scada_22kv_feeder_calib_v1','elec_pea_material_catalog_v1','elec_closed_jobs_registry','fault_reports_all','elecReportsComplete_all','overdue_ca_list','stationList_custom','tambonCoordinates_custom','issueList_custom','elec_paste_strip_words','elec_paste_strip_rules'];
+const jsonKeys =['elec_deleted_labeled_places_map','elec_labeled_places_list','elec_deleted_equip_audit_logs','elec_system_audit_trail_v1','elec_pm_calendar_plans_v1','elec_pm_inline_photos_v1','elec_duty_roster_schedules_v1','elec_grid_safety_registry_v1','elec_kyt_zero_accident_logs_v1','elec_scada_line_patrol_v1','elec_scada_shift_handover_v1','elec_tx_load_records_v1','elec_scada_22kv_feeder_calib_v1','elec_incident_reports_meta_v1','elec_incident_report_default_signer_v1','elec_damage_consents_meta_v1','elec_damage_consent_office_profiles_v1','elec_damage_consent_default_witness_v1','elec_work_tracking_jobs_meta_v1','elec_work_tracking_reset_meta_v1','elec_outage_radio_records_v1','elec_outage_radio_reset_meta_v1','elec_outage_radio_branch_defaults_v1','elec_outage_radio_diagrams_v1','elec_pea_material_catalog_v1','elec_closed_jobs_registry','fault_reports_all','elecReportsComplete_all','overdue_ca_list','stationList_custom','tambonCoordinates_custom','issueList_custom','elec_paste_strip_words','elec_paste_strip_rules'];
 jsonKeys.forEach(k =>{
 if(d[k]=== undefined)return;
 if(k === 'elec_pea_material_catalog_v1' &&(d[k]=== null || d[k]=== '')){

@@ -46,6 +46,7 @@ const REQUIRED_CODE_ACTIONS =[
 'resolveShortUrl','saveMeterState',
 'listTxLoads','saveTxLoad','deleteTxLoad','uploadTxPdf','deleteTxPdf',
 'uploadJobPhoto','deleteJobPhoto','getJobPhotoBase64',
+'getOutageRadioForSign','submitOutageRadioSignature',
 'listDriveBackups','runDriveBackupNow','setupWeeklyBackup'
 ];
 const REQUIRED_PUSH_ACTIONS =[
