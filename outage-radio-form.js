@@ -1,7 +1,7 @@
 (function (root) {
   'use strict';
 
-  const MODULE_VERSION = 'v345';
+  const MODULE_VERSION = 'v346';
   const PROTECTED_ACTION_PASSCODE = 'SAMerror';
   const RECORDS_STORAGE_KEY = 'elec_outage_radio_records_v1';
   const RESET_META_STORAGE_KEY = 'elec_outage_radio_reset_meta_v1';
@@ -71,6 +71,7 @@
   let orBroadcastChannel = null;
   let previewResizeObserver = null;
   let workspaceHistoryPushed = false;
+  let workspaceLivePollTimer = 0;
   let sheetJsLoadPromise = null;
   let html2CanvasLoadPromise = null;
 
@@ -94,6 +95,25 @@
       (root && typeof root.clearTimeout === 'function' && root.clearTimeout) ||
       (typeof clearTimeout === 'function' && clearTimeout);
     if (impl) impl(id);
+  }
+
+  function safeSetInterval(fn, ms) {
+    const impl =
+      (root && typeof root.setInterval === 'function' && root.setInterval) ||
+      (typeof setInterval === 'function' && setInterval);
+    if (!impl) return 0;
+    const handle = impl(fn, ms);
+    if (handle && typeof handle === 'object' && typeof handle.unref === 'function') {
+      handle.unref();
+    }
+    return handle;
+  }
+
+  function safeClearInterval(id) {
+    const impl =
+      (root && typeof root.clearInterval === 'function' && root.clearInterval) ||
+      (typeof clearInterval === 'function' && clearInterval);
+    if (impl && id) impl(id);
   }
 
   function rawStorageGet(key) {
@@ -1404,17 +1424,47 @@
     );
   }
 
-  function resolveBranchCloudApiUrl(branchOpt) {
+  const VALID_GAS_DEPLOYMENT_ID_RE = /^AKfyc[A-Za-z0-9_-]{20,140}$/;
+
+  function extractGasDeploymentIdFromUrl(apiUrl) {
+    const raw = String(apiUrl || '').trim();
+    if (!raw) return '';
+    const m = raw.match(/^https:\/\/script\.google\.com\/macros\/s\/(AKfyc[A-Za-z0-9_-]{20,140})\/exec(?:[/?#]|$)/i);
+    return m && VALID_GAS_DEPLOYMENT_ID_RE.test(m[1]) ? m[1] : '';
+  }
+
+  function buildValidatedGasUrlFromDeploymentId(gasId) {
+    const clean = String(gasId || '').trim();
+    if (!VALID_GAS_DEPLOYMENT_ID_RE.test(clean)) return '';
+    return `https://script.google.com/macros/s/${clean}/exec`;
+  }
+
+  function isTrustedGasHopUrl(candidateUrl) {
+    const raw = String(candidateUrl || '').trim();
+    return Boolean(extractGasDeploymentIdFromUrl(raw));
+  }
+
+  function resolveBranchCloudApiUrl(branchOpt, gasIdHintOpt) {
+    const hintedUrl = buildValidatedGasUrlFromDeploymentId(gasIdHintOpt);
+    if (hintedUrl) return hintedUrl;
+
     const grp = normalizeBranchName(branchOpt) || getActiveBranch();
     try {
+      if (root.PeaCore && typeof root.PeaCore.getApiUrlForGroup === 'function' && grp) {
+        const grpUrl = String(root.PeaCore.getApiUrlForGroup(grp) || '').trim();
+        if (/^https?:\/\//i.test(grpUrl)) return grpUrl.split('?')[0];
+      }
       if (root.PeaCore && typeof root.PeaCore.getActiveCloudApiUrl === 'function') {
-        const u = String(root.PeaCore.getActiveCloudApiUrl(false, grp) || '').trim();
-        if (/^https?:\/\//i.test(u)) return u;
+        const u = String(root.PeaCore.getActiveCloudApiUrl(false) || '').trim();
+        if (/^https?:\/\//i.test(u)) return u.split('?')[0];
       }
       const userUrl = String(
-        rawStorageGet('elec_cloud_user_api_url') || rawStorageGet('elec_cloud_api_url') || ''
+        rawStorageGet('elec_cloud_user_api_url') ||
+          rawStorageGet('elec_master_cloud_api_url') ||
+          rawStorageGet('elec_cloud_api_url') ||
+          ''
       ).trim();
-      if (/^https?:\/\//i.test(userUrl)) return userUrl;
+      if (/^https?:\/\//i.test(userUrl)) return userUrl.split('?')[0];
     } catch (_e) {}
     return FALLBACK_CLOUD_API_URL;
   }
@@ -1433,9 +1483,9 @@
     };
   }
 
-  async function postGasActionForBranch(payloadObj, branchOpt, timeoutMs) {
+  async function postGasActionForBranch(payloadObj, branchOpt, timeoutMs, gasIdHintOpt) {
     const safeGrp = normalizeBranchName(branchOpt) || getActiveBranch();
-    let apiUrl = resolveBranchCloudApiUrl(safeGrp);
+    let apiUrl = resolveBranchCloudApiUrl(safeGrp, gasIdHintOpt);
     if (!apiUrl || typeof root.fetch !== 'function') return null;
     const auth = getAuthEnvelope();
     const bodyObj = Object.assign(
@@ -1457,7 +1507,7 @@
         timeoutMs || 22000
       );
       const json = res ? await res.json().catch(() => null) : null;
-      if (json && json.wrongNode === true && json.targetApiUrl && hop === 0) {
+      if (json && json.wrongNode === true && json.targetApiUrl && hop === 0 && isTrustedGasHopUrl(json.targetApiUrl)) {
         apiUrl = String(json.targetApiUrl).trim();
         continue;
       }
@@ -1694,6 +1744,31 @@
     if (touched) {
       writeAllSavedRecordsRaw(Array.from(byId.values()));
     }
+
+    // Auto-merge newly arrived electronic signatures from cloud into the currently open document!
+    if (state.currentRecordId && state.form) {
+      const activeRec = byId.get(String(state.currentRecordId));
+      if (activeRec && !activeRec._deleted && activeRec.data) {
+        let sigSyncedLive = false;
+        const incMgr = String(activeRec.data.managerSig || '');
+        const incFoot = String(activeRec.data.footerMiniSig || '');
+        if (incMgr && incMgr !== String(state.form.managerSig || '')) {
+          state.form.managerSig = incMgr;
+          sigSyncedLive = true;
+        }
+        if (incFoot && incFoot !== String(state.form.footerMiniSig || '')) {
+          state.form.footerMiniSig = incFoot;
+          sigSyncedLive = true;
+        }
+        if (sigSyncedLive && state.isOpen) {
+          renderA4LivePreview();
+          renderSavedCountBadgesInWorkspace();
+          if (state.activeTab === 'history') renderHistoryList();
+          showToast('✍️ ได้รับลายเซ็นอิเล็กทรอนิกส์ใหม่ซิงค์เข้าระบบแล้ว!');
+        }
+      }
+    }
+
     return touched;
   }
 
@@ -5228,7 +5303,11 @@
             <button type="button" id="orCloseLineShareModalBtn" aria-label="ปิดหน้าต่างแชร์ลิงก์ LINE" class="text-white/90 hover:text-white text-xl font-bold leading-none">&times;</button>
           </div>
           <div class="p-4 space-y-3 text-xs">
-            <p class="text-slate-600 leading-relaxed">ระบบบันทึกใบวิทยุขอดับไฟฟ้าขึ้นคลาวด์และสร้างลิงก์เฉพาะสำหรับเซ็นอนุมัติ ผู้รับกดเปิดจาก LINE เพื่อเซ็นชื่อบนมือถือได้ทันที</p>
+            <p class="text-slate-600 leading-relaxed">ระบบบันทึกใบวิทยุขอดับไฟฟ้าขึ้นคลาวด์และสร้างลิงก์เฉพาะสำหรับเซ็นอนุมัติ เมื่อผู้รับเซ็นใน LINE แล้วลายเซ็นจะซิงค์กลับเข้าระบบทุกเครื่องอัตโนมัติ</p>
+            <div id="orLineShareCloudSyncBox" class="p-2.5 rounded-xl border border-purple-200 bg-purple-50 flex items-center justify-between gap-2">
+              <span id="orLineShareCloudSyncText" class="font-bold text-purple-800">⏳ กำลังซิงค์เอกสารขึ้นระบบคลาวด์ก่อนส่งลิงก์...</span>
+              <button type="button" id="orRetryLineShareSyncBtn" class="hidden px-2.5 py-1 rounded-lg bg-amber-600 hover:bg-amber-700 text-white font-bold shrink-0">🔄 ซิงค์อีกครั้ง</button>
+            </div>
             <div>
               <label for="orLineShareSlotSelect" class="block font-bold text-slate-800 mb-1">เลือกจุดที่ต้องการให้ผู้รับเซ็น</label>
               <select id="orLineShareSlotSelect" class="w-full px-3 py-2 rounded-lg border border-slate-300 bg-white text-sm font-semibold outline-none">
@@ -5684,6 +5763,7 @@
           })
           .join('<span class="text-slate-300 mx-1.5">·</span>');
 
+        const hasElectronicSig = Boolean(rd.managerSig || rd.footerMiniSig);
         return `
           <article class="bg-white rounded-xl border border-slate-200 shadow-xs hover:border-purple-300 transition p-4 flex flex-col md:flex-row md:items-center justify-between gap-3">
             <div class="space-y-1 min-w-0 flex-1">
@@ -5694,6 +5774,7 @@
                 <span aria-hidden="true">·</span>
                 <span>แก้ไขล่าสุด ${escapeHtml(savedDateDisp)}</span>
                 ${rec.updatedBy ? `<span aria-hidden="true">·</span><span>โดย ${escapeHtml(rec.updatedBy)}</span>` : ''}
+                ${hasElectronicSig ? `<span class="px-2 py-0.5 rounded-md bg-emerald-100 text-emerald-800 font-bold text-[11px]">✍️ ลงนามอิเล็กทรอนิกส์แล้ว</span>` : ''}
               </div>
               <h3 class="text-sm sm:text-base font-bold text-slate-900 break-words">
                 สถานีไฟฟ้า ${escapeHtml(rd.substation || '-')} — ${escapeHtml(rd.outageDateText || rd.docDateText || '-')} (${escapeHtml(rd.timeStart || '-')}-${escapeHtml(rd.timeEnd || '-')} น.)
@@ -5782,7 +5863,9 @@
     state.form = JSON.parse(JSON.stringify(cleanForm));
     renderSavedCountBadgesInWorkspace();
     syncFormInputsFromState();
-    pushBranchOutageRadioShardToCloud(branch).catch(() => {});
+    if (!options.skipAutoPush) {
+      pushBranchOutageRadioShardToCloud(branch).catch(() => {});
+    }
     if (!options.silent) {
       showToast(`💾 บันทึกใบวิทยุขอดับไฟฟ้า (${branch}) เรียบร้อยแล้ว`);
     }
@@ -6692,23 +6775,45 @@
 
   function confirmSignaturePadSelection() {
     if (!state.form) return;
+    const slotKey = state.activeSignatureSlot === 'footer' ? 'footer' : 'manager';
     const canvas = root.document?.getElementById?.('orSigPadCanvas');
     const trimmed = sigPadHasInk
       ? exportTrimmedSignaturePngDataUrl(
           canvas,
-          state.activeSignatureSlot === 'footer' ? 220 : 340,
-          state.activeSignatureSlot === 'footer' ? 76 : 115
+          slotKey === 'footer' ? 220 : 340,
+          slotKey === 'footer' ? 76 : 115
         )
       : '';
 
-    if (state.activeSignatureSlot === 'footer') {
+    if (slotKey === 'footer') {
       state.form.footerMiniSig = trimmed;
     } else {
       state.form.managerSig = trimmed;
     }
     closeSignaturePadModal();
     renderA4LivePreview();
-    if (state.currentRecordId) {
+
+    const incomingCtx = state.__incomingSignTokenCtx;
+    if (incomingCtx && incomingCtx.recordId === state.currentRecordId && incomingCtx.signToken && trimmed) {
+      const tokenPayload = {
+        action: 'submitOutageRadioSignature',
+        group: incomingCtx.branch || getActiveBranch(),
+        recordId: incomingCtx.recordId,
+        signToken: incomingCtx.signToken,
+        signedBy: getCurrentUsername() || state.form.signerName || state.form.senderName || 'Electronic Sign'
+      };
+      if (slotKey === 'footer') tokenPayload.footerMiniSig = trimmed;
+      else tokenPayload.managerSig = trimmed;
+      postGasActionForBranch(tokenPayload, tokenPayload.group, 20000, incomingCtx.gasId)
+        .then((out) => {
+          if (out && out.json && out.json.ok) {
+            showToast('✅ บันทึกลายเซ็นอิเล็กทรอนิกส์เข้าระบบคลาวด์เรียบร้อยแล้ว!');
+          }
+        })
+        .catch(() => {});
+    }
+
+    if (state.currentRecordId && !isViewerReadOnly()) {
       saveCurrentFormRecord({ silent: true, allowDraftForShare: true });
     }
     showToast(trimmed ? '✍️ บันทึกลายเซ็นอิเล็กทรอนิกส์ลงเอกสารแล้ว' : '🗑️ ล้างลายเซ็นแล้ว');
@@ -6786,12 +6891,14 @@
     const basePage = /\/(?:page2|outage-map|meter-form|tx-load-form)\.html$/i.test(rawBase)
       ? rawBase.replace(/\/[^/]+$/, '/index.html')
       : rawBase;
+    const activeGasId = extractGasDeploymentIdFromUrl(resolveBranchCloudApiUrl(grp));
     const summaryB64 = encodeCompactSignSummaryBase64(d);
     return (
       `${basePage}?or_sign=${encodeURIComponent(rec.id)}` +
       `&grp=${encodeURIComponent(grp)}` +
       `&slot=${encodeURIComponent(slot)}` +
       `&st=${encodeURIComponent(signToken)}` +
+      (activeGasId ? `&gid=${encodeURIComponent(activeGasId)}` : '') +
       (summaryB64 ? `&ors=${encodeURIComponent(summaryB64)}` : '')
     );
   }
@@ -6816,12 +6923,63 @@
     }
   }
 
+  function setLineShareModalSyncState(mode, message) {
+    const doc = root.document;
+    if (!doc) return;
+    const box = doc.getElementById('orLineShareCloudSyncBox');
+    const txt = doc.getElementById('orLineShareCloudSyncText');
+    const retryBtn = doc.getElementById('orRetryLineShareSyncBtn');
+    const copyBtn = doc.getElementById('orCopyLineShareUrlBtn');
+    const lineAnchor = doc.getElementById('orLineDirectShareAnchor');
+    if (txt && message) txt.textContent = message;
+    if (box) {
+      if (mode === 'ok') {
+        box.className = 'p-2.5 rounded-xl border border-emerald-200 bg-emerald-50 flex items-center justify-between gap-2';
+        if (txt) txt.className = 'font-bold text-emerald-800';
+      } else if (mode === 'error') {
+        box.className = 'p-2.5 rounded-xl border border-amber-300 bg-amber-50 flex items-center justify-between gap-2';
+        if (txt) txt.className = 'font-bold text-amber-900';
+      } else {
+        box.className = 'p-2.5 rounded-xl border border-purple-200 bg-purple-50 flex items-center justify-between gap-2';
+        if (txt) txt.className = 'font-bold text-purple-800';
+      }
+    }
+    if (retryBtn) retryBtn.classList.toggle('hidden', mode !== 'error');
+    const lockButtons = mode === 'syncing';
+    if (copyBtn) {
+      copyBtn.disabled = lockButtons;
+      copyBtn.classList.toggle('opacity-50', lockButtons);
+      copyBtn.classList.toggle('pointer-events-none', lockButtons);
+    }
+    if (lineAnchor) {
+      lineAnchor.setAttribute('aria-disabled', lockButtons ? 'true' : 'false');
+      lineAnchor.classList.toggle('opacity-50', lockButtons);
+      lineAnchor.classList.toggle('pointer-events-none', lockButtons);
+    }
+  }
+
+  async function syncActiveShareRecordToCloud() {
+    const rec = state.__activeShareRecord;
+    if (!rec) return false;
+    setLineShareModalSyncState('syncing', '⏳ กำลังซิงค์ใบวิทยุและรหัสอนุมัติขึ้นระบบคลาวด์ กรุณารอสักครู่...');
+    const ok = await pushBranchOutageRadioShardToCloud(rec.ownerGroup).catch(() => false);
+    if (ok) {
+      setLineShareModalSyncState('ok', '✅ ซิงค์ขึ้นระบบคลาวด์เรียบร้อย! ส่งลิงก์เข้า LINE ให้ผู้รับเซ็นข้ามเครื่องได้ทันที');
+      return true;
+    }
+    setLineShareModalSyncState(
+      'error',
+      '⚠️ ยังซิงค์เอกสารขึ้นคลาวด์ไม่สำเร็จ — กรุณากด "ซิงค์อีกครั้ง" ก่อนส่งลิงก์ เพื่อให้ผู้รับเซ็นเข้าระบบได้'
+    );
+    return false;
+  }
+
   function openLineShareSignModal() {
     if (isViewerReadOnly()) {
       showToast('🔒 บัญชีผู้ชมไม่สามารถสร้างลิงก์ขออนุมัติลายเซ็นได้');
       return;
     }
-    const savedRec = saveCurrentFormRecord({ silent: true, allowDraftForShare: true });
+    const savedRec = saveCurrentFormRecord({ silent: true, allowDraftForShare: true, skipAutoPush: true });
     if (!savedRec) {
       showToast('⚠️ ไม่สามารถบันทึกใบวิทยุเพื่อสร้างลิงก์แชร์ได้');
       return;
@@ -6832,6 +6990,7 @@
     if (!modal) return;
     refreshLineShareModalLinks(savedRec);
     modal.classList.remove('hidden');
+    syncActiveShareRecordToCloud().catch(() => {});
   }
 
   function closeLineShareSignModal() {
@@ -7265,6 +7424,9 @@
     overlay.querySelector('#orShareLineSignBtn')?.addEventListener('click', () => openLineShareSignModal());
     overlay.querySelector('#orShareLineSignInlineBtn')?.addEventListener('click', () => openLineShareSignModal());
     overlay.querySelector('#orCloseLineShareModalBtn')?.addEventListener('click', () => closeLineShareSignModal());
+    overlay.querySelector('#orRetryLineShareSyncBtn')?.addEventListener('click', () => {
+      syncActiveShareRecordToCloud().catch(() => {});
+    });
     overlay.querySelector('#orLineShareSlotSelect')?.addEventListener('change', () => {
       if (state.__activeShareRecord) refreshLineShareModalLinks(state.__activeShareRecord);
     });
@@ -7639,9 +7801,9 @@
   }
 
   // ================= Incoming LINE Share Link (?or_sign=) Handler & Remote Sign Overlay =================
-  async function fetchOutageRecordBySignTokenFromCloud(branchName, recordId, signToken) {
+  async function fetchOutageRecordBySignTokenFromCloud(branchName, recordId, signToken, gasIdHintOpt) {
     const safeGrp = normalizeBranchName(branchName) || 'กฟส.บึง';
-    let apiUrl = resolveBranchCloudApiUrl(safeGrp);
+    let apiUrl = resolveBranchCloudApiUrl(safeGrp, gasIdHintOpt);
     if (!apiUrl || typeof root.fetch !== 'function') return null;
     for (let hop = 0; hop < 2; hop++) {
       const sep = apiUrl.includes('?') ? '&' : '?';
@@ -7653,7 +7815,7 @@
         `&_t=${Date.now()}`;
       const res = await orFetchWithTimeout(url, { method: 'GET' }, 15000);
       const json = res ? await res.json().catch(() => null) : null;
-      if (json && json.wrongNode === true && json.targetApiUrl && hop === 0) {
+      if (json && json.wrongNode === true && json.targetApiUrl && hop === 0 && isTrustedGasHopUrl(json.targetApiUrl)) {
         apiUrl = String(json.targetApiUrl).trim();
         continue;
       }
@@ -7668,10 +7830,49 @@
   function clearSignQueryParamsFromAddressBar() {
     if (!root.history?.replaceState || !root.location?.href) return;
     try {
-      const u = new URL(root.location.href);
-      ['or_sign', 'grp', 'slot', 'st', 'ors'].forEach((k) => u.searchParams.delete(k));
+      const UrlCtor = root.URL || (typeof URL === 'function' ? URL : null);
+      if (!UrlCtor) return;
+      const u = new UrlCtor(root.location.href);
+      ['or_sign', 'grp', 'slot', 'st', 'gid', 'ors'].forEach((k) => u.searchParams.delete(k));
       root.history.replaceState({}, '', u.pathname + u.search + u.hash);
     } catch (_e) {}
+  }
+
+  function upsertFetchedRecordIntoLocalStore(recObj) {
+    if (!recObj || !recObj.id) return;
+    const all = readAllSavedRecordsRaw();
+    const idx = all.findIndex((r) => r && r.id === recObj.id);
+    if (idx >= 0) {
+      const exMs = Number(all[idx].updatedAtMs) || 0;
+      const incMs = Number(recObj.updatedAtMs) || 0;
+      if (incMs >= exMs) {
+        all[idx] = recObj;
+        writeAllSavedRecordsRaw(all);
+      }
+    } else {
+      all.unshift(recObj);
+      writeAllSavedRecordsRaw(all);
+    }
+  }
+
+  function describeRemoteSignCloudFailure(out) {
+    const j = out && out.json && typeof out.json === 'object' ? out.json : null;
+    if (j && j.unauthorized) {
+      return '⚠️ ยังส่งลายเซ็นเข้าระบบคลาวด์ไม่ได้ เนื่องจาก Google Apps Script บนเซิร์ฟเวอร์ยังไม่ได้อัปเดตโค้ด Code.gs เวอร์ชันล่าสุด (กรุณาอัปเดต Code.gs แล้วกด Deploy > New version) — ระหว่างนี้กดปุ่ม "⬇️ ดู/บันทึก PDF" ส่งใน LINE ได้';
+    }
+    if (j && j.notFound) {
+      return '⚠️ ยังไม่พบใบวิทยุนี้บนระบบคลาวด์ (เครื่องผู้สร้างอาจยังซิงค์เอกสารไม่เสร็จก่อนแชร์ลิงก์) กรุณาให้ผู้สร้างกดแชร์ลิงก์อีกครั้ง หรือกดปุ่มยืนยันเพื่อลองส่งใหม่';
+    }
+    if (j && j.forbidden) {
+      return '❌ รหัสยืนยันลิงก์ลงลายเซ็นไม่ถูกต้อง หรือเอกสารถูกสร้างใหม่แล้ว กรุณาขอลิงก์ล่าสุดจากผู้สร้างเอกสาร';
+    }
+    if (j && j.busy) {
+      return '⏳ เซิร์ฟเวอร์กำลังบันทึกข้อมูลหนาแน่นชั่วคราว กรุณากดปุ่ม "✅ ยืนยันส่งลายเซ็นเข้าระบบ" อีกครั้ง';
+    }
+    if (j && j.message) {
+      return `⚠️ ส่งลายเซ็นขึ้นคลาวด์ยังไม่สำเร็จ (${String(j.message)}) — กรุณากดลองส่งอีกครั้ง หรือกด "⬇️ ดู/บันทึก PDF"`;
+    }
+    return '⚠️ เชื่อมต่อระบบคลาวด์ไม่สำเร็จชั่วคราว กรุณาตรวจสอบอินเทอร์เน็ตแล้วกดปุ่ม "✅ ยืนยันส่งลายเซ็นเข้าระบบ" อีกครั้ง';
   }
 
   function mountRemoteLineSignOverlay(ctxObj) {
@@ -7726,15 +7927,26 @@
               <button type="button" id="orRemoteSubmitSigBtn" class="px-4 py-2 rounded-lg bg-[#06C755] hover:bg-[#05b04b] text-white font-bold shadow-sm">✅ ยืนยันส่งลายเซ็นเข้าระบบ</button>
             </div>
           </div>
-          <p id="orRemoteSignStatusMsg" class="text-center font-bold text-emerald-700 hidden"></p>
+          <div id="orRemoteSignStatusMsg" role="status" class="hidden p-2.5 rounded-xl text-center font-bold leading-relaxed"></div>
         </div>
       </div>
     `;
     doc.body.appendChild(ov);
 
     const rCanvas = ov.querySelector('#orRemoteSigCanvas');
+    const submitBtn = ov.querySelector('#orRemoteSubmitSigBtn');
+    const statusEl = ov.querySelector('#orRemoteSignStatusMsg');
     let rDrawing = false;
     let rHasInk = false;
+    let rSubmitting = false;
+
+    const resetSubmitButtonLabel = () => {
+      if (!submitBtn || rSubmitting) return;
+      submitBtn.disabled = false;
+      submitBtn.textContent = '✅ ยืนยันส่งลายเซ็นเข้าระบบ';
+      submitBtn.className = 'px-4 py-2 rounded-lg bg-[#06C755] hover:bg-[#05b04b] text-white font-bold shadow-sm';
+    };
+
     const getPt = (ev) => {
       const rect = rCanvas.getBoundingClientRect();
       const cx = ev.touches?.[0]?.clientX ?? ev.clientX ?? 0;
@@ -7746,6 +7958,7 @@
       const c = rCanvas.getContext('2d');
       rDrawing = true;
       rHasInk = true;
+      resetSubmitButtonLabel();
       const [x, y] = getPt(ev);
       c.strokeStyle = '#1e3a8a';
       c.lineWidth = 2.8;
@@ -7764,16 +7977,21 @@
       rCanvas.getContext('2d').stroke();
     };
     const endR = () => { rDrawing = false; };
-    rCanvas.addEventListener('mousedown', startR);
-    rCanvas.addEventListener('mousemove', moveR);
+    rCanvas?.addEventListener('mousedown', startR);
+    rCanvas?.addEventListener('mousemove', moveR);
     root.addEventListener?.('mouseup', endR);
-    rCanvas.addEventListener('touchstart', startR, { passive: false });
-    rCanvas.addEventListener('touchmove', moveR, { passive: false });
-    rCanvas.addEventListener('touchend', endR);
+    rCanvas?.addEventListener('touchstart', startR, { passive: false });
+    rCanvas?.addEventListener('touchmove', moveR, { passive: false });
+    rCanvas?.addEventListener('touchend', endR);
 
     ov.querySelector('#orRemoteClearSigBtn')?.addEventListener('click', () => {
       rCanvas.getContext('2d').clearRect(0, 0, rCanvas.width, rCanvas.height);
       rHasInk = false;
+      resetSubmitButtonLabel();
+      if (statusEl) statusEl.className = 'hidden';
+    });
+    ov.querySelector('#orRemoteSlotSelect')?.addEventListener('change', () => {
+      resetSubmitButtonLabel();
     });
     ov.querySelector('#orCloseRemoteSignBtn')?.addEventListener('click', () => {
       state.remoteSignCtx = null;
@@ -7799,13 +8017,21 @@
       triggerBlobDownload(new Blob([pdfBytes], { type: 'application/pdf' }), `วิทยุขอดับไฟ_ร29_${d.substation || 'ลงนามแล้ว'}.pdf`);
     });
 
-    ov.querySelector('#orRemoteSubmitSigBtn')?.addEventListener('click', async () => {
-      const statusEl = ov.querySelector('#orRemoteSignStatusMsg');
+    submitBtn?.addEventListener('click', async () => {
+      if (rSubmitting) return;
       const { chosenSlot, png } = applyLocalRemoteSigToForm();
       if (!png) {
         if (statusEl) {
           statusEl.textContent = '⚠️ กรุณาเซ็นชื่อในกรอบด้านบนก่อนกดยืนยัน';
-          statusEl.className = 'text-center font-bold text-rose-600';
+          statusEl.className = 'p-2.5 rounded-xl bg-rose-50 border border-rose-200 text-center font-bold text-rose-700 leading-relaxed';
+        }
+        return;
+      }
+
+      if (!ctxObj.signToken || String(ctxObj.signToken).length < 16) {
+        if (statusEl) {
+          statusEl.textContent = '❌ ลิงก์นี้ไม่มีรหัสยืนยันเอกสาร (st) กรุณาขอลิงก์ใหม่จากผู้สร้างเอกสาร';
+          statusEl.className = 'p-2.5 rounded-xl bg-rose-50 border border-rose-200 text-center font-bold text-rose-700 leading-relaxed';
         }
         return;
       }
@@ -7821,9 +8047,15 @@
         writeAllSavedRecordsRaw(all);
       }
 
+      rSubmitting = true;
+      if (submitBtn) {
+        submitBtn.disabled = true;
+        submitBtn.textContent = '⏳ กำลังส่งเข้าระบบ...';
+        submitBtn.className = 'px-4 py-2 rounded-lg bg-slate-400 text-white font-bold shadow-sm cursor-wait';
+      }
       if (statusEl) {
-        statusEl.textContent = '⏳ กำลังส่งลายเซ็นบันทึกเข้าใบวิทยุขอดับไฟฟ้า...';
-        statusEl.className = 'text-center font-bold text-purple-700';
+        statusEl.textContent = '⏳ กำลังส่งลายเซ็นบันทึกเข้าใบวิทยุขอดับไฟฟ้าบนระบบคลาวด์...';
+        statusEl.className = 'p-2.5 rounded-xl bg-purple-50 border border-purple-200 text-center font-bold text-purple-800 leading-relaxed';
       }
 
       const payload = {
@@ -7836,16 +8068,32 @@
       if (chosenSlot === 'footer') payload.footerMiniSig = png;
       else payload.managerSig = png;
 
-      const out = await postGasActionForBranch(payload, ctxObj.branch, 20000).catch(() => null);
+      const out = await postGasActionForBranch(payload, ctxObj.branch, 22000, ctxObj.gasId).catch(() => null);
+      rSubmitting = false;
+
       if (out && out.json && out.json.ok) {
+        if (out.json.record) {
+          upsertFetchedRecordIntoLocalStore(normalizeSavedOutageRecord(out.json.record, ctxObj.branch));
+        }
+        try {
+          orBroadcastChannel?.postMessage({ type: 'or_records_updated', branch: ctxObj.branch, ts: Date.now() });
+        } catch (_e) {}
+        if (submitBtn) {
+          submitBtn.disabled = true;
+          submitBtn.textContent = '✅ ส่งลายเซ็นเข้าระบบแล้ว';
+          submitBtn.className = 'px-4 py-2 rounded-lg bg-emerald-700 text-white font-bold shadow-sm opacity-90';
+        }
         if (statusEl) {
-          statusEl.textContent = '✅ บันทึกลายเซ็นอิเล็กทรอนิกส์เข้าใบวิทยุขอดับไฟฟ้าเรียบร้อยแล้ว!';
-          statusEl.className = 'text-center font-bold text-emerald-700';
+          statusEl.textContent = '✅ บันทึกลายเซ็นอิเล็กทรอนิกส์เข้าระบบคลาวด์เรียบร้อยแล้ว! ผู้สร้างเอกสารและทีมงานเปิดดูในระบบได้ทันที';
+          statusEl.className = 'p-2.5 rounded-xl bg-emerald-50 border border-emerald-300 text-center font-bold text-emerald-800 leading-relaxed';
         }
         clearSignQueryParamsFromAddressBar();
-      } else if (statusEl) {
-        statusEl.textContent = '✅ บันทึกลายเซ็นลงเอกสารในเครื่องแล้ว (สามารถกด "ดู/บันทึก PDF" เพื่อส่งต่อใน LINE ได้ทันที)';
-        statusEl.className = 'text-center font-bold text-emerald-700';
+      } else {
+        resetSubmitButtonLabel();
+        if (statusEl) {
+          statusEl.textContent = describeRemoteSignCloudFailure(out);
+          statusEl.className = 'p-2.5 rounded-xl bg-amber-50 border border-amber-300 text-center font-bold text-amber-900 leading-relaxed';
+        }
       }
     });
 
@@ -7859,7 +8107,9 @@
 
     let params;
     try {
-      params = new URLSearchParams(rawSearch);
+      const UrlParamsCtor = root.URLSearchParams || (typeof URLSearchParams === 'function' ? URLSearchParams : null);
+      if (!UrlParamsCtor) return false;
+      params = new UrlParamsCtor(rawSearch);
     } catch (_e) {
       return false;
     }
@@ -7868,6 +8118,7 @@
     const branch = normalizeBranchName(params.get('grp')) || getActiveBranch();
     const slot = String(params.get('slot') || 'manager').trim();
     const signToken = String(params.get('st') || '').trim();
+    const gasId = extractGasDeploymentIdFromUrl(buildValidatedGasUrlFromDeploymentId(params.get('gid') || ''));
     const fallbackSummary = decodeCompactSignSummaryBase64(params.get('ors') || '');
 
     const buildFallbackForm = () => {
@@ -7904,18 +8155,28 @@
     // Case 1: Logged-in staff on index.html -> open directly in full workspace + open Signature Pad!
     if (!isHostLoginBlocking()) {
       ingestOutageRadioFromTechLocMap();
-      let rec = readAllSavedRecordsRaw().find((r) => r && !r._deleted && r.id === recId) || null;
-      if (!rec && signToken.length >= 16) {
-        rec = await fetchOutageRecordBySignTokenFromCloud(branch, recId, signToken).catch(() => null);
+      let rec = null;
+      if (signToken.length >= 16) {
+        rec = await fetchOutageRecordBySignTokenFromCloud(branch, recId, signToken, gasId).catch(() => null);
+        if (rec) upsertFetchedRecordIntoLocalStore(rec);
+      }
+      if (!rec) {
+        rec = readAllSavedRecordsRaw().find((r) => r && !r._deleted && r.id === recId) || null;
       }
       if (!rec) {
         await pullLatestOutageRadioFromCloud(true).catch(() => {});
         rec = readAllSavedRecordsRaw().find((r) => r && !r._deleted && r.id === recId) || null;
       }
+      state.__incomingSignTokenCtx = signToken.length >= 16 ? { recordId: recId, branch, signToken, gasId } : null;
       if (isAdminRole()) state.adminSelectedBranch = branch;
       openWorkspace({ tab: 'form' });
       if (rec) {
-        loadRecordIntoEditor(rec.id, false);
+        const loaded = loadRecordIntoEditor(rec.id, false);
+        if (!loaded) {
+          state.currentRecordId = rec.id;
+          state.form = normalizeFormPayload(JSON.parse(JSON.stringify(rec.data)), branch);
+          syncFormInputsFromState();
+        }
       } else {
         state.currentRecordId = recId;
         state.form = buildFallbackForm();
@@ -7929,9 +8190,13 @@
     }
 
     // Case 2: Opened directly from LINE while not logged in -> fetch via signToken & mount Remote Sign Overlay
-    let remoteRec = readAllSavedRecordsRaw().find((r) => r && !r._deleted && r.id === recId) || null;
-    if (!remoteRec && signToken.length >= 16) {
-      remoteRec = await fetchOutageRecordBySignTokenFromCloud(branch, recId, signToken).catch(() => null);
+    let remoteRec = null;
+    if (signToken.length >= 16) {
+      remoteRec = await fetchOutageRecordBySignTokenFromCloud(branch, recId, signToken, gasId).catch(() => null);
+      if (remoteRec) upsertFetchedRecordIntoLocalStore(remoteRec);
+    }
+    if (!remoteRec) {
+      remoteRec = readAllSavedRecordsRaw().find((r) => r && !r._deleted && r.id === recId) || null;
     }
     const formForSign = remoteRec
       ? normalizeFormPayload(remoteRec.data, branch)
@@ -7942,11 +8207,31 @@
       branch,
       slot,
       signToken,
+      gasId,
       form: formForSign
     });
   }
 
   // ================= Lifecycle: Open / Close / Open From PM Plan =================
+  function stopWorkspaceLiveSignaturePoll() {
+    if (workspaceLivePollTimer) {
+      safeClearInterval(workspaceLivePollTimer);
+      workspaceLivePollTimer = 0;
+    }
+  }
+
+  function startWorkspaceLiveSignaturePoll() {
+    stopWorkspaceLiveSignaturePoll();
+    workspaceLivePollTimer = safeSetInterval(() => {
+      if (!state.isOpen) {
+        stopWorkspaceLiveSignaturePoll();
+        return;
+      }
+      if (root.document?.visibilityState === 'hidden') return;
+      pullLatestOutageRadioFromCloud(true).catch(() => {});
+    }, 15000);
+  }
+
   function installRealtimeHooks() {
     if (realtimeHooksInstalled) return;
     realtimeHooksInstalled = true;
@@ -7997,11 +8282,26 @@
       };
     }
 
+    root.document?.addEventListener?.('visibilitychange', () => {
+      if (state.isOpen && root.document?.visibilityState === 'visible') {
+        pullLatestOutageRadioFromCloud(true).catch(() => {});
+      }
+    });
+
+    root.addEventListener?.('focus', () => {
+      if (state.isOpen) {
+        pullLatestOutageRadioFromCloud(true).catch(() => {});
+      }
+    });
+
     root.addEventListener?.('online', () => {
       const pending = readPendingSyncBranches();
       pending.forEach((b) => {
         pushBranchOutageRadioShardToCloud(b).catch(() => {});
       });
+      if (state.isOpen) {
+        pullLatestOutageRadioFromCloud(true).catch(() => {});
+      }
     });
 
     root.addEventListener?.('popstate', () => {
@@ -8076,12 +8376,14 @@
     syncFormInputsFromState();
     safeSetTimeout(() => updateA4ScaleBox(), 60);
     pullLatestOutageRadioFromCloud(false).catch(() => {});
+    startWorkspaceLiveSignaturePoll();
     return true;
   }
 
   function closeWorkspace(opts) {
     const options = opts && typeof opts === 'object' ? opts : {};
     state.isOpen = false;
+    stopWorkspaceLiveSignaturePoll();
     const doc = root.document;
     const overlay = doc?.getElementById?.('peaOutageRadioOverlay');
     if (overlay) overlay.classList.add('hidden');
@@ -8149,7 +8451,11 @@
     encodeMixedOrientationA4Pdf14Bytes,
     appendPinFromScadaMapToFeeder,
     buildOutageRadioSignShareUrl,
+    extractGasDeploymentIdFromUrl,
+    buildValidatedGasUrlFromDeploymentId,
     handleIncomingSignUrlIfPresent,
+    pullLatestOutageRadioFromCloud,
+    pushBranchOutageRadioShardToCloud,
     captureOrGenerateScadaDiagramIntoPage2,
     saveCurrentFormRecord,
     loadRecordIntoEditor,
