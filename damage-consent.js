@@ -16,6 +16,7 @@
   const TECH_LOC_MAP_KEY = 'elec_tech_locations_map';
   const CLOUD_SHARD_PREFIX = '__SYSTEM_DAMAGE_CONSENT__';
   const PENDING_CLOUD_SYNC_KEY = 'elec_pending_sync_damage_consents_v1';
+  const CASE_WATERMARK_PREF_KEY = 'elec_damage_consent_case_wm_v1';
   const MEDIA_IDB_NAME = 'pea_damage_consents_media_v1';
   const MEDIA_IDB_STORE = 'consent_photos';
   const DRAFT_MEDIA_ID = '__active_consent_draft__';
@@ -552,6 +553,7 @@
       witness2Sig: remWitness.witness2Sig || '',
       claimStatus: 'pending_estimate',
       claimRefNote: '',
+      pdpaEvidencePurgedAt: '',
       useThaiNumeralsOnDoc: false
     };
   }
@@ -569,7 +571,7 @@
       'propertyDamageDesc', 'propertyDamageAmount', 'propertyDamageAmountText',
       'compensationAmount', 'compensationAmountText',
       'signer1Name', 'signer1Role', 'signer2Name', 'signer2Role',
-      'witness1Name', 'witness2Name', 'claimStatus', 'claimRefNote'
+      'witness1Name', 'witness2Name', 'claimStatus', 'claimRefNote', 'pdpaEvidencePurgedAt'
     ];
     textKeys.forEach((k) => {
       if (src[k] !== undefined && src[k] !== null) {
@@ -967,6 +969,7 @@
           const resp = await postGasActionForBranch(
             {
               action: 'uploadJobPhoto',
+              privateEvidence: true,
               jobId: `DC_${recordId}`,
               jobLabel: `หนังสือยินยอมชดใช้_${cleanHint}_รูปที่${i + 1}`,
               photoIndex: i + 1,
@@ -1715,6 +1718,24 @@
     return { lat: Number(lat.toFixed(6)), lon: Number(lon.toFixed(6)) };
   }
 
+  function maskCitizenIdForPdpaShare(rawId) {
+    const str = String(rawId || '').trim();
+    if (!str) return '';
+    if (/[Xx*]/.test(str)) return str;
+    const arabic = toArabicDigits(str);
+    const digits = arabic.replace(/\D+/g, '');
+    if (digits.length === 13) {
+      return `${digits[0]}-${digits.slice(1, 5)}-XXXXX-${digits.slice(10, 12)}-${digits[12]}`;
+    }
+    if (digits.length >= 6) {
+      return `${digits.slice(0, 2)}${'X'.repeat(Math.max(3, digits.length - 4))}${digits.slice(-2)}`;
+    }
+    if (str.length >= 5) {
+      return `${str.slice(0, 2)}${'X'.repeat(str.length - 3)}${str.slice(-1)}`;
+    }
+    return 'XXXXX';
+  }
+
   function buildLineDamageConsentText(formObj, photosArr) {
     const f = normalizeFormPayload(formObj);
     const photos = Array.isArray(photosArr) ? photosArr : [];
@@ -1726,7 +1747,7 @@
     if (f.writtenAt) lines.push(`เขียนที่: ${f.writtenAt}`);
     lines.push('────────────────────');
     lines.push(`👤 ผู้ยินยอมชดใช้: ${f.fullName || '-'}${f.actorRole ? ` (ในฐานะ: ${f.actorRole})` : ''}`);
-    if (f.citizenId) lines.push(`บัตรประชาชน: ${f.citizenId}`);
+    if (f.citizenId) lines.push(`บัตรประชาชน: ${maskCitizenIdForPdpaShare(f.citizenId)}`);
     const addrParts = [
       f.houseNo ? `บ้านเลขที่ ${f.houseNo}` : '',
       f.moo ? `หมู่ที่ ${f.moo}` : '',
@@ -3662,11 +3683,12 @@
                 '<div style="padding:8px;display:flex;flex-direction:column;gap:6px;">' +
                   `<input type="text" class="pea-dc-inp" style="padding:5px 8px;font-size:11.5px;" data-dc-photo-caption="${idx}" value="${escapeHtml(ph.caption)}" placeholder="คำบรรยายภาพที่ ${idx + 1}..." ${readOnly ? 'disabled' : ''}>` +
                   (!readOnly
-                    ? '<div style="display:flex;align-items:center;justify-content:space-between;gap:4px;">' +
-                        '<div style="display:flex;gap:4px;">' +
+                    ? '<div style="display:flex;align-items:center;justify-content:space-between;gap:4px;flex-wrap:wrap;">' +
+                        '<div style="display:flex;gap:4px;flex-wrap:wrap;">' +
                           `<button type="button" class="pea-dc-btn pea-dc-btn-ghost pea-dc-btn-sm" data-dc-action="move-photo" data-dc-idx="${idx}" data-dc-dir="-1" ${idx === 0 ? 'disabled' : ''} aria-label="เลื่อนรูปที่ ${idx + 1} ขึ้น">◀</button>` +
                           `<button type="button" class="pea-dc-btn pea-dc-btn-ghost pea-dc-btn-sm" data-dc-action="move-photo" data-dc-idx="${idx}" data-dc-dir="1" ${idx === state.photos.length - 1 ? 'disabled' : ''} aria-label="เลื่อนรูปที่ ${idx + 1} ลง">▶</button>` +
                           `<button type="button" class="pea-dc-btn pea-dc-btn-ghost pea-dc-btn-sm" data-dc-action="replace-photo" data-dc-idx="${idx}">เปลี่ยน</button>` +
+                          `<button type="button" class="pea-dc-btn pea-dc-btn-ghost pea-dc-btn-sm" style="color:#6b21a8;border-color:#d8b4fe;background:#faf5ff;" data-dc-action="redact-idcard-photo" data-dc-idx="${idx}" title="คาดทับช่องศาสนา/หมู่โลหิต และประทับลายน้ำขวางกรณีเป็นรูปถ่ายบัตร">🪪 คาดปิดข้อมูลอ่อนไหว</button>` +
                         '</div>' +
                         `<button type="button" class="pea-dc-btn pea-dc-btn-danger pea-dc-btn-sm" data-dc-action="remove-photo" data-dc-idx="${idx}">ลบ</button>` +
                       '</div>'
@@ -3719,6 +3741,16 @@
             const claimMeta = root.PeaFieldSuite?.getClaimStatusMeta
               ? root.PeaFieldSuite.getClaimStatusMeta(item.claimStatus)
               : { label: '⏳ รอประเมินราคา', bg: '#fef3c7', fg: '#92400e', border: '#fcd34d' };
+            const normalizedClaimKey = root.PeaFieldSuite?.normalizeClaimStatus
+              ? root.PeaFieldSuite.normalizeClaimStatus(item.claimStatus)
+              : (item.claimStatus || 'pending_estimate');
+            const hasUnpurgedEvidence =
+              !item.pdpaEvidencePurgedAt &&
+              (photoCount > 0 || (item.citizenId && !/[Xx*]/.test(String(item.citizenId))));
+            const canPurgeSettled = !readOnly && !item.__archiveBucket && normalizedClaimKey === 'paid_closed' && hasUnpurgedEvidence;
+            const purgedBadge = item.pdpaEvidencePurgedAt
+              ? '<span style="display:inline-block;padding:2px 7px;border-radius:999px;font-size:10.5px;font-weight:700;background:#ecfdf5;color:#166534;border:1px solid #86efac;">🔒 ล้างรูป/พรางเลขบัตรหลังปิดคดีแล้ว</span>'
+              : '';
             const archiveBadge = item.__archiveBucket
               ? `<span style="display:inline-block;padding:2px 7px;border-radius:999px;font-size:10.5px;font-weight:700;background:#f1f5f9;color:#475569;border:1px solid #cbd5e1;margin-left:6px;">🗄️ คลัง ${escapeHtml(item.__archiveBucket)}</span>`
               : '';
@@ -3729,6 +3761,7 @@
                     '<div style="display:flex;align-items:center;gap:6px;flex-wrap:wrap;">' +
                       `<div class="pea-dc-hist-title">${escapeHtml(item.fullName || 'ไม่ระบุชื่อผู้ยินยอม')}${item.vehiclePlate ? ` · ทะเบียน ${escapeHtml(item.vehiclePlate)}` : ''}</div>` +
                       `<button type="button" data-dc-action="cycle-claim-status" data-dc-id="${escapeHtml(item.id)}" ${readOnly || item.__archiveBucket ? 'disabled' : ''} title="คลิกเพื่อสลับสถานะเคลม/การชำระเงิน" style="display:inline-flex;align-items:center;gap:4px;padding:2px 9px;border-radius:999px;font-size:11px;font-weight:700;background:${claimMeta.bg};color:${claimMeta.fg};border:1px solid ${claimMeta.border};cursor:${readOnly || item.__archiveBucket ? 'default' : 'pointer'};font-family:Sarabun,sans-serif;">${escapeHtml(claimMeta.label)}${item.claimRefNote ? ` · ${escapeHtml(item.claimRefNote)}` : ''}</button>` +
+                      purgedBadge +
                       archiveBadge +
                     '</div>' +
                     `<div class="pea-dc-meta-line">${escapeHtml(item.ownerGroup || 'กฟส.บึง')}${customHdrBadge} · วันที่ ${escapeHtml(dateLabel)} · ยอดชดใช้: ${escapeHtml(amtDisp)} · รูปภาพ ${photoCount} รูป</div>` +
@@ -3745,6 +3778,9 @@
                     `<button type="button" class="pea-dc-btn pea-dc-btn-teal pea-dc-btn-sm" data-dc-action="share-pdf-record" data-dc-id="${escapeHtml(item.id)}" title="แชร์ไฟล์ PDF เข้า LINE หรือแอปอื่น">📤 แชร์ PDF</button>` +
                     `<button type="button" class="pea-dc-btn pea-dc-btn-ghost pea-dc-btn-sm" data-dc-action="copy-record" data-dc-id="${escapeHtml(item.id)}">📋 คัดลอก</button>` +
                     `<button type="button" class="pea-dc-btn pea-dc-btn-line pea-dc-btn-sm" data-dc-action="line-record" data-dc-id="${escapeHtml(item.id)}">💬 ส่งไลน์</button>` +
+                    (canPurgeSettled
+                      ? `<button type="button" class="pea-dc-btn pea-dc-btn-ghost pea-dc-btn-sm" style="border-color:#86efac;color:#166534;background:#f0fdf4;" data-dc-action="purge-settled-evidence" data-dc-id="${escapeHtml(item.id)}" title="ลบรูปหลักฐานบนคลาวด์และพรางเลขบัตร 13 หลักหลังชำระหนี้ครบและพ้นระยะเก็บรักษาตาม PDPA ม.37(3)">🔒 ล้างรูป/พรางบัตร (ปิดคดี)</button>`
+                      : '') +
                     (!readOnly && !item.__archiveBucket
                       ? `<button type="button" class="pea-dc-btn pea-dc-btn-danger pea-dc-btn-sm" data-dc-action="delete-record" data-dc-id="${escapeHtml(item.id)}">🗑️ ลบ</button>`
                       : '') +
@@ -3778,7 +3814,7 @@
       const photoBox = rootEl.querySelector('[data-dc-role="photo-cards-box"]');
       if (photoBox) photoBox.innerHTML = photoHtml;
       const photoCnt = rootEl.querySelector('[data-dc-role="photo-count-text"]');
-      if (photoCnt) photoCnt.textContent = `${state.photos.length}/${MAX_PHOTOS} รูป (2 รูป/หน้า A4)`;
+      if (photoCnt) photoCnt.textContent = `${state.photos.length}/${MAX_PHOTOS} รูป (2 รูป/หน้า A4 · เก็บบนคลาวด์แบบ Private)`;
       const addBtn = rootEl.querySelector('[data-dc-action="add-photos"]');
       if (addBtn) addBtn.disabled = isViewerReadOnly() || state.photos.length >= MAX_PHOTOS;
       const camBtn = rootEl.querySelector('[data-dc-action="camera-photo"]');
@@ -3831,7 +3867,7 @@
     const shiftInfo = suite?.getActiveShiftStaffSuggestions
       ? suite.getActiveShiftStaffSuggestions(f.ownerGroup || getActiveOfficeBranch())
       : { shiftCode: '', staff: [] };
-    const watermarkOn = suite?.getWatermarkPreference ? suite.getWatermarkPreference() : false;
+    const watermarkOn = getConsentCaseWatermarkEnabled();
     const archiveBuckets = suite?.listArchiveBuckets ? suite.listArchiveBuckets('dc') : [];
     const claimStatuses = suite?.CLAIM_STATUS_META
       ? Object.values(suite.CLAIM_STATUS_META)
@@ -4108,6 +4144,7 @@
                 '<span>4. ลายเซ็นอิเล็กทรอนิกส์ หน้า ๒ (ผู้ยินยอมชดใช้ & พยาน)</span>' +
                 `<label style="display:inline-flex;align-items:center;gap:5px;font-size:11.5px;font-weight:600;color:#475569;cursor:pointer;"><input type="checkbox" data-dc-role="remember-witness-chk" ${state.rememberWitness ? 'checked' : ''} ${dis}> จำชื่อ/ลายเซ็นพยานไว้ใช้ครั้งถัดไป</label>` +
               '</div>' +
+              renderPdpaLegalNoticeHtml(false) +
               (!readOnly && shiftInfo.staff && shiftInfo.staff.length > 0
                 ? '<div style="margin-bottom:9px;padding:8px 10px;border:1px solid #ddd6fe;border-radius:10px;background:#faf5ff;display:flex;align-items:center;gap:6px;flex-wrap:wrap;">' +
                     `<span style="font-size:11.5px;font-weight:700;color:#5b21b6;">👷 ดึงชื่อช่างตารางเวรวันนี้ (กะ ${escapeHtml(shiftInfo.shiftCode)}) เป็นพยาน:</span>` +
@@ -4123,10 +4160,10 @@
               `<div class="pea-dc-sig-grid" data-dc-role="sig-cards-box">${renderSignatureCardsHtml()}</div>` +
             '</div>' +
 
-            // Section 5: Up to 6 Photos + Watermark Stamp Toggle [ข้อ 11]
+            // Section 5: Up to 6 Photos + Forensic Legal Case Watermark Stamp Toggle [ข้อ 11 + PDPA ม.24(4)]
             '<div class="pea-dc-sec">' +
               '<div class="pea-dc-sec-title">' +
-                `<span>5. รูปภาพแนบท้าย A4 <span data-dc-role="photo-count-text" style="color:#6b21a8;font-variant-numeric:tabular-nums;">${state.photos.length}/${MAX_PHOTOS} รูป (2 รูป/หน้า A4)</span></span>` +
+                `<span>5. รูปภาพแนบท้าย A4 <span data-dc-role="photo-count-text" style="color:#6b21a8;font-variant-numeric:tabular-nums;">${state.photos.length}/${MAX_PHOTOS} รูป (2 รูป/หน้า A4 · เก็บบนคลาวด์แบบ Private)</span></span>` +
                 (!readOnly
                   ? '<div style="display:flex;gap:6px;flex-wrap:wrap;">' +
                       `<button type="button" class="pea-dc-btn pea-dc-btn-purple pea-dc-btn-sm" data-dc-action="add-photos" ${state.photos.length >= MAX_PHOTOS ? 'disabled' : ''}>🖼️ เลือกรูปภาพ</button>` +
@@ -4136,9 +4173,9 @@
               '</div>' +
               (!readOnly
                 ? '<div style="margin-bottom:8px;display:flex;align-items:center;justify-content:space-between;gap:8px;flex-wrap:wrap;padding:7px 10px;border-radius:9px;background:#f8fafc;border:1px solid #e2e8f0;">' +
-                    `<label style="display:inline-flex;align-items:center;gap:6px;font-size:11.5px;font-weight:700;color:#334155;cursor:pointer;"><input type="checkbox" data-dc-role="watermark-toggle-chk" ${watermarkOn ? 'checked' : ''}> 📍 ประทับตรา วันเวลา + พิกัด GPS + ชื่อ กฟภ. มุมขวาล่างรูปอัตโนมัติ</label>` +
+                    `<label style="display:inline-flex;align-items:center;gap:6px;font-size:11.5px;font-weight:700;color:#334155;cursor:pointer;"><input type="checkbox" data-dc-role="watermark-toggle-chk" ${watermarkOn ? 'checked' : ''}> ⚖️ ประทับลายน้ำหลักฐานสำนวนคดี กฟภ. (PDPA ม.24(4)) + วันเวลา + พิกัด GPS อัตโนมัติ</label>` +
                     (state.photos.length > 0
-                      ? '<button type="button" class="pea-dc-btn pea-dc-btn-ghost pea-dc-btn-sm" data-dc-action="stamp-existing-photos">📍 ประทับตรารูปที่แนบแล้ว</button>'
+                      ? '<button type="button" class="pea-dc-btn pea-dc-btn-ghost pea-dc-btn-sm" data-dc-action="stamp-existing-photos">⚖️ ประทับลายน้ำสำนวนลงรูปที่แนบ</button>'
                       : '') +
                   '</div>'
                 : '') +
@@ -4212,6 +4249,7 @@
           '<button type="button" id="peaDcSigModalCloseX" style="font-size:22px;font-weight:700;color:#64748b;background:none;border:0;cursor:pointer;">&times;</button>' +
         '</div>' +
         '<div style="font-size:12px;color:#475569;">ใช้นิ้วหรือเมาส์เซ็นชื่อด้วยหมึกสีน้ำเงินราชการ หรืออัปโหลดรูปลายเซ็น</div>' +
+        renderPdpaLegalNoticeHtml(true) +
         '<div style="border:2px dashed #94a3b8;border-radius:12px;background:#ffffff;position:relative;overflow:hidden;touch-action:none;">' +
           '<canvas id="peaDcSigCanvas" width="960" height="340" style="width:100%;height:185px;display:block;touch-action:none;cursor:crosshair;"></canvas>' +
           '<div style="position:absolute;left:28px;right:28px;bottom:34px;border-bottom:1.5px dotted #cbd5e1;pointer-events:none;"></div>' +
@@ -4638,6 +4676,105 @@
     return true;
   }
 
+  async function purgeSettledConsentEvidence(recordId) {
+    if (isViewerReadOnly()) return { ok: false, reason: 'READ_ONLY' };
+    const cleanId = String(recordId || '').trim();
+    if (!cleanId) return { ok: false, reason: 'MISSING_ID' };
+
+    const allRaw = readAllSavedRecordsRaw();
+    let target = allRaw.find((r) => r && r.id === cleanId && !r._deleted) || null;
+    let fromArchive = false;
+    if (!target && root.PeaFieldSuite?.loadArchivedRecordsForDocType) {
+      target = root.PeaFieldSuite.loadArchivedRecordsForDocType('dc').find((r) => r && r.id === cleanId && !r._deleted) || null;
+      fromArchive = Boolean(target);
+    }
+    if (!target) return { ok: false, reason: 'NOT_FOUND' };
+
+    const normStatus = root.PeaFieldSuite?.normalizeClaimStatus
+      ? root.PeaFieldSuite.normalizeClaimStatus(target.claimStatus)
+      : (target.claimStatus || 'pending_estimate');
+    if (normStatus !== 'paid_closed') {
+      notify('⚠️ ล้างรูปและพรางเลขบัตรได้เฉพาะรายการที่สถานะ "✅ ชำระเงินครบแล้ว" เท่านั้น เพื่อคุ้มครองพยานหลักฐานคดี');
+      return { ok: false, reason: 'NOT_SETTLED' };
+    }
+
+    const branch = normalizeOfficeBranchName(target.ownerGroup) || getActiveOfficeBranch();
+    const localPhotos = await loadPhotosForRecord(cleanId);
+    const driveIdsSet = new Set();
+    (Array.isArray(target.photoCloudRefs) ? target.photoCloudRefs : []).forEach((ref) => {
+      const fid = String(ref?.driveFileId || '').trim();
+      if (fid) driveIdsSet.add(fid);
+    });
+    localPhotos.forEach((ph) => {
+      const fid = String(ph?.driveFileId || '').trim();
+      if (fid) driveIdsSet.add(fid);
+    });
+    const driveIds = Array.from(driveIdsSet);
+
+    let trashedCloudCount = 0;
+    if (driveIds.length > 0 && root.navigator?.onLine !== false) {
+      for (let offset = 0; offset < driveIds.length; offset += 6) {
+        const chunk = driveIds.slice(offset, offset + 6);
+        try {
+          const resp = await postGasActionForBranch(
+            {
+              action: 'deleteJobPhoto',
+              group: branch,
+              fileIds: chunk,
+              fileId: chunk[0]
+            },
+            branch,
+            20000
+          );
+          trashedCloudCount += Number(resp?.json?.trashedCount || 0) || 0;
+        } catch (_e) {}
+      }
+    }
+
+    await savePhotosForRecord(cleanId, []);
+    const nowIso = new Date().toISOString();
+    const nowMs = Date.now();
+    const maskedCitizenId = target.citizenId ? maskCitizenIdForPdpaShare(target.citizenId) : '';
+    const patched = {
+      ...target,
+      citizenId: maskedCitizenId,
+      photoCount: 0,
+      photoCloudRefs: [],
+      pdpaEvidencePurgedAt: nowIso,
+      updatedAtMs: nowMs,
+      updatedBy: getCurrentUsernameDisplay() || target.updatedBy || ''
+    };
+    delete patched.__archiveBucket;
+
+    if (!fromArchive) {
+      writeAllSavedRecords(mergeDamageConsentRecords(allRaw, [patched]));
+    } else {
+      writeAllSavedRecords(mergeDamageConsentRecords(allRaw, [patched]));
+      root.PeaFieldSuite?.removeRecordFromArchives?.('dc', cleanId);
+    }
+
+    if (state.editingRecordId === cleanId) {
+      state.form.citizenId = maskedCitizenId;
+      state.form.pdpaEvidencePurgedAt = nowIso;
+      state.photos = [];
+      state.editingBaseUpdatedAt = nowMs;
+      await savePhotosForRecord(DRAFT_MEDIA_ID, []);
+      scheduleSaveDraft();
+    }
+
+    rerenderAllMountedWorkspaces();
+    lastCloudSyncPromise = pushBranchDamageConsentsShardToCloud(branch).catch(() => false);
+    notify('🔒 ล้างรูปหลักฐานและพรางเลขบัตร 13 หลักหลังปิดคดีตามมาตรฐาน PDPA เรียบร้อยแล้ว');
+    return {
+      ok: true,
+      recordId: cleanId,
+      maskedCitizenId,
+      purgedAt: nowIso,
+      requestedCloudDeleteCount: driveIds.length,
+      trashedCloudCount
+    };
+  }
+
   async function copyTextToClipboardSafe(text) {
     const str = String(text || '');
     try {
@@ -4814,12 +4951,209 @@
     }
   }
 
+  function getConsentCaseWatermarkEnabled() {
+    try {
+      const saved = root.localStorage?.getItem(CASE_WATERMARK_PREF_KEY);
+      if (saved === '0') return false;
+      if (saved === '1') return true;
+    } catch (_e) {}
+    // Default ON for Damage Consent legal evidence photos (PDPA ม.24(4)) without changing global PeaFieldSuite setting
+    return true;
+  }
+
+  function setConsentCaseWatermarkEnabled(enabled) {
+    try {
+      root.localStorage?.setItem(CASE_WATERMARK_PREF_KEY, enabled ? '1' : '0');
+    } catch (_e) {}
+    return Boolean(enabled);
+  }
+
+  function renderPdpaLegalNoticeHtml(compactMode) {
+    if (compactMode) {
+      return (
+        '<div data-dc-role="pdpa-modal-legal-notice" style="padding:8px 10px;border-radius:10px;background:#f8fafc;border:1px solid #cbd5e1;font-size:11.2px;line-height:1.45;color:#334155;">' +
+          '<strong style="color:#4c1d95;">🛡️ ประกาศคุ้มครองข้อมูลส่วนบุคคล (PDPA ม.23, ม.24(3)(4) และ ม.26(4)):</strong> ' +
+          'กฟภ. จัดเก็บข้อมูล ลายมือชื่อ และภาพถ่ายความเสียหายเฉพาะเพื่อการปฏิบัติตามสัญญารับสภาพหนี้และการก่อตั้ง/บังคับสิทธิเรียกร้องค่าเสียหายตามกฎหมายเท่านั้น (เก็บรักษาแบบเข้ารหัสและจำกัดสิทธิ์เฉพาะผู้เกี่ยวข้องจนกว่าจะชำระหนี้เสร็จสิ้นและพ้นอายุความตามกฎหมาย)' +
+        '</div>'
+      );
+    }
+    return (
+      '<div data-dc-role="pdpa-legal-notice" style="margin-bottom:10px;padding:9px 11px;border-radius:10px;background:#faf5ff;border:1px solid #d8b4fe;font-size:11.5px;line-height:1.5;color:#3b0764;">' +
+        '<div style="font-weight:700;color:#581c87;margin-bottom:2px;">🛡️ แจ้งฐานกฎหมายคุ้มครองข้อมูลส่วนบุคคล (พ.ร.บ. คุ้มครองข้อมูลส่วนบุคคล พ.ศ. 2562 มาตรา 23, 24(3)(4) และ 26(4))</div>' +
+        '<div>กฟภ. เก็บรวบรวมข้อมูลคู่กรณี ลายมือชื่อ และภาพถ่ายความเสียหาย <strong>ภายใต้ฐานสัญญารับสภาพหนี้และฐานการก่อตั้ง/ใช้/บังคับสิทธิเรียกร้องตามกฎหมาย</strong> (มิใช่ฐานความยินยอมทั่วไป จึงไม่อาจถอนความยินยอมเพื่อระงับสิทธิเรียกร้องได้จนกว่าคดี/หนี้จะระงับและครบอายุความ) · ภาพถ่ายสำนวนถูกล็อกสิทธิ์ <strong>Private</strong> และเข้ารหัสลับในฐานข้อมูล (หลีกเลี่ยงถ่ายติดข้อมูลศาสนา/หมู่โลหิตบนบัตร หรือกดปุ่ม <em>🪪 คาดปิดข้อมูลอ่อนไหว</em>)</div>' +
+      '</div>'
+    );
+  }
+
+  function formatThaiLegalTimestampNow() {
+    const d = new Date();
+    const dd = String(d.getDate()).padStart(2, '0');
+    const mm = THAI_SHORT_MONTHS[d.getMonth()] || String(d.getMonth() + 1).padStart(2, '0');
+    const yyyy = d.getFullYear() + 543;
+    const hh = String(d.getHours()).padStart(2, '0');
+    const mi = String(d.getMinutes()).padStart(2, '0');
+    return `${dd} ${mm} ${yyyy} ${hh}:${mi} น.`;
+  }
+
+  function applyLegalCaseEvidenceWatermark(srcDataUrl, options = {}) {
+    const src = String(srcDataUrl || '');
+    if (!src.startsWith('data:image/') || !root.document?.createElement || typeof root.Image !== 'function') {
+      return Promise.resolve(src);
+    }
+    const officeTitle = String(options.officeTitle || state.form.officeHeaderTitle || state.form.ownerGroup || getActiveOfficeBranch()).trim();
+    const locSnippet = String(options.locationText || state.form.incidentLocation || '')
+      .replace(/\s+/g, ' ')
+      .trim()
+      .slice(0, 68);
+    const tsStr = String(options.timestampText || formatThaiLegalTimestampNow()).trim();
+
+    return new Promise((resolve) => {
+      let settled = false;
+      const finish = (val) => {
+        if (!settled) {
+          settled = true;
+          resolve(val);
+        }
+      };
+      const timer = safeSetTimeout(() => finish(src), 3500);
+      const img = new root.Image();
+      img.onload = () => {
+        clearTimeout(timer);
+        try {
+          const w = img.naturalWidth || img.width || 960;
+          const h = img.naturalHeight || img.height || 720;
+          const canvas = root.document.createElement('canvas');
+          canvas.width = w;
+          canvas.height = h;
+          const ctx = canvas.getContext && canvas.getContext('2d');
+          if (!ctx || typeof ctx.fillRect !== 'function') {
+            finish(src);
+            return;
+          }
+          ctx.drawImage(img, 0, 0, w, h);
+          const fontPx = Math.max(13, Math.min(26, Math.round(Math.min(w, h) * 0.025)));
+          const line1 = '⚖️ หลักฐานประกอบสำนวนชดใช้ค่าเสียหาย กฟภ. · ห้ามเผยแพร่ (PDPA ม.24(4))';
+          const line2 = [`🏢 ${officeTitle}`, `🕒 ${tsStr}`, locSnippet ? `📍 ${locSnippet}` : ''].filter(Boolean).join(' · ');
+          const padX = Math.round(fontPx * 0.75);
+          const padY = Math.round(fontPx * 0.5);
+          const lineGap = Math.round(fontPx * 1.38);
+          const barH = padY * 2 + lineGap * 2;
+          ctx.fillStyle = 'rgba(15, 23, 42, 0.78)';
+          ctx.fillRect(0, Math.max(0, h - barH), w, barH);
+          ctx.fillStyle = '#fde047';
+          ctx.font = `700 ${fontPx}px Sarabun, sans-serif`;
+          ctx.textBaseline = 'top';
+          ctx.fillText(line1, padX, Math.max(0, h - barH) + padY);
+          ctx.fillStyle = '#ffffff';
+          ctx.font = `600 ${Math.max(12, Math.round(fontPx * 0.92))}px Sarabun, sans-serif`;
+          ctx.fillText(line2, padX, Math.max(0, h - barH) + padY + lineGap);
+          const out = canvas.toDataURL('image/jpeg', 0.88);
+          finish(out && out.startsWith('data:image/') ? out : src);
+        } catch (_e) {
+          finish(src);
+        }
+      };
+      img.onerror = () => {
+        clearTimeout(timer);
+        finish(src);
+      };
+      img.src = src;
+    });
+  }
+
+  function applyIdCardSensitiveRedactionStamp(srcDataUrl, options = {}) {
+    const src = String(srcDataUrl || '');
+    if (!src.startsWith('data:image/') || !root.document?.createElement || typeof root.Image !== 'function') {
+      return Promise.resolve(src);
+    }
+    const officeTitle = String(options.officeTitle || state.form.officeHeaderTitle || state.form.ownerGroup || getActiveOfficeBranch()).trim();
+
+    return new Promise((resolve) => {
+      let settled = false;
+      const finish = (val) => {
+        if (!settled) {
+          settled = true;
+          resolve(val);
+        }
+      };
+      const timer = safeSetTimeout(() => finish(src), 3500);
+      const img = new root.Image();
+      img.onload = () => {
+        clearTimeout(timer);
+        try {
+          const w = img.naturalWidth || img.width || 960;
+          const h = img.naturalHeight || img.height || 640;
+          const canvas = root.document.createElement('canvas');
+          canvas.width = w;
+          canvas.height = h;
+          const ctx = canvas.getContext && canvas.getContext('2d');
+          if (!ctx || typeof ctx.fillRect !== 'function') {
+            finish(src);
+            return;
+          }
+          ctx.drawImage(img, 0, 0, w, h);
+
+          // 1) Solid blackout bar over standard Thai ID card Religion / Blood-group sensitive zone (PDPA ม.26)
+          const rx = Math.round(w * 0.54);
+          const ry = Math.round(h * 0.65);
+          const rw = Math.round(w * 0.42);
+          const rh = Math.round(h * 0.20);
+          ctx.fillStyle = '#0f172a';
+          ctx.fillRect(rx, ry, rw, rh);
+          ctx.strokeStyle = '#fde047';
+          ctx.lineWidth = Math.max(2, Math.round(Math.min(w, h) * 0.004));
+          ctx.strokeRect(rx, ry, rw, rh);
+          const redactFont = Math.max(11, Math.min(22, Math.round(rw * 0.052)));
+          ctx.fillStyle = '#fde047';
+          ctx.font = `700 ${redactFont}px Sarabun, sans-serif`;
+          ctx.textAlign = 'center';
+          ctx.textBaseline = 'middle';
+          ctx.fillText('คาดปิดข้อมูลอ่อนไหว (ศาสนา/หมู่โลหิต)', rx + Math.round(rw / 2), ry + Math.round(rh * 0.40));
+          ctx.fillStyle = '#e2e8f0';
+          ctx.font = `600 ${Math.max(10, Math.round(redactFont * 0.85))}px Sarabun, sans-serif`;
+          ctx.fillText('ตาม พ.ร.บ. คุ้มครองข้อมูลส่วนบุคคล ม.26', rx + Math.round(rw / 2), ry + Math.round(rh * 0.72));
+
+          // 2) Diagonal anti-misuse cross-stamp across document
+          if (typeof ctx.save === 'function' && typeof ctx.translate === 'function' && typeof ctx.rotate === 'function') {
+            ctx.save();
+            ctx.translate(Math.round(w * 0.5), Math.round(h * 0.46));
+            ctx.rotate(-0.28);
+            const crossFont = Math.max(14, Math.min(32, Math.round(w * 0.028)));
+            const bandW = Math.round(w * 0.88);
+            const bandH = Math.round(crossFont * 2.1);
+            ctx.fillStyle = 'rgba(88, 28, 135, 0.24)';
+            ctx.fillRect(-Math.round(bandW / 2), -Math.round(bandH / 2), bandW, bandH);
+            ctx.strokeStyle = 'rgba(107, 33, 168, 0.72)';
+            ctx.lineWidth = Math.max(2, Math.round(crossFont * 0.1));
+            ctx.strokeRect(-Math.round(bandW / 2), -Math.round(bandH / 2), bandW, bandH);
+            ctx.fillStyle = 'rgba(88, 28, 135, 0.90)';
+            ctx.font = `700 ${crossFont}px Sarabun, sans-serif`;
+            ctx.textAlign = 'center';
+            ctx.textBaseline = 'middle';
+            ctx.fillText(`ใช้เฉพาะสำนวนชดใช้ค่าเสียหาย ${officeTitle} เท่านั้น`, 0, 0);
+            ctx.restore();
+          }
+
+          const out = canvas.toDataURL('image/jpeg', 0.88);
+          finish(out && out.startsWith('data:image/') ? out : src);
+        } catch (_e) {
+          finish(src);
+        }
+      };
+      img.onerror = () => {
+        clearTimeout(timer);
+        finish(src);
+      };
+      img.src = src;
+    });
+  }
+
   async function maybeApplyWatermarkToConsentPhoto(dataUrl) {
-    if (!dataUrl || !root.PeaFieldSuite?.getWatermarkPreference || !root.PeaFieldSuite.getWatermarkPreference()) {
+    if (!dataUrl || !getConsentCaseWatermarkEnabled()) {
       return dataUrl;
     }
     try {
-      return await root.PeaFieldSuite.applyPhotoTimestampGpsWatermark(dataUrl, {
+      return await applyLegalCaseEvidenceWatermark(dataUrl, {
         officeTitle: state.form.officeHeaderTitle || state.form.ownerGroup || getActiveOfficeBranch(),
         locationText: state.form.incidentLocation || ''
       });
@@ -5088,8 +5422,8 @@
       }
       if (role === 'watermark-toggle-chk') {
         const on = Boolean(target.checked);
-        root.PeaFieldSuite?.setWatermarkPreference?.(on);
-        notify(on ? '📍 เปิดประทับตราวันเวลา + พิกัด GPS บนรูปที่จะแนบใหม่แล้ว' : 'ปิดประทับตราอัตโนมัติบนรูปภาพแล้ว');
+        setConsentCaseWatermarkEnabled(on);
+        notify(on ? '⚖️ เปิดประทับลายน้ำหลักฐานสำนวนคดี กฟภ. (PDPA ม.24(4)) บนรูปที่จะแนบใหม่แล้ว' : 'ปิดประทับลายน้ำอัตโนมัติบนรูปภาพแล้ว');
         return;
       }
       if (role === 'ocr-file-input') {
@@ -5216,6 +5550,20 @@
       } else if (action === 'replace-photo') {
         replacePhotoIndexTarget = Number(btn.getAttribute('data-dc-idx'));
         rootEl.querySelector('[data-dc-role="photo-replace-input"]')?.click();
+      } else if (action === 'redact-idcard-photo') {
+        const idx = Number(btn.getAttribute('data-dc-idx'));
+        if (state.photos[idx]?.dataUrl) {
+          notify('⏳ กำลังคาดทับช่องศาสนา/หมู่โลหิต และประทับลายน้ำขวางสำนวนคดี...');
+          state.photos[idx].dataUrl = await applyIdCardSensitiveRedactionStamp(state.photos[idx].dataUrl, {
+            officeTitle: state.form.officeHeaderTitle || state.form.ownerGroup || getActiveOfficeBranch()
+          });
+          state.photos[idx].driveFileId = '';
+          state.photos[idx].thumbDataUrl = '';
+          renderPhotosAndSignaturesAllRoots();
+          refreshLiveA4PreviewAllRoots();
+          scheduleSaveDraft();
+          notify('🪪 คาดปิดข้อมูลอ่อนไหวและประทับลายน้ำสำนวนบนรูปเรียบร้อยแล้ว');
+        }
       } else if (action === 'remove-photo') {
         const idx = Number(btn.getAttribute('data-dc-idx'));
         if (state.photos[idx]) {
@@ -5322,11 +5670,11 @@
           scheduleSaveDraft();
         }
       } else if (action === 'stamp-existing-photos') {
-        if (!state.photos.length || !root.PeaFieldSuite?.applyPhotoTimestampGpsWatermark) return;
-        notify('⏳ กำลังประทับตราวันเวลา + พิกัด GPS ลงบนรูปภาพ...');
+        if (!state.photos.length) return;
+        notify('⏳ กำลังประทับลายน้ำหลักฐานสำนวนคดี กฟภ. + วันเวลา + พิกัด GPS ลงบนรูปภาพ...');
         for (let i = 0; i < state.photos.length; i++) {
           if (state.photos[i]?.dataUrl) {
-            state.photos[i].dataUrl = await root.PeaFieldSuite.applyPhotoTimestampGpsWatermark(state.photos[i].dataUrl, {
+            state.photos[i].dataUrl = await applyLegalCaseEvidenceWatermark(state.photos[i].dataUrl, {
               officeTitle: state.form.officeHeaderTitle || state.form.ownerGroup || getActiveOfficeBranch(),
               locationText: state.form.incidentLocation || ''
             });
@@ -5337,7 +5685,7 @@
         renderPhotosAndSignaturesAllRoots();
         refreshLiveA4PreviewAllRoots();
         scheduleSaveDraft();
-        notify('📍 ประทับตราวันเวลา + พิกัด GPS ลงบนรูปที่แนบทั้งหมดแล้ว');
+        notify('⚖️ ประทับลายน้ำหลักฐานสำนวนคดี กฟภ. ลงบนรูปที่แนบทั้งหมดแล้ว');
       } else if (action === 'export-xlsx') {
         const items = getVisibleSavedConsents();
         if (!items.length) {
@@ -5451,6 +5799,19 @@
         if (rec) {
           const localP = await loadPhotosForRecord(rec.id);
           await handleSendConsentToLine(rec, localP);
+        }
+      } else if (action === 'purge-settled-evidence') {
+        const recId = String(btn.getAttribute('data-dc-id') || '');
+        const rec = getVisibleSavedConsents({ includeArchived: true, ignoreClaimFilter: true }).find((r) => r.id === recId);
+        if (rec) {
+          openInAppConfirmModal(
+            '🔒 ล้างรูปหลักฐานและพรางเลขบัตรหลังปิดคดี (PDPA)',
+            `ยืนยันลบรูปถ่ายหลักฐานบนคลาวด์/ในเครื่อง และพรางเลขบัตรประชาชน 13 หลักของ "${rec.fullName || 'ไม่ระบุชื่อ'}" หรือไม่? (ชื่อ ยอดเงิน และเลขที่ใบเสร็จ/เคลมจะยังคงอยู่ในทะเบียนประวัติ)`,
+            'ยืนยันล้างรูป/พรางบัตร',
+            () => {
+              purgeSettledConsentEvidence(recId);
+            }
+          );
         }
       } else if (action === 'delete-record') {
         const recId = String(btn.getAttribute('data-dc-id') || '');
@@ -5567,6 +5928,12 @@
     saveCurrentDamageConsent,
     loadSavedConsentForEdit,
     deleteSavedConsentRecord,
+    purgeSettledConsentEvidence,
+    maskCitizenIdForPdpaShare,
+    getConsentCaseWatermarkEnabled,
+    setConsentCaseWatermarkEnabled,
+    applyLegalCaseEvidenceWatermark,
+    applyIdCardSensitiveRedactionStamp,
     handleCopyConsentText,
     handleSendConsentToLine,
     handleExportPdf,
@@ -5574,6 +5941,7 @@
     buildDefaultOfficeHeaderForBranch,
     collectAvailableOfficeGroups,
     getVisibleSavedConsents,
+    waitForLastCloudSync: () => lastCloudSyncPromise,
     getState: () => state,
     setFormFields(patch) {
       state.form = normalizeFormPayload(Object.assign({}, state.form, patch || {}));
