@@ -1,4 +1,4 @@
-const CACHE_NAME = 'pea-smart-tools-v350';
+const CACHE_NAME = 'pea-smart-tools-v351';
 const TILE_CACHE_NAME = 'pea-map-tiles-v2';
 const FONT_CACHE_NAME = 'pea-fonts-v1';
 const MAX_TILE_CACHE_ENTRIES = 3000;
@@ -999,6 +999,18 @@ return;
 if(self.clients.openWindow){
 await self.clients.openWindow(targetFullUrl).catch(()=> null);
 }
+})()
+);
+});
+self.addEventListener('pushsubscriptionchange',(event)=>{
+event.waitUntil(
+(async()=>{
+const clientList = await self.clients.matchAll({type:'window',includeUncontrolled:true}).catch(()=>[]);
+clientList.forEach((c)=>{
+try{
+c.postMessage({type:'PEA_PUSH_SUBSCRIPTION_CHANGED',ts:Date.now()});
+}catch(e){}
+});
 })()
 );
 });

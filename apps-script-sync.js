@@ -918,6 +918,54 @@ autoFilledSheetId,
 missingWorkerSheetHint:isWorker && !cleanSheetId
 };
 }
+const DEPLOY_MODE_AUTO_LATEST = '__AUTO_LATEST__';
+const DEPLOY_MODE_HEAD_ONLY = '__HEAD_ONLY__';
+function extractDeploymentIdFromWebAppUrl(urlStr){
+const m = String(urlStr || '').trim().match(/\/macros\/s\/(AKfyc[A-Za-z0-9_-]{18,})(?:\/|$|[?#])/i);
+return m?m[1]:'';
+}
+function isEligibleWebAppDeployment(d){
+if(!d || !d.deploymentId)return false;
+const ver = Number(d.deploymentConfig && d.deploymentConfig.versionNumber);
+if(!ver || ver <= 0)return false;
+const eps = Array.isArray(d.entryPoints)?d.entryPoints:[];
+if(eps.length > 0){
+return eps.some((ep)=> Boolean(ep && ep.entryPointType === 'WEB_APP'));
+}
+return /^AKfyc[A-Za-z0-9_-]{18,}$/.test(String(d.deploymentId));
+}
+function selectLatestWebAppDeployment(deployments,preferredLiveUrl = ''){
+const list = Array.isArray(deployments)?deployments:[];
+const preferredDepId = extractDeploymentIdFromWebAppUrl(preferredLiveUrl);
+if(preferredDepId){
+const exactLive = list.find((d)=> isEligibleWebAppDeployment(d)&& String(d.deploymentId)=== preferredDepId);
+if(exactLive)return exactLive;
+}
+let bestDep = null;
+let bestVer = -1;
+list.forEach((d)=>{
+if(!isEligibleWebAppDeployment(d))return;
+const ver = Number(d.deploymentConfig && d.deploymentConfig.versionNumber);
+if(ver >= bestVer){
+bestVer = ver;
+bestDep = d;
+}
+});
+return bestDep;
+}
+function resolveTargetDeploymentForPush(requestedDeploymentId,deployments,preferredLiveUrl = ''){
+const req = String(requestedDeploymentId || '').trim();
+if(req === DEPLOY_MODE_HEAD_ONLY){
+return '';
+}
+const list = Array.isArray(deployments)?deployments:[];
+if(req && req !== DEPLOY_MODE_AUTO_LATEST){
+const exact = list.find((d)=> isEligibleWebAppDeployment(d)&& d.deploymentId === req);
+if(exact)return String(exact.deploymentId);
+}
+const best = selectLatestWebAppDeployment(list,preferredLiveUrl);
+return best && best.deploymentId?String(best.deploymentId):'';
+}
 function extractLatestWebAppUrlFromDeployments(deployments){
 const list = Array.isArray(deployments)?deployments:[];
 let bestUrl = '';
@@ -1148,6 +1196,10 @@ inspectRemoteFilesMap,
 buildUpdatedProjectFilesPayload,
 classifyAppsScriptApiError,
 validateAndBuildNodeProfile,
+DEPLOY_MODE_AUTO_LATEST,
+DEPLOY_MODE_HEAD_ONLY,
+selectLatestWebAppDeployment,
+resolveTargetDeploymentForPush,
 extractLatestWebAppUrlFromDeployments,
 classifyLocalAppsScriptFileEntry,
 assembleLocalAppsScriptBundle,
@@ -1862,7 +1914,7 @@ const remembered = getRememberedMasterSheetId()||
 sheetInp.value = remembered || '';
 }
 if(depSel){
-depSel.innerHTML = `<option value="">📝 อัปเดตเฉพาะโค้ดร่าง (HEAD) — กดดึงข้อมูลก่อนเพื่อเลือก Deployment</option>`;
+depSel.innerHTML = `<option value="${DEPLOY_MODE_AUTO_LATEST}" selected>🚀 อัตโนมัติ: สร้าง Version ใหม่ + อัปเดตทับลิงก์ Web App (/exec) เดิมทันที</option><option value="${DEPLOY_MODE_HEAD_ONLY}">📝 อัปเดตเฉพาะโค้ดร่าง (HEAD) — กด Deploy เองภายหลัง</option>`;
 }
 onNodeRoleSelectChanged();
 setNodeProfileInlineFeedback('info','➕ ล้างช่องรหัสสคริปต์เดิมแล้ว — วาง Script ID ของโหนดสาขาใหม่แล้วกด "🔍 ดึงโค้ดสด..." หรือกด "💾 บันทึกโหนดนี้ไว้ใช้ซ้ำ" ได้เลย');
@@ -1877,10 +1929,15 @@ const idInp = document.getElementById('peaGasScriptIdInput');
 const lblInp = document.getElementById('peaGasNodeLabelInput');
 const roleSel = document.getElementById('peaGasNodeRoleSelect');
 const sheetInp = document.getElementById('peaGasMasterSheetInput');
+const depSel = document.getElementById('peaGasDeploymentSelect');
 if(idInp)idInp.value = item.scriptId;
 if(lblInp)lblInp.value = item.label;
 if(roleSel)roleSel.value = item.isWorkerNode?'worker':'master';
 if(sheetInp)sheetInp.value = item.masterSpreadsheetId || '';
+if(depSel && remoteInspectionState.scriptId !== item.scriptId){
+const keepHeadOnly = depSel.value === DEPLOY_MODE_HEAD_ONLY;
+depSel.innerHTML = `<option value="${DEPLOY_MODE_AUTO_LATEST}" ${keepHeadOnly?'':'selected'}>🚀 อัตโนมัติ: สร้าง Version ใหม่ + อัปเดตทับลิงก์ Web App (/exec) เดิมทันที</option><option value="${DEPLOY_MODE_HEAD_ONLY}" ${keepHeadOnly?'selected':''}>📝 อัปเดตเฉพาะโค้ดร่าง (HEAD) — กด Deploy เองภายหลัง</option>`;
+}
 onNodeRoleSelectChanged();
 const emailHint = item.ownerEmail?` (บัญชีที่บันทึกไว้: ${item.ownerEmail})`:'';
 setNodeProfileInlineFeedback('info',`📌 โหลดข้อมูลโหนด "${item.label}" (${item.scriptId.slice(0,12)}...) แล้ว${emailHint}`);
@@ -1967,19 +2024,26 @@ const allNames =(remoteInspectionState.rawFiles ||[]).map((f)=>
 );
 if(depSel){
 const prevDepVal = depSel.value;
-const versionedDeps =(remoteInspectionState.deployments ||[]).filter(
-(d)=> d && d.deploymentId && d.deploymentConfig && d.deploymentConfig.versionNumber
-);
-const preferredDepId = versionedDeps.some((d)=> d.deploymentId === prevDepVal)
+const versionedDeps =(remoteInspectionState.deployments ||[]).filter(isEligibleWebAppDeployment);
+const savedMatch =(loadSavedNodesList()||[]).find((n)=> n && n.scriptId === remoteInspectionState.scriptId);
+const knownNodeUrl =(savedMatch && savedMatch.webAppUrl)||(!remoteInspectionState.audit.detectedMasterSheetId?(root.PEA_FALLBACK_CLOUD_API_URL || root.CLOUD_API_URL || ''):'');
+const bestDep = selectLatestWebAppDeployment(versionedDeps,knownNodeUrl);
+const explicitHeadOnly = prevDepVal === DEPLOY_MODE_HEAD_ONLY;
+const preferredDepId = explicitHeadOnly
+?DEPLOY_MODE_HEAD_ONLY
+:(versionedDeps.some((d)=> d.deploymentId === prevDepVal)
 ?prevDepVal
-:(versionedDeps.length > 0?versionedDeps[versionedDeps.length - 1].deploymentId:'');
-depSel.innerHTML = `<option value="">📝 อัปเดตเฉพาะโค้ดร่าง (HEAD) — กด Deploy เองภายหลัง</option>` +
+:((bestDep && bestDep.deploymentId)||(versionedDeps.length > 0?versionedDeps[versionedDeps.length - 1].deploymentId:DEPLOY_MODE_AUTO_LATEST)));
+depSel.innerHTML =(versionedDeps.length === 0
+?`<option value="${DEPLOY_MODE_AUTO_LATEST}" ${preferredDepId === DEPLOY_MODE_AUTO_LATEST?'selected':''}>🚀 อัตโนมัติ: สร้าง Version ใหม่ + อัปเดตทับลิงก์ Web App (/exec) เดิมทันที</option>`
+:'')+
 versionedDeps.map((d)=>{
 const ver = d.deploymentConfig.versionNumber;
 const desc = d.deploymentConfig.description?` (${d.deploymentConfig.description})`:'';
 const selected = d.deploymentId === preferredDepId?'selected':'';
 return `<option value="${escHtml(d.deploymentId)}" ${selected}>🚀 สร้าง Version ใหม่ + อัปเดตทับ Deployment v${escHtml(ver)}${escHtml(desc)} (ลิงก์ /exec เดิมไม่เปลี่ยน)</option>`;
-}).join('');
+}).join('')+
+`<option value="${DEPLOY_MODE_HEAD_ONLY}" ${explicitHeadOnly?'selected':''}>📝 อัปเดตเฉพาะโค้ดร่าง (HEAD) — กด Deploy เองภายหลัง</option>`;
 }
 const statusBadge = a.ok
 ?`<span class="bg-emerald-100 text-emerald-800 border border-emerald-300 px-2.5 py-0.5 rounded-full text-[11px] font-extrabold">✅ โค้ดบน Apps Script ใช้งานได้ปกติ</span>`
@@ -2218,10 +2282,17 @@ return;
 isApiBusy = true;
 setApiStatusFeedback('info','⏳ กำลังดึงรายการไฟล์ปัจจุบันบน Google Apps Script เพื่อผสานและตรวจความเชื่อมโยงข้ามไฟล์ก่อนขอยืนยัน...');
 try{
-const[projMeta,contentRes]= await Promise.all([
+const[projMeta,contentRes,depRes]= await Promise.all([
 callAppsScriptRestApi(`projects/${encodeURIComponent(parsed.scriptId)}`,'GET').catch(()=>({})),
-callAppsScriptRestApi(`projects/${encodeURIComponent(parsed.scriptId)}/content`,'GET')
+callAppsScriptRestApi(`projects/${encodeURIComponent(parsed.scriptId)}/content`,'GET'),
+callAppsScriptRestApi(`projects/${encodeURIComponent(parsed.scriptId)}/deployments`,'GET').catch(()=> null)
 ]);
+const liveDeployments = Array.isArray(depRes && depRes.deployments)
+?depRes.deployments
+:(remoteInspectionState.scriptId === parsed.scriptId && Array.isArray(remoteInspectionState.deployments)?remoteInspectionState.deployments:[]);
+const savedNodeForPush =(loadSavedNodesList()||[]).find((n)=> n && n.scriptId === parsed.scriptId);
+const knownPushLiveUrl =(savedNodeForPush && savedNodeForPush.webAppUrl)||(!form.isWorkerNode?(root.PEA_FALLBACK_CLOUD_API_URL || root.CLOUD_API_URL || ''):'');
+const resolvedTargetDeploymentId = resolveTargetDeploymentForPush(form.targetDeploymentId,liveDeployments,knownPushLiveUrl);
 const remoteFiles = Array.isArray(contentRes.files)?contentRes.files:[];
 const remoteInspected = inspectRemoteFilesMap(remoteFiles);
 const remoteCodeSrc = remoteInspected.effectiveCodeFile?String(remoteInspected.effectiveCodeFile.source || ''):'';
@@ -2271,7 +2342,7 @@ scriptId:parsed.scriptId,
 projectTitle:String(projMeta.title || form.nodeLabel || parsed.scriptId),
 isWorkerNode:effectiveIsWorker,
 masterSpreadsheetId:cleanSheetId,
-targetDeploymentId:form.targetDeploymentId,
+targetDeploymentId:resolvedTargetDeploymentId,
 updateScope:scopePlan.scope,
 updateCode:payloadPlan.updateCode,
 updatePush:payloadPlan.updatePush,
@@ -2549,7 +2620,8 @@ modal.innerHTML = `
                             <div>
                                 <label for="peaGasDeploymentSelect" class="block text-[11px] font-bold text-slate-700 mb-1">โหมดเผยแพร่ Web App หลังอัปเดตโค้ด</label>
                                 <select id="peaGasDeploymentSelect" class="w-full px-3 py-2 border border-slate-300 rounded-xl text-xs font-semibold text-slate-700 bg-white focus:outline-none">
-                                    <option value="">📝 อัปเดตเฉพาะโค้ดร่าง (HEAD) — กดดึงข้อมูลก่อนเพื่อเลือก Deployment</option>
+                                    <option value="${DEPLOY_MODE_AUTO_LATEST}" selected>🚀 อัตโนมัติ: สร้าง Version ใหม่ + อัปเดตทับลิงก์ Web App (/exec) เดิมทันที</option>
+                                    <option value="${DEPLOY_MODE_HEAD_ONLY}">📝 อัปเดตเฉพาะโค้ดร่าง (HEAD) — กด Deploy เองภายหลัง</option>
                                 </select>
                             </div>
                         </div>
