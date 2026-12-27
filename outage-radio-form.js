@@ -7,6 +7,7 @@
   const RESET_META_STORAGE_KEY = 'elec_outage_radio_reset_meta_v1';
   const BRANCH_DEFAULTS_STORAGE_KEY = 'elec_outage_radio_branch_defaults_v1';
   const DIAGRAM_CACHE_STORAGE_KEY = 'elec_outage_radio_diagrams_v1';
+  const NOTIFIED_SIGS_STORAGE_KEY = 'elec_outage_radio_sig_notified_v1';
   const TECH_LOC_MAP_KEY = 'elec_tech_locations_map';
   const CLOUD_SHARD_PREFIX = '__SYSTEM_OUTAGE_RADIO__';
   const PENDING_CLOUD_SYNC_KEY = 'elec_pending_sync_outage_radio_v1';
@@ -1928,6 +1929,157 @@
     } catch (_e) {}
   }
 
+  function readNotifiedSignaturesMap() {
+    try {
+      const raw = rawStorageGet(NOTIFIED_SIGS_STORAGE_KEY);
+      if (!raw) return {};
+      const parsed = JSON.parse(raw);
+      return parsed && typeof parsed === 'object' && !Array.isArray(parsed) ? parsed : {};
+    } catch (_e) {
+      return {};
+    }
+  }
+
+  function writeNotifiedSignaturesMap(mapObj) {
+    if (!mapObj || typeof mapObj !== 'object') return;
+    const entries = Object.entries(mapObj);
+    if (entries.length > 140) {
+      const trimmed = {};
+      entries.slice(entries.length - 120).forEach(([k, v]) => {
+        trimmed[k] = v;
+      });
+      rawStorageSet(NOTIFIED_SIGS_STORAGE_KEY, JSON.stringify(trimmed));
+      return;
+    }
+    rawStorageSet(NOTIFIED_SIGS_STORAGE_KEY, JSON.stringify(mapObj));
+  }
+
+  function computeRecordSigMask(formOrData) {
+    const d = formOrData && typeof formOrData === 'object' ? formOrData : {};
+    return (d.managerSig ? 1 : 0) | (d.footerMiniSig ? 2 : 0);
+  }
+
+  function computeRecordSigNotifFingerprint(recObj) {
+    if (!recObj || !recObj.id) return '';
+    const d = recObj.data && typeof recObj.data === 'object' ? recObj.data : {};
+    const mask = computeRecordSigMask(d);
+    if (!mask) return '';
+    const mgrLen = d.managerSig ? String(d.managerSig).length : 0;
+    const footLen = d.footerMiniSig ? String(d.footerMiniSig).length : 0;
+    return `${mask}:${mgrLen}:${footLen}`;
+  }
+
+  function markRecordSignatureNotifiedLocally(recId, formOrData) {
+    const cleanId = String(recId || '').trim();
+    if (!cleanId) return;
+    const fp = computeRecordSigNotifFingerprint({ id: cleanId, data: formOrData });
+    if (!fp) return;
+    const map = readNotifiedSignaturesMap();
+    if (map[cleanId] === fp) return;
+    map[cleanId] = fp;
+    writeNotifiedSignaturesMap(map);
+  }
+
+  function formatSignedTimestampShortTh(msVal) {
+    const ms = Number(msVal) || 0;
+    if (!(ms > 0)) return '';
+    try {
+      const d = new Date(ms);
+      if (Number.isNaN(d.getTime())) return '';
+      return d.toLocaleString('th-TH', {
+        day: 'numeric',
+        month: 'short',
+        year: '2-digit',
+        hour: '2-digit',
+        minute: '2-digit'
+      }) + ' น.';
+    } catch (_e) {
+      return '';
+    }
+  }
+
+  function describeRecordSignatureStatus(recObj) {
+    const rd = recObj?.data && typeof recObj.data === 'object' ? recObj.data : {};
+    const hasMgr = Boolean(rd.managerSig);
+    const hasFoot = Boolean(rd.footerMiniSig);
+    const hasAny = hasMgr || hasFoot;
+    const mgrMs = hasMgr ? (Number(rd.managerSigSignedAtMs) || 0) : 0;
+    const footMs = hasFoot ? (Number(rd.footerMiniSigSignedAtMs) || 0) : 0;
+    const fallbackMs = hasAny ? (Number(recObj?.updatedAtMs) || Date.parse(recObj?.updatedAt || '') || 0) : 0;
+    const signedAtMs = Math.max(mgrMs, footMs) || fallbackMs;
+    let statusLabel = 'รอเซ็นอนุมัติ';
+    if (hasMgr && hasFoot) statusLabel = 'ลงนามครบ 2 จุด (ผจก. + ท้าย ร.29)';
+    else if (hasMgr) statusLabel = 'ลงนามแล้ว (ช่อง ผจก.)';
+    else if (hasFoot) statusLabel = 'ลงนามแล้ว (ท้าย ร.29)';
+    return {
+      isSigned: hasAny,
+      hasManagerSig: hasMgr,
+      hasFooterSig: hasFoot,
+      isFullySigned: hasMgr && hasFoot,
+      signedAtMs,
+      signedTimeText: hasAny ? formatSignedTimestampShortTh(signedAtMs) : '',
+      statusLabel
+    };
+  }
+
+  function dispatchLocalReturnSignatureAlert(recObj, newlySignedMask) {
+    if (!recObj || !recObj.id) return;
+    const rd = recObj.data && typeof recObj.data === 'object' ? recObj.data : {};
+    const grp = normalizeBranchName(recObj.ownerGroup) || 'กฟส.บึง';
+    const subTxt = String(rd.substation || grp || '-').trim();
+    const dateTxt = String(rd.outageDateText || rd.docDateText || '').trim();
+    const bothNow = Boolean(rd.managerSig && rd.footerMiniSig);
+    const slotMsg = bothNow
+      ? 'ลงนามครบ 2 จุดแล้ว'
+      : ((newlySignedMask & 2) ? 'ลงนามท้าย ร.29 แล้ว' : 'ลงนามช่อง ผจก. แล้ว');
+    const toastMsg = `✍️ ผู้บริหาร${slotMsg}: สฟฟ.${subTxt}${dateTxt ? ' (' + dateTxt + ')' : ''} — พร้อมพิมพ์/ส่งต่อ`;
+    showToast(toastMsg);
+
+    try {
+      const NotifCtor = root.Notification;
+      if (!NotifCtor || NotifCtor.permission !== 'granted') return;
+      const title = `✍️ ลงนามใบ ร.29 แล้ว (${grp})`;
+      const body = `สฟฟ.${subTxt}${dateTxt ? ' • ' + dateTxt : ''} — ${slotMsg} พร้อมพิมพ์/ส่งต่อ`;
+      const dedupTag = `pea-r29-signed-${recObj.id}`;
+      const targetRelUrl = `./index.html?openOrHist=${encodeURIComponent(recObj.id)}`;
+
+      if (root.navigator?.serviceWorker && typeof root.navigator.serviceWorker.getRegistration === 'function') {
+        const scopeHref = root.location?.href ? new URL('./', root.location.href).href : undefined;
+        root.navigator.serviceWorker
+          .getRegistration(scopeHref)
+          .then(async (reg) => {
+            if (!reg || typeof reg.showNotification !== 'function') return false;
+            if (typeof reg.getNotifications === 'function') {
+              const existing = await reg.getNotifications({ tag: dedupTag }).catch(() => []);
+              if (
+                Array.isArray(existing) &&
+                existing.some((n) => Math.abs(Date.now() - (Number(n?.timestamp) || 0)) < 8000)
+              ) {
+                return true;
+              }
+            }
+            await reg.showNotification(title, {
+              body,
+              icon: './icon-main-192.png',
+              badge: './icon-main-192.png',
+              tag: dedupTag,
+              renotify: true,
+              data: { url: targetRelUrl, id: recObj.id, group: grp }
+            });
+            return true;
+          })
+          .catch(() => {});
+        return;
+      }
+      const n = new NotifCtor(title, { body, icon: './icon-main-192.png', tag: dedupTag });
+      n.onclick = () => {
+        try { root.focus?.(); } catch (_e) {}
+        openWorkspace({ tab: 'history' });
+        loadRecordIntoEditor(recObj.id, false);
+      };
+    } catch (_e) {}
+  }
+
   function ingestOutageRadioFromTechLocMap(externalMapOpt) {
     let locMap = externalMapOpt;
     if (!locMap || typeof locMap !== 'object') {
@@ -1942,8 +2094,13 @@
 
     const curRecords = readAllSavedRecordsRaw();
     const byId = new Map();
+    const preSigMaskById = new Map();
     curRecords.forEach((r) => {
-      if (r && r.id) byId.set(String(r.id), r);
+      if (r && r.id) {
+        const sid = String(r.id);
+        byId.set(sid, r);
+        preSigMaskById.set(sid, computeRecordSigMask(r.data));
+      }
     });
     let touched = false;
 
@@ -2083,6 +2240,44 @@
       writeAllSavedRecordsRaw(Array.from(byId.values()));
     }
 
+    // Detect newly arrived remote signatures on records that previously existed locally on this device
+    const notifiedMap = readNotifiedSignaturesMap();
+    let notifiedMapChanged = false;
+    const newlyNotifiedIds = new Set();
+    const canShowSessionAlerts = !isTechHostPage() && !isHostLoginBlocking();
+    const activeViewerBranch = getActiveBranch();
+    const adminAllView = isAdminRole();
+
+    byId.forEach((rec, sid) => {
+      if (!rec || rec._deleted) return;
+      const postMask = computeRecordSigMask(rec.data);
+      if (!postMask) return;
+      const sigFp = computeRecordSigNotifFingerprint(rec);
+      if (!sigFp) return;
+
+      if (preSigMaskById.has(sid)) {
+        const preMask = preSigMaskById.get(sid) || 0;
+        const addedMask = postMask & ~preMask;
+        if (addedMask !== 0 && notifiedMap[sid] !== sigFp) {
+          notifiedMap[sid] = sigFp;
+          notifiedMapChanged = true;
+          const recGrp = normalizeBranchName(rec.ownerGroup) || 'กฟส.บึง';
+          if (canShowSessionAlerts && (adminAllView || recGrp === activeViewerBranch)) {
+            newlyNotifiedIds.add(sid);
+            dispatchLocalReturnSignatureAlert(rec, addedMask);
+          }
+          return;
+        }
+      }
+      if (!notifiedMap[sid]) {
+        notifiedMap[sid] = sigFp;
+        notifiedMapChanged = true;
+      }
+    });
+    if (notifiedMapChanged) {
+      writeNotifiedSignaturesMap(notifiedMap);
+    }
+
     // Auto-merge newly arrived electronic signatures from cloud into the currently open document!
     if (state.currentRecordId && state.form) {
       const activeIdStr = String(state.currentRecordId);
@@ -2097,6 +2292,7 @@
           state._explicitClearedMgrSigForId !== activeIdStr
         ) {
           state.form.managerSig = incMgr;
+          state.form.managerSigSignedAtMs = Number(activeRec.data.managerSigSignedAtMs) || state.form.managerSigSignedAtMs || 0;
           sigSyncedLive = true;
         }
         if (
@@ -2105,13 +2301,16 @@
           state._explicitClearedFootSigForId !== activeIdStr
         ) {
           state.form.footerMiniSig = incFoot;
+          state.form.footerMiniSigSignedAtMs = Number(activeRec.data.footerMiniSigSignedAtMs) || state.form.footerMiniSigSignedAtMs || 0;
           sigSyncedLive = true;
         }
         if (sigSyncedLive && state.isOpen) {
           renderA4LivePreview();
           renderSavedCountBadgesInWorkspace();
           if (state.activeTab === 'history') renderHistoryList();
-          showToast('✍️ ได้รับลายเซ็นอิเล็กทรอนิกส์ใหม่ซิงค์เข้าระบบแล้ว!');
+          if (!newlyNotifiedIds.has(activeIdStr)) {
+            showToast('✍️ ได้รับลายเซ็นอิเล็กทรอนิกส์ใหม่ซิงค์เข้าระบบแล้ว!');
+          }
         }
       }
     }
@@ -2601,6 +2800,7 @@
     accordionOpen: false,
     historyQuery: '',
     historyYear: 'ALL',
+    historySignFilter: 'ALL', // 'ALL' | 'PENDING' | 'SIGNED'
     pmPickerQuery: '',
     scadaPinPickerFeederId: '',
     scadaPinPickerQuery: '',
@@ -2710,6 +2910,11 @@
       #peaOutageRadioOverlay .text-\\[\\#742882\\], #orRemoteLineSignOverlay .text-\\[\\#742882\\] { color: #742882; }
       #peaOutageRadioOverlay .bg-\\[\\#06C755\\], #orRemoteLineSignOverlay .bg-\\[\\#06C755\\] { background-color: #06C755; }
       #peaOutageRadioOverlay .hover\\:bg-\\[\\#05b04b\\]:hover, #orRemoteLineSignOverlay .hover\\:bg-\\[\\#05b04b\\]:hover { background-color: #05b04b; }
+      #peaOutageRadioOverlay .bg-\\[\\#06C755\\]\\/10 { background-color: rgba(6, 199, 85, 0.1); }
+      #peaOutageRadioOverlay .hover\\:bg-\\[\\#06C755\\]\\/20:hover { background-color: rgba(6, 199, 85, 0.2); }
+      #orRemoteDocPreviewViewport { max-height: 54vh; }
+      #orRemoteDocScaleBox { flex-shrink: 0; }
+      #orRemoteDocPreviewMount { display: flex; flex-direction: column; align-items: center; transform-origin: top left; }
       #peaOutageRadioOverlay .bg-\\[\\#323639\\] { background-color: #323639; }
       #peaOutageRadioOverlay .border-\\[\\#323639\\] { border-color: #323639; }
       #peaOutageRadioOverlay .border-t-4 { border-top-width: 4px; border-top-style: solid; }
@@ -2720,7 +2925,7 @@
       #peaOutageRadioOverlay .hover\\:bg-sky-50:hover { background-color: #f0f9ff; }
       #peaOutageRadioOverlay .bg-emerald-800 { background-color: #065f46; }
       #peaOutageRadioOverlay .border-black, .pea-or-a4-sheet .border-black, .pea-or-a4-landscape-sheet .border-black { border-color: #000000; }
-      #peaOutageRadioOverlay .my-auto { margin-top: auto; margin-bottom: auto; }
+      #peaOutageRadioOverlay .my-auto, #orRemoteLineSignOverlay .my-auto { margin-top: auto; margin-bottom: auto; }
       #peaOutageRadioOverlay .text-white\\/90, #orRemoteLineSignOverlay .text-white\\/90 { color: rgba(255, 255, 255, 0.9); }
       #peaOutageRadioOverlay .z-\\[1488\\], #orRemoteLineSignOverlay .z-\\[1488\\] { z-index: 1488; }
       #peaOutageRadioOverlay .bg-purple-950\\/80 { background-color: rgba(59, 7, 100, 0.8); }
@@ -3082,8 +3287,9 @@
 
   // ================= Official จฟ.7 - ร.29 A4 Document HTML Builder =================
   function buildOfficialA4SheetHtml(formObj, options) {
-    const d = normalizeFormPayload(formObj || state.form, getActiveBranch());
     const opts = options && typeof options === 'object' ? options : {};
+    const effBranch = normalizeBranchName(opts.branch) || getActiveBranch();
+    const d = normalizeFormPayload(formObj || state.form, effBranch);
     const highlightMode = opts.highlight !== undefined ? Boolean(opts.highlight) : Boolean(state.highlightPreview);
     const interactiveSigs = opts.interactiveSigs !== undefined ? Boolean(opts.interactiveSigs) : true;
     const sheetIdAttr = opts.sheetId ? ` id="${escapeHtml(opts.sheetId)}"` : '';
@@ -4285,9 +4491,10 @@
     }
   }
 
-  function resolveEffectiveDiagramBgImage(formObj) {
+  function resolveEffectiveDiagramBgImage(formObj, branchOpt) {
     const d = formObj || state.form;
     if (!d) return '';
+    const effBranch = normalizeBranchName(branchOpt) || getActiveBranch();
     if (d.diagramBgSource === 'upload') {
       if (d.diagramBgImage && /^data:image\//i.test(d.diagramBgImage)) return d.diagramBgImage;
       if (state.currentRecordId) {
@@ -4296,7 +4503,7 @@
       }
     }
     if (d.includeDiagramPage2) {
-      const refreshed = refreshAutoDiagramBgIfNeeded(d, getActiveBranch());
+      const refreshed = refreshAutoDiagramBgIfNeeded(d, effBranch);
       if (refreshed && /^data:image\//i.test(refreshed)) return refreshed;
     }
     if (d.diagramBgImage && /^data:image\//i.test(d.diagramBgImage)) {
@@ -4307,16 +4514,17 @@
       if (cached && /^data:image\//i.test(cached)) return cached;
     }
     if (d.includeDiagramPage2) {
-      return generateScadaOutageDiagramDataUrl(d);
+      return generateScadaOutageDiagramDataUrl(d, { branch: effBranch });
     }
     return '';
   }
 
   function buildLandscapeDiagramA4SheetHtml(formObj, options) {
-    const d = normalizeFormPayload(formObj || state.form, getActiveBranch());
     const opts = options && typeof options === 'object' ? options : {};
+    const effBranch = normalizeBranchName(opts.branch) || getActiveBranch();
+    const d = normalizeFormPayload(formObj || state.form, effBranch);
     const sheetIdAttr = opts.sheetId ? ` id="${escapeHtml(opts.sheetId)}"` : '';
-    const bgSrc = resolveEffectiveDiagramBgImage(d);
+    const bgSrc = resolveEffectiveDiagramBgImage(d, effBranch);
     const svgOverlay = buildDiagramAnnotationsSvgOverlay(d.diagramAnnotations, 1067, 636);
     const feeders = (d.feeders || []).filter((f) => Boolean(formatOutageAreaLine(f)));
     const customFooter = String(d.diagramFooterOverride || '').trim();
@@ -5939,6 +6147,12 @@
                 </select>
               </div>
             </div>
+
+            <div id="orHistorySignFilterBar" class="flex flex-wrap items-center gap-1 p-1 bg-slate-100 rounded-lg w-fit" role="group" aria-label="กรองตามสถานะการลงนาม">
+              <button type="button" data-or-hist-sigfilter="ALL" class="px-3 py-1.5 rounded-md text-xs font-bold bg-white text-slate-900 shadow-xs transition whitespace-nowrap shrink-0 tabular-nums">ทั้งหมด (0)</button>
+              <button type="button" data-or-hist-sigfilter="PENDING" class="px-3 py-1.5 rounded-md text-xs font-semibold text-slate-600 hover:text-slate-900 transition whitespace-nowrap shrink-0 tabular-nums">รอเซ็นอนุมัติ (0)</button>
+              <button type="button" data-or-hist-sigfilter="SIGNED" class="px-3 py-1.5 rounded-md text-xs font-semibold text-slate-600 hover:text-slate-900 transition whitespace-nowrap shrink-0 tabular-nums">ลงนามแล้ว (0)</button>
+            </div>
           </div>
 
           <div id="orHistoryListContainer" class="space-y-3"></div>
@@ -6601,7 +6815,7 @@
     if (!listEl) return;
     const allBranchRecords = getVisibleBranchRecords();
     const q = String(state.historyQuery || '').trim().toLowerCase();
-    const filtered = allBranchRecords.filter((rec) => {
+    const baseFiltered = allBranchRecords.filter((rec) => {
       if (state.historyYear !== 'ALL' && String(rec.beYear) !== state.historyYear) return false;
       if (!q) return true;
       const rd = rec.data || {};
@@ -6625,10 +6839,48 @@
       return hay.includes(q);
     });
 
+    let signedCount = 0;
+    let pendingCount = 0;
+    baseFiltered.forEach((rec) => {
+      if (describeRecordSignatureStatus(rec).isSigned) signedCount++;
+      else pendingCount++;
+    });
+
+    const filterMode =
+      state.historySignFilter === 'PENDING' || state.historySignFilter === 'SIGNED'
+        ? state.historySignFilter
+        : 'ALL';
+    const filterBar = doc?.getElementById?.('orHistorySignFilterBar');
+    if (filterBar) {
+      filterBar.querySelectorAll('[data-or-hist-sigfilter]').forEach((btn) => {
+        const mode = btn.getAttribute('data-or-hist-sigfilter') || 'ALL';
+        const active = mode === filterMode;
+        if (mode === 'PENDING') btn.textContent = `รอเซ็นอนุมัติ (${pendingCount})`;
+        else if (mode === 'SIGNED') btn.textContent = `ลงนามแล้ว (${signedCount})`;
+        else btn.textContent = `ทั้งหมด (${baseFiltered.length})`;
+        btn.setAttribute('aria-pressed', active ? 'true' : 'false');
+        btn.className = active
+          ? 'px-3 py-1.5 rounded-md text-xs font-bold bg-white text-slate-900 shadow-xs transition whitespace-nowrap shrink-0 tabular-nums'
+          : 'px-3 py-1.5 rounded-md text-xs font-semibold text-slate-600 hover:text-slate-900 transition whitespace-nowrap shrink-0 tabular-nums';
+      });
+    }
+
+    const filtered = baseFiltered.filter((rec) => {
+      if (filterMode === 'ALL') return true;
+      const isSigned = describeRecordSignatureStatus(rec).isSigned;
+      return filterMode === 'SIGNED' ? isSigned : !isSigned;
+    });
+
     if (!filtered.length) {
+      const emptyTitle =
+        filterMode === 'PENDING'
+          ? 'ไม่มีใบวิทยุขอดับไฟฟ้าที่รอเซ็นอนุมัติ'
+          : filterMode === 'SIGNED'
+            ? 'ยังไม่มีใบวิทยุขอดับไฟฟ้าที่ลงนามแล้วตามเงื่อนไขที่เลือก'
+            : 'ยังไม่มีรายการวิทยุขอดับไฟฟ้าที่ตรงกับเงื่อนไข';
       listEl.innerHTML = `
         <div class="bg-white rounded-xl border border-dashed border-slate-300 p-10 text-center space-y-2">
-          <div class="text-sm font-bold text-slate-700">ยังไม่มีรายการวิทยุขอดับไฟฟ้าที่ตรงกับเงื่อนไข</div>
+          <div class="text-sm font-bold text-slate-700">${emptyTitle}</div>
           <p class="text-xs text-slate-500">กดปุ่ม "กรอกข้อมูล &amp; ดูเอกสาร" แล้วกด "บันทึกข้อมูล" เพื่อให้ทุกคนใน ${escapeHtml(getActiveBranch())} เรียกดูหรือแก้ไขภายหลังได้</p>
         </div>
       `;
@@ -6650,18 +6902,23 @@
           })
           .join('<span class="text-slate-300 mx-1.5">·</span>');
 
-        const hasElectronicSig = Boolean(rd.managerSig || rd.footerMiniSig);
+        const sigInfo = describeRecordSignatureStatus(rec);
+        const sigStatusMetaHtml = sigInfo.isSigned
+          ? `<span class="font-bold text-emerald-700 tabular-nums">✍️ ${escapeHtml(sigInfo.statusLabel)}${sigInfo.signedTimeText ? ` · ${escapeHtml(sigInfo.signedTimeText)}` : ''}</span>`
+          : `<span class="font-semibold text-amber-700">⏳ รอเซ็นอนุมัติ</span>`;
+
         return `
           <article class="bg-white rounded-xl border border-slate-200 shadow-xs hover:border-purple-300 transition p-4 flex flex-col md:flex-row md:items-center justify-between gap-3">
             <div class="space-y-1 min-w-0 flex-1">
-              <div class="flex flex-wrap items-center gap-1.5 text-xs text-slate-500">
+              <div class="flex flex-wrap items-center gap-1.5 text-xs text-slate-500 tabular-nums">
                 <span class="font-bold text-[#742882]">${escapeHtml(rec.ownerGroup)}</span>
                 <span aria-hidden="true">·</span>
                 <span>ปี พ.ศ. ${escapeHtml(rec.beYear)}</span>
                 <span aria-hidden="true">·</span>
                 <span>แก้ไขล่าสุด ${escapeHtml(savedDateDisp)}</span>
                 ${rec.updatedBy ? `<span aria-hidden="true">·</span><span>โดย ${escapeHtml(rec.updatedBy)}</span>` : ''}
-                ${hasElectronicSig ? `<span class="px-2 py-0.5 rounded-md bg-emerald-100 text-emerald-800 font-bold text-[11px]">✍️ ลงนามอิเล็กทรอนิกส์แล้ว</span>` : ''}
+                <span aria-hidden="true">·</span>
+                ${sigStatusMetaHtml}
               </div>
               <h3 class="text-sm sm:text-base font-bold text-slate-900 break-words">
                 สถานีไฟฟ้า ${escapeHtml(rd.substation || '-')} — ${escapeHtml(rd.outageDateText || rd.docDateText || '-')} (${escapeHtml(rd.timeStart || '-')}-${escapeHtml(rd.timeEnd || '-')} น.)
@@ -6671,15 +6928,22 @@
             </div>
 
             <div class="flex flex-wrap items-center gap-1.5 shrink-0">
-              <button type="button" data-or-hist-edit="${escapeHtml(rec.id)}" class="px-3 py-1.5 rounded-lg bg-[#742882] hover:bg-[#5e1f6a] text-white text-xs font-bold shadow-xs transition">
+              ${
+                !readOnly
+                  ? `<button type="button" data-or-hist-share="${escapeHtml(rec.id)}" class="px-2.5 py-1.5 rounded-lg bg-[#06C755]/10 hover:bg-[#06C755]/20 text-emerald-800 border border-emerald-300 text-xs font-bold transition whitespace-nowrap shrink-0">
+                       💬 ส่งลิงก์เซ็น
+                     </button>`
+                  : ''
+              }
+              <button type="button" data-or-hist-edit="${escapeHtml(rec.id)}" class="px-3 py-1.5 rounded-lg bg-[#742882] hover:bg-[#5e1f6a] text-white text-xs font-bold shadow-xs transition whitespace-nowrap shrink-0">
                 ✏️ ดึงมาแก้ไข / พิมพ์
               </button>
-              <button type="button" data-or-hist-copy="${escapeHtml(rec.id)}" class="px-2.5 py-1.5 rounded-lg bg-slate-100 hover:bg-slate-200 text-slate-700 border border-slate-300 text-xs font-semibold transition">
+              <button type="button" data-or-hist-copy="${escapeHtml(rec.id)}" class="px-2.5 py-1.5 rounded-lg bg-slate-100 hover:bg-slate-200 text-slate-700 border border-slate-300 text-xs font-semibold transition whitespace-nowrap shrink-0">
                 คัดลอกเป็นใบใหม่
               </button>
               ${
                 !readOnly
-                  ? `<button type="button" data-or-hist-del="${escapeHtml(rec.id)}" class="px-2.5 py-1.5 rounded-lg bg-rose-50 hover:bg-rose-100 text-rose-700 border border-rose-200 text-xs font-semibold transition">ลบ</button>`
+                  ? `<button type="button" data-or-hist-del="${escapeHtml(rec.id)}" class="px-2.5 py-1.5 rounded-lg bg-rose-50 hover:bg-rose-100 text-rose-700 border border-rose-200 text-xs font-semibold transition whitespace-nowrap shrink-0">ลบ</button>`
                   : ''
               }
             </div>
@@ -6799,6 +7063,7 @@
       all.unshift(savedRec);
     }
     writeAllSavedRecordsRaw(all);
+    markRecordSignatureNotifiedLocally(recId, cleanForm);
     state._explicitClearedMgrSigForId = '';
     state._explicitClearedFootSigForId = '';
     state.form = JSON.parse(JSON.stringify(cleanForm));
@@ -8218,6 +8483,43 @@
     return false;
   }
 
+  function openLineShareSignModalForRecord(recId) {
+    if (isViewerReadOnly()) {
+      showToast('🔒 บัญชีผู้ชมไม่สามารถสร้างลิงก์ขออนุมัติลายเซ็นได้');
+      return;
+    }
+    const cleanId = String(recId || '').trim();
+    const all = readAllSavedRecordsRaw();
+    const idx = all.findIndex((r) => r && !r._deleted && r.id === cleanId);
+    if (idx < 0) {
+      showToast('⚠️ ไม่พบเอกสารที่ต้องการสร้างลิงก์');
+      return;
+    }
+    const target = all[idx];
+    let mutated = false;
+    if (!target.data) target.data = {};
+    if (!target.data.signToken) {
+      target.data.signToken = generateRandomSignToken();
+      mutated = true;
+    }
+    if (!/^[A-Za-z0-9]{8,16}$/.test(String(target.data.signShortCode || ''))) {
+      target.data.signShortCode = generateRandomSignShortCode();
+      mutated = true;
+    }
+    if (mutated) {
+      target.updatedAtMs = Date.now();
+      target.updatedAt = new Date(target.updatedAtMs).toISOString();
+      all[idx] = target;
+      writeAllSavedRecordsRaw(all);
+    }
+    state.__activeShareRecord = target;
+    const modal = root.document?.getElementById?.('orLineShareSignModal');
+    if (!modal) return;
+    refreshLineShareModalLinks(target);
+    modal.classList.remove('hidden');
+    syncActiveShareRecordToCloud().catch(() => {});
+  }
+
   function openLineShareSignModal() {
     if (isViewerReadOnly()) {
       showToast('🔒 บัญชีผู้ชมไม่สามารถสร้างลิงก์ขออนุมัติลายเซ็นได้');
@@ -9043,6 +9345,17 @@
         executeIsolatedDirectPrint(btn.getAttribute('data-or-pdf-print'));
         return;
       }
+      if (btn.hasAttribute('data-or-hist-sigfilter')) {
+        const nextMode = btn.getAttribute('data-or-hist-sigfilter') || 'ALL';
+        state.historySignFilter =
+          nextMode === 'PENDING' || nextMode === 'SIGNED' ? nextMode : 'ALL';
+        renderHistoryList();
+        return;
+      }
+      if (btn.hasAttribute('data-or-hist-share')) {
+        openLineShareSignModalForRecord(btn.getAttribute('data-or-hist-share'));
+        return;
+      }
       if (btn.hasAttribute('data-or-hist-edit')) {
         loadRecordIntoEditor(btn.getAttribute('data-or-hist-edit'), false);
         return;
@@ -9143,6 +9456,8 @@
     const doc = root.document;
     if (!doc?.body) return false;
     injectOutageRadioStyles();
+    ensureLogoDataUrlReady().catch(() => {});
+    ensureLocalSarabunFontsReadyOr().catch(() => {});
     state.remoteSignCtx = ctxObj;
 
     let ov = doc.getElementById('orRemoteLineSignOverlay');
@@ -9151,25 +9466,56 @@
     const d = ctxObj.form;
     const slotDefault = ctxObj.slot === 'footer' ? 'footer' : 'manager';
     const allowSlotSwitch = ctxObj.slot === 'both';
+    const hasDiagramPage2 = Boolean(d?.includeDiagramPage2);
+    const previewToggleClosedText = hasDiagramPage2
+      ? '👁️ ดูตัวอย่างใบ ร.29 & ผังไฟดับ (2 หน้า)'
+      : '👁️ ดูตัวอย่างใบ ร.29 เต็มแผ่น';
 
     ov = doc.createElement('div');
     ov.id = 'orRemoteLineSignOverlay';
     ov.className = 'fixed inset-0 bg-slate-950/80 backdrop-blur-xs flex items-center justify-center p-3 overflow-y-auto';
     ov.innerHTML = `
-      <div role="dialog" aria-modal="true" aria-labelledby="orRemoteSignTitle" class="bg-white rounded-2xl max-w-xl w-full shadow-2xl border border-slate-200 overflow-hidden my-auto">
-        <div class="bg-[#742882] text-white px-5 py-3.5 flex items-center justify-between">
-          <div>
-            <h2 id="orRemoteSignTitle" class="font-bold text-sm sm:text-base">✍️ ลงลายเซ็นอิเล็กทรอนิกส์ — วิทยุขอดับไฟฟ้า (จฟ.7 - ร.29)</h2>
-            <p class="text-[11px] text-purple-200">${escapeHtml(ctxObj.branch)} · สถานีไฟฟ้า ${escapeHtml(d.substation || '-')}</p>
+      <div id="orRemoteSignDialogCard" role="dialog" aria-modal="true" aria-labelledby="orRemoteSignTitle" class="bg-white rounded-2xl max-w-xl w-full shadow-2xl border border-slate-200 overflow-hidden my-auto transition-all">
+        <div class="bg-[#742882] text-white px-5 py-3.5 flex items-center justify-between gap-3">
+          <div class="min-w-0">
+            <h2 id="orRemoteSignTitle" class="font-bold text-sm sm:text-base truncate">✍️ ลงลายเซ็นอิเล็กทรอนิกส์ — วิทยุขอดับไฟฟ้า (จฟ.7 - ร.29)</h2>
+            <p class="text-[11px] text-purple-200 truncate">${escapeHtml(ctxObj.branch)} · สถานีไฟฟ้า ${escapeHtml(d.substation || '-')}</p>
           </div>
-          <button type="button" id="orCloseRemoteSignBtn" aria-label="ปิดหน้าลงลายเซ็น" class="text-white/80 hover:text-white text-xl font-bold leading-none">&times;</button>
+          <button type="button" id="orCloseRemoteSignBtn" aria-label="ปิดหน้าลงลายเซ็น" class="text-white/80 hover:text-white text-xl font-bold leading-none shrink-0">&times;</button>
         </div>
 
         <div class="p-4 space-y-3 text-xs">
-          <div class="p-3 rounded-xl bg-slate-50 border border-slate-200 space-y-1">
-            <div class="font-bold text-slate-900 text-sm">สฟฟ.${escapeHtml(d.substation || '-')} — ${escapeHtml(d.outageDateText || d.docDateText || '-')} (${escapeHtml(d.timeStart || '-')}-${escapeHtml(d.timeEnd || '-')} น.)</div>
+          <div class="p-3 rounded-xl bg-slate-50 border border-slate-200 space-y-1.5">
+            <div class="flex flex-wrap items-start justify-between gap-2">
+              <div class="font-bold text-slate-900 text-sm">สฟฟ.${escapeHtml(d.substation || '-')} — ${escapeHtml(d.outageDateText || d.docDateText || '-')} (${escapeHtml(d.timeStart || '-')}-${escapeHtml(d.timeEnd || '-')} น.)</div>
+              <button type="button" id="orRemoteTogglePreviewBtn" aria-expanded="false" aria-controls="orRemoteDocPreviewWrap" class="px-3 py-1.5 rounded-lg bg-purple-50 hover:bg-purple-100 text-[#742882] border border-purple-200 font-bold text-xs transition whitespace-nowrap shrink-0">${previewToggleClosedText}</button>
+            </div>
             <div class="text-slate-700">${escapeHtml(d.workDesc || '-')}</div>
             <div class="text-sky-800 font-semibold">${(d.feeders || []).map((f) => escapeHtml(formatOutageAreaLine(f))).filter(Boolean).join('<br>') || '-'}</div>
+          </div>
+
+          <div id="orRemoteDocPreviewWrap" class="hidden rounded-xl border border-slate-300 bg-slate-100 overflow-hidden">
+            <div class="px-3 py-2 bg-white border-b border-slate-200 flex flex-wrap items-center justify-between gap-2">
+              <div class="flex items-center gap-1 p-0.5 bg-slate-100 rounded-lg" role="tablist" aria-label="เลือกหน้าตัวอย่างเอกสาร">
+                <button type="button" data-or-rem-prev-page="page1" role="tab" aria-selected="true" class="px-2.5 py-1 rounded-md text-[11px] font-bold bg-white text-slate-900 shadow-xs transition whitespace-nowrap shrink-0">แผ่นที่ 1: ใบวิทยุ ร.29</button>
+                ${
+                  hasDiagramPage2
+                    ? `<button type="button" data-or-rem-prev-page="page2" role="tab" aria-selected="false" class="px-2.5 py-1 rounded-md text-[11px] font-semibold text-slate-600 hover:text-slate-900 transition whitespace-nowrap shrink-0">แผ่นที่ 2: ผังสังเขปไฟดับ</button>
+                       <button type="button" data-or-rem-prev-page="both" role="tab" aria-selected="false" class="px-2.5 py-1 rounded-md text-[11px] font-semibold text-slate-600 hover:text-slate-900 transition whitespace-nowrap shrink-0">แสดงทั้ง 2 หน้า</button>`
+                    : ''
+                }
+              </div>
+              <div class="flex items-center gap-1">
+                <button type="button" id="orRemoteZoomOutBtn" aria-label="ย่อตัวอย่างเอกสาร" class="px-2 py-1 rounded-md bg-slate-100 hover:bg-slate-200 text-slate-700 font-bold text-[11px] whitespace-nowrap shrink-0">ย่อ -</button>
+                <button type="button" id="orRemoteZoomFitBtn" class="px-2 py-1 rounded-md bg-slate-100 hover:bg-slate-200 text-slate-700 font-semibold text-[11px] tabular-nums whitespace-nowrap shrink-0">พอดีจอ</button>
+                <button type="button" id="orRemoteZoomInBtn" aria-label="ขยายตัวอย่างเอกสาร" class="px-2 py-1 rounded-md bg-slate-100 hover:bg-slate-200 text-slate-700 font-bold text-[11px] whitespace-nowrap shrink-0">ขยาย +</button>
+              </div>
+            </div>
+            <div id="orRemoteDocPreviewViewport" class="p-2.5 max-h-[54vh] overflow-auto flex justify-center bg-slate-200/80">
+              <div id="orRemoteDocScaleBox" style="position:relative;overflow:hidden;">
+                <div id="orRemoteDocPreviewMount" style="transform-origin:top left;"></div>
+              </div>
+            </div>
           </div>
 
           <div class="${allowSlotSwitch ? '' : 'hidden'}">
@@ -9185,10 +9531,10 @@
           </div>
 
           <div class="flex flex-wrap items-center justify-between gap-2">
-            <button type="button" id="orRemoteClearSigBtn" class="px-3 py-1.5 rounded-lg bg-rose-50 hover:bg-rose-100 text-rose-700 border border-rose-200 font-bold">ล้างแผ่นเซ็น</button>
+            <button type="button" id="orRemoteClearSigBtn" class="px-3 py-1.5 rounded-lg bg-rose-50 hover:bg-rose-100 text-rose-700 border border-rose-200 font-bold whitespace-nowrap shrink-0">ล้างแผ่นเซ็น</button>
             <div class="flex flex-wrap items-center gap-2">
-              <button type="button" id="orRemoteDownloadPdfBtn" class="px-3 py-2 rounded-lg bg-slate-800 hover:bg-slate-900 text-white font-bold">⬇️ ดู/บันทึก PDF</button>
-              <button type="button" id="orRemoteSubmitSigBtn" class="px-4 py-2 rounded-lg bg-[#06C755] hover:bg-[#05b04b] text-white font-bold shadow-sm">✅ ยืนยันส่งลายเซ็นเข้าระบบ</button>
+              <button type="button" id="orRemoteDownloadPdfBtn" class="px-3 py-2 rounded-lg bg-slate-800 hover:bg-slate-900 text-white font-bold whitespace-nowrap shrink-0">⬇️ ดู/บันทึก PDF</button>
+              <button type="button" id="orRemoteSubmitSigBtn" class="px-4 py-2 rounded-lg bg-[#06C755] hover:bg-[#05b04b] text-white font-bold shadow-sm whitespace-nowrap shrink-0">✅ ยืนยันส่งลายเซ็นเข้าระบบ</button>
             </div>
           </div>
           <div id="orRemoteSignStatusMsg" role="status" class="hidden p-2.5 rounded-xl text-center font-bold leading-relaxed"></div>
@@ -9197,18 +9543,142 @@
     `;
     doc.body.appendChild(ov);
 
+    const dialogCard = ov.querySelector('#orRemoteSignDialogCard');
+    const previewWrap = ov.querySelector('#orRemoteDocPreviewWrap');
+    const previewViewport = ov.querySelector('#orRemoteDocPreviewViewport');
+    const previewScaleBox = ov.querySelector('#orRemoteDocScaleBox');
+    const previewMount = ov.querySelector('#orRemoteDocPreviewMount');
+    const togglePrevBtn = ov.querySelector('#orRemoteTogglePreviewBtn');
+    const zoomFitBtn = ov.querySelector('#orRemoteZoomFitBtn');
     const rCanvas = ov.querySelector('#orRemoteSigCanvas');
     const submitBtn = ov.querySelector('#orRemoteSubmitSigBtn');
     const statusEl = ov.querySelector('#orRemoteSignStatusMsg');
     let rDrawing = false;
     let rHasInk = false;
     let rSubmitting = false;
+    let rPreviewOpen = false;
+    let rPreviewPage = 'page1'; // 'page1' | 'page2' | 'both'
+    let rPreviewZoomMode = 'fit'; // 'fit' | 'manual'
+    let rPreviewManualZoom = 1;
+
+    const buildDraftPreviewFormCopy = () => {
+      const draftCopy = Object.assign({}, d);
+      if (rHasInk) {
+        const chosenSlot = ov.querySelector('#orRemoteSlotSelect')?.value || slotDefault;
+        const livePng = exportTrimmedSignaturePngDataUrl(
+          rCanvas,
+          chosenSlot === 'footer' ? 220 : 340,
+          chosenSlot === 'footer' ? 76 : 115
+        );
+        if (livePng) {
+          if (chosenSlot === 'footer') draftCopy.footerMiniSig = livePng;
+          else draftCopy.managerSig = livePng;
+        }
+      }
+      return draftCopy;
+    };
+
+    const updateRemotePreviewScale = () => {
+      if (!rPreviewOpen || !previewViewport || !previewScaleBox || !previewMount) return;
+      const showPage1 = rPreviewPage === 'page1' || rPreviewPage === 'both' || !hasDiagramPage2;
+      const showPage2 = hasDiagramPage2 && (rPreviewPage === 'page2' || rPreviewPage === 'both');
+      const docW = showPage2 ? 1123 : 794;
+      const p1El = previewMount.querySelector('#or-remote-a4-p1');
+      const p1H = showPage1 ? Math.max(1123, p1El?.offsetHeight || 1123) : 0;
+      const p2H = showPage2 ? 794 : 0;
+      const docH = showPage1 && showPage2 ? p1H + 18 + p2H : (showPage2 ? p2H : p1H);
+      const availW = Math.max(250, (previewViewport.clientWidth || 340) - 20);
+      let scale = 1;
+      if (rPreviewZoomMode === 'fit') {
+        scale = availW < docW ? availW / docW : 1;
+        rPreviewManualZoom = scale;
+      } else {
+        scale = Math.max(0.24, Math.min(1.5, Number(rPreviewManualZoom) || 1));
+      }
+      previewMount.style.width = `${docW}px`;
+      previewMount.style.transform = `scale(${scale})`;
+      previewScaleBox.style.width = `${Math.max(1, Math.round(docW * scale))}px`;
+      previewScaleBox.style.height = `${Math.max(1, Math.round(docH * scale))}px`;
+      if (zoomFitBtn) {
+        zoomFitBtn.textContent = rPreviewZoomMode === 'fit' ? `พอดีจอ (${Math.round(scale * 100)}%)` : `พอดีจอ`;
+      }
+    };
+
+    const renderRemoteDocPreview = () => {
+      if (!rPreviewOpen || !previewMount) return;
+      const previewForm = buildDraftPreviewFormCopy();
+      const showPage1 = rPreviewPage === 'page1' || rPreviewPage === 'both' || !hasDiagramPage2;
+      const showPage2 = hasDiagramPage2 && (rPreviewPage === 'page2' || rPreviewPage === 'both');
+      const html1 = showPage1
+        ? buildOfficialA4SheetHtml(previewForm, {
+            branch: ctxObj.branch,
+            highlight: true,
+            interactiveSigs: false,
+            sheetId: 'or-remote-a4-p1'
+          })
+        : '';
+      const html2 = showPage2
+        ? `<div style="${showPage1 ? 'margin-top:18px;' : ''}">` +
+            buildLandscapeDiagramA4SheetHtml(previewForm, {
+              branch: ctxObj.branch,
+              sheetId: 'or-remote-a4-p2'
+            }) +
+          `</div>`
+        : '';
+      previewMount.innerHTML = html1 + html2;
+      ov.querySelectorAll('[data-or-rem-prev-page]').forEach((tabBtn) => {
+        const active = tabBtn.getAttribute('data-or-rem-prev-page') === rPreviewPage;
+        tabBtn.setAttribute('aria-selected', active ? 'true' : 'false');
+        tabBtn.className = active
+          ? 'px-2.5 py-1 rounded-md text-[11px] font-bold bg-white text-slate-900 shadow-xs transition whitespace-nowrap shrink-0'
+          : 'px-2.5 py-1 rounded-md text-[11px] font-semibold text-slate-600 hover:text-slate-900 transition whitespace-nowrap shrink-0';
+      });
+      updateRemotePreviewScale();
+    };
+
+    togglePrevBtn?.addEventListener('click', () => {
+      rPreviewOpen = !rPreviewOpen;
+      togglePrevBtn.setAttribute('aria-expanded', rPreviewOpen ? 'true' : 'false');
+      togglePrevBtn.textContent = rPreviewOpen ? '🔼 ซ่อนตัวอย่างเอกสาร' : previewToggleClosedText;
+      previewWrap?.classList.toggle('hidden', !rPreviewOpen);
+      if (dialogCard) {
+        dialogCard.classList.toggle('max-w-xl', !rPreviewOpen);
+        dialogCard.classList.toggle('max-w-3xl', rPreviewOpen);
+      }
+      if (rPreviewOpen) {
+        rPreviewZoomMode = 'fit';
+        renderRemoteDocPreview();
+        safeSetTimeout(updateRemotePreviewScale, 40);
+      }
+    });
+
+    ov.querySelectorAll('[data-or-rem-prev-page]').forEach((tabBtn) => {
+      tabBtn.addEventListener('click', () => {
+        rPreviewPage = tabBtn.getAttribute('data-or-rem-prev-page') || 'page1';
+        rPreviewZoomMode = 'fit';
+        renderRemoteDocPreview();
+      });
+    });
+    ov.querySelector('#orRemoteZoomInBtn')?.addEventListener('click', () => {
+      rPreviewZoomMode = 'manual';
+      rPreviewManualZoom = Math.min(1.5, (Number(rPreviewManualZoom) || 0.5) + 0.16);
+      updateRemotePreviewScale();
+    });
+    ov.querySelector('#orRemoteZoomOutBtn')?.addEventListener('click', () => {
+      rPreviewZoomMode = 'manual';
+      rPreviewManualZoom = Math.max(0.24, (Number(rPreviewManualZoom) || 0.5) - 0.16);
+      updateRemotePreviewScale();
+    });
+    zoomFitBtn?.addEventListener('click', () => {
+      rPreviewZoomMode = 'fit';
+      updateRemotePreviewScale();
+    });
 
     const resetSubmitButtonLabel = () => {
       if (!submitBtn || rSubmitting) return;
       submitBtn.disabled = false;
       submitBtn.textContent = '✅ ยืนยันส่งลายเซ็นเข้าระบบ';
-      submitBtn.className = 'px-4 py-2 rounded-lg bg-[#06C755] hover:bg-[#05b04b] text-white font-bold shadow-sm';
+      submitBtn.className = 'px-4 py-2 rounded-lg bg-[#06C755] hover:bg-[#05b04b] text-white font-bold shadow-sm whitespace-nowrap shrink-0';
     };
 
     const getPt = (ev) => {
@@ -9240,10 +9710,18 @@
       rCanvas.getContext('2d').lineTo(x, y);
       rCanvas.getContext('2d').stroke();
     };
-    const endR = () => { rDrawing = false; };
+    const endR = () => {
+      if (!rDrawing) return;
+      rDrawing = false;
+      if (rPreviewOpen) renderRemoteDocPreview();
+    };
     rCanvas?.addEventListener('mousedown', startR);
     rCanvas?.addEventListener('mousemove', moveR);
+    const onRemoteWinResize = () => {
+      if (rPreviewOpen) updateRemotePreviewScale();
+    };
     root.addEventListener?.('mouseup', endR);
+    root.addEventListener?.('resize', onRemoteWinResize);
     rCanvas?.addEventListener('touchstart', startR, { passive: false });
     rCanvas?.addEventListener('touchmove', moveR, { passive: false });
     rCanvas?.addEventListener('touchend', endR);
@@ -9253,11 +9731,15 @@
       rHasInk = false;
       resetSubmitButtonLabel();
       if (statusEl) statusEl.className = 'hidden';
+      if (rPreviewOpen) renderRemoteDocPreview();
     });
     ov.querySelector('#orRemoteSlotSelect')?.addEventListener('change', () => {
       resetSubmitButtonLabel();
+      if (rPreviewOpen) renderRemoteDocPreview();
     });
     ov.querySelector('#orCloseRemoteSignBtn')?.addEventListener('click', () => {
+      root.removeEventListener?.('mouseup', endR);
+      root.removeEventListener?.('resize', onRemoteWinResize);
       state.remoteSignCtx = null;
       ov.remove();
       clearSignQueryParamsFromAddressBar();
@@ -9325,6 +9807,7 @@
         all[hitIdx].updatedAt = new Date(signNowMs).toISOString();
         all[hitIdx].updatedAtMs = signNowMs;
         writeAllSavedRecordsRaw(all);
+        markRecordSignatureNotifiedLocally(all[hitIdx].id, all[hitIdx].data);
       }
 
       rSubmitting = true;
@@ -9355,6 +9838,7 @@
       if (out && out.json && out.json.ok) {
         if (out.json.record) {
           const normCloudRec = normalizeSavedOutageRecord(out.json.record, ctxObj.branch);
+          markRecordSignatureNotifiedLocally(normCloudRec.id, normCloudRec.data);
           upsertFetchedRecordIntoLocalStore(normCloudRec);
           ctxObj.recordId = normCloudRec.id || ctxObj.recordId;
           ctxObj.signToken = normCloudRec.data?.signToken || ctxObj.signToken;
@@ -9568,6 +10052,7 @@
         if (keys.includes('elec_app_logged_in')) {
           if (enforceLoginOverlaySafety()) return;
           handleIncomingSignUrlIfPresent().catch(() => {});
+          handleIncomingOpenHistoryUrlIfPresent().catch(() => {});
         }
         if (keys.includes(TECH_LOC_MAP_KEY) || keys.includes(RECORDS_STORAGE_KEY)) {
           ingestOutageRadioFromTechLocMap();
@@ -9744,6 +10229,44 @@
     return openWorkspace({ pmPlan: resolvedPlan, tab: 'form' });
   }
 
+  async function handleIncomingOpenHistoryUrlIfPresent(searchStrOpt) {
+    if (isTechHostPage() || isHostLoginBlocking()) return false;
+    const rawSearch = typeof searchStrOpt === 'string' ? searchStrOpt : String(root.location?.search || '');
+    if (!rawSearch || !rawSearch.includes('openOrHist=')) return false;
+    let targetVal = '';
+    try {
+      const UrlParamsCtor = root.URLSearchParams || (typeof URLSearchParams === 'function' ? URLSearchParams : null);
+      if (UrlParamsCtor) {
+        const q = new UrlParamsCtor(rawSearch.startsWith('?') ? rawSearch : `?${rawSearch}`);
+        targetVal = String(q.get('openOrHist') || '').trim();
+      }
+    } catch (_e) {
+      targetVal = '';
+    }
+    if (!targetVal) return false;
+
+    if (typeof searchStrOpt !== 'string' && root.location && root.history?.replaceState) {
+      try {
+        const UrlCtor = root.URL || (typeof URL === 'function' ? URL : null);
+        if (UrlCtor) {
+          const u = new UrlCtor(root.location.href);
+          u.searchParams.delete('openOrHist');
+          root.history.replaceState({}, '', u.pathname + (u.search ? u.search : '') + (u.hash || ''));
+        }
+      } catch (_e) {}
+    }
+
+    await pullLatestOutageRadioFromCloud(true).catch(() => {});
+    openWorkspace({ tab: 'history' });
+    if (targetVal !== '1') {
+      const found = getVisibleBranchRecords().find((r) => r && r.id === targetVal);
+      if (found) {
+        loadRecordIntoEditor(found.id, false);
+      }
+    }
+    return true;
+  }
+
   // Boot initialization when lazy-loaded
   if (!isTechHostPage()) {
     ingestOutageRadioFromTechLocMap();
@@ -9754,6 +10277,11 @@
       safeSetTimeout(() => {
         handleIncomingSignUrlIfPresent().catch(() => {});
       }, 60);
+    }
+    if (initSearch.includes('openOrHist=')) {
+      safeSetTimeout(() => {
+        handleIncomingOpenHistoryUrlIfPresent().catch(() => {});
+      }, 80);
     }
   }
 
@@ -9786,9 +10314,11 @@
     buildOutageRadioSignShareUrl,
     parseOutageRadioSignQueryParams,
     verifyCloudOutageRadioShortCode,
+    describeRecordSignatureStatus,
     extractGasDeploymentIdFromUrl,
     buildValidatedGasUrlFromDeploymentId,
     handleIncomingSignUrlIfPresent,
+    handleIncomingOpenHistoryUrlIfPresent,
     pullLatestOutageRadioFromCloud,
     pushBranchOutageRadioShardToCloud,
     captureOrGenerateScadaDiagramIntoPage2,

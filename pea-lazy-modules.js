@@ -2198,6 +2198,11 @@ ensureIncidentReportLoaded(false);
 if(isIndexMainPage && !isDamageConsentLoaded &&(document.getElementById('tab6')?.classList.contains('active')|| rawGet('last_active_tab')=== 'tab6')){
 ensureDamageConsentLoaded(false);
 }
+if(isIndexMainPage && !isTechMainPage && !isOutageRadioLoaded && rawGet('elec_outage_radio_records_v1')){
+runWhenUserQuietIdle(()=>{
+if(isLoggedIn()&& !isOutageRadioLoaded)ensureOutageRadioLoaded(false);
+},900,1800);
+}
 if(isTechMainPage && !isTechScadaCoreLoaded){
 let wantsMapNow = false;
 try{
@@ -2263,7 +2268,7 @@ function hasOutageRadioSignUrlParam(){
 if(!isIndexMainPage || isTechMainPage)return false;
 try{
 const q = new URLSearchParams(window.location.search || '');
-if(String(q.get('r29')|| q.get('or_sign')|| '').trim())return true;
+if(String(q.get('r29')|| q.get('or_sign')|| q.get('openOrHist')|| '').trim())return true;
 }catch(e){}
 return false;
 }
@@ -2275,6 +2280,9 @@ if(hasOutageRadioSignUrlParam()){
 ensureOutageRadioLoaded(false).then(()=>{
 if(typeof window.PeaOutageRadio?.handleIncomingSignUrlIfPresent === 'function'){
 window.PeaOutageRadio.handleIncomingSignUrlIfPresent();
+}
+if(typeof window.PeaOutageRadio?.handleIncomingOpenHistoryUrlIfPresent === 'function'){
+window.PeaOutageRadio.handleIncomingOpenHistoryUrlIfPresent();
 }
 });
 }
