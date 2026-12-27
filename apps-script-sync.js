@@ -47,7 +47,8 @@ const REQUIRED_CODE_ACTIONS =[
 'listTxLoads','saveTxLoad','deleteTxLoad','uploadTxPdf','deleteTxPdf',
 'uploadJobPhoto','deleteJobPhoto','getJobPhotoBase64',
 'getOutageRadioForSign','submitOutageRadioSignature',
-'listDriveBackups','runDriveBackupNow','setupWeeklyBackup'
+'listDriveBackups','runDriveBackupNow','setupWeeklyBackup',
+'saveGroupCallTurnConfig','getGroupCallTurnIceServers','reportGroupCallTurnUsage'
 ];
 const REQUIRED_PUSH_ACTIONS =[
 'pmPushRegister','pmPushUnregister','pmPushSyncSchedule','pmPushTest',

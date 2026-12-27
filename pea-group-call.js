@@ -8,14 +8,19 @@ const SIG_MAX_SKEW_MS = 300000;
 const AUD_MAX_SKEW_MS = 18000;
 const REPLAY_WINDOW_SIZE = 64;
 const AUDIO_RELAY_SAMPLE_RATE = 12000;
-const AUDIO_RELAY_FRAME_SAMPLES = 720;
+const AUDIO_RELAY_FRAME_SAMPLES = 1440;
+const AUDIO_RELAY_PREROLL_SAMPLES = 720;
+const AUDIO_RELAY_VAD_HANGOVER_MS = 680;
 const AUDIO_WORKLET_CHUNK_SAMPLES = 512;
 const SCRIPT_PROCESSOR_FALLBACK_SAMPLES = 1024;
-const RELAY_MIN_LEAD_SEC = 0.015;
-const RELAY_INITIAL_JITTER_SEC = 0.060;
-const RELAY_MAX_QUEUE_SEC = 0.360;
-const WEBRTC_PLAYOUT_DELAY_HINT_SEC = 0.025;
-const OPUS_TARGET_PTIME_MS = 10;
+const RELAY_MIN_LEAD_SEC = 0.035;
+const RELAY_INITIAL_JITTER_SEC = 0.140;
+const RELAY_SOFT_CATCHUP_SEC = 0.420;
+const RELAY_MAX_QUEUE_SEC = 0.720;
+const WEBRTC_PLAYOUT_DELAY_HINT_SEC = 0;
+const OPUS_TARGET_PTIME_MS = 20;
+const ICE_RESTART_DELAY_MS = 1600;
+const DEFAULT_IDLE_CALL_TIMEOUT_MIN = 15;
 const SILENT_UNLOCK_WAV_URI = 'data:audio/wav;base64,UklGRigAAABXQVZFZm10IBIAAAABAAEARKwAAIhYAQACABAAAABkYXRhAgAAAAEA';
 const utf8Encoder = new TextEncoder();
 const utf8Decoder = new TextDecoder();
@@ -361,35 +366,108 @@ const prev = Number(prevHeadSec)|| 0;
 const dur = Math.max(0,Number(frameDurationSec)|| 0);
 const underrun = prev < now + RELAY_MIN_LEAD_SEC;
 const overflow = prev > now + RELAY_MAX_QUEUE_SEC;
+const softCatchup = !underrun && !overflow &&(prev > now + RELAY_SOFT_CATCHUP_SEC);
+const playbackRate = softCatchup?1.06:1.0;
+const effectiveDur = dur / playbackRate;
 const startAt =(underrun || overflow)?(now + RELAY_INITIAL_JITTER_SEC):prev;
 return{
 startAt,
-nextHead:startAt + dur,
+nextHead:startAt + effectiveDur,
+playbackRate,
 underrun,
+softCatchup,
 trimmed:overflow
 };
+}
+function sanitizeTurnIceServers(rawServers){
+if(!Array.isArray(rawServers))return[];
+const out =[];
+for(let i = 0;i < rawServers.length;i++){
+const entry = rawServers[i];
+if(!entry || typeof entry !== 'object')continue;
+const rawUrls = Array.isArray(entry.urls)
+?entry.urls
+:String(entry.urls || entry.url || '').split(/[\s,;]+/);
+const seenUrl = new Set();
+const cleanUrls =[];
+for(let j = 0;j < rawUrls.length;j++){
+const u = String(rawUrls[j]|| '').trim();
+if(!u || u.length > 220)continue;
+if(!/^(?:stuns?|turns?):[A-Za-z0-9._-]+(?::\d{1,5})?(?:\?transport=(?:udp|tcp))?$/i.test(u))continue;
+if(/:53(?:\?|$)/i.test(u))continue;
+const lk = u.toLowerCase();
+if(!seenUrl.has(lk)){
+seenUrl.add(lk);
+cleanUrls.push(u);
+}
+}
+if(!cleanUrls.length)continue;
+const normalized ={urls:cleanUrls.length === 1?cleanUrls[0]:cleanUrls};
+if(entry.username !== undefined && entry.username !== null && String(entry.username).trim()){
+normalized.username = String(entry.username).trim();
+}
+if(entry.credential !== undefined && entry.credential !== null && String(entry.credential).trim()){
+normalized.credential = String(entry.credential).trim();
+}
+out.push(normalized);
+}
+return out;
+}
+function computeTurnEgressBytesForCandidatePair(localCandType,remoteCandType,bytesSent,bytesReceived){
+const lRelay = String(localCandType || '').toLowerCase()=== 'relay';
+const rRelay = String(remoteCandType || '').toLowerCase()=== 'relay';
+if(!lRelay && !rRelay)return 0;
+const rx = Math.max(0,Math.floor(Number(bytesReceived)|| 0));
+const tx = Math.max(0,Math.floor(Number(bytesSent)|| 0));
+return(lRelay && rRelay)?(rx + tx):rx;
 }
 function tuneOpusLowLatencySdp(rawSdp){
 if(typeof rawSdp !== 'string' || !rawSdp)return rawSdp || '';
 const eol = rawSdp.includes('\r\n')?'\r\n':'\n';
 const lines = rawSdp.split(/\r?\n/);
 const opusPts = new Set();
+let hasAudioPtimeLine = false;
+let inAudioMedia = false;
 for(let i = 0;i < lines.length;i++){
-const m = /^a=rtpmap:(\d+)\s+opus\/48000\/2/i.exec(lines[i].trim());
+const trimmed = lines[i].trim();
+if(/^m=audio\b/i.test(trimmed)){
+inAudioMedia = true;
+}else if(/^m=/i.test(trimmed)){
+inAudioMedia = false;
+}else if(inAudioMedia && /^a=ptime:\d+/i.test(trimmed)){
+hasAudioPtimeLine = true;
+}
+const m = /^a=rtpmap:(\d+)\s+opus\/48000\/2/i.exec(trimmed);
 if(m)opusPts.add(m[1]);
 }
 if(!opusPts.size)return rawSdp;
 const desiredParams =[
-['minptime',String(OPUS_TARGET_PTIME_MS)],
+['minptime','10'],
 ['useinbandfec','1'],
-['usedtx','0'],
-['maxaveragebitrate','32000']
+['usedtx','1'],
+['stereo','0'],
+['sprop-stereo','0'],
+['cbr','0'],
+['maxaveragebitrate','28000']
 ];
 const updatedFmtpPts = new Set();
 const out =[];
+let injectedAudioPtime = hasAudioPtimeLine;
+inAudioMedia = false;
 for(let i = 0;i < lines.length;i++){
 const line = lines[i];
-const fmtpMatch = /^a=fmtp:(\d+)\s+(.*)$/i.exec(line.trim());
+const trimmed = line.trim();
+if(inAudioMedia && /^a=ptime:\d+/i.test(trimmed)){
+out.push(`a=ptime:${OPUS_TARGET_PTIME_MS}`);
+injectedAudioPtime = true;
+continue;
+}
+if(/^m=audio\b/i.test(trimmed)){
+inAudioMedia = true;
+}else if(/^m=/i.test(trimmed)){
+inAudioMedia = false;
+}
+const fmtpMatch = /^a=fmtp:(\d+)\s+(.*)$/i.exec(trimmed);
 if(fmtpMatch && opusPts.has(fmtpMatch[1])){
 const pt = fmtpMatch[1];
 updatedFmtpPts.add(pt);
@@ -422,6 +500,10 @@ return v === ''?k:`${k}=${v}`;
 })
 .join(';');
 out.push(`a=fmtp:${pt} ${merged}`);
+if(!injectedAudioPtime){
+out.push(`a=ptime:${OPUS_TARGET_PTIME_MS}`);
+injectedAudioPtime = true;
+}
 continue;
 }
 out.push(line);
@@ -434,6 +516,10 @@ finalLines.push(out[i]);
 const rtpmapMatch = /^a=rtpmap:(\d+)\s+opus\/48000\/2/i.exec(out[i].trim());
 if(rtpmapMatch && !updatedFmtpPts.has(rtpmapMatch[1])){
 finalLines.push(`a=fmtp:${rtpmapMatch[1]} ${defaultFmtpSuffix}`);
+if(!injectedAudioPtime){
+finalLines.push(`a=ptime:${OPUS_TARGET_PTIME_MS}`);
+injectedAudioPtime = true;
+}
 updatedFmtpPts.add(rtpmapMatch[1]);
 }
 }
@@ -564,6 +650,8 @@ createAntiReplayGuard,
 encryptGroupCallPacket,
 decryptGroupCallPacket,
 computeRelayPlayheadStart,
+computeTurnEgressBytesForCandidatePair,
+sanitizeTurnIceServers,
 tuneOpusLowLatencySdp,
 downsampleFloat32ToInt16,
 encodeImaAdpcmBytes,
@@ -573,11 +661,17 @@ SIG_MAX_SKEW_MS,
 AUD_MAX_SKEW_MS,
 AUDIO_RELAY_SAMPLE_RATE,
 AUDIO_RELAY_FRAME_SAMPLES,
+AUDIO_RELAY_PREROLL_SAMPLES,
+AUDIO_RELAY_VAD_HANGOVER_MS,
 SCRIPT_PROCESSOR_FALLBACK_SAMPLES,
+RELAY_MIN_LEAD_SEC,
 RELAY_INITIAL_JITTER_SEC,
+RELAY_SOFT_CATCHUP_SEC,
 RELAY_MAX_QUEUE_SEC,
 WEBRTC_PLAYOUT_DELAY_HINT_SEC,
-OPUS_TARGET_PTIME_MS
+OPUS_TARGET_PTIME_MS,
+ICE_RESTART_DELAY_MS,
+DEFAULT_IDLE_CALL_TIMEOUT_MIN
 }
 };
 return;
@@ -711,6 +805,25 @@ iceServers:[
 ]
 };
 const TURN_CONFIG_STORAGE_KEY = 'pea_group_call_turn_config_v1';
+let cachedServerTurnState ={
+fetchedAtMs:0,
+statusFetchedAtMs:0,
+expiresAtMs:0,
+negativeExpiresAtMs:0,
+sourceNodeUrl:'',
+isBranchNodeSpecific:false,
+turnEnabled:false,
+quotaGuardTripped:false,
+turnMintError:'',
+provider:'',
+iceServers:[],
+turnStatus:null
+};
+let serverTurnFetchPromise = null;
+let serverTurnFetchIsStatusOnly = false;
+let pendingTurnRelayBytesDelta = 0;
+let lastTurnUsageFlushAtMs = 0;
+let workletVerifiedHealthy = false;
 function readCustomTurnConfig(){
 try{
 const raw = localStorage.getItem(TURN_CONFIG_STORAGE_KEY);
@@ -718,27 +831,34 @@ if(!raw)return null;
 const parsed = JSON.parse(raw);
 const urlsRaw = String(parsed?.urls || '').trim();
 if(!urlsRaw || !/^turns?:/i.test(urlsRaw))return null;
-const urls = urlsRaw.split(/[\s,;]+/).map((u)=> u.trim()).filter((u)=> /^turns?:|^stuns?:/i.test(u));
-if(!urls.length)return null;
-const entry ={urls:urls.length === 1?urls[0]:urls};
-if(parsed.username)entry.username = String(parsed.username).trim();
-if(parsed.credential)entry.credential = String(parsed.credential).trim();
-return entry;
+const candidate ={urls:urlsRaw};
+if(parsed.username)candidate.username = String(parsed.username).trim();
+if(parsed.credential)candidate.credential = String(parsed.credential).trim();
+const sanitized = sanitizeTurnIceServers([candidate]);
+return sanitized[0]|| null;
 }catch(e){
 return null;
 }
 }
 function getEffectiveRtcConfig(){
+const mergedServers =[...RTC_CONFIG.iceServers];
+if(cachedServerTurnState && cachedServerTurnState.turnEnabled && !cachedServerTurnState.quotaGuardTripped &&
+Array.isArray(cachedServerTurnState.iceServers)&& cachedServerTurnState.iceServers.length){
+mergedServers.push(...cachedServerTurnState.iceServers);
+}
 const customTurn = readCustomTurnConfig();
-if(!customTurn)return RTC_CONFIG;
+if(customTurn){
+mergedServers.push(customTurn);
+}
+const cleanList = sanitizeTurnIceServers(mergedServers);
 return{
 ...RTC_CONFIG,
-iceServers:[...RTC_CONFIG.iceServers,customTurn]
+iceServers:cleanList.length?cleanList:RTC_CONFIG.iceServers
 };
 }
 const HEARTBEAT_INTERVAL_MS = 4000;
 const STALE_TIMEOUT_MS = 14000;
-const DISCONNECT_GRACE_MS = 5500;
+const DISCONNECT_GRACE_MS = 7500;
 const HANDSHAKE_WATCHDOG_MS = 7500;
 const RING_AUTO_STOP_MS = 35000;
 const NICK_SESSION_KEY = 'pea_group_call_nick_v1';
@@ -753,12 +873,17 @@ const AUDIO_WORKLET_SOURCE =[
 `    this._buf = new Float32Array(${AUDIO_WORKLET_CHUNK_SAMPLES});`,
 '    this._idx = 0;',
 '    this._active = true;',
+'    this._paused = false;',
 '    this.port.onmessage = (e) => {',
-'      if (e && e.data && e.data.cmd === "stop") this._active = false;',
+'      const cmd = e && e.data && e.data.cmd;',
+'      if (cmd === "stop") this._active = false;',
+'      else if (cmd === "pause") { this._paused = true; this._idx = 0; }',
+'      else if (cmd === "resume") this._paused = false;',
 '    };',
 '  }',
 '  process(inputs) {',
 '    if (!this._active) return false;',
+'    if (this._paused) return true;',
 '    const input = inputs && inputs[0];',
 '    const ch = input && input[0];',
 '    if (!ch || !ch.length) return true;',
@@ -848,8 +973,11 @@ let audioRelayWorkletNode = null;
 let audioRelayProcessor = null;
 let audioRelaySilentGain = null;
 let activeCaptureEngine = 'idle';
+let relayWorkletPaused = false;
 let audioRelaySampleCarry =[];
+let audioRelayPreRollSamples =[];
 let audioRelayLastVoiceMs = 0;
+let lastRoomVoiceActivityMs = 0;
 let audioRelayEncState ={predictor:0,stepIndex:0};
 const registeredWorkletContexts = typeof WeakSet !== 'undefined'?new WeakSet():null;
 const pendingWorkletLoads = typeof WeakMap !== 'undefined'?new WeakMap():null;
@@ -860,6 +988,8 @@ const remoteUsers = new Map();
 const peerSessions = new Map();
 const peerRetryCounts = new Map();
 const pendingIceQueues = new Map();
+const peerTransportKind = new Map();
+const peerLastRelayTotalBytes = new Map();
 const remoteRelayPlayHeads = new Map();
 const remoteRelayScheduledNodes = new Map();
 const remoteSpeakingTimers = new Map();
@@ -1021,6 +1151,198 @@ return '';
 secretKeyFetchPromise = null;
 });
 return secretKeyFetchPromise;
+}
+function resolveTurnGasUrls(){
+let masterUrl = '';
+let activeUrl = '';
+try{
+if(typeof window.getMasterCloudApiUrl === 'function'){
+masterUrl = String(window.getMasterCloudApiUrl()|| '').trim().split('?')[0];
+}else if(window.PeaCore && typeof window.PeaCore.getMasterCloudApiUrl === 'function'){
+masterUrl = String(window.PeaCore.getMasterCloudApiUrl()|| '').trim().split('?')[0];
+}
+}catch(e){}
+try{
+if(typeof window.getActiveCloudApiUrl === 'function'){
+activeUrl = String(window.getActiveCloudApiUrl()|| '').trim().split('?')[0];
+}else if(window.PeaCore && typeof window.PeaCore.getActiveCloudApiUrl === 'function'){
+activeUrl = String(window.PeaCore.getActiveCloudApiUrl()|| '').trim().split('?')[0];
+}
+}catch(e){}
+const fallbackStored = String(rawGet('elec_cloud_api_url')|| '').trim().split('?')[0];
+if(!GAS_EXEC_URL_RE.test(masterUrl)){
+masterUrl = GAS_EXEC_URL_RE.test(fallbackStored)?fallbackStored:'';
+}
+if(!GAS_EXEC_URL_RE.test(activeUrl)){
+activeUrl = masterUrl ||(GAS_EXEC_URL_RE.test(fallbackStored)?fallbackStored:'');
+}
+if(!masterUrl && activeUrl)masterUrl = activeUrl;
+return{masterUrl,activeUrl};
+}
+async function postTurnGasAction(gasUrl,bodyPayload,timeoutMs = 5000,useKeepalive = false){
+if(!GAS_EXEC_URL_RE.test(String(gasUrl || '')))return null;
+const authUser = String(rawGet('elec_app_current_user')|| '').trim();
+const authToken = String(rawGet('elec_app_session_token')|| '').trim();
+if(!authUser || !authToken)return null;
+const ctrl = typeof AbortController !== 'undefined'?new AbortController():null;
+const timer = ctrl?setTimeout(()=> ctrl.abort(),timeoutMs):null;
+try{
+const resp = await fetch(gasUrl,{
+method:'POST',
+cache:'no-store',
+keepalive:Boolean(useKeepalive),
+headers:{'Content-Type':'text/plain;charset=utf-8'},
+body:JSON.stringify({
+...bodyPayload,
+authUser,
+authToken,
+group:getActiveBranchName()
+}),
+signal:ctrl?ctrl.signal:undefined
+});
+if(!resp.ok)return null;
+return await resp.json();
+}catch(e){
+return null;
+}finally{
+if(timer)clearTimeout(timer);
+}
+}
+function applyUpdatedRtcConfigToActivePeers(triggerRestartIfDisconnected = false){
+if(!inCall || !peerSessions.size)return;
+const effCfg = getEffectiveRtcConfig();
+for(const[peerId,session]of peerSessions.entries()){
+if(!session || !session.pc || session.pc.signalingState === 'closed')continue;
+if(typeof session.pc.setConfiguration === 'function'){
+try{session.pc.setConfiguration(effCfg);}catch(e){}
+}
+if(triggerRestartIfDisconnected && !isPeerWebRtcConnected(peerId)&& myId < peerId){
+triggerPeerIceRestart(peerId).catch(()=>{});
+}
+}
+}
+async function ensureServerTurnIceServers(forceRefresh = false,statusOnly = false){
+if(!isAppLoggedIn())return cachedServerTurnState;
+const now = Date.now();
+if(!forceRefresh){
+if(statusOnly){
+if(cachedServerTurnState.statusFetchedAtMs > 0 &&(now - cachedServerTurnState.statusFetchedAtMs)< 25000){
+return cachedServerTurnState;
+}
+}else{
+if(cachedServerTurnState.iceServers.length > 0 && cachedServerTurnState.expiresAtMs > now){
+return cachedServerTurnState;
+}
+if(!cachedServerTurnState.iceServers.length && cachedServerTurnState.negativeExpiresAtMs > now){
+return cachedServerTurnState;
+}
+}
+}
+if(serverTurnFetchPromise && !forceRefresh){
+if(statusOnly || !serverTurnFetchIsStatusOnly){
+return serverTurnFetchPromise;
+}
+try{await serverTurnFetchPromise;}catch(e){}
+if(cachedServerTurnState.iceServers.length > 0 && cachedServerTurnState.expiresAtMs > Date.now()){
+return cachedServerTurnState;
+}
+}
+serverTurnFetchIsStatusOnly = Boolean(statusOnly);
+serverTurnFetchPromise =(async()=>{
+const{masterUrl,activeUrl}= resolveTurnGasUrls();
+if(!masterUrl && !activeUrl)return cachedServerTurnState;
+let chosenRes = null;
+let chosenUrl = masterUrl || activeUrl;
+let isBranchSpecific = false;
+if(activeUrl && masterUrl && activeUrl !== masterUrl){
+const branchRes = await postTurnGasAction(activeUrl,{
+action:'getGroupCallTurnIceServers',
+statusOnly:Boolean(statusOnly),
+forceRefresh:Boolean(forceRefresh)
+},4500);
+if(branchRes && branchRes.status === 'ok' && branchRes.turnStatus && branchRes.turnStatus.configured){
+chosenRes = branchRes;
+chosenUrl = activeUrl;
+isBranchSpecific = true;
+}
+}
+if(!chosenRes && masterUrl){
+chosenRes = await postTurnGasAction(masterUrl,{
+action:'getGroupCallTurnIceServers',
+statusOnly:Boolean(statusOnly),
+forceRefresh:Boolean(forceRefresh)
+},4800);
+chosenUrl = masterUrl;
+}
+if(chosenRes && chosenRes.status === 'ok'){
+const nowDone = Date.now();
+const cleanServers = sanitizeTurnIceServers(chosenRes.iceServers ||[]);
+const rawTtl = Number(chosenRes.ttlSec);
+const validTtlSec =(Number.isFinite(rawTtl)&& rawTtl > 0)?Math.max(300,Math.min(7200,rawTtl)):2400;
+const prevValidIce =(statusOnly && cachedServerTurnState.iceServers.length > 0 && cachedServerTurnState.expiresAtMs > nowDone)
+?cachedServerTurnState.iceServers
+:[];
+const nextIceServers = statusOnly?prevValidIce:cleanServers;
+const hasUsableIce = nextIceServers.length > 0;
+const guardTripped = Boolean(chosenRes.quotaGuardTripped || chosenRes.turnStatus?.quotaGuardTripped);
+const mintErr = String(chosenRes.turnMintError || chosenRes.turnStatus?.turnMintError || '').trim();
+const statusConfigured = Boolean(chosenRes.turnStatus?.configured && !guardTripped && !mintErr);
+const hadTurnServersBefore = cachedServerTurnState.iceServers.length > 0;
+cachedServerTurnState ={
+fetchedAtMs:hasUsableIce?nowDone:(statusOnly?cachedServerTurnState.fetchedAtMs:nowDone),
+statusFetchedAtMs:nowDone,
+expiresAtMs:hasUsableIce
+?(statusOnly?cachedServerTurnState.expiresAtMs:(nowDone + Math.min(validTtlSec,2400)* 1000))
+:0,
+negativeExpiresAtMs:(!statusOnly && !hasUsableIce)?(nowDone + 45000):0,
+sourceNodeUrl:chosenUrl,
+isBranchNodeSpecific:isBranchSpecific,
+turnEnabled:statusOnly?Boolean(chosenRes.turnEnabled && statusConfigured):Boolean(chosenRes.turnEnabled && hasUsableIce && !guardTripped),
+quotaGuardTripped:guardTripped,
+turnMintError:mintErr,
+provider:String(chosenRes.provider || chosenRes.turnStatus?.mode || ''),
+iceServers:guardTripped?[]:nextIceServers,
+turnStatus:chosenRes.turnStatus || null
+};
+if(!statusOnly && hasUsableIce && !hadTurnServersBefore && inCall){
+applyUpdatedRtcConfigToActivePeers(true);
+}
+try{refreshPeaGcTurnUiBadge();}catch(e){}
+}
+return cachedServerTurnState;
+})().finally(()=>{
+serverTurnFetchPromise = null;
+serverTurnFetchIsStatusOnly = false;
+});
+return serverTurnFetchPromise;
+}
+async function flushPendingTurnRelayUsage(forceNow = false){
+const delta = Math.floor(pendingTurnRelayBytesDelta);
+const minThreshold = forceNow?1024:262144;
+if(delta < minThreshold)return;
+if(!forceNow &&(Date.now()- lastTurnUsageFlushAtMs)< 22000)return;
+const targetUrl = cachedServerTurnState.sourceNodeUrl || resolveTurnGasUrls().masterUrl;
+if(!targetUrl)return;
+pendingTurnRelayBytesDelta = Math.max(0,pendingTurnRelayBytesDelta - delta);
+lastTurnUsageFlushAtMs = Date.now();
+const res = await postTurnGasAction(targetUrl,{
+action:'reportGroupCallTurnUsage',
+relayBytesDelta:delta
+},4000,Boolean(forceNow));
+if(!res || res.status !== 'ok'){
+pendingTurnRelayBytesDelta += delta;
+return;
+}
+if(res.turnStatus){
+cachedServerTurnState.turnStatus = res.turnStatus;
+if(res.turnStatus.quotaGuardTripped){
+cachedServerTurnState.quotaGuardTripped = true;
+cachedServerTurnState.turnEnabled = false;
+cachedServerTurnState.iceServers =[];
+cachedServerTurnState.expiresAtMs = 0;
+}
+try{refreshPeaGcTurnUiBadge();}catch(e){}
+}
 }
 async function getOrDeriveCryptoBundle(secretKey){
 const cleanSecret = String(secretKey || '').trim();
@@ -1733,9 +2055,25 @@ stopScheduledRelayNodesForPeer(peerId);
 }
 remoteRelayPlayHeads.clear();
 }
+function syncRelayWorkletPauseState(){
+const wantPause = !inCall || isMuted || isListenOnlyMode || !doesAnyInCallPeerNeedRelay();
+const canPauseNow = Boolean(!audioRelayWorkletNode || workletVerifiedHealthy);
+const shouldPause = Boolean(wantPause && canPauseNow);
+if(shouldPause === relayWorkletPaused)return;
+relayWorkletPaused = shouldPause;
+if(audioRelayWorkletNode && audioRelayWorkletNode.port){
+try{
+audioRelayWorkletNode.port.postMessage({cmd:shouldPause?'pause':'resume'});
+}catch(e){}
+}
+if(shouldPause){
+if(audioRelaySampleCarry.length)audioRelaySampleCarry =[];
+if(audioRelayPreRollSamples.length)audioRelayPreRollSamples =[];
+}
+}
 function publishAudioRelayFrame(pcmBase64,sampleRate){
 if(!inCall || !activeRoomKey || !activeCryptoBundle || !pcmBase64)return;
-if(inFlightAudioEncrypts >= 6)return;
+if(inFlightAudioEncrypts >= 10)return;
 const snap = captureActiveTransportSnapshot();
 if(!snap || !snap.roomToken || !snap.cryptoBundle)return;
 const inner ={
@@ -1771,6 +2109,7 @@ if(markAndCheckDuplicateAudioId(data.mid))return;
 const peerId = String(data.from || '');
 if(!peerId)return;
 if(isPeerWebRtcAudioPlaying(peerId))return;
+lastRoomVoiceActivityMs = Date.now();
 let member = remoteUsers.get(peerId);
 if(!member){
 upsertRemoteMember({id:peerId,name:data.name || peerId,inCall:true});
@@ -1792,7 +2131,7 @@ if(m && m.speaking){
 m.speaking = false;
 renderGroupCallUI();
 }
-},350));
+},420));
 }
 const ctx = ensureAudioContextUnlocked(false);
 if(!ctx || typeof ctx.createBuffer !== 'function' || typeof ctx.createBufferSource !== 'function')return;
@@ -1829,6 +2168,9 @@ remoteRelayScheduledNodes.set(peerId,activeQueue);
 }
 const srcNode = ctx.createBufferSource();
 srcNode.buffer = audioBuf;
+if(sched.playbackRate && sched.playbackRate !== 1 && srcNode.playbackRate){
+try{srcNode.playbackRate.value = sched.playbackRate;}catch(e){}
+}
 srcNode.connect(outGain || ctx.destination);
 srcNode.start(sched.startAt);
 activeQueue.push({node:srcNode,endAt:sched.nextHead});
@@ -2009,8 +2351,74 @@ if(!session || peerSessions.get(peerId)!== session || session.rtcAudioVerified)r
 session.rtcAudioVerified = true;
 stopScheduledRelayNodesForPeer(peerId);
 remoteRelayPlayHeads.delete(peerId);
+syncRelayWorkletPauseState();
 schedulePresenceSync();
 renderGroupCallUI();
+}
+function inspectPeerRtcTransportStats(peerId,session,stats){
+if(!stats || typeof stats.forEach !== 'function')return;
+const localCandTypes = new Map();
+const remoteCandTypes = new Map();
+let activePair = null;
+stats.forEach((report)=>{
+if(!report)return;
+if(report.type === 'local-candidate' && report.id){
+localCandTypes.set(report.id,String(report.candidateType || ''));
+}else if(report.type === 'remote-candidate' && report.id){
+remoteCandTypes.set(report.id,String(report.candidateType || ''));
+}else if(report.type === 'candidate-pair' &&(report.nominated || report.selected || report.state === 'succeeded')){
+if(!activePair || report.nominated || report.selected){
+activePair = report;
+}
+}else if(report.type === 'inbound-rtp' &&(report.kind === 'audio' || report.mediaType === 'audio')){
+const audioLvl = Number(report.audioLevel || 0);
+if(audioLvl > 0.004){
+lastRoomVoiceActivityMs = Date.now();
+}
+if(!session.rtcAudioVerified){
+const bytesRx = Number(report.bytesReceived || 0);
+const prevBytes = Number(session.lastInboundBytes || 0);
+session.lastInboundBytes = bytesRx;
+const audioEnergy = Number(report.totalAudioEnergy || 0);
+const audioId = 'peaGcRemoteAudio_' + String(peerId).replace(/[^a-zA-Z0-9_-]/g,'_');
+const audioEl = document.getElementById(audioId);
+const sinkReady = Boolean(
+(audioEl && !audioEl.paused && !audioEl.muted)||
+(session.webRtcCtxSource && sharedAudioCtx && sharedAudioCtx.state === 'running' &&(!audioEl || !audioEl.paused))
+);
+if(sinkReady &&(audioLvl > 0.0008 || audioEnergy > 0 ||(prevBytes > 0 && bytesRx - prevBytes > 320))){
+markPeerWebRtcAudioVerified(peerId,session);
+}
+}
+}
+});
+if(activePair){
+const lType = localCandTypes.get(activePair.localCandidateId)|| '';
+const rType = remoteCandTypes.get(activePair.remoteCandidateId)|| '';
+const isTurnRelay =(lType === 'relay' || rType === 'relay');
+const nextKind = isTurnRelay?'turn':'direct';
+const prevKind = peerTransportKind.get(peerId);
+if(prevKind !== nextKind){
+peerTransportKind.set(peerId,nextKind);
+renderGroupCallUI();
+}
+if(isTurnRelay && cachedServerTurnState &&(cachedServerTurnState.turnEnabled || cachedServerTurnState.iceServers.length > 0)){
+const billedEgressBytes = computeTurnEgressBytesForCandidatePair(
+lType,
+rType,
+activePair.bytesSent,
+activePair.bytesReceived
+);
+const prevPairBytes = Number(peerLastRelayTotalBytes.get(peerId)|| 0);
+if(billedEgressBytes >= prevPairBytes){
+const delta = billedEgressBytes - prevPairBytes;
+if(prevPairBytes > 0 && delta > 0){
+pendingTurnRelayBytesDelta += delta;
+}
+}
+peerLastRelayTotalBytes.set(peerId,billedEgressBytes);
+}
+}
 }
 function startPeerWebRtcAudioVerifier(peerId,session,stream){
 if(!session || !stream)return;
@@ -2037,6 +2445,7 @@ stopPeerWebRtcAudioVerifier(session);
 return;
 }
 if(!isPeerWebRtcConnected(peerId))return;
+if(!session.rtcAudioVerified){
 attachAnalyserIfPossible();
 const analyser = session.rtcVerifyAnalyser;
 if(analyser && sharedAudioCtx && sharedAudioCtx.state === 'running'){
@@ -2055,31 +2464,17 @@ if(a > peak)peak = a;
 }
 }
 if(peak > 0.0006){
+lastRoomVoiceActivityMs = Date.now();
 markPeerWebRtcAudioVerified(peerId,session);
+}
 }
 }
 tickCount++;
-if(!session.rtcAudioVerified &&(tickCount % 3 === 0)&& session.pc && typeof session.pc.getStats === 'function'){
+const pollMod = session.rtcAudioVerified?12:3;
+if((tickCount % pollMod === 0)&& session.pc && typeof session.pc.getStats === 'function'){
 session.pc.getStats().then((stats)=>{
-if(peerSessions.get(peerId)!== session || session.rtcAudioVerified)return;
-stats.forEach((report)=>{
-if(report && report.type === 'inbound-rtp' &&(report.kind === 'audio' || report.mediaType === 'audio')){
-const bytesRx = Number(report.bytesReceived || 0);
-const prevBytes = Number(session.lastInboundBytes || 0);
-session.lastInboundBytes = bytesRx;
-const audioLvl = Number(report.audioLevel || 0);
-const audioEnergy = Number(report.totalAudioEnergy || 0);
-const audioId = 'peaGcRemoteAudio_' + String(peerId).replace(/[^a-zA-Z0-9_-]/g,'_');
-const audioEl = document.getElementById(audioId);
-const sinkReady = Boolean(
-(audioEl && !audioEl.paused && !audioEl.muted)||
-(session.webRtcCtxSource && sharedAudioCtx && sharedAudioCtx.state === 'running' &&(!audioEl || !audioEl.paused))
-);
-if(sinkReady &&(audioLvl > 0.0008 || audioEnergy > 0 ||(prevBytes > 0 && bytesRx - prevBytes > 320))){
-markPeerWebRtcAudioVerified(peerId,session);
-}
-}
-});
+if(peerSessions.get(peerId)!== session)return;
+inspectPeerRtcTransportStats(peerId,session,stats);
 }).catch(()=>{});
 }
 },260);
@@ -2101,6 +2496,25 @@ srcNode.connect(outGain || ctx.destination);
 session.webRtcCtxSource = srcNode;
 }catch(e){}
 }
+function applyResilientAudioSenderParameters(pc){
+if(!pc || typeof pc.getSenders !== 'function')return;
+try{
+const senders = pc.getSenders()||[];
+for(let i = 0;i < senders.length;i++){
+const sender = senders[i];
+if(!sender || !sender.track || sender.track.kind !== 'audio')continue;
+if(typeof sender.getParameters !== 'function' || typeof sender.setParameters !== 'function')continue;
+const params = sender.getParameters()||{};
+if(!Array.isArray(params.encodings)|| !params.encodings.length){
+params.encodings =[{}];
+}
+params.encodings[0].maxBitrate = 32000;
+params.encodings[0].priority = 'high';
+params.encodings[0].networkPriority = 'high';
+sender.setParameters(params).catch?.(()=>{});
+}
+}catch(e){}
+}
 function syncLocalTracksToPeerConnection(pc){
 if(!pc || pc.signalingState === 'closed')return;
 const audioTrack = localStream
@@ -2114,6 +2528,7 @@ if(existingAudioSender){
 if(existingAudioSender.track !== audioTrack && typeof existingAudioSender.replaceTrack === 'function'){
 existingAudioSender.replaceTrack(audioTrack).catch(()=>{});
 }
+applyResilientAudioSenderParameters(pc);
 return;
 }
 const transceivers = typeof pc.getTransceivers === 'function'?pc.getTransceivers():[];
@@ -2128,13 +2543,16 @@ if(reusable.direction === 'recvonly' || reusable.direction === 'inactive'){
 reusable.direction = 'sendrecv';
 }
 }catch(e){}
+applyResilientAudioSenderParameters(pc);
 return;
 }
 pc.addTrack(audioTrack,localStream);
+applyResilientAudioSenderParameters(pc);
 }catch(e){}
 }
 function applyLowLatencyReceiverHints(receiver){
 if(!receiver ||(receiver.track && receiver.track.kind && receiver.track.kind !== 'audio'))return;
+if(!(WEBRTC_PLAYOUT_DELAY_HINT_SEC > 0))return;
 try{
 if('playoutDelayHint' in receiver){
 receiver.playoutDelayHint = WEBRTC_PLAYOUT_DELAY_HINT_SEC;
@@ -2178,6 +2596,41 @@ return;
 await pc.setRemoteDescription(new RTCSessionDescription(rawDesc));
 applyAllPeerReceiversLowLatency(pc);
 }
+async function triggerPeerIceRestart(peerId){
+if(!inCall || !isOnline || !peerId || peerId === myId)return;
+const session = peerSessions.get(peerId);
+if(!session || !session.pc || session.pc.signalingState === 'closed')return;
+const{pc}= session;
+const now = Date.now();
+if(now - Number(session.lastIceRestartAtMs || 0)< 2200)return;
+session.lastIceRestartAtMs = now;
+if(cachedServerTurnState.turnStatus?.configured && !cachedServerTurnState.quotaGuardTripped &&
+(!cachedServerTurnState.iceServers.length || Date.now()>= cachedServerTurnState.expiresAtMs)){
+await Promise.race([
+ensureServerTurnIceServers(false,false).catch(()=> null),
+new Promise((resolve)=> setTimeout(resolve,1200))
+]);
+}
+if(typeof pc.setConfiguration === 'function'){
+try{pc.setConfiguration(getEffectiveRtcConfig());}catch(e){}
+}
+try{
+if(typeof pc.restartIce === 'function')pc.restartIce();
+}catch(e){}
+if(session.makingOffer || pc.signalingState !== 'stable')return;
+try{
+session.makingOffer = true;
+session.ignoreOffer = false;
+syncLocalTracksToPeerConnection(pc);
+const restartOffer = await pc.createOffer({iceRestart:true});
+if(pc.signalingState !== 'stable')return;
+const localOfferDesc = await setLowLatencyLocalDescription(pc,restartOffer);
+publishDirectPeerSignal(peerId,'offer',{sdp:localOfferDesc,iceRestart:true});
+}catch(e){
+}finally{
+session.makingOffer = false;
+}
+}
 function ensurePeerSession(peerId){
 const existing = peerSessions.get(peerId);
 if(existing && existing.pc.connectionState !== 'closed'){
@@ -2189,6 +2642,8 @@ const session ={
 pc,
 makingOffer:false,
 ignoreOffer:false,
+iceRestartTimer:null,
+lastIceRestartAtMs:0,
 disconnectTimer:null,
 connectWatchdogTimer:null,
 remoteStream:null,
@@ -2286,16 +2741,22 @@ startPeerWebRtcAudioVerifier(peerId,session,stream);
 const handlePeerStateUpdate =()=>{
 if(isPeerWebRtcConnected(peerId)){
 applyAllPeerReceiversLowLatency(pc);
+applyResilientAudioSenderParameters(pc);
 peerRetryCounts.set(peerId,0);
 if(session.connectWatchdogTimer){
 clearTimeout(session.connectWatchdogTimer);
 session.connectWatchdogTimer = null;
+}
+if(session.iceRestartTimer){
+clearTimeout(session.iceRestartTimer);
+session.iceRestartTimer = null;
 }
 if(session.disconnectTimer){
 clearTimeout(session.disconnectTimer);
 session.disconnectTimer = null;
 }
 resumePausedRemoteAudios(false);
+syncRelayWorkletPauseState();
 schedulePresenceSync();
 renderGroupCallUI();
 return;
@@ -2304,7 +2765,17 @@ const st = pc.connectionState || '';
 const iceSt = pc.iceConnectionState || '';
 if(st === 'disconnected' || iceSt === 'disconnected'){
 session.rtcAudioVerified = false;
+syncRelayWorkletPauseState();
 schedulePresenceSync();
+if(!session.iceRestartTimer){
+const restartWaitMs = myId < peerId?ICE_RESTART_DELAY_MS:(ICE_RESTART_DELAY_MS + 900);
+session.iceRestartTimer = setTimeout(()=>{
+session.iceRestartTimer = null;
+if(peerSessions.get(peerId)=== session && inCall && !isPeerWebRtcConnected(peerId)){
+triggerPeerIceRestart(peerId).catch(()=>{});
+}
+},restartWaitMs);
+}
 if(!session.disconnectTimer){
 session.disconnectTimer = setTimeout(()=>{
 session.disconnectTimer = null;
@@ -2413,6 +2884,7 @@ pendingIceQueues.get(peerId).push(data.candidate);
 function closePeerSession(peerId){
 const session = peerSessions.get(peerId);
 if(session){
+if(session.iceRestartTimer)clearTimeout(session.iceRestartTimer);
 if(session.disconnectTimer)clearTimeout(session.disconnectTimer);
 if(session.connectWatchdogTimer)clearTimeout(session.connectWatchdogTimer);
 stopPeerWebRtcAudioVerifier(session);
@@ -2428,6 +2900,8 @@ session.pc.close();
 }catch(e){}
 peerSessions.delete(peerId);
 }
+peerTransportKind.delete(peerId);
+peerLastRelayTotalBytes.delete(peerId);
 pendingIceQueues.delete(peerId);
 stopScheduledRelayNodesForPeer(peerId);
 remoteRelayPlayHeads.delete(peerId);
@@ -2452,10 +2926,13 @@ audioEl.setAttribute?.('data-pea-pool','1');
 audioEl.remove?.();
 }
 }
+syncRelayWorkletPauseState();
 }
 function handleCapturedMicSamples(inputData,inputSampleRate){
 if(!doesAnyInCallPeerNeedRelay()){
 if(audioRelaySampleCarry.length)audioRelaySampleCarry =[];
+if(audioRelayPreRollSamples.length)audioRelayPreRollSamples =[];
+syncRelayWorkletPauseState();
 return;
 }
 if(!inputData || !inputData.length)return;
@@ -2469,14 +2946,27 @@ count++;
 }
 const rms = Math.sqrt(sqSum / Math.max(1,count));
 const nowMs = Date.now();
-if(rms > 0.0025 || isSelfSpeaking){
+const downsampled = downsampleFloat32ToInt16(inputData,inputSampleRate || 48000,AUDIO_RELAY_SAMPLE_RATE);
+const wasSilent =(nowMs - audioRelayLastVoiceMs)> AUDIO_RELAY_VAD_HANGOVER_MS;
+if(rms > 0.0022 || isSelfSpeaking){
 audioRelayLastVoiceMs = nowMs;
+lastRoomVoiceActivityMs = nowMs;
+if(wasSilent && audioRelayPreRollSamples.length){
+for(let p = 0;p < audioRelayPreRollSamples.length;p++){
+audioRelaySampleCarry.push(audioRelayPreRollSamples[p]);
 }
-if(nowMs - audioRelayLastVoiceMs > 480){
+audioRelayPreRollSamples =[];
+}
+}else if(wasSilent){
 if(audioRelaySampleCarry.length)audioRelaySampleCarry =[];
+for(let i = 0;i < downsampled.length;i++){
+audioRelayPreRollSamples.push(downsampled[i]);
+}
+if(audioRelayPreRollSamples.length > AUDIO_RELAY_PREROLL_SAMPLES){
+audioRelayPreRollSamples.splice(0,audioRelayPreRollSamples.length - AUDIO_RELAY_PREROLL_SAMPLES);
+}
 return;
 }
-const downsampled = downsampleFloat32ToInt16(inputData,inputSampleRate || 48000,AUDIO_RELAY_SAMPLE_RATE);
 for(let i = 0;i < downsampled.length;i++){
 audioRelaySampleCarry.push(downsampled[i]);
 }
@@ -2521,6 +3011,9 @@ analyser.fftSize = 256;
 src.connect(analyser);
 micAnalyserSource = src;
 audioRelaySampleCarry =[];
+audioRelayPreRollSamples =[];
+relayWorkletPaused = false;
+workletVerifiedHealthy = false;
 audioRelayLastVoiceMs = 0;
 audioRelayEncState ={predictor:0,stepIndex:0};
 let feedNode = src;
@@ -2535,7 +3028,7 @@ feedNode = hp;
 let workletChunksSeen = 0;
 const switchWorkletToScriptProcessorIfSilent =()=>{
 if(myMicEpoch !== micMonitorEpoch || !inCall || micAnalyserSource !== src)return;
-if(workletChunksSeen > 0 || audioRelayProcessor || !audioRelayWorkletNode)return;
+if(workletChunksSeen > 0 || relayWorkletPaused || audioRelayProcessor || !audioRelayWorkletNode)return;
 if(ctx.state !== 'running')return;
 try{
 audioRelayWorkletNode.port.onmessage = null;
@@ -2563,6 +3056,11 @@ if(myMicEpoch !== micMonitorEpoch)return;
 const chunk = ev && ev.data;
 if(chunk && chunk.length){
 workletChunksSeen++;
+if(!workletVerifiedHealthy){
+workletVerifiedHealthy = true;
+syncRelayWorkletPauseState();
+if(relayWorkletPaused)return;
+}
 handleCapturedMicSamples(chunk,ctx.sampleRate || 48000);
 }
 };
@@ -2627,6 +3125,8 @@ sumSq += norm * norm;
 rms = Math.sqrt(sumSq /(timeDomainByte.length || 1));
 }
 const nowSpeaking = rms > 0.0085;
+if(nowSpeaking)lastRoomVoiceActivityMs = Date.now();
+syncRelayWorkletPauseState();
 if(nowSpeaking !== isSelfSpeaking){
 isSelfSpeaking = nowSpeaking;
 publishRoomSignal('presence');
@@ -2638,6 +3138,8 @@ renderGroupCallUI();
 function stopMicVoiceActivityMonitor(){
 micMonitorEpoch++;
 activeCaptureEngine = 'idle';
+relayWorkletPaused = false;
+workletVerifiedHealthy = false;
 if(micAnalyserTimer){
 clearInterval(micAnalyserTimer);
 micAnalyserTimer = null;
@@ -2666,6 +3168,7 @@ try{audioRelaySilentGain.disconnect();}catch(e){}
 audioRelaySilentGain = null;
 }
 audioRelaySampleCarry =[];
+audioRelayPreRollSamples =[];
 if(micAnalyserSource){
 try{micAnalyserSource.disconnect();}catch(e){}
 micAnalyserSource = null;
@@ -2725,6 +3228,7 @@ lastCryptoStatusError = '';
 pendingSilentOnlineToast = Boolean(silentToast);
 isConnectingOnline = true;
 renderGroupCallUI();
+ensureServerTurnIceServers(false,false).catch(()=>{});
 const secretKey = await ensureMqttSecretKey();
 if(myOnlineEpoch !== onlineSessionEpoch)return false;
 if(!isValidMqttSecretKey(secretKey)){
@@ -2954,6 +3458,12 @@ stopIncomingRingAll();
 isJoiningCall = true;
 const myJoinEpoch = ++callJoinEpoch;
 renderGroupCallUI();
+if(!cachedServerTurnState.iceServers.length || Date.now()>= cachedServerTurnState.expiresAtMs){
+await Promise.race([
+ensureServerTurnIceServers(false,false).catch(()=> null),
+new Promise((resolve)=> setTimeout(resolve,1800))
+]);
+}
 let nextListenOnly = false;
 let acquiredStream = null;
 try{
@@ -2966,7 +3476,7 @@ noiseSuppression:true,
 autoGainControl:true,
 channelCount:{ideal:1},
 sampleRate:{ideal:48000},
-latency:{ideal:0.01}
+latency:{ideal:0.02}
 },
 video:false
 });
@@ -3009,6 +3519,7 @@ document.getElementById('peaGcMicErrorBox')?.classList.add('hidden');
 inCall = true;
 isMuted = isListenOnlyMode;
 callStartedAtMs = Date.now();
+lastRoomVoiceActivityMs = callStartedAtMs;
 const activeCtx = ensureAudioContextUnlocked(false);
 if(activeCtx && activeCtx.state !== 'running' && activeCtx.state !== 'closed'){
 await activeCtx.resume?.().catch(()=>{});
@@ -3031,6 +3542,22 @@ if(sharedAudioCtx && sharedAudioCtx.state !== 'running' && sharedAudioCtx.state 
 sharedAudioCtx.resume?.().then(()=>{
 primeAudioContextHardware(sharedAudioCtx);
 }).catch(()=>{});
+}
+for(const m of remoteUsers.values()){
+if(m.inCall && m.speaking){
+lastRoomVoiceActivityMs = Date.now();
+break;
+}
+}
+flushPendingTurnRelayUsage(false).catch(()=>{});
+const configuredIdleMin = Number(cachedServerTurnState?.turnStatus?.idleTimeoutMin);
+const idleMin = Number.isFinite(configuredIdleMin)&& configuredIdleMin >= 0
+?configuredIdleMin
+:DEFAULT_IDLE_CALL_TIMEOUT_MIN;
+if(idleMin > 0 && lastRoomVoiceActivityMs > 0 &&(Date.now()- lastRoomVoiceActivityMs)>=(idleMin * 60000)){
+leavePeaGroupCall(true);
+notifyToast(`🛡️ พักสายอัตโนมัติเนื่องจากไม่มีเสียงพูดคุยเกิน ${idleMin} นาที (ยังออนไลน์พร้อมรับสาย)`);
+return;
 }
 updateCallClockLabels();
 },1000);
@@ -3060,6 +3587,8 @@ inCall = false;
 isMuted = false;
 isListenOnlyMode = false;
 callStartedAtMs = 0;
+lastRoomVoiceActivityMs = 0;
+flushPendingTurnRelayUsage(true).catch(()=>{});
 if(!syncGroupCallMqttBusTopics(true)&& mqttClient && mqttClient.connected && activeMqttAudioTopic && typeof mqttClient.unsubscribe === 'function'){
 try{mqttClient.unsubscribe(activeMqttAudioTopic);}catch(e){}
 }
@@ -3069,6 +3598,8 @@ callClockTimer = null;
 }
 stopMicVoiceActivityMonitor();
 Array.from(peerSessions.keys()).forEach(closePeerSession);
+peerTransportKind.clear();
+peerLastRelayTotalBytes.clear();
 peerRetryCounts.clear();
 clearAllScheduledRelayNodes();
 seenAudioPacketIds.clear();
@@ -3312,7 +3843,8 @@ callBtn?.classList.add('hidden');
 inCallControls?.classList.remove('hidden');
 inCallControls?.classList.add('grid');
 if(statusBar){
-statusBar.innerHTML = `🔊 กำลังคุยสายกลุ่มสด (${activeInCallCount} คนในสาย) · 🔒 เข้ารหัส · <span id="peaGcCallTimerText" class="font-mono font-bold text-emerald-300 tabular-nums">00:00</span>`;
+const qualityBadge = getActiveCallTransportBadgeInfo();
+statusBar.innerHTML = `🔊 คุยสายสด (${activeInCallCount} คน) · <span class="${qualityBadge.cls}">${escHtml(qualityBadge.label)}</span> · <span id="peaGcCallTimerText" class="font-mono font-bold text-emerald-300 tabular-nums">00:00</span>`;
 statusBar.className = 'mt-3 px-3 py-2.5 rounded-xl bg-emerald-950/60 border border-emerald-500/40 text-xs text-emerald-200 text-center tabular-nums';
 updateCallClockLabels();
 }
@@ -3356,6 +3888,47 @@ statusBar.className = 'mt-3 px-3 py-2.5 rounded-xl bg-slate-950/80 border border
 }
 updateAllTriggerButtonsUI();
 }
+function getActiveCallTransportBadgeInfo(){
+let inCallRemotePeers = 0;
+let connectedRtcPeers = 0;
+let turnRelayPeers = 0;
+let fallbackRelayPeers = 0;
+for(const[peerId,member]of remoteUsers.entries()){
+if(!member.inCall)continue;
+inCallRemotePeers++;
+if(isPeerWebRtcConnected(peerId)){
+connectedRtcPeers++;
+if(peerTransportKind.get(peerId)=== 'turn'){
+turnRelayPeers++;
+}
+}else{
+fallbackRelayPeers++;
+}
+}
+if(inCallRemotePeers === 0){
+const hasAnyTurn = Boolean((cachedServerTurnState && cachedServerTurnState.turnEnabled)|| readCustomTurnConfig());
+return{
+label:hasAnyTurn?'🟢 เสียง HD พร้อมคุย (TURN 4G/5G)':'🟢 เสียง HD พร้อมคุย',
+cls:'font-bold text-emerald-300'
+};
+}
+if(fallbackRelayPeers > 0 && connectedRtcPeers === 0){
+return{
+label:'🟡 โหมดสำรองประหยัดคลื่น',
+cls:'font-bold text-amber-300'
+};
+}
+if(turnRelayPeers > 0){
+return{
+label:'🟢 เสียง HD (ทะลุ 4G/5G TURN)',
+cls:'font-bold text-sky-300'
+};
+}
+return{
+label:'🟢 เสียง HD (ต่อตรง)',
+cls:'font-bold text-emerald-300'
+};
+}
 function openPeaGroupCallModal(){
 if(!isAppLoggedIn()){
 notifyToast('🔒 กรุณาเข้าสู่ระบบก่อนใช้งานโทรกลุ่มออนไลน์');
@@ -3368,6 +3941,8 @@ if(!modal)return;
 modal.classList.remove('hidden');
 document.getElementById('peaGroupCallRingBanner')?.classList.add('hidden');
 document.getElementById('peaGroupCallFloatingBar')?.classList.add('hidden');
+refreshPeaGcTurnUiBadge();
+ensureServerTurnIceServers(false,true).catch(()=>{});
 renderGroupCallUI();
 }
 function closePeaGroupCallModal(){
@@ -3516,30 +4091,78 @@ modal.innerHTML = `
 
                         <div class="pt-2 border-t border-slate-800/80">
                             <div class="flex items-center justify-between gap-2">
-                                <button type="button" id="peaGcTurnToggleBtn" onclick="togglePeaGcTurnConfigBox()" class="text-[11px] font-bold text-slate-400 hover:text-sky-300 transition">
+                                <button type="button" id="peaGcTurnToggleBtn" aria-expanded="false" onclick="togglePeaGcTurnConfigBox()" class="text-[11px] font-bold text-slate-400 hover:text-sky-300 transition text-left">
                                     🌐 ตั้งค่า TURN Relay ทะลุเครือข่ายมือถือ 4G/5G ▾
                                 </button>
-                                <span id="peaGcTurnActiveBadge" class="text-[10px] font-semibold text-slate-500">ใช้ STUN+WSS มาตรฐาน</span>
+                                <span id="peaGcTurnActiveBadge" class="text-[10px] font-semibold text-slate-500 text-right">ใช้ STUN+WSS สมูทโหมด</span>
                             </div>
-                            <div id="peaGcTurnConfigBox" class="hidden mt-2 p-3 rounded-xl bg-slate-950 border border-slate-800 space-y-2 text-xs">
-                                <div>
-                                    <label for="peaGcTurnUrlInput" class="block text-[10.5px] font-semibold text-slate-400 mb-0.5">TURN / TURNS URL</label>
-                                    <input type="text" id="peaGcTurnUrlInput" placeholder="เช่น turn:turn.example.com:3478 หรือ turns:turn.example.com:443" class="w-full px-2.5 py-1.5 rounded-lg !bg-slate-900 !text-slate-100 !border-slate-700 font-mono text-[11px]">
-                                </div>
-                                <div class="grid grid-cols-2 gap-2">
-                                    <div>
-                                        <label for="peaGcTurnUserInput" class="block text-[10.5px] font-semibold text-slate-400 mb-0.5">Username</label>
-                                        <input type="text" id="peaGcTurnUserInput" placeholder="username" class="w-full px-2.5 py-1.5 rounded-lg !bg-slate-900 !text-slate-100 !border-slate-700 text-[11px]">
+                            <div id="peaGcTurnConfigBox" class="hidden mt-2 p-3 rounded-xl bg-slate-950 border border-slate-800 space-y-3 text-xs">
+                                <div id="peaGcServerTurnStatusBox" class="p-2.5 rounded-xl bg-slate-900/90 border border-slate-800 space-y-1.5">
+                                    <div class="flex items-center justify-between gap-2">
+                                        <span class="font-bold text-sky-300 text-[11px]">☁️ TURN ศูนย์กลางอัตโนมัติ (แจกทุกเครื่อง 40 กลุ่ม)</span>
+                                        <button type="button" onclick="syncPeaGcServerTurnNow()" class="px-2 py-0.5 rounded-lg bg-slate-800 hover:bg-slate-700 text-sky-300 font-bold text-[10px] border border-slate-700">🔄 ซิงก์</button>
                                     </div>
-                                    <div>
-                                        <label for="peaGcTurnPassInput" class="block text-[10.5px] font-semibold text-slate-400 mb-0.5">Credential</label>
-                                        <input type="password" id="peaGcTurnPassInput" placeholder="password / token" class="w-full px-2.5 py-1.5 rounded-lg !bg-slate-900 !text-slate-100 !border-slate-700 text-[11px]">
+                                    <div id="peaGcServerTurnQuotaSummary" class="text-[11px] text-slate-300 leading-snug">ยังไม่ได้ผูก Cloudflare TURN ศูนย์กลาง · ทำงานในโหมด STUN + Smooth WSS 120ms</div>
+                                    <div id="peaGcServerTurnQuotaBarWrap" class="hidden w-full h-1.5 rounded-full bg-slate-800 overflow-hidden">
+                                        <div id="peaGcServerTurnQuotaBarFill" class="h-full bg-emerald-400 transition-all" style="width:0%"></div>
                                     </div>
                                 </div>
-                                <div class="flex items-center justify-end gap-1.5 pt-1">
-                                    <button type="button" onclick="clearPeaGcTurnConfig()" class="px-2.5 py-1 rounded-lg bg-slate-800 hover:bg-slate-700 text-slate-300 font-bold text-[11px]">ล้างค่า</button>
-                                    <button type="button" onclick="savePeaGcTurnConfig()" class="px-3 py-1 rounded-lg bg-sky-500 hover:bg-sky-400 text-slate-950 font-extrabold text-[11px]">บันทึก TURN</button>
+
+                                <div id="peaGcServerTurnAdminSection" class="hidden p-2.5 rounded-xl bg-sky-950/25 border border-sky-500/30 space-y-2">
+                                    <div class="flex items-center justify-between gap-2">
+                                        <span class="font-extrabold text-emerald-300 text-[11px]">🛡️ ตั้งค่าแอดมิน: Cloudflare TURN ฟรี 1,000 GB + ล็อก 0 บาท</span>
+                                    </div>
+                                    <div>
+                                        <label for="peaGcCfTurnKeyIdInput" class="block text-[10.5px] font-semibold text-slate-300 mb-0.5">Cloudflare TURN Key ID (Token ID)</label>
+                                        <input type="text" id="peaGcCfTurnKeyIdInput" autocomplete="off" placeholder="วางค่า TURN Key ID จากหน้า Cloudflare Realtime > TURN" class="w-full px-2.5 py-1.5 rounded-lg !bg-slate-900 !text-slate-100 !border-slate-700 font-mono text-[11px]">
+                                    </div>
+                                    <div>
+                                        <label for="peaGcCfTurnApiTokenInput" class="block text-[10.5px] font-semibold text-slate-300 mb-0.5">Cloudflare API Token (Secret · เข้ารหัสเก็บเฉพาะบนเซิร์ฟเวอร์)</label>
+                                        <input type="password" id="peaGcCfTurnApiTokenInput" autocomplete="off" placeholder="วางค่า API Token / Secret (เว้นว่างหากใช้ค่าเดิม)" class="w-full px-2.5 py-1.5 rounded-lg !bg-slate-900 !text-slate-100 !border-slate-700 font-mono text-[11px]">
+                                    </div>
+                                    <div class="grid grid-cols-2 gap-2">
+                                        <div>
+                                            <label for="peaGcTurnHardCapInput" class="block text-[10.5px] font-semibold text-slate-300 mb-0.5">เพดานตัดฟรี (GB/เดือน)</label>
+                                            <input type="number" id="peaGcTurnHardCapInput" min="10" max="950" value="900" class="w-full px-2.5 py-1.5 rounded-lg !bg-slate-900 !text-emerald-300 !border-slate-700 font-bold text-[11px]">
+                                        </div>
+                                        <div>
+                                            <label for="peaGcTurnIdleMinInput" class="block text-[10.5px] font-semibold text-slate-300 mb-0.5">พักสายเงียบ (นาที)</label>
+                                            <input type="number" id="peaGcTurnIdleMinInput" min="0" max="180" value="15" class="w-full px-2.5 py-1.5 rounded-lg !bg-slate-900 !text-slate-100 !border-slate-700 font-bold text-[11px]">
+                                        </div>
+                                    </div>
+                                    <label for="peaGcTurnBranchNodeOnlyChk" class="flex items-center gap-2 text-[10.5px] text-slate-300 cursor-pointer select-none pt-0.5">
+                                        <input type="checkbox" id="peaGcTurnBranchNodeOnlyChk" class="rounded border-slate-600">
+                                        <span>ผูกแยกเฉพาะโหนดชีตสาขานี้ (ได้โควตาแยก 1,000 GB ต่อโหนด)</span>
+                                    </label>
+                                    <div class="flex items-center justify-between gap-1.5 pt-1">
+                                        <button type="button" id="peaGcDisableServerTurnBtn" onclick="disablePeaGcServerTurnConfig()" class="px-2.5 py-1.5 rounded-lg bg-slate-800 hover:bg-slate-700 text-rose-300 font-bold text-[11px]">ปิด TURN ศูนย์กลาง</button>
+                                        <button type="button" id="peaGcSaveServerTurnBtn" onclick="savePeaGcServerTurnConfig()" class="px-3 py-1.5 rounded-lg bg-[#06c755] hover:bg-[#05b34c] text-white font-extrabold text-[11px] shadow">☁️ บันทึกแจกทุกเครื่อง</button>
+                                    </div>
                                 </div>
+
+                                <details class="group pt-1 border-t border-slate-800/80">
+                                    <summary class="cursor-pointer text-[10.5px] font-semibold text-slate-400 hover:text-slate-200 select-none">📱 ตั้งค่า TURN เฉพาะเครื่องนี้ (สำรองรายเครื่อง)</summary>
+                                    <div class="mt-2 space-y-2">
+                                        <div>
+                                            <label for="peaGcTurnUrlInput" class="block text-[10.5px] font-semibold text-slate-400 mb-0.5">TURN / TURNS URL</label>
+                                            <input type="text" id="peaGcTurnUrlInput" placeholder="เช่น turn:turn.example.com:3478 หรือ turns:turn.example.com:443" class="w-full px-2.5 py-1.5 rounded-lg !bg-slate-900 !text-slate-100 !border-slate-700 font-mono text-[11px]">
+                                        </div>
+                                        <div class="grid grid-cols-2 gap-2">
+                                            <div>
+                                                <label for="peaGcTurnUserInput" class="block text-[10.5px] font-semibold text-slate-400 mb-0.5">Username</label>
+                                                <input type="text" id="peaGcTurnUserInput" placeholder="username" class="w-full px-2.5 py-1.5 rounded-lg !bg-slate-900 !text-slate-100 !border-slate-700 text-[11px]">
+                                            </div>
+                                            <div>
+                                                <label for="peaGcTurnPassInput" class="block text-[10.5px] font-semibold text-slate-400 mb-0.5">Credential</label>
+                                                <input type="password" id="peaGcTurnPassInput" placeholder="password / token" class="w-full px-2.5 py-1.5 rounded-lg !bg-slate-900 !text-slate-100 !border-slate-700 text-[11px]">
+                                            </div>
+                                        </div>
+                                        <div class="flex items-center justify-end gap-1.5 pt-1">
+                                            <button type="button" onclick="clearPeaGcTurnConfig()" class="px-2.5 py-1 rounded-lg bg-slate-800 hover:bg-slate-700 text-slate-300 font-bold text-[11px]">ล้างค่าเครื่องนี้</button>
+                                            <button type="button" onclick="savePeaGcTurnConfig()" class="px-3 py-1 rounded-lg bg-sky-500 hover:bg-sky-400 text-slate-950 font-extrabold text-[11px]">บันทึกเฉพาะเครื่องนี้</button>
+                                        </div>
+                                    </div>
+                                </details>
                             </div>
                         </div>
                     </div>
@@ -3639,10 +4262,14 @@ captureEngine:activeCaptureEngine,
 scriptProcessorFallbackSamples:SCRIPT_PROCESSOR_FALLBACK_SAMPLES,
 relayFrameSamples:AUDIO_RELAY_FRAME_SAMPLES,
 relayFrameMs:Math.round((AUDIO_RELAY_FRAME_SAMPLES / AUDIO_RELAY_SAMPLE_RATE)* 1000),
+relayPreRollSamples:AUDIO_RELAY_PREROLL_SAMPLES,
 relayInitialLeadMs:Math.round(RELAY_INITIAL_JITTER_SEC * 1000),
+relaySoftCatchupMs:Math.round(RELAY_SOFT_CATCHUP_SEC * 1000),
 relayMaxQueueMs:Math.round(RELAY_MAX_QUEUE_SEC * 1000),
 webrtcPlayoutDelayHintMs:Math.round(WEBRTC_PLAYOUT_DELAY_HINT_SEC * 1000),
+adaptiveWebRtcJitterBuffer:WEBRTC_PLAYOUT_DELAY_HINT_SEC <= 0,
 opusPtimeMs:OPUS_TARGET_PTIME_MS,
+workletPaused:relayWorkletPaused,
 audioContextState:sharedAudioCtx?sharedAudioCtx.state:'none',
 peerAudioStates:Array.from(peerSessions.entries()).map(([pid,sess])=>{
 const aid = 'peaGcRemoteAudio_' + String(pid).replace(/[^a-zA-Z0-9_-]/g,'_');
@@ -3651,12 +4278,20 @@ return{
 peerId:pid,
 rtcConnected:isPeerWebRtcConnected(pid),
 rtcAudioVerified:Boolean(sess.rtcAudioVerified),
+transportKind:peerTransportKind.get(pid)|| 'unknown',
 isPlaying:isPeerWebRtcAudioPlaying(pid),
 webAudioBridge:Boolean(sess.webRtcCtxSource),
 elemPaused:ael?Boolean(ael.paused):null,
 elemMuted:ael?Boolean(ael.muted):null
 };
 })
+},
+turnRelayStatus:{
+serverTurnEnabled:Boolean(cachedServerTurnState.turnEnabled),
+quotaGuardTripped:Boolean(cachedServerTurnState.quotaGuardTripped),
+provider:cachedServerTurnState.provider || '',
+turnStatus:cachedServerTurnState.turnStatus || null,
+hasLocalDeviceOverride:Boolean(readCustomTurnConfig())
 },
 rejectedPackets:rejectedCryptoPacketCount,
 lastError:lastCryptoStatusError || ''
@@ -3751,6 +4386,27 @@ goOnlinePeaGroupCall(true);
 lastKnownLoggedIn = nowLogged;
 lastAutoSyncedUser = curUser;
 },1200);
+let lastNetworkHandoverAtMs = 0;
+function handleNetworkHandoverDuringCall(){
+if(!isOnline && !isConnectingOnline)return;
+const now = Date.now();
+if(now - lastNetworkHandoverAtMs < 2500)return;
+lastNetworkHandoverAtMs = now;
+if(!getSharedMqttBus()&& mqttClient && !mqttClient.connected){
+connectMqttSignalBus();
+}
+if(inCall){
+for(const peerId of peerSessions.keys()){
+triggerPeerIceRestart(peerId).catch(()=>{});
+}
+}
+}
+try{
+window.addEventListener('online',handleNetworkHandoverDuringCall);
+if(navigator.connection && typeof navigator.connection.addEventListener === 'function'){
+navigator.connection.addEventListener('change',handleNetworkHandoverDuringCall);
+}
+}catch(e){}
 window.addEventListener('pagehide',()=>{
 if(isOnline || inCall || isJoiningCall)goOfflinePeaGroupCall(true,true);
 });
@@ -3764,27 +4420,251 @@ let activePttStream = null;
 let activePttChunks =[];
 let activePttMaxTimer = null;
 let isPttHolding = false;
+function isCurrentUserAdminRole(){
+if(!isAppLoggedIn())return false;
+try{
+if(typeof window.isCurrentUserAdmin === 'function')return Boolean(window.isCurrentUserAdmin());
+if(window.PeaCore && typeof window.PeaCore.isCurrentUserAdmin === 'function')return Boolean(window.PeaCore.isCurrentUserAdmin());
+}catch(e){}
+const baseRole = String(rawGet('elec_app_current_role')|| '').split('::')[0].trim().toLowerCase();
+return baseRole === 'admin';
+}
 function refreshPeaGcTurnUiBadge(){
 const badge = document.getElementById('peaGcTurnActiveBadge');
-const cfg = readCustomTurnConfig();
+const localCfg = readCustomTurnConfig();
+const st = cachedServerTurnState?.turnStatus || null;
+const serverEnabled = Boolean(cachedServerTurnState?.turnEnabled);
+const guardTripped = Boolean(cachedServerTurnState?.quotaGuardTripped || st?.quotaGuardTripped);
+const mintError = String(cachedServerTurnState?.turnMintError || st?.turnMintError || '').trim();
 if(badge){
-badge.textContent = cfg?'🟢 เปิดใช้ TURN Relay แล้ว':'ใช้ STUN+WSS มาตรฐาน';
-badge.className = cfg
-?'text-[10px] font-bold text-emerald-400'
-:'text-[10px] font-semibold text-slate-500';
+if(guardTripped){
+badge.textContent = `🛡️ ล็อกเพดานฟรี ${st?.hardCapGb || 900} GB (โหมดสำรอง 0฿)`;
+badge.className = 'text-[10px] font-bold text-amber-300 text-right';
+}else if(mintError){
+badge.textContent = '⚠️ TURN ขัดข้องชั่วคราว (ใช้โหมดสำรอง)';
+badge.className = 'text-[10px] font-bold text-amber-300 text-right';
+}else if(serverEnabled){
+const usedTxt = st && Number.isFinite(Number(st.usedGb))?`${Number(st.usedGb).toFixed(2)}/${st.hardCapGb || 900} GB`:'พร้อมใช้';
+badge.textContent = `🟢 TURN ศูนย์กลาง 4G/5G (${usedTxt})`;
+badge.className = 'text-[10px] font-bold text-emerald-400 text-right';
+}else if(localCfg){
+badge.textContent = '🟢 เปิดใช้ TURN เฉพาะเครื่องนี้';
+badge.className = 'text-[10px] font-bold text-emerald-400 text-right';
+}else{
+badge.textContent = 'ใช้ STUN+WSS สมูทโหมด';
+badge.className = 'text-[10px] font-semibold text-slate-500 text-right';
 }
-if(cfg){
+}
+const isAdmin = isCurrentUserAdminRole();
+const adminBox = document.getElementById('peaGcServerTurnAdminSection');
+if(adminBox){
+adminBox.classList.toggle('hidden',!isAdmin);
+}
+if(isAdmin){
+const{masterUrl,activeUrl}= resolveTurnGasUrls();
+const hasSeparateWorkerNode = Boolean(activeUrl && masterUrl && activeUrl !== masterUrl);
+const branchChk = document.getElementById('peaGcTurnBranchNodeOnlyChk');
+const branchChkLbl = branchChk?.parentElement?.querySelector('span');
+if(branchChk){
+branchChk.disabled = !hasSeparateWorkerNode;
+if(!hasSeparateWorkerNode){
+branchChk.checked = false;
+}else if(!branchChk.dataset.userTouched){
+branchChk.checked = Boolean(cachedServerTurnState.isBranchNodeSpecific);
+}
+if(!branchChk.dataset.listenerBound){
+branchChk.dataset.listenerBound = '1';
+branchChk.addEventListener('change',()=>{branchChk.dataset.userTouched = '1';});
+}
+}
+if(branchChkLbl){
+branchChkLbl.textContent = hasSeparateWorkerNode
+?'ผูกแยกเฉพาะโหนดชีตสาขานี้ (ได้โควตาแยก 1,000 GB ต่อโหนด)'
+:'ผูกที่โหนดหลักรวมทุกกลุ่ม (สาขานี้ไม่ได้แยกโหนดชีตย่อย)';
+}
+}
+const summaryEl = document.getElementById('peaGcServerTurnQuotaSummary');
+const barWrap = document.getElementById('peaGcServerTurnQuotaBarWrap');
+const barFill = document.getElementById('peaGcServerTurnQuotaBarFill');
+if(summaryEl){
+if(st && st.configured){
+const usedGb = Number(st.usedGb || 0);
+const capGb = Math.max(1,Number(st.hardCapGb || 900));
+const pct = Math.min(100,Math.max(0,(usedGb / capGb)* 100));
+const scopeTag = cachedServerTurnState.isBranchNodeSpecific?'โหนดสาขานี้':'โหนดหลักรวมทุกกลุ่ม';
+if(guardTripped){
+summaryEl.textContent = `🛡️ แตะเพดานล็อกโควตาฟรี ${usedGb.toFixed(2)} / ${capGb} GB (เดือน ${st.usageMonth || '-'}) · ตัดเป็นโหมดสำรองอัตโนมัติ ไม่เสียเงิน 100%`;
+}else if(mintError){
+summaryEl.textContent = `⚠️ ${mintError} · ระบบใช้โหมดสำรอง STUN + Smooth WSS ชั่วคราว`;
+}else{
+summaryEl.textContent = `🟢 เปิดใช้งาน (${scopeTag}) · ใช้ไป ${usedGb.toFixed(2)} / ${capGb} GB (เดือน ${st.usageMonth || '-'}) · พักสายเงียบ ${st.idleTimeoutMin ?? 15} นาที`;
+}
+if(barWrap && barFill){
+barWrap.classList.remove('hidden');
+barFill.style.width = `${pct.toFixed(1)}%`;
+barFill.className = guardTripped || mintError || pct >= 90
+?'h-full bg-amber-400 transition-all'
+:'h-full bg-emerald-400 transition-all';
+}
+}else{
+summaryEl.textContent = 'ยังไม่ได้ผูก Cloudflare TURN ศูนย์กลาง · ทำงานในโหมด STUN + Smooth WSS 120ms';
+if(barWrap)barWrap.classList.add('hidden');
+}
+}
+if(st && isAdmin){
+const keyInp = document.getElementById('peaGcCfTurnKeyIdInput');
+const tokInp = document.getElementById('peaGcCfTurnApiTokenInput');
+const capInp = document.getElementById('peaGcTurnHardCapInput');
+const idleInp = document.getElementById('peaGcTurnIdleMinInput');
+if(keyInp && !keyInp.value && st.cfTurnKeyId)keyInp.value = st.cfTurnKeyId;
+if(tokInp && st.hasCfApiToken){
+tokInp.placeholder = '🔒 บันทึกเข้ารหัสบนเซิร์ฟเวอร์แล้ว (เว้นว่างหากไม่เปลี่ยน)';
+}
+if(capInp && document.activeElement !== capInp && st.hardCapGb)capInp.value = String(st.hardCapGb);
+if(idleInp && document.activeElement !== idleInp && st.idleTimeoutMin !== undefined)idleInp.value = String(st.idleTimeoutMin);
+}
+if(localCfg){
 const uEl = document.getElementById('peaGcTurnUrlInput');
 const usrEl = document.getElementById('peaGcTurnUserInput');
-if(uEl && !uEl.value)uEl.value = Array.isArray(cfg.urls)?cfg.urls.join(', '):String(cfg.urls || '');
-if(usrEl && !usrEl.value && cfg.username)usrEl.value = cfg.username;
+if(uEl && !uEl.value)uEl.value = Array.isArray(localCfg.urls)?localCfg.urls.join(', '):String(localCfg.urls || '');
+if(usrEl && !usrEl.value && localCfg.username)usrEl.value = localCfg.username;
 }
 }
 function togglePeaGcTurnConfigBox(){
 const box = document.getElementById('peaGcTurnConfigBox');
+const btn = document.getElementById('peaGcTurnToggleBtn');
 if(!box)return;
-box.classList.toggle('hidden');
+const isNowHidden = box.classList.toggle('hidden');
+if(btn)btn.setAttribute('aria-expanded',isNowHidden?'false':'true');
 refreshPeaGcTurnUiBadge();
+if(!isNowHidden && isAppLoggedIn()){
+ensureServerTurnIceServers(false,true).catch(()=>{});
+}
+}
+async function syncPeaGcServerTurnNow(){
+if(!isAppLoggedIn()){
+notifyToast('🔒 กรุณาเข้าสู่ระบบก่อนซิงก์กุญแจ TURN');
+return;
+}
+const state = await ensureServerTurnIceServers(true,false);
+refreshPeaGcTurnUiBadge();
+if(state && state.quotaGuardTripped){
+notifyToast('🛡️ เดือนนี้แตะเพดานล็อกฟรีแล้ว ระบบทำงานในโหมดสำรอง 0 บาท');
+}else if(state && state.turnMintError){
+notifyToast(`⚠️ ${state.turnMintError}`);
+}else if(state && state.turnEnabled){
+notifyToast('✅ ซิงก์กุญแจ TURN ศูนย์กลาง 4G/5G เรียบร้อยแล้ว');
+}else{
+notifyToast('ℹ️ เซิร์ฟเวอร์ยังไม่ได้เปิด TURN ศูนย์กลาง (ใช้ STUN+Smooth WSS)');
+}
+}
+async function savePeaGcServerTurnConfig(){
+if(!isCurrentUserAdminRole()){
+notifyToast('🔒 เฉพาะผู้ดูแลระบบ (Admin) เท่านั้นที่ตั้งค่า TURN ศูนย์กลางได้');
+return;
+}
+const cfTurnKeyId = String(document.getElementById('peaGcCfTurnKeyIdInput')?.value || '').trim();
+const cfTurnApiToken = String(document.getElementById('peaGcCfTurnApiTokenInput')?.value || '').trim();
+const hardCapGb = Math.max(10,Math.min(950,parseInt(document.getElementById('peaGcTurnHardCapInput')?.value || '900',10)|| 900));
+const idleRaw = parseInt(document.getElementById('peaGcTurnIdleMinInput')?.value ?? '15',10);
+const idleTimeoutMin = Math.max(0,Math.min(180,Number.isFinite(idleRaw)?idleRaw:15));
+const branchOnly = Boolean(document.getElementById('peaGcTurnBranchNodeOnlyChk')?.checked);
+if(!cfTurnKeyId || !/^[a-fA-F0-9_-]{16,80}$/.test(cfTurnKeyId)){
+notifyToast('⚠️ กรุณาระบุ Cloudflare TURN Key ID (Token ID) ให้ถูกต้อง');
+return;
+}
+const hasExistingToken = Boolean(cachedServerTurnState?.turnStatus?.hasCfApiToken && cachedServerTurnState?.turnStatus?.cfTurnKeyId === cfTurnKeyId);
+if(!cfTurnApiToken && !hasExistingToken){
+notifyToast('⚠️ กรุณาระบุ Cloudflare API Token (Secret)');
+return;
+}
+const{masterUrl,activeUrl}= resolveTurnGasUrls();
+if(branchOnly &&(!activeUrl || activeUrl === masterUrl)){
+notifyToast('⚠️ สาขาที่เลือกใช้โหนดชีตหลักร่วมกัน (ไม่มีโหนดย่อยแยก) กรุณานำติ๊กแยกโหนดออกเพื่อบันทึกที่โหนดหลัก');
+return;
+}
+const targetUrl = branchOnly?activeUrl:(masterUrl || activeUrl);
+if(!targetUrl){
+notifyToast('⚠️ ไม่พบ URL ของ Google Apps Script เซิร์ฟเวอร์');
+return;
+}
+const saveBtn = document.getElementById('peaGcSaveServerTurnBtn');
+if(saveBtn){
+saveBtn.disabled = true;
+saveBtn.textContent = '⏳ กำลังตรวจสอบ...';
+}
+try{
+const res = await postTurnGasAction(targetUrl,{
+action:'saveGroupCallTurnConfig',
+mode:'cloudflare',
+cfTurnKeyId,
+cfTurnApiToken,
+freeTierHardLock:true,
+hardCapGb,
+idleTimeoutMin
+},9000);
+if(!res || res.status !== 'ok'){
+notifyToast('⚠️ ' +(res?.message || 'บันทึก Cloudflare TURN ไม่สำเร็จ'));
+return;
+}
+const tokInp = document.getElementById('peaGcCfTurnApiTokenInput');
+if(tokInp)tokInp.value = '';
+await ensureServerTurnIceServers(true,false);
+refreshPeaGcTurnUiBadge();
+notifyToast(`✅ ${res.message || 'บันทึก Cloudflare TURN ศูนย์กลางเรียบร้อย'}`);
+}finally{
+if(saveBtn){
+saveBtn.disabled = false;
+saveBtn.textContent = '☁️ บันทึกแจกทุกเครื่อง';
+}
+}
+}
+async function disablePeaGcServerTurnConfig(){
+if(!isCurrentUserAdminRole()){
+notifyToast('🔒 เฉพาะผู้ดูแลระบบ (Admin) เท่านั้น');
+return;
+}
+const branchOnly = Boolean(document.getElementById('peaGcTurnBranchNodeOnlyChk')?.checked);
+const{masterUrl,activeUrl}= resolveTurnGasUrls();
+if(branchOnly &&(!activeUrl || activeUrl === masterUrl)){
+notifyToast('⚠️ สาขาที่เลือกไม่มีโหนดชีตย่อยแยกต่างหาก');
+return;
+}
+const targetUrl = branchOnly?activeUrl:(cachedServerTurnState.sourceNodeUrl || masterUrl || activeUrl);
+if(!targetUrl)return;
+const res = await postTurnGasAction(targetUrl,{
+action:'saveGroupCallTurnConfig',
+mode:'disabled',
+clearConfig:true
+},6000);
+if(res && res.status === 'ok'){
+cachedServerTurnState ={
+fetchedAtMs:0,
+statusFetchedAtMs:Date.now(),
+expiresAtMs:0,
+negativeExpiresAtMs:Date.now()+ 45000,
+sourceNodeUrl:targetUrl,
+isBranchNodeSpecific:false,
+turnEnabled:false,
+quotaGuardTripped:false,
+turnMintError:'',
+provider:'',
+iceServers:[],
+turnStatus:res.turnStatus || null
+};
+const keyInp = document.getElementById('peaGcCfTurnKeyIdInput');
+const tokInp = document.getElementById('peaGcCfTurnApiTokenInput');
+if(keyInp)keyInp.value = '';
+if(tokInp){
+tokInp.value = '';
+tokInp.placeholder = 'วางค่า API Token / Secret (เว้นว่างหากใช้ค่าเดิม)';
+}
+await ensureServerTurnIceServers(true,false);
+refreshPeaGcTurnUiBadge();
+notifyToast('🧹 ปิดใช้งาน TURN ศูนย์กลางเรียบร้อยแล้ว');
+}else{
+notifyToast('⚠️ ' +(res?.message || 'ไม่สามารถปิด TURN ศูนย์กลางได้'));
+}
 }
 function savePeaGcTurnConfig(){
 const urls = String(document.getElementById('peaGcTurnUrlInput')?.value || '').trim();
@@ -3794,11 +4674,16 @@ if(!urls || !/^turns?:/i.test(urls)){
 notifyToast('⚠️ กรุณาระบุ TURN URL ที่ขึ้นต้นด้วย turn: หรือ turns:');
 return;
 }
+const sanitized = sanitizeTurnIceServers([{urls,username,credential}]);
+if(!sanitized.length){
+notifyToast('⚠️ รูปแบบ TURN URL ไม่ถูกต้อง (ห้ามใช้พอร์ต 53)');
+return;
+}
 try{
 localStorage.setItem(TURN_CONFIG_STORAGE_KEY,JSON.stringify({urls,username,credential}));
 refreshPeaGcTurnUiBadge();
 document.getElementById('peaGcTurnConfigBox')?.classList.add('hidden');
-notifyToast('✅ บันทึกเซิร์ฟเวอร์ TURN Relay เรียบร้อยแล้ว');
+notifyToast('✅ บันทึกเซิร์ฟเวอร์ TURN เฉพาะเครื่องนี้เรียบร้อยแล้ว');
 }catch(e){}
 }
 function clearPeaGcTurnConfig(){
@@ -3810,7 +4695,7 @@ if(uEl)uEl.value = '';
 if(usrEl)usrEl.value = '';
 if(pEl)pEl.value = '';
 refreshPeaGcTurnUiBadge();
-notifyToast('🧹 ล้างค่า TURN Relay กลับเป็นค่าเริ่มต้นแล้ว');
+notifyToast('🧹 ล้างค่า TURN เฉพาะเครื่องนี้เรียบร้อยแล้ว');
 }
 async function startPeaGroupCallPtt(ev){
 if(ev && ev.cancelable && ev.type === 'touchstart')ev.preventDefault();
@@ -3954,6 +4839,10 @@ Object.assign(globalThis,{
 togglePeaGcTurnConfigBox,
 savePeaGcTurnConfig,
 clearPeaGcTurnConfig,
+savePeaGcServerTurnConfig,
+disablePeaGcServerTurnConfig,
+syncPeaGcServerTurnNow,
+ensurePeaGroupCallServerTurn:ensureServerTurnIceServers,
 startPeaGroupCallPtt,
 stopPeaGroupCallPtt,
 getPeaGroupCallEffectiveRtcConfig:getEffectiveRtcConfig
