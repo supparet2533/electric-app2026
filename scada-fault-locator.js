@@ -100,6 +100,7 @@ const excludedNotPassIds = new Set();
 let lastActiveScopeKey = '';
 let lastKnownLoggedState = false;
 let activePacketApplySeq = 0;
+let active115KvMode = false;
 let lastHandledPktTs = parseInt(safeSessionGet(HANDLED_PKT_SESSION_KEY)|| '0',10)|| 0;
 let lastClearedPktTs = 0;
 function rawGetFault(key){
@@ -681,13 +682,14 @@ if(delMs <= 0 || pinMs <= delMs)return false;
 if(scopeKey === '__ADMIN_ALL__')return true;
 return getPinOwnerGroup(p)=== scopeKey;
 });
-const realScoped = filterScoped(rawPins);
-if(realScoped.length > 0)return realScoped;
 if(Core?.simSandbox?.active && Core.simSandbox.workingJson){
 try{
-return filterScoped(JSON.parse(Core.simSandbox.workingJson || '[]'));
+const simScoped = filterScoped(JSON.parse(Core.simSandbox.workingJson || '[]'));
+if(simScoped.length > 0)return simScoped;
 }catch(e){}
 }
+const realScoped = filterScoped(rawPins);
+if(realScoped.length > 0)return realScoped;
 return[];
 }
 function isNodeTTap(pin,allPins){
@@ -750,6 +752,27 @@ const trueRoots = new Set();
 const hubs = busbarHubIds || new Set();
 const byBranchFeeder = new Map();
 const allBreakers = pins.filter((p)=> p && isSubstationBreakerOrSourceNode(p)&& String(p.scadaNode?.t || '').toUpperCase()!== 'GEN');
+const isClearlyMidLinePoleRecloser =(p)=>{
+if(!p || hubs.has(p.id))return false;
+const eqT = String(p.scadaNode?.t || 'PIN').toUpperCase();
+if(eqT === 'GEN')return false;
+const nm = String(p.name || '').trim();
+if(/^(?:สฟฟ\.?|สถานีไฟฟ้า)|substation/i.test(nm))return false;
+const isExplicitCb =(eqT === 'CB' && !/VS-|RC-/i.test(nm))||
+/\(\s*CB\b|\b[A-Z]{2,4}\d{0,2}(?:CB|F)-?0*\d+\b/i.test(nm);
+if(isExplicitCb)return false;
+const nbs = fullPhysAdj.get(p.id)||[];
+if(nbs.length < 2)return false;
+if(nbs.some((nb)=> hubs.has(nb.toId)&&(nb.groundKm??nb.lenKm??0)<= 0.85))return false;
+const pGrp = getPinOwnerGroup(p);
+const pFd = extractPinFeederCode(p);
+const nearStationCluster = allBreakers.some((other)=>{
+if(other.id === p.id || getPinOwnerGroup(other)!== pGrp)return false;
+if(pFd && extractPinFeederCode(other)=== pFd)return false;
+return haversineKm(Number(p.lat),Number(p.lon),Number(other.lat),Number(other.lon))<= 0.65;
+});
+return !nearStationCluster;
+};
 pins.forEach((p)=>{
 if(!p)return;
 if(hubs.has(p.id)){
@@ -764,7 +787,7 @@ return;
 }
 const fd = extractPinFeederCode(p);
 if(!fd){
-trueRoots.add(p.id);
+if(!isClearlyMidLinePoleRecloser(p))trueRoots.add(p.id);
 return;
 }
 const bfKey = `${getPinOwnerGroup(p)}::${fd}`;
@@ -773,7 +796,7 @@ byBranchFeeder.get(bfKey).push(p);
 });
 byBranchFeeder.forEach((groupPins)=>{
 if(groupPins.length === 1){
-trueRoots.add(groupPins[0].id);
+if(!isClearlyMidLinePoleRecloser(groupPins[0]))trueRoots.add(groupPins[0].id);
 return;
 }
 const groupPinIdSet = new Set(groupPins.map((p)=> p.id));
@@ -817,7 +840,7 @@ const wiredComps = components.filter((c)=> c.some((p)=>(fullPhysAdj.get(p.id)||[
 const targetComps = wiredComps.length > 0?wiredComps:[groupPins];
 targetComps.forEach((compPins)=>{
 if(compPins.length === 1){
-trueRoots.add(compPins[0].id);
+if(!isClearlyMidLinePoleRecloser(compPins[0]))trueRoots.add(compPins[0].id);
 return;
 }
 const scored = compPins.map((p)=>{
@@ -992,16 +1015,30 @@ const orderedPts = idA <= idB?pts:[...pts].reverse();
 const geom = orderedPts.map((pt)=> `${pt[0].toFixed(5)},${pt[1].toFixed(5)}`).join(';');
 return `${idA <= idB?`${idA}__${idB}`:`${idB}__${idA}`}|${String(fdStr || '').toUpperCase()}|${geom}`;
 }
-function inferAutomaticLateralProfiles(pins,pinMap,rawEdges,defaultCableKey,autoLateralEnabled){
+function countPhaseMaskBitsLocal(mask){
+const m = Number(mask??7)& 7;
+return((m >> 2)& 1)+((m >> 1)& 1)+(m & 1);
+}
+function computeRelayLoopReactanceRatio(cab,refCab,relayFaultType = 'LL'){
+const c = cab || PEA_22KV_CABLES.SAC185;
+const r = refCab || PEA_22KV_CABLES.SAC185;
+if(String(relayFaultType || '').toUpperCase()=== 'LG'){
+const cLoop = 2 *(c.x1 || 0.345)+(c.x0 || 1.560);
+const rLoop = 2 *(r.x1 || 0.345)+(r.x0 || 1.560);
+return cLoop / Math.max(0.05,rLoop);
+}
+return(c.x1 || 0.345)/ Math.max(0.05,r.x1 || 0.345);
+}
+function inferAutomaticLateralProfiles(pins,pinMap,rawEdges,defaultCableKey,autoLateralEnabled,relayFaultType = 'LL'){
 const fallbackCab = PEA_22KV_CABLES[defaultCableKey]|| PEA_22KV_CABLES.SAC185;
-const refX1 = fallbackCab.x1 || 0.345;
 if(!autoLateralEnabled){
 rawEdges.forEach((re)=>{
 re.cabProf = re.explicitCab || fallbackCab;
 re.isAutoLateral = false;
-re.slackFactor = re.cabProf.isUg?UG_SLACK_FACTOR:1.0;
+re.behindDf = Boolean(pinMap.get(re.uId)?.scadaNode?.t === 'DF' || pinMap.get(re.vId)?.scadaNode?.t === 'DF');
+re.slackFactor = re.cabProf.isUg?UG_SLACK_FACTOR:OVERHEAD_SAG_FACTOR;
 re.elecLenKm = re.groundLenKm * re.slackFactor;
-re.x1Ratio =(re.cabProf.x1 || refX1)/ refX1;
+re.x1Ratio = computeRelayLoopReactanceRatio(re.cabProf,fallbackCab,relayFaultType);
 re.relayLenKm = re.elecLenKm * re.x1Ratio;
 });
 return;
@@ -1092,7 +1129,9 @@ const isDfBranch = behindDfNode.has(u)|| uPin?.scadaNode?.t === 'DF' || childPin
 const uHasTrunkOut = Array.isArray(uPin?.scadaLines)&& uPin.scadaLines.some((l)=> l && l._ttapTrunk);
 const isExplicitTap = Boolean((re.edge?._ttapTap ||(isNodeTTap(uPin,pins)&& uHasTrunkOut && !re.edge?._ttapId))&& !re.edge?._ttapTrunk);
 const isShortSideSpur = uIsJunction &&(idx !== longestChildIdx || isExplicitTap)&& !re.edge?._ttapTrunk && spurTotalKm <= 2.3;
-if(re.explicitCab && !re.edge?._ttapTrunk &&(isDfBranch || uIsJunction || isExplicitTap)){
+const phBits = countPhaseMaskBitsLocal(re.phaseMask);
+const isSubPhaseTap = !re.edge?._ttapTrunk &&(phBits === 1 || phBits === 2);
+if(re.explicitCab && !re.edge?._ttapTrunk &&(isDfBranch || uIsJunction || isExplicitTap || isSubPhaseTap)){
 const subQ =[{node:child,inheritedProf:re.explicitCab}];
 while(subQ.length > 0){
 const{node:cur,inheritedProf}= subQ.shift();
@@ -1103,14 +1142,19 @@ if(!childEdgeRec?.explicitCab)lateralEdgeAuto.set(sc.idx,inheritedProf);
 subQ.push({node:sc.child,inheritedProf:nextProf});
 });
 }
-}else if(isDfBranch || isShortSideSpur){
-const autoProf = spurTotalKm <= 1.35?PEA_22KV_CABLES.SAC50:PEA_22KV_CABLES.SAC95;
+}else if(isDfBranch || isShortSideSpur || isSubPhaseTap){
+const autoProf =(phBits === 1)
+?(spurTotalKm <= 2.5?PEA_22KV_CABLES.SAC50:PEA_22KV_CABLES.SAC95)
+:(spurTotalKm <= 1.35?PEA_22KV_CABLES.SAC50:PEA_22KV_CABLES.SAC95);
 lateralEdgeAuto.set(idx,autoProf);
 const subQ =[child];
 while(subQ.length > 0){
 const cur = subQ.shift();
 (treeChildren.get(cur)||[]).forEach((sc)=>{
-if(!lateralEdgeAuto.has(sc.idx))lateralEdgeAuto.set(sc.idx,PEA_22KV_CABLES.SAC50);
+if(!lateralEdgeAuto.has(sc.idx)){
+const scBits = countPhaseMaskBitsLocal(rawEdges[sc.idx]?.phaseMask);
+lateralEdgeAuto.set(sc.idx,scBits === 2 && spurTotalKm > 1.35?PEA_22KV_CABLES.SAC95:PEA_22KV_CABLES.SAC50);
+}
 subQ.push(sc.child);
 });
 }
@@ -1118,21 +1162,29 @@ subQ.push(sc.child);
 });
 });
 rawEdges.forEach((re,idx)=>{
+if(!re.explicitCab && !lateralEdgeAuto.has(idx)&& !re.edge?._ttapTrunk){
+const phBits = countPhaseMaskBitsLocal(re.phaseMask);
+if(phBits === 1){
+lateralEdgeAuto.set(idx,re.groundLenKm <= 2.5?PEA_22KV_CABLES.SAC50:PEA_22KV_CABLES.SAC95);
+}else if(phBits === 2){
+lateralEdgeAuto.set(idx,re.groundLenKm <= 1.35?PEA_22KV_CABLES.SAC50:PEA_22KV_CABLES.SAC95);
+}
+}
 const chosen = re.explicitCab || lateralEdgeAuto.get(idx)|| fallbackCab;
 re.cabProf = chosen;
 re.isAutoLateral = Boolean(!re.explicitCab && lateralEdgeAuto.has(idx));
 re.behindDf = Boolean(behindDfNode.has(re.uId)|| behindDfNode.has(re.vId)|| pinMap.get(re.uId)?.scadaNode?.t === 'DF' || pinMap.get(re.vId)?.scadaNode?.t === 'DF');
 re.slackFactor = chosen.isUg?UG_SLACK_FACTOR:OVERHEAD_SAG_FACTOR;
 re.elecLenKm = re.groundLenKm * re.slackFactor;
-re.x1Ratio =(chosen.x1 || refX1)/ refX1;
+re.x1Ratio = computeRelayLoopReactanceRatio(chosen,fallbackCab,relayFaultType);
 re.relayLenKm = re.elecLenKm * re.x1Ratio;
 });
 }
-function buildScadaGraphs(pins,pinMap,stopAtOpenSwitch,cableKey,autoLateralEnabled = true,bypassOpenSet = null){
+function buildScadaGraphs(pins,pinMap,stopAtOpenSwitch,cableKey,autoLateralEnabled = true,bypassOpenSet = null,relayFaultType = 'LL'){
 const adj = new Map(),fullPhysAdj = new Map(),rawActiveEdges =[],rawPhysEdges =[];
 const seenPhysGeom = new Set(),seenActiveGeom = new Set();
 const physGeomEdgeMap = new Map(),activeGeomEdgeMap = new Map();
-const PhaseMod = window.PeaScadaPhase || null;
+const PhaseMod = window.PeaScadaPhase ||(typeof globalThis !== 'undefined'?globalThis.PeaScadaPhase:null)|| null;
 pins.forEach((p)=>{adj.set(p.id,[]);fullPhysAdj.set(p.id,[]);});
 pins.forEach((p)=>{
 const pGrp = getPinOwnerGroup(p);
@@ -1149,7 +1201,7 @@ const ePhaseCode = PhaseMod?PhaseMod.maskToPhaseCode(ePhaseMask):'ABC';
 const geomSig = buildCanonicalGeomSig(fwdPts,p.id,dst.id,e.fd);
 if(!seenPhysGeom.has(geomSig)){
 seenPhysGeom.add(geomSig);
-const physRec ={uId:p.id,vId:dst.id,groundLenKm,explicitCab,edge:e,phaseMask:ePhaseMask,phaseCode:ePhaseCode};
+const physRec ={geomSig,uId:p.id,vId:dst.id,groundLenKm,explicitCab,edge:e,phaseMask:ePhaseMask,phaseCode:ePhaseCode};
 physGeomEdgeMap.set(geomSig,physRec);
 rawPhysEdges.push(physRec);
 }else if(ePhaseMask !== 7){
@@ -1174,7 +1226,7 @@ return;
 }
 seenActiveGeom.add(geomSig);
 const activeRec ={
-edgeId:`${p.id}__${idx}`,uId:p.id,vId:dst.id,
+geomSig,edgeId:`${p.id}__${idx}`,uId:p.id,vId:dst.id,
 fwdPts,revPts:[...fwdPts].reverse(),
 groundLenKm,explicitCab,edge:e,
 phaseMask:ePhaseMask,phaseCode:ePhaseCode
@@ -1183,8 +1235,19 @@ activeGeomEdgeMap.set(geomSig,activeRec);
 rawActiveEdges.push(activeRec);
 });
 });
-inferAutomaticLateralProfiles(pins,pinMap,rawPhysEdges,cableKey || 'SAC185',autoLateralEnabled);
-inferAutomaticLateralProfiles(pins,pinMap,rawActiveEdges,cableKey || 'SAC185',autoLateralEnabled);
+inferAutomaticLateralProfiles(pins,pinMap,rawPhysEdges,cableKey || 'SAC185',autoLateralEnabled,relayFaultType);
+rawActiveEdges.forEach((ae)=>{
+const physMatch = physGeomEdgeMap.get(ae.geomSig);
+if(physMatch){
+ae.cabProf = physMatch.cabProf;
+ae.isAutoLateral = physMatch.isAutoLateral;
+ae.behindDf = physMatch.behindDf;
+ae.slackFactor = physMatch.slackFactor;
+ae.elecLenKm = physMatch.elecLenKm;
+ae.x1Ratio = physMatch.x1Ratio;
+ae.relayLenKm = physMatch.relayLenKm;
+}
+});
 rawPhysEdges.forEach((pe)=>{
 const eFd = pe.edge?.fd || '';
 const isExplicitUg = Boolean(pe.explicitCab?.isUg);
@@ -1253,14 +1316,23 @@ if(acc > startGroundKm + 1e-5 && acc < endGroundKm - 1e-5)out.push(pts[i + 1]);
 out.push(pEnd);
 return out;
 }
-function isPassableSameFeederSubBreaker(pin,sourcePin,trueRootIds){
+function isPassableSameFeederSubBreaker(pin,sourcePin,trueRootIds,requireStrictSameFeeder = false){
 if(!pin || !sourcePin || pin.id === sourcePin.id)return false;
 if(!isSubstationBreakerOrSourceNode(pin))return false;
 if(String(pin.scadaNode?.t || '').toUpperCase()=== 'GEN')return false;
 if(trueRootIds && trueRootIds.has(pin.id))return false;
+if(getPinOwnerGroup(pin)!== getPinOwnerGroup(sourcePin))return false;
+if(!requireStrictSameFeeder && trueRootIds)return true;
 const pFd = extractPinFeederCode(pin);
 const sFd = extractPinFeederCode(sourcePin);
-return Boolean(pFd && sFd && pFd === sFd && getPinOwnerGroup(pin)=== getPinOwnerGroup(sourcePin));
+return Boolean(pFd && sFd && pFd === sFd);
+}
+function isEnergizedSpanToOpenForeignRootBreaker(dstPin,sourcePin,stopAtOpenSwitch){
+if(!stopAtOpenSwitch || !dstPin || !sourcePin)return false;
+if(getPinOwnerGroup(dstPin)!== getPinOwnerGroup(sourcePin))return false;
+const eqT = String(dstPin.scadaNode?.t || 'PIN').toUpperCase();
+if(eqT === 'GEN')return false;
+return String(dstPin.scadaNode?.st || 'C').toUpperCase()=== 'O';
 }
 function isBarrierTerminalNode(pin,sourcePin,stopAtOpenSwitch,bypassOpenSet = null,busbarHubIds = null,transitHubIds = null,trueRootIds = null){
 if(!pin || !sourcePin || pin.id === sourcePin.id)return false;
@@ -1406,11 +1478,12 @@ hotspots.push({lat:Number(c.lat),lon:Number(c.lon),cause:String(shortCause).slic
 });
 return hotspots.slice(0,80);
 }
-function computeUpstreamFilterAndVector(sourcePinId,pins,pinMap,activeAdj,fullPhysAdj,busbarHubIds = null,transitHubIds = null,stationUgEnabled = true,trueRootIds = null){
+function computeUpstreamFilterAndVector(sourcePinId,pins,pinMap,activeAdj,fullPhysAdj,busbarHubIds = null,transitHubIds = null,stationUgEnabled = true,trueRootIds = null,bypassOpenIds = null){
 const zeroVec ={r1:0,x1:0,r0:0,x0:0};
 const srcPin = pinMap.get(sourcePinId);
 const hubs = busbarHubIds || new Set();
 const transits = transitHubIds || new Set();
+const openBypass = bypassOpenIds || new Set();
 const roots = trueRootIds || detectTrueFeederRootIds(pins,pinMap,fullPhysAdj,hubs);
 if(!srcPin){
 return{blockedNodes:new Set(),blockedStartNeighbors:new Set(),upstreamVec:zeroVec,upstreamKm:0,stationUgKm:0,parentBrkId:'',parentBrkName:''};
@@ -1424,7 +1497,7 @@ if(!hubs.has(sourcePinId)){
 if(transits.has(nb.toId))return;
 const nbP = pinMap.get(nb.toId);
 if(!nbP)return;
-if(hubs.has(nb.toId)||(isSubstationBreakerOrSourceNode(nbP)&& !isPassableSameFeederSubBreaker(nbP,srcPin,roots))){
+if(hubs.has(nb.toId)||(isSubstationBreakerOrSourceNode(nbP)&& !isPassableSameFeederSubBreaker(nbP,srcPin,roots,true))){
 blockedNodes.add(nb.toId);
 blockedStartNeighbors.add(nb.toId);
 }
@@ -1456,13 +1529,14 @@ vis.add(u);
 if(u !== startId){
 const uP = pinMap.get(u),eqT = String(uP?.scadaNode?.t || 'PIN').toUpperCase(),st = String(uP?.scadaNode?.st || 'C').toUpperCase();
 if(isRootStopNode(u,uP))continue;
-if(eqT === 'DDE' ||(!ignoreOpenSw && SWITCHABLE_TYPES.has(eqT)&& st === 'O'))continue;
+if(eqT === 'DDE' ||(!ignoreOpenSw && !openBypass.has(u)&& !transits.has(u)&& SWITCHABLE_TYPES.has(eqT)&& st === 'O'))continue;
 }
 const uVec = vMap.get(u)|| zeroVec;
 (adjGraph.get(u)||[]).forEach((nb)=>{
 if(nb.toId === skipNodeId)return;
 const nbP = pinMap.get(nb.toId),nbT = String(nbP?.scadaNode?.t || 'PIN').toUpperCase(),nbSt = String(nbP?.scadaNode?.st || 'C').toUpperCase();
-if(nbT === 'DDE' ||(!ignoreOpenSw && !isRootStopNode(nb.toId,nbP)&& SWITCHABLE_TYPES.has(nbT)&& nbSt === 'O'))return;
+const isOpenRootStop = !ignoreOpenSw && isRootStopNode(nb.toId,nbP)&& SWITCHABLE_TYPES.has(nbT)&& nbSt === 'O';
+if(nbT === 'DDE' || isOpenRootStop ||(!ignoreOpenSw && !hubs.has(nb.toId)&& !openBypass.has(nb.toId)&& !transits.has(nb.toId)&& nbT !== 'GEN' && SWITCHABLE_TYPES.has(nbT)&& nbSt === 'O'))return;
 const nd = du + nb.lenKm;
 if(nd <(dMap.get(nb.toId)??Infinity)){
 dMap.set(nb.toId,nd);
@@ -1492,13 +1566,14 @@ let rootPool = allPowerSources.filter((b)=> resFromSrc.dMap.has(b.id)&& isCompat
 if(!rootPool.length){
 rootPool = allPowerSources.filter((b)=> resFromSrc.dMap.has(b.id));
 }
-if(!rootPool.length && srcFd){
-const sameFdRoots = allPowerSources.filter((b)=> isCompatibleRoot(b,true));
-if(sameFdRoots.length > 0){
+if(!rootPool.length){
+const sameFdRoots = srcFd?allPowerSources.filter((b)=> isCompatibleRoot(b,true)):[];
 useGraph = fullPhysAdj;
 ignoreOpen = true;
 resFromSrc = runDijkstra(useGraph,sourcePinId,true,null);
-rootPool = sameFdRoots.filter((b)=> resFromSrc.dMap.has(b.id));
+rootPool =(sameFdRoots.length > 0?sameFdRoots:allPowerSources).filter((b)=> resFromSrc.dMap.has(b.id));
+if(!rootPool.length && sameFdRoots.length > 0){
+rootPool = allPowerSources.filter((b)=> resFromSrc.dMap.has(b.id));
 }
 }
 if(!rootPool.length){
@@ -1518,6 +1593,7 @@ const aClosed = String(a.scadaNode?.st || 'C').toUpperCase()!== 'O'?1:0;
 const bClosed = String(b.scadaNode?.st || 'C').toUpperCase()!== 'O'?1:0;
 const aFd =(srcFd && extractPinFeederCode(a)=== srcFd)?1:0;
 const bFd =(srcFd && extractPinFeederCode(b)=== srcFd)?1:0;
+if(!ignoreOpen && aClosed !== bClosed)return bClosed - aClosed;
 return(bFd - aFd)||(bClosed - aClosed)||((resFromSrc.dMap.get(a.id)??Infinity)-(resFromSrc.dMap.get(b.id)??Infinity));
 });
 const parentBrk = rootPool[0];
@@ -1600,6 +1676,26 @@ if(fdBreakerTwin)return fdBreakerTwin;
 }
 return rawPin;
 }
+function detectIs115KvSource(srcPin,pins,filterOpts,ampCalcCfg){
+if(filterOpts?.is115Kv === true)return true;
+if(filterOpts?.is115Kv === false)return false;
+if(ampCalcCfg?.cableKey && PEA_22KV_CABLES[ampCalcCfg.cableKey]?.is115Kv)return true;
+if(!srcPin)return false;
+const metaTxt = `${srcPin.name || ''} ${srcPin.scadaNode?.fd || ''}`;
+if(/\b115\s*KV\b/i.test(metaTxt))return true;
+const touchingExplicitCabs =[];
+const collectTouch =(e)=>{
+if(!e || e.off)return;
+const cab = parseExplicitEdgeCable(e);
+if(cab)touchingExplicitCabs.push(cab);
+};
+(srcPin.scadaLines ||[]).forEach(collectTouch);
+(pins ||[]).forEach((p)=>{
+if(!p || p.id === srcPin.id)return;
+(p.scadaLines ||[]).forEach((e)=>{if(e && e.to === srcPin.id)collectTouch(e);});
+});
+return touchingExplicitCabs.length > 0 && touchingExplicitCabs.every((c)=> Boolean(c.is115Kv));
+}
 function traceFaultLocations(sourcePinId,targetKm,tolKm,stopAtOpenSwitch,downstreamOnly,ampCalcCfg = null,filterOpts ={}){
 const pins = Array.isArray(filterOpts?._overridePins)?filterOpts._overridePins:getVisibleScadaPins();
 const wiredIds = collectValidWiredPinIds(pins);
@@ -1608,15 +1704,22 @@ if(!resolvedSrcPin)return{error:'ไม่พบหมุดต้นทาง�
 const effectiveSourceId = resolvedSrcPin.id;
 const pinMap = new Map(pins.map((p)=>[p.id,p]));
 const srcPin = pinMap.get(effectiveSourceId);
-const autoLateral = filterOpts.autoLateral !== false;
-const stationUg = filterOpts.stationUg !== false;
+const is115Kv = detectIs115KvSource(srcPin,pins,filterOpts,ampCalcCfg);
+const autoLateral = is115Kv?false:(filterOpts.autoLateral !== false);
+const stationUg = is115Kv?false:(filterOpts.stationUg !== false);
+const rawReqCabKey = ampCalcCfg?.cableKey ||(typeof document !== 'undefined'?document.getElementById('scadaFaultCableSelect')?.value:'')|| '';
+const defaultCabKey = is115Kv
+?(PEA_22KV_CABLES[rawReqCabKey]?.is115Kv?rawReqCabKey:'ACSR380')
+:(rawReqCabKey || 'SAC185');
 const mustPassId =(filterOpts.mustPassId && filterOpts.mustPassId !== effectiveSourceId && pinMap.has(filterOpts.mustPassId))?filterOpts.mustPassId:'';
 const bypassIsolateId =(filterOpts.bypassIsolateId && filterOpts.bypassIsolateId !== effectiveSourceId && pinMap.has(filterOpts.bypassIsolateId))?filterOpts.bypassIsolateId:'';
 const notPassSet = new Set(Array.from(filterOpts.notPassIds ||[]).filter((id)=> id && id !== effectiveSourceId && id !== mustPassId && pinMap.has(id)));
 const bypassOpenSet = new Set([effectiveSourceId,mustPassId,bypassIsolateId].filter(Boolean));
 const tripStatus = filterOpts.tripStatus || 'AUTO';
-const{adj,fullPhysAdj,physicalEdges,busbarHubIds,trueRootIds}= buildScadaGraphs(pins,pinMap,stopAtOpenSwitch,ampCalcCfg?.cableKey || 'SAC185',autoLateral,bypassOpenSet);
+const effectiveFaultTypeForPhase = ampCalcCfg?.faultType || filterOpts.faultType || 'LL';
+const{adj,fullPhysAdj,physicalEdges,busbarHubIds,trueRootIds}= buildScadaGraphs(pins,pinMap,stopAtOpenSwitch,defaultCabKey,autoLateral,bypassOpenSet,effectiveFaultTypeForPhase);
 const{transitHubIds,blockedHubExitPairs}= buildTransitHubsAndFeederGate(effectiveSourceId,pinMap,adj,busbarHubIds);
+const stationTransitHubIds = new Set(transitHubIds);
 if(mustPassId && !busbarHubIds.has(mustPassId))transitHubIds.add(mustPassId);
 if(bypassIsolateId && !busbarHubIds.has(bypassIsolateId))transitHubIds.add(bypassIsolateId);
 const isTraceBarrier =(pinObj)=>{
@@ -1649,6 +1752,7 @@ if(startEdges.length > 0 && startEdges.every((nb)=> isTraceBarrier(pinMap.get(nb
 const srcFd = extractPinFeederCode(srcPin)|| lockedFd;
 startEdges.forEach((nb)=>{
 transitHubIds.add(nb.toId);
+stationTransitHubIds.add(nb.toId);
 if(srcFd){
 const outFromNb =(adj.get(nb.toId)||[]).filter((x)=> x.toId !== effectiveSourceId);
 const tagged = outFromNb.map((x)=>({toId:x.toId,fd:resolveBranchFeederCode(nb.toId,x.toId,x.fd,pinMap,adj)}));
@@ -1658,7 +1762,7 @@ tagged.forEach((t)=>{if(t.fd && t.fd !== srcFd)blockedHubExitPairs.add(`${nb.toI
 }
 });
 }
-const upInfo = computeUpstreamFilterAndVector(effectiveSourceId,pins,pinMap,adj,fullPhysAdj,busbarHubIds,transitHubIds,stationUg,trueRootIds);
+const upInfo = computeUpstreamFilterAndVector(effectiveSourceId,pins,pinMap,adj,fullPhysAdj,busbarHubIds,stationTransitHubIds,stationUg,trueRootIds,bypassOpenSet);
 const upFilter = downstreamOnly?upInfo:{blockedNodes:new Set(),blockedStartNeighbors:new Set()};
 const useUpstreamZ = !ampCalcCfg || ampCalcCfg.sourceKey !== 'IDEAL_ZERO';
 const stUgOnlyVec = stationUg?getStationExitUgVector((upInfo.stationUgKm || 0)* 1000):{r1:0,x1:0,r0:0,x0:0};
@@ -1666,16 +1770,36 @@ const initVec = useUpstreamZ?upInfo.upstreamVec:stUgOnlyVec;
 const stationUgMeters = Math.round((upInfo.stationUgKm || 0)* 1000);
 const useMultiCableAmp = Boolean(ampCalcCfg && ampCalcCfg.ampVal > 0 && ampCalcCfg.useAmpSolver !== false);
 const srcBus = ampCalcCfg?(PEA_SOURCE_BUS_PRESETS[ampCalcCfg.sourceKey]|| PEA_SOURCE_BUS_PRESETS.SUB_50MVA):PEA_SOURCE_BUS_PRESETS.SUB_50MVA;
-const busKv = ampCalcCfg?.busKv || DEFAULT_BUS_KV;
-const calFactor = ampCalcCfg?.calFactor || 1.0;
+const busKv =(is115Kv &&(!ampCalcCfg?.busKv || ampCalcCfg.busKv < 50))?115.0:(ampCalcCfg?.busKv || DEFAULT_BUS_KV);
+let resolvedCalRec = ampCalcCfg?.calRec || null;
+let calFactor = typeof ampCalcCfg?.calFactor === 'number'?ampCalcCfg.calFactor:1.0;
+if(ampCalcCfg && typeof ampCalcCfg.calFactor !== 'number' && !Array.isArray(filterOpts?._overridePins)){
+const directCal = getSourceCalibRecord(effectiveSourceId);
+if(directCal){resolvedCalRec = directCal;calFactor = directCal.factor;}
+}
+if(ampCalcCfg && upInfo.parentBrkId && upInfo.parentBrkId !== effectiveSourceId && !Array.isArray(filterOpts?._overridePins)){
+const hasCustomTestFactor = !resolvedCalRec && typeof ampCalcCfg.calFactor === 'number' && Math.abs(ampCalcCfg.calFactor - 1.0)> 1e-6;
+const inheritedWrongNominalRoot = Boolean(resolvedCalRec?.inheritedFromName && resolvedCalRec.calibPinId !== upInfo.parentBrkId);
+if(!hasCustomTestFactor &&(!resolvedCalRec || inheritedWrongNominalRoot)){
+const liveParentCal = getSourceCalibRecord(upInfo.parentBrkId);
+if(liveParentCal){
+resolvedCalRec = liveParentCal;
+calFactor = liveParentCal.factor;
+}else if(inheritedWrongNominalRoot){
+resolvedCalRec = null;
+calFactor = 1.0;
+}
+}
+}
 const maxOriginAmp = ampCalcCfg?Math.round(calcFaultCurrentAtVector(initVec,ampCalcCfg.faultType,srcBus,ampCalcCfg.rfOhm,busKv,calFactor)):0;
 const allowClampAtRoot = !useUpstreamZ || upInfo.upstreamKm <= 0.05;
 if(useMultiCableAmp && !allowClampAtRoot && ampCalcCfg.ampVal > maxOriginAmp && upInfo.parentBrkId && upInfo.parentBrkId !== effectiveSourceId && !filterOpts._autoSteppedBack){
-const origFd = extractPinFeederCode(srcPin);
-const parentCalRec = getSourceCalibRecord(upInfo.parentBrkId);
+const parentBrkPin = pinMap.get(upInfo.parentBrkId);
+const origFd = extractPinFeederCode(parentBrkPin)|| extractPinFeederCode(srcPin);
+const parentCalRec = !Array.isArray(filterOpts?._overridePins)?getSourceCalibRecord(upInfo.parentBrkId):null;
 const steppedAmpCfg = parentCalRec
 ?Object.assign({},ampCalcCfg,{calFactor:parentCalRec.factor,calRec:parentCalRec})
-:ampCalcCfg;
+:(resolvedCalRec?ampCalcCfg:Object.assign({},ampCalcCfg,{calFactor}));
 const steppedOpts = Object.assign({},filterOpts,{
 mustPassId:'',
 _autoSteppedBack:true,
@@ -1696,16 +1820,14 @@ toBrkName:steppedRes.srcPin?.name || upInfo.parentBrkName
 return steppedRes;
 }
 }
-const defaultCabKey = ampCalcCfg?.cableKey ||(typeof document !== 'undefined'?document.getElementById('scadaFaultCableSelect')?.value:'')|| 'SAC185';
-const refCabForRelay = PEA_22KV_CABLES[defaultCabKey]|| PEA_22KV_CABLES.SAC185;
+const refCabForRelay = PEA_22KV_CABLES[defaultCabKey]||(is115Kv?PEA_22KV_CABLES.ACSR380:PEA_22KV_CABLES.SAC185);
 const isRootForRelayUg = busbarHubIds.has(effectiveSourceId)||(isSubstationBreakerOrSourceNode(srcPin)&& trueRootIds.has(effectiveSourceId));
 const ugRelayEqKm =(!useMultiCableAmp && stationUg && upInfo.stationUgKm > 0 && isRootForRelayUg)
-?(upInfo.stationUgKm *(PEA_22KV_CABLES.UG240.x1 /(refCabForRelay.x1 || 0.345)))
+?(upInfo.stationUgKm * computeRelayLoopReactanceRatio(PEA_22KV_CABLES.UG240,refCabForRelay,effectiveFaultTypeForPhase))
 :0;
 const initRelayKm =(ugRelayEqKm > 0 && targetKm > ugRelayEqKm + 0.02)?ugRelayEqKm:0;
-const PhaseMod = window.PeaScadaPhase || null;
+const PhaseMod = window.PeaScadaPhase ||(typeof globalThis !== 'undefined'?globalThis.PeaScadaPhase:null)|| null;
 const targetFaultPhases = filterOpts.faultPhases || ampCalcCfg?.faultPhases || 'ALL';
-const effectiveFaultTypeForPhase = ampCalcCfg?.faultType || filterOpts.faultType || 'LL';
 const phasePruning = PhaseMod?PhaseMod.evaluateGraphPhasePruning({
 sourceId:effectiveSourceId,
 pinMap,
@@ -1774,7 +1896,7 @@ if(blockedHubExitPairs.has(`${fromId}__${toId}`))return;
 const dstPin = pinMap.get(toId);
 if(toId !== effectiveSourceId && !transitHubIds.has(toId)){
 if(busbarHubIds.has(toId))return;
-if(isSubstationBreakerOrSourceNode(dstPin)&& !isPassableSameFeederSubBreaker(dstPin,srcPin,trueRootIds))return;
+if(isSubstationBreakerOrSourceNode(dstPin)&& !isPassableSameFeederSubBreaker(dstPin,srcPin,trueRootIds)&& !isEnergizedSpanToOpenForeignRootBreaker(dstPin,srcPin,stopAtOpenSwitch))return;
 }
 const duElec = elecDist.get(fromId);
 const duRelay = relayDist.get(fromId);
@@ -1902,7 +2024,7 @@ if(isNodeOnAncestorChain(mustPassId,nb.toId,parentMap))return false;
 const nbPin = pinMap.get(nb.toId);
 if(!transitHubIds.has(nb.toId)){
 if(busbarHubIds.has(nb.toId))return false;
-if(isSubstationBreakerOrSourceNode(nbPin)&& !isPassableSameFeederSubBreaker(nbPin,srcPin,trueRootIds))return false;
+if(isSubstationBreakerOrSourceNode(nbPin)&& !isPassableSameFeederSubBreaker(nbPin,srcPin,trueRootIds)&& !isEnergizedSpanToOpenForeignRootBreaker(nbPin,srcPin,stopAtOpenSwitch))return false;
 }
 const nbElec = elecDist.get(nb.toId);
 if(nbElec !== undefined && nbElec < mpElec - 1e-4)return false;
@@ -1975,12 +2097,22 @@ if(!useMultiCableAmp && ampCalcCfg?.ampVal > 0 && c.vecAtHit){
 const boltedMaxA = calcFaultCurrentAtVector(c.vecAtHit,ampCalcCfg.faultType,srcBus,0,busKv,calFactor);
 c.boltedMaxAmp = Math.round(boltedMaxA);
 c.candImpliedRf = estimateImpliedRfOhm(c.vecAtHit,ampCalcCfg.ampVal,ampCalcCfg.faultType,srcBus,busKv,calFactor);
-if(ampCalcCfg.ampVal > boltedMaxA * 1.12){
+const ampRatio = ampCalcCfg.ampVal / Math.max(1,boltedMaxA);
+if(ampRatio > 1.12){
 score -= 26;
 reasons.push(`⚠️ กระแสจริงสูงกว่าพิกัดลัดวงจรสูงสุดของกิ่งนี้ (~${c.boltedMaxAmp.toLocaleString()} A)`);
+}else if(ampRatio > 1.04){
+score -= 8;
+reasons.push(`⚠️ กระแสจริงปริ่มเกินพิกัดช็อตตรงของกิ่งนี้เล็กน้อย (~${c.boltedMaxAmp.toLocaleString()} A)`);
+}else if(ampRatio >= 0.92){
+score += 18;
+reasons.push(`⚡ กระแสตรงพิกัดลัดวงจรช็อตตรงของสายกิ่งนี้แม่นยำ (~${c.boltedMaxAmp.toLocaleString()} A)`);
+}else if((c.candImpliedRf??99)<= 5.0){
+score += 12;
+reasons.push(`⚡ สอดคล้องพิกัดลัดวงจรของสาย (ช็อตตรงสูงสุด ~${c.boltedMaxAmp.toLocaleString()} A • Rf ~${c.candImpliedRf} Ω)`);
 }else{
-score += 11;
-reasons.push(`⚡ สอดคล้องพิกัดลัดวงจรของสาย (ช็อตตรงสูงสุด ~${c.boltedMaxAmp.toLocaleString()} A)`);
+score += 6;
+reasons.push(`⚡ เป็นไปได้กรณีมีความต้านทานดิน/กิ่งไม้แฝง (~${c.candImpliedRf} Ω • ช็อตตรงสูงสุด ~${c.boltedMaxAmp.toLocaleString()} A)`);
 }
 }
 if(c.trippedPinName){
@@ -2056,6 +2188,7 @@ impliedRfOhm = rawCandidates[0].candImpliedRf??estimateImpliedRfOhm(rawCandidate
 }
 return{
 srcPin,redirectedFromUnwired:effectiveSourceId !== sourcePinId,
+is115Kv,
 targetKm,tolKm,tracedSegments,rfArcZones,
 candidates:rawCandidates,maxReachKm,furthestPin,
 ampCalcCfg,minEndFaultAmp,
@@ -2162,6 +2295,7 @@ onFaultAmpParamsChanged(true);
 }
 function resetFaultLocatorInputs(silent = false){
 activePacketApplySeq++;
+active115KvMode = false;
 lastEditedMetric = 'auto';
 incomingReporterCoords = null;
 excludedNotPassIds.clear();
@@ -2207,18 +2341,170 @@ try{faultBc?.postMessage(clearPkt);}catch(e){}
 try{document.getElementById('leftBrowserIframe')?.contentWindow?.postMessage(clearPkt,getSafePostOrigin());}catch(e){}
 if(!silent)window.showToast?.('🧹 ล้างค่าระยะฟอลต์เรียบร้อยแล้ว');
 }
-function findMatchingPinByTextHint(hintText,candidatePins){
-const clean = String(hintText || '').replace(/\(ID[^)]*\)/gi,'').trim().toLowerCase();
-if(clean.length < 2 || !Array.isArray(candidatePins))return null;
+function extractDeviceCodeTokensFromText(rawText){
+const txt = String(rawText || '').replace(/(?:\(\s*ID[^)]*\)|\[\s*ID[^\]]*\])/gi,' ');
+if(txt.length < 2)return[];
+const re = /(?:^|[^a-z0-9])([a-z]{2,4}\d{0,2}\s*(?:cb|rc|vsc|vs|vb|df|s|tr|f)\s*-\s*[a-z0-9]+(?:-[a-z0-9]+)*|[a-z]{2,4}\d{1,2}\s*(?:cb|rc|vsc|vs|vb|df)\s*[0-9]+[a-z0-9-]*|(?:cb|rc|vsc|vs|vb|df)\s*-\s*[a-z0-9]+(?:-[a-z0-9]+)*)(?![a-z0-9])/gi;
+const out =[],seen = new Set();
+let m;
+while((m = re.exec(txt))!== null){
+const tok = String(m[1]|| '').trim().toLowerCase();
+const compact = tok.replace(/[\s\-_]+/g,'');
+if(compact.length >= 3 && !seen.has(compact)){
+seen.add(compact);
+out.push(tok);
+}
+}
+return out;
+}
+function matchSingleDeviceHintChunk(rawChunk,candidatePins){
+const clean = String(rawChunk || '').replace(/(?:\(\s*ID[^)]*\)|\[\s*ID[^\]]*\])/gi,'').trim().toLowerCase();
+if(clean.length < 2 || !Array.isArray(candidatePins)|| !candidatePins.length)return null;
 const exact = candidatePins.find((p)=> String(p.name || '').trim().toLowerCase()=== clean || String(p.scadaNode?.id || '').trim().toLowerCase()=== clean);
 if(exact)return exact;
+const strictDevRe = new RegExp(`(?:^|[^a-z0-9])${escapeRe(clean)}(?![0-9a-z])`,'i');
+const strictHit = candidatePins.find((p)=> strictDevRe.test(String(p.name || '').trim()));
+if(strictHit)return strictHit;
 const devRe = new RegExp(`(?:^|[^a-z0-9])${escapeRe(clean)}(?![0-9])`,'i');
 const bHit = candidatePins.find((p)=> devRe.test(String(p.name || '').trim()));
 if(bHit)return bHit;
-return candidatePins
+const revHit = candidatePins
 .filter((p)=> String(p.name || '').trim().length >= 4)
 .sort((a,b)=> String(b.name || '').length - String(a.name || '').length)
-.find((p)=> new RegExp(`(?:^|[^a-z0-9])${escapeRe(String(p.name || '').trim())}(?![0-9])`,'i').test(clean))|| null;
+.find((p)=> new RegExp(`(?:^|[^a-z0-9])${escapeRe(String(p.name || '').trim())}(?![0-9a-z])`,'i').test(clean));
+if(revHit)return revHit;
+const codeTokens = extractDeviceCodeTokensFromText(clean);
+for(const tok of codeTokens){
+const tokCompact = tok.replace(/[\s\-_]+/g,'');
+const tokRe = new RegExp(`(?:^|[^a-z0-9])${escapeRe(tok)}(?![0-9a-z])`,'i');
+const byRe = candidatePins.find((p)=> tokRe.test(String(p.name || '').trim())|| tokRe.test(String(p.scadaNode?.id || '').trim()));
+if(byRe)return byRe;
+const byCompact = candidatePins.find((p)=>{
+const pToks = extractDeviceCodeTokensFromText(`${p.name || ''} ${p.scadaNode?.id || ''}`);
+return pToks.some((pt)=> pt.replace(/[\s\-_]+/g,'')=== tokCompact);
+});
+if(byCompact)return byCompact;
+}
+return null;
+}
+const NEG_DEVICE_CUE_PREFIX_RE = /(?:แต่\s*)?(?:fi\s*)?(?:ไม่\s*(?:ขึ้น|เห็น|ผ่าน|ทริป|โชว์|ทำงาน|ฟอลต์|ดับ)|ไฟ\s*ไม่\s*ผ่าน|fi\s*ปกติ)/i;
+const NEG_DEVICE_CUE_SUFFIX_RE = /(?:fi\s*ปกติ|(?:^|[\s(])ปกติ\s*$)/i;
+const NEG_DEVICE_TRANSITION_SPLIT_RE = /(?=(?:แต่\s*)?(?:fi\s*)?(?:ไม่\s*(?:ขึ้น|เห็น|ผ่าน|ทริป|โชว์|ทำงาน|ฟอลต์|ดับ)|ไฟ\s*ไม่\s*ผ่าน|fi\s*ปกติ))/i;
+const POS_DEVICE_CUE_RESET_RE = /(?:^|\s)(?:fi\s*)?(?:ขึ้น|เห็น|ไฟผ่าน|ผ่าน|โชว์|ทริป)(?!\s*ปกติ)/i;
+const DEVICE_HINT_LIST_SPLIT_RE = /\s*(?:,|\/|\||;|\+|&|->|→|➔|=>)\s*|\s+และ\s+/i;
+function stripDeviceStatusCueWords(seg){
+return String(seg || '')
+.replace(/(?:แต่\s*)?(?:fi\s*)?(?:ไม่\s*(?:ขึ้น(?:ที่)?|เห็น(?:ฟอลต์)?|ผ่าน(?:ที่)?|ทริป|โชว์(?:ที่)?|ทำงาน|ฟอลต์|ดับ)|ไฟ\s*ไม่\s*ผ่าน|fi\s*ปกติ)/gi,' ')
+.replace(/(?:^|\s)(?:fi\s*)?(?:ขึ้น(?:ที่)?|เห็น(?:ฟอลต์)?|ไฟผ่าน|ผ่าน(?:ที่)?|โชว์(?:ที่)?)(?=\s|$)/gi,' ')
+.replace(/(?:^|\s)ปกติ\s*$/gi,' ')
+.replace(/^[():\-\s]+|[():\-\s]+$/g,'')
+.trim();
+}
+function parsePositiveAndNegativePinsFromDeviceHint(hintText,candidatePins){
+const raw = String(hintText || '').replace(/(?:\(\s*ID[^)]*\)|\[\s*ID[^\]]*\])/gi,'').trim();
+if(raw.length < 2 || !Array.isArray(candidatePins)|| !candidatePins.length){
+return{positivePins:[],negativePins:[]};
+}
+const standaloneNegSegs =[];
+const mainBody = raw.replace(/\(([^()]+)\)|\[([^\[\]]+)\]/g,(full,p1,p2)=>{
+const inner = String(p1 ?? p2 ?? '').trim();
+if(!inner)return ' ';
+const hasNeg = NEG_DEVICE_CUE_PREFIX_RE.test(inner)|| NEG_DEVICE_CUE_SUFFIX_RE.test(inner);
+const hasTok = extractDeviceCodeTokensFromText(inner).length > 0;
+if(hasNeg){
+standaloneNegSegs.push(inner);
+return ' ';
+}
+if(hasTok)return `; ${inner} ;`;
+return full;
+});
+const positivePins =[],negativePins =[];
+const posIds = new Set(),negIds = new Set();
+const collectFromSeg =(seg,isNeg)=>{
+const targetArr = isNeg?negativePins:positivePins;
+const targetSet = isNeg?negIds:posIds;
+const pushHit =(p)=>{
+if(!p || !p.id)return;
+if(isNeg && posIds.has(p.id))return;
+if(!targetSet.has(p.id)){
+targetSet.add(p.id);
+targetArr.push(p);
+}
+};
+const segTokens = extractDeviceCodeTokensFromText(seg);
+if(segTokens.length >= 2){
+let matchedMulti = 0;
+segTokens.forEach((tok)=>{
+const hit = matchSingleDeviceHintChunk(tok,candidatePins);
+if(hit){pushHit(hit);matchedMulti++;}
+});
+if(matchedMulti > 0)return;
+}
+const cleanedSeg = stripDeviceStatusCueWords(seg);
+const hit =(cleanedSeg.length >= 2 && matchSingleDeviceHintChunk(cleanedSeg,candidatePins))
+|| matchSingleDeviceHintChunk(seg,candidatePins);
+pushHit(hit);
+};
+const rawClauses = mainBody
+.split(DEVICE_HINT_LIST_SPLIT_RE)
+.map((s)=> s.trim())
+.filter((s)=> s.length >= 2);
+let carryNegContext = false;
+for(const clause of rawClauses){
+const subSegs = clause.split(NEG_DEVICE_TRANSITION_SPLIT_RE).map((s)=> s.trim()).filter((s)=> s.length >= 2);
+for(const sub of subSegs){
+const hasNegPrefix = NEG_DEVICE_CUE_PREFIX_RE.test(sub);
+const hasNegSuffix = NEG_DEVICE_CUE_SUFFIX_RE.test(sub);
+if(hasNegPrefix){
+carryNegContext = true;
+}else if(!hasNegSuffix && POS_DEVICE_CUE_RESET_RE.test(sub)){
+carryNegContext = false;
+}
+const isNeg = hasNegPrefix || hasNegSuffix || carryNegContext;
+collectFromSeg(sub,isNeg);
+}
+}
+standaloneNegSegs.forEach((negSeg)=>{
+negSeg
+.split(DEVICE_HINT_LIST_SPLIT_RE)
+.map((s)=> s.trim())
+.filter((s)=> s.length >= 2)
+.forEach((s)=> collectFromSeg(s,true));
+});
+return{
+positivePins,
+negativePins:negativePins.filter((p)=> !posIds.has(p.id))
+};
+}
+function findAllMatchingPinsByTextHint(hintText,candidatePins){
+const raw = String(hintText || '').replace(/(?:\(\s*ID[^)]*\)|\[\s*ID[^\]]*\])/gi,'').trim();
+if(raw.length < 2 || !Array.isArray(candidatePins)|| !candidatePins.length)return[];
+const segments = raw.split(DEVICE_HINT_LIST_SPLIT_RE).map((s)=> s.trim()).filter((s)=> s.length >= 2);
+const results =[],seenIds = new Set();
+const pushPin =(p)=>{
+if(p && p.id && !seenIds.has(p.id)){
+seenIds.add(p.id);
+results.push(p);
+}
+};
+for(const seg of segments){
+const segTokens = extractDeviceCodeTokensFromText(seg);
+if(segTokens.length >= 2){
+let matchedMulti = 0;
+segTokens.forEach((tok)=>{
+const hit = matchSingleDeviceHintChunk(tok,candidatePins);
+if(hit){pushPin(hit);matchedMulti++;}
+});
+if(matchedMulti > 0)continue;
+}
+const cleanedSeg = stripDeviceStatusCueWords(seg);
+pushPin((cleanedSeg.length >= 2 && matchSingleDeviceHintChunk(cleanedSeg,candidatePins))|| matchSingleDeviceHintChunk(seg,candidatePins));
+}
+return results;
+}
+function findMatchingPinByTextHint(hintText,candidatePins){
+const hits = findAllMatchingPinsByTextHint(hintText,candidatePins);
+return hits.length > 0?hits[0]:null;
 }
 function populateFilterAndCalibDropdowns(allCandidates,srcId){
 const mpSel = document.getElementById('scadaFaultMustPassSelect');
@@ -2352,8 +2638,116 @@ if(resolvedCompact)return resolvedCompact;
 }
 return null;
 }
+function findLiveBackfeedRootForOpenBreaker(openBreakerPin,probeSeedIds,bypassPinIds,pins,allCandidates){
+if(!openBreakerPin || String(openBreakerPin.scadaNode?.st || 'C').toUpperCase()!== 'O')return null;
+if(!Array.isArray(pins)|| pins.length === 0)return null;
+const pinMap = new Map(pins.map((p)=>[p.id,p]));
+if(!pinMap.has(openBreakerPin.id))return null;
+const bypassSet = new Set((bypassPinIds ||[]).filter((id)=> id && id !== openBreakerPin.id));
+const{adj,busbarHubIds,trueRootIds}= buildScadaGraphs(pins,pinMap,true,'SAC185',false,bypassSet);
+if(!trueRootIds.has(openBreakerPin.id))return null;
+const ownerGrp = getPinOwnerGroup(openBreakerPin);
+const validHintSeeds =(probeSeedIds ||[]).filter((id)=>{
+if(!id || id === openBreakerPin.id || busbarHubIds.has(id))return false;
+const p = pinMap.get(id);
+return Boolean(p && getPinOwnerGroup(p)=== ownerGrp);
+});
+const neighborSeeds =(adj.get(openBreakerPin.id)||[])
+.map((nb)=> nb.toId)
+.filter((id)=>{
+if(!id || id === openBreakerPin.id || busbarHubIds.has(id)|| trueRootIds.has(id))return false;
+const p = pinMap.get(id);
+return Boolean(p && getPinOwnerGroup(p)=== ownerGrp);
+});
+const searchFromSeeds =(seedList)=>{
+if(!seedList.length)return null;
+const seedSet = new Set(seedList);
+const dMap = new Map(),vis = new Set(),pq =[];
+seedList.forEach((sid)=>{dMap.set(sid,0);pq.push({id:sid,d:0});});
+const liveRoots =[];
+while(pq.length > 0){
+pq.sort((a,b)=> a.d - b.d);
+const{id:u,d:du}= pq.shift();
+if(vis.has(u))continue;
+vis.add(u);
+const uPin = pinMap.get(u);
+if(!uPin || busbarHubIds.has(u))continue;
+const uT = String(uPin.scadaNode?.t || 'PIN').toUpperCase();
+const uSt = String(uPin.scadaNode?.st || 'C').toUpperCase();
+if(uT === 'DDE')continue;
+if(u !== openBreakerPin.id && trueRootIds.has(u)){
+if(getPinOwnerGroup(uPin)=== ownerGrp && uSt !== 'O'){
+liveRoots.push({pin:uPin,dist:du});
+}
+continue;
+}
+if(!seedSet.has(u)&& !bypassSet.has(u)&& SWITCHABLE_TYPES.has(uT)&& uSt === 'O')continue;
+(adj.get(u)||[]).forEach((nb)=>{
+if(nb.toId === openBreakerPin.id || busbarHubIds.has(nb.toId))return;
+const nbPin = pinMap.get(nb.toId);
+if(!nbPin || getPinOwnerGroup(nbPin)!== ownerGrp)return;
+const nbT = String(nbPin.scadaNode?.t || 'PIN').toUpperCase();
+const nbSt = String(nbPin.scadaNode?.st || 'C').toUpperCase();
+if(nbT === 'DDE' || nbT === 'GEN')return;
+if(!trueRootIds.has(nb.toId)&& !bypassSet.has(nb.toId)&& SWITCHABLE_TYPES.has(nbT)&& nbSt === 'O')return;
+const nd = du +(nb.lenKm??0);
+if(nd <(dMap.get(nb.toId)??Infinity)){
+dMap.set(nb.toId,nd);
+pq.push({id:nb.toId,d:nd});
+}
+});
+}
+if(!liveRoots.length)return null;
+liveRoots.sort((a,b)=> a.dist - b.dist);
+const bestPin = liveRoots[0].pin;
+if(Array.isArray(allCandidates)&& allCandidates.length > 0){
+return allCandidates.find((c)=> c.id === bestPin.id)|| bestPin;
+}
+return bestPin;
+};
+return searchFromSeeds(validHintSeeds)|| searchFromSeeds(neighborSeeds);
+}
+function rankPinsByActiveDistanceFromSource(sourcePinId,targetPins,extraBypassIds,pins){
+if(!Array.isArray(targetPins)|| targetPins.length === 0)return[];
+if(!sourcePinId || !Array.isArray(pins)|| pins.length === 0 || targetPins.length === 1){
+return targetPins.map((pin,idx)=>({pin,distKm:null,idx}));
+}
+const pinMap = new Map(pins.map((p)=>[p.id,p]));
+const srcPin = pinMap.get(sourcePinId);
+if(!srcPin)return targetPins.map((pin,idx)=>({pin,distKm:null,idx}));
+const bypassSet = new Set([sourcePinId,...(extraBypassIds ||[]),...targetPins.map((p)=> p.id)].filter(Boolean));
+const{adj,busbarHubIds,trueRootIds}= buildScadaGraphs(pins,pinMap,true,'SAC185',false,bypassSet);
+const{transitHubIds,blockedHubExitPairs}= buildTransitHubsAndFeederGate(sourcePinId,pinMap,adj,busbarHubIds);
+targetPins.forEach((p)=>{if(p?.id && !busbarHubIds.has(p.id))transitHubIds.add(p.id);});
+(extraBypassIds ||[]).forEach((id)=>{if(id && !busbarHubIds.has(id))transitHubIds.add(id);});
+const distMap = new Map([[sourcePinId,0]]),vis = new Set(),pq =[{id:sourcePinId,d:0}];
+while(pq.length > 0){
+pq.sort((a,b)=> a.d - b.d);
+const{id:u,d:du}= pq.shift();
+if(vis.has(u))continue;
+vis.add(u);
+const uPin = pinMap.get(u);
+if(u !== sourcePinId && isBarrierTerminalNode(uPin,srcPin,true,bypassSet,busbarHubIds,transitHubIds,trueRootIds))continue;
+(adj.get(u)||[]).forEach((nb)=>{
+if(blockedHubExitPairs.has(`${u}__${nb.toId}`))return;
+const nbPin = pinMap.get(nb.toId);
+if(nb.toId !== sourcePinId && isBarrierTerminalNode(nbPin,srcPin,true,bypassSet,busbarHubIds,transitHubIds,trueRootIds))return;
+const nd = du +(nb.lenKm??0);
+if(nd <(distMap.get(nb.toId)??Infinity)){
+distMap.set(nb.toId,nd);
+pq.push({id:nb.toId,d:nd});
+}
+});
+}
+return targetPins.map((pin,idx)=>({
+pin,
+distKm:distMap.has(pin.id)?distMap.get(pin.id):null,
+idx
+}));
+}
 function matchBestFaultSourceAndFilters({
 preferFeeder = '',
+preferFeederCodeHint = '',
 preferDevice = '',
 preferStation = '',
 preferIsolate = '',
@@ -2372,8 +2766,14 @@ matchedFeederBreaker = directPin;
 isExactFeederPinMatch = true;
 }
 }
-if(!matchedFeederBreaker &&(preferFeeder || preferStation)){
-const{cleanFd,feederCode,fNum}= extractFeederHintTokens(preferFeeder);
+if(!matchedFeederBreaker &&(preferFeeder || preferFeederCodeHint || preferStation)){
+let{cleanFd,feederCode,fNum}= extractFeederHintTokens(preferFeeder);
+if(!feederCode && preferFeederCodeHint){
+const hintTok = extractFeederHintTokens(preferFeederCodeHint);
+if(hintTok.feederCode)feederCode = hintTok.feederCode;
+if(fNum === null && hintTok.fNum !== null)fNum = hintTok.fNum;
+if(!cleanFd && hintTok.cleanFd)cleanFd = hintTok.cleanFd;
+}
 const cleanSt = String(preferStation || '').trim().replace(/\s+/g,'');
 const stPrefixes =[];
 const engSt =(cleanSt.toUpperCase().match(/[A-Z]{2,4}/)||[''])[0];
@@ -2397,12 +2797,26 @@ else if(/ปลวกแดง2/.test(cleanSt))stPrefixes.push('PDB','PD2');
 else if(/อีสเทิร์น/.test(cleanSt))stPrefixes.push('ESC','ESB','ESA','ES');
 else if(/อมตะ/.test(cleanSt))stPrefixes.push('AMB','ACB','AMA','AC');
 const pool = sourceBreakers.length > 0?sourceBreakers:allCandidates;
+const explicitRcHint = /\bRC\b/i.test(String(preferFeeder || ''));
+let scorerRootIds = null;
+if(pins.length > 0){
+const sPinMap = new Map(pins.map((p)=>[p.id,p]));
+const sGraphs = buildScadaGraphs(pins,sPinMap,false,'SAC185',false,null);
+scorerRootIds = sGraphs.trueRootIds;
+}
 const scored = pool.map((b)=>{
 const bFd = String(b.scadaNode?.fd || '').toUpperCase().replace(/\s+/g,'');
 const bExtractedFd = extractPinFeederCode(b);
+const bEqType = String(b.scadaNode?.t || '').toUpperCase();
 const bTxt = `${bFd} ${b.name || ''} ${b.note || ''}`.toUpperCase();
 const bTxtNoSpace = `${b.name || ''}${b.note || ''}`.replace(/\s+/g,'');
 let score =(isSubstationBreakerOrSourceNode(b)?25:0)+((bFd && cleanFd && bFd === cleanFd)?120:0);
+if(!explicitRcHint){
+if(scorerRootIds && scorerRootIds.has(b.id))score += 20;
+if(bEqType === 'CB' || /\bCB\b/i.test(String(b.name || '')))score += 15;
+}else if(bEqType === 'RC' || /\bRC\b/i.test(String(b.name || ''))){
+score += 20;
+}
 if(feederCode &&(bFd === feederCode || bExtractedFd === feederCode))score += 110;
 if(fNum !== null){
 const fdM = Array.from(bTxt.matchAll(/(?:\b(?!KV)[A-Z]{2,4}\s*F?\s*0*(\d+)|\bF\s*0*(\d+)|วงจร\s*0*(\d+))(?![0-9]|KV)/gi));
@@ -2417,27 +2831,47 @@ if(scored.length > 0)matchedFeederBreaker = scored[0].b;
 }
 let unmatchedDeviceHint = '';
 let matchedMustPassPin = null;
+let redirectedBackfeedInfo = null;
 const scopedCandidatePool = matchedFeederBreaker
 ?allCandidates.filter((p)=> getPinOwnerGroup(p)=== getPinOwnerGroup(matchedFeederBreaker))
 :allCandidates;
-const devPin = findMatchingPinByTextHint(preferDevice,scopedCandidatePool)|| findMatchingPinByTextHint(preferDevice,allCandidates);
-if(preferDevice && preferDevice.trim().length >= 2 && !devPin){
+let parsedDev = parsePositiveAndNegativePinsFromDeviceHint(preferDevice,scopedCandidatePool);
+if(!parsedDev.positivePins.length && !parsedDev.negativePins.length){
+parsedDev = parsePositiveAndNegativePinsFromDeviceHint(preferDevice,allCandidates);
+}
+const matchedDevicePins = parsedDev.positivePins;
+const rawNegativeDevicePins = parsedDev.negativePins;
+const devPin = matchedDevicePins[0]|| null;
+if(preferDevice && preferDevice.trim().length >= 2 && !devPin && !rawNegativeDevicePins.length){
 unmatchedDeviceHint = preferDevice.trim();
 }
-const matchedIsolatePin = findMatchingPinByTextHint(preferIsolate,scopedCandidatePool)|| findMatchingPinByTextHint(preferIsolate,allCandidates);
+let matchedIsolatePins = findAllMatchingPinsByTextHint(preferIsolate,scopedCandidatePool);
+if(!matchedIsolatePins.length)matchedIsolatePins = findAllMatchingPinsByTextHint(preferIsolate,allCandidates);
+let effectiveFeederSource = matchedFeederBreaker;
+if(matchedFeederBreaker && String(matchedFeederBreaker.scadaNode?.st || 'C').toUpperCase()=== 'O' && pins.length > 0){
+const probeSeedIds =[
+...matchedDevicePins.map((p)=> p.id),
+...matchedIsolatePins.map((p)=> p.id),
+...rawNegativeDevicePins.map((p)=> p.id)
+];
+const bypassIds =[
+...matchedIsolatePins.map((p)=> p.id),
+...matchedDevicePins.map((p)=> p.id)
+];
+const liveBackfeedRoot = findLiveBackfeedRootForOpenBreaker(matchedFeederBreaker,probeSeedIds,bypassIds,pins,allCandidates);
+if(liveBackfeedRoot && liveBackfeedRoot.id !== matchedFeederBreaker.id){
+effectiveFeederSource = liveBackfeedRoot;
+redirectedBackfeedInfo ={
+fromId:matchedFeederBreaker.id,
+fromName:matchedFeederBreaker.name || matchedFeederBreaker.id,
+toId:liveBackfeedRoot.id,
+toName:liveBackfeedRoot.name || liveBackfeedRoot.id
+};
+}
+}
 let selectedSourceId = '';
-if(isExactFeederPinMatch && matchedFeederBreaker){
-selectedSourceId = matchedFeederBreaker.id;
-if(devPin && devPin.id !== matchedFeederBreaker.id && getPinOwnerGroup(devPin)=== getPinOwnerGroup(matchedFeederBreaker)){
-matchedMustPassPin = devPin;
-}
-}else if(devPin && isSubstationBreakerOrSourceNode(devPin)&&(!matchedFeederBreaker ||(getPinOwnerGroup(devPin)=== getPinOwnerGroup(matchedFeederBreaker)&& extractPinFeederCode(devPin)=== extractPinFeederCode(matchedFeederBreaker)))){
-selectedSourceId = devPin.id;
-}else if(matchedFeederBreaker){
-selectedSourceId = matchedFeederBreaker.id;
-if(devPin && devPin.id !== matchedFeederBreaker.id && getPinOwnerGroup(devPin)=== getPinOwnerGroup(matchedFeederBreaker)){
-matchedMustPassPin = devPin;
-}
+if(effectiveFeederSource){
+selectedSourceId = effectiveFeederSource.id;
 }else if(devPin){
 selectedSourceId = devPin.id;
 }else if(prevVal && allCandidates.some((p)=> p.id === prevVal)){
@@ -2445,21 +2879,70 @@ selectedSourceId = prevVal;
 }else if(allCandidates.length > 0){
 selectedSourceId = allCandidates[0].id;
 }
+const selectedSrcObj = allCandidates.find((p)=> p.id === selectedSourceId)
+|| pins.find((p)=> p.id === selectedSourceId)
+|| effectiveFeederSource
+|| null;
+const srcOwnerGrp = selectedSrcObj?getPinOwnerGroup(selectedSrcObj):'';
+const validIsolateCandidates = matchedIsolatePins.filter((p)=> p.id !== selectedSourceId &&(!srcOwnerGrp || getPinOwnerGroup(p)=== srcOwnerGrp));
+let matchedIsolatePin = validIsolateCandidates[0]|| null;
+if(validIsolateCandidates.length > 1){
+const rankedIso = rankPinsByActiveDistanceFromSource(
+selectedSourceId,
+validIsolateCandidates,
+matchedDevicePins.map((p)=> p.id),
+pins
+);
+const reachableIso = rankedIso.filter((r)=> r.distKm !== null);
+if(reachableIso.length > 0){
+reachableIso.sort((a,b)=>{
+const aOpen = String(a.pin.scadaNode?.st || 'C').toUpperCase()=== 'O'?1:0;
+const bOpen = String(b.pin.scadaNode?.st || 'C').toUpperCase()=== 'O'?1:0;
+return(bOpen - aOpen)||(a.distKm - b.distKm)||(a.idx - b.idx);
+});
+matchedIsolatePin = reachableIso[0].pin;
+}
+}
+const validMustPassCandidates = matchedDevicePins.filter((p)=> p.id !== selectedSourceId &&(!srcOwnerGrp || getPinOwnerGroup(p)=== srcOwnerGrp));
+if(validMustPassCandidates.length === 1){
+matchedMustPassPin = validMustPassCandidates[0];
+}else if(validMustPassCandidates.length > 1){
+const rankedMp = rankPinsByActiveDistanceFromSource(
+selectedSourceId,
+validMustPassCandidates,
+matchedIsolatePin?[matchedIsolatePin.id]:[],
+pins
+);
+const reachableMp = rankedMp.filter((r)=> r.distKm !== null);
+if(reachableMp.length > 0){
+reachableMp.sort((a,b)=>(b.distKm - a.distKm)||(b.idx - a.idx));
+matchedMustPassPin = reachableMp[0].pin;
+}else{
+matchedMustPassPin = validMustPassCandidates[validMustPassCandidates.length - 1];
+}
+}
+const matchedNotPassPins = rawNegativeDevicePins.filter((p)=>
+p.id !== selectedSourceId &&
+(!matchedMustPassPin || p.id !== matchedMustPassPin.id)&&
+(!srcOwnerGrp || getPinOwnerGroup(p)=== srcOwnerGrp)
+);
 return{
 selectedSourceId,
 matchedFeederBreaker,
 isExactFeederPinMatch,
 unmatchedDeviceHint,
 matchedMustPassPin,
-matchedIsolatePin
+matchedIsolatePin,
+matchedNotPassPins,
+redirectedBackfeedInfo
 };
 }
-function populateFaultSourceDropdown(preferFeeder = '',preferDevice = '',preferStation = '',preferIsolate = ''){
+function populateFaultSourceDropdown(preferFeeder = '',preferDevice = '',preferStation = '',preferIsolate = '',preferFeederCodeHint = ''){
 const sel = document.getElementById('scadaFaultSourceSelect');
-if(!sel)return{unmatchedDeviceHint:'',matchedMustPassPin:null,matchedIsolatePin:null};
-const hasPrefer = Boolean(preferFeeder || preferDevice || preferStation || preferIsolate);
+if(!sel)return{unmatchedDeviceHint:'',matchedMustPassPin:null,matchedIsolatePin:null,matchedNotPassPins:[],redirectedBackfeedInfo:null};
+const hasPrefer = Boolean(preferFeeder || preferFeederCodeHint || preferDevice || preferStation || preferIsolate);
 if(!hasPrefer && document.activeElement === sel && sel.options.length > 0){
-return{unmatchedDeviceHint:'',matchedMustPassPin:null,matchedIsolatePin:null};
+return{unmatchedDeviceHint:'',matchedMustPassPin:null,matchedIsolatePin:null,matchedNotPassPins:[],redirectedBackfeedInfo:null};
 }
 const pins = getVisibleScadaPins();
 const isGlobal = getCurrentScopeKey()=== '__ADMIN_ALL__';
@@ -2504,6 +2987,7 @@ if(twin && allCandidates.some((p)=> p.id === twin.id))sel.value = twin.id;
 }
 const matchOut = matchBestFaultSourceAndFilters({
 preferFeeder,
+preferFeederCodeHint,
 preferDevice,
 preferStation,
 preferIsolate,
@@ -2525,43 +3009,65 @@ if(matchOut.matchedIsolatePin && matchOut.matchedIsolatePin.id !== sel.value){
 const isoSel = document.getElementById('scadaFaultBypassIsolateSelect');
 if(isoSel)isoSel.value = matchOut.matchedIsolatePin.id;
 }
+if(Array.isArray(matchOut.matchedNotPassPins)&& matchOut.matchedNotPassPins.length > 0){
+matchOut.matchedNotPassPins.forEach((np)=>{
+if(np?.id && np.id !== sel.value && np.id !== matchOut.matchedMustPassPin?.id){
+excludedNotPassIds.add(np.id);
+}
+});
+renderExcludedNotPassChips();
+}
 return{
 unmatchedDeviceHint:matchOut.unmatchedDeviceHint,
 matchedMustPassPin:matchOut.matchedMustPassPin,
-matchedIsolatePin:matchOut.matchedIsolatePin
+matchedIsolatePin:matchOut.matchedIsolatePin,
+matchedNotPassPins:matchOut.matchedNotPassPins,
+redirectedBackfeedInfo:matchOut.redirectedBackfeedInfo
 };
 }
-function getSelectedSourceUpstreamQuick(srcId,cableKey,stopOpen,autoLateral,stationUg = true){
+function getSelectedSourceUpstreamQuick(srcId,cableKey,stopOpen,autoLateral,stationUg = true,extraBypassIds = null){
 if(!srcId)return{upstreamVec:{r1:0,x1:0,r0:0,x0:0},upstreamKm:0,stationUgKm:0,parentBrkId:'',parentBrkName:''};
 const pins = getVisibleScadaPins();
 const wiredIds = collectValidWiredPinIds(pins);
 const resolved = resolveWiredTwinSourcePin(srcId,pins,wiredIds);
 if(!resolved)return{upstreamVec:{r1:0,x1:0,r0:0,x0:0},upstreamKm:0,stationUgKm:0,parentBrkId:'',parentBrkName:''};
 const pinMap = new Map(pins.map((p)=>[p.id,p]));
-const{adj,fullPhysAdj,busbarHubIds,trueRootIds}= buildScadaGraphs(pins,pinMap,stopOpen,cableKey,autoLateral,new Set([resolved.id]));
+const uiMustPass = typeof document !== 'undefined'?(document.getElementById('scadaFaultMustPassSelect')?.value || ''):'';
+const uiBypassIso = typeof document !== 'undefined'?(document.getElementById('scadaFaultBypassIsolateSelect')?.value || ''):'';
+const bypassSet = new Set([resolved.id,uiMustPass,uiBypassIso,...(extraBypassIds ||[])].filter((id)=> id && pinMap.has(id)));
+const{adj,fullPhysAdj,busbarHubIds,trueRootIds}= buildScadaGraphs(pins,pinMap,stopOpen,cableKey,autoLateral,bypassSet);
 const{transitHubIds}= buildTransitHubsAndFeederGate(resolved.id,pinMap,adj,busbarHubIds);
-return computeUpstreamFilterAndVector(resolved.id,pins,pinMap,adj,fullPhysAdj,busbarHubIds,transitHubIds,stationUg,trueRootIds);
+return computeUpstreamFilterAndVector(resolved.id,pins,pinMap,adj,fullPhysAdj,busbarHubIds,transitHubIds,stationUg,trueRootIds,bypassSet);
 }
 function readPage2AmpCalcConfig(updateKmPreview = false){
 const ampRaw = parseFloat(document.getElementById('scadaFaultAmpInput')?.value || '');
 const faultType = document.getElementById('scadaFaultPhaseSelect')?.value || 'LG';
 const rawTargetPh = document.getElementById('scadaFaultTargetPhaseSelect')?.value || 'ALL';
 const faultPhases = window.PeaScadaPhase?window.PeaScadaPhase.normalizeFaultTargetPhases(rawTargetPh):'ALL';
-const cableKey = document.getElementById('scadaFaultCableSelect')?.value || 'SAC185';
+const rawCableKey = document.getElementById('scadaFaultCableSelect')?.value || 'SAC185';
 const sourceKey = document.getElementById('scadaFaultSubZSelect')?.value || 'SUB_50MVA';
-const busKv = parseFloat(document.getElementById('scadaFaultBusKvSelect')?.value || String(DEFAULT_BUS_KV))|| DEFAULT_BUS_KV;
+const rawBusKv = parseFloat(document.getElementById('scadaFaultBusKvSelect')?.value || String(DEFAULT_BUS_KV))|| DEFAULT_BUS_KV;
 const rfOhm = Math.max(0,parseFloat(document.getElementById('scadaFaultRfInput')?.value || '0')|| 0);
-const autoLateral = document.getElementById('scadaFaultAutoLateralChk')?.checked !== false;
-const stationUg = document.getElementById('scadaFaultStationUgChk')?.checked !== false;
+const rawAutoLateral = document.getElementById('scadaFaultAutoLateralChk')?.checked !== false;
+const rawStationUg = document.getElementById('scadaFaultStationUgChk')?.checked !== false;
 updateFaultNonLgWarningUI();
-saveCalcPrefs({faultType:'LG',cableKey,sourceKey,busKv,autoLateral,stationUg});
+saveCalcPrefs({faultType:'LG',cableKey:rawCableKey,sourceKey,busKv:rawBusKv,autoLateral:rawAutoLateral,stationUg:rawStationUg});
 const srcId = document.getElementById('scadaFaultSourceSelect')?.value || '';
+const visPins = srcId?getVisibleScadaPins():[];
+const srcPinObj = srcId?visPins.find((p)=> p.id === srcId):null;
+const is115Kv = active115KvMode || detectIs115KvSource(srcPinObj,visPins,null,{cableKey:rawCableKey});
+const cableKey = is115Kv?(PEA_22KV_CABLES[rawCableKey]?.is115Kv?rawCableKey:'ACSR380'):rawCableKey;
+const busKv =(is115Kv && rawBusKv < 50)?115.0:rawBusKv;
+const autoLateral = is115Kv?false:rawAutoLateral;
+const stationUg = is115Kv?false:rawStationUg;
 let calRec = getSourceCalibRecord(srcId);
 if(isNaN(ampRaw)|| ampRaw <= 0)return null;
 const stopOpen = document.getElementById('scadaFaultStopOpenChk')?.checked !== false;
 const upQuick = getSelectedSourceUpstreamQuick(srcId,cableKey,stopOpen,autoLateral,stationUg);
-if(!calRec && upQuick.parentBrkId){
-calRec = getSourceCalibRecord(upQuick.parentBrkId);
+if(upQuick.parentBrkId &&(!calRec ||(calRec.inheritedFromName && calRec.calibPinId !== upQuick.parentBrkId))){
+const liveParentCal = getSourceCalibRecord(upQuick.parentBrkId);
+if(liveParentCal)calRec = liveParentCal;
+else if(calRec?.inheritedFromName)calRec = null;
 }
 const calFactor = calRec?calRec.factor:1.0;
 const baseVec = sourceKey !== 'IDEAL_ZERO'
@@ -2590,6 +3096,7 @@ lastEditedMetric = kmRaw !== ''?'km':'auto';
 onFaultAmpParamsChanged(false);
 }
 function onFaultFilterPinsChanged(triggerSearch = true){
+if(triggerSearch !== false)active115KvMode = false;
 const srcId = document.getElementById('scadaFaultSourceSelect')?.value || '';
 const pins = getVisibleScadaPins();
 const wiredIds = collectValidWiredPinIds(pins);
@@ -2619,8 +3126,11 @@ hintEl.textContent = isExplicitPhaseFilter
 :DEFAULT_AMP_HINT_TEXT;
 hintEl.className = isExplicitPhaseFilter?'text-[10.5px] text-emerald-300 font-bold':'text-[10.5px] text-slate-400';
 }else if(!cfg && hasKmTyped){
-const ugKmNote = stationUgChk?` • หักสาย UG ในสถานี ${DEFAULT_STATION_UG_METERS} ม. แล้ว`:'';
-hintEl.textContent = `📏 คำนวณตามระยะรีเลย์ ${kmTyped.toFixed(2)} กม.${ugKmNote}${phaseFilterNote}`;
+const visPins = srcId?getVisibleScadaPins():[];
+const is115 = active115KvMode || detectIs115KvSource(visPins.find((p)=> p.id === srcId),visPins,null,null);
+const ugKmNote =(!is115 && stationUgChk)?` • หักสาย UG ในสถานี ${DEFAULT_STATION_UG_METERS} ม. แล้ว`:'';
+const sysKmTag = is115?' (สายส่ง 115kV)':'';
+hintEl.textContent = `📏 คำนวณตามระยะรีเลย์ ${kmTyped.toFixed(2)} กม.${sysKmTag}${ugKmNote}${phaseFilterNote}`;
 hintEl.className = 'text-[10.5px] text-sky-300 font-bold';
 }else if(lastEditedMetric === 'km' && hasKmTyped){
 const ugNote = cfg.stationUgMeters > 0?` + หัก UG สถานี ${cfg.stationUgMeters} ม.`:'';
@@ -2652,14 +3162,19 @@ const btn = document.getElementById('btnFaultToggleCalib');
 const statusEl = document.getElementById('scadaCalibStatusText');
 let rec = getSourceCalibRecord(srcId);
 let fallbackParentName = '';
-if(!rec && srcId){
+if(srcId &&(!rec || rec.inheritedFromName)){
 const cableKey = document.getElementById('scadaFaultCableSelect')?.value || 'SAC185';
 const stopOpen = document.getElementById('scadaFaultStopOpenChk')?.checked !== false;
 const autoLat = document.getElementById('scadaFaultAutoLateralChk')?.checked !== false;
 const upQ = getSelectedSourceUpstreamQuick(srcId,cableKey,stopOpen,autoLat,true);
-if(upQ.parentBrkId){
-rec = getSourceCalibRecord(upQ.parentBrkId);
-if(rec)fallbackParentName = upQ.parentBrkName || '';
+if(upQ.parentBrkId &&(!rec || rec.calibPinId !== upQ.parentBrkId)){
+const liveRec = getSourceCalibRecord(upQ.parentBrkId);
+if(liveRec){
+rec = liveRec;
+fallbackParentName = upQ.parentBrkName || '';
+}else if(rec?.inheritedFromName){
+rec = null;
+}
 }
 }
 if(btn){
@@ -2703,9 +3218,19 @@ const sourceKey = document.getElementById('scadaFaultSubZSelect')?.value || 'SUB
 const busKv = parseFloat(document.getElementById('scadaFaultBusKvSelect')?.value || String(DEFAULT_BUS_KV))|| DEFAULT_BUS_KV;
 const autoLateral = document.getElementById('scadaFaultAutoLateralChk')?.checked !== false;
 const stationUg = document.getElementById('scadaFaultStationUgChk')?.checked !== false;
-const probe = traceFaultLocations(srcId,999,0,false,true,{
+const stopOpenUi = document.getElementById('scadaFaultStopOpenChk')?.checked !== false;
+const mustPassId = document.getElementById('scadaFaultMustPassSelect')?.value || '';
+const bypassIsolateId = document.getElementById('scadaFaultBypassIsolateSelect')?.value || '';
+const probeCfg ={
 ampVal:0,faultType,cableKey,sourceKey,busKv,rfOhm:0,calFactor:1.0,useAmpSolver:false
-},{autoLateral,stationUg});
+};
+const probeOpts ={autoLateral,stationUg,mustPassId,bypassIsolateId};
+let usedStopOpen = stopOpenUi;
+let probe = traceFaultLocations(srcId,999,0,usedStopOpen,true,probeCfg,probeOpts);
+if(!probe.vecMap?.get(refPinId)&& usedStopOpen){
+usedStopOpen = false;
+probe = traceFaultLocations(srcId,999,0,false,true,probeCfg,probeOpts);
+}
 const vecAtRef = probe.vecMap?.get(refPinId);
 if(!vecAtRef)return window.showToast?.('⚠️ หมุดที่เลือกไม่ได้เชื่อมต่อสายไฟถึงต้นทางวงจรนี้');
 const srcBus = PEA_SOURCE_BUS_PRESETS[sourceKey]|| PEA_SOURCE_BUS_PRESETS.SUB_50MVA;
@@ -2718,7 +3243,7 @@ const pins = getVisibleScadaPins();
 const refPin = pins.find((p)=> p.id === refPinId);
 const rawUser = rawGetFault('elec_app_current_user')|| '';
 const cleanUser = typeof window.formatTechDisplayName === 'function'?window.formatTechDisplayName(rawUser):rawUser;
-const upQ = getSelectedSourceUpstreamQuick(probe.srcPin.id,cableKey,false,autoLateral,stationUg);
+const upQ = getSelectedSourceUpstreamQuick(probe.srcPin.id,cableKey,usedStopOpen,autoLateral,stationUg,[refPinId]);
 const saveTargetPin =(upQ.parentBrkId && pins.find((p)=> p.id === upQ.parentBrkId))|| probe.srcPin;
 saveSourceCalibRecord(saveTargetPin.id,saveTargetPin,{
 factor:Number(rawFactor.toFixed(4)),
@@ -2821,7 +3346,7 @@ faultLayerGroup.clearLayers();
 const effectiveKm =(!preferKmSolver && ampCfg)?ampCfg.approxUniformKm:kmVal;
 const res = traceFaultLocations(srcId,effectiveKm,tolVal,stopOpen,downstreamOnly,ampCfg,{
 autoLateral,stationUg,mustPassId,bypassIsolateId,notPassIds:excludedNotPassIds,tripStatus,
-faultPhases,faultType:faultTypeUi
+faultPhases,faultType:faultTypeUi,is115Kv:active115KvMode?true:undefined
 });
 if(res.error)return window.showToast?.('⚠️ ' + res.error);
 lastFaultResult = res;
@@ -2832,9 +3357,19 @@ sel.value = res.srcPin.id;
 onFaultFilterPinsChanged(false);
 }
 const fdFilterEl = document.getElementById('scadaFeederFilterSelect');
-const resolvedSrcFd = extractPinFeederCode(res.srcPin);
-if(fdFilterEl && fdFilterEl.value !== 'ALL' && resolvedSrcFd && fdFilterEl.value.trim().toUpperCase()!== resolvedSrcFd){
+if(fdFilterEl && fdFilterEl.value !== 'ALL'){
+const activeFdFilter = fdFilterEl.value.trim().toUpperCase();
+const touchedFeeders = new Set([extractPinFeederCode(res.srcPin)].filter(Boolean));
+const visPinMap = new Map(getVisibleScadaPins().map((p)=>[p.id,p]));
+(res.candidates ||[]).forEach((c)=>{
+const f1 = extractPinFeederCode(visPinMap.get(c.fromId));
+const f2 = extractPinFeederCode(visPinMap.get(c.toId));
+if(f1)touchedFeeders.add(f1);
+if(f2)touchedFeeders.add(f2);
+});
+if(Array.from(touchedFeeders).some((fd)=> fd !== activeFdFilter)){
 fdFilterEl.value = 'ALL';window.onScadaFeederFilterChange?.('ALL');
+}
 }
 const bounds =[[Number(res.srcPin.lat),Number(res.srcPin.lon)]];
 if(Array.isArray(res.phasePruning?.prunedSegments)){
@@ -2989,7 +3524,8 @@ idx =(selectedFaultCandidateIdx >= 0 && selectedFaultCandidateIdx < r.candidates
 const c = r.candidates[idx];
 if(!c)return null;
 const srcPin = r.srcPin || null;
-const fdCode = extractPinFeederCode(srcPin)|| '';
+const visPinMap = new Map(getVisibleScadaPins().map((p)=>[p.id,p]));
+const fdCode = extractPinFeederCode(visPinMap.get(c.fromId))|| extractPinFeederCode(visPinMap.get(c.toId))|| extractPinFeederCode(srcPin)|| '';
 return{
 idx,
 lat:Number(c.lat),
@@ -3099,7 +3635,7 @@ const phasePruneLine =(pp?.requirement?.isFiltering && pp.prunedSpansCount > 0)
 const fiLine = r.mustPassPin?`📟 ผ่านจุดเห็นฟอลต์ : ${r.mustPassPin.name}`:'';
 const isoLine = r.bypassIsolatePin?`🔓 โซนหลังสวิตช์ปลด : ${r.bypassIsolatePin.name}`:'';
 const lines =[
-`🎯 รายงานจุดคาดการณ์ตามแนวสาย 22kV (${srcBranch})`,
+`🎯 รายงานจุดคาดการณ์ตามแนวสาย ${r.is115Kv?'115kV':'22kV'} (${srcBranch})`,
 `⚡ ต้นทางจ่ายไฟ : ${r.srcPin.name}${r.srcPin.scadaNode?.fd?` (${r.srcPin.scadaNode.fd})`:''}`,
 metricLine,
 phasePruneLine,
@@ -3344,13 +3880,20 @@ if(injectPage2ToolbarLocatorUI()&& document.getElementById('scadaFaultKmInput'))
 if(window.PeaIdbStore?.isHydrating?.())await window.PeaIdbStore.ready;
 pullCloudCalibIntoLocal();
 await window.toggleScadaFaultLocatorPanel(true);
+active115KvMode = Boolean(pkt.is115Kv);
 excludedNotPassIds.clear();
 renderExcludedNotPassChips();
 ['scadaFaultMustPassSelect','scadaFaultBypassIsolateSelect','scadaFaultRfInput'].forEach((id)=>{
 const el = document.getElementById(id);
 if(el)el.value = '';
 });
-const matchRes = populateFaultSourceDropdown(pkt.feeder || pkt.circuit || '',pkt.deviceHint || '',pkt.stationHint || '',pkt.isolateHint || '');
+const matchRes = populateFaultSourceDropdown(
+pkt.feeder || pkt.circuit || '',
+pkt.deviceHint || '',
+pkt.stationHint || '',
+pkt.isolateHint || '',
+pkt.feederCodeHint || ''
+);
 const ampInp = document.getElementById('scadaFaultAmpInput');
 const kmInp = document.getElementById('scadaFaultKmInput');
 const phSel = document.getElementById('scadaFaultPhaseSelect');
@@ -3392,7 +3935,9 @@ if(ampInp)ampInp.value = '';
 kmInp.value = String(pkt.distanceKm);
 onFaultAmpParamsChanged(false);
 }
-if(matchRes.unmatchedDeviceHint){
+if(matchRes.redirectedBackfeedInfo){
+window.showToast?.(`🔀 วงจร "${matchRes.redirectedBackfeedInfo.fromName}" ปลดอยู่และรับไฟพ่วงข้ามวงจรจาก "${matchRes.redirectedBackfeedInfo.toName}" — ระบบสลับคำนวณจากต้นทางจ่ายไฟจริงอัตโนมัติ`);
+}else if(matchRes.unmatchedDeviceHint){
 window.showToast?.(`⚠️ ไม่พบหมุด "${matchRes.unmatchedDeviceHint}" ในผัง ระบบเริ่มวัดจากต้นวงจรแทน`);
 }
 setTimeout(()=> executeFaultDistanceSearch(0,hasExplicitKm?'km':(hasAmp?'amp':'km')),150);
@@ -3467,6 +4012,8 @@ const typedAmp = parseFloat(String(rawQuickAmp).replace(/,/g,'').replace(/[^0-9.
 const amp =(!isNaN(typedAmp)&& typedAmp > 0)?typedAmp:autoExtracted.autoAmp;
 const dz = document.getElementById('distanceZoneField');
 const dist115Val =(dz && !dz.classList.contains('hidden'))?(document.getElementById('distanceInput')?.value || ''):'';
+const sysVal = String(document.getElementById('systemSelect')?.value || '').trim().toUpperCase();
+const is115Kv = sysVal.includes('115')|| Boolean(dz && !dz.classList.contains('hidden')&& String(dist115Val).trim()!== '');
 const rawKm = document.getElementById('tab1QuickFaultKmInput')?.value || dist115Val;
 const explicitKm = parseFloat(String(rawKm).replace(/,/g,'.').replace(/[^0-9.]/g,''));
 const hasExplicitRelayKm = !isNaN(explicitKm)&& explicitKm > 0;
@@ -3479,8 +4026,10 @@ const faultPhases = window.PeaScadaPhase?.syncTargetPhasesWithFaultType
 let km = hasExplicitRelayKm?explicitKm:0;
 if(!hasExplicitRelayKm && amp > 0){
 const prefs = loadCalcPrefs();
-const baseUgVec = prefs.stationUg !== false?getStationExitUgVector(DEFAULT_STATION_UG_METERS):null;
-km = solveUniformDistanceKmFromAmp(amp,faultType,prefs.cableKey,prefs.sourceKey,0,baseUgVec,prefs.busKv || DEFAULT_BUS_KV,1.0).km || 1.0;
+const estCabKey = is115Kv?'ACSR380':prefs.cableKey;
+const estBusKv = is115Kv?115.0:(prefs.busKv || DEFAULT_BUS_KV);
+const baseUgVec =(!is115Kv && prefs.stationUg !== false)?getStationExitUgVector(DEFAULT_STATION_UG_METERS):null;
+km = solveUniformDistanceKmFromAmp(amp,faultType,estCabKey,prefs.sourceKey,0,baseUgVec,estBusKv,1.0).km || 1.0;
 }
 if(km <= 0 &&(!amp || amp <= 0)){
 return window.showToast?.('⚠️ กรุณากรอกกระแส A, B, C, G หรือระยะทาง (กม.) ก่อนกดดูจุดบนผัง');
@@ -3496,12 +4045,19 @@ new Promise((resolve)=> setTimeout(()=> resolve(null),2200))
 ]);
 }catch(e){}
 }
+const circuitEl = document.getElementById('circuitSelect');
+const selectedCircuitOpt = circuitEl?.selectedOptions?.[0]|| null;
+const feederCodeHint = selectedCircuitOpt?.dataset?.fd || '';
+const rawIsolateHint =(document.getElementById('disconnectDeviceInput')?.value || '').trim()
+||(document.getElementById('powerUpToDeviceInput')?.value || '').trim();
 const pkt ={
 type:'SCADA_LOCATE_FAULT_DISTANCE',
-feeder:document.getElementById('circuitSelect')?.value || '',
+feeder:circuitEl?.value || '',
+feederCodeHint,
 deviceHint:document.getElementById('deviceInput')?.value || '',
-isolateHint:document.getElementById('disconnectDeviceInput')?.value || '',
+isolateHint:rawIsolateHint,
 stationHint:document.getElementById('stationValue')?.value || '',
+is115Kv,
 faultAmp:amp > 0?amp:0,
 faultType:'LG',
 forceLgDefault:true,
@@ -3564,11 +4120,23 @@ return ret;
 }
 const _faultTestHooks ={
 traceFaultLocations,
+detectIs115KvSource,
+getVisibleScadaPins,
+detectTrueFeederRootIds,
+computeUpstreamFilterAndVector,
+getSelectedSourceUpstreamQuick,
+readPage2AmpCalcConfig,
+getSourceCalibRecord,
+saveSourceCalibRecord,
 collectValidWiredPinIds,
 resolveWiredTwinSourcePin,
 extractFeederHintTokens,
 findExactOrTwinPinForCircuit,
+findMatchingPinByTextHint,
+findAllMatchingPinsByTextHint,
+parsePositiveAndNegativePinsFromDeviceHint,
 matchBestFaultSourceAndFilters,
+populateFaultSourceDropdown,
 extractTab1AutoCurrentAndType,
 syncMainFormFaultCurrentsToQuickBar,
 triggerFaultLocatorFromMainForm,

@@ -2318,6 +2318,14 @@ syncPlaceholderAdminGasBtn();
 if(isLoggedIn())scheduleLoggedInBackgroundHydration();
 }
 if(
+isTechMainPage &&
+!isIndexFaultLoaded &&
+(ev?.key === 'elec_scada_fault_locator_pkt' || ev?.key === 'elec_scada_pending_fault_locator_pkt')&&
+isLoggedIn()
+){
+ensureIndexFaultLocatorLoaded(false);
+}
+if(
 !ev ||
 !ev.key ||
 ev.key === 'elec_tech_locations_map' ||
@@ -2332,6 +2340,33 @@ syncPreloadWorkTrackingBadges();
 syncPreloadOutageRadioBadges();
 }
 },{passive:true});
+if(isTechMainPage){
+const forwardPreloadFaultPkt =(pkt)=>{
+if(!pkt || typeof pkt !== 'object' || isIndexFaultLoaded)return;
+const t = pkt.type;
+if(t !== 'SCADA_LOCATE_FAULT_DISTANCE' && t !== 'PEA_SCADA_FAULT_LOCATOR' && t !== 'SCADA_CLEAR_FAULT_LOCATOR')return;
+ensureIndexFaultLocatorLoaded(false).then((ok)=>{
+if(!ok)return;
+if(t === 'SCADA_CLEAR_FAULT_LOCATOR')window.resetFaultLocatorInputs?.(true);
+else window.__peaFaultLocatorTestHooks?.applyIncomingFaultPacket?.(pkt);
+});
+};
+window.addEventListener('message',(ev)=>{
+if(!ev ||(window.location.origin && window.location.origin !== 'null' && ev.origin !== window.location.origin))return;
+const isTrusted =(ev.source === window || ev.source === window.parent ||(window.opener && ev.source === window.opener));
+if(!isTrusted)return;
+forwardPreloadFaultPkt(ev.data);
+});
+try{
+if('BroadcastChannel' in window){
+const preFaultBc = new BroadcastChannel('pea_scada_fault_locator_v1');
+preFaultBc.onmessage =(ev)=>{
+if(isIndexFaultLoaded){try{preFaultBc.close();}catch(e){}return;}
+forwardPreloadFaultPkt(ev?.data);
+};
+}
+}catch(e){}
+}
 const watchTimer = setInterval(()=>{
 syncPlaceholderAdminGasBtn();
 const pmReady = isPmLoaded || nestedSubframe;
