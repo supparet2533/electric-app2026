@@ -8129,7 +8129,8 @@ const txt =(area?.value || '').trim();
 if(!txt)return;
 if(!precheckDraftCanSaveForAnnounce())return;
 const wasUnsaved = currentAnnounceIsUnsavedDraft;
-copyPmTextSafe(txt,wasUnsaved?'⏳ กำลังบันทึกแผนงานขึ้นคลาวด์ก่อนเปิดแอป LINE...':'💬 คัดลอกข้อความและกำลังเปิดแอป LINE...');
+const pcDoneMsg = '✅ คัดลอกข้อความแล้ว! สลับไปกด Ctrl+V ในโปรแกรม LINE PC ได้เลยครับ';
+copyPmTextSafe(txt,wasUnsaved?'⏳ กำลังบันทึกแผนงานขึ้นคลาวด์ก่อนส่ง LINE...':(isDesktopPcLineEnvPm()?pcDoneMsg:'💬 คัดลอกข้อความและกำลังเปิดแอป LINE...'));
 if(wasUnsaved){
 const shareBtn = document.getElementById('pmAnnounceLineShareBtn');
 const saved = await ensureAnnounceDraftSavedToCloud(shareBtn,'⏳ บันทึกคลาวด์...');
@@ -9729,7 +9730,27 @@ renderZonesOnCalendarEmbeddedMap();
 const rtLabel =(nextStatus === 'done' && plan.restoredTime)?` (จ่ายไฟกลับ ${plan.restoredTime} น.)`:'';
 safeToast(spawnedNextDate?`✅ เสร็จสิ้น${rtLabel}! และปักหมุดรอบถัดไป (${formatThaiDateShort(spawnedNextDate)}) อัตโนมัติแล้ว`:(nextStatus === 'done'?`✅ บันทึกดำเนินงานเสร็จสิ้นแล้ว${rtLabel}`:'↩️ เปิดหมุดแผนงานกลับมาใหม่แล้ว'));
 }
+function isDesktopPcLineEnvPm(){
+if(typeof window.isPeaDesktopPcLineEnv === 'function')return Boolean(window.isPeaDesktopPcLineEnv());
+if(typeof navigator === 'undefined')return false;
+const ua = String(navigator.userAgent || '');
+if(!ua)return false;
+if(/Android|iPhone|iPad|iPod|Mobile|Windows Phone|IEMobile|Opera Mini/i.test(ua))return false;
+if(/Macintosh/i.test(ua)&& Number(navigator.maxTouchPoints || 0)> 1)return false;
+return /Windows NT|Macintosh|Mac OS X|CrOS|X11|Linux x86_64|Linux aarch64/i.test(ua);
+}
 function openPmLineShareUrlSafe(text){
+if(typeof window.openPeaLineShareSmart === 'function' && window.openPeaLineShareSmart(text)){
+return;
+}
+if(isDesktopPcLineEnvPm()){
+const txt = String(text || '');
+const urlHits = txt.match(/https?:\/\/[^\s<>"')]+/gi);
+const shareTarget =(urlHits && urlHits.length > 0)?urlHits[urlHits.length - 1]:(window.location?.origin || 'https://www.pea.co.th');
+const webShareUrl = 'https://social-plugins.line.me/lineit/share?url=' + encodeURIComponent(shareTarget)+ '&text=' + encodeURIComponent(txt);
+openExternalUrlSafePm(webShareUrl,false);
+return;
+}
 const lineUrl = 'https://line.me/R/share?text=' + encodeURIComponent(text);
 openExternalUrlSafePm(lineUrl,true);
 }
@@ -10061,7 +10082,7 @@ inner.innerHTML = `
                 </div>
                 <div class="flex flex-wrap items-center justify-between gap-2 pt-1 border-t border-slate-100">
                     <button type="button" onclick="downloadPendingPmSharePhotos(false)" ${!payload.ready?'disabled':''} class="flex-1 bg-slate-100 hover:bg-slate-200 text-slate-700 font-bold py-2 px-2.5 rounded-xl text-[11px]">💾 บันทึกรูปลงเครื่อง</button>
-                    <button type="button" onclick="fallbackPendingPmLineTextOnly()" class="flex-1 bg-slate-100 hover:bg-slate-200 text-slate-700 font-bold py-2 px-2.5 rounded-xl text-[11px]">🌐 แชร์ข้อความ+ลิงก์ผ่าน LINE</button>
+                    <button type="button" onclick="fallbackPendingPmLineTextOnly()" class="flex-1 bg-slate-100 hover:bg-slate-200 text-slate-700 font-bold py-2 px-2.5 rounded-xl text-[11px]">🌐 ส่งข้อความ+ลิงก์ผ่านเว็บ LINE</button>
                     <button type="button" onclick="closePmLineShareReadyModal()" class="px-3.5 bg-slate-200 hover:bg-slate-300 text-slate-700 font-bold py-2 rounded-xl text-[11px]">ปิด</button>
                 </div>`;
 modal.classList.remove('hidden');
@@ -10162,9 +10183,14 @@ copyPmTextSafe(payload.baseText || payload.textWithLinks || '','📋 คัด�
 }
 function fallbackPendingPmLineTextOnly(){
 const payload = pendingShareFilesPayload;
+const wasPcHelper = payload?.mode === 'pc_helper';
 closePmLineShareReadyModal();
 if(!payload)return;
 copyPmTextSafe(payload.textWithLinks,'💬 คัดลอกแผนงานพร้อมลิงก์รูปแล้ว กำลังเปิด LINE...');
+if(wasPcHelper && isDesktopPcLineEnvPm()&& typeof window.openPeaDesktopLineWebSharePopup === 'function'){
+window.openPeaDesktopLineWebSharePopup(payload.textWithLinks);
+return;
+}
 openPmLineShareUrlSafe(payload.textWithLinks);
 }
 async function copyPendingPmCombinedImageToClipboard(){
@@ -10302,7 +10328,8 @@ const{baseText,textWithLinks}= buildSinglePmPlanShareTexts(item);
 const pIds = normalizePmPhotoIds(item);
 const itemGrp = normPmGrp(item.ownerGroup || getActivePmGroup());
 if(!pIds.length){
-copyPmTextSafe(baseText,'💬 คัดลอกแผนงานและกำลังเปิดแอป LINE...');
+const pcToast = '✅ คัดลอกแผนงานแล้ว! สลับไปกด Ctrl+V วางในโปรแกรม LINE PC ได้เลยครับ';
+copyPmTextSafe(baseText,isDesktopPcLineEnvPm()?pcToast:'💬 คัดลอกแผนงานและกำลังเปิดแอป LINE...');
 openPmLineShareUrlSafe(baseText);
 return;
 }
@@ -10833,6 +10860,10 @@ if(!txt || pmLineSummaryLastCount <= 0){
 safeToast('⚠️ ไม่มีรายการแผนงานในช่วงเวลาที่เลือกสำหรับส่งเข้า LINE');
 return;
 }
+if(typeof window.openPeaLineShareSmart === 'function' && window.openPeaLineShareSmart(txt)){
+safeToast(`📋 คัดลอกสรุปแผนงานครบทั้ง ${pmLineSummaryLastCount} งานแล้ว พร้อมกด Ctrl+V ใน LINE PC!`);
+return;
+}
 copyPmTextSafe(txt,'💬 คัดลอกสรุปแผนงานแล้ว กำลังเปิด LINE...');
 const encoded = encodeURIComponent(txt);
 if(encoded.length > 11500 && typeof navigator !== 'undefined' && typeof navigator.share === 'function' && isMobileFileSharePreferred()){
@@ -11094,6 +11125,8 @@ formatPmEquipOutageLinesForLine,
 formatSinglePmSummaryItemForLine,
 buildPmLineSummaryPayload,
 buildSinglePmPlanShareTexts,
+isDesktopPcLineEnvPm,
+openPmLineShareUrlSafe,
 uploadSinglePmPhotoFile,
 isInlinePmPhotoId,
 isSheetVaultPmPhotoId,

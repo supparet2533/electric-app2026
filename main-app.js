@@ -4491,6 +4491,7 @@ function confirmResetFaultForm(){if(guardNotViewer())showCustomConfirm('ต้�
 function confirmResetOutageForm(){if(guardNotViewer())showCustomConfirm('ต้องการล้างข้อมูลในฟอร์มรับแจ้งทั้งหมดใช่หรือไม่?',()=>{resetOutageForm();showToast('🗑️ ล้างข้อมูลเรียบร้อยแล้ว');},'🗑️ ยืนยันการล้างข้อมูล');}
 function openLineAppWithFallback(text){
 copyTextToClipboard(text,'✅ บันทึกและคัดลอกข้อความเตรียมส่ง LINE แล้ว!');
+if(typeof window.openPeaLineShareSmart === 'function' && window.openPeaLineShareSmart(text))return;
 window.open('https://line.me/R/share?text=' + encodeURIComponent(text),'_blank','noopener,noreferrer');
 }
 function openMeterFormFromCurrentTab2(){

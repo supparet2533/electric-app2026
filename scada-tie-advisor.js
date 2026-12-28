@@ -2295,6 +2295,7 @@ copyTextWithBtnFeedback(msg,'📋 คัดลอกแผนสับ-ปลด
 function shareTieAdvisorOrderToLine(){
 const msg = buildSwitchingOrderReportText();
 if(!msg)return window.showToast?.('⚠️ ยังไม่มีแผนลำดับสับ-ปลดสำหรับส่ง LINE');
+if(typeof window.openPeaLineShareSmart === 'function' && window.openPeaLineShareSmart(msg))return;
 copyTextWithBtnFeedback(msg,'💬 คัดลอกแผนสับ-ปลดแล้ว กำลังเปิด LINE...');
 const lineUrl = 'https://line.me/R/share?text=' + encodeURIComponent(msg);
 const win = window.open(lineUrl,'_blank');

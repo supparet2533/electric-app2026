@@ -649,6 +649,7 @@ legacyExecCopy();
 }
 }
 function openFaultLineShareSafe(text){
+if(typeof window.openPeaLineShareSmart === 'function' && window.openPeaLineShareSmart(text))return;
 const lineUrl = 'https://line.me/R/share?text=' + encodeURIComponent(text);
 const win = window.open(lineUrl,'_blank');
 if(win){try{win.opener = null;}catch(e){}}

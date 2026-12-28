@@ -1117,6 +1117,7 @@ if(typeof window.openLineAppWithFallback === 'function'){
 window.openLineAppWithFallback(text);
 return;
 }
+if(typeof window.openPeaLineShareSmart === 'function' && window.openPeaLineShareSmart(text))return;
 copyDutyTextWithFallback(text,'คัดลอกรายงานเวรแล้ว กำลังเปิดแอป LINE...');
 const lineUrl = 'https://line.me/R/share?text=' + encodeURIComponent(text);
 const a = document.createElement('a');

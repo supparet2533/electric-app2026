@@ -7216,3 +7216,248 @@ activeFilter = prevFilter;
 }
 };
 })();
+
+(function initPeaDesktopPcLineShareBridge(){
+function isPeaDesktopPcLineEnv(){
+if(typeof navigator === 'undefined')return false;
+const ua = String(navigator.userAgent || '');
+if(!ua)return false;
+if(/Android|iPhone|iPad|iPod|Mobile|Windows Phone|IEMobile|Opera Mini/i.test(ua))return false;
+if(/Macintosh/i.test(ua)&& Number(navigator.maxTouchPoints || 0)> 1)return false;
+return /Windows NT|Macintosh|Mac OS X|CrOS|X11|Linux x86_64|Linux aarch64/i.test(ua);
+}
+function copyTextForPcLineSafe(rawText){
+const txt = String(rawText ?? '');
+if(!txt)return false;
+const fallbackExec =()=>{
+try{
+if(typeof document === 'undefined' || !document.body)return false;
+const ta = document.createElement('textarea');
+ta.value = txt;
+ta.setAttribute('readonly','readonly');
+ta.style.position = 'fixed';
+ta.style.top = '-9999px';
+ta.style.left = '-9999px';
+ta.style.opacity = '0';
+document.body.appendChild(ta);
+ta.focus();
+ta.select();
+const ok = Boolean(document.execCommand && document.execCommand('copy'));
+ta.remove();
+return ok;
+}catch(_e){
+return false;
+}
+};
+const syncCopied = fallbackExec();
+try{
+if(typeof navigator !== 'undefined' && navigator.clipboard && typeof navigator.clipboard.writeText === 'function'){
+navigator.clipboard.writeText(txt).catch(()=>{});
+return true;
+}
+}catch(_e){}
+return syncCopied;
+}
+function buildPeaDesktopLineWebShareUrl(rawText,fallbackUrlOpt = ''){
+const txt = String(rawText ?? '').trim();
+const matches = txt.match(/https?:\/\/[^\s<>"')]+/gi);
+const defaultPageUrl = String(
+fallbackUrlOpt
+||((typeof window !== 'undefined' && window.location && /^https?:/i.test(window.location.href))
+?(window.location.origin + window.location.pathname)
+:'https://www.pea.co.th')
+).trim();
+const targetUrl =(matches && matches.length > 0)?matches[matches.length - 1]:defaultPageUrl;
+return 'https://social-plugins.line.me/lineit/share?url=' + encodeURIComponent(targetUrl)+ '&text=' + encodeURIComponent(txt);
+}
+function openPeaDesktopLineWebSharePopup(rawText,fallbackUrlOpt = ''){
+const modalTa = typeof document !== 'undefined'?document.getElementById('peaPcLineShareTextarea'):null;
+const txt = String((rawText !== undefined && rawText !== null)?rawText:(modalTa?modalTa.value:'')).trim();
+if(txt)copyTextForPcLineSafe(txt);
+const shareUrl = buildPeaDesktopLineWebShareUrl(txt,fallbackUrlOpt);
+const w = 580,h = 720;
+const dualLeft =(typeof window.screenLeft === 'number'?window.screenLeft:window.screenX)|| 0;
+const dualTop =(typeof window.screenTop === 'number'?window.screenTop:window.screenY)|| 0;
+const vw = window.innerWidth || document.documentElement?.clientWidth || 1280;
+const vh = window.innerHeight || document.documentElement?.clientHeight || 800;
+const left = Math.max(0,Math.round(dualLeft +(vw - w)/ 2));
+const top = Math.max(0,Math.round(dualTop +(vh - h)/ 2));
+let win = null;
+try{
+win = window.open(shareUrl,'pea_line_web_share',`width=${w},height=${h},left=${left},top=${top},resizable=yes,scrollbars=yes,noopener,noreferrer`);
+}catch(_e){win = null;}
+if(win){
+try{win.opener = null;}catch(_e){}
+}else{
+try{
+const w2 = window.open(shareUrl,'_blank','noopener,noreferrer');
+if(w2){try{w2.opener = null;}catch(_e){}}
+}catch(_e){}
+}
+return shareUrl;
+}
+function ensurePeaPcLineShareModalDom(){
+if(typeof document === 'undefined' || !document.body)return null;
+let modal = document.getElementById('peaPcLineShareHelperModal');
+if(modal)return modal;
+modal = document.createElement('div');
+modal.id = 'peaPcLineShareHelperModal';
+modal.setAttribute('role','dialog');
+modal.setAttribute('aria-modal','true');
+modal.setAttribute('aria-labelledby','peaPcLineShareModalTitle');
+modal.className = 'fixed inset-0 bg-slate-950/80 hidden z-[10060] items-center justify-center p-3 sm:p-4 backdrop-blur-sm';
+modal.addEventListener('click',(ev)=>{
+if(ev.target === modal)closePeaPcLineShareModal();
+});
+modal.innerHTML = `
+<div class="bg-white rounded-3xl shadow-2xl w-full max-w-lg overflow-hidden border-2 border-[#00B900] flex flex-col max-h-[92dvh] text-left font-sans">
+  <div class="px-4 py-3 bg-gradient-to-r from-[#00A000] via-emerald-700 to-teal-800 text-white flex items-center justify-between gap-2 shrink-0">
+    <div class="min-w-0">
+      <h3 id="peaPcLineShareModalTitle" class="font-extrabold text-sm flex items-center gap-1.5 flex-wrap m-0">
+        <span>💻 ส่งข้อความเข้าโปรแกรม LINE บนคอมพิวเตอร์</span>
+      </h3>
+      <p class="text-[11px] text-emerald-100 m-0 mt-0.5">พร้อมวางส่งในโปรแกรม LINE PC ทันที ไม่เด้งไปหน้าเว็บ Life on LINE</p>
+    </div>
+    <button type="button" id="peaPcLineShareCloseTopBtn" aria-label="ปิดหน้าต่างส่ง LINE PC" class="w-7 h-7 rounded-full bg-white/20 hover:bg-white/30 text-white font-extrabold text-lg leading-none flex items-center justify-center cursor-pointer">&times;</button>
+  </div>
+  <div class="p-3.5 space-y-2.5 overflow-y-auto flex-1 bg-slate-50 text-xs">
+    <div id="peaPcLineShareStatusBanner" class="bg-emerald-50 border-2 border-emerald-300 rounded-2xl px-3.5 py-2.5 flex items-start gap-2.5">
+      <span class="text-lg leading-none shrink-0">✅</span>
+      <div class="space-y-1 min-w-0">
+        <div id="peaPcLineShareStatusHeading" class="font-extrabold text-emerald-900 text-xs sm:text-sm">คัดลอกข้อความไว้ในคลิปบอร์ดอัตโนมัติแล้ว!</div>
+        <div class="text-[11.5px] text-emerald-800 leading-relaxed">
+          <b>1.</b> คลิกเปิดโปรแกรม <b>LINE</b> สีเขียวที่แถบด้านล่างจอคอม (Taskbar) แล้วเลือกห้องแชท<br>
+          <b>2.</b> กดปุ่ม <kbd class="px-1.5 py-0.5 bg-white border border-emerald-300 rounded font-extrabold text-emerald-900 shadow-sm">Ctrl</kbd> + <kbd class="px-1.5 py-0.5 bg-white border border-emerald-300 rounded font-extrabold text-emerald-900 shadow-sm">V</kbd> เพื่อวางข้อความ แล้วกด <kbd class="px-1.5 py-0.5 bg-white border border-emerald-300 rounded font-extrabold text-emerald-900 shadow-sm">Enter</kbd> ส่งได้ทันทีครับ
+        </div>
+      </div>
+    </div>
+    <div class="space-y-1">
+      <div class="flex items-center justify-between gap-2">
+        <label for="peaPcLineShareTextarea" class="font-extrabold text-slate-700 text-[11px]">📝 ข้อความที่คัดลอกไว้ (แก้ไขเพิ่มเติมก่อนคัดลอกซ้ำได้)</label>
+        <span id="peaPcLineShareCharBadge" class="text-[10.5px] font-bold text-slate-600 bg-slate-200 px-2 py-0.5 rounded-md">0 ตัวอักษร</span>
+      </div>
+      <textarea id="peaPcLineShareTextarea" rows="9" class="w-full p-3 rounded-2xl bg-white border-2 border-slate-300 focus:border-emerald-600 focus:outline-none text-xs font-medium text-slate-800 leading-relaxed"></textarea>
+    </div>
+    <div class="bg-amber-50 border border-amber-200 rounded-xl px-3 py-2 text-[11px] text-amber-900 leading-relaxed">
+      💡 <b>ทำไมกดบนคอมแล้วต้องวาง Ctrl+V?</b> โปรแกรม LINE บน Windows/Mac ไม่รองรับการส่งข้อความอัตโนมัติผ่านลิงก์เหมือนแอปมือถือ (ลิงก์มือถือจะเด้งไปหน้าเว็บดาวน์โหลด <i>Life on LINE</i>) ระบบจึงคัดลอกข้อความทั้งหมดไว้ให้พร้อมกด <b>Ctrl + V</b> ส่งในโปรแกรม LINE PC ได้ทันทีครับ
+    </div>
+  </div>
+  <div class="p-3 bg-white border-t border-slate-200 space-y-2 shrink-0">
+    <button type="button" id="peaPcLineShareCopyBtn" class="w-full bg-[#00B900] hover:bg-[#009900] text-white font-extrabold py-2.5 px-4 rounded-xl text-xs shadow-md transition cursor-pointer">
+      📋 คัดลอกข้อความอีกครั้ง (พร้อมกด Ctrl + V ใน LINE PC)
+    </button>
+    <div class="flex flex-wrap items-center gap-2">
+      <button type="button" id="peaPcLineShareWebPopupBtn" class="flex-1 bg-slate-100 hover:bg-slate-200 text-slate-700 border border-slate-300 font-bold py-2 px-3 rounded-xl text-[11px] transition cursor-pointer">
+        🌐 ส่งผ่านหน้าเว็บ LINE Share (ล็อกอินผ่านเบราว์เซอร์)
+      </button>
+      <button type="button" id="peaPcLineShareCloseBtn" class="px-4 bg-slate-200 hover:bg-slate-300 text-slate-800 font-bold py-2 rounded-xl text-[11px] transition cursor-pointer">
+        ปิดหน้าต่าง
+      </button>
+    </div>
+  </div>
+</div>`;
+document.body.appendChild(modal);
+modal.querySelector('#peaPcLineShareCloseTopBtn')?.addEventListener('click',closePeaPcLineShareModal);
+modal.querySelector('#peaPcLineShareCloseBtn')?.addEventListener('click',closePeaPcLineShareModal);
+const taEl = modal.querySelector('#peaPcLineShareTextarea');
+const badgeEl = modal.querySelector('#peaPcLineShareCharBadge');
+taEl?.addEventListener('input',()=>{
+if(badgeEl)badgeEl.textContent = `${String(taEl.value || '').length.toLocaleString()} ตัวอักษร`;
+});
+modal.querySelector('#peaPcLineShareCopyBtn')?.addEventListener('click',()=>{
+const curTxt = String(taEl?.value || '');
+copyTextForPcLineSafe(curTxt);
+const copyBtn = modal.querySelector('#peaPcLineShareCopyBtn');
+const headingEl = modal.querySelector('#peaPcLineShareStatusHeading');
+if(copyBtn){
+copyBtn.textContent = '✅ คัดลอกแล้ว! สลับไปกด Ctrl + V ในห้องแชท LINE PC ได้เลย';
+copyBtn.className = 'w-full bg-emerald-600 hover:bg-emerald-700 text-white font-extrabold py-2.5 px-4 rounded-xl text-xs shadow-md ring-2 ring-emerald-300 transition cursor-pointer';
+}
+if(headingEl)headingEl.textContent = 'คัดลอกข้อความล่าสุดไว้ในคลิปบอร์ดแล้ว! พร้อมกด Ctrl + V ใน LINE PC';
+if(typeof window.showToast === 'function'){
+window.showToast('📋 คัดลอกข้อความแล้ว! สลับไปกด Ctrl+V ในโปรแกรม LINE PC ได้เลยครับ');
+}
+});
+modal.querySelector('#peaPcLineShareWebPopupBtn')?.addEventListener('click',()=>{
+const curTxt = String(taEl?.value || '');
+openPeaDesktopLineWebSharePopup(curTxt);
+});
+return modal;
+}
+function closePeaPcLineShareModal(){
+if(typeof document === 'undefined')return;
+const modal = document.getElementById('peaPcLineShareHelperModal');
+if(!modal)return;
+modal.classList.add('hidden');
+modal.classList.remove('flex');
+}
+function openPeaPcLineShareModal(rawText,opts ={}){
+const txt = String(rawText ?? '');
+copyTextForPcLineSafe(txt);
+const modal = ensurePeaPcLineShareModalDom();
+if(!modal)return false;
+const taEl = modal.querySelector('#peaPcLineShareTextarea');
+const badgeEl = modal.querySelector('#peaPcLineShareCharBadge');
+const copyBtn = modal.querySelector('#peaPcLineShareCopyBtn');
+const headingEl = modal.querySelector('#peaPcLineShareStatusHeading');
+if(taEl)taEl.value = txt;
+if(badgeEl)badgeEl.textContent = `${txt.length.toLocaleString()} ตัวอักษร`;
+if(headingEl){
+headingEl.textContent = opts?.title
+?`คัดลอก "${String(opts.title)}" ไว้ในคลิปบอร์ดอัตโนมัติแล้ว!`
+:'คัดลอกข้อความไว้ในคลิปบอร์ดอัตโนมัติแล้ว!';
+}
+if(copyBtn){
+copyBtn.textContent = '📋 คัดลอกข้อความอีกครั้ง (พร้อมกด Ctrl + V ใน LINE PC)';
+copyBtn.className = 'w-full bg-[#00B900] hover:bg-[#009900] text-white font-extrabold py-2.5 px-4 rounded-xl text-xs shadow-md transition cursor-pointer';
+}
+modal.classList.remove('hidden');
+modal.classList.add('flex');
+return true;
+}
+function openPeaLineShareSmart(rawText,opts ={}){
+if(!isPeaDesktopPcLineEnv())return false;
+return openPeaPcLineShareModal(rawText,opts);
+}
+function extractTextFromLineShareHref(rawHref){
+const href = String(rawHref || '').trim();
+if(!href)return '';
+try{
+const u = new URL(href,typeof window !== 'undefined' && window.location?window.location.href:'https://pea.example.com');
+const qText = u.searchParams.get('text');
+if(qText !== null)return qText;
+const msgIdx = href.indexOf('/R/msg/text/?');
+if(msgIdx >= 0)return decodeURIComponent(href.slice(msgIdx + '/R/msg/text/?'.length));
+}catch(_e){}
+return '';
+}
+if(typeof document !== 'undefined' && typeof document.addEventListener === 'function'){
+document.addEventListener('click',(ev)=>{
+if(!isPeaDesktopPcLineEnv())return;
+const target = ev.target && typeof ev.target.closest === 'function'
+?ev.target.closest('a[href*="line.me/R/share"], a[href*="line.me/R/msg/text"]')
+:null;
+if(!target)return;
+const href = target.getAttribute('href')|| target.href || '';
+if(!/line\.me\/R\/(?:share|msg\/text)/i.test(href))return;
+ev.preventDefault();
+const extracted = extractTextFromLineShareHref(href);
+openPeaPcLineShareModal(extracted);
+});
+document.addEventListener('keydown',(ev)=>{
+if(ev.key !== 'Escape')return;
+const modal = document.getElementById('peaPcLineShareHelperModal');
+if(modal && !modal.classList.contains('hidden')){
+ev.preventDefault();
+ev.stopImmediatePropagation();
+closePeaPcLineShareModal();
+}
+},true);
+}
+window.isPeaDesktopPcLineEnv = isPeaDesktopPcLineEnv;
+window.buildPeaDesktopLineWebShareUrl = buildPeaDesktopLineWebShareUrl;
+window.openPeaDesktopLineWebSharePopup = openPeaDesktopLineWebSharePopup;
+window.openPeaPcLineShareModal = openPeaPcLineShareModal;
+window.closePeaPcLineShareModal = closePeaPcLineShareModal;
+window.openPeaLineShareSmart = openPeaLineShareSmart;
+})();

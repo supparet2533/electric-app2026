@@ -383,6 +383,7 @@ try{win.opener = null;}catch(e){}
 return win;
 }
 function openScadaLineShareSafe(text){
+if(typeof window.openPeaLineShareSmart === 'function' && window.openPeaLineShareSmart(text))return;
 const lineUrl = 'https://line.me/R/share?text=' + encodeURIComponent(text);
 const win = openExternalUrlSafe(lineUrl);
 if(!win && !Core?.isEmbeddedIframe)window.location.href = lineUrl;

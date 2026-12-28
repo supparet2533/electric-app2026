@@ -5817,7 +5817,9 @@ const savedMsg = offlineQueuedCandidates.length > 0
 :`✅ บันทึกผลตรวจสอบและคัดลอกข้อความสำเร็จ!${batchSuffix}`;
 copyTextToClipboard(fullText,savedMsg);
 if(sendToLine){
+if(!(typeof window.openPeaLineShareSmart === 'function' && window.openPeaLineShareSmart(fullText))){
 window.open('https://line.me/R/share?text=' + encodeURIComponent(fullText),'_blank','noopener,noreferrer');
+}
 }
 await pushAllJobsToCloud(true);
 if(offlineQueuedCandidates.length > 0 && navigator.onLine !== false){

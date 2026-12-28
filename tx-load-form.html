@@ -2762,9 +2762,10 @@
             const fp = computeReportPdfFingerprint(st);
             const hasCachedUrl = Boolean(lastPdfCache.fp === fp && isRealCloudPdfUrl(lastPdfCache.url));
             const isMobile = /Android|iPhone|iPad|iPod|Mobile|Line/i.test(navigator.userAgent || '');
+            const isDesktopPcLine = typeof window.isPeaDesktopPcLineEnv === 'function' && window.isPeaDesktopPcLineEnv();
 
             let pendingWin = null;
-            if (!isMobile && !hasCachedUrl) {
+            if (!isMobile && !isDesktopPcLine && !hasCachedUrl) {
                 pendingWin = window.open('about:blank', '_blank');
                 if (pendingWin && pendingWin.document) {
                     pendingWin.document.write('<!DOCTYPE html><meta charset="utf-8"><title>กำลังเตรียมลิงก์ PDF ส่ง LINE...</title><body style="margin:0;font-family:sans-serif;display:flex;align-items:center;justify-content:center;height:100vh;background:#0f172a;color:#fff;"><h3>⏳ กำลังสร้างลิงก์ใบรายงาน PDF และเปิด LINE...</h3></body>');
@@ -2802,6 +2803,10 @@
                 ].filter(Boolean).join('\n');
 
                 copyTextReliable(lines, '💬 คัดลอกผลวัดโหลดพร้อมลิงก์ PDF แล้ว!');
+                if (isDesktopPcLine && typeof window.openPeaLineShareSmart === 'function' && window.openPeaLineShareSmart(lines)) {
+                    if (pendingWin && !pendingWin.closed) pendingWin.close();
+                    return;
+                }
                 const lineShareUrl = 'https://line.me/R/share?text=' + encodeURIComponent(lines);
 
                 if (pendingWin && !pendingWin.closed) {
