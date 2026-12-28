@@ -8340,7 +8340,7 @@ document.body.insertAdjacentHTML('beforeend',`
                                     <span>💬 สรุปแผนงานบำรุงรักษาส่ง LINE</span>
                                     <span id="pmLineSumScopeBadge" class="bg-white/20 text-amber-200 text-[10px] font-extrabold px-2 py-0.5 rounded-md">-</span>
                                 </h3>
-                                <p class="text-[10px] text-emerald-100">ดึงหัวข้องาน · ช่วงเวลาที่ทำ · สถานะเตรียมการดับไฟ/หน้างาน · เวลาจ่ายไฟกลับ (ถ้ามี) · ผู้รับผิดชอบ/รายละเอียด · พิกัดหมุดแผนงาน (ถ้ามี)</p>
+                                <p class="text-[10px] text-emerald-100">ดึงหัวข้องาน · ช่วงเวลาที่ทำ · สถานะเตรียมการดับไฟ/หน้างาน · วงจร/รหัสอุปกรณ์พื้นที่ไฟดับ · เวลาจ่ายไฟกลับ · ผู้รับผิดชอบ/รายละเอียด · พื้นที่ไฟดับ · พิกัดหมุดแผนงาน</p>
                             </div>
                             <button type="button" aria-label="ปิดหน้าต่างสรุปส่ง LINE" onclick="closePmLineSummaryModal()" class="text-white/85 hover:text-white text-xl font-bold leading-none px-1">&times;</button>
                         </div>
@@ -9771,6 +9771,67 @@ window.recordEquipmentNavStart({id:item.id,name:`PM: ${item.title}`,note:item.no
 const mapsUrl = `https://www.google.com/maps/dir/?api=1&destination=${lat.toFixed(6)},${lon.toFixed(6)}&travelmode=driving`;
 openExternalUrlSafePm(mapsUrl,true);
 }
+function formatPmEquipOutageLinesForLine(item,indent = '',branchPinsMapOpt = null){
+if(!item || typeof item !== 'object')return[];
+const pfx = String(indent || '');
+const{groups22,groups115,lines22,lines115,legacyOnly}= getPlanEquipChains(item);
+let cleanFeeder = String(item.feeder || '')
+.trim()
+.split(/\s*[,;|]\s*/)
+.map(s => s.replace(/^(?:\d+\.\s*)?วงจร\s*/i,'').trim())
+.filter(Boolean)
+.join(', ');
+const out =[];
+if(lines22.length > 0 || lines115.length > 0){
+const groupCircuits = collectUniqueCircuitsFromPmGroups(groups22,groups115);
+if(groupCircuits.length === 0 && cleanFeeder){
+out.push(`${pfx}⚡ วงจร: ${cleanFeeder}`);
+}
+if(lines22.length > 0){
+out.push(`${pfx}⚡ ระบบ22kV:`);
+lines22.forEach(ln =>{out.push(`${pfx} ${ln}`);});
+}
+if(lines115.length > 0){
+out.push(`${pfx}⚡ ระบบ115kV:`);
+lines115.forEach(ln =>{out.push(`${pfx} ${ln}`);});
+}
+return out;
+}
+let equipTxt = String(legacyOnly || '').trim();
+if(!cleanFeeder && !equipTxt && item.linkedPinId && String(item.linkedPinId).trim()){
+const itemGrp = normPmGrp(item.ownerGroup || getActivePmGroup());
+let branchPins = null;
+if(branchPinsMapOpt instanceof Map){
+if(!branchPinsMapOpt.has(itemGrp)){
+branchPinsMapOpt.set(itemGrp,getVisibleBranchScadaPinsPm(itemGrp));
+}
+branchPins = branchPinsMapOpt.get(itemGrp);
+}else if(Array.isArray(branchPinsMapOpt)){
+branchPins = branchPinsMapOpt;
+}else{
+branchPins = getVisibleBranchScadaPinsPm(itemGrp);
+}
+if(Array.isArray(branchPins)&& branchPins.length > 0){
+const pid = String(item.linkedPinId).trim();
+const pin = branchPins.find(p => p && p.id === pid);
+if(pin){
+const pinFd = String(pin.scadaNode?.fd || '').trim().replace(/^(?:\d+\.\s*)?วงจร\s*/i,'').trim();
+const pinCode =(typeof getScadaPinDisplayCodePm === 'function'?String(getScadaPinDisplayCodePm(pin,branchPins)|| '').trim():'')
+|| String(pin.name || pin.scadaNode?.id || '').trim();
+if(pinFd)cleanFeeder = pinFd;
+if(pinCode)equipTxt = pinCode;
+}
+}
+}
+if(cleanFeeder && equipTxt){
+out.push(`${pfx}⚡ วงจร ${cleanFeeder} | รหัสอุปกรณ์ไฟดับ: ${equipTxt}`);
+}else if(equipTxt){
+out.push(`${pfx}⚡ รหัสอุปกรณ์ไฟดับ: ${equipTxt}`);
+}else if(cleanFeeder){
+out.push(`${pfx}⚡ วงจร: ${cleanFeeder}`);
+}
+return out;
+}
 function buildSinglePmPlanShareTexts(item){
 const ownerLabel = normPmGrp(item?.ownerGroup || getActivePmGroup());
 const doneSuffix = item?.status === 'done'?' (เสร็จแล้ว)':'';
@@ -9778,6 +9839,7 @@ const titleTxt = String(item?.title || '-').trim()|| '-';
 const timeTxt = String(item?.timeSlot || '-').trim()|| '-';
 const restoredTxt = resolvePmItemRestoredTimeText(item);
 const prepInfo = formatPmPrepStatusForLinePm(item);
+const equipLines = formatPmEquipOutageLinesForLine(item,'');
 const rawNote = String(item?.note || '').trim();
 const noteTxt = rawNote || '-';
 const lines =[
@@ -9791,8 +9853,11 @@ const lines =[
 if(restoredTxt){
 lines.push(`⏰จ่ายไฟกลับเวลา${restoredTxt}น`);
 }
+if(equipLines.length > 0){
+lines.push(...equipLines);
+}
 lines.push(`👷 ผู้รับผิดชอบ / รายละเอียดงาน: ${noteTxt}`);
-if(item?.pubPlaces){
+if(item?.pubPlaces && String(item.pubPlaces).trim()){
 lines.push(`🏘️ พื้นที่ไฟดับ: ${String(item.pubPlaces).trim()}`);
 }
 const mapUrl = resolvePmSummaryLocationUrl(item);
@@ -10467,7 +10532,14 @@ const lines =[
 if(restoredTxt){
 lines.push(`   ⏰จ่ายไฟกลับเวลา${restoredTxt}น`);
 }
+const equipLines = formatPmEquipOutageLinesForLine(item,'   ',opts.branchPinsMap || null);
+if(equipLines.length > 0){
+lines.push(...equipLines);
+}
 lines.push(`   👷 ผู้รับผิดชอบ / รายละเอียดงาน: ${noteTxt}`);
+if(item?.pubPlaces && String(item.pubPlaces).trim()){
+lines.push(`   🏘️ พื้นที่ไฟดับ: ${String(item.pubPlaces).trim()}`);
+}
 const mapUrl = resolvePmSummaryLocationUrl(item,opts.branchPinsMap || null);
 if(mapUrl){
 lines.push(`   📍 พิกัดหมุดแผนงาน: ${mapUrl}`);
@@ -11018,6 +11090,7 @@ isTechHostPagePm,
 renderPmPinsOnTargetMap,
 resolvePmItemRestoredTimeText,
 formatPmPrepStatusForLinePm,
+formatPmEquipOutageLinesForLine,
 formatSinglePmSummaryItemForLine,
 buildPmLineSummaryPayload,
 buildSinglePmPlanShareTexts,
