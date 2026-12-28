@@ -10387,6 +10387,13 @@ if(!overlayEl || !canvasEl)return;
 if(!sceneApi){
 overlayEl.classList.add('hidden');
 if(reopenBtn)reopenBtn.classList.add('hidden');
+if(typeof window.ensureCartoonSceneIdleLoaded === 'function' && !syncPeaVoiceCartoonOverlayUI._loadingScene){
+syncPeaVoiceCartoonOverlayUI._loadingScene = true;
+Promise.resolve(window.ensureCartoonSceneIdleLoaded()).finally(()=>{
+syncPeaVoiceCartoonOverlayUI._loadingScene = false;
+if(window.PeaAiCartoonScene)syncPeaVoiceCartoonOverlayUI();
+});
+}
 return;
 }
 const store = getSafeCartoonStorage();
@@ -10902,12 +10909,20 @@ guardStyleEl.textContent = `
                 inset: 0;
                 z-index: 12;
                 border-radius: 22px;
-                background: linear-gradient(135deg, rgba(14, 116, 144, 0.42) 0%, rgba(15, 23, 42, 0.56) 52%, rgba(30, 58, 138, 0.48) 100%);
-                backdrop-filter: blur(5px) saturate(1.18);
-                -webkit-backdrop-filter: blur(5px) saturate(1.18);
-                border: 1.5px solid rgba(186, 230, 253, 0.52);
-                box-shadow: inset 0 1px 16px rgba(186, 230, 253, 0.28), inset 0 -10px 18px rgba(15, 23, 42, 0.42);
+                background: linear-gradient(155deg, rgba(14, 116, 144, 0.44) 0%, rgba(10, 31, 58, 0.56) 52%, rgba(12, 74, 110, 0.48) 100%);
+                backdrop-filter: blur(3.5px) saturate(1.24);
+                -webkit-backdrop-filter: blur(3.5px) saturate(1.24);
+                border: 1.5px solid rgba(186, 230, 253, 0.72);
+                box-shadow: inset 0 0 18px rgba(125, 211, 252, 0.34), inset 0 1px 2px rgba(255, 255, 255, 0.45), inset 0 -10px 18px rgba(8, 20, 38, 0.44);
                 overflow: hidden;
+            }
+            #peaVoiceCartoonCanvas {
+                width: 100%;
+                height: 100%;
+                display: block;
+                image-rendering: -moz-crisp-edges;
+                image-rendering: crisp-edges;
+                image-rendering: pixelated;
             }
             #peaVoiceCartoonCloseBtn {
                 position: absolute;
