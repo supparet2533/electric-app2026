@@ -43,6 +43,7 @@ const DAMAGE_CONSENT_LOC_PREFIX = '__SYSTEM_DAMAGE_CONSENT__';
 const INCIDENT_REPORT_LOC_PREFIX = '__SYSTEM_INCIDENT_REPORTS__';
 const PRIV_MQTT_LOC_PREFIX = '__SYS_PRIV_MQTT__';
 const PRIV_MQTT_GLOBAL_KEY = '__SYS_PRIV_MQTT____ALL__';
+const METER_LINK_LOC_PREFIX = '__SYSTEM_METER_LINK__';
 const MQTT_SECRET_STORAGE_KEY = 'elec_mqtt_secret_key';
 function mqttTopicFilterMatches(filter,topic){
 const f = String(filter || '');
@@ -824,6 +825,7 @@ s.startsWith(OUTAGE_RADIO_LOC_PREFIX)||
 s.startsWith(DAMAGE_CONSENT_LOC_PREFIX)||
 s.startsWith(INCIDENT_REPORT_LOC_PREFIX)||
 s.startsWith(PRIV_MQTT_LOC_PREFIX)||
+s.startsWith(METER_LINK_LOC_PREFIX)||
 Boolean(itemObj &&(itemObj.isSystemRegistry || itemObj.isSystemShard));
 }
 function normalizeGasExecUrl(urlStr){
@@ -2079,6 +2081,7 @@ if(s.startsWith(DAMAGE_CONSENT_LOC_PREFIX))return normalizePeaGroupName(s.slice(
 if(s.startsWith(INCIDENT_REPORT_LOC_PREFIX))return normalizePeaGroupName(s.slice(INCIDENT_REPORT_LOC_PREFIX.length)|| v?.group);
 if(s === PRIV_MQTT_GLOBAL_KEY)return '';
 if(s.startsWith(PRIV_MQTT_LOC_PREFIX))return normalizePeaGroupName(s.slice(PRIV_MQTT_LOC_PREFIX.length)|| v?.group);
+if(s.startsWith(METER_LINK_LOC_PREFIX))return normalizePeaGroupName(s.slice(METER_LINK_LOC_PREFIX.length)|| v?.group);
 const directGrp = normalizePeaGroupName(v?.group || getUserGroupName(s)|| getUserGroupName(v?.username));
 if(directGrp)return directGrp;
 const curUser =(rawStorageGet('elec_app_current_user')|| '').trim();
@@ -2978,6 +2981,30 @@ try{window.PEA_SMART_GRID_CONFIG.ingestCloudPrivateMqttShard(shardBr,winObj);}ca
 }
 return;
 }
+if(uKey.startsWith(METER_LINK_LOC_PREFIX)){
+const lItem = localMap[uKey];
+const lMs = Math.max(parseThaiOrIsoDateMs(lItem?.updatedAt),parseThaiOrIsoDateMs(lItem?.lastSeenAt));
+const cMs = Math.max(parseThaiOrIsoDateMs(cItem.updatedAt),parseThaiOrIsoDateMs(cItem.lastSeenAt));
+const cloudWins = !lItem || cMs >= lMs;
+const winEntry = cloudWins?{...(lItem ||{}),...cItem}:{...cItem,...(lItem ||{})};
+const rawLink = String(winEntry.meterFormLink || '').trim();
+if(/^(?:javascript|data|vbscript|file|blob):/i.test(rawLink)){
+winEntry.meterFormLink = 'meter-form.html';
+winEntry.isCustomLink = false;
+}
+const bestIso =(cloudWins?(cItem.updatedAt || cItem.lastSeenAt):(lItem?.updatedAt || lItem?.lastSeenAt))|| new Date().toISOString();
+const shardBr = normalizePeaGroupName(uKey.slice(METER_LINK_LOC_PREFIX.length)|| winEntry.group)|| 'กฟส.บึง';
+localMap[uKey]={
+...winEntry,
+name:METER_LINK_LOC_PREFIX + shardBr,
+group:shardBr,
+isSystemRegistry:true,
+isSystemShard:true,
+updatedAt:bestIso,
+lastSeenAt:bestIso
+};
+return;
+}
 if(gpsDisabledLocal && curUser && !isSystemLocRegistryKey(uKey,cItem)&&(isSameTechPerson(uKey,curUser)|| isSameTechPerson(cItem.username,curUser)))return;
 const lItem = localMap[uKey];
 const cTime = Math.max(parseThaiOrIsoDateMs(cItem.lastSeenAt),parseThaiOrIsoDateMs(cItem.updatedAt));
@@ -2993,6 +3020,10 @@ localMap[uKey]={...lItem,activeEquipNav:cItem.activeEquipNav,updatedAt:cItem.upd
 const prevLocStr = rawStorageGet('elec_tech_locations_map')|| '';
 const nextLocStr = JSON.stringify(localMap);
 localStorage.setItem('elec_tech_locations_map',nextLocStr);
+if(typeof window !== 'undefined'){
+try{window.applySyncedMeterFormLinkFromLocationsMap?.();}catch(e){}
+try{window.syncMeterFormLinkFromLocationsMapTech?.();}catch(e){}
+}
 resetMetasToApply.forEach(rm => applyJobResetMetaToLocalStorage(rm));
 if(!isApplyingRemotePacket && nextLocStr !== prevLocStr){
 scheduleRealtimeRefresh('elec_tech_locations_map');
@@ -4458,6 +4489,7 @@ WORK_TRACKING_LOC_PREFIX,
 OUTAGE_RADIO_LOC_PREFIX,
 DAMAGE_CONSENT_LOC_PREFIX,
 INCIDENT_REPORT_LOC_PREFIX,
+METER_LINK_LOC_PREFIX,
 ...(isAdminScope?[PRIV_MQTT_LOC_PREFIX]:[])
 ];
 const cloudLocMap = st.lastCloudTechLocSnapshot?.techLocations ||{};
@@ -6282,7 +6314,7 @@ try{callerSignal.removeEventListener('abort',onCallerAbort);}catch(e){}
 });
 }
 window.PeaCore ={
-REGISTRY_LOC_KEY,JOB_RESET_META_PREFIX,MAX_JOBS_PER_TYPE,
+REGISTRY_LOC_KEY,JOB_RESET_META_PREFIX,METER_LINK_LOC_PREFIX,MAX_JOBS_PER_TYPE,isSystemLocRegistryKey,
 isEmbeddedIframe,simSandbox,ramIndex,
 rawStorageGet,rawStorageSet,readJsonCached,refreshRamPinsIndex,refreshRamDelPinsIndex,
 fetchWithTimeout,escapeHtml:escapeHtmlStr,resolveCloudUrlForGroup:getApiUrlForGroup,

@@ -120,6 +120,10 @@ const SHIFT_HANDOVER_LOC_PREFIX = '__SHIFT_HANDOVER_V1__';
 const MAT_CATALOG_LOC_PREFIX = '__PEA_MAT_CATALOG__';
 const BRANCH_PREFS_LOC_PREFIX = '__BRANCH_PREFS_V1__';
 const AUDIT_TRAIL_LOC_PREFIX = '__SYS_AUDIT_TRAIL__';
+const WORK_TRACKING_LOC_PREFIX = '__SYSTEM_WORK_TRACKING__';
+const OUTAGE_RADIO_LOC_PREFIX = '__SYSTEM_OUTAGE_RADIO__';
+const DAMAGE_CONSENT_LOC_PREFIX = '__SYSTEM_DAMAGE_CONSENT__';
+const INCIDENT_REPORT_LOC_PREFIX = '__SYSTEM_INCIDENT_REPORTS__';
 const PRIV_MQTT_LOC_PREFIX = '__SYS_PRIV_MQTT__';
 const PRIV_MQTT_GLOBAL_KEY = '__SYS_PRIV_MQTT____ALL__';
 const METER_LINK_SHARD_PREFIX = '__SYSTEM_METER_LINK__';
@@ -137,9 +141,13 @@ String(k).startsWith(SHIFT_HANDOVER_LOC_PREFIX)||
 String(k).startsWith(MAT_CATALOG_LOC_PREFIX)||
 String(k).startsWith(BRANCH_PREFS_LOC_PREFIX)||
 String(k).startsWith(AUDIT_TRAIL_LOC_PREFIX)||
+String(k).startsWith(WORK_TRACKING_LOC_PREFIX)||
+String(k).startsWith(OUTAGE_RADIO_LOC_PREFIX)||
+String(k).startsWith(DAMAGE_CONSENT_LOC_PREFIX)||
+String(k).startsWith(INCIDENT_REPORT_LOC_PREFIX)||
 String(k).startsWith(PRIV_MQTT_LOC_PREFIX)||
 String(k).startsWith(METER_LINK_SHARD_PREFIX)||
-Boolean(loc && loc.isSystemRegistry);
+Boolean(loc &&(loc.isSystemRegistry || loc.isSystemShard));
 }
 function parseMainDateMs(rawStr){
 if(!rawStr || rawStr === true)return 0;
@@ -2489,6 +2497,7 @@ inpEl.value = safeLink;
 }
 }catch(e){}
 }
+if(typeof window !== 'undefined')window.applySyncedMeterFormLinkFromLocationsMap = applySyncedMeterFormLinkFromLocationsMap;
 function saveMeterLink(){
 if(!guardNotViewer())return;
 const inpEl = document.getElementById('meterLinkInput');
@@ -6804,7 +6813,7 @@ if(k === PRIV_MQTT_GLOBAL_KEY){
 out[k]= v;
 return;
 }
-for(const sysPfx of[DUTY_ROSTER_LOC_PREFIX,GRID_SAFETY_LOC_PREFIX,KYT_LOC_PREFIX,LINE_PATROL_LOC_PREFIX,SHIFT_HANDOVER_LOC_PREFIX,MAT_CATALOG_LOC_PREFIX,BRANCH_PREFS_LOC_PREFIX,AUDIT_TRAIL_LOC_PREFIX,PRIV_MQTT_LOC_PREFIX]){
+for(const sysPfx of[DUTY_ROSTER_LOC_PREFIX,GRID_SAFETY_LOC_PREFIX,KYT_LOC_PREFIX,LINE_PATROL_LOC_PREFIX,SHIFT_HANDOVER_LOC_PREFIX,MAT_CATALOG_LOC_PREFIX,BRANCH_PREFS_LOC_PREFIX,AUDIT_TRAIL_LOC_PREFIX,WORK_TRACKING_LOC_PREFIX,OUTAGE_RADIO_LOC_PREFIX,DAMAGE_CONSENT_LOC_PREFIX,INCIDENT_REPORT_LOC_PREFIX,PRIV_MQTT_LOC_PREFIX,METER_LINK_SHARD_PREFIX]){
 if(String(k).startsWith(sysPfx)){
 if((normGrp(String(k).slice(sysPfx.length)|| v.group)|| 'กฟส.บึง')=== cleanBr)out[k]= v;
 return;
@@ -7689,6 +7698,32 @@ recordsJson:JSON.stringify({version:1,updatedAt:nowIso,fields:restoredPrefsField
 };
 locChanged = true;
 }
+if(rawMap.meter_form_link !== undefined){
+const allowCustom = Boolean(rawMap.meter_form_link_custom_v1 && String(rawMap.meter_form_link_custom_v1)!== '0');
+const safeRestoredLink = sanitizeMeterFormLinkUrl(rawMap.meter_form_link,allowCustom);
+const isCustomLink = Boolean(allowCustom && safeRestoredLink !== getBuiltInMeterFormBaseUrl());
+rawMap.meter_form_link = safeRestoredLink;
+rawMap.meter_form_link_custom_v1 = isCustomLink?'1':'';
+rawMap.meter_form_link_updated_at = nowIso;
+const meterShardKey = METER_LINK_SHARD_PREFIX + defaultGrp;
+locMap[meterShardKey]={
+...(locMap[meterShardKey]||{}),
+name:meterShardKey,
+username:'',
+group:defaultGrp,
+isSystemRegistry:true,
+isSystemShard:true,
+isOnline:false,
+gpsDisabled:true,
+lat:null,
+lon:null,
+meterFormLink:safeRestoredLink,
+isCustomLink,
+lastSeenAt:nowIso,
+updatedAt:nowIso
+};
+locChanged = true;
+}
 const reviveLazySystemArrayShard =(rawKey,shardPrefix,capLimit,extraBuilderFn)=>{
 const list = parseVal(rawMap[rawKey]);
 if(!Array.isArray(list)|| list.length === 0)return;
@@ -7787,7 +7822,7 @@ const safeImportedLink = sanitizeMeterFormLinkUrl(d.meter_form_link,allowCustom)
 if(allowCustom && safeImportedLink !== getBuiltInMeterFormBaseUrl())localStorage.setItem('meter_form_link_custom_v1','1');
 else localStorage.removeItem('meter_form_link_custom_v1');
 localStorage.setItem('meter_form_link',safeImportedLink);
-if(d.meter_form_link_updated_at)localStorage.setItem('meter_form_link_updated_at',String(d.meter_form_link_updated_at));
+localStorage.setItem('meter_form_link_updated_at',String(d.meter_form_link_updated_at || new Date().toISOString()));
 }
 await syncJobsWithFieldPage();
 setTimeout(()=> location.reload(),600);
@@ -7810,7 +7845,7 @@ if(k === 'elec_pea_material_scoped_map_v1'){
 restoreScopedMaterialCatalogBackupMap(v);
 return;
 }
-if(k === 'elec_pea_material_catalog_v1' &&(v === null || v === '')){
+if((k === 'elec_pea_material_catalog_v1' || k === 'meter_form_link_custom_v1')&&(v === null || v === '')){
 localStorage.removeItem(k);
 return;
 }

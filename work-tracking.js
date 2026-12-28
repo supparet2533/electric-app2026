@@ -2708,6 +2708,10 @@
         outline: none;
         box-shadow: 0 0 0 3px rgba(79, 70, 229, 0.16);
       }
+      .pwt-masked-passcode {
+        -webkit-text-security: disc;
+        text-security: disc;
+      }
       .pwt-filter-tabs-grid {
         display: grid;
         grid-template-columns: repeat(2, minmax(0, 1fr));
@@ -3342,11 +3346,16 @@
               </label>
               <div class="flex items-center gap-2">
                 <input
-                  type="password"
+                  type="text"
                   id="peaWtExportPasscodeInput"
                   autocomplete="off"
+                  autocapitalize="off"
+                  autocorrect="off"
+                  spellcheck="false"
+                  data-lpignore="true"
+                  data-1p-ignore="true"
                   placeholder="กรอกรหัสยืนยันเพื่อส่งออกไฟล์..."
-                  class="pwt-input flex-1"
+                  class="pwt-input pwt-masked-passcode flex-1"
                 />
                 <button
                   type="button"
@@ -3407,11 +3416,16 @@
               </label>
               <div class="flex items-center gap-2">
                 <input
-                  type="password"
+                  type="text"
                   id="peaWtAnnualResetPasscodeInput"
                   autocomplete="off"
+                  autocapitalize="off"
+                  autocorrect="off"
+                  spellcheck="false"
+                  data-lpignore="true"
+                  data-1p-ignore="true"
                   placeholder="กรอกรหัสยืนยันเพื่อล้างข้อมูล..."
-                  class="pwt-input flex-1"
+                  class="pwt-input pwt-masked-passcode flex-1"
                 />
                 <button
                   type="button"
@@ -3832,8 +3846,8 @@
       const inp = doc.getElementById('peaWtExportPasscodeInput');
       const btn = doc.getElementById('peaWtToggleExportPassBtn');
       if (!inp || !btn) return;
-      const show = inp.type === 'password';
-      inp.type = show ? 'text' : 'password';
+      const show = inp.classList.contains('pwt-masked-passcode');
+      inp.classList.toggle('pwt-masked-passcode', !show);
       btn.textContent = show ? '🙈 ซ่อน' : '👁️ แสดง';
     });
     overlay.querySelector('#peaWtExportExcelForm')?.addEventListener('submit', async (ev) => {
@@ -3878,8 +3892,8 @@
       const inp = doc.getElementById('peaWtAnnualResetPasscodeInput');
       const btn = doc.getElementById('peaWtToggleResetPassBtn');
       if (!inp || !btn) return;
-      const show = inp.type === 'password';
-      inp.type = show ? 'text' : 'password';
+      const show = inp.classList.contains('pwt-masked-passcode');
+      inp.classList.toggle('pwt-masked-passcode', !show);
       btn.textContent = show ? '🙈 ซ่อน' : '👁️ แสดง';
     });
     overlay.querySelector('#peaWtAnnualResetForm')?.addEventListener('submit', async (ev) => {
@@ -4082,7 +4096,8 @@
     const passInp = doc.getElementById('peaWtExportPasscodeInput');
     if (passInp) {
       passInp.value = '';
-      passInp.type = 'password';
+      passInp.type = 'text';
+      passInp.classList?.add?.('pwt-masked-passcode');
     }
     const toggleBtn = doc.getElementById('peaWtToggleExportPassBtn');
     if (toggleBtn) toggleBtn.textContent = '👁️ แสดง';
@@ -4152,7 +4167,8 @@
     const passInp = doc.getElementById('peaWtAnnualResetPasscodeInput');
     if (passInp) {
       passInp.value = '';
-      passInp.type = 'password';
+      passInp.type = 'text';
+      passInp.classList?.add?.('pwt-masked-passcode');
     }
     const toggleBtn = doc.getElementById('peaWtToggleResetPassBtn');
     if (toggleBtn) toggleBtn.textContent = '👁️ แสดง';

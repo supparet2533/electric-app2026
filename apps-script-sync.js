@@ -41,11 +41,11 @@ const REQUIRED_CROSS_FILE_SYMBOLS =[
 ];
 const REQUIRED_CODE_ACTIONS =[
 'getUsers','getJob','getPublicOutages','verifyPushReady',
-'verifyLogin','verifyUserPassword','changeOwnPassword','saveUsers','saveGroupNodes',
+'verifyLogin','verifyUserPassword','verifyPassword','invalidateAuthCache','changeOwnPassword','saveUsers','saveGroupNodes',
 'patchDelta','saveJobs','resetCompletedJobs',
 'resolveShortUrl','saveMeterState',
 'listTxLoads','saveTxLoad','deleteTxLoad','uploadTxPdf','deleteTxPdf',
-'uploadJobPhoto','deleteJobPhoto','getJobPhotoBase64',
+'uploadJobPhoto','deleteJobPhoto','getJobPhotoBase64','scanConsentCardOcr',
 'getOutageRadioForSign','submitOutageRadioSignature',
 'listDriveBackups','runDriveBackupNow','setupWeeklyBackup',
 'saveGroupCallTurnConfig','getGroupCallTurnIceServers','reportGroupCallTurnUsage'

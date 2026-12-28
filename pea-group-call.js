@@ -806,6 +806,7 @@ iceServers:[
 };
 const TURN_CONFIG_STORAGE_KEY = 'pea_group_call_turn_config_v1';
 let cachedServerTurnState ={
+scopeKey:'',
 fetchedAtMs:0,
 statusFetchedAtMs:0,
 expiresAtMs:0,
@@ -1177,7 +1178,45 @@ if(!GAS_EXEC_URL_RE.test(activeUrl)){
 activeUrl = masterUrl ||(GAS_EXEC_URL_RE.test(fallbackStored)?fallbackStored:'');
 }
 if(!masterUrl && activeUrl)masterUrl = activeUrl;
+if(!activeUrl || activeUrl === masterUrl){
+try{
+const branchName = getActiveBranchName();
+let branchNodeUrl = '';
+if(typeof window.getApiUrlForGroup === 'function'){
+branchNodeUrl = String(window.getApiUrlForGroup(branchName)|| '').trim().split('?')[0];
+}else if(window.PeaCore && typeof window.PeaCore.getApiUrlForGroup === 'function'){
+branchNodeUrl = String(window.PeaCore.getApiUrlForGroup(branchName)|| '').trim().split('?')[0];
+}
+if(GAS_EXEC_URL_RE.test(branchNodeUrl))activeUrl = branchNodeUrl;
+}catch(e){}
+}
 return{masterUrl,activeUrl};
+}
+function getCurrentTurnScopeKey(){
+const{masterUrl,activeUrl}= resolveTurnGasUrls();
+const branch = getActiveBranchName();
+return `${masterUrl}|${activeUrl}|${branch}`;
+}
+function resetCachedServerTurnState(nextScopeKey = ''){
+cachedServerTurnState ={
+scopeKey:nextScopeKey,
+fetchedAtMs:0,
+statusFetchedAtMs:0,
+expiresAtMs:0,
+negativeExpiresAtMs:0,
+sourceNodeUrl:'',
+isBranchNodeSpecific:false,
+turnEnabled:false,
+quotaGuardTripped:false,
+turnMintError:'',
+provider:'',
+iceServers:[],
+turnStatus:null
+};
+const branchChk = typeof document !== 'undefined'?document.getElementById('peaGcTurnBranchNodeOnlyChk'):null;
+if(branchChk)delete branchChk.dataset.userTouched;
+const keyInp = typeof document !== 'undefined'?document.getElementById('peaGcCfTurnKeyIdInput'):null;
+if(keyInp && typeof document !== 'undefined' && document.activeElement !== keyInp)keyInp.value = '';
 }
 async function postTurnGasAction(gasUrl,bodyPayload,timeoutMs = 5000,useKeepalive = false){
 if(!GAS_EXEC_URL_RE.test(String(gasUrl || '')))return null;
@@ -1223,8 +1262,12 @@ triggerPeerIceRestart(peerId).catch(()=>{});
 }
 async function ensureServerTurnIceServers(forceRefresh = false,statusOnly = false){
 if(!isAppLoggedIn())return cachedServerTurnState;
+const currentScopeKey = getCurrentTurnScopeKey();
+if(cachedServerTurnState.scopeKey && cachedServerTurnState.scopeKey !== currentScopeKey){
+resetCachedServerTurnState(currentScopeKey);
+}
 const now = Date.now();
-if(!forceRefresh){
+if(!forceRefresh && cachedServerTurnState.scopeKey === currentScopeKey){
 if(statusOnly){
 if(cachedServerTurnState.statusFetchedAtMs > 0 &&(now - cachedServerTurnState.statusFetchedAtMs)< 25000){
 return cachedServerTurnState;
@@ -1238,18 +1281,19 @@ return cachedServerTurnState;
 }
 }
 }
-if(serverTurnFetchPromise && !forceRefresh){
+if(serverTurnFetchPromise && !forceRefresh && cachedServerTurnState.scopeKey === currentScopeKey){
 if(statusOnly || !serverTurnFetchIsStatusOnly){
 return serverTurnFetchPromise;
 }
 try{await serverTurnFetchPromise;}catch(e){}
-if(cachedServerTurnState.iceServers.length > 0 && cachedServerTurnState.expiresAtMs > Date.now()){
+if(cachedServerTurnState.scopeKey === currentScopeKey && cachedServerTurnState.iceServers.length > 0 && cachedServerTurnState.expiresAtMs > Date.now()){
 return cachedServerTurnState;
 }
 }
 serverTurnFetchIsStatusOnly = Boolean(statusOnly);
 serverTurnFetchPromise =(async()=>{
 const{masterUrl,activeUrl}= resolveTurnGasUrls();
+const reqScopeKey = `${masterUrl}|${activeUrl}|${getActiveBranchName()}`;
 if(!masterUrl && !activeUrl)return cachedServerTurnState;
 let chosenRes = null;
 let chosenUrl = masterUrl || activeUrl;
@@ -1279,7 +1323,8 @@ const nowDone = Date.now();
 const cleanServers = sanitizeTurnIceServers(chosenRes.iceServers ||[]);
 const rawTtl = Number(chosenRes.ttlSec);
 const validTtlSec =(Number.isFinite(rawTtl)&& rawTtl > 0)?Math.max(300,Math.min(7200,rawTtl)):2400;
-const prevValidIce =(statusOnly && cachedServerTurnState.iceServers.length > 0 && cachedServerTurnState.expiresAtMs > nowDone)
+const sameScope = cachedServerTurnState.scopeKey === reqScopeKey;
+const prevValidIce =(statusOnly && sameScope && cachedServerTurnState.iceServers.length > 0 && cachedServerTurnState.expiresAtMs > nowDone)
 ?cachedServerTurnState.iceServers
 :[];
 const nextIceServers = statusOnly?prevValidIce:cleanServers;
@@ -1287,12 +1332,13 @@ const hasUsableIce = nextIceServers.length > 0;
 const guardTripped = Boolean(chosenRes.quotaGuardTripped || chosenRes.turnStatus?.quotaGuardTripped);
 const mintErr = String(chosenRes.turnMintError || chosenRes.turnStatus?.turnMintError || '').trim();
 const statusConfigured = Boolean(chosenRes.turnStatus?.configured && !guardTripped && !mintErr);
-const hadTurnServersBefore = cachedServerTurnState.iceServers.length > 0;
+const hadTurnServersBefore = sameScope && cachedServerTurnState.iceServers.length > 0;
 cachedServerTurnState ={
-fetchedAtMs:hasUsableIce?nowDone:(statusOnly?cachedServerTurnState.fetchedAtMs:nowDone),
+scopeKey:reqScopeKey,
+fetchedAtMs:hasUsableIce?nowDone:(statusOnly && sameScope?cachedServerTurnState.fetchedAtMs:nowDone),
 statusFetchedAtMs:nowDone,
 expiresAtMs:hasUsableIce
-?(statusOnly?cachedServerTurnState.expiresAtMs:(nowDone + Math.min(validTtlSec,2400)* 1000))
+?(statusOnly && sameScope?cachedServerTurnState.expiresAtMs:(nowDone + Math.min(validTtlSec,2400)* 1000))
 :0,
 negativeExpiresAtMs:(!statusOnly && !hasUsableIce)?(nowDone + 45000):0,
 sourceNodeUrl:chosenUrl,
@@ -3954,6 +4000,12 @@ renderGroupCallUI();
 }
 function injectPeaGroupCallDOM(){
 ensureRemoteAudioPool(4,false);
+if(!document.getElementById('peaGroupCallCustomStyles')){
+const styleEl = document.createElement('style');
+styleEl.id = 'peaGroupCallCustomStyles';
+styleEl.textContent = '.pea-gc-masked-secret{-webkit-text-security:disc;text-security:disc;}';
+(document.head || document.body)?.appendChild(styleEl);
+}
 if(!document.getElementById('peaGroupCallRingBanner')){
 const ringBar = document.createElement('div');
 ringBar.id = 'peaGroupCallRingBanner';
@@ -4099,8 +4151,8 @@ modal.innerHTML = `
                             <div id="peaGcTurnConfigBox" class="hidden mt-2 p-3 rounded-xl bg-slate-950 border border-slate-800 space-y-3 text-xs">
                                 <div id="peaGcServerTurnStatusBox" class="p-2.5 rounded-xl bg-slate-900/90 border border-slate-800 space-y-1.5">
                                     <div class="flex items-center justify-between gap-2">
-                                        <span class="font-bold text-sky-300 text-[11px]">☁️ TURN ศูนย์กลางอัตโนมัติ (แจกทุกเครื่อง 40 กลุ่ม)</span>
-                                        <button type="button" onclick="syncPeaGcServerTurnNow()" class="px-2 py-0.5 rounded-lg bg-slate-800 hover:bg-slate-700 text-sky-300 font-bold text-[10px] border border-slate-700">🔄 ซิงก์</button>
+                                        <span class="font-bold text-sky-300 text-[11px] min-w-0">☁️ TURN ศูนย์กลางอัตโนมัติ (แจกทุกเครื่อง 40 กลุ่ม)</span>
+                                        <button type="button" onclick="syncPeaGcServerTurnNow()" class="shrink-0 whitespace-nowrap px-2.5 py-0.5 rounded-lg bg-slate-800 hover:bg-slate-700 text-sky-300 font-bold text-[10px] border border-slate-700">🔄 ซิงก์</button>
                                     </div>
                                     <div id="peaGcServerTurnQuotaSummary" class="text-[11px] text-slate-300 leading-snug">ยังไม่ได้ผูก Cloudflare TURN ศูนย์กลาง · ทำงานในโหมด STUN + Smooth WSS 120ms</div>
                                     <div id="peaGcServerTurnQuotaBarWrap" class="hidden w-full h-1.5 rounded-full bg-slate-800 overflow-hidden">
@@ -4114,11 +4166,11 @@ modal.innerHTML = `
                                     </div>
                                     <div>
                                         <label for="peaGcCfTurnKeyIdInput" class="block text-[10.5px] font-semibold text-slate-300 mb-0.5">Cloudflare TURN Key ID (Token ID)</label>
-                                        <input type="text" id="peaGcCfTurnKeyIdInput" autocomplete="off" placeholder="วางค่า TURN Key ID จากหน้า Cloudflare Realtime > TURN" class="w-full px-2.5 py-1.5 rounded-lg !bg-slate-900 !text-slate-100 !border-slate-700 font-mono text-[11px]">
+                                        <input type="text" id="peaGcCfTurnKeyIdInput" autocomplete="off" autocapitalize="off" autocorrect="off" spellcheck="false" data-lpignore="true" data-1p-ignore="true" placeholder="วางค่า TURN Key ID จากหน้า Cloudflare Realtime > TURN" class="w-full px-2.5 py-1.5 rounded-lg !bg-slate-900 !text-slate-100 !border-slate-700 font-mono text-[11px]">
                                     </div>
                                     <div>
                                         <label for="peaGcCfTurnApiTokenInput" class="block text-[10.5px] font-semibold text-slate-300 mb-0.5">Cloudflare API Token (Secret · เข้ารหัสเก็บเฉพาะบนเซิร์ฟเวอร์)</label>
-                                        <input type="password" id="peaGcCfTurnApiTokenInput" autocomplete="off" placeholder="วางค่า API Token / Secret (เว้นว่างหากใช้ค่าเดิม)" class="w-full px-2.5 py-1.5 rounded-lg !bg-slate-900 !text-slate-100 !border-slate-700 font-mono text-[11px]">
+                                        <input type="text" id="peaGcCfTurnApiTokenInput" autocomplete="off" autocapitalize="off" autocorrect="off" spellcheck="false" data-lpignore="true" data-1p-ignore="true" placeholder="วางค่า API Token / Secret (เว้นว่างหากใช้ค่าเดิม)" class="pea-gc-masked-secret w-full px-2.5 py-1.5 rounded-lg !bg-slate-900 !text-slate-100 !border-slate-700 font-mono text-[11px]">
                                     </div>
                                     <div class="grid grid-cols-2 gap-2">
                                         <div>
@@ -4154,7 +4206,7 @@ modal.innerHTML = `
                                             </div>
                                             <div>
                                                 <label for="peaGcTurnPassInput" class="block text-[10.5px] font-semibold text-slate-400 mb-0.5">Credential</label>
-                                                <input type="password" id="peaGcTurnPassInput" placeholder="password / token" class="w-full px-2.5 py-1.5 rounded-lg !bg-slate-900 !text-slate-100 !border-slate-700 text-[11px]">
+                                                <input type="text" id="peaGcTurnPassInput" autocomplete="off" autocapitalize="off" autocorrect="off" spellcheck="false" data-lpignore="true" data-1p-ignore="true" placeholder="password / token" class="pea-gc-masked-secret w-full px-2.5 py-1.5 rounded-lg !bg-slate-900 !text-slate-100 !border-slate-700 text-[11px]">
                                             </div>
                                         </div>
                                         <div class="flex items-center justify-end gap-1.5 pt-1">
@@ -4350,10 +4402,12 @@ if(lastKnownLoggedIn && sessionStorage.getItem(AUTO_ONLINE_SESSION_KEY)=== '1'){
 goOnlinePeaGroupCall(true);
 }
 }catch(e){}
+let lastKnownTurnScopeKey = getCurrentTurnScopeKey();
 setInterval(()=>{
 injectGroupCallTriggerButtons();
 const nowLogged = isAppLoggedIn();
 const curUser = String(rawGet('elec_app_current_user')|| '').trim();
+const curTurnScope = getCurrentTurnScopeKey();
 if(lastKnownLoggedIn && !nowLogged){
 if(isOnline || isConnectingOnline || inCall || isJoiningCall){
 goOfflinePeaGroupCall(true,false);
@@ -4361,12 +4415,22 @@ goOfflinePeaGroupCall(true,false);
 try{sessionStorage.removeItem(AUTO_ONLINE_SESSION_KEY);}catch(e){}
 }
 clearCachedCryptoState();
+resetCachedServerTurnState('');
 antiReplayGuard.clear();
 closePeaGroupCallModal();
-}else if(nowLogged && curUser !== lastAutoSyncedUser && !isOnline && !isConnectingOnline){
+}else if(nowLogged){
+if(curTurnScope !== lastKnownTurnScopeKey){
+resetCachedServerTurnState(curTurnScope);
+refreshPeaGcTurnUiBadge();
+const modalEl = document.getElementById('peaGroupCallModal');
+if(inCall ||(modalEl && !modalEl.classList.contains('hidden'))){
+ensureServerTurnIceServers(true,!inCall).catch(()=>{});
+}
+}
+if(curUser !== lastAutoSyncedUser && !isOnline && !isConnectingOnline){
 const nameInp = document.getElementById('peaGcNameInput');
 if(nameInp)nameInp.value = getDefaultDisplayName();
-}else if(nowLogged && isOnline && activeCryptoBundle){
+}else if(isOnline && activeCryptoBundle){
 const curSecret = readStoredMqttSecretKey();
 if(!curSecret){
 clearCachedCryptoState();
@@ -4383,8 +4447,10 @@ goOnlinePeaGroupCall(true);
 }
 }
 }
+}
 lastKnownLoggedIn = nowLogged;
 lastAutoSyncedUser = curUser;
+lastKnownTurnScopeKey = curTurnScope;
 },1200);
 let lastNetworkHandoverAtMs = 0;
 function handleNetworkHandoverDuringCall(){
@@ -4456,6 +4522,14 @@ badge.className = 'text-[10px] font-semibold text-slate-500 text-right';
 }
 }
 const isAdmin = isCurrentUserAdminRole();
+const toggleBtn = document.getElementById('peaGcTurnToggleBtn');
+if(toggleBtn){
+const isExpanded = toggleBtn.getAttribute('aria-expanded')=== 'true';
+const arrow = isExpanded?'▴':'▾';
+toggleBtn.textContent = isAdmin
+?`🌐 ตั้งค่า TURN Relay ทะลุเครือข่ายมือถือ 4G/5G ${arrow}`
+:`🌐 สถานะโครงข่ายเสียง 4G/5G (อัตโนมัติ) ${arrow}`;
+}
 const adminBox = document.getElementById('peaGcServerTurnAdminSection');
 if(adminBox){
 adminBox.classList.toggle('hidden',!isAdmin);
@@ -4497,7 +4571,8 @@ summaryEl.textContent = `🛡️ แตะเพดานล็อกโคว�
 }else if(mintError){
 summaryEl.textContent = `⚠️ ${mintError} · ระบบใช้โหมดสำรอง STUN + Smooth WSS ชั่วคราว`;
 }else{
-summaryEl.textContent = `🟢 เปิดใช้งาน (${scopeTag}) · ใช้ไป ${usedGb.toFixed(2)} / ${capGb} GB (เดือน ${st.usageMonth || '-'}) · พักสายเงียบ ${st.idleTimeoutMin ?? 15} นาที`;
+const autoHint = isAdmin?'':' · รับสิทธิ์อัตโนมัติ ไม่ต้องตั้งค่าเพิ่ม';
+summaryEl.textContent = `🟢 เปิดใช้งาน (${scopeTag}) · ใช้ไป ${usedGb.toFixed(2)} / ${capGb} GB (เดือน ${st.usageMonth || '-'}) · พักสายเงียบ ${st.idleTimeoutMin ?? 15} นาที${autoHint}`;
 }
 if(barWrap && barFill){
 barWrap.classList.remove('hidden');
@@ -4507,7 +4582,9 @@ barFill.className = guardTripped || mintError || pct >= 90
 :'h-full bg-emerald-400 transition-all';
 }
 }else{
-summaryEl.textContent = 'ยังไม่ได้ผูก Cloudflare TURN ศูนย์กลาง · ทำงานในโหมด STUN + Smooth WSS 120ms';
+summaryEl.textContent = isAdmin
+?'ยังไม่ได้ผูก Cloudflare TURN ศูนย์กลาง · ทำงานในโหมด STUN + Smooth WSS 120ms'
+:'ทำงานในโหมด STUN + Smooth WSS 120ms อัตโนมัติ (ผู้ดูแลระบบยังไม่ได้ผูก TURN ศูนย์กลาง)';
 if(barWrap)barWrap.classList.add('hidden');
 }
 }
@@ -4639,6 +4716,7 @@ clearConfig:true
 },6000);
 if(res && res.status === 'ok'){
 cachedServerTurnState ={
+scopeKey:getCurrentTurnScopeKey(),
 fetchedAtMs:0,
 statusFetchedAtMs:Date.now(),
 expiresAtMs:0,

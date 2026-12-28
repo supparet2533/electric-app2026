@@ -41,6 +41,10 @@ const LINE_PATROL_LOC_PREFIX = '__LINE_PATROL_V1__';
 const SHIFT_HANDOVER_LOC_PREFIX = '__SHIFT_HANDOVER_V1__';
 const BRANCH_PREFS_LOC_PREFIX = '__BRANCH_PREFS_V1__';
 const AUDIT_TRAIL_LOC_PREFIX = '__SYS_AUDIT_TRAIL__';
+const WORK_TRACKING_LOC_PREFIX = '__SYSTEM_WORK_TRACKING__';
+const OUTAGE_RADIO_LOC_PREFIX = '__SYSTEM_OUTAGE_RADIO__';
+const DAMAGE_CONSENT_LOC_PREFIX = '__SYSTEM_DAMAGE_CONSENT__';
+const INCIDENT_REPORT_LOC_PREFIX = '__SYSTEM_INCIDENT_REPORTS__';
 const PRIV_MQTT_LOC_PREFIX = '__SYS_PRIV_MQTT__';
 const METER_LINK_SHARD_PREFIX = '__SYSTEM_METER_LINK__';
 const PHOTO_WATERMARK_PREF_KEY = 'elec_tech_photo_watermark_pref_v1';
@@ -268,6 +272,10 @@ s.startsWith(LINE_PATROL_LOC_PREFIX)||
 s.startsWith(SHIFT_HANDOVER_LOC_PREFIX)||
 s.startsWith(BRANCH_PREFS_LOC_PREFIX)||
 s.startsWith(AUDIT_TRAIL_LOC_PREFIX)||
+s.startsWith(WORK_TRACKING_LOC_PREFIX)||
+s.startsWith(OUTAGE_RADIO_LOC_PREFIX)||
+s.startsWith(DAMAGE_CONSENT_LOC_PREFIX)||
+s.startsWith(INCIDENT_REPORT_LOC_PREFIX)||
 s.startsWith(PRIV_MQTT_LOC_PREFIX)||
 s.startsWith(METER_LINK_SHARD_PREFIX)||
 Boolean(loc &&(loc.isSystemRegistry || loc.isSystemShard));
@@ -366,12 +374,15 @@ if(!shard || typeof shard !== 'object' || !shard.meterFormLink)return;
 const incMs = parseTechDateTimeMs(shard.updatedAt || shard.lastSeenAt)|| 0;
 const locMs = parseTechDateTimeMs(localStorage.getItem('meter_form_link_updated_at'))|| 0;
 if(incMs <= 0 || incMs <= locMs)return;
+const rawLink = String(shard.meterFormLink).trim();
+if(/^(?:javascript|data|vbscript|file|blob):/i.test(rawLink))return;
 if(shard.isCustomLink)localStorage.setItem('meter_form_link_custom_v1','1');
 else localStorage.removeItem('meter_form_link_custom_v1');
-localStorage.setItem('meter_form_link',String(shard.meterFormLink).trim());
+localStorage.setItem('meter_form_link',rawLink);
 localStorage.setItem('meter_form_link_updated_at',String(shard.updatedAt || shard.lastSeenAt));
 }catch(e){}
 }
+if(typeof window !== 'undefined')window.syncMeterFormLinkFromLocationsMapTech = syncMeterFormLinkFromLocationsMapTech;
 function encodeTechBase64UrlJson(obj){
 try{
 const cleanObj ={};

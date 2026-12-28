@@ -2896,6 +2896,10 @@
       #orSignaturePadModal {
         z-index: 1488 !important;
       }
+      .or-masked-passcode {
+        -webkit-text-security: disc;
+        text-security: disc;
+      }
       #orRemoteLineSignOverlay {
         font-family: 'Prompt', 'Sarabun', sans-serif;
         z-index: 9998 !important;
@@ -6337,7 +6341,7 @@
 
             <div>
               <label for="orProtectedPasscodeInput" class="block font-bold text-slate-800 mb-1">กรอกรหัสยืนยัน (ตัวพิมพ์ใหญ่-เล็กตรงกัน)</label>
-              <input id="orProtectedPasscodeInput" type="password" autocomplete="off" placeholder="กรอกรหัสยืนยัน..." class="w-full px-3.5 py-2.5 rounded-lg border border-slate-300 text-sm font-mono focus:ring-2 focus:ring-purple-500 outline-none">
+              <input id="orProtectedPasscodeInput" type="text" autocomplete="off" autocapitalize="off" autocorrect="off" spellcheck="false" data-lpignore="true" data-1p-ignore="true" placeholder="กรอกรหัสยืนยัน..." class="or-masked-passcode w-full px-3.5 py-2.5 rounded-lg border border-slate-300 text-sm font-mono focus:ring-2 focus:ring-purple-500 outline-none">
               <p id="orProtectedPasscodeError" class="hidden text-rose-600 font-bold text-xs mt-1.5">❌ รหัสยืนยันไม่ถูกต้อง กรุณาตรวจสอบตัวพิมพ์ใหญ่-เล็กแล้วลองอีกครั้ง</p>
             </div>
 
@@ -8846,7 +8850,10 @@
     const passInput = doc.getElementById('orProtectedPasscodeInput');
     const errEl = doc.getElementById('orProtectedPasscodeError');
 
-    if (passInput) passInput.value = '';
+    if (passInput) {
+      passInput.value = '';
+      passInput.classList?.add?.('or-masked-passcode');
+    }
     if (errEl) errEl.classList.add('hidden');
 
     if (actionType === 'annual_reset') {

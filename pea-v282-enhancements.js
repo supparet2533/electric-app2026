@@ -803,6 +803,10 @@ st.textContent = `
                 body:has(#peaEnterpriseSecurityModal:not(.hidden), #peaExportPasscodeModal:not(.hidden), #peaOfflineMapPreCacheModal:not(.hidden), #peaSystemManageDrawer:not(.hidden)) #toast {
                     z-index: 10120 !important;
                 }
+                .pea-v282-masked-secret {
+                    -webkit-text-security: disc;
+                    text-security: disc;
+                }
             `;
 (document.head || document.documentElement).appendChild(st);
 }
@@ -2735,7 +2739,7 @@ modal.innerHTML = `
                         <div>
                             <label for="peaExportPasscodeInput" class="block font-bold text-slate-700 mb-1.5">กรอกรหัสอนุมัติส่งออกข้อมูล</label>
                             <div class="flex items-center gap-1.5">
-                                <input type="password" id="peaExportPasscodeInput" autocomplete="off" spellcheck="false" placeholder="กรอกรหัสความปลอดภัย..." class="flex-1 min-w-0 px-3 py-2 rounded-xl border border-slate-300 bg-white text-slate-900 font-mono font-bold text-sm focus:outline-none">
+                                <input type="text" id="peaExportPasscodeInput" autocomplete="off" autocapitalize="off" autocorrect="off" spellcheck="false" data-lpignore="true" data-1p-ignore="true" placeholder="กรอกรหัสความปลอดภัย..." class="pea-v282-masked-secret flex-1 min-w-0 px-3 py-2 rounded-xl border border-slate-300 bg-white text-slate-900 font-mono font-bold text-sm focus:outline-none">
                                 <button type="button" id="peaExportPasscodeEyeBtn" onclick="window.togglePeaExportPasscodeVisibility()" aria-label="แสดงหรือซ่อนรหัสความปลอดภัย" class="px-2.5 py-2 rounded-xl border border-slate-300 bg-slate-50 hover:bg-slate-100 text-slate-700 font-bold text-xs whitespace-nowrap shrink-0">แสดง</button>
                             </div>
                         </div>
@@ -2774,9 +2778,9 @@ window.togglePeaExportPasscodeVisibility = function(){
 const inp = document.getElementById('peaExportPasscodeInput');
 const btn = document.getElementById('peaExportPasscodeEyeBtn');
 if(!inp)return;
-const nextType = inp.type === 'password'?'text':'password';
-inp.type = nextType;
-if(btn)btn.textContent = nextType === 'password'?'แสดง':'ซ่อน';
+const showPlain = inp.classList.contains('pea-v282-masked-secret');
+inp.classList.toggle('pea-v282-masked-secret',!showPlain);
+if(btn)btn.textContent = showPlain?'ซ่อน':'แสดง';
 inp.focus();
 };
 window.closePeaExportPasscodeModal = function(){
@@ -2797,7 +2801,8 @@ if(err)err.classList.add('hidden');
 const inp = document.getElementById('peaExportPasscodeInput');
 const eye = document.getElementById('peaExportPasscodeEyeBtn');
 if(inp){
-inp.type = 'password';
+inp.type = 'text';
+inp.classList.add('pea-v282-masked-secret');
 inp.value = '';
 }
 if(eye)eye.textContent = 'แสดง';
@@ -2970,7 +2975,7 @@ modal.innerHTML = `
                             </div>
                             <div>
                                 <label for="peaPrivMqttPassInput" class="block font-bold text-slate-700 mb-1">Password (ถ้ามี)</label>
-                                <input type="password" id="peaPrivMqttPassInput" autocomplete="new-password" placeholder="••••••••" class="w-full px-3 py-2 rounded-xl border border-slate-300 bg-white text-xs">
+                                <input type="text" id="peaPrivMqttPassInput" autocomplete="off" autocapitalize="off" autocorrect="off" spellcheck="false" data-lpignore="true" data-1p-ignore="true" placeholder="••••••••" class="pea-v282-masked-secret w-full px-3 py-2 rounded-xl border border-slate-300 bg-white text-xs">
                             </div>
                         </div>
                         <label class="flex items-center gap-2.5 text-slate-700 font-medium cursor-pointer select-none">
