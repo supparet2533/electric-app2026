@@ -92,6 +92,9 @@ let capturedMap = null;
 let faultLayerGroup = null;
 let panelOpen = false;
 let calibDrawerOpen = false;
+let isPickingCalibWireOnMap = false;
+let calibWirePickCleanupFn = null;
+let selectedCalibVirtualPoint = null;
 let lastFaultResult = null;
 let selectedFaultCandidateIdx = 0;
 let lastEditedMetric = 'auto';
@@ -552,6 +555,11 @@ st.textContent = `
             #labeledInteractiveMap.scada-draw-cursor .leaflet-scadaFaultLocatorPane-pane *,
             #labeledInteractiveMap.scada-move-wire-active .leaflet-scadaFaultLocatorPane-pane *,
             #labeledInteractiveMap.scada-move-pin-active .leaflet-scadaFaultLocatorPane-pane * { pointer-events: none !important; }
+            #labeledInteractiveMap.pea-calib-pick-cursor,
+            #labeledInteractiveMap.pea-calib-pick-cursor * { cursor: crosshair !important; }
+            #labeledInteractiveMap.pea-calib-pick-cursor .leaflet-scadaUnifiedLinesPane-pane *,
+            #labeledInteractiveMap.pea-calib-pick-cursor .leaflet-marker-pane *,
+            #labeledInteractiveMap.pea-calib-pick-cursor .leaflet-scadaFaultLocatorPane-pane * { pointer-events: none !important; }
             body.role-viewer-readonly .fault-calib-write-only,
             body.scada-sim-active .fault-calib-write-only { display: none !important; }
         `;
@@ -2298,6 +2306,8 @@ activePacketApplySeq++;
 active115KvMode = false;
 lastEditedMetric = 'auto';
 incomingReporterCoords = null;
+stopFaultCalibWirePickMode();
+clearSelectedCalibVirtualPoint();
 excludedNotPassIds.clear();
 renderExcludedNotPassChips();
 try{localStorage.removeItem(FAULT_PKT_KEY);}catch(e){}
@@ -2510,7 +2520,6 @@ function populateFilterAndCalibDropdowns(allCandidates,srcId){
 const mpSel = document.getElementById('scadaFaultMustPassSelect');
 const npSel = document.getElementById('scadaFaultNotPassSelect');
 const isoSel = document.getElementById('scadaFaultBypassIsolateSelect');
-const calRefSel = document.getElementById('scadaCalibRefPinSelect');
 const isGlobal = getCurrentScopeKey()=== '__ADMIN_ALL__';
 const srcPinObj = allCandidates.find((p)=> p.id === srcId);
 const srcGrp = srcPinObj?getPinOwnerGroup(srcPinObj):null;
@@ -2557,14 +2566,8 @@ isoSel.__lastHtml = html;
 if(prev && openSwitchCandidates.some((p)=> p.id === prev))isoSel.value = prev;
 }
 }
-if(calRefSel && document.activeElement !== calRefSel){
-const prev = calRefSel.value;
-const html = `<option value="">-- เลือกหมุดจุดเกิดเหตุจริงบนสายนี้ --</option>${switchOpts}`;
-if(calRefSel.__lastHtml !== html){
-calRefSel.innerHTML = html;
-calRefSel.__lastHtml = html;
-if(prev && filteredPins.some((p)=> p.id === prev))calRefSel.value = prev;
-}
+if(selectedCalibVirtualPoint && srcId && selectedCalibVirtualPoint.sourcePinId && selectedCalibVirtualPoint.sourcePinId !== srcId){
+clearSelectedCalibVirtualPoint();
 }
 renderExcludedNotPassChips();
 updateCalibBadgeUI(srcId);
@@ -3157,6 +3160,463 @@ hintEl.className = 'text-[10.5px] text-emerald-300 font-bold';
 }
 if(triggerSearch &&(cfg || hasKmTyped))executeFaultDistanceSearch(0,lastEditedMetric);
 }
+function projectPointOntoPolylineGround(clickLat,clickLon,pts){
+if(!Array.isArray(pts)|| pts.length < 2)return null;
+const cLat = Number(clickLat),cLon = Number(clickLon);
+if(!Number.isFinite(cLat)|| !Number.isFinite(cLon))return null;
+let totalGroundKm = 0;
+const segLengths =[];
+for(let i = 0;i < pts.length - 1;i++){
+const sKm = haversineKm(Number(pts[i][0]),Number(pts[i][1]),Number(pts[i + 1][0]),Number(pts[i + 1][1]));
+segLengths.push(sKm);
+totalGroundKm += sKm;
+}
+if(totalGroundKm <= 0)return null;
+let best = null,accBefore = 0;
+for(let i = 0;i < pts.length - 1;i++){
+const lat1 = Number(pts[i][0]),lon1 = Number(pts[i][1]);
+const lat2 = Number(pts[i + 1][0]),lon2 = Number(pts[i + 1][1]);
+const cosLat = Math.cos(((lat1 + lat2)* 0.5)* Math.PI / 180);
+const dx =(lon2 - lon1)* cosLat,dy = lat2 - lat1;
+const lenSq = dx * dx + dy * dy;
+let t = 0;
+if(lenSq > 1e-16){
+t =(((cLon - lon1)* cosLat)* dx +(cLat - lat1)* dy)/ lenSq;
+t = Math.max(0,Math.min(1,t));
+}
+const projLat = lat1 + t *(lat2 - lat1);
+const projLon = lon1 + t *(lon2 - lon1);
+const distKm = haversineKm(cLat,cLon,projLat,projLon);
+const groundFromStartKm = accBefore + t * segLengths[i];
+if(!best || distKm < best.distKm - 1e-9){
+best ={
+distKm,
+lat:projLat,
+lon:projLon,
+groundFromStartKm,
+totalGroundKm,
+segIdx:i,
+t
+};
+}
+accBefore += segLengths[i];
+}
+return best;
+}
+function sanitizeCalibFeederPrefix(rawCode,fallbackName = ''){
+const cleanCode = String(rawCode || '').toUpperCase().replace(/[^A-Z0-9]/g,'').slice(0,8);
+if(cleanCode)return cleanCode;
+const fromName = String(fallbackName || '').toUpperCase().match(/[A-Z]{2,5}\d{1,3}/);
+if(fromName?.[0])return fromName[0].slice(0,8);
+const alnum = String(fallbackName || '').toUpperCase().replace(/[^A-Z0-9]/g,'').slice(0,6);
+return alnum || 'SCADA';
+}
+function generateCalibVirtualPinCode(feederCode,totalGroundKm,lat,lon,fallbackName = ''){
+const prefix = sanitizeCalibFeederPrefix(feederCode,fallbackName);
+const meters = Math.max(1,Math.round(Math.max(0,Number(totalGroundKm)|| 0)* 1000));
+const latInt = Math.round(Math.abs(Number(lat)|| 0)* 10000);
+const lonInt = Math.round(Math.abs(Number(lon)|| 0)* 10000);
+const hashNum =((latInt * 31 + lonInt * 17)>>> 0)%(36 * 36);
+const tag2 = hashNum.toString(36).toUpperCase().padStart(2,'0');
+return `VP-${prefix}-${meters}M-${tag2}`;
+}
+function resolveCalibVirtualWirePoint(sourcePinId,clickLat,clickLon,calcOpts ={}){
+const cLat = Number(clickLat),cLon = Number(clickLon);
+if(!Number.isFinite(cLat)|| !Number.isFinite(cLon))return null;
+const pins = Array.isArray(calcOpts?._overridePins)?calcOpts._overridePins:getVisibleScadaPins();
+if(!Array.isArray(pins)|| pins.length === 0)return null;
+const wiredIds = collectValidWiredPinIds(pins);
+const pinMap = new Map(pins.map((p)=>[p.id,p]));
+const maxSnapDistKm = Number(calcOpts.maxSnapDistKm)> 0?Number(calcOpts.maxSnapDistKm):0.35;
+const faultType = calcOpts.faultType || 'LG';
+const rawReqCabKey = calcOpts.cableKey || 'SAC185';
+const preferEdgeId = String(calcOpts.preferEdgeId || '');
+const preferUId = String(calcOpts.preferUId || '');
+const preferVId = String(calcOpts.preferVId || '');
+const mustPassId = String(calcOpts.mustPassId || '');
+const bypassIsolateId = String(calcOpts.bypassIsolateId || '');
+const solveForCandidateSource =(candSrcId,stopOpenFlag)=>{
+const resolvedSrc = resolveWiredTwinSourcePin(candSrcId,pins,wiredIds);
+if(!resolvedSrc || !pinMap.has(resolvedSrc.id))return null;
+const effectiveSourceId = resolvedSrc.id;
+const srcPin = pinMap.get(effectiveSourceId);
+const is115Kv = detectIs115KvSource(srcPin,pins,calcOpts,{cableKey:rawReqCabKey});
+const autoLateral = is115Kv?false:(calcOpts.autoLateral !== false);
+const stationUg = is115Kv?false:(calcOpts.stationUg !== false);
+const defaultCabKey = is115Kv
+?(PEA_22KV_CABLES[rawReqCabKey]?.is115Kv?rawReqCabKey:'ACSR380')
+:(rawReqCabKey || 'SAC185');
+const effMust = mustPassId && mustPassId !== effectiveSourceId && pinMap.has(mustPassId)?mustPassId:'';
+const effIso = bypassIsolateId && bypassIsolateId !== effectiveSourceId && pinMap.has(bypassIsolateId)?bypassIsolateId:'';
+const bypassOpenSet = new Set([effectiveSourceId,effMust,effIso].filter(Boolean));
+const{adj,fullPhysAdj,physicalEdges,busbarHubIds,trueRootIds}= buildScadaGraphs(pins,pinMap,stopOpenFlag,defaultCabKey,autoLateral,bypassOpenSet,faultType);
+const{transitHubIds,blockedHubExitPairs}= buildTransitHubsAndFeederGate(effectiveSourceId,pinMap,adj,busbarHubIds);
+const stationTransitHubIds = new Set(transitHubIds);
+if(effMust && !busbarHubIds.has(effMust))transitHubIds.add(effMust);
+if(effIso && !busbarHubIds.has(effIso))transitHubIds.add(effIso);
+const isTraceBarrier =(pinObj)=>{
+if(!pinObj || pinObj.id === effectiveSourceId)return false;
+return isBarrierTerminalNode(pinObj,srcPin,stopOpenFlag,bypassOpenSet,busbarHubIds,transitHubIds,trueRootIds);
+};
+const startEdges = adj.get(effectiveSourceId)||[];
+if(startEdges.length > 0 && startEdges.every((nb)=> isTraceBarrier(pinMap.get(nb.toId)))){
+const srcFd = extractPinFeederCode(srcPin);
+startEdges.forEach((nb)=>{
+transitHubIds.add(nb.toId);
+stationTransitHubIds.add(nb.toId);
+if(srcFd){
+const outFromNb =(adj.get(nb.toId)||[]).filter((x)=> x.toId !== effectiveSourceId);
+const tagged = outFromNb.map((x)=>({toId:x.toId,fd:resolveBranchFeederCode(nb.toId,x.toId,x.fd,pinMap,adj)}));
+if(tagged.some((t)=> t.fd === srcFd)){
+tagged.forEach((t)=>{if(t.fd && t.fd !== srcFd)blockedHubExitPairs.add(`${nb.toId}__${t.toId}`);});
+}
+}
+});
+}
+const upInfo = computeUpstreamFilterAndVector(effectiveSourceId,pins,pinMap,adj,fullPhysAdj,busbarHubIds,stationTransitHubIds,stationUg,trueRootIds,bypassOpenSet);
+const upFilter ={blockedNodes:upInfo.blockedNodes,blockedStartNeighbors:upInfo.blockedStartNeighbors};
+const useUpstreamZ = calcOpts.sourceKey !== 'IDEAL_ZERO';
+const stUgOnlyVec = stationUg?getStationExitUgVector((upInfo.stationUgKm || 0)* 1000):{r1:0,x1:0,r0:0,x0:0};
+const initVec = useUpstreamZ?upInfo.upstreamVec:stUgOnlyVec;
+const elecDist = new Map([[effectiveSourceId,0]]);
+const groundDist = new Map([[effectiveSourceId,0]]);
+const vecMap = new Map([[effectiveSourceId,{...initVec}]]);
+const parentMap = new Map();
+const visited = new Set(),pq =[{id:effectiveSourceId,cost:0}];
+while(pq.length > 0){
+pq.sort((a,b)=> a.cost - b.cost);
+const{id:u}= pq.shift();
+if(visited.has(u))continue;
+visited.add(u);
+const uPin = pinMap.get(u);
+if(isTraceBarrier(uPin))continue;
+const uElec = elecDist.get(u)|| 0;
+const uGround = groundDist.get(u)|| 0;
+const uVec = vecMap.get(u)|| initVec;
+(adj.get(u)||[]).forEach((nb)=>{
+if((u === effectiveSourceId && upFilter.blockedStartNeighbors.has(nb.toId))|| upFilter.blockedNodes.has(nb.toId))return;
+if(blockedHubExitPairs.has(`${u}__${nb.toId}`))return;
+if(isTraceBarrier(pinMap.get(nb.toId)))return;
+const nextElec = uElec + nb.lenKm;
+if(nextElec <(elecDist.get(nb.toId)??Infinity)){
+elecDist.set(nb.toId,nextElec);
+groundDist.set(nb.toId,uGround + nb.groundKm);
+vecMap.set(nb.toId,{
+r1:uVec.r1 + nb.cabProf.r1 * nb.lenKm,
+x1:uVec.x1 + nb.cabProf.x1 * nb.lenKm,
+r0:uVec.r0 + nb.cabProf.r0 * nb.lenKm,
+x0:uVec.x0 + nb.cabProf.x0 * nb.lenKm
+});
+parentMap.set(nb.toId,{prevId:u,segElecKm:nb.lenKm,segGroundKm:nb.groundKm});
+pq.push({id:nb.toId,cost:nextElec});
+}
+});
+}
+let bestHit = null,bestScore = Infinity;
+physicalEdges.forEach((er)=>{
+if(upFilter.blockedNodes.has(er.uId)|| upFilter.blockedNodes.has(er.vId))return;
+const hasU = elecDist.has(er.uId)&& !isTraceBarrier(pinMap.get(er.uId));
+const hasV = elecDist.has(er.vId)&& !isTraceBarrier(pinMap.get(er.vId));
+if(!hasU && !hasV)return;
+const proj = projectPointOntoPolylineGround(cLat,cLon,er.fwdPts);
+if(!proj || proj.distKm > maxSnapDistKm)return;
+const slack = er.groundLenKm > 1e-6?(er.elecLenKm / er.groundLenKm):OVERHEAD_SAG_FACTOR;
+const groundFromU = Math.max(0,Math.min(er.groundLenKm,proj.groundFromStartKm));
+const groundFromV = Math.max(0,er.groundLenKm - groundFromU);
+const elecFromU = groundFromU * slack;
+const elecFromV = groundFromV * slack;
+let fromId = er.uId,toId = er.vId,deltaGroundKm = groundFromU,deltaElecKm = elecFromU;
+if(hasU && hasV){
+const totU =(elecDist.get(er.uId)|| 0)+ elecFromU;
+const totV =(elecDist.get(er.vId)|| 0)+ elecFromV;
+if(totV < totU - 1e-9){
+fromId = er.vId;toId = er.uId;deltaGroundKm = groundFromV;deltaElecKm = elecFromV;
+}
+}else if(!hasU && hasV){
+fromId = er.vId;toId = er.uId;deltaGroundKm = groundFromV;deltaElecKm = elecFromV;
+}
+if((fromId === effectiveSourceId && upFilter.blockedStartNeighbors.has(toId))|| blockedHubExitPairs.has(`${fromId}__${toId}`))return;
+const dstPin = pinMap.get(toId);
+if(toId !== effectiveSourceId && !transitHubIds.has(toId)){
+if(busbarHubIds.has(toId))return;
+if(isSubstationBreakerOrSourceNode(dstPin)&& !isPassableSameFeederSubBreaker(dstPin,srcPin,trueRootIds)&& !isEnergizedSpanToOpenForeignRootBreaker(dstPin,srcPin,stopOpenFlag))return;
+}
+const isPreferredEdge = Boolean(
+(preferEdgeId && er.edgeId === preferEdgeId)||
+(preferUId && preferVId &&((er.uId === preferUId && er.vId === preferVId)||(er.uId === preferVId && er.vId === preferUId)))
+);
+const score = proj.distKm -(isPreferredEdge && proj.distKm <= 0.035?0.015:0);
+if(score >= bestScore - 1e-9)return;
+bestScore = score;
+const uVec = vecMap.get(fromId)|| initVec;
+const vecAtPoint ={
+r1:uVec.r1 + er.cabProf.r1 * deltaElecKm,
+x1:uVec.x1 + er.cabProf.x1 * deltaElecKm,
+r0:uVec.r0 + er.cabProf.r0 * deltaElecKm,
+x0:uVec.x0 + er.cabProf.x0 * deltaElecKm
+};
+const totalGroundKm =(groundDist.get(fromId)|| 0)+ deltaGroundKm;
+const totalElecKm =(elecDist.get(fromId)|| 0)+ deltaElecKm;
+let refPin = pinMap.get(fromId),refOffsetGroundKm = deltaGroundKm,walkId = fromId,guard = 0;
+while(isNodeTTap(refPin,pins)&& parentMap.has(walkId)&& guard++ < 40){
+const pInfo = parentMap.get(walkId);
+refOffsetGroundKm += pInfo.segGroundKm;
+walkId = pInfo.prevId;
+refPin = pinMap.get(walkId)|| refPin;
+}
+const feederCode = extractPinFeederCode(pinMap.get(fromId))|| extractPinFeederCode(pinMap.get(toId))|| extractPinFeederCode(srcPin)|| er.edge?.fd || '';
+const virtualPinCode = generateCalibVirtualPinCode(feederCode,totalGroundKm,proj.lat,proj.lon,srcPin?.name || '');
+bestHit ={
+virtualPinCode,
+sourcePinId:effectiveSourceId,
+sourcePinName:srcPin?.name || '',
+lat:Number(proj.lat.toFixed(6)),
+lon:Number(proj.lon.toFixed(6)),
+snapDistKm:Number(proj.distKm.toFixed(4)),
+edgeId:er.edgeId,
+uId:er.uId,
+vId:er.vId,
+fromId,
+toId,
+feederCode:sanitizeCalibFeederPrefix(feederCode,srcPin?.name || ''),
+cableShort:er.cabProf?.short || defaultCabKey,
+totalGroundKm:Number(totalGroundKm.toFixed(3)),
+elecKmFromSource:Number(totalElecKm.toFixed(3)),
+refPinName:refPin?.name || srcPin?.name || '-',
+refOffsetMeters:Math.round(refOffsetGroundKm * 1000),
+towardName:resolveRealDestinationName(toId,fromId,pinMap,adj,pins),
+vecAtPoint,
+usedStopOpen:stopOpenFlag,
+autoSwitchedSource:false
+};
+});
+return bestHit;
+};
+const wantStopOpen = calcOpts.stopOpen !== false;
+if(sourcePinId){
+const primaryHit = solveForCandidateSource(sourcePinId,wantStopOpen);
+if(primaryHit)return primaryHit;
+}
+let sourceBreakers =[];
+let globalTrueRootIds = null;
+if(calcOpts.allowAutoSwitchSource){
+globalTrueRootIds = buildScadaGraphs(pins,pinMap,false,'SAC185',false,null).trueRootIds;
+const isRootCb =(p)=> Boolean(p &&(globalTrueRootIds.has(p.id)|| String(p.scadaNode?.t || '').toUpperCase()=== 'CB'));
+sourceBreakers = pins.filter((p)=>{
+if(!p ||(wiredIds.size > 0 && !wiredIds.has(p.id)))return false;
+if(p.id === sourcePinId)return false;
+return isSubstationBreakerOrSourceNode(p)&& String(p.scadaNode?.t || '').toUpperCase()!== 'GEN';
+});
+sourceBreakers.sort((a,b)=>{
+const aClosed = String(a.scadaNode?.st || 'C').toUpperCase()!== 'O'?1:0;
+const bClosed = String(b.scadaNode?.st || 'C').toUpperCase()!== 'O'?1:0;
+if(aClosed !== bClosed)return bClosed - aClosed;
+const aRoot = isRootCb(a)?1:0;
+const bRoot = isRootCb(b)?1:0;
+return bRoot - aRoot;
+});
+let bestLiveAlt = null;
+let bestLiveIsRoot = false;
+for(const brk of sourceBreakers){
+if(String(brk.scadaNode?.st || 'C').toUpperCase()=== 'O')continue;
+const candIsRoot = isRootCb(brk);
+const h = solveForCandidateSource(brk.id,true);
+if(!h)continue;
+const betterSnap = !bestLiveAlt || h.snapDistKm < bestLiveAlt.snapDistKm - 1e-4;
+const sameSnap = bestLiveAlt && Math.abs(h.snapDistKm - bestLiveAlt.snapDistKm)<= 1e-4;
+const betterTie = sameSnap &&((candIsRoot && !bestLiveIsRoot)||(candIsRoot === bestLiveIsRoot && h.elecKmFromSource < bestLiveAlt.elecKmFromSource));
+if(betterSnap || betterTie){
+bestLiveAlt = Object.assign({},h,{autoSwitchedSource:true});
+bestLiveIsRoot = candIsRoot;
+}
+}
+if(bestLiveAlt)return bestLiveAlt;
+}
+if(sourcePinId && wantStopOpen){
+const fallbackHit = solveForCandidateSource(sourcePinId,false);
+if(fallbackHit)return fallbackHit;
+}
+if(calcOpts.allowAutoSwitchSource && sourceBreakers.length > 0){
+const isRootCb =(p)=> Boolean(p &&((globalTrueRootIds && globalTrueRootIds.has(p.id))|| String(p.scadaNode?.t || '').toUpperCase()=== 'CB'));
+let bestAnyAlt = null;
+let bestAnyIsRoot = false;
+for(const brk of sourceBreakers){
+const candIsRoot = isRootCb(brk);
+const h = solveForCandidateSource(brk.id,false);
+if(!h)continue;
+const betterSnap = !bestAnyAlt || h.snapDistKm < bestAnyAlt.snapDistKm - 1e-4;
+const sameSnap = bestAnyAlt && Math.abs(h.snapDistKm - bestAnyAlt.snapDistKm)<= 1e-4;
+if(betterSnap ||(sameSnap && candIsRoot && !bestAnyIsRoot)){
+bestAnyAlt = Object.assign({},h,{autoSwitchedSource:true});
+bestAnyIsRoot = candIsRoot;
+}
+}
+if(bestAnyAlt)return bestAnyAlt;
+}
+return null;
+}
+function renderSelectedCalibVirtualPointUI(){
+const inp = document.getElementById('scadaCalibRefPinInput');
+const metaEl = document.getElementById('scadaCalibPickedMetaText');
+const pt = selectedCalibVirtualPoint;
+if(inp){
+inp.value = pt?.virtualPinCode || '';
+inp.title = pt
+?`${pt.virtualPinCode} • เลย ${pt.refPinName} ไป ${pt.refOffsetMeters} ม. ➔ ${pt.towardName} (ไม่แสดงหมุดในผัง SCADA)`
+:'คลิกเพื่อจิ้มเลือกจุดเกิดเหตุจริงบนเส้นสายไฟในผัง SCADA';
+}
+if(metaEl){
+if(pt){
+const offTxt = pt.refOffsetMeters >= 1000?`${(pt.refOffsetMeters / 1000).toFixed(2)} กม.`:`${pt.refOffsetMeters} ม.`;
+metaEl.textContent = `📍 จุดอ้างอิงบนสาย: เลย ${pt.refPinName} ไป ${offTxt} ➔ ${pt.towardName} · ระยะสายรวม ${pt.totalGroundKm.toFixed(2)} กม. · ไม่แสดงหมุดในผัง SCADA`;
+metaEl.classList.remove('hidden');
+}else{
+metaEl.textContent = '';
+metaEl.classList.add('hidden');
+}
+}
+}
+function clearSelectedCalibVirtualPoint(){
+selectedCalibVirtualPoint = null;
+renderSelectedCalibVirtualPointUI();
+}
+function suppressCalibNextMapClickOnce(mapEl){
+if(!mapEl || typeof window.addEventListener !== 'function')return;
+let cleanupTimer = null;
+const blocker =(ev)=>{
+if(cleanupTimer)clearTimeout(cleanupTimer);
+window.removeEventListener('click',blocker,true);
+if(!mapEl.contains(ev.target))return;
+ev.stopPropagation();
+if(typeof ev.stopImmediatePropagation === 'function')ev.stopImmediatePropagation();
+ev.preventDefault();
+};
+window.addEventListener('click',blocker,true);
+cleanupTimer = setTimeout(()=>{
+window.removeEventListener('click',blocker,true);
+},450);
+}
+function stopFaultCalibWirePickMode(){
+isPickingCalibWireOnMap = false;
+if(calibWirePickCleanupFn){calibWirePickCleanupFn();calibWirePickCleanupFn = null;}
+if(typeof document === 'undefined')return;
+document.getElementById('labeledInteractiveMap')?.classList.remove('pea-calib-pick-cursor');
+const btn = document.getElementById('btnScadaCalibPickWire');
+if(btn){
+btn.textContent = '🎯 จิ้มบนสาย';
+btn.className = 'shrink-0 bg-cyan-700 hover:bg-cyan-600 text-white border border-cyan-400/50 py-1.5 px-2.5 rounded-lg text-[10.5px] font-extrabold whitespace-nowrap transition';
+}
+const inp = document.getElementById('scadaCalibRefPinInput');
+if(inp){
+inp.placeholder = '👆 คลิกเลือกจุดเกิดเหตุจริงบนสายไฟในผัง...';
+inp.classList.remove('border-amber-400','ring-1','ring-amber-400/60');
+inp.classList.add('border-slate-600');
+}
+}
+function startFaultCalibWirePickMode(){
+if(typeof window.isViewerRole === 'function' && window.isViewerRole()){
+return window.showToast?.('🔒 สิทธิ์ผู้สำรวจไม่สามารถเลือกจุดเทียบสเกลได้');
+}
+if(window.PeaCore?.simSandbox?.active){
+return window.showToast?.('🧪 ไม่สามารถเทียบสเกลขณะอยู่ในโหมดจำลองสับ-ปลดได้');
+}
+if(isPickingCalibWireOnMap){
+stopFaultCalibWirePickMode();
+return;
+}
+tryDiscoverExistingMap();
+const mapEl = document.getElementById('labeledInteractiveMap');
+if(!capturedMap || !mapEl){
+return window.showToast?.('⚠️ แผนที่ผัง SCADA ยังไม่พร้อมใช้งาน');
+}
+if(document.getElementById('btnToggleScadaLines')?.textContent?.includes('ซ่อน')){
+window.toggleScadaLinesVisibility?.();
+}
+window.toggleScadaDrawMode?.(false);
+window.toggleScadaWireMoveMode?.(false);
+window.toggleScadaPinMoveMode?.(false);
+window.cancelPmMapInteractiveModes?.();
+capturedMap.closePopup?.();
+isPickingCalibWireOnMap = true;
+mapEl.classList.add('pea-calib-pick-cursor');
+const btn = document.getElementById('btnScadaCalibPickWire');
+if(btn){
+btn.textContent = '🎯 แตะสายไฟ... (ยกเลิก)';
+btn.className = 'shrink-0 bg-emerald-600 hover:bg-emerald-500 text-white border border-amber-300 py-1.5 px-2.5 rounded-lg text-[10.5px] font-extrabold whitespace-nowrap shadow transition';
+}
+const inp = document.getElementById('scadaCalibRefPinInput');
+if(inp){
+inp.placeholder = '🎯 คลิกจุดเกิดเหตุจริงบนเส้นสายไฟในผัง...';
+inp.classList.remove('border-slate-600');
+inp.classList.add('border-amber-400','ring-1','ring-amber-400/60');
+}
+mapEl.scrollIntoView?.({behavior:'smooth',block:'nearest'});
+window.showToast?.('👆 คลิกเลือกจุดเกิดเหตุจริงบนเส้นสายไฟในผัง SCADA ได้เลยครับ (สร้างเฉพาะรหัสในช่อง ไม่แสดงหมุดบนผัง)');
+let downPt = null;
+const onDown =(ev)=>{downPt ={x:ev.clientX,y:ev.clientY};};
+const onKey =(ev)=>{if(ev.key === 'Escape' && isPickingCalibWireOnMap)stopFaultCalibWirePickMode();};
+const onUp =(ev)=>{
+if(mapEl.classList.contains('scada-draw-cursor')||
+mapEl.classList.contains('scada-move-wire-active')||
+mapEl.classList.contains('scada-move-pin-active')||
+mapEl.classList.contains('pm-pin-drop-active-map')){
+stopFaultCalibWirePickMode();
+return;
+}
+if(!downPt || Math.hypot(ev.clientX - downPt.x,ev.clientY - downPt.y)> 8)return;
+if(ev.target?.closest?.('.leaflet-control-container, .leaflet-popup-pane'))return;
+suppressCalibNextMapClickOnce(mapEl);
+capturedMap.closePopup?.();
+const ll = capturedMap.mouseEventToLatLng?.(ev);
+if(!ll)return;
+let maxSnapDistKm = 0.32;
+try{
+const cpt = capturedMap.mouseEventToContainerPoint?.(ev);
+const llOff = cpt?capturedMap.containerPointToLatLng?.([cpt.x + 36,cpt.y]):null;
+if(llOff){
+const pxKm = haversineKm(ll.lat,ll.lng,llOff.lat,llOff.lng);
+if(Number.isFinite(pxKm)&& pxKm > 0)maxSnapDistKm = Math.max(0.08,Math.min(1.2,pxKm));
+}
+}catch(e){}
+const srcId = document.getElementById('scadaFaultSourceSelect')?.value || '';
+const faultType = document.getElementById('scadaFaultPhaseSelect')?.value || 'LG';
+const cableKey = document.getElementById('scadaFaultCableSelect')?.value || 'SAC185';
+const sourceKey = document.getElementById('scadaFaultSubZSelect')?.value || 'SUB_50MVA';
+const autoLateral = document.getElementById('scadaFaultAutoLateralChk')?.checked !== false;
+const stationUg = document.getElementById('scadaFaultStationUgChk')?.checked !== false;
+const stopOpen = document.getElementById('scadaFaultStopOpenChk')?.checked !== false;
+const mustPassId = document.getElementById('scadaFaultMustPassSelect')?.value || '';
+const bypassIsolateId = document.getElementById('scadaFaultBypassIsolateSelect')?.value || '';
+const hit = resolveCalibVirtualWirePoint(srcId,ll.lat,ll.lng,{
+faultType,cableKey,sourceKey,autoLateral,stationUg,stopOpen,mustPassId,bypassIsolateId,
+maxSnapDistKm,allowAutoSwitchSource:true
+});
+if(!hit){
+window.showToast?.('⚠️ คลิกห่างแนวสายไฟเกินไป กรุณาคลิกให้ชิดเส้นสายไฟบนผัง SCADA');
+return;
+}
+stopFaultCalibWirePickMode();
+const srcSel = document.getElementById('scadaFaultSourceSelect');
+if(hit.autoSwitchedSource && hit.sourcePinId && srcSel && Array.from(srcSel.options).some((o)=> o.value === hit.sourcePinId)){
+srcSel.value = hit.sourcePinId;
+onFaultFilterPinsChanged(false);
+}
+selectedCalibVirtualPoint = hit;
+renderSelectedCalibVirtualPointUI();
+const ampEl = document.getElementById('scadaCalibRealAmpInput');
+if(ampEl && !ampEl.value)ampEl.focus?.();
+const switchMsg = hit.autoSwitchedSource && hit.sourcePinName?` (สลับต้นทางเป็น ${hit.sourcePinName})`:'';
+window.showToast?.(`🎯 ได้รหัสจุดบนสาย ${hit.virtualPinCode}${switchMsg} แล้ว — กรอกกระแสจริงแล้วกดบันทึกสเกลได้เลย`);
+};
+mapEl.addEventListener('pointerdown',onDown,true);
+mapEl.addEventListener('pointerup',onUp,true);
+window.addEventListener('keydown',onKey);
+calibWirePickCleanupFn =()=>{
+mapEl.removeEventListener('pointerdown',onDown,true);
+mapEl.removeEventListener('pointerup',onUp,true);
+window.removeEventListener('keydown',onKey);
+};
+}
 function updateCalibBadgeUI(srcId){
 const btn = document.getElementById('btnFaultToggleCalib');
 const statusEl = document.getElementById('scadaCalibStatusText');
@@ -3189,15 +3649,17 @@ const inhName = rec?.inheritedFromName || fallbackParentName;
 const inhTxt = inhName?` [สืบทอดจากต้นสาย ${inhName}]`:'';
 statusEl.textContent = rec
 ?`✅ ซิงค์สเกลวงจรร่วมทั้งสาขาแล้ว${inhTxt}: ตัวคูณ x${rec.factor.toFixed(3)} (อ้างอิงจุด "${rec.refName}" ที่กระแส ${rec.refAmp} A${byTxt})`
-:'ℹ️ เลือกหมุดที่เคยเกิดฟอลต์จริงบนสายนี้ + กรอกกระแสที่อ่านได้ ระบบจะจำค่า Z จริงและซิงค์ให้ทุกเครื่องในสาขาอัตโนมัติ';
+:'ℹ️ คลิกเลือกจุดเกิดเหตุจริงบนเส้นสายไฟในผัง SCADA + กรอกกระแสที่อ่านได้ ระบบจะสร้างรหัสหมุดในช่อง (ไม่แสดงในผัง) เพื่อจำค่า Z จริงและซิงค์ให้ทุกเครื่องในสาขาอัตโนมัติ';
 }
 }
 function openFaultCalibrateModal(forceState){
 calibDrawerOpen = typeof forceState === 'boolean'?forceState:!calibDrawerOpen;
+if(!calibDrawerOpen)stopFaultCalibWirePickMode();
 document.getElementById('scadaFaultCalibDrawer')?.classList.toggle('hidden',!calibDrawerOpen);
 const curAmp = document.getElementById('scadaFaultAmpInput')?.value || '';
 const calAmpEl = document.getElementById('scadaCalibRealAmpInput');
 if(calibDrawerOpen && curAmp && calAmpEl && !calAmpEl.value)calAmpEl.value = curAmp;
+if(calibDrawerOpen)renderSelectedCalibVirtualPointUI();
 }
 function saveFaultFeederCalibration(){
 if(typeof window.isViewerRole === 'function' && window.isViewerRole()){
@@ -3206,13 +3668,15 @@ return window.showToast?.('🔒 สิทธิ์ผู้สำรวจไม
 if(window.PeaCore?.simSandbox?.active){
 return window.showToast?.('🧪 ไม่สามารถบันทึกค่าเทียบสเกลขณะอยู่ในโหมดจำลองสับ-ปลดได้');
 }
+stopFaultCalibWirePickMode();
 const srcId = document.getElementById('scadaFaultSourceSelect')?.value || '';
-const refPinId = document.getElementById('scadaCalibRefPinSelect')?.value || '';
+const pickedPt = selectedCalibVirtualPoint;
+const refCodeVal =(document.getElementById('scadaCalibRefPinInput')?.value || pickedPt?.virtualPinCode || '').trim();
 const realAmp = parseFloat(document.getElementById('scadaCalibRealAmpInput')?.value || '');
 if(!srcId)return window.showToast?.('⚠️ กรุณาเลือกหมุดต้นทาง (CB/RC) ก่อนเทียบสเกล');
-if(!refPinId)return window.showToast?.('⚠️ กรุณาเลือกหมุดจุดเกิดเหตุจริงที่ใช้เทียบสเกล');
+if(!pickedPt || !refCodeVal)return window.showToast?.('⚠️ กรุณาคลิกเลือกจุดเกิดเหตุจริงบนเส้นสายไฟในผัง SCADA ก่อนบันทึกสเกล');
 if(isNaN(realAmp)|| realAmp <= 50)return window.showToast?.('⚠️ กรุณากรอกกระแสฟอลต์จริง (แอมป์) ให้ถูกต้อง');
-const faultType = document.getElementById('scadaFaultPhaseSelect')?.value || 'LL';
+const faultType = document.getElementById('scadaFaultPhaseSelect')?.value || 'LG';
 const cableKey = document.getElementById('scadaFaultCableSelect')?.value || 'SAC185';
 const sourceKey = document.getElementById('scadaFaultSubZSelect')?.value || 'SUB_50MVA';
 const busKv = parseFloat(document.getElementById('scadaFaultBusKvSelect')?.value || String(DEFAULT_BUS_KV))|| DEFAULT_BUS_KV;
@@ -3221,18 +3685,15 @@ const stationUg = document.getElementById('scadaFaultStationUgChk')?.checked !==
 const stopOpenUi = document.getElementById('scadaFaultStopOpenChk')?.checked !== false;
 const mustPassId = document.getElementById('scadaFaultMustPassSelect')?.value || '';
 const bypassIsolateId = document.getElementById('scadaFaultBypassIsolateSelect')?.value || '';
-const probeCfg ={
-ampVal:0,faultType,cableKey,sourceKey,busKv,rfOhm:0,calFactor:1.0,useAmpSolver:false
-};
-const probeOpts ={autoLateral,stationUg,mustPassId,bypassIsolateId};
-let usedStopOpen = stopOpenUi;
-let probe = traceFaultLocations(srcId,999,0,usedStopOpen,true,probeCfg,probeOpts);
-if(!probe.vecMap?.get(refPinId)&& usedStopOpen){
-usedStopOpen = false;
-probe = traceFaultLocations(srcId,999,0,false,true,probeCfg,probeOpts);
-}
-const vecAtRef = probe.vecMap?.get(refPinId);
-if(!vecAtRef)return window.showToast?.('⚠️ หมุดที่เลือกไม่ได้เชื่อมต่อสายไฟถึงต้นทางวงจรนี้');
+const resolvedPt = resolveCalibVirtualWirePoint(srcId,pickedPt.lat,pickedPt.lon,{
+faultType,cableKey,sourceKey,autoLateral,stationUg,stopOpen:stopOpenUi,mustPassId,bypassIsolateId,
+maxSnapDistKm:0.35,
+preferEdgeId:pickedPt.edgeId,
+preferUId:pickedPt.uId,
+preferVId:pickedPt.vId
+});
+const vecAtRef = resolvedPt?.vecAtPoint;
+if(!vecAtRef)return window.showToast?.('⚠️ จุดบนสายไฟที่เลือกไม่ได้เชื่อมต่อถึงต้นทางวงจรนี้ กรุณาจิ้มเลือกจุดบนสายใหม่');
 const srcBus = PEA_SOURCE_BUS_PRESETS[sourceKey]|| PEA_SOURCE_BUS_PRESETS.SUB_50MVA;
 const theoryAmp = calcFaultCurrentAtVector(vecAtRef,faultType,srcBus,0,busKv,1.0);
 const rawFactor = realAmp / Math.max(1,theoryAmp);
@@ -3240,33 +3701,48 @@ if(rawFactor < 0.65 || rawFactor > 1.45){
 return window.showToast?.(`⚠️ ค่ากระแสต่างจากสเปกสายเกินจริง (ทฤษฎี ~${Math.round(theoryAmp)} A) กรุณาเช็กชนิดฟอลต์หรือมีความต้านทานดินปนอยู่`);
 }
 const pins = getVisibleScadaPins();
-const refPin = pins.find((p)=> p.id === refPinId);
 const rawUser = rawGetFault('elec_app_current_user')|| '';
 const cleanUser = typeof window.formatTechDisplayName === 'function'?window.formatTechDisplayName(rawUser):rawUser;
-const upQ = getSelectedSourceUpstreamQuick(probe.srcPin.id,cableKey,usedStopOpen,autoLateral,stationUg,[refPinId]);
-const saveTargetPin =(upQ.parentBrkId && pins.find((p)=> p.id === upQ.parentBrkId))|| probe.srcPin;
+const extraBypassIds =[resolvedPt.fromId,resolvedPt.toId].filter(Boolean);
+const upQ = getSelectedSourceUpstreamQuick(resolvedPt.sourcePinId,cableKey,resolvedPt.usedStopOpen,autoLateral,stationUg,extraBypassIds);
+const saveTargetPin =(upQ.parentBrkId && pins.find((p)=> p.id === upQ.parentBrkId))|| pins.find((p)=> p.id === resolvedPt.sourcePinId)|| pins.find((p)=> p.id === srcId);
+if(!saveTargetPin)return window.showToast?.('⚠️ ไม่พบหมุดต้นทางสำหรับบันทึกสเกล');
+const finalRefCode = resolvedPt.virtualPinCode || refCodeVal;
+selectedCalibVirtualPoint = Object.assign({},resolvedPt,{virtualPinCode:finalRefCode});
+renderSelectedCalibVirtualPointUI();
 saveSourceCalibRecord(saveTargetPin.id,saveTargetPin,{
 factor:Number(rawFactor.toFixed(4)),
-refName:refPin?.name || refPinId,
+refName:finalRefCode,
 refAmp:realAmp,
 syncedBy:cleanUser
 });
 updateCalibBadgeUI(srcId);
 onFaultAmpParamsChanged(true);
-window.showToast?.(`☁️ บันทึกและซิงค์สเกลวงจร (${getPinOwnerGroup(saveTargetPin)}) สำเร็จ (x${rawFactor.toFixed(3)})!`);
+window.showToast?.(`☁️ บันทึกและซิงค์สเกลวงจร (${getPinOwnerGroup(saveTargetPin)}) อ้างอิง ${finalRefCode} สำเร็จ (x${rawFactor.toFixed(3)})!`);
 }
 function clearFaultFeederCalibration(){
 if(typeof window.isViewerRole === 'function' && window.isViewerRole())return;
 if(window.PeaCore?.simSandbox?.active){
 return window.showToast?.('🧪 ไม่สามารถล้างค่าเทียบสเกลขณะอยู่ในโหมดจำลองสับ-ปลดได้');
 }
+stopFaultCalibWirePickMode();
+const hadPicked = Boolean(selectedCalibVirtualPoint);
+clearSelectedCalibVirtualPoint();
 const srcId = document.getElementById('scadaFaultSourceSelect')?.value || '';
-if(!srcId)return;
+if(!srcId){
+if(hadPicked)window.showToast?.('🧹 ล้างจุดอ้างอิงบนสายที่เลือกแล้ว');
+return;
+}
 const pins = getVisibleScadaPins();
 let curRec = getSourceCalibRecord(srcId);
 if(!curRec){
 const upQ = getSelectedSourceUpstreamQuick(srcId,'SAC185',false,true,true);
 if(upQ.parentBrkId)curRec = getSourceCalibRecord(upQ.parentBrkId);
+}
+if(!curRec && hadPicked){
+updateCalibBadgeUI(srcId);
+window.showToast?.('🧹 ล้างรหัสหมุดจุดอ้างอิงบนสายที่เลือกแล้ว');
+return;
 }
 const targetId = curRec?.calibPinId || srcId;
 const targetPin = pins.find((p)=> p.id === targetId)|| pins.find((p)=> p.id === srcId);
@@ -3680,7 +4156,9 @@ const btn = document.getElementById('btnToggleFaultLocator');
 if(btn)btn.className = panelOpen
 ?'bg-rose-600 text-white border border-amber-300 px-2.5 py-1 rounded-xl text-[11px] font-extrabold shadow'
 :'bg-rose-900/90 hover:bg-rose-800 text-rose-100 border border-rose-400/50 px-2.5 py-1 rounded-xl text-[11px] font-extrabold shadow';
-if(panelOpen){
+if(!panelOpen){
+stopFaultCalibWirePickMode();
+}else{
 if(!wasOpen && !lastFaultResult){
 const phSel = document.getElementById('scadaFaultPhaseSelect');
 if(phSel)phSel.value = 'LG';
@@ -3712,6 +4190,13 @@ const tieBtn = document.getElementById('btnToggleTieAdvisor');
 simBtn.parentElement.insertBefore(btn,tieBtn || simBtn);
 }
 }
+['btnToggleTieAdvisor','btnToggleScadaSimMode','btnToggleScadaDraw','btnToggleWireMoveMode','btnTogglePinMoveMode'].forEach((bId)=>{
+const bEl = document.getElementById(bId);
+if(bEl && !bEl.__calibPickStopBound){
+bEl.__calibPickStopBound = true;
+bEl.addEventListener('click',()=>{if(isPickingCalibWireOnMap)stopFaultCalibWirePickMode();});
+}
+});
 const prefs = loadCalcPrefs();
 const cableOpts = Object.entries(PEA_22KV_CABLES).filter(([,v])=> !v.is115Kv).map(([k,v])=> `<option value="${k}"${prefs.cableKey === k?' selected':''}>${escHtml(v.label)}</option>`).join('');
 const subOpts = Object.entries(PEA_SOURCE_BUS_PRESETS).map(([k,v])=> `<option value="${k}"${prefs.sourceKey === k?' selected':''}>${escHtml(v.label)}</option>`).join('');
@@ -3772,14 +4257,18 @@ pnl.innerHTML =
 `</div>` +
 `<button type="button" id="btnFaultToggleCalib" onclick="openFaultCalibrateModal()" class="bg-slate-800 hover:bg-slate-700 text-amber-300 border border-amber-400/40 px-2 py-0.5 rounded-lg text-[10.5px] font-bold">🎯 เทียบสเกลวงจร</button>` +
 `</div>` +
-`<div id="scadaFaultCalibDrawer" class="hidden p-2 rounded-xl bg-slate-950/90 border border-emerald-400/40 space-y-1.5 text-[11px]">` +
+`<div id="scadaFaultCalibDrawer" class="hidden p-2.5 rounded-xl bg-slate-950/90 border border-emerald-400/40 space-y-1.5 text-[11px]">` +
 `<div class="font-bold text-emerald-300">☁️ เทียบสเกลค่าอิมพีแดนซ์จริงประจำวงจร (ซิงค์ร่วมกันทุกเครื่องในสาขา)</div>` +
 `<div id="scadaCalibStatusText" class="text-[10px] text-slate-300"></div>` +
 `<div class="fault-calib-write-only grid grid-cols-1 sm:grid-cols-12 gap-1.5 items-center">` +
-`<select id="scadaCalibRefPinSelect" class="sm:col-span-6 px-2 py-1.5 rounded-lg bg-slate-800 text-white border border-slate-600 text-[11px] font-bold"></select>` +
-`<input type="number" step="10" min="50" inputmode="numeric" id="scadaCalibRealAmpInput" placeholder="กระแสที่อ่านได้จริง (A)" class="sm:col-span-3 px-2 py-1.5 rounded-lg bg-slate-800 text-amber-300 border border-amber-400/50 text-[11px] font-extrabold">` +
-`<div class="sm:col-span-3 flex gap-1"><button type="button" onclick="saveFaultFeederCalibration()" class="flex-1 bg-emerald-600 hover:bg-emerald-500 text-white py-1.5 px-2 rounded-lg text-[10.5px] font-extrabold">✅ บันทึกสเกล</button><button type="button" onclick="clearFaultFeederCalibration()" class="bg-slate-700 hover:bg-rose-700 text-slate-200 py-1.5 px-2 rounded-lg text-[10.5px] font-bold">ล้าง</button></div>` +
-`</div></div>` +
+`<div class="sm:col-span-6 flex items-center gap-1 min-w-0">` +
+`<input type="text" id="scadaCalibRefPinInput" readonly onclick="startFaultCalibWirePickMode()" aria-label="รหัสหมุดจุดเกิดเหตุจริงบนสายไฟ (คลิกเพื่อจิ้มเลือกบนสายในผัง SCADA)" placeholder="👆 คลิกเลือกจุดเกิดเหตุจริงบนสายไฟในผัง..." class="flex-1 min-w-0 px-2.5 py-1.5 rounded-lg bg-slate-800 hover:bg-slate-700/90 text-cyan-200 placeholder:text-slate-400 border border-slate-600 text-[11px] font-mono font-bold tabular-nums cursor-pointer truncate focus:outline-none focus:border-emerald-400">` +
+`<button type="button" id="btnScadaCalibPickWire" onclick="startFaultCalibWirePickMode()" aria-label="คลิกเลือกจุดเกิดเหตุจริงบนสายไฟในผัง SCADA" class="shrink-0 bg-cyan-700 hover:bg-cyan-600 text-white border border-cyan-400/50 py-1.5 px-2.5 rounded-lg text-[10.5px] font-extrabold whitespace-nowrap transition">🎯 จิ้มบนสาย</button>` +
+`</div>` +
+`<input type="number" step="10" min="50" inputmode="numeric" id="scadaCalibRealAmpInput" aria-label="กระแสฟอลต์ที่อ่านได้จริง (แอมป์)" placeholder="กระแสที่อ่านได้จริง (A)" class="sm:col-span-3 px-2.5 py-1.5 rounded-lg bg-slate-800 text-amber-300 border border-amber-400/50 text-[11px] font-extrabold tabular-nums">` +
+`<div class="sm:col-span-3 flex gap-1"><button type="button" onclick="saveFaultFeederCalibration()" class="flex-1 bg-emerald-600 hover:bg-emerald-500 text-white py-1.5 px-2 rounded-lg text-[10.5px] font-extrabold whitespace-nowrap">✅ บันทึกสเกล</button><button type="button" onclick="clearFaultFeederCalibration()" class="bg-slate-700 hover:bg-rose-700 text-slate-200 py-1.5 px-2.5 rounded-lg text-[10.5px] font-bold whitespace-nowrap">ล้าง</button></div>` +
+`</div>` +
+`<div id="scadaCalibPickedMetaText" class="fault-calib-write-only hidden text-[10px] text-cyan-200/90 tabular-nums"></div></div>` +
 `<div id="scadaFaultResultBox" class="hidden space-y-1"></div></div>`;
 tb.appendChild(pnl);
 return true;
@@ -4128,6 +4617,15 @@ getSelectedSourceUpstreamQuick,
 readPage2AmpCalcConfig,
 getSourceCalibRecord,
 saveSourceCalibRecord,
+projectPointOntoPolylineGround,
+generateCalibVirtualPinCode,
+resolveCalibVirtualWirePoint,
+startFaultCalibWirePickMode,
+stopFaultCalibWirePickMode,
+saveFaultFeederCalibration,
+clearFaultFeederCalibration,
+setSelectedCalibVirtualPointForTest:(pt)=>{selectedCalibVirtualPoint = pt;renderSelectedCalibVirtualPointUI();},
+getSelectedCalibVirtualPointForTest:()=> selectedCalibVirtualPoint,
 collectValidWiredPinIds,
 resolveWiredTwinSourcePin,
 extractFeederHintTokens,
@@ -4190,6 +4688,7 @@ onFaultAmpParamsChanged,onFaultKmManualInput,onFaultFilterPinsChanged,onFaultCon
 onFaultTargetPhaseChanged,onFaultPhaseTypeChanged,updateFaultNonLgWarningUI,
 addFaultExcludedNotPassPin,removeFaultExcludedNotPassPin,clearAllFaultExcludedPins,
 openFaultCalibrateModal,saveFaultFeederCalibration,clearFaultFeederCalibration,
+startFaultCalibWirePickMode,stopFaultCalibWirePickMode,
 syncMainFormFaultCurrentsToQuickBar,
 __peaGetFaultLocatorTarget:getFaultLocatorTargetForTie,
 __peaFaultLocatorTestHooks:_faultTestHooks
