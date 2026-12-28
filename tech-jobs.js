@@ -4737,7 +4737,7 @@ modal.innerHTML = `
 
                 <div class="p-3 bg-white border-t grid grid-cols-3 gap-2">
                     <button type="button" onclick="copyMaterialSummaryToClipboard()" class="bg-blue-600 hover:bg-blue-700 text-white font-extrabold py-2.5 px-2 rounded-xl shadow-sm text-xs transition text-center">📋 คัดลอกสรุป</button>
-                    <a id="matSumLineShareAnchor" href="https://line.me/R/share?text=" onclick="onMaterialSummaryLineShareClick()" target="_blank" rel="noopener noreferrer" class="bg-[#00B900] hover:bg-[#009900] text-white font-extrabold py-2.5 px-2 rounded-xl shadow-sm text-xs transition text-center flex items-center justify-center">💬 ส่งเข้า LINE</a>
+                    <a id="matSumLineShareAnchor" href="https://line.me/R/share?text=" onclick="return onMaterialSummaryLineShareClick(event)" target="_blank" rel="noopener noreferrer" class="bg-[#00B900] hover:bg-[#009900] text-white font-extrabold py-2.5 px-2 rounded-xl shadow-sm text-xs transition text-center flex items-center justify-center">💬 ส่งเข้า LINE</a>
                     <button type="button" onclick="exportMaterialSummaryFile()" class="bg-emerald-700 hover:bg-emerald-800 text-white font-extrabold py-2.5 px-2 rounded-xl shadow-sm text-xs transition text-center">📊 ส่งออก Excel</button>
                 </div>
             </div>`;
@@ -4858,14 +4858,17 @@ const payload = computeCurrentMaterialSummaryPayload();
 if(!payload)return;
 copyTextToClipboard(payload.summaryText,'📋 คัดลอกสรุปรายการพัสดุที่ใช้เรียบร้อยแล้ว!');
 }
-function onMaterialSummaryLineShareClick(){
-const lineAnchor = document.getElementById('matSumLineShareAnchor');
-if(lineAnchor?.dataset.truncated === '1'){
+function onMaterialSummaryLineShareClick(ev){
 const payload = computeCurrentMaterialSummaryPayload();
-if(payload?.summaryText){
+if(payload?.summaryText && typeof window.openPeaLineShareSmart === 'function' && window.openPeaLineShareSmart(payload.summaryText)){
+if(ev && typeof ev.preventDefault === 'function')ev.preventDefault();
+return false;
+}
+const lineAnchor = document.getElementById('matSumLineShareAnchor');
+if(lineAnchor?.dataset.truncated === '1' && payload?.summaryText){
 copyTextToClipboard(payload.summaryText,'📋 รายการยาวเกินลิงก์ LINE — คัดลอกสรุปฉบับเต็มไว้ในคลิปบอร์ดให้แล้ว!');
 }
-}
+return true;
 }
 async function exportMaterialSummaryFile(){
 const payload = computeCurrentMaterialSummaryPayload();

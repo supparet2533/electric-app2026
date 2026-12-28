@@ -4824,6 +4824,11 @@
   async function handleSendConsentToLine(formObj, photosArr) {
     const txt = buildLineDamageConsentText(formObj || state.form, photosArr || state.photos);
     await copyTextToClipboardSafe(txt);
+    if (typeof root.openPeaLineShareSmart === 'function' && root.openPeaLineShareSmart(txt)) {
+      const pcLineUrl = `https://line.me/R/share?text=${encodeURIComponent(String(txt || ''))}`;
+      notify('✅ คัดลอกข้อความแล้ว! สลับไปกด Ctrl+V วางในโปรแกรม LINE PC ได้เลยครับ');
+      return { text: txt, lineUrl: pcLineUrl };
+    }
     const url = triggerLineShareUrlSafe(txt);
     notify('💬 เปิดส่งข้อความเข้า LINE เรียบร้อย (คัดลอกข้อความสำรองไว้ในคลิปบอร์ดแล้ว)');
     return { text: txt, lineUrl: url };

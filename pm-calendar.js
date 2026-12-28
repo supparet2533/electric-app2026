@@ -10199,8 +10199,9 @@ if(!payload || !payload.combinedPngBlob)return;
 const ok = await writePngBlobToClipboardSafe(payload.combinedPngBlob);
 if(ok){
 payload.copiedImageDone = true;
+payload.copiedTextDone = false;
 renderPmLineShareModalContent();
-safeToast('🖼️ คัดลอกรูปภาพจริงเข้าคลิปบอร์ดแล้ว! สลับไปกด Ctrl+V ในห้อง LINE PC ได้เลยครับ');
+safeToast('🖼️ คัดลอกรูปภาพจริงเข้าคลิปบอร์ดแล้ว! กด Ctrl+V วางรูปใน LINE PC แล้วกลับมาคลิกปุ่ม 2 ส่งข้อความต่อได้เลยครับ');
 }else{
 downloadPendingPmSharePhotos(true);
 safeToast('💾 เบราว์เซอร์จำกัดคลิปบอร์ดรูปภาพ จึงดาวน์โหลดไฟล์รูปลงเครื่องให้แทนแล้วครับ');
@@ -10213,8 +10214,9 @@ if(!pngBlob)return;
 const ok = await writePngBlobToClipboardSafe(pngBlob);
 if(ok){
 payload.copiedImageDone = true;
+payload.copiedTextDone = false;
 renderPmLineShareModalContent();
-safeToast(`🖼️ คัดลอกรูปที่ ${idx + 1} แล้ว! กด Ctrl+V วางในช่องแชท LINE PC ได้เลยครับ`);
+safeToast(`🖼️ คัดลอกรูปที่ ${idx + 1} แล้ว! กด Ctrl+V วางรูปใน LINE PC แล้วคลิกปุ่ม 2 ส่งข้อความต่อได้เลยครับ`);
 }else{
 safeToast('⚠️ เบราว์เซอร์ไม่รองรับการคัดลอกรูปเข้าคลิปบอร์ด กรุณากดปุ่มบันทึกรูปลงเครื่องแทนครับ');
 }
@@ -10255,6 +10257,7 @@ async function openPcPmLineShareHelperModal(item,pIds,itemGrp,baseText,textWithL
 if(isSharingToLineBusy)return;
 isSharingToLineBusy = true;
 revokePendingShareObjectUrls();
+copyPmTextSafe(baseText || textWithLinks || '','✅ คัดลอกข้อความแผนงานไว้ในคลิปบอร์ดแล้ว! (กดปุ่ม 1 หากต้องการคัดลอกรูปภาพไปวางก่อน)');
 const fallbackThumbUrls = pIds.map(fid => getPmPhotoThumbUrl(fid,800));
 const payload ={
 mode:'pc_helper',
@@ -10267,7 +10270,7 @@ singlePngBlobs:[],
 baseText,
 textWithLinks,
 copiedImageDone:false,
-copiedTextDone:false
+copiedTextDone:true
 };
 pendingShareFilesPayload = payload;
 renderPmLineShareModalContent();
