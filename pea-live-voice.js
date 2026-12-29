@@ -7648,7 +7648,7 @@ filledFields.push('ดึงพิกัด GPS ปัจจุบัน');
 }
 if(isSubmit){
 const submittedStatus = String(document.getElementById('techStatusInput')?.value || '');
-await window.submitTechReport?.(false);
+await window.submitTechReport?.(commitAction === 'submit_line');
 await new Promise(r => setTimeout(r,180));
 const inspectModalStillOpen = isDomElementVisibleNow(document.getElementById('inspectModal'));
 if(inspectModalStillOpen){

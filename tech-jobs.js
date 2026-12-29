@@ -3819,10 +3819,42 @@ if(Math.abs((window.scrollY || 0)- prevScrollY)> 4)window.scrollTo(0,prevScrollY
 }catch(e){}
 }
 }
+const TECH_REPORT_MARKER = '--- 🛠️ ผลตรวจสอบหน้างาน ---';
+function buildTechInspectionReportOnlyText(item,jobType,rep){
+if(!item || !rep)return '';
+const urg = getJobUrgencyInfo(item,jobType);
+const hdr = jobType === 'outage'
+?`${urg.dot} งานที่ ${item.jobNo || '-'} กะ ${getEffectiveJobShift(item)} (${item.issueType || '-'})`
+:`${urg.dot} วงจร ${getCleanTechFaultCircuit(item)} สถานี${item.station || '-'} (${item.system || '-'})`;
+const gpsLine = rep.fieldGps && rep.fieldGps !== '-'?`\n📍 พิกัดหน้างาน : ${rep.fieldGps}`:'';
+const photoLines = formatTechPhotosTextLines(rep);
+return `${TECH_REPORT_MARKER}\n${hdr}\n🚦 สถานะ : ${rep.status || '-'}\n🔍 สาเหตุจริง : ${rep.realCause || '-'}\n🛠️ การแก้ไข : ${rep.actionTaken || '-'}\n⏰ เวลาเสร็จ : ${rep.finishTime || '-'}\n👷 ผู้ตรวจสอบ : ${rep.inspector || '-'}${gpsLine}${photoLines}`;
+}
+function extractTechInspectionReportOnlyText(item,jobType,rep = null){
+const rawFmt = String(item?.formattedText || '');
+const markerIdx = rawFmt.indexOf(TECH_REPORT_MARKER);
+if(markerIdx !== -1){
+const reportPart = rawFmt.slice(markerIdx).trim();
+return jobType === 'fault'?getCleanTechFaultFormattedText(reportPart,item):reportPart;
+}
+if(rep)return buildTechInspectionReportOnlyText(item,jobType,rep);
+return '';
+}
 function copyJobTextFromTech(key,jobType){
 const sk = jobType === 'fault'?'fault_reports_all':'elecReportsComplete_all';
 const item = readTechJsonCached(sk,[],true).find(i =>(jobType === 'fault'?i?.timestamp:i?.dateTimeSaved)=== key);
-if(item?.formattedText){
+if(!item)return;
+const closedReg = readClosedReg();
+const rep = getEffectiveJobReport(item,key,closedReg);
+const isDone = Boolean(rep && String(rep.status || '').includes('เสร็จสิ้น'));
+if(isDone){
+const reportOnly = extractTechInspectionReportOnlyText(item,jobType,rep);
+if(reportOnly){
+copyTextToClipboard(reportOnly,'📋 คัดลอกผลตรวจสอบหน้างานแล้ว!');
+return;
+}
+}
+if(item.formattedText){
 const textToCopy = jobType === 'fault'?getCleanTechFaultFormattedText(item.formattedText,item):item.formattedText;
 copyTextToClipboard(textToCopy,'📋 คัดลอกรายละเอียดใบงานแล้ว!');
 }
@@ -5749,15 +5781,11 @@ baseText += `\n\n📄***ใบแจ้งสับเปลี่ยนมิ�
 }
 }
 }
-const urg = getJobUrgencyInfo(item,jobType);
 if(jobType === 'fault')baseText = getCleanTechFaultFormattedText(baseText,item);
-const hdr = jobType === 'outage'
-?`${urg.dot} งานที่ ${item.jobNo || '-'} กะ ${getEffectiveJobShift(item)} (${item.issueType || '-'})`
-:`${urg.dot} วงจร ${getCleanTechFaultCircuit(item)} สถานี${item.station || '-'} (${item.system || '-'})`;
-const gpsLine = rep.fieldGps && rep.fieldGps !== '-'?`\n📍 พิกัดหน้างาน : ${rep.fieldGps}`:'';
-const photoLines = formatTechPhotosTextLines(rep);
-const fullText = `${baseText}\n\n--- 🛠️ ผลตรวจสอบหน้างาน ---\n${hdr}\n🚦 สถานะ : ${status}\n🔍 สาเหตุจริง : ${realCause}\n🛠️ การแก้ไข : ${actionTaken}\n⏰ เวลาเสร็จ : ${finishTime}\n👷 ผู้ตรวจสอบ : ${inspector}${gpsLine}${photoLines}`;
+const primaryReportOnlyText = buildTechInspectionReportOnlyText(item,jobType,rep);
+const fullText = `${baseText}\n\n${primaryReportOnlyText}`;
 item.formattedText = fullText;
+const shareReportBlocks =[primaryReportOnlyText];
 let batchClosedCount = 0;
 if(isDone){
 const checkedSibKeys = Array.from(document.querySelectorAll('#inspectBatchCloseClusterBox .batch-close-sibling-chk:checked'))
@@ -5784,12 +5812,9 @@ needsMainSync:true
 sibItem.techReport = sibRep;
 const rawSibBase =(sibItem.formattedText || '').split('\n\n--- 🛠️ ผลตรวจสอบหน้างาน ---')[0];
 const sibBase = jobType === 'fault'?getCleanTechFaultFormattedText(rawSibBase,sibItem):rawSibBase;
-const sibUrg = getJobUrgencyInfo(sibItem,jobType);
-const sibHdr = jobType === 'outage'
-?`${sibUrg.dot} งานที่ ${sibItem.jobNo || '-'} กะ ${getEffectiveJobShift(sibItem)} (${sibItem.issueType || '-'})`
-:`${sibUrg.dot} วงจร ${getCleanTechFaultCircuit(sibItem)} สถานี${sibItem.station || '-'} (${sibItem.system || '-'})`;
-const sibGpsLine = sibRep.fieldGps && sibRep.fieldGps !== '-'?`\n📍 พิกัดหน้างาน : ${sibRep.fieldGps}`:'';
-sibItem.formattedText = `${sibBase}\n\n--- 🛠️ ผลตรวจสอบหน้างาน ---\n${sibHdr}\n🚦 สถานะ : ${status}\n🔍 สาเหตุจริง : ${realCause}\n🛠️ การแก้ไข : ${actionTaken}\n⏰ เวลาเสร็จ : ${finishTime}\n👷 ผู้ตรวจสอบ : ${inspector}${sibGpsLine}${photoLines}`;
+const sibReportOnlyText = buildTechInspectionReportOnlyText(sibItem,jobType,sibRep);
+sibItem.formattedText = `${sibBase}\n\n${sibReportOnlyText}`;
+shareReportBlocks.push(sibReportOnlyText);
 const cleanClosedCopy ={...sibRep};
 delete cleanClosedCopy.needsMainSync;
 closedRegBatch[sibKey]= cleanClosedCopy;
@@ -5818,10 +5843,11 @@ const batchSuffix = batchClosedCount > 0?` (+ปิดงานกลุ่ม�
 const savedMsg = offlineQueuedCandidates.length > 0
 ?`✅ บันทึกผลตรวจแล้ว${batchSuffix} (พักรูปออฟไลน์ ${offlineQueuedCandidates.length} รูป)`
 :`✅ บันทึกผลตรวจสอบและคัดลอกข้อความสำเร็จ!${batchSuffix}`;
-copyTextToClipboard(fullText,savedMsg);
+const shareReportText = isDone?shareReportBlocks.join('\n\n'):primaryReportOnlyText;
+copyTextToClipboard(shareReportText,savedMsg);
 if(sendToLine){
-if(!(typeof window.openPeaLineShareSmart === 'function' && window.openPeaLineShareSmart(fullText))){
-window.open('https://line.me/R/share?text=' + encodeURIComponent(fullText),'_blank','noopener,noreferrer');
+if(!(typeof window.openPeaLineShareSmart === 'function' && window.openPeaLineShareSmart(shareReportText))){
+window.open('https://line.me/R/share?text=' + encodeURIComponent(shareReportText),'_blank','noopener,noreferrer');
 }
 }
 await pushAllJobsToCloud(true);
