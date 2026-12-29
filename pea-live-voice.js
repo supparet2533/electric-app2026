@@ -4,10 +4,32 @@ function shouldSuppressNestedVoiceDockInCurrentFrame(){
 const pathLower = String(window.location?.pathname || '').toLowerCase();
 if(/(?:outage-map|meter-form)\.html$/i.test(pathLower))return true;
 if(/tx-load-form(?:\.html)?$/i.test(pathLower)){
-if(window.self !== window.top)return true;
 try{
 if(new URLSearchParams(window.location?.search || '').get('pdfview')=== '1')return true;
 }catch(e){}
+if(window.self === window.top)return false;
+try{
+const fe = window.frameElement;
+if(fe){
+const fid = String(fe.id || '').trim().toLowerCase();
+if(fid === 'techtxloaddraweriframe')return false;
+if(fid === 'leftbrowseriframe' || fid === 'peavoicesubtooliframe' || fid === 'pealivepublicradariframe' || fe.hasAttribute('data-pea-subframe')){
+return true;
+}
+}
+}catch(e){
+return false;
+}
+try{
+const sp = new URLSearchParams(window.location?.search || '');
+if(sp.get('embed')=== 'tech')return false;
+const pDoc = window.parent && window.parent !== window.self?window.parent.document:null;
+if(pDoc &&(pDoc.getElementById('leftBrowserIframe')|| pDoc.getElementById('mainAppContent'))){
+return true;
+}
+}catch(e){
+return false;
+}
 return false;
 }
 if(window.self === window.top)return false;
@@ -15,7 +37,7 @@ try{
 const fe = window.frameElement;
 if(fe){
 const fid = String(fe.id || '').trim().toLowerCase();
-if(fid === 'leftbrowseriframe' || fid === 'peavoicesubtooliframe' || fid === 'pealivepublicradariframe' || fid === 'techtxloaddraweriframe' || fe.hasAttribute('data-pea-subframe')){
+if(fid === 'leftbrowseriframe' || fid === 'peavoicesubtooliframe' || fid === 'pealivepublicradariframe' || fe.hasAttribute('data-pea-subframe')){
 return true;
 }
 }
@@ -11167,7 +11189,7 @@ guardStyleEl.textContent = `
             body:has(#loginScreen:not(.hidden)) #peaLiveVoiceDock,
             body:has(#techLoginScreen:not(.hidden)) #peaLiveVoiceDock,
             body:has(#peaBootSplash:not(.splash-hide)) #peaLiveVoiceDock,
-            body:has(#peaWorkTrackingOverlay:not(.hidden), #peaOutageRadioOverlay:not(.hidden), #orRemoteLineSignOverlay:not(.hidden), #peaGasStudioModal:not(.hidden), #peaGasConfirmModal:not(.hidden), #peaDutyRosterModal:not(.hidden), #inspectModal:not(.hidden), #techMaterialSummaryModal:not(.hidden), #techMaterialCatalogModal:not(.hidden), #pmPlanFormModal:not(.hidden), #peaUniversalGpsPickerModal:not(.hidden), #peaPinMainlineFuseModal:not(.hidden), #peaSystemManageDrawer:not(.hidden), #pmFormMiniMapWrap.fixed) #peaLiveVoiceDock:not([data-pea-voice-session-active="1"]) {
+            body:has(#peaWorkTrackingOverlay:not(.hidden), #techTxLoadDrawerModal:not(.hidden), #peaOutageRadioOverlay:not(.hidden), #orRemoteLineSignOverlay:not(.hidden), #peaGasStudioModal:not(.hidden), #peaGasConfirmModal:not(.hidden), #peaDutyRosterModal:not(.hidden), #inspectModal:not(.hidden), #techMaterialSummaryModal:not(.hidden), #techMaterialCatalogModal:not(.hidden), #pmPlanFormModal:not(.hidden), #peaUniversalGpsPickerModal:not(.hidden), #peaPinMainlineFuseModal:not(.hidden), #peaSystemManageDrawer:not(.hidden), #pmFormMiniMapWrap.fixed) #peaLiveVoiceDock:not([data-pea-voice-session-active="1"]) {
                 display: none !important;
             }
             #peaVoiceChatCartoonBox {

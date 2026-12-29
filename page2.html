@@ -505,7 +505,7 @@
                 <button type="button" id="closeTxLoadDrawerTechBtn" onclick="closeTechTxLoadDrawer()" class="bg-rose-500 hover:bg-rose-600 text-white px-3 py-1 rounded-lg text-xs font-extrabold transition shadow-sm">✕ ปิดกลับหน้าช่าง</button>
             </div>
         </div>
-        <iframe id="techTxLoadDrawerIframe" title="แบบฟอร์มวัดโหลดหม้อแปลง" class="w-full flex-1 bg-slate-100 border-0" src="about:blank"></iframe>
+        <iframe id="techTxLoadDrawerIframe" title="แบบฟอร์มวัดโหลดหม้อแปลง" allow="microphone; camera; geolocation; clipboard-read; clipboard-write; display-capture" class="w-full flex-1 bg-slate-100 border-0" src="about:blank"></iframe>
     </div>
 
     <!-- 📦 โหลดไลบรารีแผนที่และ MQTT แบบไม่บล็อกการแสดงรายการใบงาน พร้อมโมดูลระบบครบตามลำดับ -->
@@ -536,6 +536,7 @@
                 if (!curSrc || curSrc === 'about:blank') {
                     frame.setAttribute('src', 'tx-load-form.html?embed=tech');
                 }
+                document.getElementById('peaVoiceExpandedCard')?.classList.add('hidden');
                 modal.classList.remove('hidden');
                 document.body.classList.add('overflow-hidden');
                 if (!txDrawerHistoryPushed && window.history && typeof window.history.pushState === 'function') {
@@ -548,6 +549,11 @@
             window.closeTechTxLoadDrawer = function(fromPopState) {
                 const modal = document.getElementById('techTxLoadDrawerModal');
                 if (!modal || modal.classList.contains('hidden')) return;
+                try {
+                    const frame = document.getElementById('techTxLoadDrawerIframe');
+                    frame?.contentWindow?.stopPeaLiveVoiceSession?.(true);
+                    frame?.contentWindow?.document?.getElementById('peaVoiceExpandedCard')?.classList.add('hidden');
+                } catch (e) {}
                 modal.classList.add('hidden');
                 document.body.classList.remove('overflow-hidden');
                 if (txDrawerHistoryPushed) {
