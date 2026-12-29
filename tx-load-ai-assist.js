@@ -29,14 +29,33 @@
   };
 
   const SPOKEN_NUM_MAP = {
+    ศูนย์: '0',
     หนึ่ง: '1',
+    เอ็ด: '1',
     สอง: '2',
+    ยี่: '2',
     สาม: '3',
     สี่: '4',
     ห้า: '5',
     หก: '6',
     เจ็ด: '7',
-    แปด: '8'
+    แปด: '8',
+    เก้า: '9'
+  };
+
+  const THAI_MONTH_MAP = {
+    มกราคม: '01', 'ม.ค.': '01', 'ม.ค': '01', มค: '01',
+    กุมภาพันธ์: '02', 'ก.พ.': '02', 'ก.พ': '02', กพ: '02',
+    มีนาคม: '03', 'มี.ค.': '03', 'มี.ค': '03', มีค: '03',
+    เมษายน: '04', 'เม.ย.': '04', 'เม.ย': '04', เมย: '04',
+    พฤษภาคม: '05', 'พ.ค.': '05', 'พ.ค': '05', พค: '05',
+    มิถุนายน: '06', 'มิ.ย.': '06', 'มิ.ย': '06', มิย: '06',
+    กรกฎาคม: '07', 'ก.ค.': '07', 'ก.ค': '07', กค: '07',
+    สิงหาคม: '08', 'ส.ค.': '08', 'ส.ค': '08', สค: '08',
+    กันยายน: '09', 'ก.ย.': '09', 'ก.ย': '09', กย: '09',
+    ตุลาคม: '10', 'ต.ค.': '10', 'ต.ค': '10', ตค: '10',
+    พฤศจิกายน: '11', 'พ.ย.': '11', 'พ.ย': '11', พย: '11',
+    ธันวาคม: '12', 'ธ.ค.': '12', 'ธ.ค': '12', ธค: '12'
   };
 
   function toArabicDigits(raw) {
@@ -48,11 +67,13 @@
   function normalizePeaNoPure(raw) {
     let s = toArabicDigits(raw)
       .replace(/[\u2010-\u2015\u2212]/g, '-')
+      .replace(/(\d)\s*ขีด\s*(\d)/g, '$1-$2')
       .trim()
       .replace(/\s+/g, ' ');
-    s = s.replace(/(\d{2})\s*-\s*(\d{5,7})/, '$1-$2');
-    const prefixed = s.match(/^(?:pea|รหัส|หม้อแปลง|tr)[:.\s#-]*(\d{2}-\d{5,7})$/i);
-    if (prefixed) return prefixed[1];
+    s = s.replace(/(\d{2})\s*-\s*(\d{4,7})/, '$1-$2');
+    s = s.replace(/^(\d{2})\s+(\d{5,7})$/, '$1-$2');
+    const prefixed = s.match(/^(?:pea|รหัส|หม้อแปลง|tr)[:.\s#-]*(\d{2})[\s-](\d{4,7})$/i);
+    if (prefixed) return prefixed[1] + '-' + prefixed[2];
     return s;
   }
 
@@ -63,19 +84,25 @@
     return Number(((k * 1000) / (Math.sqrt(3) * 400)).toFixed(1));
   }
 
-  function getTodayThaiDatePure() {
-    const bkk = new Date(Date.now() + 7 * 3600 * 1000);
+  function getOffsetThaiDatePure(offsetDays) {
+    const bkk = new Date(Date.now() + 7 * 3600 * 1000 + (Number(offsetDays) || 0) * 86400000);
     const dd = String(bkk.getUTCDate()).padStart(2, '0');
     const mm = String(bkk.getUTCMonth() + 1).padStart(2, '0');
     const yyyy = bkk.getUTCFullYear() + 543;
     return dd + '/' + mm + '/' + yyyy;
   }
 
+  function getTodayThaiDatePure() {
+    return getOffsetThaiDatePure(0);
+  }
+
   function normalizeThaiMeasureDate(raw) {
     const clean = toArabicDigits(raw).trim();
     if (!clean) return '';
     if (/^วันนี้$/i.test(clean)) return getTodayThaiDatePure();
-    const iso = clean.match(/^(\d{4})[\/\-](\d{1,2})[\/\-](\d{1,2})$/);
+    if (/^เมื่อวาน(?:นี้)?$/i.test(clean)) return getOffsetThaiDatePure(-1);
+    if (/^พรุ่งนี้$/i.test(clean)) return getOffsetThaiDatePure(1);
+    const iso = clean.match(/^(\d{4})[\/\-.](\d{1,2})[\/\-.](\d{1,2})$/);
     if (iso) {
       let yr = parseInt(iso[1], 10);
       if (yr > 1900 && yr < 2400) yr += 543;
@@ -83,7 +110,7 @@
       const dd = String(Math.min(31, Math.max(1, parseInt(iso[3], 10) || 1))).padStart(2, '0');
       return dd + '/' + mm + '/' + yr;
     }
-    const dmy = clean.match(/^(\d{1,2})[\/\-](\d{1,2})[\/\-](\d{2,4})$/);
+    const dmy = clean.match(/^(\d{1,2})[\/\-.](\d{1,2})[\/\-.](\d{2,4})$/);
     if (dmy) {
       const dd = String(Math.min(31, Math.max(1, parseInt(dmy[1], 10) || 1))).padStart(2, '0');
       const mm = String(Math.min(12, Math.max(1, parseInt(dmy[2], 10) || 1))).padStart(2, '0');
@@ -91,6 +118,19 @@
       if (yr < 100) yr += yr >= 45 ? 2500 : 2543;
       else if (yr > 1900 && yr < 2400) yr += 543;
       return dd + '/' + mm + '/' + yr;
+    }
+    const thMonth = clean.match(/^(\d{1,2})\s*([\u0E01-\u0E4E.]{2,18})\s*(\d{2,4})?$/);
+    if (thMonth) {
+      const monthKey = thMonth[2].trim();
+      const mm = THAI_MONTH_MAP[monthKey] || THAI_MONTH_MAP[monthKey.replace(/\.$/, '')];
+      if (mm) {
+        const dd = String(Math.min(31, Math.max(1, parseInt(thMonth[1], 10) || 1))).padStart(2, '0');
+        const bkkYr = new Date(Date.now() + 7 * 3600 * 1000).getUTCFullYear() + 543;
+        let yr = thMonth[3] ? parseInt(thMonth[3], 10) : bkkYr;
+        if (yr < 100) yr += yr >= 45 ? 2500 : 2543;
+        else if (yr > 1900 && yr < 2400) yr += 543;
+        return dd + '/' + mm + '/' + yr;
+      }
     }
     return clean;
   }
@@ -101,8 +141,98 @@
     return Math.min(MAX_TX_CIRCUITS, Math.max(MIN_TX_CIRCUITS, parsed));
   }
 
+  function convertSpokenDigitWordsSequence(seq) {
+    return String(seq || '').replace(/ศูนย์|หนึ่ง|สอง|สาม|สี่|ห้า|หก|เจ็ด|แปด|เก้า/g, function (w) {
+      return SPOKEN_NUM_MAP[w] !== undefined ? SPOKEN_NUM_MAP[w] : w;
+    });
+  }
+
+  function parseCompoundThaiCardinalChunk(rawChunk) {
+    const s = String(rawChunk || '').replace(/\s+/g, '');
+    if (!s || !/(?:พัน|ร้อย|สิบ)/.test(s)) return null;
+    let rest = s;
+    let total = 0;
+
+    const thMatch = rest.match(/^(หนึ่ง|สอง|สาม|สี่|ห้า|หก|เจ็ด|แปด|เก้า)?พัน/);
+    if (thMatch) {
+      total += (thMatch[1] ? parseInt(SPOKEN_NUM_MAP[thMatch[1]], 10) : 1) * 1000;
+      rest = rest.slice(thMatch[0].length);
+    }
+
+    const hunMatch = rest.match(/^(หนึ่ง|สอง|สาม|สี่|ห้า|หก|เจ็ด|แปด|เก้า)?ร้อย/);
+    if (hunMatch) {
+      total += (hunMatch[1] ? parseInt(SPOKEN_NUM_MAP[hunMatch[1]], 10) : 1) * 100;
+      rest = rest.slice(hunMatch[0].length);
+    }
+
+    const tenMatch = rest.match(/^(หนึ่ง|ยี่|สอง|สาม|สี่|ห้า|หก|เจ็ด|แปด|เก้า)?สิบ/);
+    if (tenMatch) {
+      total += (tenMatch[1] ? parseInt(SPOKEN_NUM_MAP[tenMatch[1]], 10) : 1) * 10;
+      rest = rest.slice(tenMatch[0].length);
+    }
+
+    if (rest) {
+      if (SPOKEN_NUM_MAP[rest] !== undefined && rest !== 'ยี่') {
+        total += parseInt(SPOKEN_NUM_MAP[rest], 10);
+      } else {
+        return null;
+      }
+    }
+    return total > 0 ? String(total) : null;
+  }
+
+  function convertThaiCardinalWordsToDigits(input) {
+    let out = String(input || '');
+
+    // เลขจำนวนเต็มภาษาไทยระดับสิบ/ร้อย/พัน เช่น "ร้อยหกสิบ" -> "160", "ยี่สิบห้า" -> "25", "สองร้อยห้าสิบ" -> "250"
+    // ใช้รูปแบบติดกันตามมาตรฐานคำอ่านภาษาไทยเพื่อไม่ให้ดูดตัวเลขตัวถัดไปข้ามช่องว่าง (เช่น "ห้าสิบ สี่สิบแปด" = 50 และ 48)
+    // และป้องกันการแปลงยศหรือชื่อเฉพาะ เช่น สิบเอก/สิบโท/สิบตรี/ร้อยเอก/ร้อยเอ็ด/พันเอก
+    const compoundRe =
+      /(?:(?:หนึ่ง|สอง|สาม|สี่|ห้า|หก|เจ็ด|แปด|เก้า)?พัน(?!(?:เอก|โท|ตรี|ตำรวจ)))?(?:(?:หนึ่ง|สอง|สาม|สี่|ห้า|หก|เจ็ด|แปด|เก้า)ร้อย(?!(?:เอก|โท|ตรี|ตำรวจ))|ร้อย(?!(?:เอ็ด|เอก|โท|ตรี|ตำรวจ)))?(?:(?:หนึ่ง|ยี่|สอง|สาม|สี่|ห้า|หก|เจ็ด|แปด|เก้า)?สิบ(?!(?:เอก|โท|ตรี|ตำรวจ)))?(?:(?!\s)(?:หนึ่ง|เอ็ด|สอง|สาม|สี่|ห้า|หก|เจ็ด|แปด|เก้า)(?!(?:สิบ|ร้อย|พัน)))?/g;
+
+    out = out.replace(compoundRe, function (matched, offset, fullStr) {
+      if (!matched || !/(?:พัน|ร้อย|สิบ)/.test(matched)) return matched;
+      const before = fullStr.slice(Math.max(0, offset - 6), offset);
+      if (/(?:จ่า|นาย|ยศ)$/.test(before)) return matched;
+      const parsed = parseCompoundThaiCardinalChunk(matched);
+      if (parsed === null) return matched;
+      const needLeadSp = offset > 0 && !/[\s(/-]/.test(fullStr[offset - 1]);
+      const afterIdx = offset + matched.length;
+      const needTrailSp = afterIdx < fullStr.length && !/[\s),./-]/.test(fullStr[afterIdx]);
+      return (needLeadSp ? ' ' : '') + parsed + (needTrailSp ? ' ' : '');
+    });
+
+    // ทศนิยมคำพูด เช่น "แปด จุด ห้า" -> "8.5"
+    out = out.replace(
+      /(ศูนย์|หนึ่ง|สอง|สาม|สี่|ห้า|หก|เจ็ด|แปด|เก้า)\s*จุด\s*(ศูนย์|หนึ่ง|สอง|สาม|สี่|ห้า|หก|เจ็ด|แปด|เก้า)/g,
+      function (_m, a, b) {
+        return SPOKEN_NUM_MAP[a] + '.' + SPOKEN_NUM_MAP[b];
+      }
+    );
+
+    // กรณีตัวเลขหลัง "จุด" เมื่อข้างหน้าแปลงเป็นตัวเลขแล้ว เช่น "12 จุด ห้า" -> "12.5"
+    out = out.replace(
+      /(\d)\s*จุด\s*(ศูนย์|หนึ่ง|สอง|สาม|สี่|ห้า|หก|เจ็ด|แปด|เก้า)/g,
+      function (_m, d, fracWord) {
+        return d + '.' + SPOKEN_NUM_MAP[fracWord];
+      }
+    );
+
+    // เลขหลักเดียวหน้าหน่วยไฟฟ้า เช่น "ไฟทาง แปด แอมป์" -> "ไฟทาง 8 แอมป์"
+    out = out.replace(
+      /(^|\s)(ศูนย์|หนึ่ง|สอง|สาม|สี่|ห้า|หก|เจ็ด|แปด|เก้า)(?=\s*(?:แอมป์|โวลต์|เควีเอ|k\s*v\s*a\b)(?:\s|$|[),./-]))/gi,
+      function (_m, sp, word) {
+        return sp + SPOKEN_NUM_MAP[word];
+      }
+    );
+
+    return out;
+  }
+
   function preprocessSpokenThaiElectricalText(rawText) {
     let txt = toArabicDigits(rawText || '')
+      .replace(/[\u200B-\u200D\uFEFF]/g, '')
+      .replace(/[📄📅🏢⚡🔌🎯📍💡📝👤🔍🎙️✨]/g, ' ')
       .replace(/[\u2010-\u2015\u2212]/g, '-')
       .replace(/[＝]/g, '=');
 
@@ -110,6 +240,42 @@
       /(วงจร(?:ที่)?\s*|เพิ่ม(?:อีก|เป็น)?\s*|ลด(?:ลง)?\s*|เปิดวงจร(?:ที่)?\s*|ใช้\s*|มี\s*)(หนึ่ง|สอง|สาม|สี่|ห้า|หก|เจ็ด|แปด)(\s*วงจร)?/g,
       function (_m, p1, word, p3) {
         return p1 + (SPOKEN_NUM_MAP[word] || word) + (p3 || '');
+      }
+    );
+
+    // แปลงการขานเลขเรียงหลัก เช่น "คำร้อง หนึ่ง หก ศูนย์", "PEA หก ศูนย์ ขีด ศูนย์ สาม ห้า สาม สาม หนึ่ง"
+    txt = txt.replace(
+      /((?:คำร้อง|เลขที่|หมายเลข|รหัส|PEA|หม้อแปลง)[^0-9,\n]{0,18}?)((?:(?:ศูนย์|หนึ่ง|สอง|สาม|สี่|ห้า|หก|เจ็ด|แปด|เก้า)(?!\s*(?:สิบ|ร้อย|พัน))(?:\s*(?:ขีด|ทับ|-|\/)?\s*)){2,10})/gi,
+      function (_m, prefix, spokenSeq) {
+        const converted = convertSpokenDigitWordsSequence(spokenSeq)
+          .replace(/\s*ขีด\s*/g, '-')
+          .replace(/\s*ทับ\s*/g, '/')
+          .replace(/\s+/g, '');
+        return prefix + converted + ' ';
+      }
+    );
+
+    // แปลงคำพูดตัวเลขหลักสิบ/ร้อย/พัน เช่น "คำร้อง ร้อยหกสิบ", "ขนาด สองร้อยห้าสิบ เควีเอ", "กระแส สี่สิบห้า ห้าสิบ สี่สิบแปด"
+    txt = convertThaiCardinalWordsToDigits(txt);
+
+    txt = txt
+      .replace(/(\d)\s*จุด\s*(\d)/g, '$1.$2')
+      .replace(/(\d)\s*ขีด\s*(\d)/g, '$1-$2')
+      .replace(/(\d)\s*ทับ\s*(\d)/g, '$1/$2');
+
+    // รวมตัวเลขที่ถูกถอดเสียงแยกหลักหลัง "คำร้อง" เช่น "เลขที่คำร้อง 1 6 0" หรือ "คำร้อง 1 6 5 / 2 5 6 9"
+    txt = txt.replace(
+      /((?:เลขที่คำร้อง|เลขคำร้อง|ใบคำร้อง|เอกสารคำร้อง|คำร้อง)(?:\s*(?:เลขที่|หมายเลข|เบอร์|ที่|คือ|เป็น|แก้เป็น|เปลี่ยนเป็น|=|:|#))*)\s+((?:\d\s+){1,6}\d(?:\s*\/\s*(?:\d\s*){2,4})?)(?=\s|$)/gi,
+      function (_m, p1, digitsPart) {
+        return p1 + ' ' + digitsPart.replace(/\s+/g, '');
+      }
+    );
+
+    // รวมตัวเลขรหัส PEA ที่ถูกถอดเสียงแยกหลัก เช่น "PEA 6 0 - 0 3 5 3 3 1"
+    txt = txt.replace(
+      /((?:รหัส\s*PEA|หมายเลข\s*PEA|รหัสหม้อแปลง|\bPEA)\s*(?:คือ|เป็น|แก้เป็น|เปลี่ยนเป็น|=|:|#)?\s*)(\d)\s*(\d)\s*-\s*((?:\d\s*){4,7})(?=\s|$)/gi,
+      function (_m, p1, d1, d2, rest) {
+        return p1 + d1 + d2 + '-' + rest.replace(/\s+/g, '');
       }
     );
 
@@ -228,36 +394,43 @@
     }
 
     // 2. ข้อมูลหัวใบวัดโหลด (คำร้อง, วันที่, สาขา, รหัส PEA, ขนาด kVA, ระบบเฟส, พิกัด F/L, สถานที่)
-    if (/(?:ล้าง|ลบ)(?:เลขที่)?คำร้อง/i.test(txt)) {
+    if (/(?:ล้าง|ลบ|เคลียร์)(?:ช่อง)?(?:เลขที่คำร้อง|เลขคำร้อง|ใบคำร้อง|เอกสารคำร้อง|คำร้อง)/i.test(txt)) {
       patch.reqNo = null;
     } else {
       const reqMatch = txt.match(
-        /(?:เลขที่คำร้อง|เลขคำร้อง|คำร้อง(?:เลขที่|ที่)?)\s*(?:ไม่ตรง\s*)?(?:แก้เป็น|เปลี่ยนเป็น|เป็น|คือ|=|:|#)\s*([A-Za-z0-9/_-]{1,24})/i
-      ) || txt.match(/(?:เลขที่คำร้อง|เลขคำร้อง|คำร้อง(?:เลขที่|ที่)?)\s+#?([0-9][A-Za-z0-9/_-]{0,23})/i);
+        /(?:แก้(?:ไข)?|เปลี่ยน|ปรับ|ใส่|กรอก|ระบุ|ตั้ง)?\s*(?:เลขที่คำร้อง|เลขคำร้อง|ใบคำร้อง|เอกสารคำร้อง|คำร้อง)\s*(?:เลขที่|หมายเลข|เบอร์|ที่)?\s*(?:ไม่ตรง\s*)?(?:นะครับ|นะคะ|ครับ|ค่ะ|นะ|ให้หน่อย|ด้วย|ให้เป็น|แก้เป็น|เปลี่ยนเป็น|ปรับเป็น|เป็น|คือ|เท่ากับ|=|:|#|\s)*#?(?!PEA\b|รหัส|วันที่|ขนาด|วงจร)((?:[0-9A-Za-zก-ฮ][0-9A-Za-zก-ฮ._/-]{0,11})?\d[0-9A-Za-z/_.-]{0,20})/i
+      );
       if (reqMatch) {
-        patch.reqNo = reqMatch[1].trim();
+        patch.reqNo = reqMatch[1].trim().replace(/[.,;]+$/, '');
       }
     }
 
     const dateMatch = txt.match(
-      /(?:วันที่วัดโหลด|วันที่ตรวจวัด|แก้วันที่(?:วัดโหลด)?|เปลี่ยนวันที่(?:วัดโหลด)?|วันที่วัด|วันที่)\s*(?:ไม่ตรง\s*)?(?:แก้เป็น|เปลี่ยนเป็น|เป็น|คือ|=|:)?\s*(\d{1,2}[\/\-]\d{1,2}[\/\-]\d{2,4}|\d{4}-\d{1,2}-\d{1,2}|วันนี้)/i
+      /(?:วันที่วัดโหลด|วันที่ตรวจวัด|แก้วันที่(?:วัดโหลด)?|เปลี่ยนวันที่(?:วัดโหลด)?|วันที่วัด|วันที่)\s*(?:ไม่ตรง\s*)?(?:นะครับ|นะคะ|ครับ|ค่ะ|แก้เป็น|เปลี่ยนเป็น|เป็น|คือ|=|:)?\s*(\d{1,2}[\/\-.]\d{1,2}[\/\-.]\d{2,4}|\d{4}-\d{1,2}-\d{1,2}|\d{1,2}\s*(?:มกราคม|กุมภาพันธ์|มีนาคม|เมษายน|พฤษภาคม|มิถุนายน|กรกฎาคม|สิงหาคม|กันยายน|ตุลาคม|พฤศจิกายน|ธันวาคม|ม\.ค\.?|ก\.พ\.?|มี\.ค\.?|เม\.ย\.?|พ\.ค\.?|มิ\.ย\.?|ก\.ค\.?|ส\.ค\.?|ก\.ย\.?|ต\.ค\.?|พ\.ย\.?|ธ\.ค\.?)(?:\s*\d{2,4})?|วันนี้|เมื่อวาน(?:นี้)?|พรุ่งนี้)/i
     );
     if (dateMatch) {
       patch.measureDate = normalizeThaiMeasureDate(dateMatch[1]);
     }
 
-    const officeMatch = txt.match(
-      /(?:การไฟฟ้าสาขา|ชื่อการไฟฟ้า|ออกหัวรายงาน|หัวรายงานสาขา)\s*(?:ไม่ตรง\s*)?(?:แก้เป็น|เปลี่ยนเป็น|เป็น|คือ|=|:)?\s*((?:กฟ[ก-ฮ]{1,3}\.?|การไฟฟ้า)[^\s,;]{2,40})/i
-    );
-    if (officeMatch) {
-      patch.officeName = officeMatch[1].trim();
+    if (/(?:ล้าง|ลบ|เคลียร์)(?:ช่อง)?(?:การไฟฟ้าสาขา|ชื่อการไฟฟ้า|ออกหัวรายงาน|หัวรายงานสาขา)/i.test(txt)) {
+      patch.officeName = null;
+    } else {
+      const officeMatch = txt.match(
+        /(?:การไฟฟ้าสาขา(?:\s*\(ออกหัวรายงาน\))?|ชื่อการไฟฟ้า|ออกหัวรายงาน|หัวรายงานสาขา)\s*(?:ไม่ตรง\s*)?(?:แก้เป็น|เปลี่ยนเป็น|เป็น|คือ|=|:)?\s*((?:กฟ[ก-ฮ]{1,3}\.?|การไฟฟ้า)?\s*[ก-ฮะ-์A-Za-z0-9.]{2,40})/i
+      );
+      if (officeMatch && officeMatch[1]) {
+        const cleanOffice = officeMatch[1]
+          .replace(/\s+(?:รหัส|PEA|หม้อแปลง|ขนาด|คำร้อง|เลขที่คำร้อง|วันที่|สถานที่|วงจร).*$/i, '')
+          .trim();
+        if (cleanOffice) patch.officeName = cleanOffice;
+      }
     }
 
-    if (/(?:ล้าง|ลบ)รหัส\s*(?:PEA|หม้อแปลง)/i.test(txt)) {
+    if (/(?:ล้าง|ลบ|เคลียร์)รหัส\s*(?:PEA|หม้อแปลง)/i.test(txt)) {
       patch.peaNo = null;
     } else {
       const peaExplicit = txt.match(
-        /(?:รหัส\s*PEA(?:\s*หม้อแปลง)?|หมายเลข\s*PEA|หม้อแปลง\s*(?:รหัส\s*)?PEA|รหัสหม้อแปลง|แก้\s*PEA|เปลี่ยน\s*PEA|\bPEA)\s*(?:ไม่ตรง\s*)?(?:แก้เป็น|เปลี่ยนเป็น|เป็น|คือ|=|:|#)?\s*(\d{2}\s*-\s*\d{5,7}|\d{2}-\d{4,7}|TR-\d{3,8})/i
+        /(?:รหัส\s*PEA(?:\s*หม้อแปลง)?|หมายเลข\s*PEA|หม้อแปลง\s*(?:รหัส\s*)?PEA|รหัสหม้อแปลง|แก้\s*PEA|เปลี่ยน\s*PEA|\bPEA)\s*(?:ไม่ตรง\s*)?(?:นะครับ|นะคะ|ครับ|ค่ะ|แก้เป็น|เปลี่ยนเป็น|เป็น|คือ|=|:|#)?\s*(\d{2}\s*-\s*\d{4,7}|\d{2}\s+\d{5,7}|TR-\d{3,8})/i
       );
       const peaStandalone = !peaExplicit ? txt.match(/\b(\d{2}-\d{5,7})\b/) : null;
       if (peaExplicit) {
@@ -280,7 +453,7 @@
     const kvaExplicit =
       txt.match(
         /(?:ขนาดหม้อแปลง|หม้อแปลงขนาด|เปลี่ยนขนาด(?:หม้อแปลง)?|แก้ขนาด(?:หม้อแปลง)?|ขนาด)\s*(?:ไม่ตรง\s*)?(?:แก้เป็น|เปลี่ยนเป็น|เป็น|คือ|=|:)?\s*(\d{2,4}(?:,\d{3})?)\s*(?:k\s*v\s*a|เควีเอ)?/i
-      ) || txt.match(/\b(\d{2,4}(?:,\d{3})?)\s*(?:k\s*v\s*a|เควีเอ)\b/i);
+      ) || txt.match(/\b(\d{2,4}(?:,\d{3})?)\s*(?:k\s*v\s*a\b|เควีเอ(?=\s|$|[),./-]))/i);
 
     if (kvaExplicit) {
       const kVal = parseInt(String(kvaExplicit[1]).replace(/,/g, ''), 10);
@@ -352,10 +525,12 @@
     }
 
     // แรงดันต้นทาง 3 เฟสระบุตามหลังวงจร เช่น "วงจร 1 ... แรงดันต้นทาง 238 237 239" หรือ "แรงดันต้นทางวงจร 2 237 236 238"
+    const matchedVoltSpans = [];
     const voltAfterCktRe =
       /วงจร(?:ที่)?\s*([1-8])(?:(?!วงจร(?:ที่)?\s*[1-8]|แรงดัน(?:ต้น)?ปลายสาย).){0,55}?(?:แรงดันต้นทาง|แรงดันต้นสาย|โวลต์ต้นทาง|แรงดัน(?!ปลายสาย))\s*(?:เป็น|คือ|แก้เป็น|เปลี่ยนเป็น|=|:)?\s*(\d{2,3}(?:\.\d+)?)\s*(?:[,/]|(?:\s+(?:และ\s*)?))\s*(\d{2,3}(?:\.\d+)?)(?:\s*(?:[,/]|(?:\s+(?:และ\s*)?))\s*(\d{2,3}(?:\.\d+)?))?(?:\s*(?:V|โวลต์))?/gi;
     let vacMatch;
     while ((vacMatch = voltAfterCktRe.exec(txt)) !== null) {
+      matchedVoltSpans.push([vacMatch.index, vacMatch.index + vacMatch[0].length]);
       const cNum = parseInt(vacMatch[1], 10);
       const slot = ensureCircuitPatchSlot(patch, cNum);
       slot.vA = parseNonNegNumber(vacMatch[2]);
@@ -367,6 +542,7 @@
       /(?:วัด)?(?:แรงดันต้นทาง|แรงดันต้นสาย)\s*วงจร(?:ที่)?\s*([1-8])\s*(?:เป็น|คือ|แก้เป็น|เปลี่ยนเป็น|=|:)?\s*(\d{2,3}(?:\.\d+)?)\s*(?:[,/]|(?:\s+(?:และ\s*)?))\s*(\d{2,3}(?:\.\d+)?)(?:\s*(?:[,/]|(?:\s+(?:และ\s*)?))\s*(\d{2,3}(?:\.\d+)?))?(?:\s*(?:V|โวลต์))?/gi;
     let vbcMatch;
     while ((vbcMatch = voltBeforeCktRe.exec(txt)) !== null) {
+      matchedVoltSpans.push([vbcMatch.index, vbcMatch.index + vbcMatch[0].length]);
       const cNum = parseInt(vbcMatch[1], 10);
       const slot = ensureCircuitPatchSlot(patch, cNum);
       slot.vA = parseNonNegNumber(vbcMatch[2]);
@@ -374,19 +550,24 @@
       if (effSysType === '3P' && vbcMatch[4] !== undefined) slot.vC = parseNonNegNumber(vbcMatch[4]);
     }
 
-    // แรงดันต้นทางไม่ระบุเลขวงจร -> ใส่วงจรที่ 1
-    const voltDefaultC1Match = txt.match(
-      /(?:วัด)?(?:แรงดันต้นทาง|แรงดันต้นสาย)(?!\s*วงจร)\s*(?:เป็น|คือ|แก้เป็น|เปลี่ยนเป็น|=|:)?\s*(\d{2,3}(?:\.\d+)?)\s*(?:[,/]|\s+)\s*(\d{2,3}(?:\.\d+)?)(?:\s*(?:[,/]|\s+)\s*(\d{2,3}(?:\.\d+)?))?(?:\s*(?:V|โวลต์))?/i
-    );
-    if (voltDefaultC1Match) {
+    // แรงดันต้นทางไม่ระบุเลขวงจร (และไม่อยู่ในช่วงข้อความของวงจร 2-8 ที่จับไปแล้ว) -> ใส่วงจรที่ 1
+    const voltDefaultC1Re =
+      /(?:วัด)?(?:แรงดันต้นทาง|แรงดันต้นสาย)(?!\s*วงจร)\s*(?:เป็น|คือ|แก้เป็น|เปลี่ยนเป็น|=|:)?\s*(\d{2,3}(?:\.\d+)?)\s*(?:[,/]|\s+)\s*(\d{2,3}(?:\.\d+)?)(?:\s*(?:[,/]|\s+)\s*(\d{2,3}(?:\.\d+)?))?(?:\s*(?:V|โวลต์))?/gi;
+    let vdcMatch;
+    while ((vdcMatch = voltDefaultC1Re.exec(txt)) !== null) {
+      const mStart = vdcMatch.index;
+      const mEnd = mStart + vdcMatch[0].length;
+      const overlapsExplicitCkt = matchedVoltSpans.some(([s, e]) => mStart < e && mEnd > s);
+      if (overlapsExplicitCkt) continue;
       const slot = ensureCircuitPatchSlot(patch, 1);
-      if (slot.vA === undefined) slot.vA = parseNonNegNumber(voltDefaultC1Match[1]);
-      if (effSysType !== '1P2W' && voltDefaultC1Match[2] !== undefined && slot.vB === undefined) {
-        slot.vB = parseNonNegNumber(voltDefaultC1Match[2]);
+      if (slot.vA === undefined) slot.vA = parseNonNegNumber(vdcMatch[1]);
+      if (effSysType !== '1P2W' && vdcMatch[2] !== undefined && slot.vB === undefined) {
+        slot.vB = parseNonNegNumber(vdcMatch[2]);
       }
-      if (effSysType === '3P' && voltDefaultC1Match[3] !== undefined && slot.vC === undefined) {
-        slot.vC = parseNonNegNumber(voltDefaultC1Match[3]);
+      if (effSysType === '3P' && vdcMatch[3] !== undefined && slot.vC === undefined) {
+        slot.vC = parseNonNegNumber(vdcMatch[3]);
       }
+      break;
     }
 
     // กรณีหม้อแปลง 1 เฟส 2 สาย พูดค่าเดียว เช่น "วงจร 1 กระแส 48"
@@ -499,9 +680,17 @@
       const stComboMatch = txt.match(
         /ไฟ(?:ทาง|สาธารณะ)(?:พ่วง(?:วงจร|เข้า)?)?\s*(?:แก้เป็น|เปลี่ยนเป็น|เป็น)?\s*เฟส\s*([ABC])\s*(?:กระแส(?:ไฟทาง)?\s*)?(?:เป็น|แก้เป็น|=|:)?\s*(\d+(?:\.\d+)?)\s*(?:A|แอมป์)?/i
       );
+      const stComboAmpFirstMatch = !stComboMatch
+        ? txt.match(
+            /ไฟ(?:ทาง|สาธารณะ)(?:พ่วง(?:วงจร|เข้า)?)?\s*(?:กระแส\s*)?(?:เป็น|แก้เป็น|=|:)?\s*(\d+(?:\.\d+)?)\s*(?:A|แอมป์)?\s*(?:พ่วง(?:เข้า)?)?\s*เฟส\s*([ABC])/i
+          )
+        : null;
       if (stComboMatch) {
         patch.streetPhase = stComboMatch[1].toUpperCase();
         patch.streetAmp = parseNonNegNumber(stComboMatch[2]) ?? 0;
+      } else if (stComboAmpFirstMatch) {
+        patch.streetPhase = stComboAmpFirstMatch[2].toUpperCase();
+        patch.streetAmp = parseNonNegNumber(stComboAmpFirstMatch[1]) ?? 0;
       } else {
         const stPhaseOnly = txt.match(
           /ไฟ(?:ทาง|สาธารณะ)(?:พ่วง(?:วงจร|เข้า)?)?(?:\s*ไม่ตรง)?\s*(?:แก้เป็น|เปลี่ยนเป็น|ย้ายไป|พ่วงเข้า|เป็น|เฟส)?\s*เฟส\s*([ABC])/i
@@ -510,7 +699,7 @@
           patch.streetPhase = stPhaseOnly[1].toUpperCase();
         }
         const stAmpOnly = txt.match(
-          /(?:แก้|เปลี่ยน|ปรับ)?\s*กระแสไฟ(?:ทาง|สาธารณะ)\s*(?:ไม่ตรง\s*)?(?:แก้เป็น|เปลี่ยนเป็น|ปรับเป็น|เป็น|คือ|=|:)?\s*(\d+(?:\.\d+)?)\s*(?:A|แอมป์)?/i
+          /(?:แก้(?:ไข)?|เปลี่ยน|ปรับ)?\s*(?:กระแส\s*)?ไฟ(?:ทาง|สาธารณะ)(?:พ่วง(?:วงจร|เข้า)?)?\s*(?:ไม่ตรง\s*)?(?:กระแส\s*)?(?:แก้เป็น|เปลี่ยนเป็น|ปรับเป็น|เป็น|คือ|=|:)?\s*(\d+(?:\.\d+)?)\s*(?:A|แอมป์)?/i
         );
         if (stAmpOnly) {
           patch.streetAmp = parseNonNegNumber(stAmpOnly[1]) ?? 0;
@@ -523,14 +712,14 @@
 
     // 8. ผลติดตั้งมิเตอร์ (Override A / B / C)
     const ovAllMatch = txt.match(
-      /(?:ผลติดตั้ง|ผลการติดตั้ง|สรุปติดมิเตอร์|อนุมัติติดมิเตอร์)\s*(?:ทุกเฟส|ทั้งหมด)\s*(?:ให้เป็น|แก้เป็น|เปลี่ยนเป็น|เป็น|=|:)?\s*(อัตโนมัติ|auto|ไม่ได้|งดติดตั้ง|ได้|อนุมัติ)/i
+      /(?:ผลติดตั้ง|ผลการติดตั้ง|สรุปติดมิเตอร์|อนุมัติติดมิเตอร์)\s*(?:ทุกเฟส|ทั้งหมด)\s*(?:ให้เป็น|แก้เป็น|เปลี่ยนเป็น|เป็น|=|:)?\s*(อัตโนมัติ|auto|ไม่ได้|งดติดตั้ง|ไม่ผ่าน|ได้|อนุมัติ|ผ่าน)/i
     );
     if (ovAllMatch) {
       const ovVal = normalizeOverrideValue(ovAllMatch[1]);
       if (ovVal) patch.overrides = { A: ovVal, B: ovVal, C: ovVal };
     }
     const ovSingleRe =
-      /(?:ผลติดตั้ง|ผลการติดตั้ง|ติดมิเตอร์|อนุมัติติดมิเตอร์)\s*เฟส\s*([ABC])\s*(?:ไม่ตรง\s*)?(?:ให้เป็น|แก้เป็น|เปลี่ยนเป็น|เป็น|=|:)?\s*(อัตโนมัติ|auto|ไม่ได้|งดติดตั้ง|ได้|อนุมัติ)/gi;
+      /(?:ผลติดตั้ง|ผลการติดตั้ง|ติดมิเตอร์|อนุมัติติดมิเตอร์)\s*เฟส\s*([ABC])\s*(?:ไม่ตรง\s*)?(?:ให้เป็น|แก้เป็น|เปลี่ยนเป็น|เป็น|=|:)?\s*(อัตโนมัติ|auto|ไม่ได้|งดติดตั้ง|ไม่ผ่าน|ได้|อนุมัติ|ผ่าน)/gi;
     let ovsMatch;
     while ((ovsMatch = ovSingleRe.exec(txt)) !== null) {
       const ph = ovsMatch[1].toUpperCase();
@@ -546,18 +735,18 @@
       patch.remark = null;
     } else {
       const remTxtMatch = txt.match(
-        /(?:แก้หมายเหตุ|เปลี่ยนหมายเหตุ|เพิ่มหมายเหตุ|หมายเหตุ)(?:\s+ไม่ตรง)?(?:\s*(?:แก้เป็น|เปลี่ยนเป็น|ว่า|เป็น|คือ|=|:)\s*|\s+)(.+?)(?=\s+(?:ผู้ดำเนินการวัดโหลด|ผู้วัดโหลด|ผู้ตรวจวัด|ช่างผู้วัด|ลงชื่อ|$)|$)/i
+        /(?:แก้หมายเหตุ|เปลี่ยนหมายเหตุ|เพิ่มหมายเหตุ|หมายเหตุ)(?:\s+ไม่ตรง)?(?:\s*(?:แก้เป็น|เปลี่ยนเป็น|ว่า|เป็น|คือ|=|:)\s*|\s+)(.+?)(?=\s+(?:ผู้ดำเนินการวัดโหลด|ผู้ดำเนินการ|ผู้วัดโหลด|ผู้ตรวจวัด|ผู้ตรวจสอบ|ผู้บันทึก|ช่างผู้วัด|ลงชื่อ|$)|$)/i
       );
       if (remTxtMatch && remTxtMatch[1]) {
         patch.remark = remTxtMatch[1].trim().replace(/[,;]+$/, '').trim();
       }
     }
 
-    if (/(?:ล้าง|ลบ)(?:ชื่อ)?(?:ผู้ดำเนินการวัดโหลด|ผู้วัดโหลด|ผู้ตรวจวัด)/i.test(txt)) {
+    if (/(?:ล้าง|ลบ|เคลียร์)(?:ชื่อ)?(?:ผู้ดำเนินการวัดโหลด|ผู้ดำเนินการ|ผู้วัดโหลด|ผู้ตรวจวัด|ผู้ตรวจสอบ|ผู้บันทึก)/i.test(txt)) {
       patch.inspector = null;
     } else {
       const inspMatch = txt.match(
-        /(?:ผู้ดำเนินการวัดโหลด|ผู้วัดโหลด|ผู้ตรวจวัด(?:โหลด)?|ช่างผู้วัด(?:โหลด)?|แก้ชื่อผู้วัดโหลด|เปลี่ยนผู้วัดโหลด|ลงชื่อผู้วัดโหลด)\s*(?:ไม่ตรง\s*)?(?:แก้เป็น|เปลี่ยนเป็น|ชื่อ|เป็น|คือ|=|:)?\s*((?:นาย|นางสาว|นาง|น\.ส\.|ว่าที่\s*ร\.ต\.|จ\.ส\.อ\.|ส\.อ\.|ชผ\.|หผ\.|วก\.|พชง\.|ช่าง)?\s*[ก-ฮะ-์A-Za-z]{2,40}(?:\s+[ก-ฮะ-์A-Za-z]{2,40})?)/i
+        /(?:ผู้ดำเนินการวัดโหลด|ผู้ดำเนินการ|ผู้วัดโหลด|ผู้ตรวจวัด(?:โหลด)?|ผู้ตรวจสอบ|ผู้บันทึก|ช่างผู้วัด(?:โหลด)?|แก้ชื่อผู้วัดโหลด|เปลี่ยนผู้วัดโหลด|ลงชื่อผู้วัดโหลด)\s*(?:ไม่ตรง\s*)?(?:แก้เป็น|เปลี่ยนเป็น|ชื่อ|เป็น|คือ|=|:)?\s*((?:นาย|นางสาว|นาง|น\.ส\.|ว่าที่\s*ร\.ต\.|จ\.ส\.อ\.|ส\.อ\.|ชผ\.|หผ\.|วก\.|พชง\.|ช่าง)?\s*[ก-ฮะ-์A-Za-z.]{2,40}(?:\s+[ก-ฮะ-์A-Za-z.()0-9_-]{2,40}){0,2})/i
       );
       if (inspMatch && inspMatch[1]) {
         patch.inspector = inspMatch[1].trim();

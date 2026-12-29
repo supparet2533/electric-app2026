@@ -6,13 +6,13 @@
     <title>ระบบวัดโหลดหม้อแปลง — PEA Smart Grid</title>
     <meta name="theme-color" content="#1e3a8a">
     <meta name="referrer" content="strict-origin-when-cross-origin">
-    <link rel="icon" type="image/png" sizes="192x192" href="./icon-main-192.png?v=349">
+    <link rel="icon" type="image/png" sizes="192x192" href="./icon-main-192.png?v=356">
 
     <link rel="preconnect" href="https://script.google.com" crossorigin>
     <link rel="preconnect" href="https://script.googleusercontent.com" crossorigin>
     <link rel="preconnect" href="https://fonts.googleapis.com">
     <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
-    <link rel="stylesheet" href="./pea-tailwind.css?v=349">
+    <link rel="stylesheet" href="./pea-tailwind.css?v=356">
     <link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Prompt:wght@300;400;500;600;700&family=Sarabun:wght@400;600;700&display=swap" media="print" onload="this.media='all'">
     <noscript><link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Prompt:wght@300;400;500;600;700&family=Sarabun:wght@400;600;700&display=swap"></noscript>
 
@@ -210,11 +210,11 @@
             <div id="wiringGuideBody" class="p-3 sm:p-4 border-t border-slate-200 grid grid-cols-1 md:grid-cols-2 gap-3 bg-slate-50/60">
                 <div class="bg-white p-3 rounded-xl border border-slate-200 shadow-sm">
                     <div class="text-xs font-bold text-slate-700 mb-2">วงจรหม้อแปลง (แบบนั่งร้าน / เสาคู่)</div>
-                    <img src="./tx-circuit-1.jpg?v=349" alt="วงจรหม้อแปลงแบบเสาคู่" onclick="openDiagramZoom(this.src)" onerror="this.outerHTML='<div class=\'py-8 text-center text-xs text-rose-600 bg-rose-50 rounded-lg border border-dashed border-rose-300\'>⚠️ กรุณาวางไฟล์รูปชื่อ <b>tx-circuit-1.jpg</b> ในโฟลเดอร์โปรเจกต์</div>'" class="w-full h-auto rounded-lg cursor-zoom-in">
+                    <img src="./tx-circuit-1.jpg?v=356" alt="วงจรหม้อแปลงแบบเสาคู่" onclick="openDiagramZoom(this.src)" onerror="this.outerHTML='<div class=\'py-8 text-center text-xs text-rose-600 bg-rose-50 rounded-lg border border-dashed border-rose-300\'>⚠️ กรุณาวางไฟล์รูปชื่อ <b>tx-circuit-1.jpg</b> ในโฟลเดอร์โปรเจกต์</div>'" class="w-full h-auto rounded-lg cursor-zoom-in">
                 </div>
                 <div class="bg-white p-3 rounded-xl border border-slate-200 shadow-sm">
                     <div class="text-xs font-bold text-slate-700 mb-2">วงจรหม้อแปลง (แบบแขวนเสาเดี่ยว)</div>
-                    <img src="./tx-circuit-2.jpg?v=349" alt="วงจรหม้อแปลงแบบเสาเดี่ยว" onclick="openDiagramZoom(this.src)" onerror="this.outerHTML='<div class=\'py-8 text-center text-xs text-rose-600 bg-rose-50 rounded-lg border border-dashed border-rose-300\'>⚠️ กรุณาวางไฟล์รูปชื่อ <b>tx-circuit-2.jpg</b> ในโฟลเดอร์โปรเจกต์</div>'" class="w-full h-auto rounded-lg cursor-zoom-in">
+                    <img src="./tx-circuit-2.jpg?v=356" alt="วงจรหม้อแปลงแบบเสาเดี่ยว" onclick="openDiagramZoom(this.src)" onerror="this.outerHTML='<div class=\'py-8 text-center text-xs text-rose-600 bg-rose-50 rounded-lg border border-dashed border-rose-300\'>⚠️ กรุณาวางไฟล์รูปชื่อ <b>tx-circuit-2.jpg</b> ในโฟลเดอร์โปรเจกต์</div>'" class="w-full h-auto rounded-lg cursor-zoom-in">
                 </div>
             </div>
         </div>
@@ -572,11 +572,11 @@
     <div id="toast" class="no-print print-hide fixed bottom-5 left-1/2 -translate-x-1/2 bg-slate-900 text-white px-5 py-2.5 rounded-xl shadow-2xl opacity-0 pointer-events-none transition-opacity text-xs z-[1500]"></div>
 
     <!-- โหลดแกนกลางระบบเพื่อแชร์บัญชีผู้ใช้ สิทธิ์ และสาขา กฟส. -->
-    <script src="pea-config.js?v=349"></script>
-    <script src="pea-idb-store.js?v=349"></script>
-    <script src="shared-core.js?v=349"></script>
-    <script src="pea-field-suite.js?v=349"></script>
-    <script src="tx-load-ai-assist.js?v=349"></script>
+    <script src="pea-config.js?v=356"></script>
+    <script src="pea-idb-store.js?v=356"></script>
+    <script src="shared-core.js?v=356"></script>
+    <script src="pea-field-suite.js?v=356"></script>
+    <script src="tx-load-ai-assist.js?v=356"></script>
 
     <script>
     (function () {
@@ -1020,6 +1020,7 @@
             }
             sel.value = val;
         }
+        window.ensureKvaOptionExists = ensureKvaOptionExists;
 
         window.onKvaSelectionChange = function () {
             const [sysType, kvaStr] = (document.getElementById('txKvaSelect').value || '3P:160').split(':');
@@ -3691,9 +3692,7 @@
 
             document.getElementById('reqNoInput').value = nextState.reqNo || '';
             document.getElementById('measureDateInput').value = nextState.measureDate || getTodayThaiDate();
-            if (nextState.officeName) {
-                document.getElementById('officeNameInput').value = nextState.officeName;
-            }
+            document.getElementById('officeNameInput').value = nextState.officeName ?? '';
             document.getElementById('peaNoInput').value = window.normalizePeaNo(nextState.peaNo || '');
 
             const sys = ['3P', '1P3W', '1P2W'].includes(nextState.sysType) ? nextState.sysType : '3P';
@@ -3982,9 +3981,14 @@
                     emptyHint: data.replyText || 'น้องพีอาตรวจสอบแล้ว ไม่พบช่องที่ต้องเปลี่ยนแปลงจากค่าปัจจุบันค่ะ'
                 });
             } catch (err) {
+                const fallbackPatch = Helper.parseTxLoadThaiCommandToPatch(commandText, curState);
+                if (fallbackPatch && Object.keys(fallbackPatch).length > 0) {
+                    return applyNormalizedTxPatchWithFeedback(fallbackPatch, {
+                        sourceBadge: navigator.onLine === false ? '📡 โหมดออฟไลน์' : '⚡ ประมวลผลด่วน'
+                    });
+                }
                 if (navigator.onLine === false) {
-                    const offlinePatch = Helper.parseTxLoadThaiCommandToPatch(commandText, curState);
-                    return applyNormalizedTxPatchWithFeedback(offlinePatch, {
+                    return applyNormalizedTxPatchWithFeedback({}, {
                         sourceBadge: '📡 โหมดออฟไลน์',
                         emptyHint: 'ขณะนี้ออฟไลน์ กรุณาระบุชื่อช่องและตัวเลขให้ชัดเจน เช่น "วงจร 1 กระแส 40 42 39"'
                     });
@@ -3993,9 +3997,10 @@
                 renderTxNongPrResultBox({
                     title: `เชื่อมต่อบริการ AI ไม่สำเร็จ (${errTxt.slice(0, 100)})`,
                     changes: [],
-                    warnings: ['สามารถกดปุ่ม "⚡ กรอก/แก้ไขด่วนทันที" เพื่อกรอก เพิ่มวงจร หรือแก้จุดที่ไม่ตรงได้ทันทีค่ะ'],
+                    warnings: ['สามารถระบุชื่อช่องและตัวเลข เช่น "เลขที่คำร้อง 160" หรือ "วงจร 1 กระแส 40 42 39" เพื่อให้ระบบกรอกด่วนได้ทันทีค่ะ'],
                     isError: true
                 });
+                showTxToast('⚠️ เชื่อมต่อ AI ไม่สำเร็จ — พิมพ์ระบุชื่อช่องและตัวเลข เช่น "เลขที่คำร้อง 160" เพื่อกรอกทันทีได้ค่ะ');
                 return { ok: false, error: errTxt };
             } finally {
                 setTxNongPrBusyState(false, 'พร้อมรับคำสั่ง');
@@ -4010,12 +4015,14 @@
 
             if (!applied.changes.length && !applied.resetAll) {
                 const warnings = opts.extraWarnings?.length ? opts.extraWarnings : Helper.auditTxLoadDiscrepancies(curState);
+                const emptyTitle = opts.emptyHint || 'ยังไม่มีค่าใดเปลี่ยนแปลงจากข้อมูลปัจจุบันในใบวัดโหลดค่ะ';
                 renderTxNongPrResultBox({
-                    title: opts.emptyHint || 'ยังไม่มีค่าใดเปลี่ยนแปลงจากข้อมูลปัจจุบันในใบวัดโหลดค่ะ',
+                    title: emptyTitle,
                     changes: [],
                     warnings,
                     sourceBadge: opts.sourceBadge || 'น้อง PR'
                 });
+                showTxToast('ℹ️ ' + String(emptyTitle).slice(0, 115));
                 return { ok: true, changed: false, changes: [], warnings, state: collectFormState() };
             }
 
@@ -4060,16 +4067,37 @@
                 return visibleCircuitCount;
             },
             setCircuitCount: function (count) {
-                pushTxAiUndoSnapshot();
-                return window.setTxCircuitCount(count);
+                const clamped = Math.min(MAX_CIRCUITS, Math.max(MIN_CIRCUITS, parseInt(count, 10) || MIN_CIRCUITS));
+                if (clamped !== visibleCircuitCount) {
+                    pushTxAiUndoSnapshot();
+                }
+                return window.setTxCircuitCount(clamped);
             },
             addCircuit: function () {
+                if (visibleCircuitCount >= MAX_CIRCUITS) {
+                    return window.addTxCircuit(true);
+                }
                 pushTxAiUndoSnapshot();
-                return window.addTxCircuit(false);
+                return window.addTxCircuit(true);
             },
             removeCircuit: function () {
+                if (visibleCircuitCount <= MIN_CIRCUITS) {
+                    return window.removeLastTxCircuit(true);
+                }
                 pushTxAiUndoSnapshot();
-                return window.removeLastTxCircuit(false);
+                return window.removeLastTxCircuit(true);
+            },
+            ensureKvaOption: function (sysType, kva) {
+                return ensureKvaOptionExists(sysType, kva);
+            },
+            pushUndoSnapshot: function () {
+                pushTxAiUndoSnapshot();
+            },
+            saveDraft: function () {
+                saveSessionFormDraft();
+            },
+            highlightFields: function (domIds) {
+                highlightTxModifiedInputs(domIds);
             },
             applyPatch: function (patch, opts = {}) {
                 return applyNormalizedTxPatchWithFeedback(patch, opts);
@@ -4091,7 +4119,7 @@
         else bootTxLoadApp();
     })();
     </script>
-    <script src="pea-v282-enhancements.js?v=349"></script>
-    <script defer src="pea-live-voice-loader.js?v=349"></script>
+    <script src="pea-v282-enhancements.js?v=356"></script>
+    <script defer src="pea-live-voice-loader.js?v=356"></script>
 </body>
 </html>

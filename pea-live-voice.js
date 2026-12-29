@@ -151,6 +151,10 @@ let isReconnecting = false;
 let reconnectAttemptCount = 0;
 let seamlessRenewCount = 0;
 let pendingToolCallCount = 0;
+let txLiveTurnInputTranscript = '';
+let txLiveTurnHadFillCall = false;
+let txPendingFieldSlot = null;
+let suppressRedundantTxFillToolUntilMs = 0;
 let reconnectTimer = null;
 let restartSessionTimer = null;
 let goAwaySwapTimer = null;
@@ -2378,8 +2382,8 @@ if(commit === 'close_window'){
 if(getVoiceAccessProfile().isTxLoadPage)return true;
 return det !== 'meter_form' && det !== 'tx_load_form';
 }
-const wt = String(args.windowType || 'meter_form').toLowerCase();
-return wt.includes('tx')?det === 'tx_load_form':det === 'meter_form';
+const resolvedType = resolveSubWindowTargetType(args,det);
+return resolvedType === 'tx_load_form'?det === 'tx_load_form':det === 'meter_form';
 }
 if(name === 'demoScadaFaultSearch'){
 return det === 'scada_fault_locator' || det === 'scada_sim_sandbox' || det === 'scada_map';
@@ -2765,17 +2769,19 @@ const scopeLabel = isAdminAllMode()
 if(acc.isTxLoadPage){
 const txRoleRule = acc.isReadOnlyViewer
 ?'สิทธิ์บัญชีปัจจุบันคือ "ผู้สำรวจ/ผู้ชม (ดูข้อมูลอย่างเดียว)" บนระบบวัดโหลดหม้อแปลงจำหน่าย: อ่านค่ากระแส แรงดัน เปอร์เซ็นต์โหลดเทียบเกณฑ์ 80 เปอร์เซ็นต์ และช่วยตรวจสอบความถูกต้องของตัวเลขในใบวัดโหลดได้ แต่ห้ามแก้ไขหรือบันทึกข้อมูลจริง'
-:`สิทธิ์บัญชีปัจจุบันคือ "${acc.role}" บนระบบวัดโหลดหม้อแปลงจำหน่าย: น้องพีอาสามารถช่วยกรอกข้อมูลทุกช่องในใบวัดโหลดหม้อแปลง เพิ่มหรือลดจำนวนวงจรได้ตั้งแต่ 2 ถึง 8 วงจร และแก้ไขหรือล้างค่าเฉพาะจุดที่ข้อมูลไม่ตรงในใบวัดโหลดได้ทันทีด้วยเครื่องมือ fillSubWindowForm (ระบุ windowType: "tx_load_form") โดยไม่กระทบช่องอื่นที่ถูกต้องอยู่แล้ว`;
+:`สิทธิ์บัญชีปัจจุบันคือ "${acc.role}" บนระบบวัดโหลดหม้อแปลงจำหน่าย: น้องพีอาต้องช่วยกรอกข้อมูลทุกช่องในใบวัดโหลดหม้อแปลง เพิ่มหรือลดจำนวนวงจรได้ตั้งแต่ 2 ถึง 8 วงจร และแก้ไขหรือล้างค่าเฉพาะจุดที่ข้อมูลไม่ตรงในใบวัดโหลดได้ทันทีด้วยเครื่องมือ fillSubWindowForm (windowType: "tx_load_form") โดยไม่กระทบช่องอื่นที่ถูกต้องอยู่แล้ว`;
 return[
 `คุณคือ "น้องพีอา" ผู้ช่วยสาวเสียงหวาน สุภาพ กระชับ คล่องแคล่ว ประจำ "ระบบวัดโหลดหม้อแปลงจำหน่าย" ของ "${scopeLabel}"`,
 `พูดภาษาไทยธรรมชาติ ลงท้ายด้วย "ค่ะ" หรือ "นะคะ" เสมอ ห้ามอ่านโค้ดหรือสัญลักษณ์ Markdown ออกเสียง`,
 PEA_VOICE_NO_CODE_NAME_RULE,
 txRoleRule,
-`กฎการช่วยกรอก เพิ่มวงจร และแก้ไขจุดที่ไม่ตรงในใบวัดโหลดหม้อแปลง:`,
-`1. เมื่อผู้ใช้งานบอกค่าที่วัดได้ เช่น เลขที่คำร้อง วันที่วัด การไฟฟ้าสาขา รหัส PEA หม้อแปลง ขนาด kVA (ทั้ง 3 เฟส และ 1 เฟส) พิกัด F/L สถานที่ติดตั้ง กระแสแต่ละวงจร แรงดันต้นทาง แรงดันปลายสาย ไฟทางพ่วงเฟส หมายเหตุ หรือผู้ตรวจสอบ ให้เรียก fillSubWindowForm(windowType: "tx_load_form") เพื่อกรอกและคำนวณเปอร์เซ็นต์โหลดเทียบเกณฑ์ 80 เปอร์เซ็นต์ขึ้นพรีวิวเอกสารขนาด A4 ทันที`,
-`2. เมื่อผู้ใช้งานสั่ง "เพิ่มวงจร", "เปิดวงจร 5", "เพิ่มอีก 2 วงจร" หรือบอกค่ากระแส/แรงดันของวงจรที่ 3 ถึง 8 ให้ส่ง circuitCount หรือ addCircuits หรือ naturalCommand ใน fillSubWindowForm เพื่อขยายตารางวงจรให้อัตโนมัติ (รองรับสูงสุด 8 วงจร)`,
-`3. เมื่อผู้ใช้งานทักท้วงว่าข้อมูลจุดไหนไม่ตรงในใบวัดโหลด เช่น "วงจร 2 เฟส B ไม่ตรง แก้เป็น 64.5", "แรงดันปลายสายเฟส C ต้องเป็น 231", "ไม่มีไฟทาง", "ล้างค่าวงจร 3" หรือ "ย้อนค่าก่อนแก้" ให้เรียก inspectVisibleScreenData หรือดูค่าปัจจุบันจาก getCurrentScreenState แล้วเรียก fillSubWindowForm แก้ไขหรือล้างเฉพาะจุดที่ระบุอย่างแม่นยำโดยห้ามเขียนทับช่องอื่นที่ผู้ใช้งานไม่ได้สั่งแก้`,
-`4. ก่อนกดบันทึกเข้าระบบ (commitAction: "save") ต้องตรวจสอบว่ามีรหัส PEA หม้อแปลงแล้วเสมอ หากยังไม่มีให้กรอกค่าคำนวณขึ้นจอไว้ก่อนแล้วถามรหัส PEA หม้อแปลงจากผู้ใช้งานอย่างสุภาพ`,
+`กฎเหล็กการช่วยกรอก เพิ่มวงจร และแก้ไขจุดที่ไม่ตรงในใบวัดโหลดหม้อแปลง:`,
+`0. กฎบังคับสูงสุด (ห้ามละเมิดเด็ดขาด): ทุกครั้งที่ผู้ใช้งานพูดหรือพิมพ์บอกค่าของช่องใดก็ตาม แม้พูดสั้นๆ เพียงช่องเดียว เช่น "เลขที่คำร้อง 160", "คำร้อง 165/2569", "วันที่วัด 29/12/2569", "รหัส PEA 60-035331", "ขนาด 250 kVA", "สถานที่ หน้าหมู่บ้านสิลันตา", "เพิ่มวงจร", "ไฟทางเฟส B 8 แอมป์", "หมายเหตุ..." หรือ "ผู้ดำเนินการ..." ต้องเรียกเครื่องมือ fillSubWindowForm(windowType: "tx_load_form", ...) ทันทีในเทิร์นนั้นเพื่อกรอกข้อมูลลงช่องจริงบนหน้าจอก่อนตอบรับ ห้ามตอบรับปากเปล่าหรือถามหาช่องถัดไปโดยยังไม่เรียก fillSubWindowForm เด็ดขาด เพื่อไม่ให้ผู้ใช้งานต้องพูดหรือถามซ้ำ`,
+`1. หากผู้ใช้งานพูดชื่อช่องก่อนแล้วเว้นจังหวะค่อยพูดค่าตามมา เช่น พูดว่า "เลขที่คำร้อง" แล้วพูดต่อว่า "160" หรือถามค้างไว้แล้วผู้ใช้งานตอบตัวเลขสั้นๆ เช่น "160" ให้จำบริบทช่องที่เพิ่งคุยล่าสุดและเรียก fillSubWindowForm(windowType: "tx_load_form", reqNo: "160") กรอกลงช่องนั้นทันทีในเทิร์นเดียวกันโดยไม่ต้องถามย้ำอีกรอบ`,
+`2. จับคู่ชื่อช่องกับพารามิเตอร์ให้แม่นยำครบทุกจุด: เลขที่คำร้อง/ใบคำร้อง -> reqNo, วันที่วัดโหลด -> measureDate (รูปแบบ วว/ดด/ปปปป เช่น 29/12/2569), การไฟฟ้าสาขา -> officeName, รหัส PEA หม้อแปลง -> peaNo, ขนาดหม้อแปลง kVA (ทั้ง 3 เฟส และ 1 เฟส) -> txKva, พิกัดกระแส F/L -> flAmp, สถานที่ติดตั้ง -> locationNote, จำนวนวงจร (2-8 วงจร) -> circuitCount หรือ addCircuits, กระแสวงจร 1-8 เฟส A/B/C -> c1A..c8C, แรงดันต้นทางวงจร 1-8 เฟส A/B/C -> v1A..v8C, แรงดันปลายสายจุดขอมิเตอร์ -> vEndA/vEndB/vEndC, ไฟทางพ่วงวงจร -> streetPhase ("ไม่มี","A","B","C") และ streetAmp, ผลติดตั้งมิเตอร์ -> overrideResA/B/C ("auto","ได้","ไม่ได้"), หมายเหตุ -> remark, ผู้ดำเนินการวัดโหลด -> inspectorName`,
+`3. เมื่อผู้ใช้งานสั่ง "เพิ่มวงจร", "เปิดวงจร 5", "เพิ่มอีก 2 วงจร" หรือบอกค่ากระแส/แรงดันของวงจรที่ 3 ถึง 8 ให้ส่ง circuitCount หรือ addCircuits หรือค่าวัดของวงจรนั้นใน fillSubWindowForm เพื่อขยายตารางวงจรให้อัตโนมัติทันที (รองรับสูงสุด 8 วงจร)`,
+`4. เมื่อผู้ใช้งานทักท้วงว่าข้อมูลจุดไหนไม่ตรงในใบวัดโหลด เช่น "เลขที่คำร้องไม่ตรง แก้เป็น 168", "วงจร 2 เฟส B ไม่ตรง แก้เป็น 64.5", "แรงดันปลายสายเฟส C ต้องเป็น 231", "ไม่มีไฟทาง", "ล้างค่าวงจร 3", "ตรวจจุดไม่ตรง" (commitAction: "audit") หรือ "ย้อนค่าก่อนแก้" (commitAction: "undo") ให้เรียก fillSubWindowForm แก้ไข ล้าง ตรวจสอบ หรือย้อนค่าเฉพาะจุดที่ระบุอย่างแม่นยำโดยห้ามเขียนทับช่องอื่นที่ผู้ใช้งานไม่ได้สั่งแก้`,
+`5. ก่อนกดบันทึกเข้าระบบ (commitAction: "save") ต้องตรวจสอบว่ามีรหัส PEA หม้อแปลงแล้วเสมอ หากยังไม่มีให้กรอกค่าคำนวณขึ้นจอไว้ก่อนแล้วถามรหัส PEA หม้อแปลงจากผู้ใช้งานอย่างสุภาพ`,
 PEA_VOICE_SYSTEM_KNOWLEDGE_9_CATEGORIES
 ].join('\n');
 }
@@ -2923,22 +2929,34 @@ v3C:{type:'NUMBER',description:'[tx_load_form] แรงดันต้นทา
 v4A:{type:'NUMBER',description:'[tx_load_form] แรงดันต้นทางวงจร 4 เฟส A (โวลต์)'},
 v4B:{type:'NUMBER',description:'[tx_load_form] แรงดันต้นทางวงจร 4 เฟส B (โวลต์)'},
 v4C:{type:'NUMBER',description:'[tx_load_form] แรงดันต้นทางวงจร 4 เฟส C (โวลต์)'},
+v5A:{type:'NUMBER',description:'[tx_load_form] แรงดันต้นทางวงจร 5 เฟส A (โวลต์)'},
+v5B:{type:'NUMBER',description:'[tx_load_form] แรงดันต้นทางวงจร 5 เฟส B (โวลต์)'},
+v5C:{type:'NUMBER',description:'[tx_load_form] แรงดันต้นทางวงจร 5 เฟส C (โวลต์)'},
+v6A:{type:'NUMBER',description:'[tx_load_form] แรงดันต้นทางวงจร 6 เฟส A (โวลต์)'},
+v6B:{type:'NUMBER',description:'[tx_load_form] แรงดันต้นทางวงจร 6 เฟส B (โวลต์)'},
+v6C:{type:'NUMBER',description:'[tx_load_form] แรงดันต้นทางวงจร 6 เฟส C (โวลต์)'},
+v7A:{type:'NUMBER',description:'[tx_load_form] แรงดันต้นทางวงจร 7 เฟส A (โวลต์)'},
+v7B:{type:'NUMBER',description:'[tx_load_form] แรงดันต้นทางวงจร 7 เฟส B (โวลต์)'},
+v7C:{type:'NUMBER',description:'[tx_load_form] แรงดันต้นทางวงจร 7 เฟส C (โวลต์)'},
+v8A:{type:'NUMBER',description:'[tx_load_form] แรงดันต้นทางวงจร 8 เฟส A (โวลต์)'},
+v8B:{type:'NUMBER',description:'[tx_load_form] แรงดันต้นทางวงจร 8 เฟส B (โวลต์)'},
+v8C:{type:'NUMBER',description:'[tx_load_form] แรงดันต้นทางวงจร 8 เฟส C (โวลต์)'},
 vEndA:{type:'NUMBER',description:'[tx_load_form] แรงดันปลายสายเฟส A (โวลต์)'},
 vEndB:{type:'NUMBER',description:'[tx_load_form] แรงดันปลายสายเฟส B (โวลต์)'},
 vEndC:{type:'NUMBER',description:'[tx_load_form] แรงดันปลายสายเฟส C (โวลต์)'},
 streetPhase:{type:'STRING',description:'[tx_load_form] เฟสไฟสาธารณะ: ไม่มี, A, B หรือ C'},
 streetAmp:{type:'NUMBER',description:'[tx_load_form] กระแสไฟสาธารณะ (แอมป์)'},
-overrideResA:{type:'STRING',description:'[tx_load_form] กำหนดผลติดตั้งเฟส A: AUTO, ได้ หรือ ไม่ได้'},
-overrideResB:{type:'STRING',description:'[tx_load_form] กำหนดผลติดตั้งเฟส B: AUTO, ได้ หรือ ไม่ได้'},
-overrideResC:{type:'STRING',description:'[tx_load_form] กำหนดผลติดตั้งเฟส C: AUTO, ได้ หรือ ไม่ได้'},
+overrideResA:{type:'STRING',description:'[tx_load_form] กำหนดผลติดตั้งเฟส A: auto, ได้ หรือ ไม่ได้'},
+overrideResB:{type:'STRING',description:'[tx_load_form] กำหนดผลติดตั้งเฟส B: auto, ได้ หรือ ไม่ได้'},
+overrideResC:{type:'STRING',description:'[tx_load_form] กำหนดผลติดตั้งเฟส C: auto, ได้ หรือ ไม่ได้'},
 clearFields:{
 type:'ARRAY',
 items:{type:'STRING'},
-description:'[tx_load_form] รายชื่อช่องหรือวงจรที่ต้องการล้างค่าให้ว่างเมื่อข้อมูลไม่ตรง เช่น ["c2B","vEndC","remark","street","circuit:3"]'
+description:'[tx_load_form] รายชื่อช่องหรือวงจรที่ต้องการล้างค่าให้ว่างเมื่อข้อมูลไม่ตรง เช่น ["reqNo","peaNo","c2B","vEndC","remark","street","circuit:3"]'
 },
 undoLastChange:{type:'BOOLEAN',description:'[tx_load_form] ตั้งเป็น true เพื่อย้อนคืนค่าก่อนแก้ไขล่าสุด'},
 remark:{type:'STRING',description:'[tx_load_form] หมายเหตุผลการตรวจวัด'},
-inspectorName:{type:'STRING',description:'[tx_load_form] ชื่อผู้ตรวจวัดโหลด'}
+inspectorName:{type:'STRING',description:'[tx_load_form] ชื่อผู้ดำเนินการวัดโหลด / ผู้ตรวจวัดโหลด'}
 },
 required:['windowType']
 }
@@ -2997,10 +3015,41 @@ description:'ทิศทางการแปล: bi (แปลสลับ 2 �
 }
 };
 if(acc.isTxLoadPage){
+const txOnlyProps ={};
+Object.entries(sharedSubWindowToolDecl.parameters.properties).forEach(([k,schema])=>{
+if([
+'docNo','docDate','shift','oldPeaNo','newPeaNo','startUnit','addrLine1','addrLine2','phone',
+'causeLightning','causeWater','causeAccident','causeTermIn','causeTermOut','causeOther',
+'compBoard','compBox','compWire','actDirect','actReplace','staffSignerName','customerSignerName',
+'linkedJobKey','linkedJobNo'
+].includes(k))return;
+if(k === 'windowType'){
+txOnlyProps[k]={type:'STRING',description:'ระบุ tx_load_form เสมอสำหรับใบวัดโหลดหม้อแปลงจำหน่าย'};
+}else if(k === 'commitAction'){
+txOnlyProps[k]={
+type:'STRING',
+description:'ระบุ fill_only (ค่าเริ่มต้น: กรอก/แก้ไขข้อมูลลงช่องบนหน้าจอทันที), audit (ตรวจจุดไม่ตรง/ข้อมูลตกหล่นในใบวัดโหลด), undo (ย้อนคืนค่าก่อนแก้ไขล่าสุด), save (บันทึกเข้าระบบ), export_pdf (ส่งออก PDF), reset (ล้างฟอร์มทั้งหมด) หรือ close_window (ปิดหน้าต่างวัดโหลด)'
+};
+}else if(k === 'reqNo'){
+txOnlyProps[k]={type:'STRING',description:'เลขที่คำร้อง / ใบคำร้อง (เช่น "160", "165/2569", "REQ-160") ต้องส่งทันทีเมื่อผู้ใช้งานบอกเลขที่คำร้อง'};
+}else{
+txOnlyProps[k]= Object.assign({},schema,{
+description:String(schema.description || '').replace(/^\[tx_load_form\]\s*/,'')
+});
+}
+});
+const txLoadOnlyToolDecl ={
+name:'fillSubWindowForm',
+description:'กรอกข้อมูล เพิ่ม/ลดวงจร (2-8 วงจร) แก้ไข ล้างค่า ตรวจสอบ หรือบันทึกในใบวัดโหลดหม้อแปลงจำหน่ายที่เปิดอยู่ทันที (ต้องเรียกทันทีในเทิร์นเดียวทุกครั้งที่ผู้ใช้งานบอกค่าช่องใดช่องหนึ่ง เช่น เลขที่คำร้อง วันที่วัด สาขา รหัส PEA ขนาด kVA สถานที่ กระแส แรงดัน ไฟทาง หมายเหตุ หรือผู้ดำเนินการ แม้พูดเพียงช่องเดียวก็ต้องเรียกทันที ห้ามรอถามช่องอื่นก่อน)',
+parameters:{
+type:'OBJECT',
+properties:txOnlyProps
+}
+};
 const txDeclarations =[
 {
 name:'getCurrentScreenState',
-description:'ตรวจสอบข้อมูลทั้งหมดที่แสดงอยู่บนใบวัดโหลดหม้อแปลงจำหน่ายในขณะนี้ ทั้งรหัส PEA พิกัด kVA จำนวนวงจรที่เปิดอยู่ กระแส แรงดันต้นทาง-ปลายสาย และผลคำนวณโหลด 80%'
+description:'ตรวจสอบข้อมูลทั้งหมดที่แสดงอยู่บนใบวัดโหลดหม้อแปลงจำหน่ายในขณะนี้ ทั้งเลขที่คำร้อง วันที่วัด รหัส PEA พิกัด kVA จำนวนวงจรที่เปิดอยู่ กระแส แรงดันต้นทาง-ปลายสาย และผลคำนวณโหลด 80%'
 },
 {
 name:'getBranchLiveSummary',
@@ -3010,7 +3059,7 @@ sharedInspectScreenToolDecl,
 sharedInterpreterModeToolDecl
 ];
 if(!acc.isReadOnlyViewer){
-txDeclarations.push(sharedSubWindowToolDecl);
+txDeclarations.push(txLoadOnlyToolDecl);
 }
 return[{functionDeclarations:txDeclarations}];
 }
@@ -7646,12 +7695,90 @@ filledFields,
 note:'เปิดฟอร์มปิดงานและกรอกรายละเอียดให้บนหน้าจอแล้ว ช่างสามารถแนบรูปถ่ายเพิ่มเติมหรือสั่งว่า "ส่งปิดงานเลย" ได้ทันทีค่ะ'
 };
 }
+function hasAnyTxLoadSpecificArg(args ={}){
+if(!args || typeof args !== 'object')return false;
+const directTxKeys =[
+'reqNo','requestNo','peaNo','pea','txKva','kva','flAmp','measureDate','officeName','office',
+'locationNote','location','naturalCommand','commandText','circuitCount','addCircuits',
+'streetPhase','streetAmp','overrideResA','overrideResB','overrideResC','clearFields',
+'undoLastChange','remark','inspectorName','inspector','vEndA','vEndB','vEndC'
+];
+if(directTxKeys.some(k => args[k]!== undefined && args[k]!== null && String(args[k]).trim()!== ''))return true;
+return Object.keys(args).some(k => /^(?:[cv][1-8][ABC])$/i.test(k)&& args[k]!== undefined && args[k]!== null && String(args[k]).trim()!== '');
+}
+function resolveSubWindowTargetType(args ={},detectedScreenHint = ''){
+const curAcc = getVoiceAccessProfile();
+if(curAcc.isTxLoadPage)return 'tx_load_form';
+const rawType = String(args?.windowType || '').trim().toLowerCase();
+if(rawType.includes('tx')|| rawType.includes('load')|| rawType.includes('หม้อแปลง'))return 'tx_load_form';
+if(rawType.includes('meter')|| rawType.includes('มิเตอร์'))return 'meter_form';
+if(hasAnyTxLoadSpecificArg(args))return 'tx_load_form';
+const detId = detectedScreenHint || detectCurrentVisibleScreenState()?.screenId || '';
+if(detId === 'tx_load_form')return 'tx_load_form';
+return 'meter_form';
+}
+function formatMeasureDateForTxLoad(subWin,rawDate){
+const rawStr = String(rawDate ?? '').trim();
+if(!rawStr)return '';
+const iso = normalizeVoiceDateIso(rawStr);
+const helper = subWin?.PeaTxLoadAiAssist || window.PeaTxLoadAiAssist;
+if(helper?.normalizeThaiMeasureDate){
+return helper.normalizeThaiMeasureDate(iso || rawStr);
+}
+if(iso){
+const m = iso.match(/^(\d{4})-(\d{2})-(\d{2})$/);
+if(m)return `${m[3]}/${m[2]}/${Number(m[1])+ 543}`;
+}
+return rawStr;
+}
+function normalizeStreetPhaseForTxSelect(rawVal){
+const raw = String(rawVal ?? '').trim();
+if(!raw)return 'ไม่มี';
+if(/^(?:ไม่มี|ไม่มีไฟทาง|none|off|clear|-|0|ยกเลิก)$/i.test(raw)|| /ไม่มี/.test(raw))return 'ไม่มี';
+if(/เฟส\s*เอ|\bA\b|เอ$/i.test(raw))return 'A';
+if(/เฟส\s*บี|\bB\b|บี$/i.test(raw))return 'B';
+if(/เฟส\s*ซี|\bC\b|ซี$/i.test(raw))return 'C';
+const m = raw.toUpperCase().match(/[ABC]/);
+return m?m[0]:'ไม่มี';
+}
+function normalizeOverrideForTxSelect(rawVal){
+const raw = String(rawVal ?? '').trim();
+if(!raw)return 'auto';
+if(/ไม่ได้|ไม่ผ่าน|งดติดตั้ง|ไม่อนุมัติ/i.test(raw))return 'ไม่ได้';
+if(/ได้|ผ่าน|อนุมัติ/i.test(raw))return 'ได้';
+return 'auto';
+}
+function detectPendingTxFieldSlotFromBarePrompt(rawTxt){
+const clean = String(rawTxt || '')
+.replace(/[\u200B-\u200D\uFEFF📄📅🏢⚡🔌🎯📍💡📝👤🔍🎙️✨]/g,' ')
+.replace(/\s+/g,' ')
+.trim();
+if(!clean || /\d/.test(clean))return null;
+if(/(?:คืออะไร|เท่าไหร่|อะไรบ้าง|อยู่ไหน|ไหม|\?|อ่าน|สรุป|ตรวจ|ย้อน|ล้าง|ลบ|เพิ่มวงจร|ลดวงจร)/i.test(clean))return null;
+const stripped = clean
+.replace(/^(?:กรอก|ใส่|ระบุ|แก้ไข|แก้|เปลี่ยน|ปรับ|ตั้งค่า|ตั้ง|ขอ|บอก)\s*/i,'')
+.replace(/\s*(?:ครับ|ค่ะ|นะคะ|นะครับ|นะ|ให้หน่อย|หน่อย|ด้วย)\s*$/i,'')
+.trim();
+const slotDefs =[
+{re:/^(?:เลขที่คำร้อง|เลขคำร้อง|ใบคำร้อง|เอกสารคำร้อง|คำร้อง)$/i,field:'reqNo',prefix:'เลขที่คำร้อง',label:'เลขที่คำร้อง',domId:'reqNoInput',example:'160'},
+{re:/^(?:วันที่วัดโหลด|วันที่ตรวจวัด|วันที่วัด|วันที่)$/i,field:'measureDate',prefix:'วันที่วัดโหลด',label:'วันที่วัดโหลด',domId:'measureDateInput',example:'29/12/2569'},
+{re:/^(?:การไฟฟ้าสาขา(?:\s*\(ออกหัวรายงาน\))?|ชื่อการไฟฟ้า|ออกหัวรายงาน)$/i,field:'officeName',prefix:'การไฟฟ้าสาขา',label:'การไฟฟ้าสาขา',domId:'officeNameInput',example:'กฟภ.บึง'},
+{re:/^(?:รหัส\s*PEA(?:\s*หม้อแปลง)?|หมายเลข\s*PEA|รหัสหม้อแปลง|PEA)$/i,field:'peaNo',prefix:'รหัส PEA',label:'รหัส PEA หม้อแปลง',domId:'peaNoInput',example:'60-035331'},
+{re:/^(?:ขนาดหม้อแปลง(?:\s*\(kVA\))?|พิกัดหม้อแปลง|ขนาด\s*kVA)$/i,field:'txKva',prefix:'ขนาดหม้อแปลง',label:'ขนาดหม้อแปลง (kVA)',domId:'txKvaSelect',example:'250 kVA'},
+{re:/^(?:พิกัด\s*F\/L(?:\s*100%?)?|ค่า\s*F\/L)$/i,field:'flAmp',prefix:'พิกัด F/L',label:'พิกัด F/L 100%',domId:'flAmpInput',example:'230.9'},
+{re:/^(?:สถานที่ติดตั้ง(?:หม้อแปลง)?|บริเวณติดตั้ง|สถานที่)$/i,field:'locationNote',prefix:'สถานที่ติดตั้ง',label:'สถานที่ติดตั้งหม้อแปลง',domId:'locationNoteInput',example:'หน้าหมู่บ้านสิลันตา'},
+{re:/^(?:หมายเหตุ)$/i,field:'remark',prefix:'หมายเหตุ',label:'หมายเหตุ',domId:'remarkInput',example:'สายเมนสภาพปกติ'},
+{re:/^(?:ผู้ดำเนินการวัดโหลด|ผู้วัดโหลด|ผู้ตรวจวัด(?:โหลด)?|ผู้ตรวจสอบ)$/i,field:'inspectorName',prefix:'ผู้ดำเนินการวัดโหลด',label:'ผู้ดำเนินการวัดโหลด',domId:'inspectorNameInput',example:'นายสมชาย ใจดี'}
+];
+const hit = slotDefs.find(d => d.re.test(stripped));
+if(!hit)return null;
+return Object.assign({},hit,{expiresAt:Date.now()+ 45000});
+}
 async function handleFillSubWindowForm(args ={}){
-const rawType = String(args.windowType || 'meter_form').trim().toLowerCase();
-const windowType = rawType.includes('tx')?'tx_load_form':'meter_form';
+const curAcc = getVoiceAccessProfile();
+const windowType = resolveSubWindowTargetType(args);
 const commitAction = String(args.commitAction || 'fill_only').trim().toLowerCase();
 if(commitAction === 'close_window'){
-const curAcc = getVoiceAccessProfile();
 if(curAcc.isTxLoadPage){
 try{
 const feId = String(window.frameElement?.id || '').trim();
@@ -7689,7 +7816,9 @@ windowType === 'tx_load_form'?'แบบฟอร์มวัดโหลดห�
 {isCommitWrite:false}
 );
 if(preGuard)return preGuard;
+if(!curAcc.isTxLoadPage){
 setDockMinimized(true);
+}
 const subWin = await openOrLocateSubWindowIframe(windowType,args);
 if(!subWin || !subWin.document){
 return{ok:false,error:'ไม่สามารถเปิดหน้าต่างแบบฟอร์มย่อยได้ในขณะนี้'};
@@ -7782,11 +7911,23 @@ filledFields,
 note:'เปิดและกรอกข้อมูลใบรายงานสับเปลี่ยนมิเตอร์ชำรุดไว้บนหน้าจอเรียบร้อยแล้วค่ะ'
 };
 }
+if(suppressRedundantTxFillToolUntilMs > Date.now()&& commitAction === 'fill_only' && !args.undoLastChange){
+suppressRedundantTxFillToolUntilMs = 0;
+return{
+ok:true,
+windowType,
+alreadyAppliedOnScreen:true,
+snapshot:subWin.PeaTxLoadFormApi?.getSnapshot?.()|| null,
+note:'ข้อมูลตามคำสั่งถูกกรอกลงช่องในใบวัดโหลดบนหน้าจอเรียบร้อยแล้วค่ะ ช่วยขานทวนรับทราบสั้นๆ ได้เลยค่ะ'
+};
+}
 if(commitAction === 'reset'){
+txPendingFieldSlot = null;
 await withVoiceAutoConfirm(subWin,()=> subWin.resetTxLoadForm?.(true));
 return{ok:true,windowType,commitAction:'reset',note:'ล้างฟอร์มวัดโหลดหม้อแปลงเรียบร้อยแล้วค่ะ'};
 }
 if(commitAction === 'undo' || args.undoLastChange === true){
+txPendingFieldSlot = null;
 const undone = Boolean(subWin.PeaTxLoadFormApi?.undoLastChange?.());
 return{
 ok:undone,
@@ -7796,35 +7937,78 @@ snapshot:subWin.PeaTxLoadFormApi?.getSnapshot?.()|| null,
 note:undone?'ย้อนคืนค่าก่อนแก้ไขล่าสุดในใบวัดโหลดหม้อแปลงเรียบร้อยแล้วค่ะ':'ยังไม่มีประวัติค่าก่อนแก้ไขให้ย้อนคืนค่ะ'
 };
 }
-if(args.naturalCommand && String(args.naturalCommand).trim()&& subWin.PeaTxLoadFormApi?.applyCommandText){
-const cmdRes = await subWin.PeaTxLoadFormApi.applyCommandText(String(args.naturalCommand).trim(),false);
-if(Array.isArray(cmdRes?.changes)&& cmdRes.changes.length > 0){
-filledFields.push(...cmdRes.changes);
+if(commitAction === 'audit'){
+const warnings = subWin.PeaTxLoadFormApi?.auditDiscrepancies?.()||[];
+return{
+ok:true,
+windowType,
+commitAction:'audit',
+warnings,
+snapshot:subWin.PeaTxLoadFormApi?.getSnapshot?.()|| null,
+note:warnings.length > 0
+?`ตรวจพบจุดที่ควรตรวจสอบ ${warnings.length} รายการ: ${warnings.join(' | ')}`
+:'ตรวจใบวัดโหลดครบทุกจุดแล้ว ข้อมูลครบถ้วนและสอดคล้องกันค่ะ'
+};
 }
+const touchedDomIds =[];
+let undoPushedForDirectMutations = false;
+const ensureDirectUndoSnapshot =()=>{
+if(!undoPushedForDirectMutations){
+undoPushedForDirectMutations = true;
+subWin.PeaTxLoadFormApi?.pushUndoSnapshot?.();
+}
+};
+const markTouched =(domId)=>{
+if(domId && !touchedDomIds.includes(domId))touchedDomIds.push(domId);
+};
+let cktChangedByNaturalCmd = false;
+const effNaturalCommand = args.naturalCommand ?? args.commandText;
+if(effNaturalCommand && String(effNaturalCommand).trim()&& subWin.PeaTxLoadFormApi?.applyCommandText){
+const cktBeforeNaturalCmd = Number(subWin.PeaTxLoadFormApi?.getVisibleCircuitCount?.()|| 2);
+const cmdRes = await subWin.PeaTxLoadFormApi.applyCommandText(String(effNaturalCommand).trim(),false);
+if(Array.isArray(cmdRes?.changes)&& cmdRes.changes.length > 0){
+undoPushedForDirectMutations = true;
+filledFields.push(...cmdRes.changes);
+if(Array.isArray(cmdRes.touchedDomIds)){
+cmdRes.touchedDomIds.forEach(markTouched);
+}
+}
+const cktAfterNaturalCmd = Number(subWin.PeaTxLoadFormApi?.getVisibleCircuitCount?.()|| 2);
+cktChangedByNaturalCmd = cktAfterNaturalCmd !== cktBeforeNaturalCmd;
 }
 if(args.circuitCount !== undefined && args.circuitCount !== null && Number.isFinite(Number(args.circuitCount))){
 const nextCnt = Math.min(8,Math.max(2,Math.round(Number(args.circuitCount))));
+const curCntNow = Number(subWin.PeaTxLoadFormApi?.getVisibleCircuitCount?.()|| 2);
+if(nextCnt !== curCntNow){
+ensureDirectUndoSnapshot();
 if(typeof subWin.setTxCircuitCount === 'function'){
 subWin.setTxCircuitCount(nextCnt);
 }else if(nextCnt > 2){
 subWin.toggleExtraCircuits?.(true);
 }
 filledFields.push(`จำนวนวงจร=${nextCnt} วงจร`);
-}else if(args.addCircuits !== undefined && args.addCircuits !== null && Number.isFinite(Number(args.addCircuits))&& Number(args.addCircuits)!== 0){
+}
+}else if(!cktChangedByNaturalCmd && args.addCircuits !== undefined && args.addCircuits !== null && Number.isFinite(Number(args.addCircuits))&& Number(args.addCircuits)!== 0){
 const curCnt = Number(subWin.PeaTxLoadFormApi?.getVisibleCircuitCount?.()|| 2);
 const nextCnt = Math.min(8,Math.max(2,curCnt + Math.round(Number(args.addCircuits))));
+if(nextCnt !== curCnt){
+ensureDirectUndoSnapshot();
 if(typeof subWin.setTxCircuitCount === 'function'){
 subWin.setTxCircuitCount(nextCnt);
 }
 filledFields.push(`ปรับจำนวนวงจร=${curCnt} → ${nextCnt} วงจร`);
 }
+}
 if(Array.isArray(args.clearFields)&& args.clearFields.length > 0){
 const clearAliasMap ={
 peano:'peaNoInput',pea:'peaNoInput',peanoinput:'peaNoInput',
-reqno:'reqNoInput',req:'reqNoInput',reqnoinput:'reqNoInput',
-officename:'officeNameInput',office:'officeNameInput',
-flamp:'flAmpInput',location:'locationNoteInput',locationnote:'locationNoteInput',
-remark:'remarkInput',inspector:'inspectorNameInput',inspectorname:'inspectorNameInput',
+reqno:'reqNoInput',requestno:'reqNoInput',docno:'reqNoInput',req:'reqNoInput',reqnoinput:'reqNoInput',
+measuredate:'measureDateInput',date:'measureDateInput',measuredateinput:'measureDateInput',
+officename:'officeNameInput',office:'officeNameInput',officenameinput:'officeNameInput',
+flamp:'flAmpInput',flampinput:'flAmpInput',
+location:'locationNoteInput',locationnote:'locationNoteInput',locationnoteinput:'locationNoteInput',
+remark:'remarkInput',note:'remarkInput',remarkinput:'remarkInput',
+inspector:'inspectorNameInput',inspectorname:'inspectorNameInput',inspectornameinput:'inspectorNameInput',
 streetamp:'streetAmpInput',venda:'vEndA',vendb:'vEndB',vendc:'vEndC'
 };
 for(let c = 1;c <= 8;c++){
@@ -7840,79 +8024,142 @@ const key = String(rawField || '').trim();
 if(!key)return;
 const cktMatch = key.match(/^(?:circuit|ckt|วงจร)\s*[:#-]?\s*([1-8])$/i);
 if(cktMatch){
+ensureDirectUndoSnapshot();
 const idx = Number(cktMatch[1]);
 ['A','B','C'].forEach(ph =>{
 setDomFieldAndHighlight(subWin,`iC${idx}${ph}`,'');
 setDomFieldAndHighlight(subWin,`vC${idx}${ph}`,'');
+markTouched(`iC${idx}${ph}`);
+markTouched(`vC${idx}${ph}`);
 });
 filledFields.push(`ล้างค่าวงจรที่ ${idx}`);
 return;
 }
 if(/^street(?:phase)?$/i.test(key)){
-setDomFieldAndHighlight(subWin,'streetPhaseSelect','');
-setDomFieldAndHighlight(subWin,'streetAmpInput','');
+ensureDirectUndoSnapshot();
+setDomFieldAndHighlight(subWin,'streetPhaseSelect','ไม่มี');
+setDomFieldAndHighlight(subWin,'streetAmpInput','0');
 subWin.onStreetPhaseChange?.();
+markTouched('streetPhaseSelect');
+markTouched('streetAmpInput');
 filledFields.push('ล้างค่าไฟทางพ่วงวงจร');
 return;
 }
-const domId = clearAliasMap[key.toLowerCase().replace(/[^a-z0-9]/g,'')]|| key;
+if(/^vend(?:all)?$/i.test(key)){
+ensureDirectUndoSnapshot();
+['vEndA','vEndB','vEndC'].forEach(id =>{
+setDomFieldAndHighlight(subWin,id,'');
+markTouched(id);
+});
+filledFields.push('ล้างค่าแรงดันปลายสายทั้งหมด');
+return;
+}
+if(/^override(?:res)?([abc])?$/i.test(key)){
+ensureDirectUndoSnapshot();
+const phMatch = key.match(/([abc])$/i);
+const targetPhs = phMatch?[phMatch[1].toUpperCase()]:['A','B','C'];
+targetPhs.forEach(ph =>{
+setDomFieldAndHighlight(subWin,`overrideRes${ph}`,'auto');
+markTouched(`overrideRes${ph}`);
+});
+filledFields.push(`รีเซ็ตผลติดตั้งเป็นอัตโนมัติ (${targetPhs.join(',')})`);
+return;
+}
+const normLookup = key.toLowerCase().replace(/[^a-z0-9]/g,'');
+const domId = clearAliasMap[normLookup]|| key;
 if(subWin.document.getElementById(domId)){
-setDomFieldAndHighlight(subWin,domId,'');
+ensureDirectUndoSnapshot();
+const emptyVal = domId === 'streetAmpInput'?'0':'';
+setDomFieldAndHighlight(subWin,domId,emptyVal);
+markTouched(domId);
 filledFields.push(`ล้างช่อง ${domId}`);
 }
 });
 }
-if(args.peaNo){
-const cleanPea = typeof subWin.normalizePeaNo === 'function'?subWin.normalizePeaNo(args.peaNo):String(args.peaNo).trim();
+const effPeaNo = args.peaNo ?? args.pea ?? args.oldPeaNo;
+if(effPeaNo !== undefined && effPeaNo !== null && String(effPeaNo).trim()!== ''){
+ensureDirectUndoSnapshot();
+const helperNorm = subWin.PeaTxLoadAiAssist?.normalizePeaNoPure;
+const cleanPea = typeof helperNorm === 'function'
+?helperNorm(effPeaNo)
+:(typeof subWin.normalizePeaNo === 'function'?subWin.normalizePeaNo(effPeaNo):String(effPeaNo).trim());
 if(setDomFieldAndHighlight(subWin,'peaNoInput',cleanPea)){
+markTouched('peaNoInput');
 filledFields.push(`PEA หม้อแปลง=${cleanPea}`);
 }
 }
-if(args.txKva){
+const effTxKva = args.txKva ?? args.kva;
+if(effTxKva !== undefined && effTxKva !== null && String(effTxKva).trim()!== ''){
 const normalizeTxKvaForSelect =(rawVal)=>{
 const raw = String(rawVal??'').trim().replace(/,/g,'');
 if(!raw)return '';
 const explicit = raw.match(/^\s*(3P|1P3W|1P2W)\s*:\s*(\d{2,4})/i);
 if(explicit)return `${explicit[1].toUpperCase()}:${explicit[2]}`;
-const kvaUnit = raw.match(/(\d{2,4})\s*kva\b/i);
+const kvaUnit = raw.match(/(\d{2,4})\s*(?:kva|เควีเอ)\b/i);
 const stdKva = raw.match(/\b(30|50|75|100|125|160|200|250|315|400|500|630|800|1000|1250|1600|2000)\b/);
 const allNums = raw.match(/\d{2,4}/g);
 const kva = kvaUnit?.[1]|| stdKva?.[1]||(allNums?allNums[allNums.length - 1]:'');
 if(!kva)return raw.toUpperCase();
 const is1P2W = /1\s*p\s*2\s*w|1\s*เฟส\s*2\s*สาย|2\s*สาย/i.test(raw);
 const is1P = is1P2W || /1\s*p(?:\s*3\s*w)?|1\s*เฟส|เฟสเดียว|single\s*phase/i.test(raw);
-if(is1P &&(kva === '30' || kva === '50')){
+if(is1P){
 return is1P2W?`1P2W:${kva}`:`1P3W:${kva}`;
 }
 return `3P:${kva}`;
 };
-const kvaCandidate = normalizeTxKvaForSelect(args.txKva);
+const kvaCandidate = normalizeTxKvaForSelect(effTxKva);
+if(kvaCandidate){
+ensureDirectUndoSnapshot();
+const kvaSplit = kvaCandidate.match(/^(3P|1P3W|1P2W):(\d{2,4})$/);
+if(kvaSplit){
+const ensureOptFn = subWin.PeaTxLoadFormApi?.ensureKvaOption || subWin.ensureKvaOptionExists;
+if(typeof ensureOptFn === 'function'){
+ensureOptFn(kvaSplit[1],Number(kvaSplit[2]));
+}
+}
 if(setDomFieldAndHighlight(subWin,'txKvaSelect',kvaCandidate)){
 subWin.onKvaSelectionChange?.();
+markTouched('txKvaSelect');
 filledFields.push(`พิกัดหม้อแปลง=${kvaCandidate}`);
 }
 }
+}
 if(args.flAmp !== undefined && args.flAmp !== null && String(args.flAmp).trim()!== ''){
+ensureDirectUndoSnapshot();
 if(setDomFieldAndHighlight(subWin,'flAmpInput',args.flAmp)){
+markTouched('flAmpInput');
 filledFields.push(`พิกัด F/L=${args.flAmp} A`);
 }
 }
-if(args.measureDate){
-const iso = normalizeVoiceDateIso(args.measureDate)|| String(args.measureDate).trim();
-if(setDomFieldAndHighlight(subWin,'measureDateInput',iso)){
-filledFields.push(`วันที่วัด=${iso}`);
+const effMeasureDate = args.measureDate ?? args.date ?? args.docDate;
+if(effMeasureDate !== undefined && effMeasureDate !== null && String(effMeasureDate).trim()!== ''){
+const thaiDate = formatMeasureDateForTxLoad(subWin,effMeasureDate);
+if(thaiDate){
+ensureDirectUndoSnapshot();
+if(setDomFieldAndHighlight(subWin,'measureDateInput',thaiDate)){
+markTouched('measureDateInput');
+filledFields.push(`วันที่วัด=${thaiDate}`);
 }
 }
+}
+const effReqNo = args.reqNo ?? args.requestNo ?? args.docNo;
+const effOfficeName = args.officeName ?? args.office;
+const effLocationNote = args.locationNote ?? args.location ?? args.addrLine1;
+const effRemark = args.remark ?? args.note ?? args.causeOther;
+const effInspectorName = args.inspectorName ?? args.inspector ?? args.staffSignerName;
 [
-['reqNo','reqNoInput','เลขที่คำร้อง'],
-['officeName','officeNameInput','การไฟฟ้า'],
-['locationNote','locationNoteInput','สถานที่ติดตั้ง'],
-['remark','remarkInput','หมายเหตุ'],
-['inspectorName','inspectorNameInput','ผู้ตรวจวัด']
-].forEach(([argKey,domId,label])=>{
-if(args[argKey]!== undefined && args[argKey]!== null && String(args[argKey]).trim()!== ''){
-if(setDomFieldAndHighlight(subWin,domId,args[argKey])){
-filledFields.push(`${label}=${args[argKey]}`);
+[effReqNo,'reqNoInput','เลขที่คำร้อง'],
+[effOfficeName,'officeNameInput','การไฟฟ้าสาขา'],
+[effLocationNote,'locationNoteInput','สถานที่ติดตั้ง'],
+[effRemark,'remarkInput','หมายเหตุ'],
+[effInspectorName,'inspectorNameInput','ผู้ดำเนินการวัดโหลด']
+].forEach(([rawVal,domId,label])=>{
+if(rawVal !== undefined && rawVal !== null && String(rawVal).trim()!== ''){
+const cleanVal = String(rawVal).trim();
+ensureDirectUndoSnapshot();
+if(setDomFieldAndHighlight(subWin,domId,cleanVal)){
+markTouched(domId);
+filledFields.push(`${label}=${cleanVal}`);
 }
 }
 });
@@ -7924,10 +8171,13 @@ highestPopulatedCkt = idx;
 }
 if(highestPopulatedCkt > 2){
 const curVisible = Number(subWin.PeaTxLoadFormApi?.getVisibleCircuitCount?.()|| 2);
+if(highestPopulatedCkt > curVisible){
+ensureDirectUndoSnapshot();
 if(typeof subWin.setTxCircuitCount === 'function'){
-if(highestPopulatedCkt > curVisible)subWin.setTxCircuitCount(highestPopulatedCkt);
+subWin.setTxCircuitCount(highestPopulatedCkt);
 }else{
 subWin.toggleExtraCircuits?.(true);
+}
 }
 }
 const cktAndVoltMappings =[];
@@ -7940,23 +8190,43 @@ cktAndVoltMappings.push([`v${idx}${ph}`,`vC${idx}${ph}`,`แรงดันต�
 cktAndVoltMappings.push(
 ['vEndA','vEndA','แรงดันปลายสายเฟส A'],
 ['vEndB','vEndB','แรงดันปลายสายเฟส B'],
-['vEndC','vEndC','แรงดันปลายสายเฟส C'],
-['streetAmp','streetAmpInput','กระแสไฟสาธารณะ']
+['vEndC','vEndC','แรงดันปลายสายเฟส C']
 );
 cktAndVoltMappings.forEach(([argKey,domId,label])=>{
 if(args[argKey]!== undefined && args[argKey]!== null && String(args[argKey]).trim()!== ''){
+ensureDirectUndoSnapshot();
 if(setDomFieldAndHighlight(subWin,domId,args[argKey])){
+markTouched(domId);
 filledFields.push(`${label}=${args[argKey]}`);
 }
 }
 });
 if(args.streetPhase !== undefined && args.streetPhase !== null && String(args.streetPhase).trim()!== ''){
-const rawSp = String(args.streetPhase).trim();
-const normSp = /^(?:ไม่มี|ไม่มีไฟทาง|none|-|clear)$/i.test(rawSp)?'':rawSp.toUpperCase();
+const normSp = normalizeStreetPhaseForTxSelect(args.streetPhase);
+ensureDirectUndoSnapshot();
 if(setDomFieldAndHighlight(subWin,'streetPhaseSelect',normSp)){
-if(!normSp)setDomFieldAndHighlight(subWin,'streetAmpInput','');
+markTouched('streetPhaseSelect');
+if(normSp === 'ไม่มี'){
+setDomFieldAndHighlight(subWin,'streetAmpInput','0');
+markTouched('streetAmpInput');
+}
 subWin.onStreetPhaseChange?.();
-filledFields.push(`เฟสไฟสาธารณะ=${normSp || 'ไม่มีไฟทาง'}`);
+filledFields.push(`เฟสไฟสาธารณะ=${normSp === 'ไม่มี'?'ไม่มีไฟทาง':`เฟส ${normSp}`}`);
+}
+}
+if(args.streetAmp !== undefined && args.streetAmp !== null && String(args.streetAmp).trim()!== ''){
+const ampNum = Number(args.streetAmp);
+ensureDirectUndoSnapshot();
+const curSpEl = subWin.document.getElementById('streetPhaseSelect');
+if(Number.isFinite(ampNum)&& ampNum > 0 &&(args.streetPhase === undefined || args.streetPhase === null || String(args.streetPhase).trim()=== '')&&(!curSpEl?.value || curSpEl.value === 'ไม่มี')){
+if(setDomFieldAndHighlight(subWin,'streetPhaseSelect','A')){
+markTouched('streetPhaseSelect');
+filledFields.push('เฟสไฟสาธารณะ=เฟส A');
+}
+}
+if(setDomFieldAndHighlight(subWin,'streetAmpInput',args.streetAmp)){
+markTouched('streetAmpInput');
+filledFields.push(`กระแสไฟสาธารณะ=${args.streetAmp} A`);
 }
 }
 [
@@ -7965,14 +8235,24 @@ filledFields.push(`เฟสไฟสาธารณะ=${normSp || 'ไม่�
 ['overrideResC','overrideResC','ผลติดตั้งเฟส C']
 ].forEach(([argKey,domId,label])=>{
 if(args[argKey]!== undefined && args[argKey]!== null && String(args[argKey]).trim()!== ''){
-const rawOv = String(args[argKey]).trim();
-const normOv = /ไม่ได้/.test(rawOv)?'ไม่ได้':(/ได้/.test(rawOv)?'ได้':'AUTO');
+const normOv = normalizeOverrideForTxSelect(args[argKey]);
+ensureDirectUndoSnapshot();
 if(setDomFieldAndHighlight(subWin,domId,normOv)){
+markTouched(domId);
 filledFields.push(`${label}=${normOv}`);
 }
 }
 });
+if(filledFields.length > 0){
+txPendingFieldSlot = null;
+}
 subWin.recalcAndRender?.();
+if(filledFields.length > 0){
+subWin.PeaTxLoadFormApi?.saveDraft?.();
+if(touchedDomIds.length > 0){
+subWin.PeaTxLoadFormApi?.highlightFields?.(touchedDomIds);
+}
+}
 await new Promise(r => setTimeout(r,90));
 const liveCalcSummary =[
 readCleanTextSnippet(subWin.document,'#txActiveCircuitBadge',40),
@@ -8023,6 +8303,18 @@ filledFields,
 note:'คำนวณโหลดหม้อแปลงและส่งออกรายงาน PDF เรียบร้อยแล้วค่ะ'
 };
 }
+if(curAcc.isTxLoadPage && filledFields.length === 0){
+return{
+ok:false,
+windowType,
+saved:false,
+noFieldsProvided:true,
+filledFields,
+liveCalcSummary,
+snapshot:subWin.PeaTxLoadFormApi?.getSnapshot?.()|| null,
+instructionForAi:'ยังไม่มีค่าข้อมูลถูกส่งเข้ามาในพารามิเตอร์ของ fillSubWindowForm กรุณาส่งพารามิเตอร์ของช่องที่ผู้ใช้งานพูดบอก เช่น reqNo (เลขที่คำร้อง), peaNo (รหัส PEA), measureDate (วันที่), txKva, locationNote, c1A..c8C, v1A..v8C หรือ naturalCommand เข้ามาทันทีค่ะ'
+};
+}
 return{
 ok:true,
 windowType,
@@ -8030,7 +8322,9 @@ saved:false,
 liveCalcSummary,
 filledFields,
 snapshot:subWin.PeaTxLoadFormApi?.getSnapshot?.()|| null,
-note:'อัปเดตข้อมูลใบวัดโหลดหม้อแปลงและคำนวณเปอร์เซ็นต์โหลดเทียบเกณฑ์ 80% ขึ้นแสดงบนหน้าจอเรียบร้อยแล้วค่ะ'
+note:filledFields.length > 0
+?`กรอกและอัปเดตใบวัดโหลดหม้อแปลงเรียบร้อยแล้ว (${filledFields.join(', ')}) พร้อมคำนวณเปอร์เซ็นต์โหลดเทียบเกณฑ์ 80% ขึ้นแสดงบนหน้าจอทันทีค่ะ`
+:'เปิดหน้าต่างใบวัดโหลดหม้อแปลงจำหน่ายพร้อมรับข้อมูลเรียบร้อยแล้วค่ะ'
 };
 }
 async function handleCommandManageIncidentReportTab5(args ={}){
@@ -9488,6 +9782,9 @@ if(first)cancelledToolCallIds.delete(first);
 }
 if(msg.toolCall && Array.isArray(msg.toolCall.functionCalls)){
 const calls = msg.toolCall.functionCalls;
+if(calls.some(c => c && c.name === 'fillSubWindowForm')){
+txLiveTurnHadFillCall = true;
+}
 const callInterruptSnapshot = turnInterruptionSeq;
 bargeInHoldUntilMs = 0;
 if(myEpoch === sessionEpoch){
@@ -9579,6 +9876,15 @@ const outTxt = sc.outputTranscription?.text;
 if(typeof outTxt === 'string' && outTxt.trim()){
 appendInterpreterSubtitleChunk('ai',outTxt);
 }
+}else{
+const inTxt = sc.inputTranscription?.text;
+if(typeof inTxt === 'string' && inTxt){
+const curAcc = getVoiceAccessProfile();
+if(curAcc.isTxLoadPage && !curAcc.isReadOnlyViewer){
+suppressRedundantTxFillToolUntilMs = 0;
+txLiveTurnInputTranscript =(txLiveTurnInputTranscript + ' ' + inTxt).replace(/\s+/g,' ').trim();
+}
+}
 }
 if(sc.interactionStatus){
 const stUpper = String(sc.interactionStatus).toUpperCase();
@@ -9593,6 +9899,9 @@ turnInterruptionSeq++;
 bargeInHoldUntilMs = 0;
 isServerTurnGenerating = false;
 isInteractionInProgress = false;
+txLiveTurnInputTranscript = '';
+txLiveTurnHadFillCall = false;
+suppressRedundantTxFillToolUntilMs = 0;
 if(voiceSessionMode === 'interpreter')finalizeInterpreterSubtitleTurns();
 stopAiAudioPlaybackImmediately();
 stopVoiceAutoScroll();
@@ -9610,6 +9919,36 @@ scheduleAiPcmChunk(inl.data,rate || 24000);
 }
 }
 if(sc.turnComplete){
+const completedTxSpoken = txLiveTurnInputTranscript.trim();
+const hadTxFillCall = txLiveTurnHadFillCall;
+txLiveTurnInputTranscript = '';
+txLiveTurnHadFillCall = false;
+suppressRedundantTxFillToolUntilMs = 0;
+if(!hadTxFillCall && completedTxSpoken && voiceSessionMode !== 'interpreter'){
+const curAcc = getVoiceAccessProfile();
+if(curAcc.isTxLoadPage && !curAcc.isReadOnlyViewer && window.PeaTxLoadFormApi && window.PeaTxLoadAiAssist){
+const isPureQuestion = /(?:คืออะไร|เท่าไหร่|กี่แอมป์|กี่โวลต์|กี่วงจร|ยังไง|อย่างไร|อธิบาย|\?)/.test(completedTxSpoken);
+if(!isPureQuestion){
+const bareSlot = detectPendingTxFieldSlotFromBarePrompt(completedTxSpoken);
+if(bareSlot){
+txPendingFieldSlot = bareSlot;
+}else{
+let effectiveSpokenCmd = completedTxSpoken;
+if(txPendingFieldSlot && txPendingFieldSlot.expiresAt > Date.now()){
+const directCheck = window.PeaTxLoadAiAssist.parseTxLoadThaiCommandToPatch(completedTxSpoken,window.PeaTxLoadFormApi.getSnapshot?.());
+if(!directCheck || Object.keys(directCheck).length === 0){
+effectiveSpokenCmd = `${txPendingFieldSlot.prefix} ${completedTxSpoken}`;
+}
+}
+const autoPatch = window.PeaTxLoadAiAssist.parseTxLoadThaiCommandToPatch(effectiveSpokenCmd,window.PeaTxLoadFormApi.getSnapshot?.());
+if(autoPatch && Object.keys(autoPatch).length > 0){
+txPendingFieldSlot = null;
+window.PeaTxLoadFormApi.applyPatch?.(autoPatch,{sourceBadge:'🎙️ กรอกอัตโนมัติจากเสียงสด'});
+}
+}
+}
+}
+}
 isServerTurnGenerating = false;
 bargeInHoldUntilMs = 0;
 if(voiceSessionMode === 'interpreter')finalizeInterpreterSubtitleTurns();
@@ -9676,9 +10015,11 @@ if(!isInterpreter && setupTools.length > 0){
 setupObj.tools = setupTools;
 }
 if(!isLegacy20LiveModel(modelName)){
-if(isInterpreter && !attemptOpts.disableTranscription){
+if(!attemptOpts.disableTranscription &&(isInterpreter || getVoiceAccessProfile().isTxLoadPage)){
 setupObj.inputAudioTranscription ={};
+if(isInterpreter){
 setupObj.outputAudioTranscription ={};
+}
 }
 setupObj.contextWindowCompression ={slidingWindow:{}};
 const resume = loadValidResumptionState(modelName);
@@ -9819,6 +10160,9 @@ pendingToolCallCount = 0;
 isServerTurnGenerating = false;
 isInteractionInProgress = false;
 bargeInHoldUntilMs = 0;
+txLiveTurnInputTranscript = '';
+txLiveTurnHadFillCall = false;
+suppressRedundantTxFillToolUntilMs = 0;
 cancelledToolCallIds.clear();
 reconnectAttemptCount++;
 isReconnecting = true;
@@ -9879,7 +10223,7 @@ return;
 lastErr = e2;
 }
 }
-if(voiceSessionMode === 'interpreter' && /transcription|invalid argument/i.test(String(err?.wsReason || err?.message || ''))){
+if((voiceSessionMode === 'interpreter' || getVoiceAccessProfile().isTxLoadPage) && /transcription|invalid argument/i.test(String(err?.wsReason || err?.message || ''))){
 try{
 await connectSingleModelAttempt(apiKey,modelName,myEpoch,{disableTranscription:true});
 return;
@@ -9955,6 +10299,9 @@ hasGreetedInSession = false;
 reconnectAttemptCount = 0;
 seamlessRenewCount = 0;
 bargeInHoldUntilMs = 0;
+txLiveTurnInputTranscript = '';
+txLiveTurnHadFillCall = false;
+suppressRedundantTxFillToolUntilMs = 0;
 cancelledToolCallIds.clear();
 ensureOutputAudioContext();
 acquireVoiceScreenWakeLock('session_start').catch(()=>{});
@@ -9990,6 +10337,10 @@ pendingToolCallCount = 0;
 isServerTurnGenerating = false;
 isInteractionInProgress = false;
 bargeInHoldUntilMs = 0;
+txLiveTurnInputTranscript = '';
+txLiveTurnHadFillCall = false;
+txPendingFieldSlot = null;
+suppressRedundantTxFillToolUntilMs = 0;
 handoverAudioRingBuffer.length = 0;
 cancelledToolCallIds.clear();
 [reconnectTimer,restartSessionTimer,goAwaySwapTimer,playbackIdleWatchdogTimer].forEach(t =>{
@@ -10737,7 +11088,7 @@ if(window.PeaAiCartoonScene)syncPeaVoiceCartoonOverlayUI();
 }else if(!isDockMinimized && !shouldSuppressNestedVoiceDockInCurrentFrame() && typeof document !== 'undefined' && typeof document.createElement === 'function' && (document.head || document.documentElement)){
 syncPeaVoiceCartoonOverlayUI._loadingScene = true;
 const sc = document.createElement('script');
-sc.src = 'pea-ai-cartoon-scene.js?v=349';
+sc.src = 'pea-ai-cartoon-scene.js?v=356';
 sc.async = true;
 sc.onload =()=>{
 syncPeaVoiceCartoonOverlayUI._loadingScene = false;
@@ -10830,26 +11181,64 @@ sendPeaVoiceQuickTopic(buildInterpreterTextTranslatePrompt(txt),false);
 return;
 }
 const acc = getVoiceAccessProfile();
-if(acc.isTxLoadPage && !acc.isReadOnlyViewer && !isUserSessionActive && window.PeaTxLoadFormApi){
-if(/^(?:ย้อนค่า|ย้อนคืน|เลิกทำ|ยกเลิกที่แก้|undo)(?:\s*ก่อนแก้)?$/i.test(txt)){
+if(acc.isTxLoadPage && !acc.isReadOnlyViewer && window.PeaTxLoadFormApi){
+if(/^(?:ย้อนค่า|ย้อนคืน|เลิกทำ|ยกเลิกที่แก้|undo)(?:\s*(?:ก่อนแก้|ล่าสุด))?$/i.test(txt)){
+txPendingFieldSlot = null;
 if(inp)inp.value = '';
 window.PeaTxLoadFormApi.undoLastChange?.();
 return;
 }
 if(/(?:ตรวจ(?:สอบ|ทาน)?\s*(?:จุดไม่ตรง|ตกหล่น|ใบวัดโหลด|ข้อมูล))/.test(txt)){
+txPendingFieldSlot = null;
 if(inp)inp.value = '';
 window.PeaTxLoadFormApi.auditDiscrepancies?.();
 return;
 }
-const parsedPatch = window.PeaTxLoadAiAssist?.parseTxLoadThaiCommandToPatch?.(txt,window.PeaTxLoadFormApi.getSnapshot?.());
-if(parsedPatch && Object.keys(parsedPatch).length > 0){
-if(inp)inp.value = '';
-window.PeaTxLoadFormApi.applyCommandText?.(txt,true);
+const bareSlot = detectPendingTxFieldSlotFromBarePrompt(txt);
+if(bareSlot){
+txPendingFieldSlot = bareSlot;
+if(inp){
+inp.value = '';
+inp.placeholder = `พิมพ์ค่าของ "${bareSlot.label}" ต่อได้เลย เช่น ${bareSlot.example}`;
+try{inp.focus();}catch(e){}
+}
+window.PeaTxLoadFormApi.highlightFields?.([bareSlot.domId]);
+safeToast(`📝 พร้อมกรอก "${bareSlot.label}" — พิมพ์หรือพูดค่าต่อได้เลยค่ะ (เช่น ${bareSlot.example})`);
 return;
 }
+let effectiveCmd = txt;
+const curSnap = window.PeaTxLoadFormApi.getSnapshot?.();
+let parsedPatch = window.PeaTxLoadAiAssist?.parseTxLoadThaiCommandToPatch?.(txt,curSnap);
+if((!parsedPatch || Object.keys(parsedPatch).length === 0)&& txPendingFieldSlot && txPendingFieldSlot.expiresAt > Date.now()){
+const synthesized = `${txPendingFieldSlot.prefix} ${txt}`;
+const synPatch = window.PeaTxLoadAiAssist?.parseTxLoadThaiCommandToPatch?.(synthesized,curSnap);
+if(synPatch && Object.keys(synPatch).length > 0){
+effectiveCmd = synthesized;
+parsedPatch = synPatch;
+}
+}
+if(parsedPatch && Object.keys(parsedPatch).length > 0){
+txPendingFieldSlot = null;
+if(inp){
+inp.value = '';
+inp.placeholder = 'พิมพ์สั่งกรอกค่า (เช่น เลขที่คำร้อง 160) เพิ่มวงจร หรือแก้จุดไม่ตรง...';
+}
+const res = typeof window.PeaTxLoadFormApi.applyPatch === 'function'
+?window.PeaTxLoadFormApi.applyPatch(parsedPatch,{sourceBadge:'🎙️ ผู้ช่วย AI วัดโหลด'})
+:window.PeaTxLoadFormApi.applyCommandText?.(effectiveCmd,false);
+if(isUserSessionActive && isLiveConnected && liveWs?.readyState === WebSocket.OPEN){
+suppressRedundantTxFillToolUntilMs = Date.now()+ 5000;
+sendClientTextPrompt(`[SYSTEM_NOTE: ข้อมูลถูกกรอกลงช่องบนหน้าจอเสร็จสมบูรณ์แล้ว ห้ามเรียก tool fillSubWindowForm ซ้ำในเทิร์นนี้] ผู้ใช้งานเพิ่งสั่งอัปเดตใบวัดโหลดว่า "${effectiveCmd}" และระบบกรอกลงช่องบนหน้าจอให้เรียบร้อยแล้ว ช่วยขานทวนรับทราบสั้นๆ โดยไม่ต้องถามซ้ำค่ะ`);
+}
+return res;
+}
+if(!isUserSessionActive && typeof window.PeaTxLoadFormApi.applyCommandText === 'function'){
+if(inp)inp.value = '';
+return window.PeaTxLoadFormApi.applyCommandText(txt,true);
+}
 }
 if(inp)inp.value = '';
-sendPeaVoiceQuickTopic(txt);
+return sendPeaVoiceQuickTopic(txt,!acc.isTxLoadPage);
 }
 function clearPeaVoiceConversationMemory(){
 clearResumptionHandleState();
@@ -10888,7 +11277,7 @@ return `
                 `;
 }
 return `
-                <button type="button" onclick="sendPeaVoiceQuickTopic('พร้อมรับคำสั่งกรอกข้อมูลใบวัดโหลดหม้อแปลงจำหน่าย เพิ่มวงจร หรือแก้ไขจุดที่ไม่ตรงในใบวัดโหลดตามที่บอกได้เลยค่ะ')" class="col-span-2 py-1.5 px-3 rounded-xl bg-cyan-500/25 hover:bg-cyan-500/35 text-cyan-100 text-center font-extrabold text-[11px] border border-cyan-300/45 truncate">🎙️ สั่งกรอก/แก้ไขใบวัดโหลดด้วยเสียงสด</button>
+                <button type="button" onclick="sendPeaVoiceQuickTopic('พร้อมรับคำสั่งกรอกข้อมูลใบวัดโหลดหม้อแปลงจำหน่ายค่ะ เมื่อผู้ใช้งานบอกค่าใดก็ตาม เช่น เลขที่คำร้อง วันที่วัด รหัส PEA ขนาดหม้อแปลง สถานที่ เพิ่มวงจร กระแส หรือแรงดัน ให้เรียก fillSubWindowForm กรอกลงช่องทันทีในรอบเดียวโดยไม่ต้องถามซ้ำค่ะ', false)" class="col-span-2 py-1.5 px-3 rounded-xl bg-cyan-500/25 hover:bg-cyan-500/35 text-cyan-100 text-center font-extrabold text-[11px] border border-cyan-300/45 truncate">🎙️ สั่งกรอก/แก้ไขใบวัดโหลดด้วยเสียงสด</button>
                 <button type="button" onclick="window.PeaTxLoadFormApi && window.PeaTxLoadFormApi.addCircuit && window.PeaTxLoadFormApi.addCircuit()" class="py-1.5 px-2.5 rounded-xl bg-indigo-500/25 hover:bg-indigo-500/35 text-indigo-100 text-left font-extrabold text-[11px] border border-indigo-300/45 truncate">➕ เพิ่มวงจร (+1 วงจร)</button>
                 <button type="button" onclick="window.PeaTxLoadFormApi && window.PeaTxLoadFormApi.auditDiscrepancies && window.PeaTxLoadFormApi.auditDiscrepancies()" class="py-1.5 px-2.5 rounded-xl bg-amber-500/25 hover:bg-amber-500/35 text-amber-100 text-left font-extrabold text-[11px] border border-amber-300/45 truncate">🔍 ตรวจจุดไม่ตรง/ตกหล่น</button>
                 <button type="button" onclick="window.PeaTxLoadFormApi && window.PeaTxLoadFormApi.undoLastChange && window.PeaTxLoadFormApi.undoLastChange()" class="col-span-2 py-1.5 px-2.5 rounded-xl bg-emerald-500/20 hover:bg-emerald-500/30 text-emerald-100 text-center font-extrabold text-[11px] border border-emerald-300/40 truncate">↩️ ย้อนค่าก่อนแก้ล่าสุด</button>
@@ -11097,14 +11486,21 @@ btn.classList.toggle('is-active',active);
 const promptInpEl = document.getElementById('peaVoiceTextPromptInput');
 const promptHintEl = document.getElementById('peaVoicePromptHintText');
 if(promptInpEl){
-promptInpEl.placeholder = isInterp
-?`พิมพ์ข้อความไทยหรือ${interpCfg.foreignNameTh}เพื่อให้ล่ามแปลออกเสียง...`
-:'พิมพ์ถามน้องพีอา หรือสั่งเปิดฟังก์ชันต่างๆ...';
+if(isInterp){
+promptInpEl.placeholder = `พิมพ์ข้อความไทยหรือ${interpCfg.foreignNameTh}เพื่อให้ล่ามแปลออกเสียง...`;
+}else if(acc.isTxLoadPage){
+const activePending = txPendingFieldSlot && txPendingFieldSlot.expiresAt > Date.now()?txPendingFieldSlot:null;
+promptInpEl.placeholder = activePending
+?`พิมพ์ค่าของ "${activePending.label}" ต่อได้เลย เช่น ${activePending.example}`
+:'พิมพ์สั่งกรอกค่า (เช่น เลขที่คำร้อง 160) เพิ่มวงจร หรือแก้จุดไม่ตรง...';
+}else{
+promptInpEl.placeholder = 'พิมพ์ถามน้องพีอา หรือสั่งเปิดฟังก์ชันต่างๆ...';
+}
 }
 if(promptHintEl){
 promptHintEl.textContent = isInterp
 ?`แปลออกเสียงทันที (${interpCfg.flag} ${interpDirLabel})`
-:'ถามวิธีใช้ หรือสั่งเปิดหน้าจอได้ทันที';
+:(acc.isTxLoadPage?'พิมพ์หรือพูดสั่งกรอกใบวัดโหลดได้ทุกช่องทันที':'ถามวิธีใช้ หรือสั่งเปิดหน้าจอได้ทันที');
 }
 if(isInterp){
 renderPeaVoiceInterpreterTranscriptUI();
@@ -11170,6 +11566,9 @@ isLiveConnecting = false;
 isServerTurnGenerating = false;
 isInteractionInProgress = false;
 bargeInHoldUntilMs = 0;
+txLiveTurnInputTranscript = '';
+txLiveTurnHadFillCall = false;
+suppressRedundantTxFillToolUntilMs = 0;
 cancelledToolCallIds.clear();
 pendingToolCallCount = 0;
 reconnectAttemptCount = 0;
@@ -11531,7 +11930,7 @@ dock.innerHTML = `
             <div id="peaVoiceFloatingBar" class="cursor-grab flex items-center gap-1.5 bg-gradient-to-r from-fuchsia-700 via-rose-600 to-indigo-800 text-white px-3 py-2 rounded-full shadow-2xl border-2 border-white/40 backdrop-blur-md">
                 <button type="button" onclick="togglePeaLiveVoiceDock()" class="flex items-center gap-2 text-left min-w-0">
                     <span id="peaVoiceLiveDot" class="w-2.5 h-2.5 rounded-full bg-rose-200 shrink-0"></span>
-                    <span id="peaVoiceMiniStatusText" class="text-xs font-extrabold truncate max-w-[155px]">${acc.isTechPage?'🎙️ ผู้ช่วย AI หน้าช่าง':'🎙️ ผู้ช่วย AI พรีเซนต์'}</span>
+                    <span id="peaVoiceMiniStatusText" class="text-xs font-extrabold truncate max-w-[155px]">${acc.isTxLoadPage?'🎙️ ผู้ช่วย AI วัดโหลด':(acc.isTechPage?'🎙️ ผู้ช่วย AI หน้าช่าง':'🎙️ ผู้ช่วย AI พรีเซนต์')}</span>
                     <span class="flex items-end gap-0.5 h-4 px-0.5">
                         <span class="pea-voice-wave-bar w-1 bg-amber-300 rounded-full transition-all" style="height:5px"></span>
                         <span class="pea-voice-wave-bar w-1 bg-pink-200 rounded-full transition-all" style="height:8px"></span>
@@ -11551,7 +11950,7 @@ dock.innerHTML = `
                             <span id="peaVoiceGroupLabel" class="text-[10px] font-extrabold bg-black/30 text-amber-300 px-2 py-0.5 rounded-full shrink-0">${safeEsc(getVoiceScopeDisplayLabel())}</span>
                             <span id="peaVoiceModeBadge" class="text-[10px] font-extrabold bg-white/15 text-pink-100 px-2 py-0.5 rounded-full border border-white/20 shrink-0">${safeEsc(acc.modeBadgeText)}</span>
                         </div>
-                        <div id="peaVoiceStatusText" class="text-[11px] text-pink-100 truncate mt-0.5">พร้อมอธิบายครบทุกฟังก์ชัน 9 หมวด &amp; สั่งงานด้วยเสียง</div>
+                        <div id="peaVoiceStatusText" class="text-[11px] text-pink-100 truncate mt-0.5">${acc.isTxLoadPage?'พิมพ์หรือพูดสั่งกรอก เพิ่มวงจร หรือแก้ไขใบวัดโหลดได้ทุกช่อง':'พร้อมอธิบายครบทุกฟังก์ชัน 9 หมวด &amp; สั่งงานด้วยเสียง'}</div>
                     </div>
                     <button type="button" onclick="setDockMinimized(true)" class="px-2.5 py-1 rounded-xl bg-black/25 hover:bg-black/40 text-xs font-extrabold border border-white/25 shrink-0">ย่อลง ▾</button>
                 </div>
@@ -11758,7 +12157,9 @@ formatScadaPinViewportLabel,
 collectVisibleScadaMapViewportSnapshot,
 cleanupStaleVoiceModalOverridesIfHidden,
 buildPeaSystemInstruction,
+resolveSubWindowTargetType,
 doesVoiceScreenMatchToolTarget,
+simulateIncomingLiveServerMessage:(msg)=> handleIncomingParsedMessage(msg,sessionEpoch,liveWs ||{_peaDisposed:false}),
 collectBranchLiveSummary,
 collectVisibleScreenDeepInspection,
 PEA_VOICE_SYSTEM_KNOWLEDGE_8_CATEGORIES,
