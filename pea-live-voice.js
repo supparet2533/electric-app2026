@@ -10744,6 +10744,25 @@ finalizeInterpreterSubtitleTurns();
 sendPeaVoiceQuickTopic(buildInterpreterTextTranslatePrompt(txt),false);
 return;
 }
+const acc = getVoiceAccessProfile();
+if(acc.isTxLoadPage && !acc.isReadOnlyViewer && !isUserSessionActive && window.PeaTxLoadFormApi){
+if(/^(?:ย้อนค่า|ย้อนคืน|เลิกทำ|ยกเลิกที่แก้|undo)(?:\s*ก่อนแก้)?$/i.test(txt)){
+if(inp)inp.value = '';
+window.PeaTxLoadFormApi.undoLastChange?.();
+return;
+}
+if(/(?:ตรวจ(?:สอบ|ทาน)?\s*(?:จุดไม่ตรง|ตกหล่น|ใบวัดโหลด|ข้อมูล))/.test(txt)){
+if(inp)inp.value = '';
+window.PeaTxLoadFormApi.auditDiscrepancies?.();
+return;
+}
+const parsedPatch = window.PeaTxLoadAiAssist?.parseTxLoadThaiCommandToPatch?.(txt,window.PeaTxLoadFormApi.getSnapshot?.());
+if(parsedPatch && Object.keys(parsedPatch).length > 0){
+if(inp)inp.value = '';
+window.PeaTxLoadFormApi.applyCommandText?.(txt,true);
+return;
+}
+}
 if(inp)inp.value = '';
 sendPeaVoiceQuickTopic(txt);
 }
@@ -10777,6 +10796,19 @@ const wakeSuffix =(isUserSessionActive && isVoiceScreenWakeLockHeld())?' • �
 el.textContent = baseLabel + wakeSuffix;
 }
 function buildQuickTopicButtonsHtml(acc){
+if(acc.isTxLoadPage){
+if(acc.isReadOnlyViewer){
+return `
+                    <button type="button" onclick="sendPeaVoiceQuickTopic('ช่วยอ่านและสรุปผลข้อมูลในใบวัดโหลดหม้อแปลงจำหน่ายที่แสดงอยู่บนหน้าจอตอนนี้ให้ฟังหน่อยค่ะ')" class="col-span-2 py-1.5 px-3 rounded-xl bg-cyan-500/25 hover:bg-cyan-500/35 text-cyan-100 text-center font-extrabold text-[11px] border border-cyan-300/45 truncate">📊 อ่านสรุปผลใบวัดโหลดบนหน้าจอ</button>
+                `;
+}
+return `
+                <button type="button" onclick="sendPeaVoiceQuickTopic('พร้อมรับคำสั่งกรอกข้อมูลใบวัดโหลดหม้อแปลงจำหน่าย เพิ่มวงจร หรือแก้ไขจุดที่ไม่ตรงในใบวัดโหลดตามที่บอกได้เลยค่ะ')" class="col-span-2 py-1.5 px-3 rounded-xl bg-cyan-500/25 hover:bg-cyan-500/35 text-cyan-100 text-center font-extrabold text-[11px] border border-cyan-300/45 truncate">🎙️ สั่งกรอก/แก้ไขใบวัดโหลดด้วยเสียงสด</button>
+                <button type="button" onclick="window.PeaTxLoadFormApi && window.PeaTxLoadFormApi.addCircuit && window.PeaTxLoadFormApi.addCircuit()" class="py-1.5 px-2.5 rounded-xl bg-indigo-500/25 hover:bg-indigo-500/35 text-indigo-100 text-left font-extrabold text-[11px] border border-indigo-300/45 truncate">➕ เพิ่มวงจร (+1 วงจร)</button>
+                <button type="button" onclick="window.PeaTxLoadFormApi && window.PeaTxLoadFormApi.auditDiscrepancies && window.PeaTxLoadFormApi.auditDiscrepancies()" class="py-1.5 px-2.5 rounded-xl bg-amber-500/25 hover:bg-amber-500/35 text-amber-100 text-left font-extrabold text-[11px] border border-amber-300/45 truncate">🔍 ตรวจจุดไม่ตรง/ตกหล่น</button>
+                <button type="button" onclick="window.PeaTxLoadFormApi && window.PeaTxLoadFormApi.undoLastChange && window.PeaTxLoadFormApi.undoLastChange()" class="col-span-2 py-1.5 px-2.5 rounded-xl bg-emerald-500/20 hover:bg-emerald-500/30 text-emerald-100 text-center font-extrabold text-[11px] border border-emerald-300/40 truncate">↩️ ย้อนค่าก่อนแก้ล่าสุด</button>
+            `;
+}
 const explainAllBtn = `
             <button type="button" onclick="sendPeaVoiceQuickTopic('ช่วยอธิบายภาพรวมระบบทั้งหมดครบทุกฟังก์ชันแยกเป็น 9 หมวดการใช้งานหลักให้ฟังแบบกระชับเข้าใจง่าย โดยงดพูดชื่อไฟล์โค้ดทุกชนิดค่ะ')" class="col-span-2 py-1.5 px-3 rounded-xl bg-violet-500/25 hover:bg-violet-500/35 text-violet-100 text-center font-extrabold text-[11px] border border-violet-300/45 truncate">📚 อธิบายภาพรวมครบทุกฟังก์ชัน (9 หมวด)</button>
         `;
@@ -10844,9 +10876,15 @@ const modeEl = document.getElementById('peaVoiceModeBadge');
 if(modeEl)modeEl.textContent = acc.modeBadgeText;
 const autoPresTextEl = document.getElementById('peaVoiceAutoPresentText');
 if(autoPresTextEl){
-autoPresTextEl.textContent = acc.isTechPage
+autoPresTextEl.textContent = acc.isTxLoadPage
+?'🎬 แนะนำวิธีใช้งาน & ตรวจใบวัดโหลดหม้อแปลง'
+:(acc.isTechPage
 ?'🎬 พรีเซนต์หน้าช่างครบทุกฟีเจอร์ (Auto-Scroll)'
-:'🎬 พรีเซนต์ศูนย์สั่งการครบทุกฟีเจอร์ (Auto-Scroll)';
+:'🎬 พรีเซนต์ศูนย์สั่งการครบทุกฟีเจอร์ (Auto-Scroll)');
+}
+const textInpEl = document.getElementById('peaVoiceTextPromptInput');
+if(textInpEl && acc.isTxLoadPage && voiceSessionMode !== 'interpreter'){
+textInpEl.placeholder = 'พิมพ์สั่งกรอกค่า เพิ่มวงจร แก้จุดไม่ตรง หรือถามน้องพีอา...';
 }
 const quickGridEl = document.getElementById('peaVoiceQuickTopicsGrid');
 const quickKey = `${acc.pageKind}|${acc.role}`;
@@ -10870,12 +10908,16 @@ const interpCfg = getInterpreterPairConfig(interpreterPairId);
 const interpDirLabel = getInterpreterDirectionLabelTh(interpreterDirection,interpCfg);
 let statusStr = isInterp
 ?`🌐 โหมดล่ามสด ${interpCfg.flag} ${interpDirLabel}`
+:(acc.isTxLoadPage
+?'ช่วยกรอกข้อมูล เพิ่มวงจร & แก้ไขจุดไม่ตรงในใบวัดโหลด'
 :(acc.isTechPage
 ?'พร้อมอธิบายครบทุกฟังก์ชัน & ช่วยงานช่างภาคสนาม'
-:'พร้อมอธิบายครบทุกฟังก์ชัน 9 หมวด & สั่งงานด้วยเสียง');
+:'พร้อมอธิบายครบทุกฟังก์ชัน 9 หมวด & สั่งงานด้วยเสียง'));
 let miniStr = isInterp
 ?`🌐 ล่าม ${interpCfg.shortCode}`
-:(acc.isTechPage?'🎙️ ผู้ช่วย AI หน้าช่าง':'🎙️ ผู้ช่วย AI พรีเซนต์');
+:(acc.isTxLoadPage
+?'🎙️ ผู้ช่วย AI วัดโหลด'
+:(acc.isTechPage?'🎙️ ผู้ช่วย AI หน้าช่าง':'🎙️ ผู้ช่วย AI พรีเซนต์'));
 const detectedForUi = detectCurrentVisibleScreenState();
 updateVoiceDockScreenBadgeUI(detectedForUi);
 const sharePrefix = (!isInterp && isScreenShareActive)?'🖥️ ':'';

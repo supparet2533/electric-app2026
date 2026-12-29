@@ -108,8 +108,7 @@
             display: none !important;
         }
         #txNongPrCard {
-            background: linear-gradient(135deg, #eef2ff 0%, #f0fdfa 55%, #eff6ff 100%);
-            border: 1.5px solid #a5b4fc;
+            display: none !important;
         }
         .tx-ai-updated {
             border-color: #0d9488 !important;
@@ -236,8 +235,8 @@
 
                 <input type="hidden" id="editingRecordId" value="">
 
-                <!-- ผู้ช่วย น้อง PR AI (น้องพีอา): ช่วยกรอกข้อมูล เพิ่มวงจร และสั่งแก้ไขจุดที่ไม่ตรงในใบวัดโหลด -->
-                <div id="txNongPrCard" class="tx-edit-only rounded-2xl p-3 sm:p-3.5 space-y-2.5 shadow-sm">
+                <!-- ซ่อนกล่องผู้ช่วยฝังในฟอร์ม (ใช้งานผ่านปุ่มลอย 🎙️ ผู้ช่วย AI วัดโหลด แทน) -->
+                <div id="txNongPrCard" hidden aria-hidden="true" class="hidden tx-edit-only rounded-2xl p-3 sm:p-3.5 space-y-2.5 shadow-sm">
                     <div class="flex flex-wrap items-center justify-between gap-1.5">
                         <div class="flex items-center gap-2 min-w-0">
                             <span class="inline-flex items-center justify-center w-8 h-8 rounded-xl bg-indigo-600 text-white text-base shadow-sm shrink-0">👩‍💼</span>
@@ -3721,6 +3720,7 @@
                     warnings: [],
                     sourceBadge: '🔍 ผ่านเกณฑ์ตรวจสอบ'
                 });
+                showTxToast(`✅ ตรวจใบวัดโหลดครบ ${visibleCircuitCount} วงจร ข้อมูลสอดคล้องกันทุกจุด (โหลดสูงสุด ${cur.totals.maxPct.toFixed(2)}%)`);
             } else {
                 renderTxNongPrResultBox({
                     title: `น้องพีอาตรวจพบจุดที่ควรตรวจสอบหรือข้อมูลยังไม่ครบ ${warnings.length} จุดค่ะ (สั่งพิมพ์/พูดให้แก้ไขได้ทันที)`,
@@ -3728,6 +3728,7 @@
                     warnings,
                     sourceBadge: '🔍 ผลตรวจใบวัดโหลด'
                 });
+                showTxToast(`⚠️ พบจุดควรตรวจสอบ ${warnings.length} จุด: ${warnings[0]}`);
             }
             return warnings;
         };
@@ -3847,11 +3848,17 @@
 
                 const data = await res.json().catch(() => ({}));
                 if (!res.ok || !data || !data.ok) {
+                    const fallbackPatch = Helper.parseTxLoadThaiCommandToPatch(commandText, curState);
+                    if (fallbackPatch && Object.keys(fallbackPatch).length > 0) {
+                        return applyNormalizedTxPatchWithFeedback(fallbackPatch, {
+                            sourceBadge: '⚡ ประมวลผลด่วน'
+                        });
+                    }
                     const errMsg = String(data?.error || `เรียกใช้ AI ไม่สำเร็จ (HTTP ${res.status})`);
                     renderTxNongPrResultBox({
                         title: errMsg,
                         changes: [],
-                        warnings: ['คุณสามารถกดปุ่มสีเขียว "⚡ กรอก/แก้ไขด่วนทันที" เพื่อสั่งกรอก เพิ่มวงจร หรือแก้ไขตัวเลขได้ทันทีค่ะ'],
+                        warnings: [],
                         isError: true,
                         sourceBadge: 'แจ้งเตือนระบบ AI'
                     });
