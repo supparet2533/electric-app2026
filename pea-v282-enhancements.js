@@ -600,6 +600,28 @@ localStorage.setItem(k,v);
 const escHtml =(s)=> String(s??'')
 .replace(/&/g,'&amp;').replace(/</g,'&lt;').replace(/>/g,'&gt;')
 .replace(/"/g,'&quot;').replace(/'/g,'&#39;');
+if(typeof window.showToast !== 'function'){
+window.showToast = function(msg){
+if(typeof document === 'undefined' || !document.body || typeof document.createElement !== 'function')return;
+let t = document.getElementById('toast');
+if(!t){
+t = document.createElement('div');
+t.id = 'toast';
+t.setAttribute('role','status');
+t.setAttribute('aria-live','polite');
+t.className = 'no-print pea-auto-toast opacity-0';
+document.body.appendChild(t);
+}
+t.textContent = String(msg ?? '');
+t.classList.remove('opacity-0');
+t.classList.add('opacity-100');
+clearTimeout(t.__hideTimer);
+t.__hideTimer = setTimeout(()=>{
+t.classList.remove('opacity-100');
+t.classList.add('opacity-0');
+},2500);
+};
+}
 const notify =(msg)=>{
 if(typeof window.showToast === 'function')window.showToast(msg);
 };
@@ -806,6 +828,32 @@ st.textContent = `
                 .pea-v282-masked-secret {
                     -webkit-text-security: disc;
                     text-security: disc;
+                }
+                .pea-auto-toast {
+                    position: fixed;
+                    bottom: 20px;
+                    left: 50%;
+                    transform: translateX(-50%);
+                    z-index: 10120;
+                    background: rgba(15, 23, 42, 0.96);
+                    color: #ffffff;
+                    font-family: 'Sarabun', 'Prompt', sans-serif;
+                    font-size: 13px;
+                    font-weight: 700;
+                    padding: 10px 18px;
+                    border-radius: 12px;
+                    box-shadow: 0 12px 28px rgba(0, 0, 0, 0.3);
+                    pointer-events: none;
+                    transition: opacity 0.2s ease;
+                    opacity: 0;
+                    max-width: 92vw;
+                    text-align: center;
+                }
+                .pea-auto-toast.opacity-100 {
+                    opacity: 1;
+                }
+                .pea-auto-toast.opacity-0 {
+                    opacity: 0;
                 }
             `;
 (document.head || document.documentElement).appendChild(st);

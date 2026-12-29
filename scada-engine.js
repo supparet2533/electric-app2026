@@ -6904,7 +6904,7 @@ btnEl.title = isAll
 }
 const menuEl = document.getElementById('scadaFeederMultiMenu');
 if(menuEl){
-const fdsListSig = sortedFds.join(',');
+const fdsListSig = `FDS::${sortedFds.join(',')}`;
 if(menuEl.__fdsListSig !== fdsListSig){
 menuEl.__fdsListSig = fdsListSig;
 const headHtml = `<div class="scada-fd-menu-head"><span id="scadaFeederMenuStatusText">${isAll?'ติ๊กหน้าชื่อวงจร (เลือกได้หลายวงจร)':`เลือกแสดง ${selectedList.length} วงจร`}</span><button type="button" id="btnScadaFeederResetAll" class="scada-fd-reset-btn${isAll?' hidden':''}" onclick="onScadaFeederFilterChange('ALL')">แสดงทั้งหมด</button></div>`;
@@ -6932,7 +6932,7 @@ inp.checked = shouldCheck;
 if(inp.parentElement?.classList)inp.parentElement.classList.toggle('is-checked',shouldCheck);
 });
 }else{
-menuEl.__fdsListSig = '';
+menuEl.__fdsListSig = null;
 syncScadaFeederFilterControlUI(sortedFds);
 return;
 }

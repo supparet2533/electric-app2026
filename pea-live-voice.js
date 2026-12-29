@@ -858,17 +858,42 @@ safeToast('🔒 บัญชีผู้สำรวจ (ดูอย่าง�
 return;
 }
 if(typeof window.openPmAiKeyModal === 'function'){
-window.openPmAiKeyModal(false);
+Promise.resolve(window.openPmAiKeyModal(false)).finally(()=>{
 const pmKeyModal = document.getElementById('pmAiKeyConfigModal');
 if(pmKeyModal)pmKeyModal.style.setProperty('z-index','1510','important');
+});
 return;
 }
 if(typeof window.openApiKeyModal === 'function'){
-window.openApiKeyModal();
+Promise.resolve(window.openApiKeyModal()).finally(()=>{
 const mainKeyModal = document.getElementById('apiKeyModal');
 if(mainKeyModal)mainKeyModal.style.setProperty('z-index','1510','important');
+});
 return;
 }
+try{
+const parentWin = window.parent && window.parent !== window.self ? window.parent : null;
+if(parentWin){
+if(typeof parentWin.openPmAiKeyModal === 'function'){
+Promise.resolve(parentWin.openPmAiKeyModal(false)).finally(()=>{
+try{
+const pModal = parentWin.document?.getElementById('pmAiKeyConfigModal');
+if(pModal)pModal.style.setProperty('z-index','1710','important');
+}catch(e){}
+});
+return;
+}
+if(typeof parentWin.openApiKeyModal === 'function'){
+Promise.resolve(parentWin.openApiKeyModal()).finally(()=>{
+try{
+const pMainModal = parentWin.document?.getElementById('apiKeyModal');
+if(pMainModal)pMainModal.style.setProperty('z-index','1710','important');
+}catch(e){}
+});
+return;
+}
+}
+}catch(e){}
 safeToast('⚠️ กรุณาตั้งค่า Gemini API Key ประจำกลุ่มในหน้าปฏิทินแผนงาน PM ก่อนใช้งานเสียงสดค่ะ');
 }
 function getResumptionStorageKey(scopeOpt){
@@ -2350,6 +2375,7 @@ return det === 'tech_inspect_modal' || det === 'tech_dispatch';
 if(name === 'fillSubWindowForm'){
 const commit = String(args.commitAction || 'fill_only').toLowerCase();
 if(commit === 'close_window'){
+if(getVoiceAccessProfile().isTxLoadPage)return true;
 return det !== 'meter_form' && det !== 'tx_load_form';
 }
 const wt = String(args.windowType || 'meter_form').toLowerCase();
@@ -7627,6 +7653,24 @@ const commitAction = String(args.commitAction || 'fill_only').trim().toLowerCase
 if(commitAction === 'close_window'){
 const curAcc = getVoiceAccessProfile();
 if(curAcc.isTxLoadPage){
+try{
+const feId = String(window.frameElement?.id || '').trim();
+const pWin = window.parent && window.parent !== window.self ? window.parent : null;
+if(pWin){
+if((feId === 'techTxLoadDrawerIframe' || !feId) && typeof pWin.closeTechTxLoadDrawer === 'function'){
+pWin.closeTechTxLoadDrawer(false);
+return{ok:true,windowType,commitAction:'close_window',note:'ปิดหน้าต่างวัดโหลดกลับสู่หน้าช่างเรียบร้อยแล้วค่ะ'};
+}
+if(feId === 'peaVoiceSubToolIframe' && typeof pWin.closePeaVoiceSubToolModal === 'function'){
+pWin.closePeaVoiceSubToolModal();
+return{ok:true,windowType,commitAction:'close_window',note:'ปิดหน้าต่างย่อยเรียบร้อยแล้วค่ะ'};
+}
+if(feId === 'leftBrowserIframe' && typeof pWin.closeLeftWebBrowser === 'function'){
+pWin.closeLeftWebBrowser();
+return{ok:true,windowType,commitAction:'close_window',note:'ปิดหน้าต่างวัดโหลดฝั่งซ้ายเรียบร้อยแล้วค่ะ'};
+}
+}
+}catch(e){}
 return{ok:true,windowType,commitAction:'close_window',note:'ขณะนี้เปิดใช้งานบนหน้าระบบวัดโหลดหม้อแปลงจำหน่ายโดยตรงอยู่แล้วค่ะ'};
 }
 const txDrawer = document.getElementById('techTxLoadDrawerModal');
@@ -10683,12 +10727,27 @@ if(!overlayEl || !canvasEl)return;
 if(!sceneApi){
 overlayEl.classList.add('hidden');
 if(reopenBtn)reopenBtn.classList.add('hidden');
-if(typeof window.ensureCartoonSceneIdleLoaded === 'function' && !syncPeaVoiceCartoonOverlayUI._loadingScene){
+if(!syncPeaVoiceCartoonOverlayUI._loadingScene){
+if(typeof window.ensureCartoonSceneIdleLoaded === 'function'){
 syncPeaVoiceCartoonOverlayUI._loadingScene = true;
 Promise.resolve(window.ensureCartoonSceneIdleLoaded()).finally(()=>{
 syncPeaVoiceCartoonOverlayUI._loadingScene = false;
 if(window.PeaAiCartoonScene)syncPeaVoiceCartoonOverlayUI();
 });
+}else if(!isDockMinimized && !shouldSuppressNestedVoiceDockInCurrentFrame() && typeof document !== 'undefined' && typeof document.createElement === 'function' && (document.head || document.documentElement)){
+syncPeaVoiceCartoonOverlayUI._loadingScene = true;
+const sc = document.createElement('script');
+sc.src = 'pea-ai-cartoon-scene.js?v=349';
+sc.async = true;
+sc.onload =()=>{
+syncPeaVoiceCartoonOverlayUI._loadingScene = false;
+if(window.PeaAiCartoonScene)syncPeaVoiceCartoonOverlayUI();
+};
+sc.onerror =()=>{
+syncPeaVoiceCartoonOverlayUI._loadingScene = false;
+};
+(document.head || document.documentElement).appendChild(sc);
+}
 }
 return;
 }

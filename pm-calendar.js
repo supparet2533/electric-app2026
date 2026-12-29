@@ -229,7 +229,8 @@ if(window.confirm(msg)&& typeof onOk === 'function')onOk();
 }
 function safeAlert(msg,title = 'แจ้งเตือน'){
 if(typeof window.showCustomAlert === 'function')return window.showCustomAlert(msg,title);
-window.alert(msg);
+if(Core && typeof Core.showCustomAlert === 'function')return Core.showCustomAlert(msg,title);
+if(typeof window.showToast === 'function')return window.showToast(`${title}: ${msg}`);
 }
 function openExternalUrlSafePm(url,allowLocationFallback = true){
 if(!url)return null;

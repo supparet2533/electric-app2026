@@ -186,8 +186,8 @@
                 <p class="text-[11px] text-blue-100 mt-0.5">คำนวณพิกัด F/L อัตโนมัติ • เกณฑ์ตัดสินติดตั้งมิเตอร์ ≤ 80% • ซิงค์แยกตามโหนดสาขา</p>
             </div>
             <div class="flex flex-wrap items-center gap-1.5">
-                <a href="./index.html" class="bg-white/20 hover:bg-white/30 text-white px-3 py-1.5 rounded-xl text-xs font-bold transition">🏠 หน้าหลัก</a>
-                <a href="./page2.html?tab=map" class="bg-teal-500/90 hover:bg-teal-600 text-white px-3 py-1.5 rounded-xl text-xs font-bold transition">⚡ ผัง SCADA</a>
+                <a id="txNavHomeLink" href="./index.html" onclick="return onTxHeaderHomeClick(event)" class="bg-white/20 hover:bg-white/30 text-white px-3 py-1.5 rounded-xl text-xs font-bold transition">🏠 หน้าหลัก</a>
+                <a id="txNavScadaLink" href="./page2.html?tab=map" onclick="return onTxHeaderScadaClick(event)" class="bg-teal-500/90 hover:bg-teal-600 text-white px-3 py-1.5 rounded-xl text-xs font-bold transition">⚡ ผัง SCADA</a>
                 <button type="button" id="syncTxCloudBtn" onclick="syncTxLoadsFromCloud(false)" class="bg-amber-500 hover:bg-amber-600 text-white px-3 py-1.5 rounded-xl text-xs font-bold shadow-sm transition">🔄 ซิงค์ข้อมูล</button>
             </div>
         </div>
@@ -3236,12 +3236,110 @@
             }
         }
 
+        function getSameOriginParentWindowTx() {
+            if (window.self === window.top || !window.parent || window.parent === window.self) return null;
+            try {
+                void window.parent.location.href;
+                return window.parent;
+            } catch (e) {
+                return null;
+            }
+        }
+
+        function getCurrentBaseRoleTx() {
+            return String(rawGetTx('elec_app_current_role') || '').split('::')[0].trim().toLowerCase();
+        }
+
+        function syncTxHeaderNavLinksUI() {
+            const homeLink = document.getElementById('txNavHomeLink');
+            if (!homeLink) return;
+            const isTech = getCurrentBaseRoleTx() === 'tech' || new URLSearchParams(window.location.search).get('embed') === 'tech';
+            homeLink.setAttribute('href', isTech ? './page2.html' : './index.html');
+        }
+
+        function onTxHeaderHomeClick(event) {
+            const pWin = getSameOriginParentWindowTx();
+            const feId = String(window.frameElement?.id || '').trim();
+            if (pWin) {
+                if ((feId === 'techTxLoadDrawerIframe' || !feId) && typeof pWin.closeTechTxLoadDrawer === 'function') {
+                    event?.preventDefault?.();
+                    pWin.closeTechTxLoadDrawer(false);
+                    return false;
+                }
+                if (feId === 'peaVoiceSubToolIframe' && typeof pWin.closePeaVoiceSubToolModal === 'function') {
+                    event?.preventDefault?.();
+                    pWin.closePeaVoiceSubToolModal();
+                    return false;
+                }
+                if (feId === 'leftBrowserIframe' && typeof pWin.closeLeftWebBrowser === 'function') {
+                    event?.preventDefault?.();
+                    pWin.closeLeftWebBrowser();
+                    return false;
+                }
+            }
+            if (getCurrentBaseRoleTx() === 'tech') {
+                event?.preventDefault?.();
+                window.location.href = './page2.html';
+                return false;
+            }
+            return true;
+        }
+        window.onTxHeaderHomeClick = onTxHeaderHomeClick;
+
+        function onTxHeaderScadaClick(event) {
+            const pWin = getSameOriginParentWindowTx();
+            const feId = String(window.frameElement?.id || '').trim();
+            if (pWin) {
+                if ((feId === 'techTxLoadDrawerIframe' || !feId) && typeof pWin.closeTechTxLoadDrawer === 'function') {
+                    event?.preventDefault?.();
+                    pWin.closeTechTxLoadDrawer(false);
+                    if (typeof pWin.switchTechMainTab === 'function') pWin.switchTechMainTab('map');
+                    return false;
+                }
+                if (feId === 'peaVoiceSubToolIframe' && typeof pWin.closePeaVoiceSubToolModal === 'function') {
+                    event?.preventDefault?.();
+                    pWin.closePeaVoiceSubToolModal();
+                    if (typeof pWin.switchTechMainTab === 'function') pWin.switchTechMainTab('map');
+                    else if (typeof pWin.openScadaDiagramWorkspace === 'function') pWin.openScadaDiagramWorkspace();
+                    return false;
+                }
+                if (feId === 'leftBrowserIframe' && typeof pWin.openScadaDiagramWorkspace === 'function') {
+                    event?.preventDefault?.();
+                    pWin.openScadaDiagramWorkspace();
+                    return false;
+                }
+            }
+            return true;
+        }
+        window.onTxHeaderScadaClick = onTxHeaderScadaClick;
+
+        function redirectUnauthenticatedTxLoad() {
+            const pWin = getSameOriginParentWindowTx();
+            const feId = String(window.frameElement?.id || '').trim();
+            if (pWin) {
+                if ((feId === 'techTxLoadDrawerIframe' || !feId) && typeof pWin.closeTechTxLoadDrawer === 'function') {
+                    pWin.closeTechTxLoadDrawer(false);
+                    return;
+                }
+                if (feId === 'peaVoiceSubToolIframe' && typeof pWin.closePeaVoiceSubToolModal === 'function') {
+                    pWin.closePeaVoiceSubToolModal();
+                    return;
+                }
+                if (feId === 'leftBrowserIframe' && typeof pWin.closeLeftWebBrowser === 'function') {
+                    pWin.closeLeftWebBrowser(true);
+                    return;
+                }
+            }
+            window.location.href = getCurrentBaseRoleTx() === 'tech' ? './page2.html' : './index.html';
+        }
+
         function syncCrossTabAuthAndBranchUI() {
             if (isPublicViewerSession) return;
             if (rawGetTx('elec_app_logged_in') !== 'true') {
-                window.location.href = './index.html';
+                redirectUnauthenticatedTxLoad();
                 return;
             }
+            syncTxHeaderNavLinksUI();
             document.body.classList.toggle('role-viewer-readonly', Boolean(window.isViewerRole?.()));
             document.body.classList.toggle('scada-sim-active', Boolean(window.PeaCore?.simSandbox?.active));
 
@@ -3279,9 +3377,10 @@
             }
 
             if (rawGetTx('elec_app_logged_in') !== 'true') {
-                window.location.href = './index.html';
+                redirectUnauthenticatedTxLoad();
                 return;
             }
+            syncTxHeaderNavLinksUI();
             document.body.classList.toggle('role-viewer-readonly', Boolean(window.isViewerRole?.()));
             document.body.classList.toggle('scada-sim-active', Boolean(window.PeaCore?.simSandbox?.active));
 

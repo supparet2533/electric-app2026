@@ -1605,7 +1605,15 @@ THEME_RGB_LIST.forEach(t =>{const d =(r - t.r)** 2 +(g - t.g)** 2 +(b - t.b)** 2
 return best;
 }
 function showToast(msg){
-const t = document.getElementById('toast');
+let t = document.getElementById('toast');
+if(!t && typeof document !== 'undefined' && document.body && typeof document.createElement === 'function'){
+t = document.createElement('div');
+t.id = 'toast';
+t.setAttribute('role','status');
+t.setAttribute('aria-live','polite');
+t.className = 'no-print fixed bottom-5 left-1/2 -translate-x-1/2 bg-slate-900 text-white px-5 py-2.5 rounded-xl shadow-2xl opacity-0 pointer-events-none transition-opacity text-xs z-[1500]';
+document.body.appendChild(t);
+}
 if(!t)return;
 t.textContent = msg;t.classList.remove('opacity-0');t.classList.add('opacity-100');
 clearTimeout(t.__hideTimer);
