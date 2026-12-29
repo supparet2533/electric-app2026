@@ -2024,8 +2024,19 @@ function getActiveTieFeederPreference(){
 const tieFd = document.getElementById('scadaTieFeederFilter')?.value || 'ALL';
 if(tieFd && tieFd !== 'ALL')return normalizeFeederCode(tieFd);
 const toolbarFd = document.getElementById('scadaFeederFilterSelect')?.value || 'ALL';
-if(toolbarFd && toolbarFd !== 'ALL')return normalizeFeederCode(toolbarFd);
+if(toolbarFd && toolbarFd !== 'ALL' && !toolbarFd.includes(','))return normalizeFeederCode(toolbarFd);
 return '';
+}
+function getActiveToolbarFeederSetForTie(){
+const tieFd = document.getElementById('scadaTieFeederFilter')?.value || 'ALL';
+if(tieFd && tieFd !== 'ALL'){
+const c = normalizeFeederCode(tieFd);
+return c?new Set([c]):null;
+}
+const toolbarFd = document.getElementById('scadaFeederFilterSelect')?.value || 'ALL';
+if(!toolbarFd || toolbarFd === 'ALL')return null;
+const list = String(toolbarFd).split(/[,;|]+/).map((s)=> normalizeFeederCode(s)).filter((s)=> s && s !== 'ALL');
+return list.length > 0?new Set(list):null;
 }
 function hitTestMapWireForTieAdvisor(lat,lon,topo,maxDistKm = 0.35){
 const{pins,pinMap,adj,edges,edgesMap,rootSourceIds}= topo;
@@ -2083,8 +2094,13 @@ faultFeeder:resolved.fd || wantFd
 }
 }
 }
-const pool = wantFd
-?edges.filter((e)=> getEdgeEffectiveFeeders(e,baseEnergized,nominalTree).has(wantFd))
+const wantFdSet = getActiveToolbarFeederSetForTie();
+const pool = wantFdSet
+?edges.filter((e)=>{
+const eff = getEdgeEffectiveFeeders(e,baseEnergized,nominalTree);
+for(const f of wantFdSet){if(eff.has(f))return true;}
+return false;
+})
 :edges;
 const rawHit = findClosestEdgeToCoord(lat,lon,pool.length > 0?pool:edges,maxDistKm,wantFd,baseEnergized,nominalTree);
 if(!rawHit)return null;

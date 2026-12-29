@@ -594,9 +594,17 @@ parentInfo,
 childrenByNode
 };
 }
+function parseFeederFilterSetCore(raw){
+if(!raw)return null;
+const items = Array.isArray(raw)?raw:String(raw).split(/[,;|]+/);
+const list = items
+.map((x)=> String(x || '').trim().toUpperCase().replace(/\s+/g,''))
+.filter((x)=> x && x !== 'ALL');
+return list.length > 0?new Set(list):null;
+}
 function scanPhaseContinuityAnomalies(options){
 const pins = Array.isArray(options?.pins)?options.pins:[];
-const feederFilter = String(options?.feederFilter || 'ALL').trim().toUpperCase();
+const feederSet = parseFeederFilterSetCore(options?.feederFilter);
 const graph = buildRadialSupplyGraph(pins);
 const{pinMap,hopDist,rootFeederByNode,childrenByNode}= graph;
 const anomalies =[];
@@ -619,7 +627,7 @@ if(edgeRef.off)return;
 const vPin = pinMap.get(childId);
 if(!uPin || !vPin)return;
 const fd = String(edgeRef.edge?.fd || rootFeederByNode.get(nodeId)|| uPin?.scadaNode?.fd || vPin?.scadaNode?.fd || '-').trim().toUpperCase();
-if(feederFilter && feederFilter !== 'ALL' && fd !== feederFilter)return;
+if(feederSet && !feederSet.has(fd.replace(/\s+/g,'')))return;
 const vType = getNodeType(vPin);
 const vState = getNodeState(vPin);
 if(vType === 'DDE' ||(SWITCHABLE_TYPES.has(vType)&& vType !== 'DF' && vState === 'O')){
@@ -784,7 +792,7 @@ return(v >= 10 && v <= 5000)?v:0;
 }
 function scanFuseCoordinationIssues(options){
 const pins = Array.isArray(options?.pins)?options.pins:[];
-const feederFilter = String(options?.feederFilter || 'ALL').trim().toUpperCase();
+const feederSet = parseFeederFilterSetCore(options?.feederFilter);
 const graph = buildRadialSupplyGraph(pins);
 const{pinMap,hopDist,rootFeederByNode,childrenByNode}= graph;
 const fuseEquipments =[];
@@ -796,7 +804,7 @@ const parsedFuse = parseFuseRating(rawFuse);
 const kva = extractPinTransformerKva(p);
 if(eqT !== 'DF' && eqT !== 'TR' && !p?.scadaNode?.fuse)return;
 const fd = String(p?.scadaNode?.fd || rootFeederByNode.get(p.id)|| '-').trim().toUpperCase();
-if(feederFilter && feederFilter !== 'ALL' && fd !== feederFilter)return;
+if(feederSet && !feederSet.has(fd.replace(/\s+/g,'')))return;
 const rec = kva > 0?recommendFuseForTransformerKva(kva):null;
 fuseEquipments.push({
 pinId:p.id,
@@ -862,7 +870,7 @@ const eqT = getNodeType(pin);
 const fd = String(pin?.scadaNode?.fd || rootFeederByNode.get(nodeId)|| '-').trim().toUpperCase();
 const parsed = parseFuseRating(extractPinFuseRaw(pin));
 let nextUpstreamDf = upstreamDfContext;
-if(parsed &&(!feederFilter || feederFilter === 'ALL' || fd === feederFilter)){
+if(parsed &&(!feederSet || feederSet.has(fd.replace(/\s+/g,'')))){
 if(upstreamDfContext){
 if(parsed.amps > upstreamDfContext.amps){
 const suggestedAmps = pickCoordinatedStandardFuseAmps(upstreamDfContext.amps,2);

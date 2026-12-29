@@ -1146,7 +1146,8 @@ const feederFilter = getActiveFeederFilter();
 const branchLabel = getActiveBranchGroup()|| 'ทุกสาขา';
 const subTitle = document.getElementById('peaScadaEngAuditSubTitle');
 if(subTitle){
-subTitle.textContent = `ขอบเขต: ${branchLabel} · วงจร: ${feederFilter === 'ALL'?'ทุกวงจร':feederFilter} · หมุดในผัง ${pins.length} จุด`;
+const dispFeeders = feederFilter === 'ALL'?'ทุกวงจร':String(feederFilter).split(',').map((s)=> s.trim()).filter(Boolean).join(', ');
+subTitle.textContent = `ขอบเขต: ${branchLabel} · วงจร: ${dispFeeders} · หมุดในผัง ${pins.length} จุด`;
 }
 const phaseAudit = Core?Core.scanPhaseContinuityAnomalies({pins,feederFilter}):{totalScannedEdges:0,totalAnomalies:0,criticalCount:0,warningCount:0,anomalies:[]};
 const fuseAudit = Core?Core.scanFuseCoordinationIssues({pins,feederFilter}):{totalDfAndTr:0,taggedCount:0,untaggedCount:0,totalIssues:0,criticalCount:0,warningCount:0,equipments:[],issues:[]};
@@ -2156,11 +2157,14 @@ matchedFeederPinIds = hooks.getFeederMatchedPinIdsSet(null,null,activeFd);
 }catch(e){}
 }
 const normPatrolFd =(raw)=> String(raw || '').trim().toUpperCase().replace(/\s+/g,'');
+const activeFdSet =(activeFd && activeFd !== 'ALL')
+?new Set(String(activeFd).split(/[,;|]+/).map(normPatrolFd).filter((s)=> s && s !== 'ALL'))
+:null;
 const defects = getScopedPatrolDefects(false).filter((d)=>{
 if(d.status === 'resolved')return false;
-if(activeFd && activeFd !== 'ALL'){
+if(activeFdSet && activeFdSet.size > 0){
 const dFd = normPatrolFd(d.feeder);
-if(dFd)return dFd === normPatrolFd(activeFd);
+if(dFd)return activeFdSet.has(dFd);
 if(d.pinId && matchedFeederPinIds)return matchedFeederPinIds.has(String(d.pinId));
 return false;
 }

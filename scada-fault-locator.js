@@ -3835,7 +3835,12 @@ onFaultFilterPinsChanged(false);
 }
 const fdFilterEl = document.getElementById('scadaFeederFilterSelect');
 if(fdFilterEl && fdFilterEl.value !== 'ALL'){
-const activeFdFilter = fdFilterEl.value.trim().toUpperCase();
+const activeFdSet = new Set(
+String(fdFilterEl.value || '')
+.split(/[,;|]+/)
+.map((s)=> s.trim().toUpperCase().replace(/\s+/g,''))
+.filter((s)=> s && s !== 'ALL')
+);
 const touchedFeeders = new Set([extractPinFeederCode(res.srcPin)].filter(Boolean));
 const visPinMap = new Map(getVisibleScadaPins().map((p)=>[p.id,p]));
 (res.candidates ||[]).forEach((c)=>{
@@ -3844,7 +3849,7 @@ const f2 = extractPinFeederCode(visPinMap.get(c.toId));
 if(f1)touchedFeeders.add(f1);
 if(f2)touchedFeeders.add(f2);
 });
-if(Array.from(touchedFeeders).some((fd)=> fd !== activeFdFilter)){
+if(activeFdSet.size > 0 && Array.from(touchedFeeders).some((fd)=> !activeFdSet.has(String(fd || '').trim().toUpperCase().replace(/\s+/g,'')))){
 fdFilterEl.value = 'ALL';window.onScadaFeederFilterChange?.('ALL');
 }
 }

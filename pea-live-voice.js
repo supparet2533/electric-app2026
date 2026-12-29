@@ -6756,10 +6756,11 @@ const mapRect = mapContainer.getBoundingClientRect();
 if(!mapRect || mapRect.width < 40 || mapRect.height < 40)return null;
 if(lMap)bindScadaMapLiveShareHooksIfNeeded(scadaWin,lMap);
 const breakerStatsText = cleanScadaLabelWhitespace(scadaDoc.getElementById('scadaBreakerLiveStatsBadge')?.textContent || '');
+const multiBtnTxt = cleanScadaLabelWhitespace(scadaDoc.getElementById('scadaFeederMultiBtnText')?.textContent || '');
 const feederSel = scadaDoc.getElementById('scadaFeederFilterSelect');
-const feederFilterText = feederSel
+const feederFilterText = multiBtnTxt ||(feederSel
 ?cleanScadaLabelWhitespace(feederSel.selectedOptions?.[0]?.textContent || feederSel.value || '')
-:'';
+:'');
 const pmPinsBtnText = cleanScadaLabelWhitespace(scadaDoc.getElementById('btnTogglePmMapPins')?.textContent || '');
 const openPopupEl = mapContainer.querySelector('.leaflet-popup-content');
 const openedPopupText =(openPopupEl && isDomElementVisibleNow(openPopupEl))
@@ -6841,8 +6842,11 @@ if(p?.scadaNode?.t === 'TAP' || /^จุดแยก\s*T-Tap/i.test(nm)){
 tTapIdSet.add(p.id);
 }
 }
+const activeFeederSet =(!activeFeederFilter || activeFeederFilter === 'ALL')
+?null
+:new Set(activeFeederFilter.split(/[,;|]+/).map(s => s.trim().toUpperCase().replace(/\s+/g,'')).filter(s => s && s !== 'ALL'));
 const matchesFeeder =(pin,nState)=>{
-if(!activeFeederFilter || activeFeederFilter === 'ALL')return true;
+if(!activeFeederSet || activeFeederSet.size === 0)return true;
 const cands =[
 pin?.scadaNode?.fd,
 nState?.primarySource?.feeder,
@@ -6850,7 +6854,7 @@ nState?.physSource?.feeder,
 ...(Array.isArray(nState?.conductingSources)?nState.conductingSources.map(s => s?.feeder):[]),
 ...(Array.isArray(nState?.terminalSources)?nState.terminalSources.map(s => s?.feeder):[])
 ];
-return cands.some(fd => String(fd || '').trim().toUpperCase()=== activeFeederFilter);
+return cands.some(fd => activeFeederSet.has(String(fd || '').trim().toUpperCase().replace(/\s+/g,'')));
 };
 const pinCandidates =[];
 for(const pin of pinIterList){
@@ -6934,9 +6938,9 @@ if(visibleWires.length >= 95)break;
 const fp = eState?.fromPin;
 const tp = eState?.toPin;
 if(!fp || !tp)continue;
-if(activeFeederFilter && activeFeederFilter !== 'ALL'){
-const eFd = String(eState?.edge?.fd || eState?.primarySource?.feeder || eState?.physSource?.feeder || '').trim().toUpperCase();
-if(eFd && eFd !== activeFeederFilter)continue;
+if(activeFeederSet && activeFeederSet.size > 0){
+const eFd = String(eState?.edge?.fd || eState?.primarySource?.feeder || eState?.physSource?.feeder || '').trim().toUpperCase().replace(/\s+/g,'');
+if(eFd && !activeFeederSet.has(eFd))continue;
 }
 const rawCoords =[[parseFloat(fp.lat),parseFloat(fp.lon)]];
 if(Array.isArray(eState?.edge?.pts)){

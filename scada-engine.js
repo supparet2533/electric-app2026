@@ -390,6 +390,47 @@ if(!win && !Core?.isEmbeddedIframe)window.location.href = lineUrl;
 }
 function normHex(str){const s = String(str || '').trim();return /^#[0-9A-Fa-f]{6}$/.test(s)?s.toLowerCase():null;}
 function normFd(fd){return String(fd || '').trim().toUpperCase().replace(/\s+/g,'');}
+function parseScadaFeederFilterList(rawFilter){
+if(!rawFilter)return[];
+const rawItems = Array.isArray(rawFilter)
+?rawFilter
+:(rawFilter instanceof Set?Array.from(rawFilter):String(rawFilter).split(/[,;|]+/));
+const uniq = new Set();
+rawItems.forEach(item =>{
+const clean = normFd(item);
+if(clean && clean !== 'ALL')uniq.add(clean);
+});
+return Array.from(uniq).sort((a,b)=> a.localeCompare(b,undefined,{numeric:true,sensitivity:'base'}));
+}
+function parseScadaFeederFilterSet(rawFilter){
+const list = parseScadaFeederFilterList(rawFilter);
+return list.length > 0?new Set(list):null;
+}
+function normalizeScadaFeederFilterValue(rawFilter,validFeedersSetOpt = null){
+let list = parseScadaFeederFilterList(rawFilter);
+if(validFeedersSetOpt && typeof validFeedersSetOpt.has === 'function'){
+list = list.filter(fd => validFeedersSetOpt.has(fd));
+}
+return list.length > 0?list.join(','):'ALL';
+}
+function doesScadaFeederMatchFilter(fd,rawFilterOrSet){
+if(!rawFilterOrSet || rawFilterOrSet === 'ALL')return true;
+const set =(rawFilterOrSet instanceof Set)?rawFilterOrSet:parseScadaFeederFilterSet(rawFilterOrSet);
+if(!set || set.size === 0)return true;
+const clean = normFd(fd);
+return Boolean(clean && set.has(clean));
+}
+function formatScadaFeederFilterBtnLabel(rawFilter){
+const list = parseScadaFeederFilterList(rawFilter);
+if(list.length === 0)return '🔌 แสดงทุกวงจร';
+if(list.length === 1)return `⚡ เฉพาะวงจร ${list[0]}`;
+if(list.length === 2)return `⚡ 2 วงจร: ${list.join(', ')}`;
+return `⚡ เลือกแสดง ${list.length} วงจร`;
+}
+function formatScadaFeederSummaryText(rawFilter){
+const list = parseScadaFeederFilterList(rawFilter);
+return list.length > 0?list.join(', '):'';
+}
 function inferFeederFromCode(codeStr){
 const m = String(codeStr || '').trim().match(/^([A-Za-z]{2,4}\s*0?\d{1,2})/i);
 return m?normFd(m[1]):'';
@@ -1005,6 +1046,7 @@ st.textContent = `
             }
             #mapFullscreenContainer.map-is-fullscreen { position: fixed !important; inset: 0 !important; z-index: 900 !important; background: #0f172a !important; padding: 0.75rem !important; display: flex !important; flex-direction: column !important; overflow: hidden !important; }
             #mapFullscreenContainer.map-is-fullscreen > #scadaControlToolbar { flex: 0 0 auto !important; max-height: 38dvh !important; overflow-y: auto !important; }
+            #mapFullscreenContainer.map-is-fullscreen > #scadaControlToolbar.is-feeder-menu-open { overflow: visible !important; }
             #mapFullscreenContainer.map-is-fullscreen > div:not(#scadaControlToolbar) { flex: 1 1 0% !important; min-height: 0 !important; display: flex !important; flex-direction: column !important; }
             #mapFullscreenContainer.map-is-fullscreen #labeledInteractiveMap { flex: 1 1 0% !important; height: 100% !important; min-height: 0 !important; border-radius: 1rem !important; }
             #labeledInteractiveMap .leaflet-popup-pane { z-index: 650 !important; }
@@ -1053,6 +1095,26 @@ st.textContent = `
             body.role-viewer-readonly .equip-real-edit-btn, body.role-scada-readonly .equip-real-edit-btn, body.scada-sim-active .equip-real-edit-btn,
             body.role-viewer-readonly .equip-color-quick-row, body.role-scada-readonly .equip-color-quick-row, body.scada-sim-active .equip-color-quick-row { display: none !important; }
             #scadaBreakerLiveStatsBadge { font-variant-numeric: tabular-nums; }
+            #scadaControlToolbar { position: relative; z-index: 520; }
+            .scada-fd-multi-wrap { position: relative; display: inline-flex; align-items: center; flex-shrink: 0; }
+            .scada-fd-multi-btn { display: inline-flex; align-items: center; gap: 0.35rem; padding: 4px 9px; border-radius: 0.55rem; background: #1e293b; color: #f8fafc; border: 1px solid #475569; font-size: 11px; font-weight: 700; line-height: 1.25; white-space: nowrap; cursor: pointer; transition: background 0.14s ease, border-color 0.14s ease, box-shadow 0.14s ease; font-variant-numeric: tabular-nums; }
+            .scada-fd-multi-btn:hover { background: #334155; border-color: #94a3b8; }
+            .scada-fd-multi-btn.is-filtered { background: linear-gradient(135deg, #0f766e, #0369a1); color: #f0fdfa; border-color: #5eead4; box-shadow: 0 0 0 1px rgba(94,234,212,0.28); }
+            .scada-fd-caret { font-size: 10px; opacity: 0.85; transition: transform 0.15s ease; }
+            .scada-fd-multi-btn[aria-expanded="true"] .scada-fd-caret { transform: rotate(180deg); }
+            .scada-fd-multi-menu { position: absolute; top: calc(100% + 5px); left: 0; z-index: 1350; min-width: 232px; max-width: min(310px, 88vw); background: #1e293b; color: #f8fafc; border: 1px solid #475569; border-radius: 0.75rem; box-shadow: 0 14px 32px rgba(2,6,23,0.72); padding: 0.35rem; display: flex; flex-direction: column; gap: 2px; }
+            .scada-fd-multi-menu.hidden { display: none !important; }
+            .scada-fd-menu-head { display: flex; align-items: center; justify-content: space-between; gap: 0.4rem; padding: 3px 7px 5px; border-bottom: 1px solid rgba(71,85,105,0.65); font-size: 10px; font-weight: 700; color: #94a3b8; }
+            .scada-fd-reset-btn { background: rgba(14,165,233,0.16); color: #7dd3fc; border: 1px solid rgba(56,189,248,0.4); border-radius: 0.4rem; padding: 1.5px 6px; font-size: 10px; font-weight: 800; cursor: pointer; white-space: nowrap; }
+            .scada-fd-reset-btn:hover { background: rgba(14,165,233,0.3); color: #ffffff; }
+            .scada-fd-menu-list { display: flex; flex-direction: column; gap: 2px; max-height: min(320px, 54vh); overflow-y: auto; overscroll-behavior: contain; padding-right: 2px; }
+            .scada-fd-divider { height: 1px; background: rgba(71,85,105,0.65); margin: 2px 4px; flex-shrink: 0; }
+            .scada-fd-item { display: flex; align-items: center; gap: 0.5rem; padding: 5.5px 8px; border-radius: 0.5rem; cursor: pointer; user-select: none; font-size: 11.5px; font-weight: 700; color: #e2e8f0; transition: background 0.12s ease, color 0.12s ease; }
+            .scada-fd-item:hover { background: rgba(51,65,85,0.85); color: #ffffff; }
+            .scada-fd-item.is-checked { background: rgba(14,116,144,0.38); color: #67e8f9; }
+            .scada-fd-checkbox { width: 15px; height: 15px; margin: 0; accent-color: #22d3ee; cursor: pointer; flex-shrink: 0; border-radius: 4px; }
+            .scada-fd-label { flex: 1 1 auto; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+            .scada-fd-empty { padding: 8px 10px; font-size: 11px; color: #94a3b8; text-align: center; }
             .scada-tb-top { display: flex; flex-direction: column; gap: 0.38rem; }
             .scada-tb-top-row1 { display: flex; width: 100%; align-items: flex-start; justify-content: space-between; gap: 0.4rem; min-width: 0; }
             .scada-tb-top-brand-wrap { display: flex; align-items: center; gap: 0.4rem; min-width: 0; flex-wrap: wrap; }
@@ -1367,9 +1429,8 @@ return eFd || normFd(entry.fromPin?.scadaNode?.fd)|| normFd(entry.toPin?.scadaNo
 }
 function getFeederMatchedPinIdsSet(branchPins,topoOpt = null,rawFilterOpt = null){
 const activeFilter = rawFilterOpt !== null?rawFilterOpt:scadaSettings.feederFilter;
-if(!activeFilter || activeFilter === 'ALL')return null;
-const targetFd = normFd(activeFilter);
-if(!targetFd)return null;
+const targetSet = parseScadaFeederFilterSet(activeFilter);
+if(!targetSet || targetSet.size === 0)return null;
 const pins = Array.isArray(branchPins)?branchPins:labeledPlaces.filter(canCurrentUserSeeEquipPin);
 const topo = topoOpt || cachedTopology || computeUnifiedTopology(pins);
 const matched = new Set();
@@ -1378,34 +1439,38 @@ topo.edgesList.forEach(entry =>{
 wiredPinIds.add(entry.fromId);
 wiredPinIds.add(entry.toId);
 const eState = topo.edgeStates.get(entry.edgeKey);
-if(resolveScadaEdgeCircuitFeeder(entry,eState)=== targetFd){
+const edgeFd = resolveScadaEdgeCircuitFeeder(entry,eState);
+if(edgeFd && targetSet.has(edgeFd)){
 matched.add(entry.fromId);
 matched.add(entry.toId);
 }
 });
-const escapedFd = targetFd.replace(/[.*+?^${}()|[\]\\]/g,'\\$&');
-const codePrefixRe = targetFd.length >= 2?new RegExp(`^${escapedFd}(?![0-9])`,'i'):null;
+const codePrefixRegexes = Array.from(targetSet)
+.filter(fd => fd.length >= 2)
+.map(fd => new RegExp(`^${fd.replace(/[.*+?^${}()|[\]\\]/g,'\\$&')}(?![0-9])`,'i'));
 pins.forEach(p =>{
 if(!p?.id || matched.has(p.id))return;
 const eqType = String(p.scadaNode?.t || '').toUpperCase();
 const nodeFd = normFd(p.scadaNode?.fd);
 if(wiredPinIds.has(p.id)){
-if(isBreakerType(eqType)&&(nodeFd || inferFeederFromCode(p.name))=== targetFd){
+const brkFd = nodeFd || inferFeederFromCode(p.name);
+if(isBreakerType(eqType)&& brkFd && targetSet.has(brkFd)){
 matched.add(p.id);
 }
 return;
 }
 if(nodeFd){
-if(nodeFd === targetFd)matched.add(p.id);
+if(targetSet.has(nodeFd))matched.add(p.id);
 return;
 }
-if(inferFeederFromCode(p.name)=== targetFd){
+const infFd = inferFeederFromCode(p.name);
+if(infFd && targetSet.has(infFd)){
 matched.add(p.id);
 return;
 }
-if(codePrefixRe){
+if(codePrefixRegexes.length > 0){
 const cleanCode = String(p.name || '').replace(/^[^A-Za-z0-9ก-๙]+/,'').replace(/\s+/g,'');
-if(codePrefixRe.test(cleanCode))matched.add(p.id);
+if(codePrefixRegexes.some(re => re.test(cleanCode)))matched.add(p.id);
 }
 });
 return matched;
@@ -5103,8 +5168,7 @@ if(scadaSettings.feederFilter !== 'ALL'){
 const matched = getFeederMatchedPinIdsSet(labeledPlaces.filter(canCurrentUserSeeEquipPin),cachedTopology,scadaSettings.feederFilter);
 if(matched && !matched.has(place.id)){
 scadaSettings.feederFilter = 'ALL';
-const fSel = document.getElementById('scadaFeederFilterSelect');
-if(fSel)fSel.value = 'ALL';
+syncScadaFeederFilterControlUI(cachedTopology?.feedersSet || null);
 needRefresh = true;
 }
 }
@@ -5222,9 +5286,9 @@ const realBranchPinsCount = countRealBranchEquipPins(allBranchPins);
 const ttapBranchCount = Math.max(0,allBranchPins.length - realBranchPinsCount);
 cachedTopology = computeUnifiedTopology(allBranchPins);
 if(scadaSettings.feederFilter !== 'ALL'){
-const normFilter = normFd(scadaSettings.feederFilter);
-scadaSettings.feederFilter =(normFilter && cachedTopology.feedersSet.has(normFilter))?normFilter:'ALL';
+scadaSettings.feederFilter = normalizeScadaFeederFilterValue(scadaSettings.feederFilter,cachedTopology.feedersSet);
 }
+syncScadaFeederFilterControlUI(cachedTopology.feedersSet);
 const visiblePins = filterBranchPinsByActiveFeeder(allBranchPins,cachedTopology);
 const countBadge = document.getElementById('mapTabPinCountBadge');
 if(countBadge)countBadge.textContent = String(realBranchPinsCount);
@@ -5262,7 +5326,8 @@ const filtered = kwFilteredEquip.filter(p => currentPinColorFilter === 'all' || 
 if(sortBy === 'nearest' && startCoord)filtered.sort((a,b)=>(a.roadKm??99999)-(b.roadKm??99999));
 else filtered.sort((a,b)=> String(a.name || '').localeCompare(String(b.name || ''),'th'));
 if(summaryEl){
-const fdTag = scadaSettings.feederFilter === 'ALL'?'':` • ⚡ วงจร ${scadaSettings.feederFilter}`;
+const fdSummary = formatScadaFeederSummaryText(scadaSettings.feederFilter);
+const fdTag = !fdSummary?'':` • ⚡ วงจร ${fdSummary}`;
 const cTag = currentPinColorFilter === 'all'?'':` • เฉพาะ${getPinColorTheme(currentPinColorFilter).dot}${getPinColorTheme(currentPinColorFilter).name}`;
 const watchTag = scadaTxWatchOnlyFilter?' • ☋ เฝ้าระวังโหลด':'';
 const isFilteredView = Boolean(kw || currentPinColorFilter !== 'all' || scadaSettings.feederFilter !== 'ALL' || scadaTxWatchOnlyFilter);
@@ -6159,8 +6224,7 @@ if(!simState.active && !isExternalSandboxActive())markStorageRefsSynced();
 pins = labeledPlaces.filter(canCurrentUserSeeEquipPin);
 cachedTopology = computeUnifiedTopology(pins);
 if(scadaSettings.feederFilter !== 'ALL'){
-const normFilter = normFd(scadaSettings.feederFilter);
-scadaSettings.feederFilter =(normFilter && cachedTopology.feedersSet.has(normFilter))?normFilter:'ALL';
+scadaSettings.feederFilter = normalizeScadaFeederFilterValue(scadaSettings.feederFilter,cachedTopology.feedersSet);
 }
 const st = cachedTopology.stats,statsBadge = document.getElementById('scadaBreakerLiveStatsBadge');
 if(statsBadge){
@@ -6172,17 +6236,7 @@ statsBadge.__lastHtml = nextStatsHtml;
 statsBadge.innerHTML = nextStatsHtml;
 }
 }
-const filterSel = document.getElementById('scadaFeederFilterSelect');
-if(filterSel){
-const cur = scadaSettings.feederFilter;
-const sortedFds = Array.from(cachedTopology.feedersSet).sort();
-const optsSig = `${cur}::${sortedFds.join(',')}`;
-if(filterSel.__optsSig !== optsSig){
-filterSel.__optsSig = optsSig;
-filterSel.innerHTML =[`<option value="ALL" ${cur === 'ALL'?'selected':''}>🔌 แสดงทุกวงจร</option>`]
-.concat(sortedFds.map(fd => `<option value="${escapeHtmlStr(fd)}" ${cur === fd?'selected':''}>⚡ เฉพาะวงจร ${escapeHtmlStr(fd)}</option>`)).join('');
-}
-}
+syncScadaFeederFilterControlUI(cachedTopology.feedersSet);
 }
 if(!leafletMap || !unifiedLinesLayer || !cachedTopology)return;
 if(!canSkipDataAndMarkers){
@@ -6255,9 +6309,10 @@ restoreMapFloatingUiIfNoPopup();
 return;
 }
 const baseW = scadaSettings.lineWeight,items =[];
+const activeWireFdSet = parseScadaFeederFilterSet(scadaSettings.feederFilter);
 cachedTopology.edgesList.forEach(entry =>{
 const eState = cachedTopology.edgeStates.get(entry.edgeKey);if(!eState)return;
-if(scadaSettings.feederFilter !== 'ALL' && resolveScadaEdgeCircuitFeeder(entry,eState)!== normFd(scadaSettings.feederFilter))return;
+if(activeWireFdSet && !activeWireFdSet.has(resolveScadaEdgeCircuitFeeder(entry,eState)))return;
 if(useWireCull){
 const keepForOpenPopup = Boolean(savedEdgePop && entry.fromId === savedEdgePop.fromId && entry.toId === savedEdgePop.toId);
 if(!keepForOpenPopup &&(entry.maxLat < vSouth || entry.minLat > vNorth || entry.maxLon < vWest || entry.minLon > vEast)){
@@ -6618,7 +6673,11 @@ bar.innerHTML =
 `<div class="scada-tb-top-row1">` +
 `<div class="scada-tb-top-brand-wrap">` +
 `<span class="scada-tb-brand">⚡ ผังวงจร SCADA</span>` +
-`<select id="scadaFeederFilterSelect" aria-label="กรองวงจร SCADA" onchange="onScadaFeederFilterChange(this.value)" class="px-2 py-1 rounded-lg bg-slate-800 text-white border border-slate-600 text-[11px] font-bold"><option value="ALL">🔌 แสดงทุกวงจร</option></select>` +
+`<div id="scadaFeederMultiWrap" class="scada-fd-multi-wrap">` +
+`<button type="button" id="scadaFeederMultiBtn" class="scada-fd-multi-btn" aria-haspopup="true" aria-expanded="false" aria-controls="scadaFeederMultiMenu" aria-label="เลือกวงจรที่แสดงบนผัง SCADA" onclick="toggleScadaFeederMultiDropdown(event)"><span id="scadaFeederMultiBtnText">🔌 แสดงทุกวงจร</span><span class="scada-fd-caret" aria-hidden="true">▾</span></button>` +
+`<div id="scadaFeederMultiMenu" class="scada-fd-multi-menu hidden" role="group" aria-label="ติ๊กเลือกวงจรที่ต้องการแสดงบนผัง SCADA"></div>` +
+`<select id="scadaFeederFilterSelect" aria-hidden="true" tabindex="-1" onchange="onScadaFeederFilterChange(this.value)" class="hidden"><option value="ALL">🔌 แสดงทุกวงจร</option></select>` +
+`</div>` +
 `<button type="button" id="btnToggleScadaTxWatchOnly" onclick="toggleScadaWatchlistTxOnlyFilter()" aria-pressed="false" class="px-2 py-1 rounded-lg bg-slate-800 hover:bg-slate-700 text-amber-300 border border-amber-400/40 text-[10.5px] font-extrabold transition cursor-pointer" title="กรองเฉพาะหม้อแปลงโหลด >80% / เกินพิกัด หรือเกินรอบวัดโหลด 1 ปี">🔥 หม้อแปลงเฝ้าระวัง</button>` +
 `<button type="button" id="btnQuickToggleScadaPmPins" onclick="toggleScadaQuickPmPins()" aria-pressed="true" class="scada-tb-quick-toggle is-pm-on" title="ซ่อน/แสดงหมุดแผนงานบำรุงรักษา (PM) บนแผนที่ผังวงจร">📅 หมุดแผน PM</button>` +
 `<button type="button" id="btnQuickToggleScadaPinInfo" onclick="toggleShowAllPinNames()" aria-pressed="true" class="scada-tb-quick-toggle is-pininfo-on" title="ซ่อน/แสดงข้อความรหัสอุปกรณ์และสถานะการรับไฟที่หมุดอุปกรณ์">🏷️ รหัส/รับไฟหมุด</button>` +
@@ -6679,6 +6738,11 @@ bar.innerHTML =
 `</div>` +
 `<div id="scadaDrawActivePanel" class="hidden pt-2 border-t border-slate-700 space-y-2"><div class="scada-draw-fields-grid"><input type="text" id="scadaActiveFeederInput" value="${escapeHtmlStr(scadaSettings.activeFeeder)}" oninput="onScadaActiveFeederInput(this.value)" placeholder="วงจร เช่น BNG6" class="px-2.5 py-1.5 rounded-lg bg-slate-800 text-amber-300 border border-slate-600 text-xs font-bold uppercase"><select id="scadaActiveCableKeySelect" aria-label="เลือกขนาดสายไฟ 22kV หรือ 115kV สำหรับวาดใหม่" onchange="onScadaActiveCableChange(this.value)" class="px-2 py-1.5 rounded-lg bg-slate-800 text-teal-300 border border-teal-500/50 text-[11px] font-extrabold"><optgroup label="⚡ ระบบจำหน่าย 22 kV (กฟภ.)">${SCADA_CONDUCTOR_QUICK_OPTIONS.filter(o => o.voltageKv !== 115).map(o => `<option value="${o.code}" ${!isCustomSpecActiveScada()&& scadaSettings.activeCableKey === o.code?'selected':''}>${escapeHtmlStr(o.dropdownLabel)}</option>`).join('')}</optgroup><optgroup label="🗼 ระบบสายส่ง 115 kV (กฟภ.)">${SCADA_CONDUCTOR_QUICK_OPTIONS.filter(o => o.voltageKv === 115).map(o => `<option value="${o.code}" ${!isCustomSpecActiveScada()&& scadaSettings.activeCableKey === o.code?'selected':''}>${escapeHtmlStr(o.dropdownLabel)}</option>`).join('')}</optgroup><optgroup label="✏️ กำหนดเอง"><option value="__CUSTOM__" ${isCustomSpecActiveScada()?'selected':''}>✏️ ระบุขนาด/ป้ายสายเอง...</option></optgroup></select><select id="scadaActivePhaseSelect" aria-label="ระบุเฟสสายไฟสำหรับวาดใหม่" onchange="onScadaActivePhaseChange(this.value)" class="px-2 py-1.5 rounded-lg bg-slate-800 text-indigo-200 border border-indigo-500/50 text-[11px] font-extrabold"><option value="ABC" ${scadaSettings.activePhases === 'ABC'?'selected':''}>⚡ 3 เฟส (ABC)</option><option value="A" ${scadaSettings.activePhases === 'A'?'selected':''}>🔴 1 เฟส (A)</option><option value="B" ${scadaSettings.activePhases === 'B'?'selected':''}>🟡 1 เฟส (B)</option><option value="C" ${scadaSettings.activePhases === 'C'?'selected':''}>🔵 1 เฟส (C)</option><option value="AB" ${scadaSettings.activePhases === 'AB'?'selected':''}>🟠 2 เฟส (AB)</option><option value="BC" ${scadaSettings.activePhases === 'BC'?'selected':''}>🟢 2 เฟส (BC)</option><option value="AC" ${scadaSettings.activePhases === 'AC'?'selected':''}>🟣 2 เฟส (AC)</option></select><select id="scadaActiveStyleSelect" onchange="onScadaActiveStyleChange(this.value)" class="px-2 py-1.5 rounded-lg bg-slate-800 text-white border border-slate-600 text-[11px] font-bold"><option value="oh" ${scadaSettings.lineStyle !== 'ug'?'selected':''}>⎯ สายอากาศ (OH)</option><option value="ug" ${scadaSettings.lineStyle === 'ug'?'selected':''}>╍ เคเบิลใต้ดิน (UG.)</option></select><select id="scadaActiveRouteModeSelect" onchange="onScadaRouteModeChange(this.value)" class="px-2 py-1.5 rounded-lg bg-slate-800 text-sky-300 border border-slate-600 text-[11px] font-bold"><option value="road" ${scadaSettings.routeMode === 'road'?'selected':''}>🛣️ เกาะถนน (สวนเลนได้)</option><option value="cad" ${scadaSettings.routeMode === 'cad'?'selected':''}>📐 เส้นตรง / ดัดมุม CAD</option></select><select id="scadaActiveSideSelect" onchange="onScadaSideOffsetChange(this.value)" class="px-2 py-1.5 rounded-lg bg-slate-800 text-emerald-300 border border-slate-600 text-[11px] font-bold"><option value="0" ${scadaSettings.sideOffset === 0?'selected':''}>↕️ แนวกลางถนน</option><option value="-1" ${scadaSettings.sideOffset === -1?'selected':''}>⬅️ ฝั่งซ้ายถนน</option><option value="1" ${scadaSettings.sideOffset === 1?'selected':''}>➡️ ฝั่งขวาถนน</option></select></div><div id="scadaCustomSpecRow" class="${isCustomSpecActiveScada()?'':'hidden '}flex items-center gap-2 bg-slate-800/90 px-2.5 py-1.5 rounded-lg border border-teal-500/40"><span class="text-[11px] font-bold text-teal-300 whitespace-nowrap shrink-0">✏️ ป้าย/ขนาดสายกำหนดเอง:</span><input type="text" id="scadaActiveSpecInput" value="${escapeHtmlStr(isCustomSpecActiveScada()?scadaSettings.activeSpec:'')}" oninput="onScadaActiveSpecInput(this.value)" placeholder="เช่น 400 AAAC 115kV, 795 MCM หรือชื่อช่วงสาย..." class="flex-1 min-w-0 px-2.5 py-1 rounded bg-slate-900 text-white border border-slate-600 text-xs"></div><div class="bg-slate-800/90 px-2.5 py-2 rounded-xl border border-slate-700 space-y-2"><div id="scadaQuickColorRowWrap" class="flex items-center gap-1.5 flex-wrap w-full pb-1.5 border-b border-slate-700/80"></div><div class="flex flex-wrap items-center justify-between gap-2"><div id="scadaDrawStatusHint" class="text-[11px] font-bold text-amber-300 truncate">👆 จิ้มหมุดต้นทาง เพื่อเริ่มลากสายไฟ</div><div class="flex items-center gap-1"><button type="button" id="btnToolbarUndoOnePoint" onclick="undoScadaDrawOnePoint()">↩️ ย้อนกลับ (0)</button><button type="button" id="btnToolbarRedoOnePoint" onclick="redoScadaDrawOnePoint()" class="hidden bg-slate-700 text-white px-2 py-1 rounded-lg text-[10px] font-bold">↪️</button><button type="button" onclick="resetScadaDrawSource()" class="bg-sky-600 text-white px-2 py-1 rounded-lg text-[10px] font-bold">✂️ จุดแยกใหม่</button></div></div></div></div><div id="scadaMoveWirePanel" class="hidden pt-2 border-t border-slate-700 space-y-2"><div class="flex flex-wrap items-center justify-between gap-1.5"><div class="flex flex-wrap items-center gap-1"><button type="button" id="btnWireSubMode-grip" onclick="setScadaWireMoveSubMode('grip')">👆 ดึงดัดสาย</button><button type="button" id="btnWireSubMode-shift" onclick="setScadaWireMoveSubMode('shift')">↔️ เลื่อนทั้งเส้น</button><button type="button" id="btnWireSubMode-delete_vertex" onclick="setScadaWireMoveSubMode('delete_vertex')">🗑️ แตะลบมุม</button></div><div class="flex flex-wrap items-center gap-1"><button type="button" id="btnWireOrthoToggle" onclick="toggleScadaWireOrthoSnap()">📐 มุมฉาก: ปิด</button><button type="button" onclick="straightenSelectedWire()" class="px-2 py-1 rounded-lg text-[10px] font-bold bg-amber-500/20 text-amber-300 border border-amber-400/40">📏 ดึงตึง</button><button type="button" id="btnWireUndoMove" onclick="undoScadaWireMove()" class="px-2 py-1 rounded-lg text-[10px] font-bold bg-slate-700 text-white">↩️ ย้อนกลับ (0)</button></div></div><div id="scadaMoveWireHintText" class="text-[11px] font-bold text-cyan-300 bg-slate-800/90 px-2.5 py-1.5 rounded-xl border border-slate-700"></div></div><div id="scadaMovePinPanel" class="hidden pt-2 border-t border-slate-700 space-y-2"><div class="flex flex-wrap items-center justify-between gap-1.5"><div class="flex flex-wrap items-center gap-1"><button type="button" id="btnPinMoveSnapToggle" onclick="togglePinMoveWireSnap()">🧲 ดูดเข้าสายไฟ: เปิด</button><button type="button" id="btnPinMoveTapPlaceToggle" onclick="togglePinMoveTapToPlace()">🎯 แตะแมพเพื่อวาง: ปิด</button></div><div class="flex flex-wrap items-center gap-1"><button type="button" onclick="openSelectedPinModalFromMoveBar()" class="px-2 py-1 rounded-lg text-[10px] font-bold bg-amber-500/20 text-amber-300 border border-amber-400/40">⌨️ แก้พิกัดตัวเลข</button><button type="button" id="btnPinMoveUndo" onclick="undoScadaPinMove()" class="px-2 py-1 rounded-lg text-[10px] font-bold bg-slate-700 text-white">↩️ ย้อนกลับ (0)</button></div></div><div id="scadaMovePinHintText" class="text-[11px] font-bold text-teal-300 bg-slate-800/90 px-2.5 py-1.5 rounded-xl border border-slate-700"></div></div><div id="scadaCutDdePanel" class="hidden pt-2 border-t border-slate-700"><div class="flex flex-wrap items-center justify-between gap-2 bg-rose-950/90 border border-rose-400/60 px-3 py-2 rounded-xl"><div class="text-[11px] font-bold text-rose-100">✂️ <b>โหมดตัดกลางสายไฟ (DDE):</b> จิ้มบนเส้นสายไฟจุดที่ต้องการตัด ระบบจะสร้างหมุด <b>╣╠ DDE</b> ปลายสายชนกันไม่ต่อถึงกัน (หากลบหมุด DDE ออก สายจะสมานต่อกลับเหมือนเดิมอัตโนมัติ)</div><button type="button" onclick="toggleScadaCutDdeMode(false)" class="bg-emerald-500 hover:bg-emerald-400 text-slate-950 px-2.5 py-1 rounded-lg text-[10.5px] font-extrabold shrink-0 shadow">✅ เสร็จสิ้นโหมดตัดสาย</button></div></div>`;
 mapBox.insertBefore(bar,mapBox.firstChild);
+const fdWrap = document.getElementById('scadaFeederMultiWrap');
+if(fdWrap && typeof L !== 'undefined' && L.DomEvent){L.DomEvent.disableClickPropagation(fdWrap);L.DomEvent.disableScrollPropagation(fdWrap);}
+bindScadaFeederDropdownGlobalEventsOnce();
+closeScadaFeederMultiDropdown();
+syncScadaFeederFilterControlUI(cachedTopology?.feedersSet || null);
 renderQuickToolbarColorButtons(scadaSettings.activeColor);updateToolbarToggleButtonsUI();updateMovePanelButtonsUI();updatePinMoveToolbarUI();updateDrawUndoButtonsUI();
 organizeScadaToolbarCategories();
 syncScadaQuickHideButtonsUI();
@@ -6787,8 +6851,157 @@ function onScadaRouteModeChange(v){scadaSettings.routeMode = v === 'cad'?'cad':'
 function onScadaSideOffsetChange(v){scadaSettings.sideOffset = parseInt(v,10)|| 0;localStorage.setItem('elec_scada_side_offset',String(scadaSettings.sideOffset));}
 function setScadaDrawColor(hex){scadaSettings.activeColor = normHex(hex)|| '#10b981';localStorage.setItem('elec_scada_last_color',scadaSettings.activeColor);renderQuickToolbarColorButtons(scadaSettings.activeColor);renderScadaDrawPreview();}
 function onScadaLineWeightChange(v){scadaSettings.lineWeight = parseFloat(v)|| 1.8;localStorage.setItem('elec_scada_line_weight',String(scadaSettings.lineWeight));scheduleUnifiedScadaRefresh();}
+let hasBoundScadaFeederDropdownEvents = false;
+let lastKnownScadaFeedersList =[];
+function bindScadaFeederDropdownGlobalEventsOnce(){
+if(hasBoundScadaFeederDropdownEvents || typeof document === 'undefined' || typeof document.addEventListener !== 'function')return;
+hasBoundScadaFeederDropdownEvents = true;
+document.addEventListener('pointerdown',(ev)=>{
+const menu = document.getElementById('scadaFeederMultiMenu');
+if(!menu || menu.classList.contains('hidden'))return;
+const wrap = document.getElementById('scadaFeederMultiWrap');
+if(wrap && typeof wrap.contains === 'function' && wrap.contains(ev.target))return;
+closeScadaFeederMultiDropdown();
+});
+document.addEventListener('keydown',(ev)=>{
+if(ev?.key === 'Escape'){
+const menu = document.getElementById('scadaFeederMultiMenu');
+if(menu && !menu.classList.contains('hidden')){
+closeScadaFeederMultiDropdown();
+document.getElementById('scadaFeederMultiBtn')?.focus?.();
+}
+}
+});
+}
+function syncScadaFeederFilterControlUI(feedersIterOpt = null){
+const activeVal = normalizeScadaFeederFilterValue(scadaSettings.feederFilter);
+const selectedList = parseScadaFeederFilterList(activeVal);
+const selectedSet = new Set(selectedList);
+const isAll =(selectedList.length === 0);
+let rawFds = null;
+if(feedersIterOpt && typeof feedersIterOpt[Symbol.iterator]=== 'function'){
+rawFds = Array.from(feedersIterOpt);
+}else if(cachedTopology?.feedersSet && typeof cachedTopology.feedersSet[Symbol.iterator]=== 'function'){
+rawFds = Array.from(cachedTopology.feedersSet);
+}
+if(rawFds){
+const fSet = new Set();
+rawFds.forEach(fd =>{const c = normFd(fd);if(c && c !== 'ALL')fSet.add(c);});
+lastKnownScadaFeedersList = Array.from(fSet).sort((a,b)=> a.localeCompare(b,undefined,{numeric:true,sensitivity:'base'}));
+}
+const mergedFdsSet = new Set(lastKnownScadaFeedersList);
+selectedList.forEach(fd => mergedFdsSet.add(fd));
+const sortedFds = Array.from(mergedFdsSet).sort((a,b)=> a.localeCompare(b,undefined,{numeric:true,sensitivity:'base'}));
+const btnLabel = formatScadaFeederFilterBtnLabel(activeVal);
+const btnEl = document.getElementById('scadaFeederMultiBtn');
+const btnTxtEl = document.getElementById('scadaFeederMultiBtnText');
+if(btnTxtEl && btnTxtEl.textContent !== btnLabel)btnTxtEl.textContent = btnLabel;
+if(btnEl){
+btnEl.classList.toggle('is-filtered',!isAll);
+btnEl.title = isAll
+?'กำลังแสดงทุกวงจร (คลิกเพื่อติ๊กเลือกแสดงเฉพาะวงจรที่ต้องการได้หลายวงจร)'
+:`กำลังแสดงวงจร: ${selectedList.join(', ')} (คลิกเพื่อติ๊กเพิ่ม/ลดวงจร)`;
+}
+const menuEl = document.getElementById('scadaFeederMultiMenu');
+if(menuEl){
+const fdsListSig = sortedFds.join(',');
+if(menuEl.__fdsListSig !== fdsListSig){
+menuEl.__fdsListSig = fdsListSig;
+const headHtml = `<div class="scada-fd-menu-head"><span id="scadaFeederMenuStatusText">${isAll?'ติ๊กหน้าชื่อวงจร (เลือกได้หลายวงจร)':`เลือกแสดง ${selectedList.length} วงจร`}</span><button type="button" id="btnScadaFeederResetAll" class="scada-fd-reset-btn${isAll?' hidden':''}" onclick="onScadaFeederFilterChange('ALL')">แสดงทั้งหมด</button></div>`;
+const allRowHtml = `<label class="scada-fd-item scada-fd-item-all${isAll?' is-checked':''}" data-fd-row="ALL"><input type="checkbox" class="scada-fd-checkbox" data-feeder-code="ALL" ${isAll?'checked':''} onchange="onScadaFeederCheckboxInputChange('ALL', this.checked)"><span class="scada-fd-label">🔌 แสดงทุกวงจร</span></label>`;
+const rowsHtml = sortedFds.length > 0
+?`<div class="scada-fd-divider"></div>` + sortedFds.map(fd =>{
+const escFd = escapeHtmlStr(fd);
+const escJs = escScadaJsAttr(fd);
+const chk = selectedSet.has(fd);
+return `<label class="scada-fd-item${chk?' is-checked':''}" data-fd-row="${escFd}"><input type="checkbox" class="scada-fd-checkbox" data-feeder-code="${escFd}" ${chk?'checked':''} onchange="onScadaFeederCheckboxInputChange('${escJs}', this.checked)"><span class="scada-fd-label">⚡ วงจร ${escFd}</span></label>`;
+}).join('')
+:`<div class="scada-fd-empty">ยังไม่มีรหัสวงจรในสาขานี้</div>`;
+menuEl.innerHTML = headHtml + `<div class="scada-fd-menu-list">${allRowHtml}${rowsHtml}</div>`;
+}else if(typeof menuEl.querySelectorAll === 'function'){
+const statusTxt = document.getElementById('scadaFeederMenuStatusText');
+if(statusTxt)statusTxt.textContent = isAll?'ติ๊กหน้าชื่อวงจร (เลือกได้หลายวงจร)':`เลือกแสดง ${selectedList.length} วงจร`;
+const resetBtn = document.getElementById('btnScadaFeederResetAll');
+if(resetBtn)resetBtn.classList.toggle('hidden',isAll);
+const inputs = menuEl.querySelectorAll('input.scada-fd-checkbox');
+if(inputs && inputs.length > 0){
+Array.from(inputs).forEach(inp =>{
+const code = normFd(inp.getAttribute('data-feeder-code'));
+const shouldCheck =(code === 'ALL')?isAll:selectedSet.has(code);
+inp.checked = shouldCheck;
+if(inp.parentElement?.classList)inp.parentElement.classList.toggle('is-checked',shouldCheck);
+});
+}else{
+menuEl.__fdsListSig = '';
+syncScadaFeederFilterControlUI(sortedFds);
+return;
+}
+}
+}
+const filterSel = document.getElementById('scadaFeederFilterSelect');
+if(filterSel){
+const optsSig = `${activeVal}::${sortedFds.join(',')}`;
+if(filterSel.__optsSig !== optsSig){
+filterSel.__optsSig = optsSig;
+const opts =[`<option value="ALL" ${isAll?'selected':''}>🔌 แสดงทุกวงจร</option>`]
+.concat(sortedFds.map(fd => `<option value="${escapeHtmlStr(fd)}" ${activeVal === fd?'selected':''}>⚡ เฉพาะวงจร ${escapeHtmlStr(fd)}</option>`));
+if(!isAll && selectedList.length > 1){
+opts.push(`<option value="${escapeHtmlStr(activeVal)}" selected>${escapeHtmlStr(btnLabel)}</option>`);
+}
+filterSel.innerHTML = opts.join('');
+}
+filterSel.value = activeVal;
+}
+}
+function toggleScadaFeederMultiDropdown(evOrForce = undefined){
+if(evOrForce && typeof evOrForce === 'object' && typeof evOrForce.stopPropagation === 'function'){
+evOrForce.stopPropagation();
+}
+const menu = document.getElementById('scadaFeederMultiMenu');
+const btn = document.getElementById('scadaFeederMultiBtn');
+const tb = document.getElementById('scadaControlToolbar');
+if(!menu)return false;
+const willOpen = typeof evOrForce === 'boolean'?evOrForce:menu.classList.contains('hidden');
+if(willOpen){
+syncScadaFeederFilterControlUI(cachedTopology?.feedersSet || null);
+menu.classList.remove('hidden');
+btn?.setAttribute('aria-expanded','true');
+tb?.classList.add('is-feeder-menu-open');
+}else{
+menu.classList.add('hidden');
+btn?.setAttribute('aria-expanded','false');
+tb?.classList.remove('is-feeder-menu-open');
+}
+return willOpen;
+}
+function closeScadaFeederMultiDropdown(){
+return toggleScadaFeederMultiDropdown(false);
+}
+function toggleScadaFeederCheckbox(fdCode,forceCheckedOpt = undefined){
+const clean = normFd(fdCode);
+if(!clean || clean === 'ALL'){
+onScadaFeederFilterChange('ALL');
+return scadaSettings.feederFilter;
+}
+const curSet = new Set(parseScadaFeederFilterList(scadaSettings.feederFilter));
+const nextChecked = typeof forceCheckedOpt === 'boolean'?forceCheckedOpt:!curSet.has(clean);
+if(nextChecked)curSet.add(clean);
+else curSet.delete(clean);
+const nextVal = curSet.size > 0?Array.from(curSet).join(','):'ALL';
+onScadaFeederFilterChange(nextVal);
+return scadaSettings.feederFilter;
+}
+function onScadaFeederCheckboxInputChange(fdCode,isChecked){
+const clean = normFd(fdCode);
+if(!clean || clean === 'ALL'){
+onScadaFeederFilterChange('ALL');
+return;
+}
+toggleScadaFeederCheckbox(clean,Boolean(isChecked));
+}
 function onScadaFeederFilterChange(v){
-scadaSettings.feederFilter =(!v || v === 'ALL')?'ALL':(normFd(v)|| 'ALL');
+scadaSettings.feederFilter = normalizeScadaFeederFilterValue(v);
+syncScadaFeederFilterControlUI(cachedTopology?.feedersSet || null);
 currentlyOpenEdgePopup = null;
 currentlyOpenPopupPinId = null;
 leafletMap?.closePopup();
@@ -6821,11 +7034,13 @@ if(!cleanId)return;
 if(currentActiveMainTab !== 'map')switchTechMainTab('map');
 if(scadaTxWatchOnlyFilter)toggleScadaWatchlistTxOnlyFilter(false);
 if(scadaSettings.feederFilter !== 'ALL'){
+const matched = getFeederMatchedPinIdsSet(labeledPlaces.filter(canCurrentUserSeeEquipPin),cachedTopology,scadaSettings.feederFilter);
+if(!matched || !matched.has(cleanId)){
 scadaSettings.feederFilter = 'ALL';
-const sel = document.getElementById('scadaFeederFilterSelect');
-if(sel)sel.value = 'ALL';
+syncScadaFeederFilterControlUI(cachedTopology?.feedersSet || null);
 renderLabeledPlacesList(true);
 scheduleUnifiedScadaRefresh();
+}
 }
 setTimeout(()=> focusSinglePinOnMap(cleanId),120);
 }
@@ -9217,7 +9432,7 @@ deleteEquipPinFromModal,deleteSingleLabeledPin,openClearEquipModal,closeClearEqu
 exportLabeledPinsToJson,exportLabeledPinsToExcel,handleImportLabeledFile,
 startLabeledPlaceNavigation,openExternalGoogleMapsForActiveNav,zoomToActiveNavRoute,stopLabeledPlaceNavigation,
 toggleShowAllPinNames,toggleScadaQuickPmPins,toggleMapFullscreenMode,toggleScadaSmartLodMode,centerMapOnMyGps,fitAllLabeledPinsOnMap,focusSinglePinOnMap,focusMapOnSearchMatch,appendNextEquipCardsBatch,renderLabeledPlacesList,
-onScadaActiveFeederInput,onScadaActiveCableChange,onScadaActiveSpecInput,onScadaActivePhaseChange,onScadaActiveStyleChange,onScadaRouteModeChange,onScadaSideOffsetChange,setScadaDrawColor,onScadaLineWeightChange,onScadaFeederFilterChange,toggleScadaLinesVisibility,toggleScadaAutoJumperMode,toggleScadaAntiOverlapMode,
+onScadaActiveFeederInput,onScadaActiveCableChange,onScadaActiveSpecInput,onScadaActivePhaseChange,onScadaActiveStyleChange,onScadaRouteModeChange,onScadaSideOffsetChange,setScadaDrawColor,onScadaLineWeightChange,onScadaFeederFilterChange,toggleScadaFeederMultiDropdown,closeScadaFeederMultiDropdown,onScadaFeederCheckboxInputChange,toggleScadaFeederCheckbox,syncScadaFeederFilterControlUI,toggleScadaLinesVisibility,toggleScadaAutoJumperMode,toggleScadaAntiOverlapMode,
 toggleScadaDrawMode,toggleScadaCutDdeMode,resetScadaDrawSource,startDrawFromPopupPin,undoScadaDrawOnePoint,redoScadaDrawOnePoint,
 createTTapOnScadaEdge,createDdeCutOnScadaEdge,quickDeleteTTapFromPopup,toggleScadaEdgePower,toggleScadaEdgeUgStyle,cycleScadaEdgeSide,straightenScadaEdge,cycleScadaEdgeJumpLayer,flipScadaEdgeJumpDir,setScadaEdgePhase,applyScadaLateralBranchPhase,setScadaEdgeCable,applyScadaLateralBranchCable,deleteScadaEdge,
 toggleScadaWireMoveMode,setScadaWireMoveSubMode,toggleScadaWireOrthoSnap,startInteractiveWireMove,undoScadaWireMove,straightenSelectedWire,
@@ -9236,10 +9451,11 @@ const activeTopo = scadaSettings.showLines
 ?(cachedTopology || computeUnifiedTopology(labeledPlaces.filter(canCurrentUserSeeEquipPin)))
 :null;
 if(scadaSettings.showLines && activeTopo?.edgesList?.length){
+const activeSnapFdSet = parseScadaFeederFilterSet(scadaSettings.feederFilter);
 activeTopo.edgesList.forEach(entry =>{
 const eState = activeTopo.edgeStates?.get(entry.edgeKey);
 const resolvedEdgeFd = resolveScadaEdgeCircuitFeeder(entry,eState);
-if(scadaSettings.feederFilter !== 'ALL' && resolvedEdgeFd !== normFd(scadaSettings.feederFilter)){
+if(activeSnapFdSet && !activeSnapFdSet.has(resolvedEdgeFd)){
 return;
 }
 const pts = renderedEdgePathsMap.get(entry.edgeKey)
@@ -9317,6 +9533,13 @@ scheduleViewportLinesRefresh,
 createCanvasWireBadgeLayer,
 resolveScadaEdgeCircuitFeeder,
 getFeederMatchedPinIdsSet,
+parseScadaFeederFilterList,
+parseScadaFeederFilterSet,
+normalizeScadaFeederFilterValue,
+doesScadaFeederMatchFilter,
+formatScadaFeederFilterBtnLabel,
+syncScadaFeederFilterControlUI,
+toggleScadaFeederCheckbox,
 isScadaPmPinsVisible,
 syncScadaQuickHideButtonsUI,
 toggleScadaQuickPmPins,
