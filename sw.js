@@ -59,6 +59,7 @@ const DEFERRED_FIELD_ASSETS =[
 './scada-ops-suite.js',
 './meter-form.html',
 './tx-load-form.html',
+'./tx-load-ai-assist.js',
 './tx-circuit-1.jpg',
 './tx-circuit-2.jpg',
 './icon-main-maskable-192.png',

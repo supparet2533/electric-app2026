@@ -77,7 +77,7 @@
             font-weight: 700;
             color: #0f172a;
         }
-        /* ปรับขนาดกระดาษพรีวิวบนจอมือถือให้เรียงจบในบรรทัดเดียวเหมือนแผ่น A4 จริง */
+        /* ปรับขนาดกระดาษพรีวิวบนจอมือถือและจอแบ่งครึ่ง Desktop ให้เรียงจบในบรรทัดเดียวเหมือนแผ่น A4 จริง */
         @media (max-width: 639px) {
             #officialReportWrapper {
                 padding: 1rem 0.65rem !important;
@@ -91,9 +91,45 @@
                 padding: 0 4px 1px;
             }
         }
+        @media (min-width: 1024px) and (max-width: 1535px) {
+            #officialReportWrapper {
+                padding: 1.25rem 0.85rem !important;
+            }
+            #officialReportSheet {
+                font-size: 12px !important;
+            }
+            #officialReportSheet .dot-val {
+                min-width: 40px;
+                padding: 0 5px 1px;
+            }
+        }
         body.role-viewer-readonly .tx-edit-only,
         body.scada-sim-active .tx-edit-only {
             display: none !important;
+        }
+        #txNongPrCard {
+            background: linear-gradient(135deg, #eef2ff 0%, #f0fdfa 55%, #eff6ff 100%);
+            border: 1.5px solid #a5b4fc;
+        }
+        .tx-ai-updated {
+            border-color: #0d9488 !important;
+            background-color: #f0fdfa !important;
+            box-shadow: 0 0 0 3px rgba(13, 148, 136, 0.24) !important;
+            transition: all 0.25s ease;
+        }
+        select.tx-dark-select.tx-ai-updated {
+            background-color: #134e4a !important;
+            border-color: #2dd4bf !important;
+        }
+        @keyframes txMicPulse {
+            0%, 100% { box-shadow: 0 0 0 0 rgba(225, 29, 72, 0.45); }
+            50% { box-shadow: 0 0 0 6px rgba(225, 29, 72, 0); }
+        }
+        .tx-nongpr-mic-active {
+            background-color: #e11d48 !important;
+            color: #ffffff !important;
+            border-color: #be123c !important;
+            animation: txMicPulse 1.3s infinite;
         }
         #customAlertModal, #customConfirmModal, #customPromptModal {
             z-index: 1480 !important;
@@ -200,6 +236,44 @@
 
                 <input type="hidden" id="editingRecordId" value="">
 
+                <!-- ผู้ช่วย น้อง PR AI (น้องพีอา): ช่วยกรอกข้อมูล เพิ่มวงจร และสั่งแก้ไขจุดที่ไม่ตรงในใบวัดโหลด -->
+                <div id="txNongPrCard" class="tx-edit-only rounded-2xl p-3 sm:p-3.5 space-y-2.5 shadow-sm">
+                    <div class="flex flex-wrap items-center justify-between gap-1.5">
+                        <div class="flex items-center gap-2 min-w-0">
+                            <span class="inline-flex items-center justify-center w-8 h-8 rounded-xl bg-indigo-600 text-white text-base shadow-sm shrink-0">👩‍💼</span>
+                            <div class="min-w-0">
+                                <div class="text-xs sm:text-[13px] font-extrabold text-indigo-950 flex flex-wrap items-center gap-1.5">
+                                    <span>น้อง PR AI (น้องพีอา) ช่วยกรอก &amp; แก้ไขใบวัดโหลด</span>
+                                    <span id="txNongPrStatusBadge" class="bg-teal-100 text-teal-900 border border-teal-300 text-[10px] font-extrabold px-2 py-0.5 rounded-full">พร้อมรับคำสั่ง</span>
+                                </div>
+                                <p class="text-[10.5px] text-slate-600">พูดหรือพิมพ์สั่งกรอกค่า เพิ่มวงจร (สูงสุด 8 วงจร) หรือสั่งแก้เฉพาะช่องที่ไม่ตรงในใบวัดโหลดได้ทุกจุด</p>
+                            </div>
+                        </div>
+                        <button type="button" id="txNongPrUndoBtn" onclick="undoLastTxNongPrChange()" disabled class="text-[11px] bg-white hover:bg-amber-50 disabled:opacity-45 text-amber-900 border border-amber-300 px-2.5 py-1 rounded-xl font-extrabold shadow-sm transition">↩️ ย้อนค่าก่อนแก้</button>
+                    </div>
+
+                    <div class="flex flex-wrap items-center gap-1.5 text-[10.5px]">
+                        <button type="button" onclick="fillTxNongPrExample('full')" class="bg-white hover:bg-indigo-50 text-indigo-800 border border-indigo-200 px-2 py-1 rounded-lg font-bold transition">📝 ตัวอย่างสั่งกรอกครบชุด</button>
+                        <button type="button" onclick="addTxCircuit(true)" class="bg-white hover:bg-blue-50 text-blue-800 border border-blue-200 px-2 py-1 rounded-lg font-bold transition">➕ เพิ่มวงจรทันที</button>
+                        <button type="button" onclick="fillTxNongPrExample('edit')" class="bg-white hover:bg-teal-50 text-teal-800 border border-teal-200 px-2 py-1 rounded-lg font-bold transition">✏️ ตัวอย่างสั่งแก้จุดไม่ตรง</button>
+                        <button type="button" onclick="auditCurrentTxLoadSheetWithNongPr()" class="bg-white hover:bg-amber-50 text-amber-900 border border-amber-200 px-2 py-1 rounded-lg font-bold transition">🔍 ตรวจจุดไม่ตรง/ตกหล่น</button>
+                    </div>
+
+                    <div>
+                        <label for="txNongPrPromptInput" class="sr-only">คำสั่งให้น้อง PR AI ช่วยกรอก เพิ่มวงจร หรือแก้ไขใบวัดโหลด</label>
+                        <textarea id="txNongPrPromptInput" rows="2" placeholder="เช่น &quot;คำร้อง 165 PEA 60-035331 ขนาด 250 kVA เพิ่มเป็น 4 วงจร วงจร 1 กระแส 45 50 48 แรงดันต้นทาง 238 237 239&quot; หรือสั่งแก้เฉพาะจุด &quot;วงจร 2 เฟส B ไม่ตรง แก้เป็น 64.5 แรงดันปลายสายเฟส C แก้เป็น 231&quot;" class="w-full px-3 py-2 text-xs bg-white text-slate-800 leading-relaxed"></textarea>
+                    </div>
+
+                    <div class="flex flex-wrap items-center gap-1.5">
+                        <button type="button" id="txNongPrMicBtn" onclick="toggleTxNongPrSpeech()" class="bg-white hover:bg-rose-50 text-rose-700 border border-rose-300 px-3 py-1.5 rounded-xl text-xs font-extrabold shadow-sm transition">🎤 พูดสั่งน้อง PR</button>
+                        <button type="button" id="txNongPrAiRunBtn" onclick="runTxNongPrAiAssist(true)" class="bg-indigo-600 hover:bg-indigo-700 disabled:opacity-60 text-white px-3.5 py-1.5 rounded-xl text-xs font-extrabold shadow-sm transition">✨ ให้น้อง PR AI กรอก/แก้ไข</button>
+                        <button type="button" id="txNongPrFastRunBtn" onclick="runTxNongPrAiAssist(false)" class="bg-teal-600 hover:bg-teal-700 disabled:opacity-60 text-white px-3 py-1.5 rounded-xl text-xs font-extrabold shadow-sm transition">⚡ กรอก/แก้ไขด่วนทันที</button>
+                        <button type="button" onclick="clearTxNongPrPrompt()" class="bg-white/80 hover:bg-slate-100 text-slate-600 border border-slate-300 px-2.5 py-1.5 rounded-xl text-[11px] font-bold transition">ล้างช่องคำสั่ง</button>
+                    </div>
+
+                    <div id="txNongPrResultBox" role="status" aria-live="polite" class="hidden rounded-xl bg-white/95 border border-indigo-200 p-2.5 text-xs space-y-1.5"></div>
+                </div>
+
                 <!-- ข้อมูลหัวใบงาน -->
                 <div class="grid grid-cols-2 sm:grid-cols-4 gap-2.5 text-xs">
                     <div>
@@ -278,9 +352,15 @@
 
                 <!-- 1. ตารางวัดกระแสแต่ละวงจร (A) -->
                 <div class="p-3 rounded-2xl bg-slate-50 border border-slate-200 space-y-2">
-                    <div class="flex items-center justify-between">
-                        <span class="text-xs font-extrabold text-blue-900">⚡ 1. วัดกระแสแต่ละวงจร (แอมป์ - A)</span>
-                        <button type="button" id="toggleExtraCktBtn" onclick="toggleExtraCircuits()" class="text-[11px] bg-white hover:bg-blue-50 text-blue-700 border border-blue-300 px-2.5 py-0.5 rounded-lg font-bold shadow-sm">+ เปิดวงจร 3 - 4</button>
+                    <div class="flex flex-wrap items-center justify-between gap-1.5">
+                        <div class="flex items-center gap-1.5">
+                            <span class="text-xs font-extrabold text-blue-900">⚡ 1. วัดกระแสแต่ละวงจร (แอมป์ - A)</span>
+                            <span id="txActiveCircuitBadge" class="bg-blue-100 text-blue-900 text-[10px] font-extrabold px-2 py-0.5 rounded-full">2 / 8 วงจร</span>
+                        </div>
+                        <div class="tx-edit-only flex items-center gap-1">
+                            <button type="button" id="removeTxCktBtn" onclick="removeLastTxCircuit(true)" class="hidden text-[11px] bg-white hover:bg-rose-50 text-rose-700 border border-rose-300 px-2 py-0.5 rounded-lg font-bold shadow-sm">- ลดวงจร</button>
+                            <button type="button" id="addTxCktBtn" onclick="addTxCircuit(true)" class="text-[11px] bg-white hover:bg-blue-50 disabled:opacity-45 text-blue-700 border border-blue-300 px-2.5 py-0.5 rounded-lg font-bold shadow-sm">+ เพิ่มวงจร</button>
+                        </div>
                     </div>
                     <div class="grid grid-cols-10 gap-1.5 text-[11px] font-extrabold text-center text-slate-600">
                         <div class="col-span-1">วงจร</div>
@@ -293,9 +373,12 @@
 
                 <!-- 2. ตารางวัดแรงดันต้นทาง (V) -->
                 <div class="p-3 rounded-2xl bg-slate-50 border border-slate-200 space-y-2">
-                    <div class="flex items-center justify-between">
+                    <div class="flex flex-wrap items-center justify-between gap-1.5">
                         <span class="text-xs font-extrabold text-teal-900">🔌 2. วัดแรงดันต้นทาง (โวลต์ - V)</span>
-                        <span class="text-[10px] text-slate-500">กรอกเฉพาะวงจรที่จ่ายไฟ</span>
+                        <div class="flex items-center gap-1.5">
+                            <span class="text-[10px] text-slate-500">กรอกเฉพาะวงจรที่จ่ายไฟ</span>
+                            <button type="button" id="addTxCktVoltBtn" onclick="addTxCircuit(true)" class="tx-edit-only text-[10.5px] bg-white hover:bg-teal-50 disabled:opacity-45 text-teal-800 border border-teal-300 px-2 py-0.5 rounded-lg font-bold shadow-sm">+ เพิ่มวงจร</button>
+                        </div>
                     </div>
                     <div class="grid grid-cols-10 gap-1.5 text-[11px] font-extrabold text-center text-slate-600">
                         <div class="col-span-1">วงจร</div>
@@ -494,6 +577,7 @@
     <script src="pea-idb-store.js?v=349"></script>
     <script src="shared-core.js?v=349"></script>
     <script src="pea-field-suite.js?v=349"></script>
+    <script src="tx-load-ai-assist.js?v=349"></script>
 
     <script>
     (function () {
@@ -505,9 +589,15 @@
         const TX_STORAGE_KEY = 'elec_tx_load_records_v1';
         const SESSION_DRAFT_KEY = 'elec_tx_load_unsaved_draft_v1';
         const LOAD_LIMIT_PCT = 80.0; // เกณฑ์มาตรฐาน 80%
+        const MIN_CIRCUITS = 2;
+        const MAX_CIRCUITS = 8;
 
         let isPublicViewerSession = false;
-        let showCircuits34 = false;
+        let visibleCircuitCount = MIN_CIRCUITS;
+        let txAiUndoStack = [];
+        let txSpeechRec = null;
+        let isTxSpeechListening = false;
+        let isRunningTxAi = false;
         let signatureDataUrl = '';
         let explicitRecordGroup = '';
         let txRecords = [];
@@ -867,28 +957,45 @@
             modal.classList.remove('flex');
         };
 
-        // สร้างตารางช่องกรอกกระแสและแรงดันต้นทาง
+        // สร้างตารางช่องกรอกกระแสและแรงดันต้นทาง (รองรับแบบไดนามิก 2 - 8 วงจร)
         function buildCircuitRowsDOM() {
             const curWrap = document.getElementById('currentGridRows');
             const volWrap = document.getElementById('voltageStartGridRows');
             let curHtml = '', volHtml = '';
-            for (let c = 1; c <= 4; c++) {
-                const extraCls = c >= 3 ? 'ckt-extra hidden' : '';
-                curHtml += `<div class="grid grid-cols-10 gap-1.5 items-center ${extraCls}">
+            for (let c = 1; c <= MAX_CIRCUITS; c++) {
+                const hiddenCls = c > visibleCircuitCount ? 'hidden' : '';
+                curHtml += `<div id="txCurRow${c}" data-ckt-row="${c}" class="grid grid-cols-10 gap-1.5 items-center ${hiddenCls}">
                     <div class="col-span-1 text-center font-extrabold text-xs text-slate-700 bg-white py-1.5 rounded-lg border border-slate-200">#${c}</div>
-                    <div class="col-span-3"><input type="number" step="any" min="0" inputmode="decimal" id="iC${c}A" oninput="recalcAndRender()" placeholder="-" class="w-full px-2 py-1.5 text-xs text-center font-bold bg-white"></div>
-                    <div class="col-span-3 ckt-col-b"><input type="number" step="any" min="0" inputmode="decimal" id="iC${c}B" oninput="recalcAndRender()" placeholder="-" class="ckt-inp-b w-full px-2 py-1.5 text-xs text-center font-bold bg-white"></div>
-                    <div class="col-span-3 ckt-col-c"><input type="number" step="any" min="0" inputmode="decimal" id="iC${c}C" oninput="recalcAndRender()" placeholder="-" class="ckt-inp-c w-full px-2 py-1.5 text-xs text-center font-bold bg-white"></div>
+                    <div class="col-span-3"><input type="number" step="any" min="0" inputmode="decimal" id="iC${c}A" aria-label="กระแสวงจร ${c} เฟส A" oninput="recalcAndRender()" placeholder="-" class="w-full px-2 py-1.5 text-xs text-center font-bold bg-white"></div>
+                    <div class="col-span-3 ckt-col-b"><input type="number" step="any" min="0" inputmode="decimal" id="iC${c}B" aria-label="กระแสวงจร ${c} เฟส B" oninput="recalcAndRender()" placeholder="-" class="ckt-inp-b w-full px-2 py-1.5 text-xs text-center font-bold bg-white"></div>
+                    <div class="col-span-3 ckt-col-c"><input type="number" step="any" min="0" inputmode="decimal" id="iC${c}C" aria-label="กระแสวงจร ${c} เฟส C" oninput="recalcAndRender()" placeholder="-" class="ckt-inp-c w-full px-2 py-1.5 text-xs text-center font-bold bg-white"></div>
                 </div>`;
-                volHtml += `<div class="grid grid-cols-10 gap-1.5 items-center ${extraCls}">
+                volHtml += `<div id="txVolRow${c}" data-ckt-row="${c}" class="grid grid-cols-10 gap-1.5 items-center ${hiddenCls}">
                     <div class="col-span-1 text-center font-extrabold text-xs text-slate-700 bg-white py-1.5 rounded-lg border border-slate-200">#${c}</div>
-                    <div class="col-span-3"><input type="number" step="any" min="0" inputmode="decimal" id="vC${c}A" oninput="recalcAndRender()" placeholder="-" class="w-full px-2 py-1.5 text-xs text-center font-semibold bg-white"></div>
-                    <div class="col-span-3 ckt-col-b"><input type="number" step="any" min="0" inputmode="decimal" id="vC${c}B" oninput="recalcAndRender()" placeholder="-" class="ckt-inp-b w-full px-2 py-1.5 text-xs text-center font-semibold bg-white"></div>
-                    <div class="col-span-3 ckt-col-c"><input type="number" step="any" min="0" inputmode="decimal" id="vC${c}C" oninput="recalcAndRender()" placeholder="-" class="ckt-inp-c w-full px-2 py-1.5 text-xs text-center font-semibold bg-white"></div>
+                    <div class="col-span-3"><input type="number" step="any" min="0" inputmode="decimal" id="vC${c}A" aria-label="แรงดันต้นทางวงจร ${c} เฟส A" oninput="recalcAndRender()" placeholder="-" class="w-full px-2 py-1.5 text-xs text-center font-semibold bg-white"></div>
+                    <div class="col-span-3 ckt-col-b"><input type="number" step="any" min="0" inputmode="decimal" id="vC${c}B" aria-label="แรงดันต้นทางวงจร ${c} เฟส B" oninput="recalcAndRender()" placeholder="-" class="ckt-inp-b w-full px-2 py-1.5 text-xs text-center font-semibold bg-white"></div>
+                    <div class="col-span-3 ckt-col-c"><input type="number" step="any" min="0" inputmode="decimal" id="vC${c}C" aria-label="แรงดันต้นทางวงจร ${c} เฟส C" oninput="recalcAndRender()" placeholder="-" class="ckt-inp-c w-full px-2 py-1.5 text-xs text-center font-semibold bg-white"></div>
                 </div>`;
             }
             curWrap.innerHTML = curHtml;
             volWrap.innerHTML = volHtml;
+            syncCircuitControlsUI();
+        }
+
+        function syncCircuitControlsUI() {
+            for (let c = 1; c <= MAX_CIRCUITS; c++) {
+                const showRow = c <= visibleCircuitCount;
+                document.getElementById(`txCurRow${c}`)?.classList.toggle('hidden', !showRow);
+                document.getElementById(`txVolRow${c}`)?.classList.toggle('hidden', !showRow);
+            }
+            const badge = document.getElementById('txActiveCircuitBadge');
+            if (badge) badge.textContent = `${visibleCircuitCount} / ${MAX_CIRCUITS} วงจร`;
+            const remBtn = document.getElementById('removeTxCktBtn');
+            if (remBtn) remBtn.classList.toggle('hidden', visibleCircuitCount <= MIN_CIRCUITS);
+            const addBtn = document.getElementById('addTxCktBtn');
+            if (addBtn) addBtn.disabled = visibleCircuitCount >= MAX_CIRCUITS;
+            const addVoltBtn = document.getElementById('addTxCktVoltBtn');
+            if (addVoltBtn) addVoltBtn.disabled = visibleCircuitCount >= MAX_CIRCUITS;
         }
 
         function calcDefaultFullLoadAmp(sysType, kva) {
@@ -957,11 +1064,58 @@
             }
         }
 
+        window.setTxCircuitCount = function (targetCount, opts = {}) {
+            const clamped = Math.min(MAX_CIRCUITS, Math.max(MIN_CIRCUITS, parseInt(targetCount, 10) || MIN_CIRCUITS));
+            if (opts.clearHidden !== false && clamped < visibleCircuitCount) {
+                for (let c = clamped + 1; c <= MAX_CIRCUITS; c++) {
+                    ['iA', 'iB', 'iC', 'vA', 'vB', 'vC'].forEach((f) => {
+                        const el = document.getElementById(f[0] + 'C' + c + f[1]);
+                        if (el) el.value = '';
+                    });
+                }
+            }
+            visibleCircuitCount = clamped;
+            syncCircuitControlsUI();
+            if (!opts.skipRender) {
+                recalcAndRender();
+            }
+            return visibleCircuitCount;
+        };
+
+        window.addTxCircuit = function (showToastFeedback = false) {
+            if (visibleCircuitCount >= MAX_CIRCUITS) {
+                if (showToastFeedback) showTxToast(`ℹ️ รองรับสูงสุด ${MAX_CIRCUITS} วงจรแล้ว`);
+                return visibleCircuitCount;
+            }
+            window.setTxCircuitCount(visibleCircuitCount + 1);
+            if (showToastFeedback) {
+                showTxToast(`➕ เพิ่มวงจรที่ #${visibleCircuitCount} เรียบร้อยแล้ว`);
+                document.getElementById(`iC${visibleCircuitCount}A`)?.focus();
+            }
+            return visibleCircuitCount;
+        };
+
+        window.removeLastTxCircuit = function (showToastFeedback = false) {
+            if (visibleCircuitCount <= MIN_CIRCUITS) return visibleCircuitCount;
+            const removedNo = visibleCircuitCount;
+            window.setTxCircuitCount(visibleCircuitCount - 1, { clearHidden: true });
+            if (showToastFeedback) {
+                showTxToast(`➖ ซ่อนและล้างค่าวงจรที่ #${removedNo} แล้ว (เหลือ ${visibleCircuitCount} วงจร)`);
+            }
+            return visibleCircuitCount;
+        };
+
+        // คงฟังก์ชันเดิมไว้เพื่อความเข้ากันได้ย้อนหลัง 100%
         window.toggleExtraCircuits = function (forceState) {
-            showCircuits34 = typeof forceState === 'boolean' ? forceState : !showCircuits34;
-            document.querySelectorAll('.ckt-extra').forEach(el => el.classList.toggle('hidden', !showCircuits34));
-            const btn = document.getElementById('toggleExtraCktBtn');
-            if (btn) btn.textContent = showCircuits34 ? '🔼 ซ่อนวงจร 3 - 4' : '+ เปิดวงจร 3 - 4';
+            if (typeof forceState === 'boolean') {
+                if (forceState) {
+                    if (visibleCircuitCount < 4) window.setTxCircuitCount(4);
+                } else {
+                    window.setTxCircuitCount(MIN_CIRCUITS);
+                }
+            } else {
+                window.setTxCircuitCount(visibleCircuitCount < 4 ? 4 : MIN_CIRCUITS);
+            }
         };
 
         window.toggleWiringGuide = function () {
@@ -998,15 +1152,24 @@
             const flAmp = (!isNaN(rawFl) && rawFl > 0) ? rawFl : calcDefaultFullLoadAmp(sysType, kva);
             const limit80Amp = Number((flAmp * (LOAD_LIMIT_PCT / 100)).toFixed(1));
 
+            let highestPopulatedCkt = visibleCircuitCount;
+            for (let c = 1; c <= MAX_CIRCUITS; c++) {
+                const anyVal = ['iA', 'iB', 'iC', 'vA', 'vB', 'vC'].some((f) => numOrNull(f[0] + 'C' + c + f[1]) !== null);
+                if (anyVal && c > highestPopulatedCkt) highestPopulatedCkt = c;
+            }
+            const activeCircuitCount = Math.min(MAX_CIRCUITS, Math.max(MIN_CIRCUITS, highestPopulatedCkt));
+            const reportRowCount = Math.max(4, activeCircuitCount);
+
             const circuits = [];
             let hasAnyCurrent = false;
-            for (let c = 1; c <= 4; c++) {
-                const iA = numOrNull(`iC${c}A`);
-                const iB = sysType === '1P2W' ? null : numOrNull(`iC${c}B`);
-                const iC = sysType === '3P' ? numOrNull(`iC${c}C`) : null;
-                const vA = numOrNull(`vC${c}A`);
-                const vB = sysType === '1P2W' ? null : numOrNull(`vC${c}B`);
-                const vC = sysType === '3P' ? numOrNull(`vC${c}C`) : null;
+            for (let c = 1; c <= reportRowCount; c++) {
+                const withinActive = c <= activeCircuitCount;
+                const iA = withinActive ? numOrNull(`iC${c}A`) : null;
+                const iB = (!withinActive || sysType === '1P2W') ? null : numOrNull(`iC${c}B`);
+                const iC = (!withinActive || sysType !== '3P') ? null : numOrNull(`iC${c}C`);
+                const vA = withinActive ? numOrNull(`vC${c}A`) : null;
+                const vB = (!withinActive || sysType === '1P2W') ? null : numOrNull(`vC${c}B`);
+                const vC = (!withinActive || sysType !== '3P') ? null : numOrNull(`vC${c}C`);
                 if (iA !== null || iB !== null || iC !== null) hasAnyCurrent = true;
                 circuits.push({ c, iA, iB, iC, vA, vB, vC });
             }
@@ -1042,6 +1205,7 @@
                 officeName: (document.getElementById('officeNameInput').value || '').trim() || effBranch.replace(/^กฟส\./, 'กฟภ.'),
                 peaNo: window.normalizePeaNo(document.getElementById('peaNoInput').value || ''),
                 sysType, kva, flAmp, limit80Amp,
+                activeCircuitCount,
                 locationNote: (document.getElementById('locationNoteInput').value || '').trim(),
                 circuits,
                 vEnd: { A: numOrNull('vEndA'), B: sysType === '1P2W' ? null : numOrNull('vEndB'), C: sysType === '3P' ? numOrNull('vEndC') : null },
@@ -2076,17 +2240,19 @@
             document.getElementById('flAmpInput').value = r.flAmp || calcDefaultFullLoadAmp(sys, kva);
             document.getElementById('locationNoteInput').value = r.locationNote || '';
 
-            let need34 = false;
-            for (let c = 1; c <= 4; c++) {
-                const row = (r.circuits || []).find((x) => x.c === c) || {};
+            let maxLoadedCkt = Math.max(MIN_CIRCUITS, parseInt(r.activeCircuitCount, 10) || MIN_CIRCUITS);
+            for (let c = 1; c <= MAX_CIRCUITS; c++) {
+                const row = (r.circuits || []).find((x) => Number(x.c) === c) || {};
                 ['iA', 'iB', 'iC', 'vA', 'vB', 'vC'].forEach((f) => {
                     const domId = f[0] + 'C' + c + f[1];
                     const el = document.getElementById(domId);
                     if (el) el.value = row[f] ?? '';
-                    if (c >= 3 && row[f] !== null && row[f] !== undefined && row[f] !== '') need34 = true;
+                    if (row[f] !== null && row[f] !== undefined && row[f] !== '' && c > maxLoadedCkt) {
+                        maxLoadedCkt = c;
+                    }
                 });
             }
-            toggleExtraCircuits(need34);
+            window.setTxCircuitCount(maxLoadedCkt, { skipRender: true, clearHidden: false });
 
             document.getElementById('vEndA').value = r.vEnd?.A ?? '';
             document.getElementById('vEndB').value = r.vEnd?.B ?? '';
@@ -2200,7 +2366,7 @@
             applySystemPhaseVisibility('3P');
             document.getElementById('flAmpInput').value = calcDefaultFullLoadAmp('3P', 160);
             document.getElementById('locationNoteInput').value = '';
-            for (let c = 1; c <= 4; c++) {
+            for (let c = 1; c <= MAX_CIRCUITS; c++) {
                 ['iA', 'iB', 'iC', 'vA', 'vB', 'vC'].forEach((f) => {
                     const el = document.getElementById(f[0] + 'C' + c + f[1]);
                     if (el) el.value = '';
@@ -2211,7 +2377,7 @@
             document.getElementById('streetPhaseSelect').value = 'ไม่มี';
             document.getElementById('streetAmpInput').value = '0';
             ['overrideResA', 'overrideResB', 'overrideResC'].forEach((id) => { document.getElementById(id).value = 'auto'; });
-            toggleExtraCircuits(false);
+            window.setTxCircuitCount(MIN_CIRCUITS, { skipRender: true, clearHidden: true });
             clearSavedSignature();
             recalcAndRender();
             if (showMsg) showTxToast('🧹 ล้างฟอร์มพร้อมกรอกรายการใหม่แล้ว');
@@ -2407,13 +2573,17 @@
                 { ph: 'C', sum: st.totals.sumC, pct: st.totals.pctC, res: st.totals.resC, show: st.sysType === '3P' }
             ].filter((x) => x.show);
 
-            const vScale = loadPhases.length === 1 ? 1.08 : (loadPhases.length === 2 ? 1.04 : 1.0);
+            const cktCount = Array.isArray(st.circuits) ? st.circuits.length : 4;
+            const basePhaseScale = loadPhases.length === 1 ? 1.08 : (loadPhases.length === 2 ? 1.04 : 1.0);
+            const cktCompress = cktCount > 4 ? Math.max(0.62, 1 - (cktCount - 4) * 0.088) : 1.0;
+            const vScale = basePhaseScale * cktCompress;
+            const fScale = cktCount > 4 ? Math.max(0.78, 1 - (cktCount - 4) * 0.05) : 1.0;
             const rowGap = Math.round(64 * vScale);
             const secGap = Math.round(82 * vScale);
 
-            let y = 185;
+            let y = cktCount > 4 ? Math.max(124, 185 - (cktCount - 4) * 15) : 185;
             const titleTxt = `รายงานการวัดโหลดหม้อแปลง ${st.officeName}${st.reqNo ? ` เลขที่คำร้อง ${st.reqNo}` : ''}`;
-            drawCenteredRow(y, [{ t: 'text', text: titleTxt, bold: true, size: 42 }]);
+            drawCenteredRow(y, [{ t: 'text', text: titleTxt, bold: true, size: Math.round(42 * fScale) }]);
 
             y += secGap;
             drawCenteredRow(y, [
@@ -2423,10 +2593,10 @@
                 { t: 'dot', text: String(st.kva), minW: 125 },
                 { t: 'text', text: '  kVA    PEA  ', bold: true },
                 { t: 'dot', text: st.peaNo || '-', minW: 255 }
-            ], 33);
+            ], Math.round(33 * fScale));
 
             y += secGap;
-            drawCenteredRow(y, [{ t: 'text', text: 'วัดกระแสแต่ละวงจร', bold: true, size: 36 }]);
+            drawCenteredRow(y, [{ t: 'text', text: 'วัดกระแสแต่ละวงจร', bold: true, size: Math.round(36 * fScale) }]);
             st.circuits.forEach((r) => {
                 y += rowGap;
                 drawCenteredRow(y, [
@@ -2437,11 +2607,11 @@
                     { t: 'text', text: '  A.     เฟส C  ' },
                     { t: 'dot', text: fmtNum(r.iC), minW: 160 },
                     { t: 'text', text: '  A.' }
-                ], 32);
+                ], Math.round(32 * fScale));
             });
 
             y += secGap;
-            drawCenteredRow(y, [{ t: 'text', text: 'วัดแรงดันต้นทาง', bold: true, size: 36 }]);
+            drawCenteredRow(y, [{ t: 'text', text: 'วัดแรงดันต้นทาง', bold: true, size: Math.round(36 * fScale) }]);
             st.circuits.forEach((r) => {
                 y += rowGap;
                 drawCenteredRow(y, [
@@ -2452,11 +2622,11 @@
                     { t: 'text', text: '  V.     เฟส C  ' },
                     { t: 'dot', text: fmtNum(r.vC, 1), minW: 160 },
                     { t: 'text', text: '  V.' }
-                ], 32);
+                ], Math.round(32 * fScale));
             });
 
             y += secGap;
-            drawCenteredRow(y, [{ t: 'text', text: 'วัดแรงดันต้นปลายสาย จุดขอมิเตอร์', bold: true, size: 36 }]);
+            drawCenteredRow(y, [{ t: 'text', text: 'วัดแรงดันต้นปลายสาย จุดขอมิเตอร์', bold: true, size: Math.round(36 * fScale) }]);
             y += rowGap;
             drawCenteredRow(y, [
                 { t: 'text', text: 'เฟส A  ' },
@@ -2466,7 +2636,7 @@
                 { t: 'text', text: '  V.     เฟส C  ' },
                 { t: 'dot', text: fmtNum(st.vEnd.C, 1), minW: 170 },
                 { t: 'text', text: '  V.' }
-            ], 32);
+            ], Math.round(32 * fScale));
 
             y += Math.round(76 * vScale);
             drawCenteredRow(y, [
@@ -2475,7 +2645,7 @@
                 { t: 'text', text: '     กระแสไฟทาง  ', bold: true },
                 { t: 'dot', text: fmtNum(st.streetAmp), minW: 165 },
                 { t: 'text', text: '  A.' }
-            ], 33);
+            ], Math.round(33 * fScale));
 
             y += Math.round(68 * vScale);
             drawCenteredRow(y, [
@@ -2484,10 +2654,10 @@
                 { t: 'text', text: '  KVA.     F/L 100 %  ', bold: true },
                 { t: 'dot', text: String(st.flAmp), minW: 175 },
                 { t: 'text', text: '  A.' }
-            ], 33);
+            ], Math.round(33 * fScale));
 
             y += secGap;
-            drawCenteredRow(y, [{ t: 'text', text: 'กระแสโหลดรวม (เกณฑ์พิจารณา ≤ 80%)', bold: true, size: 36 }]);
+            drawCenteredRow(y, [{ t: 'text', text: 'กระแสโหลดรวม (เกณฑ์พิจารณา ≤ 80%)', bold: true, size: Math.round(36 * fScale) }]);
 
             loadPhases.forEach((lp) => {
                 y += rowGap;
@@ -2497,7 +2667,7 @@
                     { t: 'text', text: '  A.     คิดเป็น  ' },
                     { t: 'dot', text: lp.pct.toFixed(2), minW: 175 },
                     { t: 'text', text: '  % ของพิกัดหม้อแปลง' }
-                ], 32);
+                ], Math.round(32 * fScale));
             });
 
             y += Math.round(18 * vScale);
@@ -2505,28 +2675,28 @@
             loadPhases.forEach((lp) => {
                 y += rowGap;
                 drawCenteredRow(y, [
-                    { t: 'text', text: `เฟส ${lp.ph} สามารถติดตั้งมิเตอร์  `, fixedW: 390 },
+                    { t: 'text', text: `เฟส ${lp.ph} สามารถติดตั้งมิเตอร์  `, fixedW: Math.round(390 * fScale) },
                     { t: 'dot', text: lp.res, minW: 185, color: getResHex(lp.res) }
-                ], 33);
+                ], Math.round(33 * fScale));
             });
 
             y += Math.round(78 * vScale);
             drawCenteredRow(y, [
                 { t: 'text', text: 'หมายเหตุ  ' },
                 { t: 'dot', text: st.remark || '-', minW: 860 }
-            ], 33);
+            ], Math.round(33 * fScale));
 
             if (sigSource) {
                 y += Math.round(38 * vScale);
                 const sw = sigSource.width || 360;
                 const sh = sigSource.height || 120;
-                const maxSigW = 460, maxSigH = 135;
+                const maxSigW = 460, maxSigH = Math.round(135 * cktCompress);
                 const ratio = Math.min(maxSigW / sw, maxSigH / sh);
                 const drawW = sw * ratio;
                 const drawH = sh * ratio;
-                const boxH = 140;
+                const boxH = Math.round(140 * cktCompress);
                 ctx.drawImage(sigSource, cx - drawW / 2, y + (boxH - drawH), drawW, drawH);
-                y += boxH + 38;
+                y += boxH + Math.round(38 * cktCompress);
             } else {
                 y += Math.round(155 * vScale);
             }
@@ -2535,7 +2705,7 @@
                 { t: 'text', text: 'ลงชื่อ  ' },
                 { t: 'dot', text: st.inspector || '', minW: 390 },
                 { t: 'text', text: '  ผู้ดำเนินการวัดโหลด' }
-            ], 33);
+            ], Math.round(33 * fScale));
 
             const hasNativePdfEncoder = Boolean(
                 window.PeaFieldSuite && typeof window.PeaFieldSuite.exportCanvasListToPdfBytes === 'function'
@@ -2967,16 +3137,18 @@
                 document.getElementById('flAmpInput').value = st.flAmp || calcDefaultFullLoadAmp(sys, kva);
                 document.getElementById('locationNoteInput').value = st.locationNote || '';
 
-                let need34 = false;
-                for (let c = 1; c <= 4; c++) {
-                    const row = (st.circuits || []).find((x) => x.c === c) || {};
+                let maxDraftCkt = Math.max(MIN_CIRCUITS, parseInt(st.activeCircuitCount, 10) || MIN_CIRCUITS);
+                for (let c = 1; c <= MAX_CIRCUITS; c++) {
+                    const row = (st.circuits || []).find((x) => Number(x.c) === c) || {};
                     ['iA', 'iB', 'iC', 'vA', 'vB', 'vC'].forEach((f) => {
                         const el = document.getElementById(f[0] + 'C' + c + f[1]);
                         if (el) el.value = row[f] ?? '';
-                        if (c >= 3 && row[f] !== null && row[f] !== undefined && row[f] !== '') need34 = true;
+                        if (row[f] !== null && row[f] !== undefined && row[f] !== '' && c > maxDraftCkt) {
+                            maxDraftCkt = c;
+                        }
                     });
                 }
-                toggleExtraCircuits(need34);
+                window.setTxCircuitCount(maxDraftCkt, { skipRender: true, clearHidden: false });
 
                 document.getElementById('vEndA').value = st.vEnd?.A ?? '';
                 document.getElementById('vEndB').value = st.vEnd?.B ?? '';
@@ -3016,7 +3188,9 @@
             applySystemPhaseVisibility(sys);
             document.getElementById('flAmpInput').value = d.flAmp || calcDefaultFullLoadAmp(sys, kva);
 
-            for (let c = 1; c <= 4; c++) {
+            const sharedCktLen = Math.min(MAX_CIRCUITS, Math.max(MIN_CIRCUITS, Array.isArray(d.circuits) ? d.circuits.length : 4));
+            window.setTxCircuitCount(sharedCktLen, { skipRender: true, clearHidden: false });
+            for (let c = 1; c <= MAX_CIRCUITS; c++) {
                 const row = (d.circuits && d.circuits[c - 1]) || [];
                 const fields = ['iA', 'iB', 'iC', 'vA', 'vB', 'vC'];
                 fields.forEach((f, idx) => {
@@ -3368,10 +3542,450 @@
             });
         }
 
+        // ====================================================================
+        // ผู้ช่วย น้อง PR AI (น้องพีอา) ประจำระบบวัดโหลดหม้อแปลงจำหน่าย
+        // ====================================================================
+        function getGroupSharedAiKeyForHeader() {
+            try {
+                const grp = getEffectiveFormBranch();
+                const k = String(
+                    rawGetTx('elec_pm_ai_vision_key_v1__' + grp) ||
+                    rawGetTx('elec_pm_ai_vision_key_v1') ||
+                    ''
+                ).trim();
+                return k.length >= 20 ? k : '';
+            } catch (e) {
+                return '';
+            }
+        }
+
+        function highlightTxModifiedInputs(domIds) {
+            document.querySelectorAll('.tx-ai-updated').forEach((el) => el.classList.remove('tx-ai-updated'));
+            if (!Array.isArray(domIds) || !domIds.length) return;
+            domIds.forEach((id) => {
+                const el = document.getElementById(id);
+                if (!el) return;
+                el.classList.add('tx-ai-updated');
+                clearTimeout(el.__txAiHlTimer);
+                el.__txAiHlTimer = setTimeout(() => el.classList.remove('tx-ai-updated'), 4500);
+            });
+            const firstEl = document.getElementById(domIds[0]);
+            if (firstEl && typeof firstEl.scrollIntoView === 'function') {
+                firstEl.scrollIntoView({ behavior: 'smooth', block: 'nearest' });
+            }
+        }
+
+        function pushTxAiUndoSnapshot() {
+            const Helper = window.PeaTxLoadAiAssist;
+            if (!Helper) return;
+            const snap = Helper.cloneTxLoadState(collectFormState());
+            snap.activeCircuitCount = visibleCircuitCount;
+            txAiUndoStack.push(snap);
+            if (txAiUndoStack.length > 15) txAiUndoStack.shift();
+            const undoBtn = document.getElementById('txNongPrUndoBtn');
+            if (undoBtn) undoBtn.disabled = txAiUndoStack.length === 0;
+        }
+
+        function writeTxStateSnapshotToDom(nextState, touchedDomIds = []) {
+            if (!nextState || typeof nextState !== 'object') return;
+            const targetCkt = Math.min(MAX_CIRCUITS, Math.max(MIN_CIRCUITS, parseInt(nextState.activeCircuitCount, 10) || MIN_CIRCUITS));
+            window.setTxCircuitCount(targetCkt, { skipRender: true, clearHidden: true });
+
+            document.getElementById('reqNoInput').value = nextState.reqNo || '';
+            document.getElementById('measureDateInput').value = nextState.measureDate || getTodayThaiDate();
+            if (nextState.officeName) {
+                document.getElementById('officeNameInput').value = nextState.officeName;
+            }
+            document.getElementById('peaNoInput').value = window.normalizePeaNo(nextState.peaNo || '');
+
+            const sys = ['3P', '1P3W', '1P2W'].includes(nextState.sysType) ? nextState.sysType : '3P';
+            const kva = parseInt(nextState.kva, 10) || 160;
+            ensureKvaOptionExists(sys, kva);
+            applySystemPhaseVisibility(sys);
+            document.getElementById('flAmpInput').value = nextState.flAmp || calcDefaultFullLoadAmp(sys, kva);
+            document.getElementById('locationNoteInput').value = nextState.locationNote || '';
+
+            for (let c = 1; c <= MAX_CIRCUITS; c++) {
+                const row = (nextState.circuits || []).find((r) => Number(r.c) === c) || {};
+                ['iA', 'iB', 'iC', 'vA', 'vB', 'vC'].forEach((f) => {
+                    const el = document.getElementById(f[0] + 'C' + c + f[1]);
+                    if (!el) return;
+                    el.value = (c <= targetCkt && row[f] !== null && row[f] !== undefined && row[f] !== '') ? row[f] : '';
+                });
+            }
+
+            document.getElementById('vEndA').value = nextState.vEnd?.A ?? '';
+            document.getElementById('vEndB').value = nextState.vEnd?.B ?? '';
+            document.getElementById('vEndC').value = nextState.vEnd?.C ?? '';
+            document.getElementById('streetPhaseSelect').value = nextState.streetPhase || 'ไม่มี';
+            document.getElementById('streetAmpInput').value = nextState.streetPhase === 'ไม่มี' ? 0 : (nextState.streetAmp ?? 0);
+            document.getElementById('overrideResA').value = nextState.overrides?.A || 'auto';
+            document.getElementById('overrideResB').value = nextState.overrides?.B || 'auto';
+            document.getElementById('overrideResC').value = nextState.overrides?.C || 'auto';
+            document.getElementById('remarkInput').value = nextState.remark || '';
+            document.getElementById('inspectorNameInput').value = nextState.inspector ?? '';
+
+            recalcAndRender();
+            saveSessionFormDraft();
+            highlightTxModifiedInputs(touchedDomIds);
+        }
+
+        function renderTxNongPrResultBox({ title = '', changes = [], warnings = [], isError = false, sourceBadge = '' }) {
+            const box = document.getElementById('txNongPrResultBox');
+            if (!box) return;
+            box.classList.remove('hidden');
+            box.className = isError
+                ? 'rounded-xl bg-rose-50 border border-rose-300 p-2.5 text-xs space-y-1.5 text-rose-900'
+                : 'rounded-xl bg-white/95 border border-indigo-200 p-2.5 text-xs space-y-1.5 text-slate-800';
+
+            const badgeHtml = sourceBadge
+                ? `<span class="bg-indigo-100 text-indigo-800 text-[10px] font-extrabold px-2 py-0.5 rounded-full">${escHtml(sourceBadge)}</span>`
+                : '';
+            const changesHtml = changes.length
+                ? `<ul class="space-y-0.5 text-[11px] text-teal-900 font-semibold">${changes.map((c) => `<li>✅ ${escHtml(c)}</li>`).join('')}</ul>`
+                : '';
+            const warningsHtml = warnings.length
+                ? `<div class="pt-1 border-t border-slate-200/80 space-y-0.5 text-[11px] text-amber-900">${warnings.map((w) => `<div>⚠️ ${escHtml(w)}</div>`).join('')}</div>`
+                : '';
+
+            box.innerHTML = `
+                <div class="flex flex-wrap items-center justify-between gap-1 font-bold">
+                    <span>👩‍💼 ${escHtml(title)}</span>
+                    ${badgeHtml}
+                </div>
+                ${changesHtml}
+                ${warningsHtml}
+            `;
+        }
+
+        function setTxNongPrBusyState(busy, statusLabel) {
+            isRunningTxAi = busy;
+            const badge = document.getElementById('txNongPrStatusBadge');
+            if (badge && statusLabel) {
+                badge.textContent = statusLabel;
+            }
+            const aiBtn = document.getElementById('txNongPrAiRunBtn');
+            const fastBtn = document.getElementById('txNongPrFastRunBtn');
+            if (aiBtn) aiBtn.disabled = busy;
+            if (fastBtn) fastBtn.disabled = busy;
+        }
+
+        window.fillTxNongPrExample = function (kind) {
+            const inp = document.getElementById('txNongPrPromptInput');
+            if (!inp) return;
+            if (kind === 'edit') {
+                inp.value = 'ข้อมูลไม่ตรง แก้วงจร 2 เฟส B เป็น 64.5 แรงดันปลายสายเฟส C แก้เป็น 231 และเพิ่มอีก 1 วงจร';
+            } else {
+                inp.value = 'คำร้อง 248 PEA 60-035331 ขนาด 250 kVA หน้าหมู่บ้านสิลันตา เพิ่มเป็น 4 วงจร วงจร 1 กระแส 45 50 48 แรงดันต้นทาง 238 237 239 วงจร 2 กระแส 38 42 40 แรงดันต้นทาง 236 235 237 แรงดันปลายสาย 228 227 229 ไฟทางเฟส B 8.5 แอมป์';
+            }
+            inp.focus();
+        };
+
+        window.clearTxNongPrPrompt = function () {
+            const inp = document.getElementById('txNongPrPromptInput');
+            if (inp) {
+                inp.value = '';
+                inp.focus();
+            }
+        };
+
+        window.undoLastTxNongPrChange = function () {
+            if (!txAiUndoStack.length) {
+                showTxToast('ℹ️ ยังไม่มีประวัติการแก้ไขของน้อง PR ให้ย้อนคืน');
+                return false;
+            }
+            const prevSnap = txAiUndoStack.pop();
+            const undoBtn = document.getElementById('txNongPrUndoBtn');
+            if (undoBtn) undoBtn.disabled = txAiUndoStack.length === 0;
+            writeTxStateSnapshotToDom(prevSnap, []);
+            renderTxNongPrResultBox({
+                title: 'ย้อนคืนค่าในใบวัดโหลดกลับเป็นก่อนแก้ไขเรียบร้อยแล้วค่ะ',
+                changes: [],
+                warnings: [],
+                sourceBadge: '↩️ ย้อนค่าสำเร็จ'
+            });
+            showTxToast('↩️ ย้อนคืนข้อมูลใบวัดโหลดก่อนแก้เรียบร้อย');
+            return true;
+        };
+
+        window.auditCurrentTxLoadSheetWithNongPr = function () {
+            const Helper = window.PeaTxLoadAiAssist;
+            if (!Helper) return [];
+            const cur = collectFormState();
+            cur.activeCircuitCount = visibleCircuitCount;
+            const warnings = Helper.auditTxLoadDiscrepancies(cur);
+            if (warnings.length === 0) {
+                renderTxNongPrResultBox({
+                    title: 'ตรวจใบวัดโหลดแล้ว ข้อมูลครบถ้วนและสอดคล้องกันทุกจุดค่ะ',
+                    changes: [`ตรวจครบ ${visibleCircuitCount} วงจร • โหลดสูงสุด ${cur.totals.maxPct.toFixed(2)}%`],
+                    warnings: [],
+                    sourceBadge: '🔍 ผ่านเกณฑ์ตรวจสอบ'
+                });
+            } else {
+                renderTxNongPrResultBox({
+                    title: `น้องพีอาตรวจพบจุดที่ควรตรวจสอบหรือข้อมูลยังไม่ครบ ${warnings.length} จุดค่ะ (สั่งพิมพ์/พูดให้แก้ไขได้ทันที)`,
+                    changes: [],
+                    warnings,
+                    sourceBadge: '🔍 ผลตรวจใบวัดโหลด'
+                });
+            }
+            return warnings;
+        };
+
+        window.toggleTxNongPrSpeech = function () {
+            const SpeechRecognition = window.SpeechRecognition || window.webkitSpeechRecognition;
+            const micBtn = document.getElementById('txNongPrMicBtn');
+            if (!SpeechRecognition) {
+                showTxToast('⚠️ เบราว์เซอร์นี้ไม่รองรับการพิมพ์ด้วยเสียง กรุณาพิมพ์คำสั่งในช่องข้อความแทนค่ะ');
+                document.getElementById('txNongPrPromptInput')?.focus();
+                return;
+            }
+            if (isTxSpeechListening && txSpeechRec) {
+                try { txSpeechRec.stop(); } catch (e) {}
+                return;
+            }
+            const inp = document.getElementById('txNongPrPromptInput');
+            const baseText = inp ? inp.value.trim() : '';
+            txSpeechRec = new SpeechRecognition();
+            txSpeechRec.lang = 'th-TH';
+            txSpeechRec.interimResults = true;
+            txSpeechRec.continuous = false;
+
+            txSpeechRec.onstart = function () {
+                isTxSpeechListening = true;
+                if (micBtn) {
+                    micBtn.classList.add('tx-nongpr-mic-active');
+                    micBtn.textContent = '⏹️ หยุดฟังเสียง...';
+                }
+                const badge = document.getElementById('txNongPrStatusBadge');
+                if (badge) badge.textContent = '🎙️ กำลังฟังคำสั่ง...';
+            };
+            txSpeechRec.onresult = function (ev) {
+                let transcript = '';
+                for (let i = 0; i < ev.results.length; i++) {
+                    transcript += ev.results[i][0].transcript;
+                }
+                if (inp) {
+                    inp.value = [baseText, transcript.trim()].filter(Boolean).join(' ');
+                }
+            };
+            txSpeechRec.onerror = function () {
+                showTxToast('⚠️ รับเสียงไม่ชัดเจน กรุณากดพูดอีกครั้งหรือพิมพ์สั่งน้อง PR ค่ะ');
+            };
+            txSpeechRec.onend = function () {
+                isTxSpeechListening = false;
+                if (micBtn) {
+                    micBtn.classList.remove('tx-nongpr-mic-active');
+                    micBtn.textContent = '🎤 พูดสั่งน้อง PR';
+                }
+                const badge = document.getElementById('txNongPrStatusBadge');
+                if (badge) badge.textContent = 'พร้อมรับคำสั่ง';
+            };
+            try {
+                txSpeechRec.start();
+            } catch (e) {
+                isTxSpeechListening = false;
+            }
+        };
+
+        window.runTxNongPrAiAssist = async function (useServerAi = true, explicitCommandText = '') {
+            if (isRunningTxAi) return null;
+            if (window.isViewerRole?.()) {
+                showTxToast('🔒 สิทธิ์ผู้สำรวจไม่สามารถแก้ไขข้อมูลในใบวัดโหลดได้');
+                return null;
+            }
+            const Helper = window.PeaTxLoadAiAssist;
+            if (!Helper) {
+                showTxToast('⚠️ โมดูลผู้ช่วยวัดโหลดยังโหลดไม่เสร็จ กรุณาลองอีกครั้ง');
+                return null;
+            }
+
+            const inp = document.getElementById('txNongPrPromptInput');
+            const commandText = String(explicitCommandText || (inp ? inp.value : '') || '').trim();
+            if (!commandText) {
+                inp?.focus();
+                showTxToast('💬 กรุณาพูดหรือพิมพ์บอกน้อง PR ก่อนว่าต้องการกรอก เพิ่มวงจร หรือแก้ไขจุดไหนค่ะ');
+                return null;
+            }
+
+            const curState = collectFormState();
+            curState.activeCircuitCount = visibleCircuitCount;
+
+            if (!useServerAi) {
+                const patch = Helper.parseTxLoadThaiCommandToPatch(commandText, curState);
+                return applyNormalizedTxPatchWithFeedback(patch, {
+                    sourceBadge: '⚡ ประมวลผลด่วน',
+                    emptyHint: 'ยังไม่พบชื่อช่องหรือตัวเลขที่ต้องการแก้ กรุณาระบุเช่น "เพิ่มวงจร", "วงจร 1 กระแส 45 50 48" หรือ "แก้วงจร 2 เฟส B เป็น 64.5"'
+                });
+            }
+
+            setTxNongPrBusyState(true, '⏳ น้องพีอากำลังวิเคราะห์...');
+            try {
+                const groupKey = getGroupSharedAiKeyForHeader();
+                const headers = { 'Content-Type': 'application/json' };
+                if (groupKey) headers['x-pea-group-ai-key'] = groupKey;
+
+                const res = await txFetchWithTimeout('/api/nong-pr/tx-load-assist', {
+                    method: 'POST',
+                    headers,
+                    body: JSON.stringify({
+                        mode: 'assist',
+                        officeBranch: getEffectiveFormBranch(),
+                        commandText,
+                        currentForm: curState
+                    })
+                }, 25000);
+
+                // กรณีรันบน Static Host (เช่น GitHub Pages ที่ไม่มี Express /api/* ตอบ 404/405) ให้สลับใช้ตัวแปลภาษาไทยในเครื่อง
+                if (res.status === 404 || res.status === 405) {
+                    const localPatch = Helper.parseTxLoadThaiCommandToPatch(commandText, curState);
+                    return applyNormalizedTxPatchWithFeedback(localPatch, {
+                        sourceBadge: '⚡ โหมดออฟไลน์/Static',
+                        emptyHint: 'กรุณาระบุจุดที่ต้องการกรอกหรือแก้ไขให้ชัดเจน เช่น "แก้วงจร 2 เฟส B เป็น 64.5"'
+                    });
+                }
+
+                const data = await res.json().catch(() => ({}));
+                if (!res.ok || !data || !data.ok) {
+                    const errMsg = String(data?.error || `เรียกใช้ AI ไม่สำเร็จ (HTTP ${res.status})`);
+                    renderTxNongPrResultBox({
+                        title: errMsg,
+                        changes: [],
+                        warnings: ['คุณสามารถกดปุ่มสีเขียว "⚡ กรอก/แก้ไขด่วนทันที" เพื่อสั่งกรอก เพิ่มวงจร หรือแก้ไขตัวเลขได้ทันทีค่ะ'],
+                        isError: true,
+                        sourceBadge: 'แจ้งเตือนระบบ AI'
+                    });
+                    showTxToast('⚠️ ' + errMsg.slice(0, 90));
+                    return { ok: false, error: errMsg };
+                }
+
+                const aiPatch = Helper.convertAiStructuredResponseToPatch(data);
+                // ผสานกับ parser ภาษาไทยเฉพาะกรณีที่ AI ไม่ได้ส่ง field/circuit ใดกลับมาเลยแต่คำสั่งตรงรูปแบบชัดเจน
+                const hasAiOps = Boolean(
+                    aiPatch.resetAll ||
+                    aiPatch.circuitCount !== undefined ||
+                    aiPatch.addCircuitsDelta ||
+                    Object.keys(aiPatch).some((k) => !['circuitCount', 'addCircuitsDelta', 'resetAll'].includes(k))
+                );
+                const finalPatch = hasAiOps ? aiPatch : Helper.parseTxLoadThaiCommandToPatch(commandText, curState);
+
+                return applyNormalizedTxPatchWithFeedback(finalPatch, {
+                    replyText: data.replyText,
+                    extraWarnings: Array.isArray(data.auditWarnings) ? data.auditWarnings : [],
+                    sourceBadge: `✨ น้อง PR AI (${data.source || 'gemini-helium'})`,
+                    emptyHint: data.replyText || 'น้องพีอาตรวจสอบแล้ว ไม่พบช่องที่ต้องเปลี่ยนแปลงจากค่าปัจจุบันค่ะ'
+                });
+            } catch (err) {
+                if (navigator.onLine === false) {
+                    const offlinePatch = Helper.parseTxLoadThaiCommandToPatch(commandText, curState);
+                    return applyNormalizedTxPatchWithFeedback(offlinePatch, {
+                        sourceBadge: '📡 โหมดออฟไลน์',
+                        emptyHint: 'ขณะนี้ออฟไลน์ กรุณาระบุชื่อช่องและตัวเลขให้ชัดเจน เช่น "วงจร 1 กระแส 40 42 39"'
+                    });
+                }
+                const errTxt = String(err?.message || err || 'เชื่อมต่อเซิร์ฟเวอร์ AI ไม่สำเร็จ');
+                renderTxNongPrResultBox({
+                    title: `เชื่อมต่อบริการ AI ไม่สำเร็จ (${errTxt.slice(0, 100)})`,
+                    changes: [],
+                    warnings: ['สามารถกดปุ่ม "⚡ กรอก/แก้ไขด่วนทันที" เพื่อกรอก เพิ่มวงจร หรือแก้จุดที่ไม่ตรงได้ทันทีค่ะ'],
+                    isError: true
+                });
+                return { ok: false, error: errTxt };
+            } finally {
+                setTxNongPrBusyState(false, 'พร้อมรับคำสั่ง');
+            }
+        };
+
+        function applyNormalizedTxPatchWithFeedback(patch, opts = {}) {
+            const Helper = window.PeaTxLoadAiAssist;
+            const curState = collectFormState();
+            curState.activeCircuitCount = visibleCircuitCount;
+            const applied = Helper.applyTxLoadPatchToState(curState, patch);
+
+            if (!applied.changes.length && !applied.resetAll) {
+                const warnings = opts.extraWarnings?.length ? opts.extraWarnings : Helper.auditTxLoadDiscrepancies(curState);
+                renderTxNongPrResultBox({
+                    title: opts.emptyHint || 'ยังไม่มีค่าใดเปลี่ยนแปลงจากข้อมูลปัจจุบันในใบวัดโหลดค่ะ',
+                    changes: [],
+                    warnings,
+                    sourceBadge: opts.sourceBadge || 'น้อง PR'
+                });
+                return { ok: true, changed: false, changes: [], warnings, state: collectFormState() };
+            }
+
+            pushTxAiUndoSnapshot();
+            if (applied.resetAll) {
+                window.resetTxLoadForm(false);
+            } else {
+                writeTxStateSnapshotToDom(applied.nextState, applied.touchedDomIds);
+            }
+
+            const updatedState = collectFormState();
+            updatedState.activeCircuitCount = visibleCircuitCount;
+            const combinedWarnings = Array.from(
+                new Set([...(opts.extraWarnings || []), ...Helper.auditTxLoadDiscrepancies(updatedState)])
+            ).slice(0, 5);
+
+            renderTxNongPrResultBox({
+                title: opts.replyText || `น้องพีอาอัปเดตข้อมูลในใบวัดโหลดให้แล้ว ${applied.changes.length} รายการค่ะ`,
+                changes: applied.changes,
+                warnings: combinedWarnings,
+                sourceBadge: opts.sourceBadge || '⚡ น้อง PR'
+            });
+            showTxToast(`✅ น้อง PR อัปเดตใบวัดโหลด ${applied.changes.length} จุดเรียบร้อย`);
+            return {
+                ok: true,
+                changed: true,
+                changes: applied.changes,
+                touchedDomIds: applied.touchedDomIds,
+                warnings: combinedWarnings,
+                state: updatedState
+            };
+        }
+
+        // API กลางสำหรับเชื่อมต่อกับระบบสั่งงานด้วยเสียงสด / แชทสด น้องพีอา (pea-live-voice.js)
+        window.PeaTxLoadFormApi = {
+            getSnapshot: function () {
+                const st = collectFormState();
+                st.activeCircuitCount = visibleCircuitCount;
+                return st;
+            },
+            getVisibleCircuitCount: function () {
+                return visibleCircuitCount;
+            },
+            setCircuitCount: function (count) {
+                pushTxAiUndoSnapshot();
+                return window.setTxCircuitCount(count);
+            },
+            addCircuit: function () {
+                pushTxAiUndoSnapshot();
+                return window.addTxCircuit(false);
+            },
+            removeCircuit: function () {
+                pushTxAiUndoSnapshot();
+                return window.removeLastTxCircuit(false);
+            },
+            applyPatch: function (patch, opts = {}) {
+                return applyNormalizedTxPatchWithFeedback(patch, opts);
+            },
+            applyCommandText: function (commandText, useServerAi = false) {
+                const inp = document.getElementById('txNongPrPromptInput');
+                if (inp && commandText) inp.value = commandText;
+                return window.runTxNongPrAiAssist(Boolean(useServerAi), commandText);
+            },
+            undoLastChange: function () {
+                return window.undoLastTxNongPrChange();
+            },
+            auditDiscrepancies: function () {
+                return window.auditCurrentTxLoadSheetWithNongPr();
+            }
+        };
+
         if (document.readyState === 'loading') window.addEventListener('DOMContentLoaded', bootTxLoadApp);
         else bootTxLoadApp();
     })();
     </script>
     <script src="pea-v282-enhancements.js?v=349"></script>
+    <script defer src="pea-live-voice-loader.js?v=349"></script>
 </body>
 </html>

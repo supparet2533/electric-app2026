@@ -2,13 +2,20 @@
 'use strict';
 function shouldSuppressNestedVoiceDockInCurrentFrame(){
 const pathLower = String(window.location?.pathname || '').toLowerCase();
-if(/(?:outage-map|meter-form|tx-load-form)\.html$/i.test(pathLower))return true;
+if(/(?:outage-map|meter-form)\.html$/i.test(pathLower))return true;
+if(/tx-load-form(?:\.html)?$/i.test(pathLower)){
+if(window.self !== window.top)return true;
+try{
+if(new URLSearchParams(window.location?.search || '').get('pdfview')=== '1')return true;
+}catch(e){}
+return false;
+}
 if(window.self === window.top)return false;
 try{
 const fe = window.frameElement;
 if(fe){
 const fid = String(fe.id || '').trim().toLowerCase();
-if(fid === 'leftbrowseriframe' || fid === 'peavoicesubtooliframe' || fid === 'pealivepublicradariframe' || fe.hasAttribute('data-pea-subframe')){
+if(fid === 'leftbrowseriframe' || fid === 'peavoicesubtooliframe' || fid === 'pealivepublicradariframe' || fid === 'techtxloaddraweriframe' || fe.hasAttribute('data-pea-subframe')){
 return true;
 }
 }
@@ -643,6 +650,10 @@ document.getElementById('jobCardsContainer')||
 typeof window.switchTechMainTab === 'function'){
 return 'page2';
 }
+if(/(?:^|\/)tx-load-form(?:\.html)?$/i.test(location.pathname)||
+(document.getElementById('currentGridRows')&& document.getElementById('officialReportSheet'))){
+return 'tx_load_form';
+}
 return 'index';
 }
 function isLoginOverlayBlocking(){
@@ -673,6 +684,7 @@ function getVoiceAccessProfile(){
 const pageKind = getCurrentPageKind();
 const role = getCurrentUserRole();
 const isTechPage = pageKind === 'page2';
+const isTxLoadPage = pageKind === 'tx_load_form';
 const isMainPage = pageKind === 'index';
 const canAccessCurrentPage = !(isMainPage && role === 'tech');
 const canUseMainCommandTabs = isMainPage &&(role === 'admin' || role === 'user' || role === 'viewer');
@@ -681,7 +693,9 @@ const canEditScadaAndPm =(role === 'admin' || role === 'user')&& !Boolean(getCor
 const canOperateTechFieldActions =(role === 'admin' || role === 'user' || role === 'tech');
 const isReadOnlyViewer = role === 'viewer';
 let modeBadgeText = '🏢 ศูนย์สั่งการหลัก';
-if(isTechPage){
+if(isTxLoadPage){
+modeBadgeText = isReadOnlyViewer?'👁️ วัดโหลดหม้อแปลง (ดูอย่างเดียว)':'📊 ระบบวัดโหลดหม้อแปลง';
+}else if(isTechPage){
 if(isReadOnlyViewer)modeBadgeText = '👁️ หน้าช่าง (ดูอย่างเดียว)';
 else if(role === 'tech')modeBadgeText = '🛠️ โหมดช่างภาคสนาม';
 else modeBadgeText = '🛠️ หน้าปฏิบัติงานช่าง';
@@ -694,6 +708,7 @@ return{
 pageKind,
 role,
 isTechPage,
+isTxLoadPage,
 isMainPage,
 canAccessCurrentPage,
 canUseMainCommandTabs,
@@ -1624,6 +1639,9 @@ const subToolModalEl = document.getElementById('peaVoiceSubToolModal')|| scadaDo
 const subToolIframeEl = document.getElementById('peaVoiceSubToolIframe')|| scadaDoc?.getElementById('peaVoiceSubToolIframe');
 const isVoiceSubToolModalOpen = isDomElementVisibleNow(subToolModalEl);
 const voiceSubToolSrc = subToolIframeEl?String(subToolIframeEl.getAttribute('src')|| subToolIframeEl.src || ''):'';
+const techTxDrawerEl = document.getElementById('techTxLoadDrawerModal')|| scadaDoc?.getElementById('techTxLoadDrawerModal');
+const techTxDrawerIframeEl = document.getElementById('techTxLoadDrawerIframe')|| scadaDoc?.getElementById('techTxLoadDrawerIframe');
+const isTechTxDrawerOpen = isDomElementVisibleNow(techTxDrawerEl);
 const workTrackingDoc = findVisibleModalDoc('peaWorkTrackingOverlay');
 const outageRadioDoc = findVisibleModalDoc('orRemoteLineSignOverlay')|| findVisibleModalDoc('peaOutageRadioOverlay');
 const techInspectDoc = findVisibleModalDoc('inspectModal');
@@ -1755,12 +1773,18 @@ screenId:'public_outage_radar',
 screenLabelTh:'หน้าแผนที่เรดาร์ตรวจสอบพื้นที่ไฟดับสำหรับประชาชน',
 shortBadgeTh:'📡 เรดาร์ไฟดับประชาชน'
 };
+}else if(acc.isTxLoadPage || isTechTxDrawerOpen){
+classified ={
+screenId:'tx_load_form',
+screenLabelTh:'ระบบแบบฟอร์มวัดโหลดหม้อแปลงจำหน่าย ผู้ช่วยน้องพีอากรอก/แก้ไขข้อมูล เพิ่มวงจร และพรีวิวใบวัดโหลด A4',
+shortBadgeTh:'📊 วัดโหลดหม้อแปลง'
+};
 }else if(isVoiceSubToolModalOpen){
 const lowerSubSrc = voiceSubToolSrc.toLowerCase();
 if(lowerSubSrc.includes('tx-load-form')){
 classified ={
 screenId:'tx_load_form',
-screenLabelTh:'หน้าต่างแบบฟอร์มวัดโหลดหม้อแปลงจำหน่ายและสร้างแผน PM แก้โหลดเกิน',
+screenLabelTh:'หน้าต่างแบบฟอร์มวัดโหลดหม้อแปลงจำหน่าย ผู้ช่วยน้องพีอากรอก/แก้ไขข้อมูล และสร้างแผน PM แก้โหลดเกิน',
 shortBadgeTh:'📊 วัดโหลดหม้อแปลง'
 };
 }else{
@@ -2071,8 +2095,12 @@ if(sumTxt)highlights.push(`ใบงานที่เปิด: ${sumTxt}`);
 if(stTxt)highlights.push(`สถานะปิดงาน: ${stTxt}`);
 if(causeTxt)highlights.push(`สาเหตุหน้างาน: ${causeTxt}`);
 }else if(classified.screenId === 'meter_form' || classified.screenId === 'tx_load_form'){
-const subIframe = isVoiceSubToolModalOpen?subToolIframeEl:leftIframeEl;
-const subDoc = subIframe?.contentWindow?.document;
+const subWin = acc.isTxLoadPage
+?window
+:(isTechTxDrawerOpen
+?techTxDrawerIframeEl?.contentWindow
+:(isVoiceSubToolModalOpen?subToolIframeEl?.contentWindow:leftIframeEl?.contentWindow));
+const subDoc = subWin?.document;
 if(subDoc){
 if(classified.screenId === 'meter_form'){
 const oldPea = readCleanTextSnippet(subDoc,'#oldPeaInput',30);
@@ -2080,10 +2108,39 @@ const newPea = readCleanTextSnippet(subDoc,'#newPeaInput',30);
 if(oldPea)highlights.push(`PEA มิเตอร์ชำรุด: ${oldPea}`);
 if(newPea)highlights.push(`PEA มิเตอร์สับเปลี่ยน: ${newPea}`);
 }else{
+const snap = subWin?.PeaTxLoadFormApi?.getSnapshot?.();
+if(snap){
+highlights.push(`จำนวนวงจรที่เปิดอยู่: ${snap.activeCircuitCount} วงจร (ขยายได้สูงสุด 8 วงจร)`);
+if(snap.peaNo)highlights.push(`PEA หม้อแปลง: ${snap.peaNo}`);
+if(snap.kva)highlights.push(`พิกัดหม้อแปลง: ${snap.kva} kVA (${snap.sysType || '3P'}, F/L ${snap.flAmp || '-'} A)`);
+if(snap.reqNo)highlights.push(`เลขที่คำร้อง: ${snap.reqNo}`);
+if(Array.isArray(snap.circuits)){
+const filledCkts = snap.circuits
+.filter(c =>[c.iA,c.iB,c.iC,c.vA,c.vB,c.vC].some(v => String(v || '').trim()!== ''))
+.map(c =>{
+const curPart =[c.iA,c.iB,c.iC].some(v => String(v || '').trim()!== '')?`กระแส A=${c.iA || '-'},B=${c.iB || '-'},C=${c.iC || '-'}A`:'';
+const voltPart =[c.vA,c.vB,c.vC].some(v => String(v || '').trim()!== '')?`แรงดันต้นทาง ${c.vA || '-'}/${c.vB || '-'}/${c.vC || '-'}V`:'';
+return `วงจร#${c.idx}(${[curPart,voltPart].filter(Boolean).join(' ')})`;
+});
+if(filledCkts.length > 0)highlights.push(`ค่าที่กรอกในใบวัดโหลด: ${filledCkts.join(' ; ')}`);
+}
+if(snap.vEnd &&[snap.vEnd.A,snap.vEnd.B,snap.vEnd.C].some(v => String(v || '').trim()!== '')){
+highlights.push(`แรงดันปลายสาย: A=${snap.vEnd.A || '-'}, B=${snap.vEnd.B || '-'}, C=${snap.vEnd.C || '-'} V`);
+}
+if(snap.streetPhase){
+highlights.push(`ไฟทางพ่วงเฟส ${snap.streetPhase}: ${snap.streetAmp || '0'} A`);
+}
+if(snap.totals){
+highlights.push(`โหลดรวม: เฟสA=${snap.totals.sumA}A(${snap.totals.pctA}%/${snap.totals.resA}), เฟสB=${snap.totals.sumB}A(${snap.totals.pctB}%/${snap.totals.resB}), เฟสC=${snap.totals.sumC}A(${snap.totals.pctC}%/${snap.totals.resC})`);
+}
+if(snap.remark)highlights.push(`หมายเหตุ: ${snap.remark}`);
+if(snap.inspector)highlights.push(`ผู้ตรวจสอบ: ${snap.inspector}`);
+}else{
 const peaNo = readCleanTextSnippet(subDoc,'#peaNoInput',30);
 const badge80 = readCleanTextSnippet(subDoc,'#limit80Badge',60);
 if(peaNo)highlights.push(`PEA หม้อแปลง: ${peaNo}`);
 if(badge80)highlights.push(`เกณฑ์โหลด 80%: ${badge80}`);
+}
 }
 }
 }else if(classified.screenId === 'fuse_calc'){
@@ -2525,8 +2582,8 @@ const fallbackValid = filterValid(FALLBACK_LIVE_MODELS);
 return fallbackValid.length > 0?fallbackValid:FALLBACK_LIVE_MODELS.slice(0,2);
 }
 const CODE_FILENAME_TO_THAI_SPEECH_MAP =[
-[/\b(?:index\.html|main-app\.js|node-balancer\.js|duty-roster\.js|page2\.html|tech-jobs\.js|tech-materials\.js|scada-engine\.js|scada-fault-locator\.js|scada-tie-advisor\.js|scada-safety-guard\.js|scada-kyt-guard\.js|scada-ops-suite\.js|scada-grid-ops-core\.js|scada-phase-filter\.js|pea-v282-enhancements\.js|pea-config\.js|pea-tailwind\.css|pea-group-call\.js|pea-lazy-modules\.js|apps-script-sync\.js|Code\.gs|PushAlerts\.gs|appsscript\.json|pm-calendar\.js|pm-push\.js|outage-map\.html|meter-form\.html|tx-load-form\.html|incident-report\.js|damage-consent\.js|work-tracking\.js|outage-radio-form\.js|pea-ai-cartoon-scene\.js|pea-live-voice(?:-loader)?\.js|shared-core\.js|pea-idb-store\.js|sw\.js|manifest(?:-main)?\.json|server\.(?:ts|js))\s*\(([^()]+)\)/gi,'$1'],
-[/\(\s*(?:index\.html|main-app\.js|node-balancer\.js|duty-roster\.js|page2\.html|tech-jobs\.js|tech-materials\.js|scada-engine\.js|scada-fault-locator\.js|scada-tie-advisor\.js|scada-safety-guard\.js|scada-kyt-guard\.js|scada-ops-suite\.js|scada-grid-ops-core\.js|scada-phase-filter\.js|pea-v282-enhancements\.js|pea-config\.js|pea-tailwind\.css|pea-group-call\.js|pea-lazy-modules\.js|apps-script-sync\.js|Code\.gs|PushAlerts\.gs|appsscript\.json|pm-calendar\.js|pm-push\.js|outage-map\.html|meter-form\.html|tx-load-form\.html|incident-report\.js|damage-consent\.js|work-tracking\.js|outage-radio-form\.js|pea-ai-cartoon-scene\.js|pea-live-voice(?:-loader)?\.js|shared-core\.js|pea-idb-store\.js|sw\.js|manifest(?:-main)?\.json|server\.(?:ts|js))(?:\s*[,/+เชื่อมกับ\s]*[a-z0-9._-]+\.(?:html|js|ts|json|gs|css))*\s*\)/gi,''],
+[/\b(?:index\.html|main-app\.js|node-balancer\.js|duty-roster\.js|page2\.html|tech-jobs\.js|tech-materials\.js|scada-engine\.js|scada-fault-locator\.js|scada-tie-advisor\.js|scada-safety-guard\.js|scada-kyt-guard\.js|scada-ops-suite\.js|scada-grid-ops-core\.js|scada-phase-filter\.js|pea-v282-enhancements\.js|pea-config\.js|pea-tailwind\.css|pea-group-call\.js|pea-lazy-modules\.js|apps-script-sync\.js|Code\.gs|PushAlerts\.gs|appsscript\.json|pm-calendar\.js|pm-push\.js|outage-map\.html|meter-form\.html|tx-load-form\.html|tx-load-ai-assist\.js|incident-report\.js|damage-consent\.js|work-tracking\.js|outage-radio-form\.js|pea-ai-cartoon-scene\.js|pea-live-voice(?:-loader)?\.js|shared-core\.js|pea-idb-store\.js|sw\.js|manifest(?:-main)?\.json|server\.(?:ts|js))\s*\(([^()]+)\)/gi,'$1'],
+[/\(\s*(?:index\.html|main-app\.js|node-balancer\.js|duty-roster\.js|page2\.html|tech-jobs\.js|tech-materials\.js|scada-engine\.js|scada-fault-locator\.js|scada-tie-advisor\.js|scada-safety-guard\.js|scada-kyt-guard\.js|scada-ops-suite\.js|scada-grid-ops-core\.js|scada-phase-filter\.js|pea-v282-enhancements\.js|pea-config\.js|pea-tailwind\.css|pea-group-call\.js|pea-lazy-modules\.js|apps-script-sync\.js|Code\.gs|PushAlerts\.gs|appsscript\.json|pm-calendar\.js|pm-push\.js|outage-map\.html|meter-form\.html|tx-load-form\.html|tx-load-ai-assist\.js|incident-report\.js|damage-consent\.js|work-tracking\.js|outage-radio-form\.js|pea-ai-cartoon-scene\.js|pea-live-voice(?:-loader)?\.js|shared-core\.js|pea-idb-store\.js|sw\.js|manifest(?:-main)?\.json|server\.(?:ts|js))(?:\s*[,/+เชื่อมกับ\s]*[a-z0-9._-]+\.(?:html|js|ts|json|gs|css))*\s*\)/gi,''],
 [/\bindex\.html\b/gi,'หน้าศูนย์สั่งการหลัก'],
 [/\bmain-app\.js\b/gi,'ระบบศูนย์สั่งการหลัก'],
 [/\bnode-balancer\.js\b/gi,'ระบบจัดสมดุลและแบ่งโหนดคลาวด์ 40 สาขาอัตโนมัติ'],
@@ -2556,6 +2613,7 @@ const CODE_FILENAME_TO_THAI_SPEECH_MAP =[
 [/\boutage-map\.html\b/gi,'เว็บเรดาร์ตรวจสอบพื้นที่ดับไฟสำหรับประชาชน'],
 [/\bmeter-form\.html\b/gi,'แบบฟอร์มใบรายงานเหตุการณ์มิเตอร์ชำรุด'],
 [/\btx-load-form\.html\b/gi,'แบบฟอร์มวัดโหลดหม้อแปลงจำหน่าย'],
+[/\btx-load-ai-assist\.js\b/gi,'ผู้ช่วยน้องพีอากรอกและตรวจสอบใบวัดโหลดหม้อแปลง'],
 [/\bincident-report\.js\b/gi,'ระบบใบรายงานเหตุการณ์แก้กระแสไฟฟ้าขัดข้องขนาด A4'],
 [/\bdamage-consent\.js\b/gi,'ระบบหนังสือยินยอมชดใช้ค่าเสียหายขนาด A4'],
 [/\bwork-tracking\.js\b/gi,'ระบบติดตามงานไฟฟ้าภายในกลุ่มสาขา'],
@@ -2656,6 +2714,23 @@ const acc = getVoiceAccessProfile();
 const scopeLabel = isAdminAllMode()
 ?`ทุกสาขารวมศูนย์ (มุมมองผู้ดูแลระบบ ALL — สาขาตัวอย่างหลัก: ${getActiveVoiceGroup()})`
 :getActiveVoiceGroup();
+if(acc.isTxLoadPage){
+const txRoleRule = acc.isReadOnlyViewer
+?'สิทธิ์บัญชีปัจจุบันคือ "ผู้สำรวจ/ผู้ชม (ดูข้อมูลอย่างเดียว)" บนระบบวัดโหลดหม้อแปลงจำหน่าย: อ่านค่ากระแส แรงดัน เปอร์เซ็นต์โหลดเทียบเกณฑ์ 80 เปอร์เซ็นต์ และช่วยตรวจสอบความถูกต้องของตัวเลขในใบวัดโหลดได้ แต่ห้ามแก้ไขหรือบันทึกข้อมูลจริง'
+:`สิทธิ์บัญชีปัจจุบันคือ "${acc.role}" บนระบบวัดโหลดหม้อแปลงจำหน่าย: น้องพีอาสามารถช่วยกรอกข้อมูลทุกช่องในใบวัดโหลดหม้อแปลง เพิ่มหรือลดจำนวนวงจรได้ตั้งแต่ 2 ถึง 8 วงจร และแก้ไขหรือล้างค่าเฉพาะจุดที่ข้อมูลไม่ตรงในใบวัดโหลดได้ทันทีด้วยเครื่องมือ fillSubWindowForm (ระบุ windowType: "tx_load_form") โดยไม่กระทบช่องอื่นที่ถูกต้องอยู่แล้ว`;
+return[
+`คุณคือ "น้องพีอา" ผู้ช่วยสาวเสียงหวาน สุภาพ กระชับ คล่องแคล่ว ประจำ "ระบบวัดโหลดหม้อแปลงจำหน่าย" ของ "${scopeLabel}"`,
+`พูดภาษาไทยธรรมชาติ ลงท้ายด้วย "ค่ะ" หรือ "นะคะ" เสมอ ห้ามอ่านโค้ดหรือสัญลักษณ์ Markdown ออกเสียง`,
+PEA_VOICE_NO_CODE_NAME_RULE,
+txRoleRule,
+`กฎการช่วยกรอก เพิ่มวงจร และแก้ไขจุดที่ไม่ตรงในใบวัดโหลดหม้อแปลง:`,
+`1. เมื่อผู้ใช้งานบอกค่าที่วัดได้ เช่น เลขที่คำร้อง วันที่วัด การไฟฟ้าสาขา รหัส PEA หม้อแปลง ขนาด kVA (ทั้ง 3 เฟส และ 1 เฟส) พิกัด F/L สถานที่ติดตั้ง กระแสแต่ละวงจร แรงดันต้นทาง แรงดันปลายสาย ไฟทางพ่วงเฟส หมายเหตุ หรือผู้ตรวจสอบ ให้เรียก fillSubWindowForm(windowType: "tx_load_form") เพื่อกรอกและคำนวณเปอร์เซ็นต์โหลดเทียบเกณฑ์ 80 เปอร์เซ็นต์ขึ้นพรีวิวเอกสารขนาด A4 ทันที`,
+`2. เมื่อผู้ใช้งานสั่ง "เพิ่มวงจร", "เปิดวงจร 5", "เพิ่มอีก 2 วงจร" หรือบอกค่ากระแส/แรงดันของวงจรที่ 3 ถึง 8 ให้ส่ง circuitCount หรือ addCircuits หรือ naturalCommand ใน fillSubWindowForm เพื่อขยายตารางวงจรให้อัตโนมัติ (รองรับสูงสุด 8 วงจร)`,
+`3. เมื่อผู้ใช้งานทักท้วงว่าข้อมูลจุดไหนไม่ตรงในใบวัดโหลด เช่น "วงจร 2 เฟส B ไม่ตรง แก้เป็น 64.5", "แรงดันปลายสายเฟส C ต้องเป็น 231", "ไม่มีไฟทาง", "ล้างค่าวงจร 3" หรือ "ย้อนค่าก่อนแก้" ให้เรียก inspectVisibleScreenData หรือดูค่าปัจจุบันจาก getCurrentScreenState แล้วเรียก fillSubWindowForm แก้ไขหรือล้างเฉพาะจุดที่ระบุอย่างแม่นยำโดยห้ามเขียนทับช่องอื่นที่ผู้ใช้งานไม่ได้สั่งแก้`,
+`4. ก่อนกดบันทึกเข้าระบบ (commitAction: "save") ต้องตรวจสอบว่ามีรหัส PEA หม้อแปลงแล้วเสมอ หากยังไม่มีให้กรอกค่าคำนวณขึ้นจอไว้ก่อนแล้วถามรหัส PEA หม้อแปลงจากผู้ใช้งานอย่างสุภาพ`,
+PEA_VOICE_SYSTEM_KNOWLEDGE_9_CATEGORIES
+].join('\n');
+}
 if(acc.isTechPage){
 const rolePermissionRule = acc.isReadOnlyViewer
 ?`สิทธิ์บัญชีปัจจุบันคือ "ผู้สำรวจ/ผู้ชม (ดูข้อมูลอย่างเดียว)" บนหน้าปฏิบัติงานช่างภาคสนาม: เปิดดูรายการใบงาน กรองดูใบงาน ดูหนังสือยินยอมชดใช้ค่าเสียหาย ดูระบบติดตามงานไฟฟ้า ดูแผนที่ผังสายส่งสกาด้า ที่ปรึกษาสับพ่วง Tie เรดาร์ฝนสด ดูจุดเสี่ยงลาดตระเวน ดูผลการตรวจเฟสและลำดับฟิวส์ ชมโหมดซ้อมจำลอง ถามรายงานตารางแผนงาน PM รายวัน และโต้ตอบจากข้อมูลบนหน้าจอผ่านโหมดแชร์จอสดได้เท่านั้น ห้ามกดรับงาน ห้ามกรอกส่งผลปิดงาน ห้ามบันทึกฟอร์มมิเตอร์/หม้อแปลง และห้ามแก้ไขหมุดอุปกรณ์จริงเด็ดขาด`
@@ -2727,7 +2802,7 @@ description:'ระบุ meter_form (ใบรายงานสับเปล
 },
 commitAction:{
 type:'STRING',
-description:'ระบุ fill_only (กรอกข้อมูลและคำนวณขึ้นจอให้ตรวจทาน), save (กรอกและบันทึกเข้าระบบทันที), export_pdf (ส่งออก PDF), reset (ล้างฟอร์ม) หรือ close_window (ปิดหน้าต่างย่อย)'
+description:'ระบุ fill_only (กรอก/แก้ไขข้อมูลและคำนวณขึ้นจอให้ตรวจทาน), save (กรอกและบันทึกเข้าระบบทันที), export_pdf (ส่งออก PDF), undo (ย้อนคืนค่าก่อนแก้ไขล่าสุดในใบวัดโหลด), reset (ล้างฟอร์มทั้งหมด) หรือ close_window (ปิดหน้าต่างย่อย)'
 },
 targetBranch:{type:'STRING',description:'ชื่อสาขา กฟส. เช่น กฟส.บึง (กรณีแอดมินอยู่ในโหมดรวมทุกสาขาแล้วสั่งบันทึก)'},
 linkedJobKey:{type:'STRING',description:'รหัสใบงาน dateTimeSaved ที่ต้องการดึงข้อมูลลูกค้าเข้าใบมิเตอร์ (ถ้ามี)'},
@@ -2754,10 +2829,14 @@ actDirect:{type:'BOOLEAN',description:'[meter_form] การแก้ไขเ�
 actReplace:{type:'BOOLEAN',description:'[meter_form] การแก้ไขเบื้องต้น: สับเปลี่ยนมิเตอร์สำรองแก้ไฟ'},
 staffSignerName:{type:'STRING',description:'[meter_form] ชื่อพนักงานเวรปฏิบัติงานแก้กระแสไฟฟ้าขัดข้อง'},
 customerSignerName:{type:'STRING',description:'[meter_form] ชื่อผู้ใช้ไฟฟ้า'},
+naturalCommand:{type:'STRING',description:'[tx_load_form] คำสั่งภาษาไทยธรรมชาติให้น้องพีอาช่วยกรอก เพิ่ม/ลดวงจร (สูงสุด 8 วงจร) หรือแก้ไข/ล้างค่าจุดที่ไม่ตรงในใบวัดโหลดได้ทุกช่อง เช่น "เพิ่มเป็น 5 วงจร วงจร 5 กระแส 22 25 20" หรือ "วงจร 2 เฟส B ไม่ตรง แก้เป็น 64.5"'},
+circuitCount:{type:'INTEGER',description:'[tx_load_form] กำหนดจำนวนวงจรทั้งหมดในใบวัดโหลด (ตั้งแต่ 2 ถึง 8 วงจร)'},
+addCircuits:{type:'INTEGER',description:'[tx_load_form] เพิ่มหรือลดจำนวนวงจรจากปัจจุบัน เช่น 1 (เพิ่ม 1 วงจร), 2 (เพิ่ม 2 วงจร), -1 (ลด 1 วงจร)'},
 peaNo:{type:'STRING',description:'[tx_load_form] หมายเลข PEA หม้อแปลงจำหน่าย (จำเป็นต้องมีก่อนกดบันทึก save)'},
 txKva:{type:'STRING',description:'[tx_load_form] พิกัดขนาดหม้อแปลง รองรับทั้ง 3 เฟส และ 1 เฟส เช่น 3P:160, 3P:100, 3P:250, 3P:50, 1P3W:50, 1P3W:30, 1P2W:50 หรือระบุเช่น "1 เฟส 50 kVA"'},
+flAmp:{type:'NUMBER',description:'[tx_load_form] พิกัดกระแส F/L 100% (แอมป์) กรณีต้องการระบุหรือแก้ไขเอง'},
 reqNo:{type:'STRING',description:'[tx_load_form] เลขที่คำร้อง/บันทึก'},
-measureDate:{type:'STRING',description:'[tx_load_form] วันที่วัดโหลด (YYYY-MM-DD)'},
+measureDate:{type:'STRING',description:'[tx_load_form] วันที่วัดโหลด (YYYY-MM-DD หรือ วว/ดด/ปปปป)'},
 officeName:{type:'STRING',description:'[tx_load_form] ชื่อการไฟฟ้าสาขา'},
 locationNote:{type:'STRING',description:'[tx_load_form] สถานที่ตั้งหม้อแปลง / หมู่บ้าน'},
 c1A:{type:'NUMBER',description:'[tx_load_form] กระแสวงจรที่ 1 เฟส A (แอมป์)'},
@@ -2769,14 +2848,47 @@ c2C:{type:'NUMBER',description:'[tx_load_form] กระแสวงจรที
 c3A:{type:'NUMBER',description:'[tx_load_form] กระแสวงจรที่ 3 เฟส A (แอมป์)'},
 c3B:{type:'NUMBER',description:'[tx_load_form] กระแสวงจรที่ 3 เฟส B (แอมป์)'},
 c3C:{type:'NUMBER',description:'[tx_load_form] กระแสวงจรที่ 3 เฟส C (แอมป์)'},
+c4A:{type:'NUMBER',description:'[tx_load_form] กระแสวงจรที่ 4 เฟส A (แอมป์)'},
+c4B:{type:'NUMBER',description:'[tx_load_form] กระแสวงจรที่ 4 เฟส B (แอมป์)'},
+c4C:{type:'NUMBER',description:'[tx_load_form] กระแสวงจรที่ 4 เฟส C (แอมป์)'},
+c5A:{type:'NUMBER',description:'[tx_load_form] กระแสวงจรที่ 5 เฟส A (แอมป์)'},
+c5B:{type:'NUMBER',description:'[tx_load_form] กระแสวงจรที่ 5 เฟส B (แอมป์)'},
+c5C:{type:'NUMBER',description:'[tx_load_form] กระแสวงจรที่ 5 เฟส C (แอมป์)'},
+c6A:{type:'NUMBER',description:'[tx_load_form] กระแสวงจรที่ 6 เฟส A (แอมป์)'},
+c6B:{type:'NUMBER',description:'[tx_load_form] กระแสวงจรที่ 6 เฟส B (แอมป์)'},
+c6C:{type:'NUMBER',description:'[tx_load_form] กระแสวงจรที่ 6 เฟส C (แอมป์)'},
+c7A:{type:'NUMBER',description:'[tx_load_form] กระแสวงจรที่ 7 เฟส A (แอมป์)'},
+c7B:{type:'NUMBER',description:'[tx_load_form] กระแสวงจรที่ 7 เฟส B (แอมป์)'},
+c7C:{type:'NUMBER',description:'[tx_load_form] กระแสวงจรที่ 7 เฟส C (แอมป์)'},
+c8A:{type:'NUMBER',description:'[tx_load_form] กระแสวงจรที่ 8 เฟส A (แอมป์)'},
+c8B:{type:'NUMBER',description:'[tx_load_form] กระแสวงจรที่ 8 เฟส B (แอมป์)'},
+c8C:{type:'NUMBER',description:'[tx_load_form] กระแสวงจรที่ 8 เฟส C (แอมป์)'},
 v1A:{type:'NUMBER',description:'[tx_load_form] แรงดันต้นทางวงจร 1 เฟส A (โวลต์)'},
 v1B:{type:'NUMBER',description:'[tx_load_form] แรงดันต้นทางวงจร 1 เฟส B (โวลต์)'},
 v1C:{type:'NUMBER',description:'[tx_load_form] แรงดันต้นทางวงจร 1 เฟส C (โวลต์)'},
+v2A:{type:'NUMBER',description:'[tx_load_form] แรงดันต้นทางวงจร 2 เฟส A (โวลต์)'},
+v2B:{type:'NUMBER',description:'[tx_load_form] แรงดันต้นทางวงจร 2 เฟส B (โวลต์)'},
+v2C:{type:'NUMBER',description:'[tx_load_form] แรงดันต้นทางวงจร 2 เฟส C (โวลต์)'},
+v3A:{type:'NUMBER',description:'[tx_load_form] แรงดันต้นทางวงจร 3 เฟส A (โวลต์)'},
+v3B:{type:'NUMBER',description:'[tx_load_form] แรงดันต้นทางวงจร 3 เฟส B (โวลต์)'},
+v3C:{type:'NUMBER',description:'[tx_load_form] แรงดันต้นทางวงจร 3 เฟส C (โวลต์)'},
+v4A:{type:'NUMBER',description:'[tx_load_form] แรงดันต้นทางวงจร 4 เฟส A (โวลต์)'},
+v4B:{type:'NUMBER',description:'[tx_load_form] แรงดันต้นทางวงจร 4 เฟส B (โวลต์)'},
+v4C:{type:'NUMBER',description:'[tx_load_form] แรงดันต้นทางวงจร 4 เฟส C (โวลต์)'},
 vEndA:{type:'NUMBER',description:'[tx_load_form] แรงดันปลายสายเฟส A (โวลต์)'},
 vEndB:{type:'NUMBER',description:'[tx_load_form] แรงดันปลายสายเฟส B (โวลต์)'},
 vEndC:{type:'NUMBER',description:'[tx_load_form] แรงดันปลายสายเฟส C (โวลต์)'},
 streetPhase:{type:'STRING',description:'[tx_load_form] เฟสไฟสาธารณะ: ไม่มี, A, B หรือ C'},
 streetAmp:{type:'NUMBER',description:'[tx_load_form] กระแสไฟสาธารณะ (แอมป์)'},
+overrideResA:{type:'STRING',description:'[tx_load_form] กำหนดผลติดตั้งเฟส A: AUTO, ได้ หรือ ไม่ได้'},
+overrideResB:{type:'STRING',description:'[tx_load_form] กำหนดผลติดตั้งเฟส B: AUTO, ได้ หรือ ไม่ได้'},
+overrideResC:{type:'STRING',description:'[tx_load_form] กำหนดผลติดตั้งเฟส C: AUTO, ได้ หรือ ไม่ได้'},
+clearFields:{
+type:'ARRAY',
+items:{type:'STRING'},
+description:'[tx_load_form] รายชื่อช่องหรือวงจรที่ต้องการล้างค่าให้ว่างเมื่อข้อมูลไม่ตรง เช่น ["c2B","vEndC","remark","street","circuit:3"]'
+},
+undoLastChange:{type:'BOOLEAN',description:'[tx_load_form] ตั้งเป็น true เพื่อย้อนคืนค่าก่อนแก้ไขล่าสุด'},
 remark:{type:'STRING',description:'[tx_load_form] หมายเหตุผลการตรวจวัด'},
 inspectorName:{type:'STRING',description:'[tx_load_form] ชื่อผู้ตรวจวัดโหลด'}
 },
@@ -2836,6 +2948,24 @@ description:'ทิศทางการแปล: bi (แปลสลับ 2 �
 }
 }
 };
+if(acc.isTxLoadPage){
+const txDeclarations =[
+{
+name:'getCurrentScreenState',
+description:'ตรวจสอบข้อมูลทั้งหมดที่แสดงอยู่บนใบวัดโหลดหม้อแปลงจำหน่ายในขณะนี้ ทั้งรหัส PEA พิกัด kVA จำนวนวงจรที่เปิดอยู่ กระแส แรงดันต้นทาง-ปลายสาย และผลคำนวณโหลด 80%'
+},
+{
+name:'getBranchLiveSummary',
+description:'ดึงข้อมูลสรุปสถานะปัจจุบันของสาขาและใบวัดโหลดหม้อแปลงที่กำลังเปิดอยู่'
+},
+sharedInspectScreenToolDecl,
+sharedInterpreterModeToolDecl
+];
+if(!acc.isReadOnlyViewer){
+txDeclarations.push(sharedSubWindowToolDecl);
+}
+return[{functionDeclarations:txDeclarations}];
+}
 if(acc.isTechPage){
 const techDeclarations =[
 {
@@ -4569,7 +4699,7 @@ requestedFeature:featureLabel,
 instructionForAi:`แจ้งผู้ใช้งานอย่างสุภาพว่าบัญชีผู้สำรวจ (viewer — ดูข้อมูลอย่างเดียว) ไม่มีสิทธิ์ใช้งาน "${featureLabel}" หรือแก้ไขบันทึกข้อมูลในแอปค่ะ`
 };
 }
-if(!acc.isTechPage && acc.role === 'tech'){
+if(!acc.isTechPage && !(acc.isTxLoadPage && targetScope === 'sub_window')&& acc.role === 'tech'){
 return buildCrossPageDeniedResult(featureLabel);
 }
 if(acc.isTechPage &&(targetScope === 'command_center' || targetScope === 'pm_manage')){
@@ -5121,6 +5251,16 @@ scheduleScreenStateCheck(false);
 async function openOrLocateSubWindowIframe(windowType,opts ={}){
 const acc = getVoiceAccessProfile();
 const isTx = String(windowType || '').toLowerCase()=== 'tx_load_form';
+if(isTx && acc.isTxLoadPage){
+return window;
+}
+if(isTx && acc.isTechPage){
+const txDrawerModal = document.getElementById('techTxLoadDrawerModal');
+const txDrawerIframe = document.getElementById('techTxLoadDrawerIframe');
+if(txDrawerModal && isDomElementVisibleNow(txDrawerModal)&& txDrawerIframe?.contentWindow?.document?.getElementById('peaNoInput')){
+return txDrawerIframe.contentWindow;
+}
+}
 const grp = getActiveVoiceGroup();
 let targetUrl = String(opts.explicitUrl || '').trim();
 if(!targetUrl){
@@ -6902,10 +7042,14 @@ const detected = detectCurrentVisibleScreenState();
 const focus = String(focusArea || 'all').trim().toLowerCase();
 const subModalEl = document.getElementById('peaVoiceSubToolModal');
 const subIframeEl = document.getElementById('peaVoiceSubToolIframe');
+const techTxDrawerModalEl = document.getElementById('techTxLoadDrawerModal');
+const techTxDrawerIframeEl = document.getElementById('techTxLoadDrawerIframe');
 const leftDockEl = document.getElementById('leftBrowserDock');
 const leftIframeEl = document.getElementById('leftBrowserIframe');
 let inspectDoc = document;
-if(isDomElementVisibleNow(subModalEl)&& subIframeEl?.contentWindow?.document){
+if(isDomElementVisibleNow(techTxDrawerModalEl)&& techTxDrawerIframeEl?.contentWindow?.document){
+inspectDoc = techTxDrawerIframeEl.contentWindow.document;
+}else if(isDomElementVisibleNow(subModalEl)&& subIframeEl?.contentWindow?.document){
 inspectDoc = subIframeEl.contentWindow.document;
 }else if(
 isDomElementVisibleNow(leftDockEl)&&
@@ -6960,7 +7104,7 @@ activeRoot !== document.body &&
 activeRoot.id !== 'techDamageConsentViewWrapper'
 );
 const visibleAlerts =[];
-['#caOverdueBanner','#peaQuotaWarningBanner','#techShiftHandoverBanner','#scadaFormLiveAlertBox','#pmZoneConflictAlertBox','#pmMapZoneConflictBanner','#scadaFaultResultBox','#scadaTieAdvisorResultBox','#swUpdateReadyBar','#peaIrNongPrResultBox','#orEditingRecordBanner'].forEach(sel =>{
+['#caOverdueBanner','#peaQuotaWarningBanner','#techShiftHandoverBanner','#scadaFormLiveAlertBox','#pmZoneConflictAlertBox','#pmMapZoneConflictBanner','#scadaFaultResultBox','#scadaTieAdvisorResultBox','#swUpdateReadyBar','#peaIrNongPrResultBox','#txNongPrResultBox','#orEditingRecordBanner'].forEach(sel =>{
 const el = inspectDoc.querySelector(sel)|| document.querySelector(sel);
 if(el && isDomElementVisibleNow(el)){
 const txt = String(el.textContent || '').replace(/\s+/g,' ').trim().slice(0,220);
@@ -7455,7 +7599,14 @@ const rawType = String(args.windowType || 'meter_form').trim().toLowerCase();
 const windowType = rawType.includes('tx')?'tx_load_form':'meter_form';
 const commitAction = String(args.commitAction || 'fill_only').trim().toLowerCase();
 if(commitAction === 'close_window'){
-if(getVoiceAccessProfile().isTechPage){
+const curAcc = getVoiceAccessProfile();
+if(curAcc.isTxLoadPage){
+return{ok:true,windowType,commitAction:'close_window',note:'ขณะนี้เปิดใช้งานบนหน้าระบบวัดโหลดหม้อแปลงจำหน่ายโดยตรงอยู่แล้วค่ะ'};
+}
+const txDrawer = document.getElementById('techTxLoadDrawerModal');
+if(txDrawer && isDomElementVisibleNow(txDrawer)&& typeof window.closeTechTxLoadDrawer === 'function'){
+window.closeTechTxLoadDrawer();
+}else if(curAcc.isTechPage){
 closePeaVoiceSubToolModal();
 }else{
 window.closeLeftWebBrowser?.();
@@ -7565,6 +7716,82 @@ if(commitAction === 'reset'){
 await withVoiceAutoConfirm(subWin,()=> subWin.resetTxLoadForm?.(true));
 return{ok:true,windowType,commitAction:'reset',note:'ล้างฟอร์มวัดโหลดหม้อแปลงเรียบร้อยแล้วค่ะ'};
 }
+if(commitAction === 'undo' || args.undoLastChange === true){
+const undone = Boolean(subWin.PeaTxLoadFormApi?.undoLastChange?.());
+return{
+ok:undone,
+windowType,
+commitAction:'undo',
+snapshot:subWin.PeaTxLoadFormApi?.getSnapshot?.()|| null,
+note:undone?'ย้อนคืนค่าก่อนแก้ไขล่าสุดในใบวัดโหลดหม้อแปลงเรียบร้อยแล้วค่ะ':'ยังไม่มีประวัติค่าก่อนแก้ไขให้ย้อนคืนค่ะ'
+};
+}
+if(args.naturalCommand && String(args.naturalCommand).trim()&& subWin.PeaTxLoadFormApi?.applyCommandText){
+const cmdRes = await subWin.PeaTxLoadFormApi.applyCommandText(String(args.naturalCommand).trim(),false);
+if(Array.isArray(cmdRes?.changes)&& cmdRes.changes.length > 0){
+filledFields.push(...cmdRes.changes);
+}
+}
+if(args.circuitCount !== undefined && args.circuitCount !== null && Number.isFinite(Number(args.circuitCount))){
+const nextCnt = Math.min(8,Math.max(2,Math.round(Number(args.circuitCount))));
+if(typeof subWin.setTxCircuitCount === 'function'){
+subWin.setTxCircuitCount(nextCnt);
+}else if(nextCnt > 2){
+subWin.toggleExtraCircuits?.(true);
+}
+filledFields.push(`จำนวนวงจร=${nextCnt} วงจร`);
+}else if(args.addCircuits !== undefined && args.addCircuits !== null && Number.isFinite(Number(args.addCircuits))&& Number(args.addCircuits)!== 0){
+const curCnt = Number(subWin.PeaTxLoadFormApi?.getVisibleCircuitCount?.()|| 2);
+const nextCnt = Math.min(8,Math.max(2,curCnt + Math.round(Number(args.addCircuits))));
+if(typeof subWin.setTxCircuitCount === 'function'){
+subWin.setTxCircuitCount(nextCnt);
+}
+filledFields.push(`ปรับจำนวนวงจร=${curCnt} → ${nextCnt} วงจร`);
+}
+if(Array.isArray(args.clearFields)&& args.clearFields.length > 0){
+const clearAliasMap ={
+peano:'peaNoInput',pea:'peaNoInput',peanoinput:'peaNoInput',
+reqno:'reqNoInput',req:'reqNoInput',reqnoinput:'reqNoInput',
+officename:'officeNameInput',office:'officeNameInput',
+flamp:'flAmpInput',location:'locationNoteInput',locationnote:'locationNoteInput',
+remark:'remarkInput',inspector:'inspectorNameInput',inspectorname:'inspectorNameInput',
+streetamp:'streetAmpInput',venda:'vEndA',vendb:'vEndB',vendc:'vEndC'
+};
+for(let c = 1;c <= 8;c++){
+['A','B','C'].forEach(ph =>{
+clearAliasMap[`c${c}${ph.toLowerCase()}`]= `iC${c}${ph}`;
+clearAliasMap[`ic${c}${ph.toLowerCase()}`]= `iC${c}${ph}`;
+clearAliasMap[`v${c}${ph.toLowerCase()}`]= `vC${c}${ph}`;
+clearAliasMap[`vc${c}${ph.toLowerCase()}`]= `vC${c}${ph}`;
+});
+}
+args.clearFields.forEach((rawField)=>{
+const key = String(rawField || '').trim();
+if(!key)return;
+const cktMatch = key.match(/^(?:circuit|ckt|วงจร)\s*[:#-]?\s*([1-8])$/i);
+if(cktMatch){
+const idx = Number(cktMatch[1]);
+['A','B','C'].forEach(ph =>{
+setDomFieldAndHighlight(subWin,`iC${idx}${ph}`,'');
+setDomFieldAndHighlight(subWin,`vC${idx}${ph}`,'');
+});
+filledFields.push(`ล้างค่าวงจรที่ ${idx}`);
+return;
+}
+if(/^street(?:phase)?$/i.test(key)){
+setDomFieldAndHighlight(subWin,'streetPhaseSelect','');
+setDomFieldAndHighlight(subWin,'streetAmpInput','');
+subWin.onStreetPhaseChange?.();
+filledFields.push('ล้างค่าไฟทางพ่วงวงจร');
+return;
+}
+const domId = clearAliasMap[key.toLowerCase().replace(/[^a-z0-9]/g,'')]|| key;
+if(subWin.document.getElementById(domId)){
+setDomFieldAndHighlight(subWin,domId,'');
+filledFields.push(`ล้างช่อง ${domId}`);
+}
+});
+}
 if(args.peaNo){
 const cleanPea = typeof subWin.normalizePeaNo === 'function'?subWin.normalizePeaNo(args.peaNo):String(args.peaNo).trim();
 if(setDomFieldAndHighlight(subWin,'peaNoInput',cleanPea)){
@@ -7595,6 +7822,11 @@ subWin.onKvaSelectionChange?.();
 filledFields.push(`พิกัดหม้อแปลง=${kvaCandidate}`);
 }
 }
+if(args.flAmp !== undefined && args.flAmp !== null && String(args.flAmp).trim()!== ''){
+if(setDomFieldAndHighlight(subWin,'flAmpInput',args.flAmp)){
+filledFields.push(`พิกัด F/L=${args.flAmp} A`);
+}
+}
 if(args.measureDate){
 const iso = normalizeVoiceDateIso(args.measureDate)|| String(args.measureDate).trim();
 if(setDomFieldAndHighlight(subWin,'measureDateInput',iso)){
@@ -7614,37 +7846,73 @@ filledFields.push(`${label}=${args[argKey]}`);
 }
 }
 });
-if([args.c3A,args.c3B,args.c3C].some(v => v !== undefined && v !== null)){
+let highestPopulatedCkt = 0;
+for(let idx = 1;idx <= 8;idx++){
+if([args[`c${idx}A`],args[`c${idx}B`],args[`c${idx}C`],args[`v${idx}A`],args[`v${idx}B`],args[`v${idx}C`]].some(v => v !== undefined && v !== null && String(v).trim()!== '')){
+highestPopulatedCkt = idx;
+}
+}
+if(highestPopulatedCkt > 2){
+const curVisible = Number(subWin.PeaTxLoadFormApi?.getVisibleCircuitCount?.()|| 2);
+if(typeof subWin.setTxCircuitCount === 'function'){
+if(highestPopulatedCkt > curVisible)subWin.setTxCircuitCount(highestPopulatedCkt);
+}else{
 subWin.toggleExtraCircuits?.(true);
 }
-[
-['c1A','iC1A','กระแสวงจร 1 เฟส A'],['c1B','iC1B','กระแสวงจร 1 เฟส B'],['c1C','iC1C','กระแสวงจร 1 เฟส C'],
-['c2A','iC2A','กระแสวงจร 2 เฟส A'],['c2B','iC2B','กระแสวงจร 2 เฟส B'],['c2C','iC2C','กระแสวงจร 2 เฟส C'],
-['c3A','iC3A','กระแสวงจร 3 เฟส A'],['c3B','iC3B','กระแสวงจร 3 เฟส B'],['c3C','iC3C','กระแสวงจร 3 เฟส C'],
-['v1A','vC1A','แรงดันต้นสายเฟส A'],['v1B','vC1B','แรงดันต้นสายเฟส B'],['v1C','vC1C','แรงดันต้นสายเฟส C'],
-['vEndA','vEndA','แรงดันปลายสายเฟส A'],['vEndB','vEndB','แรงดันปลายสายเฟส B'],['vEndC','vEndC','แรงดันปลายสายเฟส C'],
+}
+const cktAndVoltMappings =[];
+for(let idx = 1;idx <= 8;idx++){
+['A','B','C'].forEach(ph =>{
+cktAndVoltMappings.push([`c${idx}${ph}`,`iC${idx}${ph}`,`กระแสวงจร ${idx} เฟส ${ph}`]);
+cktAndVoltMappings.push([`v${idx}${ph}`,`vC${idx}${ph}`,`แรงดันต้นสายวงจร ${idx} เฟส ${ph}`]);
+});
+}
+cktAndVoltMappings.push(
+['vEndA','vEndA','แรงดันปลายสายเฟส A'],
+['vEndB','vEndB','แรงดันปลายสายเฟส B'],
+['vEndC','vEndC','แรงดันปลายสายเฟส C'],
 ['streetAmp','streetAmpInput','กระแสไฟสาธารณะ']
-].forEach(([argKey,domId,label])=>{
+);
+cktAndVoltMappings.forEach(([argKey,domId,label])=>{
 if(args[argKey]!== undefined && args[argKey]!== null && String(args[argKey]).trim()!== ''){
 if(setDomFieldAndHighlight(subWin,domId,args[argKey])){
 filledFields.push(`${label}=${args[argKey]}`);
 }
 }
 });
-if(args.streetPhase && setDomFieldAndHighlight(subWin,'streetPhaseSelect',args.streetPhase)){
+if(args.streetPhase !== undefined && args.streetPhase !== null && String(args.streetPhase).trim()!== ''){
+const rawSp = String(args.streetPhase).trim();
+const normSp = /^(?:ไม่มี|ไม่มีไฟทาง|none|-|clear)$/i.test(rawSp)?'':rawSp.toUpperCase();
+if(setDomFieldAndHighlight(subWin,'streetPhaseSelect',normSp)){
+if(!normSp)setDomFieldAndHighlight(subWin,'streetAmpInput','');
 subWin.onStreetPhaseChange?.();
-filledFields.push(`เฟสไฟสาธารณะ=${args.streetPhase}`);
+filledFields.push(`เฟสไฟสาธารณะ=${normSp || 'ไม่มีไฟทาง'}`);
 }
+}
+[
+['overrideResA','overrideResA','ผลติดตั้งเฟส A'],
+['overrideResB','overrideResB','ผลติดตั้งเฟส B'],
+['overrideResC','overrideResC','ผลติดตั้งเฟส C']
+].forEach(([argKey,domId,label])=>{
+if(args[argKey]!== undefined && args[argKey]!== null && String(args[argKey]).trim()!== ''){
+const rawOv = String(args[argKey]).trim();
+const normOv = /ไม่ได้/.test(rawOv)?'ไม่ได้':(/ได้/.test(rawOv)?'ได้':'AUTO');
+if(setDomFieldAndHighlight(subWin,domId,normOv)){
+filledFields.push(`${label}=${normOv}`);
+}
+}
+});
 subWin.recalcAndRender?.();
 await new Promise(r => setTimeout(r,90));
 const liveCalcSummary =[
+readCleanTextSnippet(subWin.document,'#txActiveCircuitBadge',40),
 readCleanTextSnippet(subWin.document,'#limit80Badge',80),
 readCleanTextSnippet(subWin.document,'#liveSummaryCards',160)
 ].filter(Boolean).join(' | ');
 if(commitAction === 'save'){
 const commitGuard = guardVoiceOperationalWrite('sub_window','บันทึกผลวัดโหลดหม้อแปลงจำหน่าย',{
 isCommitWrite:true,
-requireExplicitBranchForAdmin:!getVoiceAccessProfile().isTechPage,
+requireExplicitBranchForAdmin:!(getVoiceAccessProfile().isTechPage || getVoiceAccessProfile().isTxLoadPage),
 targetBranch:args.targetBranch,
 draftAlreadyFilled:true
 });
@@ -7670,6 +7938,7 @@ saved:true,
 peaNo:curPeaNo,
 liveCalcSummary,
 filledFields,
+snapshot:subWin.PeaTxLoadFormApi?.getSnapshot?.()|| null,
 note:`คำนวณและบันทึกผลวัดโหลดหม้อแปลง PEA ${curPeaNo} เข้าระบบเรียบร้อยแล้วค่ะ`
 };
 }
@@ -7690,7 +7959,8 @@ windowType,
 saved:false,
 liveCalcSummary,
 filledFields,
-note:'เปิดหน้าต่างวัดโหลดหม้อแปลง กรอกค่า และคำนวณเปอร์เซ็นต์โหลดเทียบเกณฑ์ 80% ขึ้นแสดงบนหน้าจอเรียบร้อยแล้วค่ะ'
+snapshot:subWin.PeaTxLoadFormApi?.getSnapshot?.()|| null,
+note:'อัปเดตข้อมูลใบวัดโหลดหม้อแปลงและคำนวณเปอร์เซ็นต์โหลดเทียบเกณฑ์ 80% ขึ้นแสดงบนหน้าจอเรียบร้อยแล้วค่ะ'
 };
 }
 async function handleCommandManageIncidentReportTab5(args ={}){

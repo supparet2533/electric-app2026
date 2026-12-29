@@ -2,7 +2,14 @@
 'use strict';
 function shouldSuppressNestedVoiceDock(){
 const pathLower = String(window.location?.pathname || '').toLowerCase();
-if(/(?:outage-map|meter-form|tx-load-form)\.html$/i.test(pathLower))return true;
+if(/(?:outage-map|meter-form)\.html$/i.test(pathLower))return true;
+if(/tx-load-form(?:\.html)?$/i.test(pathLower)){
+if(window.self !== window.top)return true;
+try{
+if(new URLSearchParams(window.location?.search || '').get('pdfview')=== '1')return true;
+}catch(e){}
+return false;
+}
 if(window.self === window.top)return false;
 try{
 const fe = window.frameElement;
@@ -12,6 +19,7 @@ if(
 fid === 'leftbrowseriframe' ||
 fid === 'peavoicesubtooliframe' ||
 fid === 'pealivepublicradariframe' ||
+fid === 'techtxloaddraweriframe' ||
 fe.hasAttribute('data-pea-subframe')
 ){
 return true;
@@ -118,7 +126,12 @@ function isTechPage(){
 const pathLower = String(window.location?.pathname || '').toLowerCase();
 return /page2(?:\.html)?$/i.test(pathLower)|| Boolean(document.getElementById('techMainApp'));
 }
+function isTxLoadPage(){
+const pathLower = String(window.location?.pathname || '').toLowerCase();
+return /tx-load-form(?:\.html)?$/i.test(pathLower)|| Boolean(document.getElementById('currentGridRows')&& document.getElementById('officialReportSheet'));
+}
 function canAccessCurrentPage(){
+if(isTxLoadPage())return true;
 const role = String(rawGet('elec_app_current_role')|| '').split('::')[0].trim().toLowerCase();
 return !(!isTechPage()&& role === 'tech');
 }
@@ -176,7 +189,7 @@ script.onerror =()=>{
 fullModuleLoadPromise = null;
 window.__peaVoiceLazyState.loading = false;
 if(miniTxt && document.body.contains(miniTxt)){
-miniTxt.textContent = prevTxt ||(isTechPage()?'🎙️ ผู้ช่วย AI หน้าช่าง':'🎙️ ผู้ช่วย AI พรีเซนต์');
+miniTxt.textContent = prevTxt ||(isTxLoadPage()?'🎙️ ผู้ช่วย AI วัดโหลด':(isTechPage()?'🎙️ ผู้ช่วย AI หน้าช่าง':'🎙️ ผู้ช่วย AI พรีเซนต์'));
 }
 notifyToast('⚠️ โหลดโมดูลผู้ช่วยเสียงไม่สำเร็จ กรุณาตรวจสอบอินเทอร์เน็ตแล้วลองใหม่');
 resolve(false);
@@ -457,6 +470,7 @@ st.textContent = `
 document.head.appendChild(st);
 }
 const techMode = isTechPage();
+const txLoadMode = isTxLoadPage();
 const initSavedPos = loadSavedVoiceDockPos();
 const dock = document.createElement('div');
 dock.id = 'peaLiveVoiceDock';
@@ -475,7 +489,7 @@ dock.innerHTML = `
             <div id="peaVoiceFloatingBar" class="cursor-grab flex items-center gap-1.5 bg-gradient-to-r from-fuchsia-700 via-rose-600 to-indigo-800 text-white px-3 py-2 rounded-full shadow-2xl border-2 border-white/40 backdrop-blur-md">
                 <button type="button" onclick="togglePeaLiveVoiceDock()" class="flex items-center gap-2 text-left min-w-0">
                     <span id="peaVoiceLiveDot" class="w-2.5 h-2.5 rounded-full bg-rose-200 shrink-0"></span>
-                    <span id="peaVoiceMiniStatusText" class="text-xs font-extrabold truncate max-w-[155px]">${techMode?'🎙️ ผู้ช่วย AI หน้าช่าง':'🎙️ ผู้ช่วย AI พรีเซนต์'}</span>
+                    <span id="peaVoiceMiniStatusText" class="text-xs font-extrabold truncate max-w-[155px]">${txLoadMode?'🎙️ ผู้ช่วย AI วัดโหลด':(techMode?'🎙️ ผู้ช่วย AI หน้าช่าง':'🎙️ ผู้ช่วย AI พรีเซนต์')}</span>
                     <span class="flex items-end gap-0.5 h-4 px-0.5">
                         <span class="pea-voice-wave-bar w-1 bg-amber-300 rounded-full transition-all" style="height:5px"></span>
                         <span class="pea-voice-wave-bar w-1 bg-pink-200 rounded-full transition-all" style="height:8px"></span>

@@ -7454,10 +7454,14 @@ closePeaPcLineShareModal();
 }
 },true);
 }
-window.isPeaDesktopPcLineEnv = isPeaDesktopPcLineEnv;
-window.buildPeaDesktopLineWebShareUrl = buildPeaDesktopLineWebShareUrl;
-window.openPeaDesktopLineWebSharePopup = openPeaDesktopLineWebSharePopup;
-window.openPeaPcLineShareModal = openPeaPcLineShareModal;
-window.closePeaPcLineShareModal = closePeaPcLineShareModal;
-window.openPeaLineShareSmart = openPeaLineShareSmart;
+const gRoot = typeof window !== 'undefined'?window:(typeof globalThis !== 'undefined'?globalThis:null);
+if(gRoot){
+gRoot.isPeaDesktopPcLineEnv = isPeaDesktopPcLineEnv;
+gRoot.buildPeaDesktopLineWebShareUrl = buildPeaDesktopLineWebShareUrl;
+gRoot.openPeaDesktopLineWebSharePopup = openPeaDesktopLineWebSharePopup;
+gRoot.openPeaPcLineShareModal = openPeaPcLineShareModal;
+gRoot.closePeaPcLineShareModal = closePeaPcLineShareModal;
+gRoot.openPeaLineShareSmart = openPeaLineShareSmart;
+}
 })();
+
