@@ -10141,9 +10141,8 @@ clearTimeout(goAwaySwapTimer);
 goAwaySwapTimer = null;
 }
 pendingGoAwayReconnect = false;
-if(reconnectAttemptCount >= MAX_AUTO_RECONNECT_ATTEMPTS){
-stopPeaLiveVoiceSession(true);
-safeToast('⚠️ สัญญาณเสียงสดขาดช่วงเกินกำหนด กรุณาแตะเริ่มคุยใหม่อีกครั้งค่ะ');
+if(reconnectAttemptCount >= MAX_AUTO_RECONNECT_ATTEMPTS || navigator.onLine === false){
+activateAutoLowDataFallback(navigator.onLine === false?'offline':'ws_unstable');
 return;
 }
 if(liveWs){
@@ -10247,9 +10246,39 @@ if(!acc.canAccessCurrentPage){
 safeToast('🔒 บัญชีช่างเทคนิคมีสิทธิ์ใช้งานเฉพาะหน้าปฏิบัติงานช่างภาคสนามเท่านั้นค่ะ');
 return;
 }
+const netCondAtStart = getEffectiveLowDataNetworkState();
+if(voiceSessionMode !== 'interpreter' && netCondAtStart.shouldUseLowDataMode && !options.forceLiveWs){
+if(options.initialTopic){
+await dispatchPeaOfflineOrLowDataCommand(String(options.initialTopic));
+return;
+}
+setDockMinimized(false);
+const offlineApi = await ensureOfflineVoiceAssistLoaded();
+if(offlineApi && offlineApi.isSpeechRecognitionSupported(window) && !netCondAtStart.isOffline){
+togglePeaVoicePushToTalk();
+}else{
+const helpMsg = offlineApi
+?offlineApi.buildOfflineHelpReplyTh({
+isTechPage:acc.isTechPage,
+isTxLoadPage:acc.isTxLoadPage
+})
+:'ขณะนี้อยู่ในโหมดประหยัดเน็ต/ออฟไลน์ พิมพ์คำสั่งในช่องข้อความด้านล่างเพื่อสั่งงานในเครื่องได้ทันทีค่ะ';
+renderPeaOfflineReplyBox(helpMsg,netCondAtStart.isOffline?'📴 โหมดออฟไลน์ในเครื่อง':'📶 โหมดประหยัดเน็ต');
+const inpEl = document.getElementById('peaVoiceTextPromptInput');
+try{inpEl?.focus();}catch(e){}
+}
+return;
+}
 const apiKey = getGroupApiKey();
 if(!apiKey){
-safeToast(`🔑 กรุณาตั้งค่า Gemini API Key ประจำกลุ่ม (${getActiveVoiceGroup()}) ก่อนเริ่มคุยสดค่ะ`);
+if(voiceSessionMode !== 'interpreter'){
+setDockMinimized(false);
+renderPeaOfflineReplyBox(
+'ยังไม่ได้ตั้งค่าคีย์คุยเสียงสด แต่สามารถพิมพ์คำสั่งหรือกด "🎙️ พูดสั่งประหยัดเน็ต" เพื่อสั่งเปิดหน้าจอ สรุปใบงาน ค้นหาหมุด คำนวณฟิวส์ หรือกรอกใบวัดโหลดในเครื่องได้ทันทีค่ะ',
+'⚡ สั่งงานในเครื่องได้ทันที'
+);
+}
+safeToast(`🔑 กรุณาตั้งค่า Gemini API Key ประจำกลุ่ม (${getActiveVoiceGroup()}) ก่อนเริ่มคุยเสียงสด (หรือสั่งงานผ่านช่องข้อความโหมดในเครื่องได้ทันทีค่ะ)`);
 openKeySetupModalFallback();
 return;
 }
@@ -10316,7 +10345,16 @@ startVisualizerLoop();
 if(myEpoch === sessionEpoch){
 stopPeaLiveVoiceSession(true);
 if(!err?.isInvalidKey){
+if(navigator.onLine === false || getEffectiveLowDataNetworkState().isWeakNetwork){
+activateAutoLowDataFallback(navigator.onLine === false?'offline':'ws_unstable');
+}else{
+lowDataWsFailCount++;
+if(lowDataWsFailCount >= 2){
+activateAutoLowDataFallback('ws_unstable');
+}else{
 safeToast(`⚠️ เริ่มระบบเสียงสดไม่สำเร็จ: ${err?.message || 'กรุณาลองใหม่อีกครั้ง'}`);
+}
+}
 }
 }
 }
@@ -11088,7 +11126,7 @@ if(window.PeaAiCartoonScene)syncPeaVoiceCartoonOverlayUI();
 }else if(!isDockMinimized && !shouldSuppressNestedVoiceDockInCurrentFrame() && typeof document !== 'undefined' && typeof document.createElement === 'function' && (document.head || document.documentElement)){
 syncPeaVoiceCartoonOverlayUI._loadingScene = true;
 const sc = document.createElement('script');
-sc.src = 'pea-ai-cartoon-scene.js?v=356';
+sc.src = 'pea-ai-cartoon-scene.js?v=357';
 sc.async = true;
 sc.onload =()=>{
 syncPeaVoiceCartoonOverlayUI._loadingScene = false;
@@ -11237,8 +11275,535 @@ if(inp)inp.value = '';
 return window.PeaTxLoadFormApi.applyCommandText(txt,true);
 }
 }
+const netNowForPrompt = getEffectiveLowDataNetworkState();
+const liveWsOpenNow = Boolean(isUserSessionActive && isLiveConnected && liveWs && liveWs.readyState === WebSocket.OPEN);
+if(netNowForPrompt.shouldUseLowDataMode || !liveWsOpenNow){
+const handledLocalOrLowData = tryHandlePromptViaOfflineOrLowDataSync(txt,inp,liveWsOpenNow,netNowForPrompt);
+if(handledLocalOrLowData !== false){
+return handledLocalOrLowData;
+}
+}
 if(inp)inp.value = '';
 return sendPeaVoiceQuickTopic(txt,!acc.isTxLoadPage);
+}
+
+const OFFLINE_ASSIST_SCRIPT_URL = 'pea-offline-voice-assist.js?v=357';
+let offlineAssistLoadPromise = null;
+let lowDataWsFailCount = 0;
+let lowDataAutoFallbackActive = false;
+let activePttSession = null;
+let isPttListening = false;
+let isLowDataRequestInFlight = false;
+
+function getSafeVoiceLocalStorage(){
+try{return typeof localStorage !== 'undefined'?localStorage:null;}catch(e){return null;}
+}
+function readCurrentLowDataPrefMode(){
+const api = window.PeaOfflineVoiceAssist;
+const store = getSafeVoiceLocalStorage();
+if(api && typeof api.readLowDataPrefMode === 'function'){
+return api.readLowDataPrefMode(store);
+}
+const raw = String(rawGet('elec_pea_voice_low_data_mode_v1')|| 'auto').trim().toLowerCase();
+return['auto','forced_on','forced_off'].includes(raw)?raw:'auto';
+}
+function isOfflineTtsCurrentlyEnabled(){
+const api = window.PeaOfflineVoiceAssist;
+const store = getSafeVoiceLocalStorage();
+if(api && typeof api.readOfflineTtsEnabled === 'function'){
+return api.readOfflineTtsEnabled(store);
+}
+const v = rawGet('elec_pea_voice_offline_tts_v1');
+return v === null || v === undefined || v === '' ||(v !== '0' && v !== 'false');
+}
+function getEffectiveLowDataNetworkState(){
+const prefMode = readCurrentLowDataPrefMode();
+const navObj = typeof navigator !== 'undefined'?navigator:{onLine:true};
+const stats ={
+prefMode,
+wsFailCount:lowDataWsFailCount,
+reconnectAttemptCount,
+autoFallbackActive:lowDataAutoFallbackActive
+};
+const api = window.PeaOfflineVoiceAssist;
+if(api && typeof api.evaluateNetworkCondition === 'function'){
+return api.evaluateNetworkCondition(navObj,stats);
+}
+const isOffline = navObj && navObj.onLine === false;
+const conn = navObj &&(navObj.connection || navObj.mozConnection || navObj.webkitConnection);
+const eff = String((conn && conn.effectiveType)|| '').toLowerCase();
+const isWeak = Boolean(
+!isOffline &&(
+lowDataAutoFallbackActive ||
+lowDataWsFailCount >= 2 ||
+reconnectAttemptCount >= 2 ||
+(conn && conn.saveData === true)||
+eff === 'slow-2g' || eff === '2g' || eff === '3g' ||
+(conn && Number(conn.rtt)>= 850)
+)
+);
+const shouldUseLowDataMode = Boolean(isOffline || prefMode === 'forced_on' ||(prefMode === 'auto' && isWeak));
+return{
+prefMode,
+state:isOffline?'offline':(prefMode === 'forced_on'?'forced_low_data':(shouldUseLowDataMode?'weak_net':'normal')),
+isOffline,
+isWeakNetwork:isWeak,
+shouldUseLowDataMode,
+badgeLabelTh:isOffline
+?'📴 ออฟไลน์ (สั่งงานในเครื่อง 0 ms)'
+:(shouldUseLowDataMode?'🟡 โหมดประหยัดเน็ต (ไม่สตรีมเสียงสด)':'🟢 เน็ตปกติ (พร้อมคุยเสียงสด)'),
+shortMiniBadgeTh:isOffline?'📴 ออฟไลน์':(shouldUseLowDataMode?'🟡 ประหยัดเน็ต':'🟢 เน็ตปกติ')
+};
+}
+function ensureOfflineVoiceAssistLoaded(){
+if(window.PeaOfflineVoiceAssist)return Promise.resolve(window.PeaOfflineVoiceAssist);
+if(offlineAssistLoadPromise)return offlineAssistLoadPromise;
+if(typeof document === 'undefined' || typeof document.createElement !== 'function' || !(document.head || document.documentElement)){
+return Promise.resolve(null);
+}
+offlineAssistLoadPromise = new Promise((resolve)=>{
+const sc = document.createElement('script');
+sc.src = OFFLINE_ASSIST_SCRIPT_URL;
+sc.async = true;
+sc.onload =()=>{
+offlineAssistLoadPromise = null;
+updateVoiceLowDataBarUI();
+resolve(window.PeaOfflineVoiceAssist || null);
+};
+sc.onerror =()=>{
+offlineAssistLoadPromise = null;
+resolve(window.PeaOfflineVoiceAssist || null);
+};
+(document.head || document.documentElement).appendChild(sc);
+});
+return offlineAssistLoadPromise;
+}
+function updateVoiceLowDataBarUI(){
+const net = getEffectiveLowDataNetworkState();
+const badgeEl = document.getElementById('peaVoiceNetHealthBadge');
+const modeBtn = document.getElementById('peaVoiceLowDataModeBtn');
+const ttsBtn = document.getElementById('peaVoiceOfflineTtsBtn');
+const pttBtn = document.getElementById('peaVoicePttBtn');
+const api = window.PeaOfflineVoiceAssist;
+if(badgeEl){
+badgeEl.textContent = net.badgeLabelTh;
+badgeEl.className = net.isOffline
+?'text-[10px] font-extrabold px-2 py-0.5 rounded-full bg-rose-500/25 text-rose-200 border border-rose-400/45 truncate'
+:(net.shouldUseLowDataMode
+?'text-[10px] font-extrabold px-2 py-0.5 rounded-full bg-amber-500/25 text-amber-200 border border-amber-300/45 truncate'
+:'text-[10px] font-extrabold px-2 py-0.5 rounded-full bg-emerald-500/20 text-emerald-200 border border-emerald-400/35 truncate');
+}
+if(modeBtn){
+const modeTxt = api && typeof api.getLowDataPrefModeLabelTh === 'function'
+?api.getLowDataPrefModeLabelTh(net.prefMode)
+:(net.prefMode === 'forced_on'?'📶 ประหยัดเน็ต: เปิดตลอด':(net.prefMode === 'forced_off'?'📶 ประหยัดเน็ต: ปิด':'📶 ประหยัดเน็ต: อัตโนมัติ'));
+modeBtn.textContent = modeTxt;
+modeBtn.setAttribute('data-low-data-mode',net.prefMode);
+}
+if(ttsBtn){
+const ttsOn = isOfflineTtsCurrentlyEnabled();
+ttsBtn.textContent = ttsOn?'🔊 อ่านไทย':'🔇 ปิดเสียงอ่าน';
+ttsBtn.setAttribute('aria-pressed',ttsOn?'true':'false');
+}
+if(pttBtn){
+if(isPttListening){
+pttBtn.textContent = '🛑 กำลังฟังประโยค... (แตะเพื่อส่งคำสั่งทันที)';
+pttBtn.className = 'w-full py-2 px-3 rounded-xl font-extrabold text-[11px] bg-gradient-to-r from-emerald-400 to-teal-500 text-slate-950 shadow border border-emerald-200 animate-pulse flex items-center justify-center gap-1.5 transition';
+}else if(isLowDataRequestInFlight){
+pttBtn.textContent = '⏳ กำลังประมวลผลโหมดประหยัดเน็ต...';
+pttBtn.className = 'w-full py-2 px-3 rounded-xl font-extrabold text-[11px] bg-slate-700 text-amber-200 border border-amber-300/35 flex items-center justify-center gap-1.5 transition';
+}else{
+pttBtn.textContent = net.isOffline
+?'⌨️ โหมดออฟไลน์ 100% — แตะพูดในเครื่อง หรือพิมพ์สั่งด้านล่าง'
+:'🎙️ พูดสั่งทีละประโยค (ประหยัดเน็ต 50 เท่า • ไม่สตรีมเสียงสด)';
+pttBtn.className = net.shouldUseLowDataMode
+?'w-full py-2 px-3 rounded-xl font-extrabold text-[11px] bg-gradient-to-r from-amber-300 via-yellow-300 to-teal-300 hover:brightness-105 text-slate-950 shadow border border-amber-200 flex items-center justify-center gap-1.5 transition'
+:'w-full py-1.5 px-3 rounded-xl font-bold text-[11px] bg-slate-800/90 hover:bg-slate-700/90 text-amber-200 border border-amber-300/30 flex items-center justify-center gap-1.5 transition';
+}
+}
+}
+function renderPeaOfflineReplyBox(replyText,sourceBadgeTh = '⚡ สั่งงานในเครื่อง'){
+const box = document.getElementById('peaVoiceOfflineReplyBox');
+const badge = document.getElementById('peaVoiceOfflineReplyBadge');
+const body = document.getElementById('peaVoiceOfflineReplyText');
+const clean = stripCodeFilenamesForVoiceSpeech(String(replyText || '').trim());
+if(!clean)return;
+if(badge)badge.textContent = sourceBadgeTh;
+if(body)body.textContent = clean;
+if(box)box.classList.remove('hidden');
+}
+function closePeaVoiceOfflineReplyBox(){
+const box = document.getElementById('peaVoiceOfflineReplyBox');
+if(box)box.classList.add('hidden');
+if(window.PeaOfflineVoiceAssist){
+window.PeaOfflineVoiceAssist.stopOfflineSpeech(window);
+}
+}
+function speakOfflineReplyIfEnabled(replyText){
+const api = window.PeaOfflineVoiceAssist;
+if(!api || !isOfflineTtsCurrentlyEnabled())return;
+if(isUserSessionActive && isLiveConnected)return;
+api.speakThaiOffline(window,replyText,{
+enabled:true,
+onStart:()=>{
+isAiSpeakingNow = true;
+syncPeaVoiceCartoonOverlayUI();
+},
+onEnd:()=>{
+isAiSpeakingNow = false;
+syncPeaVoiceCartoonOverlayUI();
+}
+});
+}
+function cyclePeaVoiceLowDataMode(){
+const cur = readCurrentLowDataPrefMode();
+const next = cur === 'auto'?'forced_on':(cur === 'forced_on'?'forced_off':'auto');
+const store = getSafeVoiceLocalStorage();
+if(window.PeaOfflineVoiceAssist && typeof window.PeaOfflineVoiceAssist.writeLowDataPrefMode === 'function'){
+window.PeaOfflineVoiceAssist.writeLowDataPrefMode(store,next);
+}else{
+rawSet('elec_pea_voice_low_data_mode_v1',next);
+}
+if(next === 'forced_on' && isUserSessionActive){
+stopPeaLiveVoiceSession(true);
+}
+if(next === 'forced_off'){
+lowDataAutoFallbackActive = false;
+}
+updateVoiceDockStatusUI();
+const msg = next === 'forced_on'
+?'📶 เปิดโหมดประหยัดเน็ตตลอดเวลา: ปิดสตรีมเสียงสด ใช้พูดทีละประโยคหรือพิมพ์สั่งงานทันทีค่ะ'
+:(next === 'forced_off'
+?'🎙️ ปิดโหมดประหยัดเน็ต: ใช้การคุยเสียงสด Gemini Live ตามปกติ (ยกเว้นกรณีเน็ตตัดขาด)'
+:'📶 ตั้งค่าประหยัดเน็ตเป็น "อัตโนมัติ": สลับเองทันทีเมื่อเน็ตอ่อนหรือออฟไลน์ค่ะ');
+safeToast(msg);
+return next;
+}
+function togglePeaVoiceOfflineTts(){
+const next = !isOfflineTtsCurrentlyEnabled();
+const store = getSafeVoiceLocalStorage();
+if(window.PeaOfflineVoiceAssist && typeof window.PeaOfflineVoiceAssist.writeOfflineTtsEnabled === 'function'){
+window.PeaOfflineVoiceAssist.writeOfflineTtsEnabled(store,next);
+}else{
+rawSet('elec_pea_voice_offline_tts_v1',next?'1':'0');
+}
+if(!next && window.PeaOfflineVoiceAssist){
+window.PeaOfflineVoiceAssist.stopOfflineSpeech(window);
+}
+updateVoiceLowDataBarUI();
+safeToast(next?'🔊 เปิดเสียงอ่านตอบกลับภาษาไทยในเครื่องแล้วค่ะ':'🔇 ปิดเสียงอ่านตอบกลับในเครื่องแล้วค่ะ');
+return next;
+}
+function activateAutoLowDataFallback(reasonCode = 'ws_unstable'){
+lowDataAutoFallbackActive = true;
+stopPeaLiveVoiceSession(true);
+setDockMinimized(false);
+updateVoiceDockStatusUI();
+const isOff = typeof navigator !== 'undefined' && navigator.onLine === false;
+const fallbackMsg = isOff
+?'ขณะนี้ไม่มีสัญญาณอินเทอร์เน็ต น้องพีอาสลับเป็น "โหมดออฟไลน์สั่งงานในเครื่อง" อัตโนมัติแล้วค่ะ พิมพ์สั่งเปิดหน้าจอ สรุปใบงาน ค้นหาหมุด คำนวณฟิวส์ ปิดงานช่าง หรือกรอกใบวัดโหลดได้ทันที 0 ms ค่ะ'
+:'สัญญาณอินเทอร์เน็ตอ่อนหรือเสียงสดสะดุด น้องพีอาสลับเป็น "โหมดประหยัดเน็ตอัตโนมัติ" ให้แล้วค่ะ กดปุ่ม "🎙️ พูดสั่งทีละประโยค" หรือพิมพ์สั่งงานต่อได้โดยไม่สะดุดค่ะ';
+renderPeaOfflineReplyBox(fallbackMsg,isOff?'📴 สลับออฟไลน์อัตโนมัติ':'🟡 สลับประหยัดเน็ตอัตโนมัติ');
+safeToast(isOff?'📴 ออฟไลน์: สลับโหมดสั่งงานในเครื่องอัตโนมัติแล้วค่ะ':'📶 เน็ตอ่อน: สลับเป็นโหมดประหยัดเน็ตอัตโนมัติ สั่งงานต่อได้ทันทีค่ะ');
+speakOfflineReplyIfEnabled(fallbackMsg);
+}
+async function executeOfflineParsedIntent(intent,acc){
+if(!intent || !intent.matched)return{ok:false};
+if(intent.blocked){
+renderPeaOfflineReplyBox(intent.replyText,'🔒 จำกัดสิทธิ์ตามบทบาท');
+safeToast(`🔒 ${intent.replyText}`);
+speakOfflineReplyIfEnabled(intent.replyText);
+return{ok:false,blocked:true,replyText:intent.replyText};
+}
+const api = window.PeaOfflineVoiceAssist;
+let finalReply = intent.replyText || 'ดำเนินการตามคำสั่งเรียบร้อยแล้วค่ะ';
+let badgeLabel = '⚡ สั่งงานในเครื่อง 0 ms';
+
+if(intent.kind === 'offline_help' || intent.kind === 'local_answer'){
+renderPeaOfflineReplyBox(finalReply,badgeLabel);
+safeToast(`💡 ${finalReply}`);
+speakOfflineReplyIfEnabled(finalReply);
+return{ok:true,replyText:finalReply};
+}
+if(intent.kind === 'tx_undo'){
+window.PeaTxLoadFormApi?.undoLastChange?.();
+renderPeaOfflineReplyBox(finalReply,badgeLabel);
+speakOfflineReplyIfEnabled(finalReply);
+return{ok:true,replyText:finalReply};
+}
+if(intent.kind === 'tx_audit'){
+window.PeaTxLoadFormApi?.auditDiscrepancies?.();
+renderPeaOfflineReplyBox(finalReply,badgeLabel);
+speakOfflineReplyIfEnabled(finalReply);
+return{ok:true,replyText:finalReply};
+}
+if(intent.kind === 'tx_patch' && intent.patch && window.PeaTxLoadFormApi){
+const res = typeof window.PeaTxLoadFormApi.applyPatch === 'function'
+?window.PeaTxLoadFormApi.applyPatch(intent.patch,{sourceBadge:'⚡ โหมดออฟไลน์/ประหยัดเน็ต'})
+:window.PeaTxLoadFormApi.applyCommandText?.(intent.rawCommand,false);
+renderPeaOfflineReplyBox(finalReply,badgeLabel);
+speakOfflineReplyIfEnabled(finalReply);
+return{ok:true,result:res,replyText:finalReply};
+}
+if(intent.kind === 'dom_action'){
+if(intent.domAction === 'set_dark_mode'){
+const wantDark = Boolean(intent.targetDark);
+const isDarkNow = document.documentElement.classList.contains('dark')|| document.body?.classList.contains('dark-mode');
+if(typeof window.toggleDarkMode === 'function'){
+if(isDarkNow !== wantDark)window.toggleDarkMode();
+}else if(typeof window.toggleTechDarkMode === 'function'){
+if(isDarkNow !== wantDark)window.toggleTechDarkMode();
+}else{
+document.documentElement.classList.toggle('dark',wantDark);
+}
+}else if(intent.domAction === 'toggle_gps_saver'){
+if(typeof window.toggleTechGpsBatterySaver === 'function'){
+window.toggleTechGpsBatterySaver();
+}else{
+const btn = document.getElementById('btnTechGpsSaver')|| document.querySelector('[onclick*="GpsBatterySaver"]');
+btn?.click?.();
+}
+}
+renderPeaOfflineReplyBox(finalReply,badgeLabel);
+safeToast(`✅ ${finalReply}`);
+speakOfflineReplyIfEnabled(finalReply);
+return{ok:true,replyText:finalReply};
+}
+if(intent.kind === 'local_scada_search' && api){
+const searchRes = api.searchLocalCachedScadaPins(intent.keyword,{
+rawGet,
+branchGroup:getActiveVoiceGroup(),
+adminAll:isAdminAllMode()
+});
+finalReply = searchRes.replyText;
+if(searchRes.count > 0 && !acc.isTxLoadPage){
+await executeVoiceToolCall('navigateAppScreen',{screen:'scada_map'});
+const topPin = searchRes.matches[0];
+if(topPin && Number.isFinite(topPin.lat)&& Number.isFinite(topPin.lng)){
+const mapInst = window.scadaMap || window.techScadaMap || window.techMap;
+try{mapInst?.setView?.([topPin.lat,topPin.lng],16);}catch(e){}
+}
+}
+renderPeaOfflineReplyBox(finalReply,badgeLabel);
+safeToast(`🔎 ${finalReply}`);
+speakOfflineReplyIfEnabled(finalReply);
+return{ok:true,searchRes,replyText:finalReply};
+}
+if(intent.kind === 'branch_summary'){
+const sumRes = await executeVoiceToolCall('getBranchLiveSummary',{});
+if(api && typeof api.formatBranchSummaryReplyTh === 'function'){
+finalReply = api.formatBranchSummaryReplyTh(sumRes,getVoiceScopeDisplayLabel());
+}
+renderPeaOfflineReplyBox(finalReply,badgeLabel);
+safeToast(`📊 ${finalReply}`);
+speakOfflineReplyIfEnabled(finalReply);
+return{ok:true,summary:sumRes,replyText:finalReply};
+}
+if(intent.kind === 'pm_query'){
+const pmRes = await executeVoiceToolCall('queryPmCalendarPlans',intent.toolArgs ||{});
+const plans = Array.isArray(pmRes?.plans)?pmRes.plans:(Array.isArray(pmRes?.items)?pmRes.items:[]);
+const cnt = Number.isFinite(Number(pmRes?.totalMatched))?Number(pmRes.totalMatched):plans.length;
+if(cnt === 0){
+finalReply = `ตารางแผนงาน PM ของ${intent.dateLabelTh || 'วันนี้'}ในเครื่อง ไม่มีรายการค้างค่ะ`;
+}else{
+const previewNames = plans.slice(0,3).map(p => p?.title || p?.equipCode || 'แผน PM').join(', ');
+finalReply = `พบแผนงาน PM ของ${intent.dateLabelTh || 'วันนี้'}ในเครื่องจำนวน ${cnt} งาน ได้แก่ ${previewNames} ค่ะ`;
+}
+renderPeaOfflineReplyBox(finalReply,badgeLabel);
+safeToast(`📅 ${finalReply}`);
+speakOfflineReplyIfEnabled(finalReply);
+return{ok:true,pmRes,replyText:finalReply};
+}
+if(intent.toolName){
+const wasExpandedBeforeTool = !isDockMinimized;
+const toolRes = await executeVoiceToolCall(intent.toolName,intent.toolArgs ||{});
+if(toolRes && toolRes.ok === false && toolRes.error){
+finalReply = String(toolRes.error);
+badgeLabel = '⚠️ แจ้งเตือนคำสั่งในเครื่อง';
+}
+const INLINE_TAB_SCREENS = new Set(['fault_form','outage_form','fuse_calc','dashboard_stats','incident_report','damage_consent','tech_dispatch']);
+const keepCardOpen = wasExpandedBeforeTool &&(
+intent.toolName !== 'navigateAppScreen' ||
+INLINE_TAB_SCREENS.has(String(intent.toolArgs?.screen || ''))
+)&& intent.toolArgs?.commitAction !== 'close_window';
+if(keepCardOpen && isDockMinimized){
+setDockMinimized(false);
+}
+renderPeaOfflineReplyBox(finalReply,badgeLabel);
+safeToast(`⚡ ${finalReply}`);
+speakOfflineReplyIfEnabled(finalReply);
+return{ok:toolRes?.ok !== false,toolRes,replyText:finalReply};
+}
+return{ok:false};
+}
+function tryHandlePromptViaOfflineOrLowDataSync(txt,inpEl,liveWsOpenNow,netState){
+const acc = getVoiceAccessProfile();
+const api = window.PeaOfflineVoiceAssist;
+if(api){
+const parsed = api.parseOfflineVoiceIntent(txt,{
+pageKind:acc.pageKind,
+role:acc.role,
+isTechPage:acc.isTechPage,
+isTxLoadPage:acc.isTxLoadPage,
+isReadOnlyViewer:acc.isReadOnlyViewer,
+branchGroup:getActiveVoiceGroup(),
+txLoadParser:window.PeaTxLoadAiAssist?.parseTxLoadThaiCommandToPatch,
+currentTxSnapshot:window.PeaTxLoadFormApi?.getSnapshot?.()
+});
+if(parsed && parsed.matched){
+if(inpEl)inpEl.value = '';
+return executeOfflineParsedIntent(parsed,acc);
+}
+}
+if(netState.shouldUseLowDataMode || netState.isOffline || !getGroupApiKey()){
+if(inpEl)inpEl.value = '';
+return dispatchPeaOfflineOrLowDataCommand(txt);
+}
+return false;
+}
+async function dispatchPeaOfflineOrLowDataCommand(rawPrompt){
+const txt = String(rawPrompt || '').trim();
+if(!txt)return{ok:false};
+if(!isLoggedIn()){
+safeToast('🔐 กรุณาเข้าสู่ระบบก่อนใช้งานผู้ช่วยน้องพีอาค่ะ');
+return{ok:false};
+}
+const acc = getVoiceAccessProfile();
+if(!acc.canAccessCurrentPage){
+const msg = 'บัญชีช่างเทคนิคมีสิทธิ์ใช้งานเฉพาะหน้าปฏิบัติงานช่างภาคสนามและใบวัดโหลดหม้อแปลงเท่านั้นค่ะ';
+safeToast(`🔒 ${msg}`);
+return{ok:false,error:msg};
+}
+const api = await ensureOfflineVoiceAssistLoaded();
+if(api){
+const parsed = api.parseOfflineVoiceIntent(txt,{
+pageKind:acc.pageKind,
+role:acc.role,
+isTechPage:acc.isTechPage,
+isTxLoadPage:acc.isTxLoadPage,
+isReadOnlyViewer:acc.isReadOnlyViewer,
+branchGroup:getActiveVoiceGroup(),
+txLoadParser:window.PeaTxLoadAiAssist?.parseTxLoadThaiCommandToPatch,
+currentTxSnapshot:window.PeaTxLoadFormApi?.getSnapshot?.()
+});
+if(parsed && parsed.matched){
+return executeOfflineParsedIntent(parsed,acc);
+}
+}
+const net = getEffectiveLowDataNetworkState();
+if(net.isOffline || typeof fetch !== 'function'){
+const offlineHelp = api
+?api.buildOfflineHelpReplyTh({isTechPage:acc.isTechPage,isTxLoadPage:acc.isTxLoadPage})
+:'ขณะนี้ออฟไลน์อยู่ค่ะ สามารถสั่งเปิดหน้าจอ สรุปใบงาน ค้นหาหมุด คำนวณฟิวส์ หรือกรอกใบวัดโหลดในเครื่องได้ทันทีค่ะ';
+const reply = `ขณะนี้ไม่มีสัญญาณเน็ตสำหรับถามคำถามอิสระค่ะ (${offlineHelp})`;
+renderPeaOfflineReplyBox(reply,'📴 โหมดออฟไลน์ 100%');
+safeToast('📴 ออฟไลน์: แสดงรายการคำสั่งที่ใช้ในเครื่องได้ทันทีบนการ์ดน้องพีอาแล้วค่ะ');
+speakOfflineReplyIfEnabled(reply);
+return{ok:true,offlineFallback:true,replyText:reply};
+}
+isLowDataRequestInFlight = true;
+updateVoiceLowDataBarUI();
+try{
+const det = detectCurrentVisibleScreenState();
+const headers ={'Content-Type':'application/json'};
+const grpKey = getGroupApiKey();
+if(grpKey)headers['x-pea-group-ai-key'] = grpKey;
+const resp = await fetch('./api/nong-pr/low-data-assist',{
+method:'POST',
+headers,
+body:JSON.stringify({
+prompt:txt,
+pageKind:acc.pageKind,
+role:acc.role,
+branchGroup:getActiveVoiceGroup(),
+activeScreen:det?.shortBadgeTh || det?.screenId || ''
+})
+});
+const data = await resp.json().catch(()=>({}));
+if(!resp.ok || !data || data.ok === false){
+const errMsg = String(data?.error || 'สัญญาณเน็ตอ่อนเกินไปชั่วคราว แต่ยังสั่งเปิดหน้าจอ สรุปงาน ค้นหาหมุด หรือกรอกฟอร์มในเครื่องได้ทันทีค่ะ');
+renderPeaOfflineReplyBox(errMsg,'⚠️ สัญญาณเน็ตอ่อน');
+safeToast(`📶 ${errMsg}`);
+return{ok:false,error:errMsg};
+}
+if(data.suggestedScreen){
+await executeVoiceToolCall('navigateAppScreen',{screen:data.suggestedScreen});
+}
+const replyText = String(data.replyText || 'น้องพีอารับทราบค่ะ');
+renderPeaOfflineReplyBox(replyText,'📶 ตอบกลับประหยัดเน็ต (<2KB)');
+safeToast(`🌸 ${replyText}`);
+speakOfflineReplyIfEnabled(replyText);
+return{ok:true,replyText,suggestedScreen:data.suggestedScreen || ''};
+}catch(err){
+const fallbackHelp = api
+?api.buildOfflineHelpReplyTh({isTechPage:acc.isTechPage,isTxLoadPage:acc.isTxLoadPage})
+:'สามารถสั่งเปิดแท็บ สรุปใบงาน ค้นหาหมุด หรือกรอกใบวัดโหลดในเครื่องได้ทันทีค่ะ';
+const msg = `เชื่อมต่อเซิร์ฟเวอร์ไม่ได้ชั่วคราว ระบบสลับใช้คำสั่งในเครื่องแทนค่ะ (${fallbackHelp})`;
+renderPeaOfflineReplyBox(msg,'📴 สลับใช้คำสั่งในเครื่อง');
+safeToast('📴 เน็ตขาดช่วง: ใช้คำสั่งในเครื่องแบบออฟไลน์ได้ทันทีค่ะ');
+return{ok:false,error:msg};
+}finally{
+isLowDataRequestInFlight = false;
+updateVoiceLowDataBarUI();
+}
+}
+async function togglePeaVoicePushToTalk(){
+if(!isLoggedIn()){
+safeToast('🔐 กรุณาเข้าสู่ระบบก่อนใช้งานผู้ช่วยน้องพีอาค่ะ');
+return;
+}
+const acc = getVoiceAccessProfile();
+if(!acc.canAccessCurrentPage){
+safeToast('🔒 บัญชีช่างเทคนิคมีสิทธิ์ใช้งานเฉพาะหน้าปฏิบัติงานช่างภาคสนามเท่านั้นค่ะ');
+return;
+}
+if(isPttListening && activePttSession){
+activePttSession.stop();
+return;
+}
+const api = await ensureOfflineVoiceAssistLoaded();
+if(!api || !api.isSpeechRecognitionSupported(window)){
+const inp = document.getElementById('peaVoiceTextPromptInput');
+try{inp?.focus();}catch(e){}
+renderPeaOfflineReplyBox(
+'เบราว์เซอร์นี้ไม่รองรับไมค์แปลงคำพูดในเครื่อง กรุณาพิมพ์คำสั่งหรือใช้ไมค์บนแป้นพิมพ์มือถือในช่องข้อความด้านล่างแทนค่ะ (ทำงานออฟไลน์ 100%)',
+'⌨️ พิมพ์หรือใช้ไมค์แป้นพิมพ์'
+);
+safeToast('⌨️ กรุณาพิมพ์คำสั่งหรือใช้ปุ่มไมค์บนแป้นพิมพ์มือถือในช่องข้อความค่ะ');
+return;
+}
+api.stopOfflineSpeech(window);
+const inp = document.getElementById('peaVoiceTextPromptInput');
+isPttListening = true;
+updateVoiceLowDataBarUI();
+activePttSession = api.createPushToTalkSession(window,{
+lang:'th-TH',
+maxDurationMs:11000,
+onInterim:(previewTxt)=>{
+if(inp)inp.value = previewTxt;
+},
+onEnd:(finalTxt)=>{
+isPttListening = false;
+activePttSession = null;
+updateVoiceLowDataBarUI();
+const clean = String(finalTxt || inp?.value || '').trim();
+if(!clean){
+safeToast('🎙️ ไม่ได้ยินประโยคคำสั่ง กรุณาแตะพูดใหม่อีกครั้งหรือพิมพ์สั่งในช่องข้อความค่ะ');
+return;
+}
+if(inp)inp.value = '';
+dispatchPeaOfflineOrLowDataCommand(clean);
+},
+onError:(errObj)=>{
+isPttListening = false;
+activePttSession = null;
+updateVoiceLowDataBarUI();
+const msg = String(errObj?.message || 'ไม่สามารถแปลงเสียงได้ กรุณาพิมพ์สั่งงานในช่องข้อความแทนค่ะ');
+renderPeaOfflineReplyBox(msg,'🎙️ แจ้งเตือนไมค์ประหยัดเน็ต');
+safeToast(`🎙️ ${msg}`);
+try{inp?.focus();}catch(e){}
+}
+});
 }
 function clearPeaVoiceConversationMemory(){
 clearResumptionHandleState();
@@ -11427,8 +11992,16 @@ miniStr = `🎤 ${detectedForUi.shortBadgeTh}`;
 statusStr = `🖥️ แชร์จอสดพร้อมแล้ว • กดเริ่มคุยสดเพื่อถามจากหน้าจอได้เลยค่ะ`;
 miniStr = `🖥️ แชร์จอสดอยู่`;
 }
+const netCondUi = getEffectiveLowDataNetworkState();
+if(!isLiveConnected && !isLiveConnecting && !isReconnecting && !isInterp && netCondUi.shouldUseLowDataMode){
+statusStr = netCondUi.isOffline
+?`📴 โหมดออฟไลน์ในเครื่อง • สั่งเปิดหน้าจอ/กรอกฟอร์ม/สรุปงานได้ทันที`
+:`📶 โหมดประหยัดเน็ต • พูดทีละประโยคหรือพิมพ์สั่งงานไม่สะดุด`;
+miniStr = netCondUi.isOffline?'📴 AI ออฟไลน์':'📶 AI ประหยัดเน็ต';
+}
 if(statusBadge)statusBadge.textContent = statusStr;
 if(miniStatus)miniStatus.textContent = miniStr;
+updateVoiceLowDataBarUI();
 if(dotEl){
 dotEl.className = isLiveConnected
 ?'w-2.5 h-2.5 rounded-full bg-emerald-400 animate-ping shrink-0'
@@ -11971,6 +12544,24 @@ dock.innerHTML = `
                         <button id="peaVoiceMuteBtn" type="button" onclick="togglePeaLiveMicMute()" class="hidden shrink-0 px-3 py-2 rounded-2xl font-extrabold text-xs bg-slate-700 hover:bg-slate-600 border border-white/20">🎙️ ปิดไมค์</button>
                     </div>
 
+                    <div id="peaVoiceLowDataBar" class="rounded-2xl bg-slate-800/95 border border-amber-300/35 p-2.5 space-y-1.5">
+                        <div class="flex items-center justify-between gap-1.5 flex-wrap">
+                            <span id="peaVoiceNetHealthBadge" class="text-[10px] font-extrabold px-2 py-0.5 rounded-full bg-emerald-500/20 text-emerald-200 border border-emerald-400/35 truncate">🟢 เน็ตปกติ (พร้อมคุยเสียงสด)</span>
+                            <div class="flex items-center gap-1 shrink-0">
+                                <button id="peaVoiceLowDataModeBtn" type="button" onclick="cyclePeaVoiceLowDataMode()" aria-label="สลับโหมดประหยัดเน็ตและออฟไลน์อัตโนมัติ" class="px-2 py-0.5 rounded-lg text-[10px] font-extrabold bg-white/10 hover:bg-white/20 text-amber-200 border border-amber-300/35 transition">📶 ประหยัดเน็ต: อัตโนมัติ</button>
+                                <button id="peaVoiceOfflineTtsBtn" type="button" onclick="togglePeaVoiceOfflineTts()" aria-label="สลับเสียงอ่านตอบกลับภาษาไทยในเครื่อง" aria-pressed="true" class="px-1.5 py-0.5 rounded-lg text-[10px] font-bold bg-white/10 hover:bg-white/20 text-sky-200 border border-sky-300/30 transition">🔊 อ่านไทย</button>
+                            </div>
+                        </div>
+                        <button id="peaVoicePttBtn" type="button" onclick="togglePeaVoicePushToTalk()" aria-label="พูดสั่งงานทีละประโยคแบบประหยัดเน็ตและออฟไลน์" class="w-full py-1.5 px-3 rounded-xl font-bold text-[11px] bg-slate-800/90 hover:bg-slate-700/90 text-amber-200 border border-amber-300/30 flex items-center justify-center gap-1.5 transition">🎙️ พูดสั่งทีละประโยค (ประหยัดเน็ต 50 เท่า • ไม่สตรีมเสียงสด)</button>
+                        <div id="peaVoiceOfflineReplyBox" class="hidden rounded-xl bg-slate-950/90 border border-teal-400/45 p-2 space-y-1">
+                            <div class="flex items-center justify-between gap-1.5">
+                                <span id="peaVoiceOfflineReplyBadge" class="text-[10px] font-extrabold text-teal-300">⚡ สั่งงานในเครื่อง 0 ms</span>
+                                <button type="button" onclick="closePeaVoiceOfflineReplyBox()" aria-label="ปิดกล่องข้อความตอบกลับ" class="text-[10px] font-bold text-slate-400 hover:text-white px-1">✕</button>
+                            </div>
+                            <p id="peaVoiceOfflineReplyText" class="text-[11px] leading-relaxed text-slate-100 break-words"></p>
+                        </div>
+                    </div>
+
                     <div id="peaVoiceInterpreterPanel" class="hidden">
                         <div class="flex items-center justify-between gap-2">
                             <span class="text-[11px] font-extrabold text-emerald-300">🌐 เลือกคู่ภาษาล่ามสด (10 ภาษา)</span>
@@ -12045,6 +12636,7 @@ dock.innerHTML = `
                             <div class="flex items-center justify-between gap-2 pt-1">
                                 <span id="peaVoicePromptHintText" class="text-[10px] text-slate-400 truncate">ถามวิธีใช้ หรือสั่งเปิดหน้าจอได้ทันที</span>
                                 <div class="flex items-center gap-1.5 shrink-0">
+                                    <button type="button" onclick="togglePeaVoicePushToTalk()" title="พูดสั่งประหยัดเน็ต / ออฟไลน์" aria-label="พูดสั่งประหยัดเน็ตทีละประโยค" class="w-7 h-7 rounded-full bg-amber-400/20 hover:bg-amber-400/35 text-amber-200 border border-amber-300/35 flex items-center justify-center text-xs transition">📶</button>
                                     <button type="button" onclick="startPeaLiveVoiceSession()" title="เริ่มคุยเสียงสด" aria-label="เริ่มคุยเสียงสดกับน้องพีอา" class="w-7 h-7 rounded-full bg-white/10 hover:bg-white/20 text-slate-200 flex items-center justify-center text-xs transition">🎙️</button>
                                     <button id="peaVoiceTextPromptSendBtn" type="button" onclick="sendPeaVoiceTextPrompt()" title="ส่งข้อความให้น้องพีอา" aria-label="ส่งข้อความให้น้องพีอา"><svg width="13" height="13" viewBox="0 0 14 14" fill="none" aria-hidden="true"><path d="M7 11.5V2.5M7 2.5L3 6.5M7 2.5L11 6.5" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/></svg></button>
                                 </div>
@@ -12134,6 +12726,12 @@ window.copyPeaLivePublicRadarLink = copyPeaLivePublicRadarLink;
 window.openPeaLivePublicRadarPreview = openPeaLivePublicRadarPreview;
 window.closePeaLivePublicRadarPreview = closePeaLivePublicRadarPreview;
 window.closePeaVoiceSubToolModal = closePeaVoiceSubToolModal;
+window.cyclePeaVoiceLowDataMode = cyclePeaVoiceLowDataMode;
+window.togglePeaVoiceOfflineTts = togglePeaVoiceOfflineTts;
+window.togglePeaVoicePushToTalk = togglePeaVoicePushToTalk;
+window.closePeaVoiceOfflineReplyBox = closePeaVoiceOfflineReplyBox;
+window.dispatchPeaOfflineOrLowDataCommand = dispatchPeaOfflineOrLowDataCommand;
+window.__peaVoiceGetLowDataState = getEffectiveLowDataNetworkState;
 window.__peaVoiceRunDemoTool =(name,args)=> executeVoiceToolCall(name,args ||{});
 window.__peaVoiceGetDeclaredToolNames =()=>(buildVoiceToolsDeclaration()?.[0]?.functionDeclarations ||[]).map(d => d.name);
 window.__peaVoiceGetToolDeclarations =()=> buildVoiceToolsDeclaration();
@@ -12203,11 +12801,27 @@ syncRuntimeAuthAndGroupChanges();
 }
 });
 window.addEventListener('online',()=>{
+lowDataAutoFallbackActive = false;
+lowDataWsFailCount = 0;
+updateVoiceDockStatusUI();
 if(isUserSessionActive && !isLiveConnected && !isLiveConnecting){
 reconnectAttemptCount = Math.min(reconnectAttemptCount,1);
 reconnectLiveSessionSeamlessly('network_online');
 }
 });
+window.addEventListener('offline',()=>{
+if(isUserSessionActive){
+activateAutoLowDataFallback('offline');
+}else{
+updateVoiceDockStatusUI();
+}
+});
+try{
+const netConn = typeof navigator !== 'undefined'?(navigator.connection || navigator.mozConnection || navigator.webkitConnection):null;
+if(netConn && typeof netConn.addEventListener === 'function'){
+netConn.addEventListener('change',()=> updateVoiceDockStatusUI());
+}
+}catch(e){}
 window.addEventListener('pageshow',(ev)=>{
 if(ev && ev.persisted){
 syncPeaVoiceCartoonOverlayUI();

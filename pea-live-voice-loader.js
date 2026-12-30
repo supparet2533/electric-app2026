@@ -65,7 +65,7 @@ return false;
 return false;
 }
 if(shouldSuppressNestedVoiceDock())return;
-const FULL_VOICE_SCRIPT_URL = 'pea-live-voice.js?v=356';
+const FULL_VOICE_SCRIPT_URL = 'pea-live-voice.js?v=357';
 const VOICE_DOCK_POS_STORAGE_KEY = 'elec_pea_voice_dock_pos_v1';
 let fullModuleLoadPromise = null;
 let isFullModuleLoaded = false;
@@ -463,6 +463,16 @@ childList:true,
 subtree:true
 });
 }
+const syncStubNetworkLabel =()=>{
+if(isFullModuleLoaded)return;
+const miniEl = document.getElementById('peaVoiceMiniStatusText');
+if(!miniEl)return;
+const defaultLabel = isTxLoadPage()?'🎙️ ผู้ช่วย AI วัดโหลด':(isTechPage()?'🎙️ ผู้ช่วย AI หน้าช่าง':'🎙️ ผู้ช่วย AI พรีเซนต์');
+miniEl.textContent =(typeof navigator !== 'undefined' && navigator.onLine === false)?'📴 AI ออฟไลน์':defaultLabel;
+};
+window.addEventListener('online',syncStubNetworkLabel);
+window.addEventListener('offline',syncStubNetworkLabel);
+syncStubNetworkLabel();
 syncStubModalClearance();
 teardownStubRuntime =()=>{
 if(clearanceTimer){
@@ -478,6 +488,8 @@ window.removeEventListener('pointerup',clearDrag);
 window.removeEventListener('pointercancel',clearDrag);
 window.removeEventListener('resize',scheduleClearance);
 window.removeEventListener('storage',onStorageSync);
+window.removeEventListener('online',syncStubNetworkLabel);
+window.removeEventListener('offline',syncStubNetworkLabel);
 };
 }
 function injectLightweightVoiceStubDock(){

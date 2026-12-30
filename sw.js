@@ -1,4 +1,4 @@
-const CACHE_NAME = 'pea-smart-tools-v356';
+const CACHE_NAME = 'pea-smart-tools-v357';
 const TILE_CACHE_NAME = 'pea-map-tiles-v2';
 const FONT_CACHE_NAME = 'pea-fonts-v1';
 const MAX_TILE_CACHE_ENTRIES = 3000;
@@ -24,6 +24,7 @@ const CORE_SHELL_ASSETS =[
 './pea-lazy-modules.js',
 './pm-push.js',
 './pea-v282-enhancements.js',
+'./pea-offline-voice-assist.js',
 './pea-live-voice-loader.js',
 './manifest.json',
 './manifest-main.json',
@@ -67,10 +68,10 @@ const DEFERRED_FIELD_ASSETS =[
 './icon-main-512.png',
 './icon-main-maskable-512.png',
 './icon-tech-512.png',
-'./icon-tech-maskable-512.png'
+'./icon-tech-maskable-512.png',
+'./pea-live-voice.js'
 ];
 const ON_DEMAND_HEAVY_ASSETS =[
-'./pea-live-voice.js',
 './apps-script-sync.js',
 './firebase-applet-config.json',
 'https://unpkg.com/leaflet@1.9.4/dist/leaflet.css',
@@ -104,6 +105,7 @@ const REQUIRED_LOCAL_SHELL = new Set([
 './pea-lazy-modules.js',
 './pm-push.js',
 './pea-v282-enhancements.js',
+'./pea-offline-voice-assist.js',
 './pea-live-voice-loader.js'
 ]);
 const STATIC_CDN_HOSTS =[
@@ -294,7 +296,7 @@ const isTxLoadHtml = /(?:\/tx-load-form(?:\.html)?$|^\.\/tx-load-form\.html$)/i.
 if(isMainHtml || isOutageHtml || isMeterHtml || isTxLoadHtml){
 try{
 const text = new TextDecoder('utf-8').decode(buf);
-if(isMainHtml && !/(?:pea-config|pea-idb-store|shared-core|pea-field-suite|node-balancer|main-app|duty-roster|incident-report|damage-consent|work-tracking|tech-jobs|scada-phase-filter|scada-grid-ops-core|scada-engine|scada-fault-locator|scada-tie-advisor|scada-safety-guard|scada-kyt-guard|scada-ops-suite|pm-calendar|pea-lazy-modules|pea-live-voice-loader|pea-live-voice|pea-group-call)\.js/i.test(text)){
+if(isMainHtml && !/(?:pea-config|pea-idb-store|shared-core|pea-field-suite|node-balancer|main-app|duty-roster|incident-report|damage-consent|work-tracking|tech-jobs|scada-phase-filter|scada-grid-ops-core|scada-engine|scada-fault-locator|scada-tie-advisor|scada-safety-guard|scada-kyt-guard|scada-ops-suite|pm-calendar|pea-lazy-modules|pea-offline-voice-assist|pea-live-voice-loader|pea-live-voice|pea-group-call)\.js/i.test(text)){
 return false;
 }
 if(isOutageHtml && !text.includes('outageRadarMap'))return false;
