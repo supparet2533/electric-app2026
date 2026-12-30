@@ -764,6 +764,14 @@ if(iframe){
 const targetUrl = formatLeftBrowserUrl(inputEl?.value || iframe.getAttribute('src')|| iframe.src);
 if(isLocalScadaWorkspaceUrl(targetUrl)&& isIframeWarmOnScadaWorkspace(iframe)){
 try{
+const liveLoc = iframe.contentWindow?.location;
+if(liveLoc && liveLoc.pathname){
+const liveRel = `${liveLoc.pathname.replace(/^\/+/,'')}${liveLoc.search || ''}${liveLoc.hash || ''}`;
+if(liveRel){
+if(inputEl)inputEl.value = liveRel;
+localStorage.setItem('elec_left_browser_last_url',liveRel);
+}
+}
 iframe.contentWindow.location.reload();
 }catch(e){
 iframe.src = targetUrl;

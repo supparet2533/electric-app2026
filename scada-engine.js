@@ -118,6 +118,79 @@ let currentPinColorFilter = 'all';
 let isMapFullscreen = false;
 let currentlyOpenPopupPinId = null;
 let currentlyOpenEdgePopup = null;
+const TECH_ACTIVE_TAB_STORAGE_KEY = 'elec_tech_active_main_tab_v1';
+const SCADA_LAST_MAP_VIEW_KEY = 'elec_tech_scada_last_view_v1';
+function normalizePersistedTechTab(rawTab){
+const t = String(rawTab || '').trim().toLowerCase();
+if(t === 'map' || t === 'consent' || t === 'jobs')return t;
+return '';
+}
+function persistScadaTechMainTab(mode,preserveFocusPin = false){
+if(!document.getElementById('techMainApp'))return;
+const clean = normalizePersistedTechTab(mode)|| 'jobs';
+try{sessionStorage.setItem(TECH_ACTIVE_TAB_STORAGE_KEY,clean);}catch(e){}
+try{localStorage.setItem(TECH_ACTIVE_TAB_STORAGE_KEY,clean);}catch(e){}
+try{
+if(window.history && typeof window.history.replaceState === 'function' && window.location){
+const rawHref = String(window.location.href || '');
+const u = rawHref?new URL(rawHref,String(window.location.origin || 'http://localhost')):null;
+if(u){
+let changed = false;
+if(clean === 'map' || clean === 'consent'){
+if(u.searchParams.get('tab')!== clean){u.searchParams.set('tab',clean);changed = true;}
+if(clean !== 'map' && u.searchParams.has('focusPin')){u.searchParams.delete('focusPin');changed = true;}
+}else{
+if(u.searchParams.has('tab')){u.searchParams.delete('tab');changed = true;}
+if(!preserveFocusPin && u.searchParams.has('focusPin')){u.searchParams.delete('focusPin');changed = true;}
+}
+if(changed)window.history.replaceState(window.history.state || null,'',`${u.pathname}${u.search}${u.hash || ''}`);
+}
+}
+}catch(e){}
+}
+function resolvePersistedScadaBootTab(urlParams){
+try{
+if(urlParams && String(urlParams.get('focusPin')|| '').trim())return 'map';
+const explicitTab = normalizePersistedTechTab(urlParams?.get?.('tab'));
+if(explicitTab)return explicitTab;
+const jobType = String(urlParams?.get?.('jobType')|| '').trim().toLowerCase();
+if(jobType === 'fault' || jobType === 'outage')return 'jobs';
+}catch(e){}
+try{
+const sTab = normalizePersistedTechTab(sessionStorage.getItem(TECH_ACTIVE_TAB_STORAGE_KEY));
+if(sTab)return sTab;
+}catch(e){}
+try{
+const lTab = normalizePersistedTechTab(localStorage.getItem(TECH_ACTIVE_TAB_STORAGE_KEY));
+if(lTab)return lTab;
+}catch(e){}
+return 'jobs';
+}
+function readSavedScadaLeafletView(){
+let raw = '';
+try{raw = sessionStorage.getItem(SCADA_LAST_MAP_VIEW_KEY)|| '';}catch(e){}
+if(!raw){try{raw = localStorage.getItem(SCADA_LAST_MAP_VIEW_KEY)|| '';}catch(e){}}
+const parsed = safeJsonParse(raw,null);
+if(!parsed || typeof parsed !== 'object')return null;
+const lat = Number(parsed.lat),lon = Number(parsed.lon),zoom = Number(parsed.zoom);
+if(!Number.isFinite(lat)|| !Number.isFinite(lon)|| !Number.isFinite(zoom))return null;
+if(lat < 5 || lat > 21.5 || lon < 97 || lon > 106.5 || zoom < 5 || zoom > 20)return null;
+return{lat,lon,zoom};
+}
+function persistCurrentScadaLeafletView(){
+if(!leafletMap)return;
+try{
+const cont = leafletMap.getContainer?.();
+if(cont &&(cont.clientWidth <= 0 || cont.clientHeight <= 0))return;
+const c = leafletMap.getCenter?.();
+const z = leafletMap.getZoom?.();
+if(!c || !Number.isFinite(c.lat)|| !Number.isFinite(c.lng)|| !Number.isFinite(z))return;
+if(c.lat < 5 || c.lat > 21.5 || c.lng < 97 || c.lng > 106.5 || z < 5 || z > 20)return;
+const payload = JSON.stringify({lat:Number(c.lat.toFixed(6)),lon:Number(c.lng.toFixed(6)),zoom:z});
+try{sessionStorage.setItem(SCADA_LAST_MAP_VIEW_KEY,payload);}catch(e){}
+try{localStorage.setItem(SCADA_LAST_MAP_VIEW_KEY,payload);}catch(e){}
+}catch(e){}
+}
 let isRebuildingUnifiedLines = false;
 let lastCheckedDateIsoForSchedule = '';
 let lastRenderedMarkersSig = '';
@@ -1152,6 +1225,7 @@ function injectScadaModalsAndTabUI(){
 const mainApp = document.getElementById('techMainApp');
 if(mainApp && !document.getElementById('mainViewSwitcher')){
 document.getElementById('mainViewSwitcherPlaceholder')?.remove();
+document.getElementById('techMapPreloadPlaceholder')?.remove();
 const headerEl = mainApp.querySelector('.bg-gradient-to-r');
 const footerEl = mainApp.lastElementChild;
 const jobsWrapper = document.createElement('div');
@@ -2757,6 +2831,7 @@ const jobsWrap = document.getElementById('jobsMainViewWrapper');
 const mapWrap = document.getElementById('labeledMapViewWrapper');
 if(!jobsWrap || !mapWrap)return;
 currentActiveMainTab = tabName === 'map'?'map':'jobs';
+persistScadaTechMainTab(currentActiveMainTab,currentActiveMainTab === 'map');
 updateMainSwitcherButtonsStyle();
 updateAdminBulkColorBarVisibility();
 if(currentActiveMainTab === 'map'){
@@ -4800,14 +4875,18 @@ if(L.Popup){
 L.Popup.prototype.options.autoPanPaddingTopLeft =[10,64];
 L.Popup.prototype.options.autoPanPaddingBottomRight =[10,16];
 }
-const defCenter = window.lastKnownTechCoords?[window.lastKnownTechCoords.lat,window.lastKnownTechCoords.lon]:[13.095,101.125];
+const savedMapView = readSavedScadaLeafletView();
+const defCenter = savedMapView
+?[savedMapView.lat,savedMapView.lon]
+:(window.lastKnownTechCoords?[window.lastKnownTechCoords.lat,window.lastKnownTechCoords.lon]:[13.095,101.125]);
+const defZoom = savedMapView?savedMapView.zoom:12;
 leafletMap = L.map('labeledInteractiveMap',{
 preferCanvas:true,
 fadeAnimation:false,
 markerZoomAnimation:true,
 wheelDebounceTime:35,
 wheelPxPerZoomLevel:60
-}).setView(defCenter,12);
+}).setView(defCenter,defZoom);
 window.__labeledLeafletMap = leafletMap;
 const fastTileOpts ={keepBuffer:6,updateWhenZooming:false,updateWhenIdle:true};
 const gStreets = L.tileLayer('https://mt1.google.com/vt/lyrs=m&x={x}&y={y}&z={z}',{...fastTileOpts,maxZoom:20,attribution:'© Google Maps'}).addTo(leafletMap);
@@ -4882,12 +4961,13 @@ leafletMap.on('zoomstart',()=>{if(zoomAnimClearTimer)clearTimeout(zoomAnimClearT
 leafletMap.on('zoomend',()=>{
 jumperPreviewLayer?.clearLayers();updatePinTooltipsVisibilityByZoom();
 syncLodAndViewportMarkersNow();scheduleViewportLinesRefresh(10);
+persistCurrentScadaLeafletView();
 zoomAnimClearTimer = setTimeout(()=>{
 mapContainer.classList.remove('scada-zoom-animating');
 if(!mapContainer.classList.contains('hide-pin-tooltips'))refreshScadaTooltipPositionsNow();
 },60);
 });
-leafletMap.on('moveend',()=>{scheduleLodViewportSync();maybeRefreshViewportLinesOnPan();});
+leafletMap.on('moveend',()=>{scheduleLodViewportSync();maybeRefreshViewportLinesOnPan();persistCurrentScadaLeafletView();});
 let liveDrawMoveRaf = 0;
 let pendingLiveDrawCursorLL = null;
 leafletMap.on('mousemove',(e)=>{
@@ -9571,7 +9651,8 @@ if(hasBootstrappedScadaEngine)return;
 hasBootstrappedScadaEngine = true;
 injectScadaMasterStyles();injectScadaModalsAndTabUI();injectScadaToolbarUI();
 const urlParams = new URLSearchParams(window.location.search);
-const startOnMapTab = urlParams.get('tab')=== 'map' || Boolean(urlParams.get('focusPin'));
+const bootTabMode = resolvePersistedScadaBootTab(urlParams);
+const startOnMapTab = bootTabMode === 'map';
 const initFocusPinId = String(urlParams.get('focusPin')|| '').trim();
 const preIdbLabelsRaw = localStorage.getItem(STORAGE_KEY_LABELS)|| '';
 const preIdbDelRaw = localStorage.getItem(STORAGE_KEY_DELETED_LABELS)|| '';

@@ -2,10 +2,10 @@
 'use strict';
 const pathLower = String(window.location?.pathname || '').toLowerCase();
 if(/(?:outage-map|meter-form|tx-load-form)\.html$/i.test(pathLower))return;
-const ASSET_VER = 'v=357';
+const ASSET_VER = 'v=358';
 const PM_CALENDAR_SCRIPT_URL = `pm-calendar.js?${ASSET_VER}`;
 const GROUP_CALL_SCRIPT_URL = `pea-group-call.js?${ASSET_VER}`;
-const APPS_SCRIPT_STUDIO_URL = 'apps-script-sync.js?v=357';
+const APPS_SCRIPT_STUDIO_URL = 'apps-script-sync.js?v=358';
 const DUTY_ROSTER_SCRIPT_URL = `duty-roster.js?${ASSET_VER}`;
 const NODE_BALANCER_SCRIPT_URL = `node-balancer.js?${ASSET_VER}`;
 const SCADA_PHASE_FILTER_URL = `scada-phase-filter.js?${ASSET_VER}`;
@@ -16,15 +16,16 @@ const SCADA_TIE_ADVISOR_URL = `scada-tie-advisor.js?${ASSET_VER}`;
 const SCADA_SAFETY_GUARD_URL = `scada-safety-guard.js?${ASSET_VER}`;
 const SCADA_KYT_GUARD_URL = `scada-kyt-guard.js?${ASSET_VER}`;
 const SCADA_OPS_SUITE_URL = `scada-ops-suite.js?${ASSET_VER}`;
-const INCIDENT_REPORT_SCRIPT_URL = 'incident-report.js?v=357';
-const DAMAGE_CONSENT_SCRIPT_URL = 'damage-consent.js?v=357';
-const WORK_TRACKING_SCRIPT_URL = 'work-tracking.js?v=357';
-const OUTAGE_RADIO_SCRIPT_URL = 'outage-radio-form.js?v=357';
-const FIELD_SUITE_SCRIPT_URL = 'pea-field-suite.js?v=357';
-const CARTOON_SCENE_SCRIPT_URL = 'pea-ai-cartoon-scene.js?v=357';
+const INCIDENT_REPORT_SCRIPT_URL = 'incident-report.js?v=358';
+const DAMAGE_CONSENT_SCRIPT_URL = 'damage-consent.js?v=358';
+const WORK_TRACKING_SCRIPT_URL = 'work-tracking.js?v=358';
+const OUTAGE_RADIO_SCRIPT_URL = 'outage-radio-form.js?v=358';
+const FIELD_SUITE_SCRIPT_URL = 'pea-field-suite.js?v=358';
+const CARTOON_SCENE_SCRIPT_URL = 'pea-ai-cartoon-scene.js?v=358';
 const PENDING_OPEN_PM_SESSION_KEY = 'elec_pm_pending_open_after_login_v1';
 const AUTO_ONLINE_GC_SESSION_KEY = 'pea_group_call_auto_online_v1';
 const LEGACY_AUTO_ONLINE_GC_SESSION_KEY = 'elec_pea_gc_auto_online_v1';
+const TECH_ACTIVE_TAB_STORAGE_KEY = 'elec_tech_active_main_tab_v1';
 const isIndexMainPage = Boolean(document.getElementById('mainAppContent'))&& !document.getElementById('techMainApp');
 const isTechMainPage = Boolean(document.getElementById('techMainApp'))&& !document.getElementById('mainAppContent');
 const hasDeferredScadaSuite = isIndexMainPage || isTechMainPage;
@@ -74,6 +75,15 @@ return localStorage.getItem(key);
 return null;
 }
 }
+function rawSet(key,val){
+try{
+if(window.PeaCore && typeof window.PeaCore.rawStorageSet === 'function'){
+window.PeaCore.rawStorageSet(key,val);
+return;
+}
+localStorage.setItem(key,val);
+}catch(e){}
+}
 function safeSessionGet(key){
 try{
 return sessionStorage.getItem(key);
@@ -81,6 +91,89 @@ return sessionStorage.getItem(key);
 return null;
 }
 }
+function safeSessionSet(key,val){
+try{
+sessionStorage.setItem(key,val);
+}catch(e){}
+}
+function normalizeTechMainTabName(rawTab){
+const t = String(rawTab || '').trim().toLowerCase();
+if(t === 'map' || t === 'consent' || t === 'jobs')return t;
+return '';
+}
+function syncTechMainTabUrlQuery(mode,preserveFocusPin = true){
+if(!isTechMainPage)return;
+try{
+if(!window.history || typeof window.history.replaceState !== 'function' || !window.location)return;
+const rawHref = String(window.location.href || '');
+const baseOrigin = String(window.location.origin || 'http://localhost');
+const u = rawHref?new URL(rawHref,baseOrigin):null;
+if(!u)return;
+let changed = false;
+if(mode === 'map' || mode === 'consent'){
+if(u.searchParams.get('tab')!== mode){
+u.searchParams.set('tab',mode);
+changed = true;
+}
+if(mode !== 'map' && u.searchParams.has('focusPin')){
+u.searchParams.delete('focusPin');
+changed = true;
+}
+}else{
+if(u.searchParams.has('tab')){
+u.searchParams.delete('tab');
+changed = true;
+}
+if(!preserveFocusPin && u.searchParams.has('focusPin')){
+u.searchParams.delete('focusPin');
+changed = true;
+}
+}
+if(changed){
+const nextRel = `${u.pathname}${u.search}${u.hash || ''}`;
+window.history.replaceState(window.history.state || null,'',nextRel);
+}
+}catch(e){}
+}
+function persistTechMainTabSelection(tabName,syncUrl = true,preserveFocusPin = false){
+const mode = normalizeTechMainTabName(tabName)|| 'jobs';
+if(!isTechMainPage)return mode;
+safeSessionSet(TECH_ACTIVE_TAB_STORAGE_KEY,mode);
+rawSet(TECH_ACTIVE_TAB_STORAGE_KEY,mode);
+if(syncUrl)syncTechMainTabUrlQuery(mode,preserveFocusPin);
+return mode;
+}
+function resolveInitialTechMainTab(){
+if(!isTechMainPage)return 'jobs';
+try{
+const q = new URLSearchParams(window.location?.search || '');
+if(String(q.get('focusPin')|| '').trim()){
+return persistTechMainTabSelection('map',true,true);
+}
+const explicitTab = normalizeTechMainTabName(q.get('tab'));
+if(explicitTab){
+return persistTechMainTabSelection(explicitTab,explicitTab !== 'jobs',false);
+}
+const jobType = String(q.get('jobType')|| '').trim().toLowerCase();
+if(jobType === 'fault' || jobType === 'outage'){
+return persistTechMainTabSelection('jobs',false,false);
+}
+}catch(e){}
+const fromSession = normalizeTechMainTabName(safeSessionGet(TECH_ACTIVE_TAB_STORAGE_KEY));
+if(fromSession){
+syncTechMainTabUrlQuery(fromSession,false);
+rawSet(TECH_ACTIVE_TAB_STORAGE_KEY,fromSession);
+return fromSession;
+}
+const fromLocal = normalizeTechMainTabName(rawGet(TECH_ACTIVE_TAB_STORAGE_KEY));
+if(fromLocal){
+safeSessionSet(TECH_ACTIVE_TAB_STORAGE_KEY,fromLocal);
+syncTechMainTabUrlQuery(fromLocal,false);
+return fromLocal;
+}
+return 'jobs';
+}
+activeTechMainTabName = isTechMainPage?resolveInitialTechMainTab():'jobs';
 function isLoginOverlayBlocking(){
 const mainLogin = document.getElementById('loginScreen');
 if(mainLogin && !mainLogin.classList.contains('hidden'))return true;
@@ -975,21 +1068,40 @@ const techTabActiveCls = 'py-2.5 px-1.5 sm:px-3 rounded-xl text-[11px] sm:text-x
 const techTabIdleCls = 'py-2.5 px-1.5 sm:px-3 rounded-xl text-[11px] sm:text-xs leading-snug text-center font-extrabold transition-all flex items-center justify-center gap-1 sm:gap-1.5 bg-teal-50/90 text-teal-900 border-2 border-teal-500 shadow-sm hover:bg-teal-100';
 const applyPreScadaTechTabVisibility =(mode)=>{
 const techApp = document.getElementById('techMainApp');
+if(!techApp)return;
 const consentWrap = document.getElementById('techDamageConsentViewWrapper');
-if(!techApp || !consentWrap)return;
 const headerEl = techApp.querySelector('.bg-gradient-to-r');
 const footerEl = techApp.lastElementChild;
 const phBar = document.getElementById('mainViewSwitcherPlaceholder');
-Array.from(techApp.children).forEach((ch)=>{
-if(ch === headerEl || ch === footerEl || ch === phBar)return;
-if(ch === consentWrap){
-ch.classList.toggle('hidden',mode !== 'consent');
-}else if(mode === 'consent'){
-if(!ch.classList.contains('hidden'))ch.setAttribute('data-dc-pre-hidden','1');
-ch.classList.add('hidden');
-}else if(ch.getAttribute('data-dc-pre-hidden')=== '1'){
-ch.removeAttribute('data-dc-pre-hidden');
-ch.classList.remove('hidden');
+let mapPreloadCard = document.getElementById('techMapPreloadPlaceholder');
+if(mode === 'map' && !isTechScadaCoreLoaded && !document.getElementById('labeledMapViewWrapper')&& footerEl && typeof techApp.insertBefore === 'function'){
+if(!mapPreloadCard && typeof document.createElement === 'function'){
+const cand = document.createElement('div');
+if(cand && typeof cand === 'object'){
+cand.id = 'techMapPreloadPlaceholder';
+cand.className = 'p-6 sm:p-10 text-center bg-slate-50 border-b border-slate-200 text-teal-900 font-bold text-xs sm:text-sm';
+cand.innerHTML = '⚡ กำลังโหลดแผนที่อุปกรณ์ไฟฟ้าและผังวงจร SCADA...';
+try{
+techApp.insertBefore(cand,footerEl);
+mapPreloadCard = document.getElementById('techMapPreloadPlaceholder')|| cand;
+}catch(e){}
+}
+}
+}else if(mapPreloadCard && typeof mapPreloadCard.remove === 'function'){
+mapPreloadCard.remove();
+mapPreloadCard = null;
+}
+const hideJobsChildren = mode === 'consent' ||(mode === 'map' && !isTechScadaCoreLoaded && !document.getElementById('labeledMapViewWrapper'));
+Array.from(techApp.children ||[]).forEach((ch)=>{
+if(!ch || ch === headerEl || ch === footerEl || ch === phBar || ch === mapPreloadCard)return;
+if(consentWrap && ch === consentWrap){
+ch.classList?.toggle?.('hidden',mode !== 'consent');
+}else if(hideJobsChildren){
+if(!ch.classList?.contains?.('hidden'))ch.setAttribute?.('data-dc-pre-hidden','1');
+ch.classList?.add?.('hidden');
+}else if(ch.getAttribute?.('data-dc-pre-hidden')=== '1'){
+ch.removeAttribute?.('data-dc-pre-hidden');
+ch.classList?.remove?.('hidden');
 }
 });
 const btnJ = document.getElementById('mainTabBtnPh-jobs');
@@ -999,23 +1111,24 @@ if(btnJ)btnJ.className = mode === 'jobs'?techTabActiveCls:techTabIdleCls;
 if(btnM)btnM.className = mode === 'map'?techTabActiveCls:techTabIdleCls;
 if(btnC)btnC.className = mode === 'consent'?techTabActiveCls:techTabIdleCls;
 };
+window.__peaApplyPreScadaTechTabVisibility = applyPreScadaTechTabVisibility;
 const tabStub = function(tabName){
 if(tabName === 'consent'){
-activeTechMainTabName = 'consent';
+activeTechMainTabName = persistTechMainTabSelection('consent',true,false);
 applyPreScadaTechTabVisibility('consent');
 ensureDamageConsentLoaded(true);
 return;
 }
 if(tabName === 'jobs'){
-activeTechMainTabName = 'jobs';
+activeTechMainTabName = persistTechMainTabSelection('jobs',true,false);
 applyPreScadaTechTabVisibility('jobs');
 return;
 }
 if(tabName !== 'map')return;
-activeTechMainTabName = 'map';
-applyPreScadaTechTabVisibility('jobs');
+activeTechMainTabName = persistTechMainTabSelection('map',true,true);
+applyPreScadaTechTabVisibility('map');
 ensureTechScadaCoreLoaded(true).then((ok)=>{
-if(ok && typeof window.switchTechMainTab === 'function' && !window.switchTechMainTab.__isPeaScadaCoreStub){
+if(ok && activeTechMainTabName === 'map' && typeof window.switchTechMainTab === 'function' && !window.switchTechMainTab.__isPeaScadaCoreStub){
 window.switchTechMainTab('map');
 }
 });
@@ -1803,9 +1916,15 @@ phBar.innerHTML =
 techApp.insertBefore(phBar,headerEl.nextSibling);
 }
 }
+if(!isTechScadaCoreLoaded && !document.getElementById('mainViewSwitcher')&&(activeTechMainTabName === 'map' || activeTechMainTabName === 'consent')&& typeof window.__peaApplyPreScadaTechTabVisibility === 'function'){
+window.__peaApplyPreScadaTechTabVisibility(activeTechMainTabName);
+}
 const realSwitcher = document.getElementById('mainViewSwitcher');
 const techAppEl = document.getElementById('techMainApp');
 const consentWrapEl = document.getElementById('techDamageConsentViewWrapper');
+if(realSwitcher){
+document.getElementById('techMapPreloadPlaceholder')?.remove?.();
+}
 if(realSwitcher && techAppEl && consentWrapEl){
 if(consentWrapEl.parentElement !== techAppEl){
 const footerEl = techAppEl.lastElementChild;
@@ -1846,7 +1965,7 @@ const cWrap = document.getElementById('techDamageConsentViewWrapper');
 const jWrap = document.getElementById('jobsMainViewWrapper');
 const mWrap = document.getElementById('labeledMapViewWrapper');
 if(tabName === 'consent'){
-activeTechMainTabName = 'consent';
+activeTechMainTabName = persistTechMainTabSelection('consent',true,false);
 jWrap?.classList.add('hidden');
 if(mWrap){
 mWrap.classList.add('hidden');
@@ -1857,7 +1976,8 @@ applyUnifiedTechSwitcherStyles('consent');
 ensureDamageConsentLoaded(true);
 return;
 }
-activeTechMainTabName = tabName === 'map'?'map':'jobs';
+const nextMode = tabName === 'map'?'map':'jobs';
+activeTechMainTabName = persistTechMainTabSelection(nextMode,true,nextMode === 'map');
 cWrap?.classList.add('hidden');
 const out = origSwitchTechTab.call(this,tabName,...rest);
 applyUnifiedTechSwitcherStyles(activeTechMainTabName);
@@ -1871,6 +1991,8 @@ const jWrapAfterMount = document.getElementById('jobsMainViewWrapper');
 const mWrapAfterMount = document.getElementById('labeledMapViewWrapper');
 if(activeTechMainTabName === 'consent' && typeof window.switchTechMainTab === 'function' &&(consentWrapEl.classList.contains('hidden')||(jWrapAfterMount && !jWrapAfterMount.classList.contains('hidden'))||(mWrapAfterMount && !mWrapAfterMount.classList.contains('hidden')))){
 window.switchTechMainTab('consent');
+}else if(activeTechMainTabName === 'map' && typeof window.switchTechMainTab === 'function' && !window.switchTechMainTab.__isPeaScadaCoreStub &&((mWrapAfterMount && mWrapAfterMount.classList.contains('hidden'))||(jWrapAfterMount && !jWrapAfterMount.classList.contains('hidden')))){
+window.switchTechMainTab('map');
 }else{
 applyUnifiedTechSwitcherStyles(activeTechMainTabName);
 }
@@ -2204,13 +2326,21 @@ if(isLoggedIn()&& !isOutageRadioLoaded)ensureOutageRadioLoaded(false);
 },900,1800);
 }
 if(isTechMainPage && !isTechScadaCoreLoaded){
-let wantsMapNow = false;
+let wantsMapNow = activeTechMainTabName === 'map';
 try{
-wantsMapNow = new URLSearchParams(window.location.search || '').get('tab')=== 'map';
+const q = new URLSearchParams(window.location.search || '');
+if(q.get('tab')=== 'map' || Boolean(String(q.get('focusPin')|| '').trim()))wantsMapNow = true;
 }catch(e){}
 if(wantsMapNow){
-ensureTechScadaCoreLoaded(false);
+ensureTechScadaCoreLoaded(false).then((ok)=>{
+if(ok && activeTechMainTabName === 'map' && typeof window.switchTechMainTab === 'function' && !window.switchTechMainTab.__isPeaScadaCoreStub){
+window.switchTechMainTab('map');
 }
+});
+}
+}
+if(isTechMainPage && !isDamageConsentLoaded && activeTechMainTabName === 'consent'){
+ensureDamageConsentLoaded(false);
 }
 if(isTechMainPage && !isIndexFaultLoaded &&(rawGet('elec_scada_fault_locator_pkt')|| rawGet('elec_scada_pending_fault_locator_pkt'))){
 ensureIndexFaultLocatorLoaded(false);
