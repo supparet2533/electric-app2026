@@ -87,7 +87,7 @@ const t = new Date(s).getTime();
 return isNaN(t)?0:t;
 }
 let faultBc = null;
-try{if(typeof window !== 'undefined' && 'BroadcastChannel' in window)faultBc = new BroadcastChannel(FAULT_BRIDGE_CH);}catch(e){}
+try{if(typeof window !== 'undefined' && typeof document !== 'undefined' && 'BroadcastChannel' in window)faultBc = new BroadcastChannel(FAULT_BRIDGE_CH);}catch(e){}
 let capturedMap = null;
 let faultLayerGroup = null;
 let panelOpen = false;

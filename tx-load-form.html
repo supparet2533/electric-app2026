@@ -3924,7 +3924,7 @@
                 const headers = { 'Content-Type': 'application/json' };
                 if (groupKey) headers['x-pea-group-ai-key'] = groupKey;
 
-                const res = await txFetchWithTimeout('/api/nong-pr/tx-load-assist', {
+                const res = await txFetchWithTimeout('./api/nong-pr/tx-load-assist', {
                     method: 'POST',
                     headers,
                     body: JSON.stringify({

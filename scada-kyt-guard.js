@@ -1809,9 +1809,14 @@ let rawInspectionPayload = null;
 let shouldFallbackToClientVoiceKey = false;
 let serverErrorMsg = '';
 try{
-const res = await fetch('./api/kyt-ppe-inspect',{
+const kytSrvCtrl = typeof AbortController !== 'undefined'?new AbortController():null;
+const kytSrvTimer = kytSrvCtrl?setTimeout(()=> kytSrvCtrl.abort(),28000):null;
+let res;
+try{
+res = await fetch('./api/kyt-ppe-inspect',{
 method:'POST',
 headers:reqHeaders,
+signal:kytSrvCtrl?kytSrvCtrl.signal:undefined,
 body:JSON.stringify({
 imageBase64:stagedFullPhotoDataUrl,
 mimeType:stagedPhotoMimeType,
@@ -1820,6 +1825,9 @@ jobRef,
 checkedSteps:Array.from(checkedStepSet)
 })
 });
+}finally{
+if(kytSrvTimer)clearTimeout(kytSrvTimer);
+}
 const payload = await res.json().catch(()=>({}));
 if(res.ok && payload?.status !== 'error'){
 rawInspectionPayload = payload.result || payload;
@@ -1828,15 +1836,18 @@ shouldFallbackToClientVoiceKey = true;
 }else{
 serverErrorMsg =
 payload?.message ||
+payload?.error ||
 (res.status === 404
-?'ยังไม่ได้ตั้งค่าคีย์ AI ประจำกลุ่ม (ใช้คีย์เดียวกับผู้ช่วยเสียงสด pea-live-voice.js / ปฏิทินแผนงาน PM ได้ทันที)'
+?'ยังไม่ได้ตั้งค่าคีย์ AI ประจำกลุ่ม (ใช้คีย์เดียวกับผู้ช่วยเสียงสด / ปฏิทินแผนงาน PM ได้ทันที)'
 :`ไม่สามารถวิเคราะห์รูปภาพได้ (HTTP ${res.status})`);
 }
 }catch(netErr){
 if(sharedVoiceKey){
 shouldFallbackToClientVoiceKey = true;
 }else{
-serverErrorMsg = netErr?.message || 'ไม่สามารถเชื่อมต่อระบบ AI ตรวจ PPE ได้';
+serverErrorMsg = netErr?.name === 'AbortError'
+?'การวิเคราะห์รูปภาพใช้เวลานานเกินกำหนด กรุณาตรวจสอบสัญญาณอินเทอร์เน็ตแล้วลองใหม่'
+:(netErr?.message || 'ไม่สามารถเชื่อมต่อระบบ AI ตรวจ PPE ได้');
 }
 }
 if(!rawInspectionPayload && shouldFallbackToClientVoiceKey && sharedVoiceKey){
@@ -1845,7 +1856,7 @@ rawInspectionPayload = await runStaticHostFallbackWithVoiceKey(sharedVoiceKey);
 if(!rawInspectionPayload){
 throw new Error(
 serverErrorMsg ||
-'ยังไม่ได้ตั้งค่าคีย์ AI ประจำกลุ่ม (สามารถใช้คีย์เดียวกับผู้ช่วยเสียงสด pea-live-voice.js / ปฏิทินแผนงาน PM ได้ทันที)'
+'ยังไม่ได้ตั้งค่าคีย์ AI ประจำกลุ่ม (สามารถใช้คีย์เดียวกับผู้ช่วยเสียงสด / ปฏิทินแผนงาน PM ได้ทันที)'
 );
 }
 currentAiInspection = normalizeAiPpeInspectionResult(rawInspectionPayload);

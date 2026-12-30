@@ -2046,6 +2046,13 @@ if(pair)return saveCacheAndReturn(pair);
 }
 const activeGroup = getCurrentBranchGroupSafe();
 const reqGroup = activeGroup === '__ADMIN_ALL__'?'กฟส.บึง':activeGroup;
+const hostNow = String(window.location?.hostname || '');
+const hasCustomRadarProxy =
+window.location?.protocol !== 'file:' &&
+hostNow !== 'localhost' &&
+hostNow !== '127.0.0.1' &&
+!/(?:\.github\.io|\.run\.app)$/i.test(hostNow);
+if(hasCustomRadarProxy){
 try{
 const pRes = await safetyFetchWithTimeout('./api/public-radar',{
 method:'POST',
@@ -2067,6 +2074,7 @@ expandedPlaceQuery = extractPlaceNameFromMapsUrlPure(pJson.resolvedUrl || pJson.
 }
 }
 }catch(e){}
+}
 try{
 const gasUrl = typeof resolveSafetyCloudApiUrl === 'function'?resolveSafetyCloudApiUrl(reqGroup):'';
 if(gasUrl){
