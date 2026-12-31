@@ -2,10 +2,10 @@
 'use strict';
 const pathLower = String(window.location?.pathname || '').toLowerCase();
 if(/(?:outage-map|meter-form|tx-load-form)\.html$/i.test(pathLower))return;
-const ASSET_VER = 'v=359';
+const ASSET_VER = 'v=360';
 const PM_CALENDAR_SCRIPT_URL = `pm-calendar.js?${ASSET_VER}`;
 const GROUP_CALL_SCRIPT_URL = `pea-group-call.js?${ASSET_VER}`;
-const APPS_SCRIPT_STUDIO_URL = 'apps-script-sync.js?v=359';
+const APPS_SCRIPT_STUDIO_URL = 'apps-script-sync.js?v=360';
 const DUTY_ROSTER_SCRIPT_URL = `duty-roster.js?${ASSET_VER}`;
 const NODE_BALANCER_SCRIPT_URL = `node-balancer.js?${ASSET_VER}`;
 const SCADA_PHASE_FILTER_URL = `scada-phase-filter.js?${ASSET_VER}`;
@@ -16,12 +16,12 @@ const SCADA_TIE_ADVISOR_URL = `scada-tie-advisor.js?${ASSET_VER}`;
 const SCADA_SAFETY_GUARD_URL = `scada-safety-guard.js?${ASSET_VER}`;
 const SCADA_KYT_GUARD_URL = `scada-kyt-guard.js?${ASSET_VER}`;
 const SCADA_OPS_SUITE_URL = `scada-ops-suite.js?${ASSET_VER}`;
-const INCIDENT_REPORT_SCRIPT_URL = 'incident-report.js?v=359';
-const DAMAGE_CONSENT_SCRIPT_URL = 'damage-consent.js?v=359';
-const WORK_TRACKING_SCRIPT_URL = 'work-tracking.js?v=359';
-const OUTAGE_RADIO_SCRIPT_URL = 'outage-radio-form.js?v=359';
-const FIELD_SUITE_SCRIPT_URL = 'pea-field-suite.js?v=359';
-const CARTOON_SCENE_SCRIPT_URL = 'pea-ai-cartoon-scene.js?v=359';
+const INCIDENT_REPORT_SCRIPT_URL = 'incident-report.js?v=360';
+const DAMAGE_CONSENT_SCRIPT_URL = 'damage-consent.js?v=360';
+const WORK_TRACKING_SCRIPT_URL = 'work-tracking.js?v=360';
+const OUTAGE_RADIO_SCRIPT_URL = 'outage-radio-form.js?v=360';
+const FIELD_SUITE_SCRIPT_URL = 'pea-field-suite.js?v=360';
+const CARTOON_SCENE_SCRIPT_URL = 'pea-ai-cartoon-scene.js?v=360';
 const PENDING_OPEN_PM_SESSION_KEY = 'elec_pm_pending_open_after_login_v1';
 const AUTO_ONLINE_GC_SESSION_KEY = 'pea_group_call_auto_online_v1';
 const LEGACY_AUTO_ONLINE_GC_SESSION_KEY = 'elec_pea_gc_auto_online_v1';
@@ -1912,7 +1912,7 @@ phBar.innerHTML =
 `<button type="button" id="mainTabBtnPh-jobs" onclick="switchTechMainTab('jobs')" class="${activeTechMainTabName === 'jobs'?techTabActiveCls:techTabIdleCls}"><span>📋 รายการใบงานซ่อม</span></button>` +
 `<button type="button" id="mainTabBtnPh-map" onclick="switchTechMainTab('map')" class="${activeTechMainTabName === 'map'?techTabActiveCls:techTabIdleCls}"><span>⚡ แผนที่ อุปกรณ์ ไฟฟ้า</span><span class="bg-teal-700 text-white text-[10px] px-2 py-0.5 rounded-full font-extrabold shadow-sm shrink-0">${estPinCount}</span></button>` +
 `<button type="button" id="mainTabBtnPh-consent" onclick="switchTechMainTab('consent')" title="หนังสือยินยอมชดใช้ค่าเสียหาย" class="${activeTechMainTabName === 'consent'?techTabActiveCls:techTabIdleCls}"><span>📝 หนังสือยินยอมชดใช้</span></button>` +
-`<button type="button" id="mainTabBtnPh-worktracking" onclick="openWorkTrackingWorkspace()" title="ระบบติดตามงานไฟฟ้า (ภายในกลุ่ม กฟส.)" class="py-2.5 px-1.5 sm:px-3 rounded-xl text-[11px] sm:text-xs leading-snug text-center font-extrabold transition-all flex items-center justify-center gap-1 sm:gap-1.5 bg-gradient-to-r from-indigo-950 via-indigo-900 to-purple-950 text-amber-200 border-2 border-amber-400 shadow-sm hover:brightness-110"><span>⚡ ระบบติดตามงานไฟฟ้า</span><span id="wtTechTabPhCountBadge" class="${estWtCnt > 0?'':'hidden '}bg-amber-400 text-slate-950 text-[10px] px-1.5 py-0.5 rounded-full font-extrabold shadow-sm shrink-0">${estWtCnt}</span></button>`;
+`<button type="button" id="mainTabBtnPh-worktracking" onclick="openWorkTrackingWorkspace()" title="ระบบติดตามงานไฟฟ้า (ภายในกลุ่ม กฟส.)" class="py-2.5 px-1.5 sm:px-3 rounded-xl text-[11px] sm:text-xs leading-snug text-center font-extrabold transition-all flex items-center justify-center gap-1 sm:gap-1.5 bg-gradient-to-r from-indigo-950 via-indigo-900 to-purple-800 text-amber-200 border-2 border-amber-400 shadow-sm hover:brightness-110"><span>⚡ ระบบติดตามงานไฟฟ้า</span><span id="wtTechTabPhCountBadge" class="${estWtCnt > 0?'':'hidden '}bg-amber-400 text-slate-950 text-[10px] px-1.5 py-0.5 rounded-full font-extrabold shadow-sm shrink-0">${estWtCnt}</span></button>`;
 techApp.insertBefore(phBar,headerEl.nextSibling);
 }
 }
@@ -1953,7 +1953,7 @@ const wtBtn = document.createElement('button');
 wtBtn.type = 'button';
 wtBtn.id = 'mainTabBtn-worktracking';
 wtBtn.title = 'ระบบติดตามงานไฟฟ้า (ภายในกลุ่ม กฟส.)';
-wtBtn.className = 'py-2.5 px-1.5 sm:px-3 rounded-xl text-[11px] sm:text-xs leading-snug text-center font-extrabold transition-all flex items-center justify-center gap-1 sm:gap-1.5 bg-gradient-to-r from-indigo-950 via-indigo-900 to-purple-950 text-amber-200 border-2 border-amber-400 shadow-sm hover:brightness-110';
+wtBtn.className = 'py-2.5 px-1.5 sm:px-3 rounded-xl text-[11px] sm:text-xs leading-snug text-center font-extrabold transition-all flex items-center justify-center gap-1 sm:gap-1.5 bg-gradient-to-r from-indigo-950 via-indigo-900 to-purple-800 text-amber-200 border-2 border-amber-400 shadow-sm hover:brightness-110';
 wtBtn.innerHTML = `<span>⚡ ระบบติดตามงานไฟฟ้า</span><span id="wtTechTabCountBadge" class="${estWtReal > 0?'':'hidden '}bg-amber-400 text-slate-950 text-[10px] px-1.5 py-0.5 rounded-full font-extrabold shadow-sm shrink-0">${estWtReal}</span>`;
 wtBtn.onclick =()=> window.openWorkTrackingWorkspace();
 realSwitcher.appendChild(wtBtn);

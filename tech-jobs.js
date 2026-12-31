@@ -1117,7 +1117,7 @@ const btn = document.getElementById('gpsBatterySaverBtn');
 if(!btn)return;
 if(!isGpsTrackingEnabled){
 btn.textContent = '🔋 ประหยัดแบต GPS';
-btn.className = 'bg-slate-800/40 text-slate-300 px-2.5 py-1.5 rounded-xl text-xs font-bold transition shadow-sm opacity-65';
+btn.className = 'bg-slate-800/50 text-slate-300 px-2.5 py-1.5 rounded-xl text-xs font-bold transition shadow-sm opacity-65';
 return;
 }
 btn.textContent = isGpsBatterySaverOn?'🔋 ประหยัดแบต: เปิด':'⚡ GPS แม่นสูง';

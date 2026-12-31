@@ -5907,8 +5907,14 @@
       await restoreDraftIfPresent();
     }
 
-    const candidateIds = mountIdOpt
-      ? [mountIdOpt]
+    const normalizedMountId =
+      mountIdOpt === 'tech'
+        ? 'peaDamageConsentTechMount'
+        : mountIdOpt === 'main'
+        ? 'peaDamageConsentMount'
+        : mountIdOpt;
+    const candidateIds = normalizedMountId
+      ? [normalizedMountId]
       : ['peaDamageConsentMount', 'peaDamageConsentTechMount'];
 
     let mountedAny = false;

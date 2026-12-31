@@ -1,4 +1,4 @@
-const CACHE_NAME = 'pea-smart-tools-v359';
+const CACHE_NAME = 'pea-smart-tools-v360';
 const TILE_CACHE_NAME = 'pea-map-tiles-v2';
 const FONT_CACHE_NAME = 'pea-fonts-v1';
 const MAX_TILE_CACHE_ENTRIES = 3000;
@@ -83,7 +83,9 @@ const ON_DEMAND_HEAVY_ASSETS =[
 'https://cdn.jsdelivr.net/npm/chart.js@4.4.8/dist/chart.umd.min.js',
 'https://unpkg.com/chart.js@4.4.8/dist/chart.umd.min.js',
 'https://cdnjs.cloudflare.com/ajax/libs/html2pdf.js/0.10.1/html2pdf.bundle.min.js',
-'https://cdn.jsdelivr.net/npm/html2pdf.js@0.10.1/dist/html2pdf.bundle.min.js'
+'https://cdn.jsdelivr.net/npm/html2pdf.js@0.10.1/dist/html2pdf.bundle.min.js',
+'https://cdnjs.cloudflare.com/ajax/libs/html2canvas/1.4.1/html2canvas.min.js',
+'https://cdn.jsdelivr.net/npm/html2canvas@1.4.1/dist/html2canvas.min.js'
 ];
 const APP_SHELL_ASSETS =[
 ...CORE_SHELL_ASSETS,

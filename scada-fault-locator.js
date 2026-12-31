@@ -3505,7 +3505,7 @@ document.getElementById('labeledInteractiveMap')?.classList.remove('pea-calib-pi
 const btn = document.getElementById('btnScadaCalibPickWire');
 if(btn){
 btn.textContent = '🎯 จิ้มบนสาย';
-btn.className = 'shrink-0 bg-cyan-700 hover:bg-cyan-600 text-white border border-cyan-400/50 py-1.5 px-2.5 rounded-lg text-[10.5px] font-extrabold whitespace-nowrap transition';
+btn.className = 'shrink-0 bg-cyan-600 hover:bg-cyan-500 text-white border border-cyan-400/50 py-1.5 px-2.5 rounded-lg text-[10.5px] font-extrabold whitespace-nowrap transition';
 }
 const inp = document.getElementById('scadaCalibRefPinInput');
 if(inp){
@@ -4269,7 +4269,7 @@ pnl.innerHTML =
 `<div class="fault-calib-write-only grid grid-cols-1 sm:grid-cols-12 gap-1.5 items-center">` +
 `<div class="sm:col-span-6 flex items-center gap-1 min-w-0">` +
 `<input type="text" id="scadaCalibRefPinInput" readonly onclick="startFaultCalibWirePickMode()" aria-label="รหัสหมุดจุดเกิดเหตุจริงบนสายไฟ (คลิกเพื่อจิ้มเลือกบนสายในผัง SCADA)" placeholder="👆 คลิกเลือกจุดเกิดเหตุจริงบนสายไฟในผัง..." class="flex-1 min-w-0 px-2.5 py-1.5 rounded-lg bg-slate-800 hover:bg-slate-700/90 text-cyan-200 placeholder:text-slate-400 border border-slate-600 text-[11px] font-mono font-bold tabular-nums cursor-pointer truncate focus:outline-none focus:border-emerald-400">` +
-`<button type="button" id="btnScadaCalibPickWire" onclick="startFaultCalibWirePickMode()" aria-label="คลิกเลือกจุดเกิดเหตุจริงบนสายไฟในผัง SCADA" class="shrink-0 bg-cyan-700 hover:bg-cyan-600 text-white border border-cyan-400/50 py-1.5 px-2.5 rounded-lg text-[10.5px] font-extrabold whitespace-nowrap transition">🎯 จิ้มบนสาย</button>` +
+`<button type="button" id="btnScadaCalibPickWire" onclick="startFaultCalibWirePickMode()" aria-label="คลิกเลือกจุดเกิดเหตุจริงบนสายไฟในผัง SCADA" class="shrink-0 bg-cyan-600 hover:bg-cyan-500 text-white border border-cyan-400/50 py-1.5 px-2.5 rounded-lg text-[10.5px] font-extrabold whitespace-nowrap transition">🎯 จิ้มบนสาย</button>` +
 `</div>` +
 `<input type="number" step="10" min="50" inputmode="numeric" id="scadaCalibRealAmpInput" aria-label="กระแสฟอลต์ที่อ่านได้จริง (แอมป์)" placeholder="กระแสที่อ่านได้จริง (A)" class="sm:col-span-3 px-2.5 py-1.5 rounded-lg bg-slate-800 text-amber-300 border border-amber-400/50 text-[11px] font-extrabold tabular-nums">` +
 `<div class="sm:col-span-3 flex gap-1"><button type="button" onclick="saveFaultFeederCalibration()" class="flex-1 bg-emerald-600 hover:bg-emerald-500 text-white py-1.5 px-2 rounded-lg text-[10.5px] font-extrabold whitespace-nowrap">✅ บันทึกสเกล</button><button type="button" onclick="clearFaultFeederCalibration()" class="bg-slate-700 hover:bg-rose-700 text-slate-200 py-1.5 px-2.5 rounded-lg text-[10.5px] font-bold whitespace-nowrap">ล้าง</button></div>` +

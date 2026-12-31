@@ -3758,7 +3758,7 @@ if(acc.isTechPage){
 closePeaVoiceSubToolModal();
 window.switchTechMainTab?.('consent');
 await window.ensureDamageConsentLoaded?.(true);
-await window.PeaDamageConsent?.onTabActivated?.('tech');
+await window.PeaDamageConsent?.onTabActivated?.('peaDamageConsentTechMount');
 runGuidedAutoScrollSequence(window,[
 {topZero:true,delayMs:100},
 {selector:'#techDamageConsentViewWrapper [data-dc-field="citizenId"], #techDamageConsentViewWrapper',delayMs:1400,block:'center'},
@@ -11126,7 +11126,7 @@ if(window.PeaAiCartoonScene)syncPeaVoiceCartoonOverlayUI();
 }else if(!isDockMinimized && !shouldSuppressNestedVoiceDockInCurrentFrame() && typeof document !== 'undefined' && typeof document.createElement === 'function' && (document.head || document.documentElement)){
 syncPeaVoiceCartoonOverlayUI._loadingScene = true;
 const sc = document.createElement('script');
-sc.src = 'pea-ai-cartoon-scene.js?v=359';
+sc.src = 'pea-ai-cartoon-scene.js?v=360';
 sc.async = true;
 sc.onload =()=>{
 syncPeaVoiceCartoonOverlayUI._loadingScene = false;
@@ -11287,7 +11287,7 @@ if(inp)inp.value = '';
 return sendPeaVoiceQuickTopic(txt,!acc.isTxLoadPage);
 }
 
-const OFFLINE_ASSIST_SCRIPT_URL = 'pea-offline-voice-assist.js?v=359';
+const OFFLINE_ASSIST_SCRIPT_URL = 'pea-offline-voice-assist.js?v=360';
 let offlineAssistLoadPromise = null;
 let lowDataWsFailCount = 0;
 let lowDataAutoFallbackActive = false;
