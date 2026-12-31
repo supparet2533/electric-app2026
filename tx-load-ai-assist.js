@@ -114,7 +114,7 @@
     if (dmy) {
       const dd = String(Math.min(31, Math.max(1, parseInt(dmy[1], 10) || 1))).padStart(2, '0');
       const mm = String(Math.min(12, Math.max(1, parseInt(dmy[2], 10) || 1))).padStart(2, '0');
-      let yr = parseInt(dmy[3], 10) || 2569;
+      let yr = parseInt(dmy[3], 10) || (new Date().getFullYear() + 543);
       if (yr < 100) yr += yr >= 45 ? 2500 : 2543;
       else if (yr > 1900 && yr < 2400) yr += 543;
       return dd + '/' + mm + '/' + yr;

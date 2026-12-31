@@ -163,7 +163,7 @@ if(th){
 let d = parseInt(th[1],10)|| 1;
 let m = parseInt(th[2],10)|| 1;
 if(m > 12 && d <= 12){const tmp = d;d = m;m = tmp;}
-let yr = parseInt(th[3],10)|| 2569;
+let yr = parseInt(th[3],10)||(new Date().getFullYear()+ 543);
 if(yr < 100)yr +=(yr >= 45?1957:2000);
 else if(yr > 2400)yr -= 543;
 let hr = parseInt(th[4]|| '0',10);
@@ -1165,7 +1165,9 @@ if(typeof loadOutageHistory === 'function')loadOutageHistory();
 if(typeof loadFaultHistory === 'function')loadFaultHistory();
 if(typeof autoFillJobNo === 'function')autoFillJobNo(true);
 if(typeof pullFieldReportsFromCloud === 'function')pullFieldReportsFromCloud(true);
-showToast(`🔓 ยินดีต้อนรับคุณ ${formatTechDisplayName(data.user.username)}`);
+showToast(data.cachedFallback
+?`⚠️ เข้าใช้งานโหมดแคชสำรอง (${formatTechDisplayName(data.user.username)}) — เซิร์ฟเวอร์หลักยังเชื่อมต่อไม่ได้`
+:`🔓 ยินดีต้อนรับคุณ ${formatTechDisplayName(data.user.username)}`);
 }else{
 const errMsg = data?.message || '❌ รหัสพนักงาน หรือ รหัสผ่านไม่ถูกต้อง กรุณาลองอีกครั้ง';
 showCustomAlert(errMsg,'⚡ ระบบจัดการงานไฟฟ้า');
@@ -1194,6 +1196,7 @@ const activeLogoutEndpoint = logoutGrp
 .forEach(k => localStorage.removeItem(k));
 Core.clearClientSessionSeal?.();
 Core.closePeaLoginApiConfigModal?.();
+Core.closePeaLoginEndpointRecoveryModal?.();
 Core.closePeaChangePasswordModal?.();
 Core.refreshLoginApiBadgeIndicators?.();
 cachedCloudJobs =[];

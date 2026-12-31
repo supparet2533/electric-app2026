@@ -222,7 +222,7 @@ if(!s || s === '-')return 0;
 if(/^\d{11,15}$/.test(s))return Number(s);
 const th = s.match(/^(\d{1,2})[\/\-](\d{1,2})[\/\-](\d{4})(?:\s+(\d{1,2})[:.](\d{1,2})(?:[:.](\d{1,2}))?(?:\.(\d+))?)?/);
 if(th){
-let yr = parseInt(th[3],10)|| 2569;
+let yr = parseInt(th[3],10)||(new Date().getFullYear()+ 543);
 if(yr > 2400)yr -= 543;
 const msSub = th[7]?parseInt((th[7]+ '00').substring(0,3),10):0;
 const ms = Date.UTC(
@@ -919,7 +919,9 @@ await syncJobsFromCloud(false);
 initTechGpsTracker();
 renderJobCards(true);
 setTimeout(upgradeRepairJobsShortLinks,800);
-showToast(`🔓 ยินดีต้อนรับคุณ ${formatTechDisplayName(data.user.username)}`);
+showToast(data.cachedFallback
+?`⚠️ เข้าใช้งานโหมดแคชสำรอง (${formatTechDisplayName(data.user.username)}) — เซิร์ฟเวอร์หลักยังเชื่อมต่อไม่ได้`
+:`🔓 ยินดีต้อนรับคุณ ${formatTechDisplayName(data.user.username)}`);
 }else{
 showToast(data?.message || '❌ รหัสพนักงานหรือรหัสผ่านไม่ถูกต้อง');
 }
@@ -951,6 +953,7 @@ if(techGpsIntervalId){clearInterval(techGpsIntervalId);techGpsIntervalId = null;
 ['elec_app_logged_in','elec_app_current_user','elec_app_current_group','elec_app_current_role','elec_app_session_token','elec_app_last_active'].forEach(k => localStorage.removeItem(k));
 Core.clearClientSessionSeal?.();
 Core.closePeaLoginApiConfigModal?.();
+Core.closePeaLoginEndpointRecoveryModal?.();
 Core.closePeaChangePasswordModal?.();
 Core.refreshLoginApiBadgeIndicators?.();
 invalidateParentSharedCloudJobsSnapshot();

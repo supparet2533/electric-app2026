@@ -5143,7 +5143,7 @@ function normalizeVoiceDateIso(rawDate,baseTodayIso = ''){
 const raw = String(rawDate || '').trim();
 if(!raw)return '';
 const baseIso = /^\d{4}-\d{2}-\d{2}$/.test(baseTodayIso)?baseTodayIso:formatLocalTodayIsoVoice();
-const baseYear = Number(baseIso.slice(0,4))|| 2026;
+const baseYear = Number(baseIso.slice(0,4))|| new Date().getFullYear();
 const baseMonth = Number(baseIso.slice(5,7))|| 1;
 const lower = raw.toLowerCase().replace(/\s+/g,' ').trim();
 if(/^(?:today|วันนี้|วันปัจจุบัน)$/i.test(lower))return baseIso;
@@ -5206,7 +5206,7 @@ const start = shiftVoiceIsoDateByDays(baseIso,7);
 const end = shiftVoiceIsoDateByDays(baseIso,13);
 return{mode:'week',startDate:start,endDate:end,labelTh:`สัปดาห์หน้า (${start} ถึง ${end})`};
 }
-const baseYear = Number(baseIso.slice(0,4))|| 2026;
+const baseYear = Number(baseIso.slice(0,4))|| new Date().getFullYear();
 const baseMonth = Number(baseIso.slice(5,7))|| 1;
 if(/(?:เดือนนี้|ทั้งเดือนนี้|ประจำเดือนนี้)/.test(lower)){
 const lastDay = new Date(Date.UTC(baseYear,baseMonth,0)).getUTCDate();
@@ -11126,7 +11126,7 @@ if(window.PeaAiCartoonScene)syncPeaVoiceCartoonOverlayUI();
 }else if(!isDockMinimized && !shouldSuppressNestedVoiceDockInCurrentFrame() && typeof document !== 'undefined' && typeof document.createElement === 'function' && (document.head || document.documentElement)){
 syncPeaVoiceCartoonOverlayUI._loadingScene = true;
 const sc = document.createElement('script');
-sc.src = 'pea-ai-cartoon-scene.js?v=360';
+sc.src = 'pea-ai-cartoon-scene.js?v=361';
 sc.async = true;
 sc.onload =()=>{
 syncPeaVoiceCartoonOverlayUI._loadingScene = false;
@@ -11287,7 +11287,7 @@ if(inp)inp.value = '';
 return sendPeaVoiceQuickTopic(txt,!acc.isTxLoadPage);
 }
 
-const OFFLINE_ASSIST_SCRIPT_URL = 'pea-offline-voice-assist.js?v=360';
+const OFFLINE_ASSIST_SCRIPT_URL = 'pea-offline-voice-assist.js?v=361';
 let offlineAssistLoadPromise = null;
 let lowDataWsFailCount = 0;
 let lowDataAutoFallbackActive = false;

@@ -901,6 +901,10 @@ try{
 if(typeof sessionStorage !== 'undefined'){
 sessionStorage.setItem(DEAD_MASTER_URL_SESSION_KEY,JSON.stringify({url:clean,ts:Date.now()}));
 }
+if(normalizeGasExecUrl(rawStorageGet(CONFIRMED_LIVE_MASTER_URL_KEY))=== clean){
+nativeRemoveItem.call(localStorage,CONFIRMED_LIVE_MASTER_URL_KEY);
+if(typeof refreshLoginApiBadgeIndicators === 'function')refreshLoginApiBadgeIndicators();
+}
 }catch(_e){}
 }
 function clearMasterTemporarilyDead(urlStr){
@@ -1236,6 +1240,16 @@ const effRole = explicitRoleOpt !== undefined
 :(isLogged?(rawStorageGet('elec_app_current_role')|| 'user').trim():'guest');
 const curUser = isLogged?(rawStorageGet('elec_app_current_user')|| '').trim():'';
 const localToken = isLogged?(rawStorageGet('elec_app_session_token')|| '').trim():'';
+let prevCachedArr =[];
+try{
+const parsedPrev = JSON.parse(rawStorageGet('elec_user_accounts')|| '[]');
+if(Array.isArray(parsedPrev))prevCachedArr = parsedPrev;
+}catch(_e){}
+const findPrevEarnedHash =(uNorm)=>{
+const hit = prevCachedArr.find(p => p && isUsernameMatchingAccount(uNorm,p.username));
+const prevPwd = String(hit?.password || '').trim();
+return /^sha256[:$][0-9a-f]{64}$/i.test(prevPwd)?prevPwd:'';
+};
 return accountsArr.map(rawAcc =>{
 const rawRoleStr = String(rawAcc?.role || 'user');
 const hadPackedRole = rawRoleStr.includes('::');
@@ -1244,7 +1258,8 @@ const baseRole = rawParts[0]|| 'user';
 const origSessionToken = rawAcc?.sessionToken !== undefined?String(rawAcc.sessionToken):(rawParts[1]|| '');
 const dispName = rawAcc?.displayName !== undefined?String(rawAcc.displayName).trim():(rawParts[2]|| '').trim();
 const normUser = normalizeUsernameFormat(rawAcc?.username || '');
-const rawPwd = String(rawAcc?.password || '').trim();
+const prevEarnedHash = findPrevEarnedHash(normUser);
+const rawPwd = String(rawAcc?.password || '').trim()|| prevEarnedHash;
 const isMe = Boolean(curUser && isUsernameMatchingAccount(curUser,normUser));
 if(effRole === 'admin'){
 const keepToken = isMe?(localToken || origSessionToken):origSessionToken;
@@ -1261,8 +1276,11 @@ let safeOwnPwd = '';
 if(isMe){
 if(ownPwdHashOpt)safeOwnPwd = /^sha256[:$]/i.test(ownPwdHashOpt)?ownPwdHashOpt:`sha256:${ownPwdHashOpt}`;
 else if(rawPwd)safeOwnPwd = hashAccountPasswordIfPlainSync(rawPwd);
+else if(prevEarnedHash)safeOwnPwd = prevEarnedHash;
 }else if(!isLogged && rawPwd){
 safeOwnPwd = hashAccountPasswordIfPlainSync(rawPwd);
+}else if(prevEarnedHash){
+safeOwnPwd = prevEarnedHash;
 }
 const safeToken = isMe?localToken:'';
 return{
@@ -1736,7 +1754,7 @@ if(th){
 let d = parseInt(th[1],10)|| 1;
 let m = parseInt(th[2],10)|| 1;
 if(m > 12 && d <= 12){const tmp = d;d = m;m = tmp;}
-let yr = parseInt(th[3],10)|| 2569;
+let yr = parseInt(th[3],10)||(new Date().getFullYear()+ 543);
 if(yr < 100)yr +=(yr >= 45?1957:2000);
 else if(yr > 2400)yr -= 543;
 let hr = parseInt(th[4]|| '0',10);
@@ -5241,6 +5259,7 @@ if(!winningCandidate && fallbackWorkerDeniedData && fallbackWorkerDeniedCand && 
 data = fallbackWorkerDeniedData;
 winningCandidate = fallbackWorkerDeniedCand;
 }
+let usedCachedFallback = false;
 if(!data || !winningCandidate){
 if(lastServerErrorData && navigator.onLine !== false){
 return{
@@ -5254,7 +5273,8 @@ message:lastServerErrorData.message || '⚠️ เซิร์ฟเวอร์
 };
 }
 const isOfflineNow = navigator.onLine === false;
-const localFallback = isOfflineNow?await matchAccountLocally(normU,pwd,getParsedUserAccounts()):null;
+const canUseCachedAuthFallback = isOfflineNow || wasNodeAuthRequired || wasEndpointUnreachable || wasServerBusy;
+const localFallback = canUseCachedAuthFallback?await matchAccountLocally(normU,pwd,getParsedUserAccounts()):null;
 if(!localFallback){
 let failMsg = '⚠️ ไม่สามารถเชื่อมต่อเซิร์ฟเวอร์ตรวจสอบรหัสผ่านได้ กรุณาตรวจสอบอินเทอร์เน็ตแล้วลองใหม่อีกครั้ง';
 if(isOfflineNow){
@@ -5273,6 +5293,7 @@ message:failMsg
 };
 }
 data ={authenticated:true,user:localFallback};
+usedCachedFallback = true;
 }
 if(winningCandidate && winningCandidate.isMasterCandidate){
 rememberWorkingMasterCloudApiUrl(winningCandidate.url);
@@ -5327,12 +5348,44 @@ sealCurrentClientSession(canonUser,role,finalToken);
 if(rawIncomingUsers && rawIncomingUsers.length > 0){
 cachedAccountsStr = '';
 const sanitizedForLocal = sanitizeUserAccountsForStorage(rawIncomingUsers,role,ownPwdHash).map(acc =>{
-if(role === 'admin' && ownPwdHash && isUsernameMatchingAccount(canonUser,acc.username)&& !acc.password){
+if(ownPwdHash && isUsernameMatchingAccount(canonUser,acc.username)&& !acc.password){
 return{...acc,password:`sha256:${ownPwdHash}`};
 }
 return acc;
 });
 rawStorageSet('elec_user_accounts',JSON.stringify(sanitizedForLocal));
+}else if(ownPwdHash){
+cachedAccountsStr = '';
+let existingAccs =[];
+try{
+const parsed = JSON.parse(rawStorageGet('elec_user_accounts')|| '[]');
+if(Array.isArray(parsed))existingAccs = parsed;
+}catch(_e){}
+let updatedSelf = false;
+const dispNameSelf = String(authedUser.displayName || '').trim();
+const nextAccs = existingAccs.map(acc =>{
+if(!acc || !isUsernameMatchingAccount(canonUser,acc.username))return acc;
+updatedSelf = true;
+const hadPacked = String(acc.role || '').includes('::');
+return{
+...acc,
+username:canonUser,
+password:`sha256:${ownPwdHash}`,
+role:hadPacked?`${role}::${finalToken}::${dispNameSelf}`:role,
+sessionToken:finalToken,
+displayName:dispNameSelf || String(acc.displayName || '').trim()
+};
+});
+if(!updatedSelf){
+nextAccs.push({
+username:canonUser,
+password:`sha256:${ownPwdHash}`,
+role:dispNameSelf?`${role}::${finalToken}::${dispNameSelf}`:role,
+sessionToken:finalToken,
+displayName:dispNameSelf
+});
+}
+rawStorageSet('elec_user_accounts',JSON.stringify(nextAccs));
 }
 if(role !== 'admin'){
 isApplyingRemotePacket = true;
@@ -5367,6 +5420,7 @@ connectMqttLiveBus(true);
 return{
 status:'ok',
 authenticated:true,
+cachedFallback:usedCachedFallback,
 usedApiUrl:winningCandidate?winningCandidate.url:'',
 targetApiUrl:getActiveCloudApiUrl(false),
 groupNodes:data?.groupNodes,
@@ -5900,8 +5954,8 @@ headers:{'Content-Type':'text/plain;charset=utf-8'},
 body:JSON.stringify({action:'verifyLogin',username:'__ping_check__',rawUsername:'__ping_check__',password:'',checkOnly:true})
 },12000,nativeFetch.bind(window));
 const txt =(await res.text()).trim();
-if(res.status === 401 || res.status === 403 ||(txt.startsWith('<')&& /Access Denied|ต้องมีสิทธิ์เข้าถึง|Sign in/i.test(txt))){
-setStatus('🔐 ลิงก์นี้ยังไม่ได้เปิดสิทธิ์ Web App เป็น "ทุกคน (Anyone)" ในหน้า Deploy > Manage deployments ของ Google Apps Script','err');
+if(res.status === 401 || res.status === 403 ||(txt.startsWith('<')&& /Access Denied|存取遭拒|การเข้าถึงถูกปฏิเสธ|ต้องมีสิทธิ์เข้าถึง|Authorization is required|权限|Sign in|Google Accounts/i.test(txt))){
+setStatus('🔐 ลิงก์นี้ติดสิทธิ์ HTTP 403 (ต้องมีสิทธิ์เข้าถึง) — ให้เปิด Google Apps Script > Deploy (ทำให้ใช้งานได้) > Manage deployments > แก้ไข Web app > ตั้งค่า "ผู้ที่มีสิทธิ์เข้าถึง (Who has access)" เป็น "ทุกคน (Anyone)" (ห้ามเลือก "เฉพาะฉัน" หรือ "ทุกคนที่มีบัญชี Google")','err');
 return;
 }
 if(!txt.startsWith('<')){
@@ -5911,7 +5965,7 @@ return;
 }
 setStatus('⚠️ ลิงก์ตอบกลับเป็นหน้า HTML (ตรวจสอบว่าเป็นลิงก์ Web App /exec ที่ Deploy ล่าสุดแล้ว)','warn');
 }catch(_err){
-setStatus('❌ เชื่อมต่อลิงก์นี้ไม่ได้ (อาจติดสิทธิ์ 403 "เฉพาะฉัน" หรือลิงก์ไม่ถูกต้อง — ตรวจสอบใน Apps Script > Deploy > Who has access: Anyone)','err');
+setStatus('❌ เชื่อมต่อลิงก์นี้ไม่ได้ (อาจติดสิทธิ์ 403 "เฉพาะฉัน / ทุกคนที่มีบัญชี Google" หรือลิงก์ไม่ถูกต้อง — ตรวจสอบใน Apps Script > Deploy > Who has access: Anyone)','err');
 }
 };
 modal.querySelector('#peaLoginApiSaveBtn').onclick =()=>{
@@ -5934,6 +5988,7 @@ refreshLoginApiBadgeIndicators();
 setStatus('🔄 ล้างลิงก์กำหนดเองแล้ว (ใช้ลิงก์จากระบบ/โหนดสำรองอัตโนมัติ)','warn');
 };
 }
+refreshLoginApiBadgeIndicators();
 const curCustom = normalizeGasExecUrl(rawStorageGet('elec_cloud_user_api_url')|| rawStorageGet('elec_master_cloud_api_url'));
 const activeNow = getMasterCloudApiUrl();
 const inputEl = modal.querySelector('#peaLoginApiUrlInput');
@@ -5952,6 +6007,201 @@ statusEl.classList.add('hidden');
 statusEl.textContent = '';
 modal.classList.remove('hidden');
 setTimeout(()=>{try{inputEl.focus();inputEl.select();}catch(_e){}},40);
+return true;
+}
+const RECOVERY_MASTER_KEY_SHA256 = 'd05b098dbfec253de3c3380d40b50f73c15af043e8dde35fc002a7081936f575';
+function closePeaLoginEndpointRecoveryModal(){
+const modal = typeof document !== 'undefined'?document.getElementById('peaLoginEndpointRecoveryModal'):null;
+if(!modal)return;
+modal.classList.add('hidden');
+const secInp = modal.querySelector('#peaLoginRecoverySecretInput');
+if(secInp)secInp.value = '';
+}
+async function verifyRecoveryAdminAuthorization(targetExecUrl,adminUserRaw,secretRaw){
+const secret = String(secretRaw || '').trim();
+if(!secret)return{ok:false,message:'กรุณากรอกรหัสผ่านผู้ดูแลระบบ (Admin) หรือรหัสกู้คืนระบบก่อนบันทึก'};
+const lockSt = getAuthLockoutState('api_recovery');
+if(lockSt.locked && lockSt.waitSec > 0){
+return{ok:false,message:`🛡️ ระบบล็อกการยืนยันชั่วคราว กรุณารออีก ${lockSt.waitSec} วินาที`};
+}
+if(computeSha256HexSync(secret)=== RECOVERY_MASTER_KEY_SHA256){
+clearAuthAttemptFailures('api_recovery');
+return{ok:true,via:'recovery_key'};
+}
+const adminUser = normalizeUsernameFormat(adminUserRaw || 'admin')|| 'admin';
+const cachedAdmins = getParsedUserAccounts().filter(a => String(a.role || '').split('::')[0].trim()=== 'admin');
+const localAdminHit = await matchAccountLocally(adminUser,secret,cachedAdmins);
+if(localAdminHit){
+clearAuthAttemptFailures('api_recovery');
+return{ok:true,via:'cached_admin'};
+}
+const cleanTarget = normalizeGasExecUrl(targetExecUrl || getMasterCloudApiUrl());
+if(cleanTarget){
+try{
+const res = await fetchWithTimeout(cleanTarget,{
+method:'POST',
+headers:{'Content-Type':'text/plain;charset=utf-8'},
+body:JSON.stringify({action:'verifyLogin',username:adminUser,rawUsername:String(adminUserRaw || 'admin').trim()|| 'admin',password:secret,checkOnly:true})
+},12000,nativeFetch.bind(window));
+const txt =(await res.text()).trim();
+if(txt && !txt.startsWith('<')){
+const parsed = JSON.parse(txt);
+const srvRole = String(parsed?.user?.role || '').split('::')[0].trim();
+if(parsed?.authenticated === true && srvRole === 'admin'){
+clearAuthAttemptFailures('api_recovery');
+return{ok:true,via:'remote_admin'};
+}
+}
+}catch(_e){}
+}
+const nextLock = recordAuthAttemptFailure('api_recovery',false);
+const lockSuffix = nextLock.locked && nextLock.waitSec > 0?` (ล็อกชั่วคราว ${nextLock.waitSec} วินาที)`:'';
+return{ok:false,message:'❌ รหัสยืนยันผู้ดูแลระบบไม่ถูกต้อง หรือบัญชีนี้ไม่ใช่สิทธิ์ Admin' + lockSuffix};
+}
+function openPeaLoginEndpointRecoveryModal(){
+if(typeof document === 'undefined')return false;
+if(isCurrentUserAdmin())return openPeaLoginApiConfigModal();
+let modal = document.getElementById('peaLoginEndpointRecoveryModal');
+if(!modal){
+modal = document.createElement('div');
+modal.id = 'peaLoginEndpointRecoveryModal';
+modal.setAttribute('role','dialog');
+modal.setAttribute('aria-modal','true');
+modal.setAttribute('aria-labelledby','peaLoginRecoveryTitle');
+modal.className = 'fixed inset-0 z-[1475] flex items-center justify-center bg-slate-950/70 backdrop-blur-sm p-4';
+modal.innerHTML = `
+<div class="bg-white text-slate-800 rounded-2xl shadow-2xl w-full max-w-md p-5 sm:p-6 space-y-4 border border-slate-200">
+  <div class="flex items-start justify-between gap-2">
+    <div>
+      <h3 id="peaLoginRecoveryTitle" class="text-base sm:text-lg font-bold text-slate-800">🔗 ตรวจสอบ / ตั้งค่าลิงก์เซิร์ฟเวอร์ (/exec)</h3>
+      <p class="text-[11px] text-slate-500 mt-0.5">ทดสอบสถานะการเชื่อมต่อ Google Apps Script Web App หรืออัปเดตลิงก์ /exec ใหม่โดยผู้ดูแลระบบ</p>
+    </div>
+    <button type="button" id="peaLoginRecoveryCloseBtn" aria-label="ปิดหน้าต่างตรวจสอบลิงก์เซิร์ฟเวอร์" class="text-slate-400 hover:text-slate-700 text-lg font-bold px-2 py-0.5 rounded-lg">✕</button>
+  </div>
+  <div class="space-y-2">
+    <label for="peaLoginRecoveryUrlInput" class="block text-xs font-bold text-slate-700">ลิงก์ Google Apps Script Web App (ลงท้ายด้วย /exec)</label>
+    <input type="url" id="peaLoginRecoveryUrlInput" placeholder="https://script.google.com/macros/s/.../exec" class="w-full px-3.5 py-2.5 text-xs font-mono bg-slate-50 border border-slate-300 rounded-xl focus:outline-none">
+    <div id="peaLoginRecoveryCurrentHint" class="text-[11px] text-slate-500 break-all bg-slate-50 border border-slate-200 rounded-xl px-3 py-2"></div>
+    <div id="peaLoginRecoveryStatusMsg" class="hidden text-xs font-semibold rounded-xl px-3 py-2"></div>
+  </div>
+  <div class="space-y-2 pt-1 border-t border-slate-200">
+    <label for="peaLoginRecoverySecretInput" class="block text-xs font-bold text-slate-700">ยืนยันสิทธิ์ผู้ดูแลระบบ (เฉพาะกรณีบันทึก / ล้างลิงก์)</label>
+    <div class="grid grid-cols-1 sm:grid-cols-2 gap-2">
+      <input type="text" id="peaLoginRecoveryAdminUser" placeholder="ชื่อผู้ใช้ Admin (เช่น admin)" value="admin" class="w-full px-3 py-2 text-xs bg-slate-50 border border-slate-300 rounded-xl focus:outline-none">
+      <input type="password" id="peaLoginRecoverySecretInput" placeholder="รหัสผ่าน Admin หรือรหัสกู้คืน" class="w-full px-3 py-2 text-xs bg-slate-50 border border-slate-300 rounded-xl focus:outline-none">
+    </div>
+  </div>
+  <div class="flex flex-wrap items-center justify-between gap-2 pt-2 border-t border-slate-200">
+    <button type="button" id="peaLoginRecoveryResetBtn" class="text-xs font-semibold text-rose-600 hover:text-rose-700 px-3 py-2 rounded-xl hover:bg-rose-50">ล้างค่ากำหนดเอง</button>
+    <div class="flex items-center gap-2">
+      <button type="button" id="peaLoginRecoveryTestBtn" class="text-xs font-bold text-sky-700 bg-sky-50 hover:bg-sky-100 border border-sky-200 px-3.5 py-2 rounded-xl">🔍 ทดสอบลิงก์</button>
+      <button type="button" id="peaLoginRecoverySaveBtn" class="text-xs font-bold text-white bg-[#9b4dca] hover:bg-[#833ab4] px-4 py-2 rounded-xl shadow">💾 บันทึกลิงก์</button>
+    </div>
+  </div>
+</div>`;
+document.body.appendChild(modal);
+const closeRecFn =()=> closePeaLoginEndpointRecoveryModal();
+modal.querySelector('#peaLoginRecoveryCloseBtn').onclick = closeRecFn;
+modal.addEventListener('click',(ev)=>{if(ev.target === modal)closeRecFn();});
+const setRecStatus =(msg,tone)=>{
+const box = modal.querySelector('#peaLoginRecoveryStatusMsg');
+if(!msg){box.classList.add('hidden');box.textContent = '';return;}
+box.classList.remove('hidden');
+box.className = tone === 'ok'
+?'text-xs font-semibold rounded-xl px-3 py-2 bg-emerald-50 text-emerald-800 border border-emerald-200'
+:(tone === 'warn'
+?'text-xs font-semibold rounded-xl px-3 py-2 bg-amber-50 text-amber-800 border border-amber-200'
+:'text-xs font-semibold rounded-xl px-3 py-2 bg-rose-50 text-rose-700 border border-rose-200');
+box.textContent = msg;
+};
+modal.querySelector('#peaLoginRecoveryTestBtn').onclick = async()=>{
+const rawVal = modal.querySelector('#peaLoginRecoveryUrlInput').value.trim();
+const check = normalizeGasExecUrl(rawVal);
+if(!check){
+setRecStatus(/\/dev(?:[?#]|$)/i.test(rawVal)
+?'⚠️ กรุณาใช้ลิงก์ที่ลงท้ายด้วย /exec ไม่ใช่ /dev'
+:'⚠️ กรุณาวางลิงก์ https://script.google.com/macros/s/.../exec ให้ครบถ้วน','err');
+return;
+}
+setRecStatus('⏳ กำลังทดสอบการเชื่อมต่อกับ Google Apps Script...','warn');
+try{
+const res = await fetchWithTimeout(check,{
+method:'POST',
+headers:{'Content-Type':'text/plain;charset=utf-8'},
+body:JSON.stringify({action:'verifyLogin',username:'__ping_check__',rawUsername:'__ping_check__',password:'',checkOnly:true})
+},12000,nativeFetch.bind(window));
+const txt =(await res.text()).trim();
+if(res.status === 401 || res.status === 403 ||(txt.startsWith('<')&& /Access Denied|存取遭拒|การเข้าถึงถูกปฏิเสธ|ต้องมีสิทธิ์เข้าถึง|Authorization is required|权限|Sign in|Google Accounts/i.test(txt))){
+setRecStatus('🔐 ลิงก์นี้ติดสิทธิ์ HTTP 403 (ต้องมีสิทธิ์เข้าถึง) — ให้เปิด Google Apps Script > Deploy (ทำให้ใช้งานได้) > Manage deployments > แก้ไข Web app > ตั้งค่า "ผู้ที่มีสิทธิ์เข้าถึง (Who has access)" เป็น "ทุกคน (Anyone)" (ห้ามเลือก "เฉพาะฉัน" หรือ "ทุกคนที่มีบัญชี Google")','err');
+return;
+}
+if(!txt.startsWith('<')){
+JSON.parse(txt);
+setRecStatus('🟢 ลิงก์นี้เชื่อมต่อฐานข้อมูลได้ปกติ! กรอกรหัสผู้ดูแลด้านล่างแล้วกด "💾 บันทึกลิงก์" ได้เลย','ok');
+return;
+}
+setRecStatus('⚠️ ลิงก์ตอบกลับเป็นหน้า HTML (ตรวจสอบว่าเป็นลิงก์ Web App /exec ที่ Deploy ล่าสุดแล้ว)','warn');
+}catch(_err){
+setRecStatus('❌ เชื่อมต่อลิงก์นี้ไม่ได้ (ติดสิทธิ์ 403 "ต้องมีสิทธิ์เข้าถึง" หรือบล็อก CORS — ใน Google Apps Script > Deploy > Manage deployments ต้องตั้ง Who has access เป็น "ทุกคน / Anyone" เท่านั้น)','err');
+}
+};
+modal.querySelector('#peaLoginRecoverySaveBtn').onclick = async()=>{
+const rawVal = modal.querySelector('#peaLoginRecoveryUrlInput').value.trim();
+if(rawVal){
+if(/\/dev(?:[?#]|$)/i.test(rawVal)){
+setRecStatus('⚠️ กรุณาใช้ลิงก์ที่ลงท้ายด้วย /exec ไม่ใช่ /dev','err');
+return;
+}
+if(!normalizeGasExecUrl(rawVal)){
+setRecStatus('⚠️ รูปแบบลิงก์ไม่ถูกต้อง ต้องขึ้นต้นด้วย https://script.google.com/macros/s/... และลงท้ายด้วย /exec','err');
+return;
+}
+}
+const admUser = modal.querySelector('#peaLoginRecoveryAdminUser').value.trim();
+const secret = modal.querySelector('#peaLoginRecoverySecretInput').value;
+setRecStatus('⏳ กำลังยืนยันสิทธิ์ผู้ดูแลระบบ...','warn');
+const authRes = await verifyRecoveryAdminAuthorization(rawVal,admUser,secret);
+if(!authRes.ok){
+setRecStatus(authRes.message,'err');
+return;
+}
+const saved = setCustomMasterCloudApiUrl(rawVal);
+if(!saved.ok){
+setRecStatus('⚠️ ' + saved.message,'err');
+return;
+}
+refreshLoginApiBadgeIndicators();
+closeRecFn();
+showToast(saved.cleared?'🔄 รีเซ็ตกลับไปใช้ลิงก์เริ่มต้นแล้ว':'🟢 บันทึกลิงก์เซิร์ฟเวอร์ (/exec) สำเร็จ พร้อมเข้าสู่ระบบ');
+};
+modal.querySelector('#peaLoginRecoveryResetBtn').onclick = async()=>{
+const admUser = modal.querySelector('#peaLoginRecoveryAdminUser').value.trim();
+const secret = modal.querySelector('#peaLoginRecoverySecretInput').value;
+const authRes = await verifyRecoveryAdminAuthorization('',admUser,secret);
+if(!authRes.ok){
+setRecStatus(authRes.message,'err');
+return;
+}
+setCustomMasterCloudApiUrl('');
+modal.querySelector('#peaLoginRecoveryUrlInput').value = getMasterCloudApiUrl();
+refreshLoginApiBadgeIndicators();
+setRecStatus('🔄 ล้างลิงก์กำหนดเองกลับเป็นค่าเริ่มต้นแล้ว','warn');
+};
+}
+const curCustom = normalizeGasExecUrl(rawStorageGet('elec_cloud_user_api_url')|| rawStorageGet('elec_master_cloud_api_url'));
+const activeNow = getMasterCloudApiUrl();
+const urlInp = modal.querySelector('#peaLoginRecoveryUrlInput');
+const hintBox = modal.querySelector('#peaLoginRecoveryCurrentHint');
+const statusBox = modal.querySelector('#peaLoginRecoveryStatusMsg');
+const secInp = modal.querySelector('#peaLoginRecoverySecretInput');
+urlInp.value = curCustom ||(!isPlaceholderDefaultGasUrl(activeNow)?activeNow:'');
+if(secInp)secInp.value = '';
+hintBox.textContent = curCustom
+?`ลิงก์ที่ใช้อยู่ (กำหนดเอง): ${curCustom}`
+:`ลิงก์เริ่มต้นของระบบ: ${activeNow} (กด "🔍 ทดสอบลิงก์" เพื่อเช็กสิทธิ์ 403 ได้ทันที)`;
+statusBox.classList.add('hidden');
+statusBox.textContent = '';
+modal.classList.remove('hidden');
 return true;
 }
 function closePeaChangePasswordModal(){
@@ -6343,11 +6593,11 @@ isJobCompletedShared,capJobsListPreservePending,getBranchJobResetMeta,
 getEffectiveResetCutoffForType,mergeJobResetMetaRecord,
 applyJobResetMetaToLocalStorage,resetCompletedJobsOnServer,
 getMasterCloudApiUrl,setCustomMasterCloudApiUrl,normalizeGasExecUrl,isPlaceholderDefaultGasUrl,getCandidateLoginApiUrls,
-openPeaLoginApiConfigModal,closePeaLoginApiConfigModal,refreshLoginApiBadgeIndicators,
+openPeaLoginApiConfigModal,closePeaLoginApiConfigModal,openPeaLoginEndpointRecoveryModal,closePeaLoginEndpointRecoveryModal,refreshLoginApiBadgeIndicators,
 getActiveCloudApiUrl,getWorkerUrlForGroupFromCache,getApiUrlForGroup,updateGroupNodesCache,readCachedGroupNodesMap,
 normalizePeaGroupName,stripPeaGroupSuffix,formatTechDisplayName,getUserGroupName,
 getCurrentUserGroup,isCurrentUserAdmin,isViewerRole,canCurrentUserEditScada,
-sanitizeUserAccountsForStorage,computeSha256HexSync,hashAccountPasswordIfPlainSync,
+sanitizeUserAccountsForStorage,computeSha256HexSync,hashAccountPasswordIfPlainSync,parseThaiOrIsoDateMs,
 isPublicMqttBrokerUrl:isPublicMqttBrokerUrlSync,
 sealPublicMqttPayload:sealPublicMqttPayloadInternal,
 openPublicMqttPayload:openPublicMqttPayloadInternal
@@ -6355,7 +6605,7 @@ openPublicMqttPayload:openPublicMqttPayloadInternal
 Object.assign(window,{
 CLOUD_USER_API_URL,MAX_JOBS_PER_TYPE,fetchWithTimeout,
 getActiveCloudApiUrl,getMasterCloudApiUrl,setCustomMasterCloudApiUrl,normalizeGasExecUrl,getCandidateLoginApiUrls,
-openPeaLoginApiConfigModal,closePeaLoginApiConfigModal,refreshLoginApiBadgeIndicators,
+openPeaLoginApiConfigModal,closePeaLoginApiConfigModal,openPeaLoginEndpointRecoveryModal,closePeaLoginEndpointRecoveryModal,refreshLoginApiBadgeIndicators,
 changeOwnPasswordOnServer,validateNewPasswordPolicy,evaluatePasswordStrength,
 openPeaChangePasswordModal,closePeaChangePasswordModal,
 getApiUrlForGroup,updateGroupNodesCache,
@@ -6373,9 +6623,6 @@ syncClosedRegistryObject,saveClosedReportsRegistry:syncClosedRegistryObject,save
 getDeletedJobsRegistry,recordDeletedJobToRegistry,syncDeletedRegistryObject,
 getTechLocationsMap,mergeTechLocationsMap,calcHaversineKm,deepParseCoords,resolveGoogleShortLinkUniversal
 });
-if(!isPlaceholderDefaultGasUrl(CLOUD_USER_API_URL)&& !normalizeGasExecUrl(rawStorageGet(LAST_WORKING_MASTER_URL_KEY))){
-rememberWorkingMasterCloudApiUrl(CLOUD_USER_API_URL);
-}
 if(typeof document !== 'undefined'){
 const initSecUi =()=>{
 refreshLoginApiBadgeIndicators();

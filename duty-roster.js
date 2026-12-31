@@ -850,7 +850,7 @@ const ym = /^\d{4}-\d{2}$/.test(String(targetYearMonth || ''))
 ?targetYearMonth
 :getRealtimeThailandShiftAndIso().dateIso.slice(0,7);
 const[yStr,mStr]= ym.split('-');
-const yearCe = Number(yStr)|| 2026;
+const yearCe = Number(yStr)|| new Date().getFullYear();
 const monthNum = Number(mStr)|| 12;
 const beYear = yearCe + 543;
 const monthName = THAI_MONTH_NAMES[monthNum - 1]|| 'ธันวาคม';
@@ -1777,7 +1777,7 @@ return `
 .join('');
 const curYmPrefix = dateIso.slice(0,7);
 const[curYNum,curMNum]= curYmPrefix.split('-').map(Number);
-const monthTotalDays = new Date(Date.UTC(curYNum || 2026,curMNum || 12,0)).getUTCDate();
+const monthTotalDays = new Date(Date.UTC(curYNum || new Date().getFullYear(),curMNum || 12,0)).getUTCDate();
 const monthPopulatedDays = Object.keys(branchRoster.days).filter((k)=> k.startsWith(curYmPrefix + '-')).length;
 container.innerHTML = `
             <section aria-label="ตารางเวรแก้กระแสไฟฟ้าขัดข้อง" class="pea-duty-card">
@@ -2423,7 +2423,7 @@ if(!rawResult || typeof rawResult !== 'object')return null;
 const normalizeYmStr =(v)=>{
 const m = String(v || '').trim().match(/^(\d{4})-(\d{1,2})$/);
 if(!m)return '';
-const yr = normalizeGregorianYear(Number(m[1]),Number(String(targetYearMonth || '2026-12').slice(0,4))|| 2026);
+const yr = normalizeGregorianYear(Number(m[1]),Number(String(targetYearMonth || '').slice(0,4))|| new Date().getFullYear());
 const mo = Number(m[2]);
 return mo >= 1 && mo <= 12?`${yr}-${String(mo).padStart(2,'0')}`:'';
 };
@@ -2494,8 +2494,9 @@ notes:String(rawResult.notes || `อ่านตารางเวรครบ�
 };
 }
 async function runStaticHostDutyRosterAiFallback(reqPayload,targetYearMonth,apiKey){
-const[yStr,mStr]= String(targetYearMonth || '2026-12').split('-');
-const beYearHint =(Number(yStr)|| 2026)+ 543;
+const fallbackYm = getRealtimeThailandShiftAndIso().dateIso.slice(0,7);
+const[yStr,mStr]= String(targetYearMonth || fallbackYm).split('-');
+const beYearHint =(Number(yStr)|| new Date().getFullYear())+ 543;
 const sysText =
 'คุณคือผู้เชี่ยวชาญการอ่านเอกสารตารางเวรแก้กระแสไฟฟ้าขัดข้องประจำเดือนของการไฟฟ้าส่วนภูมิภาค (กฟภ. / PEA) ' +
 'สกัดรายชื่อผู้ปฏิบัติงานครบทั้งเดือนทุกวัน (ตั้งแต่วันที่ 1 ถึงวันสิ้นเดือน ห้ามข้ามวัน) และครบทั้ง 3 กะ: ' +
@@ -2778,7 +2779,7 @@ setTimeout(()=> URL.revokeObjectURL(url),1500);
 function exportMonthlyDutyRosterCsv(){
 const ym = modalMonthlyYm || getFormSyncedDateAndShift().dateIso.slice(0,7);
 const[yStr,mStr]= ym.split('-');
-const yearCe = Number(yStr)|| 2026;
+const yearCe = Number(yStr)|| new Date().getFullYear();
 const monthNum = Number(mStr)|| 12;
 const daysInMonth = new Date(Date.UTC(yearCe,monthNum,0)).getUTCDate();
 const branch = getCurrentBranchSafe();
@@ -2831,8 +2832,8 @@ const synced = getFormSyncedDateAndShift();
 if(!modalEditingDateIso)modalEditingDateIso = synced.dateIso;
 if(!modalMonthlyYm)modalMonthlyYm = modalEditingDateIso.slice(0,7);
 const activeBadgeYm = activeModalTab === 'monthly'?modalMonthlyYm:modalEditingDateIso.slice(0,7);
-const[badgeYStr,badgeMStr]= String(activeBadgeYm || '2026-12').split('-');
-const badgeYearCe = Number(badgeYStr)|| 2026;
+const[badgeYStr,badgeMStr]= String(activeBadgeYm || synced.dateIso.slice(0,7)).split('-');
+const badgeYearCe = Number(badgeYStr)|| new Date().getFullYear();
 const badgeMonthNum = Number(badgeMStr)|| 12;
 const badgeTotalDays = new Date(Date.UTC(badgeYearCe,badgeMonthNum,0)).getUTCDate();
 let badgePopulatedDays = 0;
@@ -3014,7 +3015,7 @@ modalReturnToMonthly
 }else if(activeModalTab === 'import'){
 const[ymY,ymM]= modalMonthlyYm.split('-');
 const curMonthNum = Number(ymM)|| 12;
-const curYearBe =(Number(ymY)|| 2026)+ 543;
+const curYearBe =(Number(ymY)|| new Date().getFullYear())+ 543;
 const monthOptions = THAI_MONTH_NAMES.map((mName,idx)=>{
 const mVal = String(idx + 1).padStart(2,'0');
 return `<option value="${mVal}" ${idx + 1 === curMonthNum?'selected':''}>${mName}</option>`;
@@ -3034,7 +3035,7 @@ stagedImportResult?.targetYearMonth && /^\d{4}-\d{2}$/.test(stagedImportResult.t
 :modalMonthlyYm;
 const[stagedYmY,stagedYmM]= stagedTargetYm.split('-');
 const stagedOverwriteMonthName = THAI_MONTH_NAMES[(Number(stagedYmM)|| curMonthNum)- 1]|| THAI_MONTH_NAMES[curMonthNum - 1];
-const stagedOverwriteYearBe =(Number(stagedYmY)|| Number(ymY)|| 2026)+ 543;
+const stagedOverwriteYearBe =(Number(stagedYmY)|| Number(ymY)|| new Date().getFullYear())+ 543;
 const previewHtml = stagedImportResult
 ?`
                     <div class="p-3.5 rounded-xl border border-emerald-200 bg-emerald-50/60 space-y-3">
@@ -3165,7 +3166,7 @@ bodyHtml = `
             `;
 }else{
 const[ymYStr,ymMStr]= modalMonthlyYm.split('-');
-const yearCe = Number(ymYStr)|| 2026;
+const yearCe = Number(ymYStr)|| new Date().getFullYear();
 const monthNum = Number(ymMStr)|| 12;
 const curYearBe = yearCe + 543;
 const daysInMonth = new Date(Date.UTC(yearCe,monthNum,0)).getUTCDate();
@@ -3468,13 +3469,13 @@ visibleEl.scrollIntoView({block:'center',behavior:'auto'});
 }
 function stepMonthlyOverview(deltaMonths){
 const[yStr,mStr]= String(modalMonthlyYm || '').split('-');
-const dt = new Date(Date.UTC(Number(yStr)|| 2026,(Number(mStr)|| 12)- 1 + deltaMonths,1));
+const dt = new Date(Date.UTC(Number(yStr)|| new Date().getFullYear(),(Number(mStr)|| 12)- 1 + deltaMonths,1));
 modalMonthlyYm = `${dt.getUTCFullYear()}-${String(dt.getUTCMonth()+ 1).padStart(2,'0')}`;
 renderDutyRosterModalContent();
 }
 function setMonthlyOverviewYearMonth(monthVal,yearBeOrCe){
 const mo = Math.min(12,Math.max(1,Number(monthVal)|| 12));
-const rawYr = Number(yearBeOrCe)|| 2569;
+const rawYr = Number(yearBeOrCe)||(new Date().getFullYear()+ 543);
 const yrCe = rawYr >= 2400?rawYr - 543:rawYr;
 modalMonthlyYm = `${yrCe}-${String(mo).padStart(2,'0')}`;
 renderDutyRosterModalContent();

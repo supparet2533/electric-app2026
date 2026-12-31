@@ -102,7 +102,7 @@ const s = String(rawVal).trim();
 if(!s || s === '-')return 0;
 const th = s.match(/^(\d{1,2})[\/\-](\d{1,2})[\/\-](\d{4}|\d{2})(?!\d)(?:[,\s|\-]+(?:เวลา\s*)?(\d{1,2})[:.](\d{1,2})(?:[:.](\d{1,2}))?)?/);
 if(th){
-let d = parseInt(th[1],10)|| 1,m = parseInt(th[2],10)|| 1,yr = parseInt(th[3],10)|| 2569;
+let d = parseInt(th[1],10)|| 1,m = parseInt(th[2],10)|| 1,yr = parseInt(th[3],10)||(new Date().getFullYear()+ 543);
 if(m > 12 && d <= 12){const tmp = d;d = m;m = tmp;}
 if(yr < 100)yr +=(yr >= 45?1957:2000);
 else if(yr > 2400)yr -= 543;

@@ -533,7 +533,7 @@ if(th){
 let d = parseInt(th[1],10)|| 1;
 let m = parseInt(th[2],10)|| 1;
 if(m > 12 && d <= 12){const tmp = d;d = m;m = tmp;}
-let yr = parseInt(th[3],10)|| 2569;
+let yr = parseInt(th[3],10)||(new Date().getFullYear()+ 543);
 if(yr < 100)yr +=(yr >= 45?1957:2000);
 else if(yr > 2400)yr -= 543;
 let hr = parseInt(th[4]|| '0',10);
@@ -8250,7 +8250,7 @@ if(typeof rawVal === 'number')return Number.isFinite(rawVal)?rawVal:0;
 const s = String(rawVal).trim();
 const th = s.match(/^(\d{1,2})[\/\-](\d{1,2})[\/\-](\d{4})/);
 if(th){
-let yr = parseInt(th[3],10)|| 2569;
+let yr = parseInt(th[3],10)||(new Date().getFullYear()+ 543);
 if(yr > 2400)yr -= 543;
 const ms = Date.UTC(yr,(parseInt(th[2],10)|| 1)- 1,parseInt(th[1],10)|| 1)- 7 * 3600 * 1000;
 return Number.isFinite(ms)?ms:0;
