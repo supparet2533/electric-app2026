@@ -101,15 +101,18 @@
   }
 
   function safeSetTimeout(fn, ms) {
-    const impl = (root && typeof root.setTimeout === 'function' && root.setTimeout) ||
-      (typeof setTimeout === 'function' && setTimeout);
-    return impl ? impl(fn, ms) : (fn(), 0);
+    if (root && typeof root.setTimeout === 'function') return root.setTimeout(fn, ms);
+    if (typeof setTimeout === 'function') return setTimeout(fn, ms);
+    fn();
+    return 0;
   }
 
   function safeClearTimeout(id) {
-    const impl = (root && typeof root.clearTimeout === 'function' && root.clearTimeout) ||
-      (typeof clearTimeout === 'function' && clearTimeout);
-    if (impl) impl(id);
+    if (root && typeof root.clearTimeout === 'function') {
+      root.clearTimeout(id);
+      return;
+    }
+    if (typeof clearTimeout === 'function') clearTimeout(id);
   }
 
   function rawStorageGet(key) {

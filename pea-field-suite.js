@@ -473,7 +473,7 @@
       return { ok: false, error: 'ไม่พบข้อมูลรูปภาพสำหรับอ่านข้อมูลบัตร/ทะเบียนรถ' };
     }
     const scanMode = options.scanMode === 'plate' ? 'plate' : 'id_or_plate';
-    const fetchFn = options.fetchImpl || root.fetch;
+    const fetchFn = options.fetchImpl || (typeof root.fetch === 'function' ? root.fetch.bind(root) : null);
 
     // 1) Try same-origin Server-Side Gemini endpoint (/api/damage-consent/ocr-scan)
     if (typeof fetchFn === 'function') {
@@ -1947,7 +1947,7 @@
 
   async function getEmbeddedSarabunFontFaceCss(fetchOpt) {
     if (cachedEmbeddedSarabunCssPromise && !fetchOpt) return cachedEmbeddedSarabunCssPromise;
-    const fetchFn = fetchOpt || root.fetch;
+    const fetchFn = fetchOpt || (typeof root.fetch === 'function' ? root.fetch.bind(root) : null);
     if (typeof fetchFn !== 'function') return '';
     const specs = [
       { file: './sarabun-thai-400.woff2', weight: '400', range: 'U+02D7,U+0303,U+0331,U+0E01-0E5B,U+200C-200D,U+25CC' },

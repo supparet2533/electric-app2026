@@ -113,17 +113,18 @@
   }
 
   function safeSetTimeout(fn, ms) {
-    const impl =
-      (root && typeof root.setTimeout === 'function' && root.setTimeout) ||
-      (typeof setTimeout === 'function' && setTimeout);
-    return impl ? impl(fn, ms) : (fn(), 0);
+    if (root && typeof root.setTimeout === 'function') return root.setTimeout(fn, ms);
+    if (typeof setTimeout === 'function') return setTimeout(fn, ms);
+    fn();
+    return 0;
   }
 
   function safeClearTimeout(id) {
-    const impl =
-      (root && typeof root.clearTimeout === 'function' && root.clearTimeout) ||
-      (typeof clearTimeout === 'function' && clearTimeout);
-    if (impl) impl(id);
+    if (root && typeof root.clearTimeout === 'function') {
+      root.clearTimeout(id);
+      return;
+    }
+    if (typeof clearTimeout === 'function') clearTimeout(id);
   }
 
   function rawStorageGet(key) {
@@ -3311,23 +3312,79 @@
   }
 
   // ================= Draft Persistence =================
+  function persistDraftNowSync() {
+    if (isViewerReadOnly()) return;
+    safeClearTimeout(draftSaveTimer);
+    try {
+      rawStorageSet(
+        DRAFT_STORAGE_KEY,
+        JSON.stringify({
+          editingRecordId: state.editingRecordId,
+          editingSavedAt: state.editingSavedAt,
+          editingBaseUpdatedAt: state.editingBaseUpdatedAt || 0,
+          form: state.form
+        })
+      );
+    } catch (_e) {}
+  }
+
   function scheduleSaveDraft() {
     if (isViewerReadOnly()) return;
     safeClearTimeout(draftSaveTimer);
     draftSaveTimer = safeSetTimeout(() => {
       try {
-        rawStorageSet(
-          DRAFT_STORAGE_KEY,
-          JSON.stringify({
-            editingRecordId: state.editingRecordId,
-            editingSavedAt: state.editingSavedAt,
-            editingBaseUpdatedAt: state.editingBaseUpdatedAt || 0,
-            form: state.form
-          })
-        );
+        persistDraftNowSync();
         savePhotosForRecord(DRAFT_MEDIA_ID, state.photos).catch(() => {});
       } catch (_e) {}
     }, 260);
+  }
+
+  async function resetFormStateToBlank(options) {
+    const opts = options && typeof options === 'object' ? options : {};
+    const activeBranch =
+      normalizeOfficeBranchName(opts.branchOverride || state.form?.ownerGroup) || getActiveOfficeBranch();
+    safeClearTimeout(draftSaveTimer);
+    state.editingRecordId = '';
+    state.editingSavedAt = '';
+    state.editingBaseUpdatedAt = 0;
+    state.signer1AutoSync = true;
+    state.ocrPasteOpen = false;
+    state.ocrPasteText = '';
+    state.sourceJobPickerOpen = false;
+    state.incidentPickerOpen = false;
+    state.materialPickerOpen = false;
+    const nextForm = createDefaultFormState(activeBranch);
+    if (opts.clearAllSignaturesAndWitness) {
+      nextForm.signer1Name = '';
+      nextForm.signer1Sig = '';
+      nextForm.signer2Name = '';
+      nextForm.signer2Role = '';
+      nextForm.signer2Sig = '';
+      nextForm.witness1Name = '';
+      nextForm.witness1Sig = '';
+      nextForm.witness2Name = '';
+      nextForm.witness2Sig = '';
+    }
+    state.form = nextForm;
+    state.photos = [];
+    persistDraftNowSync();
+    await savePhotosForRecord(DRAFT_MEDIA_ID, []);
+  }
+
+  async function resetToNewConsentForm() {
+    if (isViewerReadOnly()) return false;
+    await resetFormStateToBlank({ clearAllSignaturesAndWitness: false });
+    rerenderAllMountedWorkspaces();
+    notify('📄 เตรียมแบบฟอร์มหนังสือยินยอมชดใช้ใบใหม่แล้ว');
+    return true;
+  }
+
+  async function clearConsentFormAndPhotos() {
+    if (isViewerReadOnly()) return false;
+    await resetFormStateToBlank({ clearAllSignaturesAndWitness: true });
+    rerenderAllMountedWorkspaces();
+    notify('🧹 ล้างข้อมูลที่กรอกและรูปที่เพิ่มเรียบร้อยแล้ว');
+    return true;
   }
 
   async function restoreDraftIfPresent() {
@@ -3920,7 +3977,8 @@
               '<button type="button" class="pea-dc-btn pea-dc-btn-line" data-dc-action="send-line">💬 ส่งไลน์</button>' +
               '<button type="button" class="pea-dc-btn pea-dc-btn-ghost" data-dc-action="print-a4">🖨️ พิมพ์ A4</button>' +
               (!readOnly
-                ? '<button type="button" class="pea-dc-btn pea-dc-btn-ghost" data-dc-action="reset-new">📄 เริ่มใบใหม่</button>'
+                ? '<button type="button" class="pea-dc-btn pea-dc-btn-ghost" data-dc-action="reset-new">📄 เริ่มใบใหม่</button>' +
+                  '<button type="button" class="pea-dc-btn pea-dc-btn-danger" data-dc-action="clear-form-and-photos">🧹 ล้างข้อมูลและรูปที่เพิ่ม</button>'
                 : '') +
             '</div>' +
           '</div>' +
@@ -4241,7 +4299,9 @@
 
     const modal = doc.createElement('div');
     modal.id = 'peaDcSignatureModal';
-    modal.className = 'fixed inset-0 bg-slate-900/75 z-[1600] flex items-center justify-center p-3 backdrop-blur-sm';
+    modal.setAttribute('role', 'dialog');
+    modal.setAttribute('aria-modal', 'true');
+    modal.style.cssText = 'position:fixed;inset:0;background:rgba(15,23,42,0.75);z-index:10080;display:flex;align-items:center;justify-content:center;padding:12px;backdrop-filter:blur(4px);-webkit-backdrop-filter:blur(4px);';
     modal.innerHTML =
       '<div style="background:#ffffff;border-radius:16px;max-width:540px;width:100%;padding:16px;box-shadow:0 24px 48px rgba(15,23,42,0.4);font-family:\'Sarabun\',sans-serif;display:flex;flex-direction:column;gap:10px;">' +
         '<div style="display:flex;align-items:center;justify-content:space-between;gap:8px;">' +
@@ -4438,7 +4498,9 @@
     if (existing) existing.remove();
     const modal = doc.createElement('div');
     modal.id = 'peaDcConfirmModal';
-    modal.className = 'fixed inset-0 bg-slate-900/70 z-[1650] flex items-center justify-center p-4 backdrop-blur-sm';
+    modal.setAttribute('role', 'dialog');
+    modal.setAttribute('aria-modal', 'true');
+    modal.style.cssText = 'position:fixed;inset:0;background:rgba(15,23,42,0.72);z-index:10085;display:flex;align-items:center;justify-content:center;padding:16px;backdrop-filter:blur(4px);-webkit-backdrop-filter:blur(4px);';
     modal.innerHTML =
       '<div style="background:#ffffff;border-radius:15px;max-width:380px;width:100%;padding:18px;box-shadow:0 20px 44px rgba(15,23,42,0.35);font-family:\'Sarabun\',sans-serif;display:flex;flex-direction:column;gap:10px;">' +
         `<div style="font-size:15px;font-weight:700;color:#0f172a;">${escapeHtml(titleText)}</div>` +
@@ -4512,7 +4574,6 @@
       }
       state.photos = localPhotos;
       await savePhotosForRecord(recordId, localPhotos);
-      await savePhotosForRecord(DRAFT_MEDIA_ID, localPhotos);
 
       if (f.officeGroupPreset && f.officeGroupPreset !== '__CUSTOM__') {
         saveOfficeProfileForGroup(f.officeGroupPreset, f);
@@ -4558,16 +4619,15 @@
         }
       }
       writeAllSavedRecords(merged);
-
-      state.editingRecordId = recordId;
-      state.editingSavedAt = savedAtText;
-      state.editingBaseUpdatedAt = nowMs;
-      state.form = f;
       writeRememberedWitness(f, state.rememberWitness);
-      scheduleSaveDraft();
+
+      await resetFormStateToBlank({
+        branchOverride: activeBranch,
+        clearAllSignaturesAndWitness: false
+      });
 
       rerenderAllMountedWorkspaces();
-      notify('✅ บันทึกหนังสือยินยอมชดใช้ค่าเสียหายและซิงค์ประวัติเรียบร้อยแล้ว');
+      notify('✅ บันทึกหนังสือยินยอมชดใช้ค่าเสียหายเรียบร้อย และเตรียมฟอร์มใหม่พร้อมใช้งาน');
 
       // Enqueue pending offline Drive photo upload [ข้อ 2]
       if (localPhotos.some((p) => !p.driveFileId && p.dataUrl) && root.PeaFieldSuite?.enqueueOfflinePhotoSync) {
@@ -4667,8 +4727,10 @@
     writeAllSavedRecords(merged);
     await savePhotosForRecord(cleanId, []);
     if (state.editingRecordId === cleanId) {
-      state.editingRecordId = '';
-      state.editingSavedAt = '';
+      await resetFormStateToBlank({
+        branchOverride: branch,
+        clearAllSignaturesAndWitness: false
+      });
     }
     rerenderAllMountedWorkspaces();
     lastCloudSyncPromise = pushBranchDamageConsentsShardToCloud(branch).catch(() => false);
@@ -5023,7 +5085,7 @@
       const timer = safeSetTimeout(() => finish(src), 3500);
       const img = new root.Image();
       img.onload = () => {
-        clearTimeout(timer);
+        safeClearTimeout(timer);
         try {
           const w = img.naturalWidth || img.width || 960;
           const h = img.naturalHeight || img.height || 720;
@@ -5059,7 +5121,7 @@
         }
       };
       img.onerror = () => {
-        clearTimeout(timer);
+        safeClearTimeout(timer);
         finish(src);
       };
       img.src = src;
@@ -5084,7 +5146,7 @@
       const timer = safeSetTimeout(() => finish(src), 3500);
       const img = new root.Image();
       img.onload = () => {
-        clearTimeout(timer);
+        safeClearTimeout(timer);
         try {
           const w = img.naturalWidth || img.width || 960;
           const h = img.naturalHeight || img.height || 640;
@@ -5146,7 +5208,7 @@
         }
       };
       img.onerror = () => {
-        clearTimeout(timer);
+        safeClearTimeout(timer);
         finish(src);
       };
       img.src = src;
@@ -5741,22 +5803,9 @@
           notify('ℹ️ ยังไม่มีรายการที่เก่าเกิน 90 วันสำหรับย้ายเข้าคลัง');
         }
       } else if (action === 'reset-new') {
-        openInAppConfirmModal(
-          '📄 เริ่มหนังสือยินยอมชดใช้ใบใหม่',
-          'ต้องการล้างข้อมูลในฟอร์มปัจจุบันเพื่อสร้างหนังสือใบใหม่หรือไม่? (รายการที่บันทึกไว้แล้วในประวัติจะไม่ถูกลบ)',
-          'เริ่มใบใหม่',
-          async () => {
-            state.editingRecordId = '';
-            state.editingSavedAt = '';
-            state.editingBaseUpdatedAt = 0;
-            state.form = createDefaultFormState();
-            state.photos = [];
-            await savePhotosForRecord(DRAFT_MEDIA_ID, []);
-            scheduleSaveDraft();
-            rerenderAllMountedWorkspaces();
-            notify('📄 เตรียมแบบฟอร์มหนังสือยินยอมชดใช้ใบใหม่แล้ว');
-          }
-        );
+        await resetToNewConsentForm();
+      } else if (action === 'clear-form-and-photos') {
+        await clearConsentFormAndPhotos();
       } else if (action === 'export-pdf') {
         await handleExportPdf(state.form, state.photos, false);
       } else if (action === 'share-pdf') {
@@ -5933,6 +5982,8 @@
     saveCurrentDamageConsent,
     loadSavedConsentForEdit,
     deleteSavedConsentRecord,
+    resetToNewConsentForm,
+    clearConsentFormAndPhotos,
     purgeSettledConsentEvidence,
     maskCitizenIdForPdpaShare,
     getConsentCaseWatermarkEnabled,

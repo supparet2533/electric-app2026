@@ -120,25 +120,25 @@
   }
 
   function safeSetTimeout(fn, ms) {
-    const impl =
-      (root && typeof root.setTimeout === 'function' && root.setTimeout) ||
-      (typeof setTimeout === 'function' && setTimeout);
-    return impl ? impl(fn, ms) : (fn(), 0);
+    if (root && typeof root.setTimeout === 'function') return root.setTimeout(fn, ms);
+    if (typeof setTimeout === 'function') return setTimeout(fn, ms);
+    fn();
+    return 0;
   }
 
   function safeClearTimeout(id) {
-    const impl =
-      (root && typeof root.clearTimeout === 'function' && root.clearTimeout) ||
-      (typeof clearTimeout === 'function' && clearTimeout);
-    if (impl) impl(id);
+    if (root && typeof root.clearTimeout === 'function') {
+      root.clearTimeout(id);
+      return;
+    }
+    if (typeof clearTimeout === 'function') clearTimeout(id);
   }
 
   function safeSetInterval(fn, ms) {
-    const impl =
-      (root && typeof root.setInterval === 'function' && root.setInterval) ||
-      (typeof setInterval === 'function' && setInterval);
-    if (!impl) return 0;
-    const handle = impl(fn, ms);
+    let handle = 0;
+    if (root && typeof root.setInterval === 'function') handle = root.setInterval(fn, ms);
+    else if (typeof setInterval === 'function') handle = setInterval(fn, ms);
+    else return 0;
     if (handle && typeof handle === 'object' && typeof handle.unref === 'function') {
       handle.unref();
     }
@@ -146,10 +146,12 @@
   }
 
   function safeClearInterval(id) {
-    const impl =
-      (root && typeof root.clearInterval === 'function' && root.clearInterval) ||
-      (typeof clearInterval === 'function' && clearInterval);
-    if (impl && id) impl(id);
+    if (!id) return;
+    if (root && typeof root.clearInterval === 'function') {
+      root.clearInterval(id);
+      return;
+    }
+    if (typeof clearInterval === 'function') clearInterval(id);
   }
 
   function rawStorageGet(key) {
