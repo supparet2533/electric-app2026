@@ -2988,6 +2988,7 @@
                   1. ประเภทงานไฟฟ้า <span class="text-rose-600">*</span>
                 </label>
                 <select id="peaWtCreateType" class="pwt-input font-semibold">
+                  <option value="" selected>-- กรุณาเลือกประเภทงานไฟฟ้า --</option>
                   <option value="load">⚡ งานวัดโหลด</option>
                   <option value="voltage">📉 งานไฟตก</option>
                   <option value="pole">🏗️ งานย้ายเสาเข้าที่</option>
@@ -3456,7 +3457,7 @@
 
     doc.body.appendChild(overlay);
     bindWorkspaceDomEvents(overlay);
-    populateCreateStatusSelect('load');
+    populateCreateStatusSelect('');
     syncCreateConditionalFields();
     return overlay;
   }
@@ -3467,8 +3468,15 @@
   function populateCreateStatusSelect(typeKey, selectedVal) {
     const doc = root.document;
     const sel = doc?.getElementById('peaWtCreateStatus');
-    const cfg = WORK_TYPES[typeKey] || WORK_TYPES.load;
     if (!sel) return;
+    const cfg = WORK_TYPES[typeKey] || null;
+    if (!cfg) {
+      sel.innerHTML = '<option value="">-- เลือกประเภทงานไฟฟ้าในข้อ 1 ก่อน --</option>';
+      sel.value = '';
+      sel.disabled = true;
+      return;
+    }
+    sel.disabled = false;
     sel.innerHTML = cfg.statuses
       .map(
         (st) =>
@@ -3479,23 +3487,30 @@
       .join('');
     if (selectedVal && cfg.statuses.includes(selectedVal)) {
       sel.value = selectedVal;
+    } else {
+      sel.value = cfg.statuses[0];
     }
   }
 
   function syncCreateConditionalFields() {
     const doc = root.document;
     if (!doc) return;
-    const typeKey = doc.getElementById('peaWtCreateType')?.value || 'load';
+    const typeKey = doc.getElementById('peaWtCreateType')?.value || '';
     const statusVal = doc.getElementById('peaWtCreateStatus')?.value || '';
-    const cfg = WORK_TYPES[typeKey] || WORK_TYPES.load;
+    const cfg = WORK_TYPES[typeKey] || null;
 
-    doc.getElementById('peaWtCreateAssigneeWrap')?.classList.toggle('hidden', !cfg.hasSingleAssignee);
+    doc
+      .getElementById('peaWtCreateAssigneeWrap')
+      ?.classList.toggle('hidden', !(cfg && cfg.hasSingleAssignee));
     doc
       .getElementById('peaWtCreateScheduledWrap')
-      ?.classList.toggle('hidden', statusVal !== 'กำหนดปรับปรุงวันที่');
+      ?.classList.toggle('hidden', !(cfg && statusVal === 'กำหนดปรับปรุงวันที่'));
     doc
       .getElementById('peaWtCreateSplicersWrap')
-      ?.classList.toggle('hidden', !(cfg.hasDualSplicersOnComplete && statusVal === cfg.finalStatus));
+      ?.classList.toggle(
+        'hidden',
+        !(cfg && cfg.hasDualSplicersOnComplete && statusVal === cfg.finalStatus)
+      );
   }
 
   function populateEditStatusSelect(typeKey, selectedVal) {
@@ -3557,13 +3572,15 @@
     const doc = root.document;
     if (!doc) return;
     doc.getElementById('peaWtCreateJobForm')?.reset();
+    const typeSel = doc.getElementById('peaWtCreateType');
+    if (typeSel) typeSel.value = '';
     state.createPhotoDataUrl = '';
     const img = doc.getElementById('peaWtCreatePhotoPreviewImg');
     if (img) img.src = '';
     doc.getElementById('peaWtCreatePhotoPreviewBox')?.classList.add('hidden');
     doc.getElementById('peaWtCreatePhotoEmptyBox')?.classList.remove('hidden');
     doc.getElementById('peaWtCreateErrorBox')?.classList.add('hidden');
-    populateCreateStatusSelect('load');
+    populateCreateStatusSelect('');
     syncCreateConditionalFields();
   }
 
@@ -3592,9 +3609,16 @@
     overlay.querySelector('#peaWtBackCloseBtn')?.addEventListener('click', () => closeWorkspace());
 
     overlay.querySelector('#peaWtScrollCreateBtn')?.addEventListener('click', () => {
+      resetCreateForm();
       const formSec = doc.getElementById('peaWtCreateFormSection');
       formSec?.scrollIntoView({ behavior: 'smooth', block: 'start' });
-      safeSetTimeout(() => doc.getElementById('peaWtCreateLocation')?.focus(), 260);
+      const typeSel = doc.getElementById('peaWtCreateType');
+      try {
+        typeSel?.focus({ preventScroll: true });
+      } catch (_e) {
+        typeSel?.focus?.();
+      }
+      safeSetTimeout(() => doc.getElementById('peaWtCreateType')?.focus?.(), 260);
     });
 
     overlay.querySelector('#peaWtSyncCloudBtn')?.addEventListener('click', async () => {
@@ -3663,6 +3687,9 @@
     overlay.querySelector('#peaWtCreateType')?.addEventListener('change', (ev) => {
       populateCreateStatusSelect(ev.target.value);
       syncCreateConditionalFields();
+      if (ev.target.value) {
+        doc.getElementById('peaWtCreateErrorBox')?.classList.add('hidden');
+      }
     });
     overlay.querySelector('#peaWtCreateStatus')?.addEventListener('change', syncCreateConditionalFields);
 
@@ -3713,6 +3740,19 @@
           if (errBox) {
             errBox.textContent = '⚠️ ' + res.message;
             errBox.classList.remove('hidden');
+          }
+          const fieldFocusIdMap = {
+            type: 'peaWtCreateType',
+            location: 'peaWtCreateLocation',
+            assignee: 'peaWtCreateAssignee',
+            scheduledDate: 'peaWtCreateScheduledDate',
+            splicer1: 'peaWtCreateSplicer1',
+            splicer2: 'peaWtCreateSplicer2',
+            photo: 'peaWtCreateCameraBtn'
+          };
+          const focusTargetId = fieldFocusIdMap[res.field];
+          if (focusTargetId) {
+            doc.getElementById(focusTargetId)?.focus?.();
           }
           notify(res.message, 'error');
           return;
