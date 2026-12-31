@@ -2553,7 +2553,12 @@
         color: #0f172a;
         overflow-y: auto;
         overflow-x: hidden;
+        scroll-padding-top: var(--pwt-sticky-header-offset, 260px);
         font-family: 'Sarabun', 'Prompt', sans-serif;
+      }
+      #peaWtCreateFormSection,
+      #peaWtCreateJobForm .pwt-input {
+        scroll-margin-top: var(--pwt-sticky-header-offset, 260px);
       }
       #peaWorkTrackingOverlay.hidden {
         display: none !important;
@@ -2833,7 +2838,7 @@
 
     overlay.innerHTML = `
       <!-- HEADER & INLINE SVG ELECTRICAL EMBLEM -->
-      <header class="pwt-header">
+      <header id="peaWtStickyHeader" class="pwt-header">
         <div class="pwt-container" style="padding-top:0.85rem;padding-bottom:0.85rem;">
           <div class="flex flex-col lg:flex-row lg:items-center lg:justify-between gap-3.5">
             <div class="flex items-center gap-3.5 min-w-0">
@@ -3603,6 +3608,79 @@
     renderAll();
   }
 
+  function focusWithoutScroll(el) {
+    if (!el || typeof el.focus !== 'function') return;
+    try {
+      el.focus({ preventScroll: true });
+    } catch (_e) {
+      el.focus();
+    }
+  }
+
+  function syncStickyHeaderScrollOffsetVar() {
+    const doc = root.document;
+    const overlay = doc?.getElementById('peaWorkTrackingOverlay');
+    if (!overlay) return 0;
+    const headerEl =
+      doc.getElementById('peaWtStickyHeader') ||
+      (typeof overlay.querySelector === 'function' ? overlay.querySelector('.pwt-header') : null);
+    const headerRect =
+      headerEl && typeof headerEl.getBoundingClientRect === 'function'
+        ? headerEl.getBoundingClientRect()
+        : null;
+    const headerHeight =
+      headerRect && Number(headerRect.height) > 0
+        ? headerRect.height
+        : Number(headerEl?.offsetHeight || 0);
+    if (headerHeight > 0 && overlay.style && typeof overlay.style.setProperty === 'function') {
+      overlay.style.setProperty('--pwt-sticky-header-offset', `${Math.ceil(headerHeight + 16)}px`);
+    }
+    return headerHeight;
+  }
+
+  function scrollOverlayElementBelowHeader(targetEl, ensureVisibleEl, opts) {
+    if (!targetEl) return;
+    const doc = root.document;
+    const overlay = doc?.getElementById('peaWorkTrackingOverlay');
+    const gap = Number(opts?.gap ?? 14);
+    const behavior = opts?.behavior || 'smooth';
+    const headerHeight = syncStickyHeaderScrollOffsetVar();
+
+    if (
+      overlay &&
+      typeof overlay.scrollTo === 'function' &&
+      typeof overlay.getBoundingClientRect === 'function' &&
+      typeof targetEl.getBoundingClientRect === 'function'
+    ) {
+      const overlayRect = overlay.getBoundingClientRect();
+      let anchorEl = targetEl;
+      if (
+        ensureVisibleEl &&
+        typeof ensureVisibleEl.getBoundingClientRect === 'function' &&
+        Number(overlayRect.height) > 0
+      ) {
+        const tRect = targetEl.getBoundingClientRect();
+        const vRect = ensureVisibleEl.getBoundingClientRect();
+        const spanNeeded = vRect.bottom - tRect.top;
+        const availableViewportBelowHeader = overlayRect.height - headerHeight - gap - 12;
+        if (availableViewportBelowHeader > 40 && spanNeeded > availableViewportBelowHeader) {
+          anchorEl = ensureVisibleEl.parentElement || ensureVisibleEl;
+        }
+      }
+      const anchorRect = anchorEl.getBoundingClientRect();
+      const desiredTop = overlayRect.top + headerHeight + gap;
+      const currentScrollTop = Number(overlay.scrollTop || 0);
+      const nextScrollTop = Math.max(
+        0,
+        Math.round(currentScrollTop + (anchorRect.top - desiredTop))
+      );
+      overlay.scrollTo({ top: nextScrollTop, behavior });
+      return;
+    }
+
+    targetEl.scrollIntoView?.({ behavior, block: 'start' });
+  }
+
   function bindWorkspaceDomEvents(overlay) {
     const doc = root.document;
 
@@ -3611,14 +3689,10 @@
     overlay.querySelector('#peaWtScrollCreateBtn')?.addEventListener('click', () => {
       resetCreateForm();
       const formSec = doc.getElementById('peaWtCreateFormSection');
-      formSec?.scrollIntoView({ behavior: 'smooth', block: 'start' });
       const typeSel = doc.getElementById('peaWtCreateType');
-      try {
-        typeSel?.focus({ preventScroll: true });
-      } catch (_e) {
-        typeSel?.focus?.();
-      }
-      safeSetTimeout(() => doc.getElementById('peaWtCreateType')?.focus?.(), 260);
+      scrollOverlayElementBelowHeader(formSec || typeSel, typeSel, { gap: 14, behavior: 'smooth' });
+      focusWithoutScroll(typeSel);
+      safeSetTimeout(() => focusWithoutScroll(doc.getElementById('peaWtCreateType')), 300);
     });
 
     overlay.querySelector('#peaWtSyncCloudBtn')?.addEventListener('click', async () => {
@@ -3752,7 +3826,13 @@
           };
           const focusTargetId = fieldFocusIdMap[res.field];
           if (focusTargetId) {
-            doc.getElementById(focusTargetId)?.focus?.();
+            const focusEl = doc.getElementById(focusTargetId);
+            const scrollAnchor =
+              res.field === 'type'
+                ? doc.getElementById('peaWtCreateFormSection') || focusEl
+                : focusEl?.parentElement || focusEl;
+            scrollOverlayElementBelowHeader(scrollAnchor, focusEl, { gap: 16, behavior: 'smooth' });
+            focusWithoutScroll(focusEl);
           }
           notify(res.message, 'error');
           return;
