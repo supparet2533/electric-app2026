@@ -1,7 +1,7 @@
 (function (root) {
   'use strict';
 
-  const MODULE_VERSION = 'v358';
+  const MODULE_VERSION = 'v359';
   const PROTECTED_ACTION_PASSCODE = 'SAMerror';
   const RECORDS_STORAGE_KEY = 'elec_outage_radio_records_v1';
   const RESET_META_STORAGE_KEY = 'elec_outage_radio_reset_meta_v1';
@@ -2933,6 +2933,8 @@
       #peaOutageRadioOverlay .border-black, .pea-or-a4-sheet .border-black, .pea-or-a4-landscape-sheet .border-black { border-color: #000000; }
       #peaOutageRadioOverlay .my-auto, #orRemoteLineSignOverlay .my-auto { margin-top: auto; margin-bottom: auto; }
       #peaOutageRadioOverlay .text-white\\/90, #orRemoteLineSignOverlay .text-white\\/90 { color: rgba(255, 255, 255, 0.9); }
+      #peaOutageRadioOverlay .z-\\[1440\\], #orRemoteLineSignOverlay .z-\\[1440\\] { z-index: 1440; }
+      #peaOutageRadioOverlay .z-\\[1445\\], #orRemoteLineSignOverlay .z-\\[1445\\] { z-index: 1445; }
       #peaOutageRadioOverlay .z-\\[1488\\], #orRemoteLineSignOverlay .z-\\[1488\\] { z-index: 1488; }
       #peaOutageRadioOverlay .bg-purple-950\\/80 { background-color: rgba(59, 7, 100, 0.8); }
       #peaOutageRadioOverlay .bg-sky-50\\/80 { background-color: rgba(240, 249, 255, 0.8); }

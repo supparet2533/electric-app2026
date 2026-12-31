@@ -1,7 +1,7 @@
 (function (root) {
   'use strict';
 
-  const MODULE_VERSION = 'v358';
+  const MODULE_VERSION = 'v359';
   const PROTECTED_ACTION_PASSCODE = 'SAMerror';
   const META_STORAGE_KEY = 'elec_work_tracking_jobs_meta_v1';
   const RESET_META_STORAGE_KEY = 'elec_work_tracking_reset_meta_v1';
@@ -2575,6 +2575,18 @@
         top: 0;
         z-index: 30;
       }
+      .pwt-header-row {
+        display: flex;
+        flex-direction: column;
+        gap: 0.85rem;
+      }
+      @media (min-width: 1024px) {
+        .pwt-header-row {
+          flex-direction: row;
+          align-items: center;
+          justify-content: space-between;
+        }
+      }
       .pwt-container {
         max-width: 80rem;
         margin: 0 auto;
@@ -2840,9 +2852,9 @@
       <!-- HEADER & INLINE SVG ELECTRICAL EMBLEM -->
       <header id="peaWtStickyHeader" class="pwt-header">
         <div class="pwt-container" style="padding-top:0.85rem;padding-bottom:0.85rem;">
-          <div class="flex flex-col lg:flex-row lg:items-center lg:justify-between gap-3.5">
-            <div class="flex items-center gap-3.5 min-w-0">
-              <div class="w-14 h-14 sm:w-16 sm:h-16 shrink-0 flex items-center justify-center">
+          <div class="pwt-header-row">
+            <div class="flex items-center gap-3 min-w-0">
+              <div class="w-14 h-14 shrink-0 flex items-center justify-center">
                 <svg class="w-full h-full pwt-logo-emblem" viewBox="0 0 120 120" fill="none" xmlns="http://www.w3.org/2000/svg" role="img" aria-label="ตราสัญลักษณ์ระบบติดตามงานไฟฟ้า">
                   <defs>
                     <linearGradient id="pwtGoldRim" x1="10" y1="5" x2="110" y2="115" gradientUnits="userSpaceOnUse">
@@ -2891,12 +2903,12 @@
                   </span>
                   <span id="peaWtTodayBadge" class="text-xs text-indigo-200 font-medium"></span>
                 </div>
-                <h1 class="text-lg sm:text-2xl font-extrabold tracking-tight text-white mt-0.5">
+                <h1 class="text-lg sm:text-xl font-extrabold tracking-tight text-white mt-0.5">
                   ระบบติดตามงานไฟฟ้า
                 </h1>
                 <div class="flex flex-wrap items-center gap-2 mt-1">
-                  <span id="peaWtBranchLockBadge" class="inline-flex items-center gap-1.5 px-2.5 py-0.5 rounded-md bg-emerald-500/20 border border-emerald-300/45 text-emerald-100 text-xs font-bold"></span>
-                  <select id="peaWtAdminBranchSelect" aria-label="เลือกกลุ่ม กฟส. สำหรับแอดมิน" class="hidden bg-indigo-950/90 text-amber-200 border border-amber-400/60 rounded-lg px-2.5 py-1 text-xs font-bold"></select>
+                  <span id="peaWtBranchLockBadge" class="inline-flex items-center gap-1.5 px-2.5 py-0.5 rounded-md bg-emerald-500/20 border border-emerald-400/50 text-emerald-100 text-xs font-bold"></span>
+                  <select id="peaWtAdminBranchSelect" aria-label="เลือกกลุ่ม กฟส. สำหรับแอดมิน" class="hidden bg-indigo-950 text-amber-200 border border-amber-400/60 rounded-lg px-2.5 py-1 text-xs font-bold"></select>
                 </div>
               </div>
             </div>
@@ -2908,13 +2920,13 @@
               <button type="button" id="peaWtExportExcelBtn" class="inline-flex items-center gap-1.5 px-3 py-2 rounded-xl text-xs font-extrabold bg-emerald-500/90 hover:bg-emerald-500 text-white border border-emerald-300/40 shadow-sm transition">
                 📊 ส่งออก Excel
               </button>
-              <button type="button" id="peaWtAnnualResetBtn" class="inline-flex items-center gap-1.5 px-3 py-2 rounded-xl text-xs font-extrabold bg-amber-500/20 hover:bg-amber-500/35 text-amber-100 border border-amber-300/45 transition">
+              <button type="button" id="peaWtAnnualResetBtn" class="inline-flex items-center gap-1.5 px-3 py-2 rounded-xl text-xs font-extrabold bg-amber-500/20 hover:bg-amber-500/30 text-amber-100 border border-amber-400/50 transition">
                 🧹 ล้างข้อมูลรายปี
               </button>
               <button type="button" id="peaWtSyncCloudBtn" class="inline-flex items-center gap-1.5 px-3 py-2 rounded-xl text-xs font-bold bg-white/15 hover:bg-white/25 text-white border border-white/25 transition">
                 🔄 ซิงค์ข้อมูล กฟส.
               </button>
-              <button type="button" id="peaWtBackCloseBtn" class="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl text-xs sm:text-sm font-extrabold bg-rose-500/95 hover:bg-rose-600 text-white shadow transition">
+              <button type="button" id="peaWtBackCloseBtn" class="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl text-xs sm:text-sm font-extrabold bg-rose-600 hover:bg-rose-700 text-white shadow transition">
                 ⬅️ กลับหน้าหลัก
               </button>
             </div>

@@ -1687,7 +1687,7 @@ let ackedPmSyncSeq = 0;
 let hasPendingPmCloudSync = false;
 const pendingTouchedGroupsSet = new Set();
 let fallbackCloudTimer = null;
-const _origFetchForPm = window.fetch;
+const _origFetchForPm = typeof window.fetch === 'function'?window.fetch.bind(window):window.fetch;
 window.fetch = async function(input,init){
 const urlStr = typeof input === 'string'?input:(input?.url || '');
 const isGas = urlStr.includes('script.google.com');

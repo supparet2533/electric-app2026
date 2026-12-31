@@ -12,7 +12,7 @@
 })(typeof globalThis !== 'undefined' ? globalThis : typeof window !== 'undefined' ? window : this, function () {
   'use strict';
 
-  const MODULE_VERSION = 'v358';
+  const MODULE_VERSION = 'v359';
   const LOW_DATA_MODE_STORAGE_KEY = 'elec_pea_voice_low_data_mode_v1';
   const OFFLINE_TTS_STORAGE_KEY = 'elec_pea_voice_offline_tts_v1';
 
