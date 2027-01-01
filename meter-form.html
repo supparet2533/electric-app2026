@@ -5,7 +5,7 @@
 <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=5.0, user-scalable=yes">
 <meta name="referrer" content="strict-origin-when-cross-origin">
 <title>รายงานเหตุการณ์มิเตอร์ชำรุด - กฟส.บึง</title>
-<link rel="icon" type="image/png" sizes="192x192" href="./icon-main-192.png?v=363">
+<link rel="icon" type="image/png" sizes="192x192" href="./icon-main-192.png?v=364">
 <link rel="preconnect" href="https://script.google.com" crossorigin>
 <link rel="preconnect" href="https://script.googleusercontent.com" crossorigin>
 <link rel="preconnect" href="https://fonts.googleapis.com">
@@ -1305,7 +1305,7 @@
     </div>
     <div class="meter-workflow-btns meter-edit-action">
       <button type="button" id="newMeterRecordBtn" class="btn btn-wf-new" onclick="startNewMeterJobForm()">➕ สร้างใบใหม่</button>
-      <button type="button" id="saveMeterRecordBtn" class="btn btn-wf-save" onclick="saveCurrentMeterJobRecord({ silentToast: false })">💾 บันทึกใบงาน</button>
+      <button type="button" id="saveMeterRecordBtn" class="btn btn-wf-save" onclick="saveCurrentMeterJobRecord({ silentToast: false, resetAfterNewSave: true })">💾 บันทึกใบงาน</button>
       <button type="button" id="completeMeterRecordBtn" class="btn btn-wf-complete" onclick="completeCurrentMeterJobRecord()">✅ เสร็จสิ้นปิดงาน</button>
       <button type="button" id="reopenMeterRecordBtn" class="btn btn-wf-reopen" onclick="reopenCurrentMeterJobRecord()">↩️ ย้ายกลับกำลังดำเนินการ</button>
     </div>
@@ -1709,10 +1709,10 @@
 <div id="meterToastBar" class="meter-toast-bar no-print" role="status" aria-live="polite"></div>
 
 <!-- โหลดค่าคงที่กลาง & IndexedDB Engine รองรับข้อมูลใบงานออฟไลน์ (เข้ากันได้กับ sw.js v180+) -->
-<script src="pea-config.js?v=363"></script>
-<script src="pea-idb-store.js?v=363"></script>
+<script src="pea-config.js?v=364"></script>
+<script src="pea-idb-store.js?v=364"></script>
 <!-- sw-integrity-marker: shared-core.js -->
-<script src="pea-field-suite.js?v=363"></script>
+<script src="pea-field-suite.js?v=364"></script>
 <script>
   const THAI_MONTHS_SHORT = ['ม.ค.', 'ก.พ.', 'มี.ค.', 'เม.ย.', 'พ.ค.', 'มิ.ย.', 'ก.ค.', 'ส.ค.', 'ก.ย.', 'ต.ค.', 'พ.ย.', 'ธ.ค.'];
   const THAI_COMBINING_MARKS_RE = /[\u0E31\u0E34-\u0E3A\u0E47-\u0E4E]/g;
@@ -1761,6 +1761,10 @@
   let activeCompletedBy = '';
   let activeWorkspaceTab = 'active'; // 'active' | 'completed'
   let isMeterRegistrySyncing = false;
+  let hasQueuedMeterRegistrySync = false;
+  let activeMeterRegistrySyncPromise = null;
+  let shouldToastAfterMeterRegistrySync = false;
+  let lastMeterRecTimestampMs = 0;
   let meterToastTimer = null;
 
   function getPendingMeterSyncStorageKey() {
@@ -4703,18 +4707,34 @@
 
   function executeResetAllMeterForm() {
     if (isLoggedViewerRole()) return;
+    clearTimeout(autoSaveTimer);
+    const isLinkedCloudJob = Boolean(activeShortJobId && activeShortJobId !== 'standalone' && activeShortJobId !== 'draft_preview');
+    if (!isLinkedCloudJob) {
+      activeMeterRecordId = '';
+      activeShortJobId = '';
+      activeMeterKey = '';
+      activeDraftFingerprint = '';
+      loadedRawJobRecord = null;
+      cachedIncomingPayload = null;
+      activeWorkflowStatus = 'active';
+      activeCompletedAt = '';
+      activeCompletedBy = '';
+      document.getElementById('linkedJobInfoBar').style.display = 'none';
+      document.getElementById('refillJobBtn').style.display = 'none';
+      document.getElementById('cloudSaveBtn').style.display = 'none';
+    }
     clearMeterFormControlsOnly();
-    if (activeShortJobId && activeShortJobId !== 'standalone') {
-      saveLocalDraftState();
-    } else if (activeMeterRecordId) {
+    if (isLinkedCloudJob) {
       saveLocalDraftState();
     } else {
       try {
-        localStorage.removeItem(getDraftStorageKey());
-        localStorage.removeItem(getPhotoHdStorageKey());
+        localStorage.removeItem('pea_meter_autosave_standalone');
+        localStorage.removeItem('pea_meter_hd_photos_standalone');
       } catch (e) {}
-      document.getElementById('autoSavePill').style.display = 'none';
+      const pill = document.getElementById('autoSavePill');
+      if (pill) pill.style.display = 'none';
     }
+    renderMeterWorkspaceJobsList();
     updateCurrentMeterWorkflowBanner();
   }
 
@@ -4804,6 +4824,7 @@
     const existing = findSavedMeterRecordById(activeMeterRecordId);
     const prevOwner = normMeterOfficeName(existing?.ownerGroup || existing?.formState?.office);
     if (existing && prevOwner && prevOwner !== nextBranch) {
+      clearTimeout(autoSaveTimer);
       upsertActiveFormIntoMeterRegistry({ silent: true, skipCloudPush: true, preserveExistingOwnerGroup: true });
       activeMeterRecordId = '';
       activeShortJobId = '';
@@ -4814,6 +4835,11 @@
       activeWorkflowStatus = 'active';
       activeCompletedAt = '';
       activeCompletedBy = '';
+      try {
+        localStorage.removeItem('pea_meter_autosave_standalone');
+        localStorage.removeItem('pea_meter_hd_photos_standalone');
+      } catch (e) {}
+      clearMeterFormControlsOnly();
     }
   }
 
@@ -5140,7 +5166,8 @@
   }
 
   function buildRecordObjectFromState(recId, stateObj, existingRec = null, overrides = {}) {
-    const nowMs = Date.now();
+    lastMeterRecTimestampMs = Math.max(Date.now(), lastMeterRecTimestampMs + 1);
+    const nowMs = lastMeterRecTimestampMs;
     const nowIso = new Date(nowMs).toISOString();
     const fd = stateObj?.fields || {};
     const sigs = stateObj?.sigs || {};
@@ -5325,16 +5352,28 @@
 
   function upsertActiveFormIntoMeterRegistry(opts = {}) {
     if (isLoggedViewerRole()) return null;
+    clearTimeout(autoSaveTimer);
     const state = collectCurrentFormState();
+    const wasBlankRecordId = !activeMeterRecordId;
+    const all = readAllStoredMeterRecordsRaw();
     if (!activeMeterRecordId) {
       if (activeShortJobId && activeShortJobId !== 'standalone' && activeShortJobId !== 'draft_preview') {
         activeMeterRecordId = 'job_' + activeShortJobId;
       } else {
-        activeMeterRecordId = 'mf_' + Date.now().toString(36) + '_' + Math.random().toString(36).slice(2, 6);
+        let candidateId = '';
+        do {
+          candidateId = 'mf_' + Date.now().toString(36) + '_' + Math.random().toString(36).slice(2, 7);
+        } while (all.some(r => r && r.id === candidateId));
+        activeMeterRecordId = candidateId;
       }
     }
+    if (wasBlankRecordId) {
+      try {
+        localStorage.removeItem('pea_meter_autosave_standalone');
+        localStorage.removeItem('pea_meter_hd_photos_standalone');
+      } catch (e) {}
+    }
     saveLocalHdMeterPhotos();
-    const all = readAllStoredMeterRecordsRaw();
     const idx = all.findIndex(r => r && r.id === activeMeterRecordId);
     const existing = idx >= 0 ? all[idx] : null;
     const built = buildRecordObjectFromState(activeMeterRecordId, state, existing, {
@@ -5362,18 +5401,45 @@
 
   function saveCurrentMeterJobRecord(opts = {}) {
     if (isLoggedViewerRole()) return null;
+    clearTimeout(autoSaveTimer);
     const state = collectCurrentFormState();
     if (!hasMeaningfulFormInput(state)) {
       showMeterToast('⚠️ กรุณากรอกข้อมูลใบมิเตอร์หรือลงลายเซ็นอย่างน้อย 1 รายการก่อนบันทึก');
       return null;
     }
+    const wasNewStandaloneRecord = !activeMeterRecordId && (!activeShortJobId || activeShortJobId === 'standalone' || activeShortJobId === 'draft_preview');
     const saved = upsertActiveFormIntoMeterRegistry({
       workflowStatus: activeWorkflowStatus,
       skipCloudPush: false
     });
     try {
       localStorage.setItem(getDraftStorageKey(), JSON.stringify(collectCurrentFormState()));
+      localStorage.removeItem('pea_meter_autosave_standalone');
+      localStorage.removeItem('pea_meter_hd_photos_standalone');
     } catch (e) {}
+
+    if (wasNewStandaloneRecord && opts.resetAfterNewSave) {
+      activeMeterRecordId = '';
+      activeShortJobId = '';
+      activeMeterKey = '';
+      activeDraftFingerprint = '';
+      loadedRawJobRecord = null;
+      cachedIncomingPayload = null;
+      activeWorkflowStatus = 'active';
+      activeCompletedAt = '';
+      activeCompletedBy = '';
+      clearMeterFormControlsOnly();
+      const pill = document.getElementById('autoSavePill');
+      if (pill) pill.style.display = 'none';
+      renderMeterWorkspaceJobsList();
+      updateCurrentMeterWorkflowBanner();
+      if (!opts.silentToast) {
+        const refLabel = saved?.oldPea || saved?.docNo || saved?.newPea || 'ใบใหม่';
+        showMeterToast(`💾 บันทึกใบงาน "${refLabel}" เข้าทะเบียนแล้ว (พร้อมกรอกใบถัดไปทันที)`);
+      }
+      return saved;
+    }
+
     if (!opts.silentToast) {
       showMeterToast('💾 บันทึกข้อมูลใบงานมิเตอร์เรียบร้อย (กลับมาแก้ไขภายหลังได้ทุกเมื่อ)');
     }
@@ -5382,6 +5448,7 @@
 
   function completeCurrentMeterJobRecord() {
     if (isLoggedViewerRole()) return null;
+    clearTimeout(autoSaveTimer);
     const state = collectCurrentFormState();
     if (!hasMeaningfulFormInput(state)) {
       showMeterToast('⚠️ กรุณากรอกข้อมูลใบมิเตอร์อย่างน้อย 1 รายการก่อนกดเสร็จสิ้นปิดงาน');
@@ -5396,6 +5463,8 @@
     });
     try {
       localStorage.setItem(getDraftStorageKey(), JSON.stringify(collectCurrentFormState()));
+      localStorage.removeItem('pea_meter_autosave_standalone');
+      localStorage.removeItem('pea_meter_hd_photos_standalone');
     } catch (e) {}
     switchMeterWorkspaceTab('completed');
     showMeterToast('✅ เสร็จสิ้นปิดงานเรียบร้อย แยกใบงานไปยังหมวด "เสร็จสิ้นแล้ว"');
@@ -5404,6 +5473,7 @@
 
   function reopenCurrentMeterJobRecord() {
     if (isLoggedViewerRole()) return null;
+    clearTimeout(autoSaveTimer);
     activeWorkflowStatus = 'active';
     activeCompletedAt = '';
     activeCompletedBy = '';
@@ -5421,8 +5491,25 @@
 
   function startNewMeterJobForm() {
     if (isLoggedViewerRole()) return;
+    clearTimeout(autoSaveTimer);
+    let autoSavedPrevLabel = '';
     if (activeMeterRecordId && findSavedMeterRecordById(activeMeterRecordId)) {
-      upsertActiveFormIntoMeterRegistry({ silent: true, skipCloudPush: true });
+      upsertActiveFormIntoMeterRegistry({ silent: true, skipCloudPush: false, preserveExistingOwnerGroup: true });
+    } else if (!activeMeterRecordId) {
+      const curState = collectCurrentFormState();
+      if (hasMeaningfulFormInput(curState)) {
+        const autoSaved = upsertActiveFormIntoMeterRegistry({
+          silent: true,
+          workflowStatus: activeWorkflowStatus,
+          skipCloudPush: false
+        });
+        try {
+          if (autoSaved?.id) {
+            localStorage.setItem('pea_meter_autosave_' + autoSaved.id, JSON.stringify(curState));
+          }
+        } catch (e) {}
+        autoSavedPrevLabel = autoSaved?.oldPea || autoSaved?.docNo || autoSaved?.newPea || 'ใบก่อนหน้า';
+      }
     }
     activeMeterRecordId = '';
     activeShortJobId = '';
@@ -5437,6 +5524,8 @@
     document.getElementById('linkedJobInfoBar').style.display = 'none';
     document.getElementById('refillJobBtn').style.display = 'none';
     document.getElementById('cloudSaveBtn').style.display = 'none';
+    const pill = document.getElementById('autoSavePill');
+    if (pill) pill.style.display = 'none';
 
     clearMeterFormControlsOnly();
     try {
@@ -5448,10 +5537,15 @@
     } catch (e) {}
     renderMeterWorkspaceJobsList();
     updateCurrentMeterWorkflowBanner();
-    showMeterToast('➕ เปิดฟอร์มใบรายงานมิเตอร์ชำรุดใบใหม่แล้ว');
+    showMeterToast(
+      autoSavedPrevLabel
+        ? `💾 บันทึก "${autoSavedPrevLabel}" เข้าทะเบียนอัตโนมัติ และเปิดใบรายงานใหม่แล้ว`
+        : '➕ เปิดฟอร์มใบรายงานมิเตอร์ชำรุดใบใหม่แล้ว'
+    );
   }
 
   function loadMeterRecordById(recId) {
+    clearTimeout(autoSaveTimer);
     const rec = findSavedMeterRecordById(recId);
     if (!rec) {
       showMeterToast('⚠️ ไม่พบข้อมูลใบงานที่เลือก');
@@ -5573,6 +5667,7 @@
 
   function deleteMeterRecordByIdImmediate(recId) {
     if (isLoggedViewerRole() || !recId) return false;
+    clearTimeout(autoSaveTimer);
     const all = readAllStoredMeterRecordsRaw();
     const idx = all.findIndex(r => r && r.id === recId && !r._deleted);
     if (idx < 0) return false;
@@ -5779,15 +5874,18 @@
   }
 
   async function syncMeterRecordsRegistryWithCloud(isSilent = true) {
-    if (isMeterRegistrySyncing || navigator.onLine === false) return false;
+    if (navigator.onLine === false) return false;
+    if (!isSilent) shouldToastAfterMeterRegistrySync = true;
+    if (isMeterRegistrySyncing && activeMeterRegistrySyncPromise) {
+      hasQueuedMeterRegistrySync = true;
+      return activeMeterRegistrySyncPromise;
+    }
     const staffAuth = getStoredStaffAuthPayload();
     if (!staffAuth) {
       if (!isSilent) showMeterToast('💾 บันทึกในเครื่องเรียบร้อย (เข้าสู่ระบบพนักงานเพื่อซิงค์ข้ามเครื่อง)');
+      shouldToastAfterMeterRegistrySync = false;
       return false;
     }
-    const branch = getActiveMeterBranch();
-    let baseUrl = await resolveCloudApiBaseUrl(branch);
-    if (!baseUrl) return false;
 
     isMeterRegistrySyncing = true;
     const syncBtn = document.getElementById('syncMeterRegistryBtn');
@@ -5796,111 +5894,146 @@
       syncBtn.textContent = '⏳ ซิงค์...';
     }
 
-    let ok = false;
-    try {
-      const shardKey = METER_FORM_SHARD_PREFIX + branch;
-      let remoteShard = null;
+    activeMeterRegistrySyncPromise = (async () => {
+      let ok = false;
+      try {
+        do {
+          hasQueuedMeterRegistrySync = false;
+          const branch = getActiveMeterBranch();
+          let baseUrl = await resolveCloudApiBaseUrl(branch);
+          if (!baseUrl) break;
 
-      // 1) PULL
-      for (let hop = 0; hop < 2; hop++) {
-        const getUrl = `${baseUrl}?action=getJobs&group=${encodeURIComponent(branch)}${getStoredStaffAuthQuery()}&t=${Date.now()}`;
-        const gRes = await meterFetchWithTimeout(getUrl, { cache: 'no-store' }, 18000);
-        const gData = await gRes.json().catch(() => null);
-        if (gData?.wrongNode === true && hop === 0) {
-          const redirected = rememberWrongNodeRedirect(gData, branch);
-          if (redirected) { baseUrl = redirected; continue; }
+          const shardKey = METER_FORM_SHARD_PREFIX + branch;
+          let remoteShard = null;
+
+          // 1) PULL
+          for (let hop = 0; hop < 2; hop++) {
+            const getUrl = `${baseUrl}?action=getJobs&group=${encodeURIComponent(branch)}${getStoredStaffAuthQuery()}&t=${Date.now()}`;
+            const gRes = await meterFetchWithTimeout(getUrl, { cache: 'no-store' }, 18000);
+            const gData = await gRes.json().catch(() => null);
+            if (gData?.wrongNode === true && hop === 0) {
+              const redirected = rememberWrongNodeRedirect(gData, branch);
+              if (redirected) { baseUrl = redirected; continue; }
+            }
+            if (Array.isArray(gData?.jobs)) {
+              const techLocEntry = gData.jobs.find(x => x && x.jobType === 'tech_loc');
+              remoteShard = techLocEntry?.techLocations?.[shardKey] || null;
+            }
+            break;
+          }
+
+          // 2) MERGE (Record-by-record + Tombstone + annualResetMeta)
+          const resetMap = readMeterResetMetaMap();
+          const mergedReset = mergeMeterResetMetaEntries(resetMap[branch], remoteShard?.annualResetMeta);
+          resetMap[branch] = mergedReset;
+          writeMeterResetMetaMap(resetMap);
+
+          let remoteRecs = [];
+          if (remoteShard?.recordsJson && typeof remoteShard.recordsJson === 'string') {
+            try {
+              const parsed = JSON.parse(remoteShard.recordsJson);
+              if (Array.isArray(parsed)) remoteRecs = parsed;
+            } catch (e) {}
+          } else if (Array.isArray(remoteShard?.records)) {
+            remoteRecs = remoteShard.records;
+          }
+
+          const allLocal = readAllStoredMeterRecordsRaw();
+          const otherBranches = allLocal.filter(r => (normMeterOfficeName(r?.ownerGroup || r?.formState?.office) || 'กฟส.บึง') !== branch);
+          const localBranch = allLocal.filter(r => (normMeterOfficeName(r?.ownerGroup || r?.formState?.office) || 'กฟส.บึง') === branch);
+
+          const mergedById = new Map();
+          for (const r of [...remoteRecs, ...localBranch]) {
+            if (!r || !r.id) continue;
+            const normRec = { ...r, ownerGroup: branch };
+            if (!normRec._deleted && isRecordSuppressedByResetMeta(normRec, mergedReset)) continue;
+            const prev = mergedById.get(normRec.id);
+            const curMs = Number(normRec.updatedAtMs) || Date.parse(normRec.updatedAt || '') || 0;
+            const prevMs = prev ? (Number(prev.updatedAtMs) || Date.parse(prev.updatedAt || '') || 0) : -1;
+            if (!prev || curMs >= prevMs) {
+              mergedById.set(normRec.id, normRec);
+            }
+          }
+
+          const mergedBranchArr = Array.from(mergedById.values())
+            .sort((a, b) => (Number(b.updatedAtMs) || 0) - (Number(a.updatedAtMs) || 0))
+            .slice(0, 140);
+          writeAllStoredMeterRecordsRaw([...mergedBranchArr, ...otherBranches]);
+          renderMeterWorkspaceJobsList();
+          updateCurrentMeterWorkflowBanner();
+
+          // 3) PUSH (ส่งผ่าน techLocDelta + forceSheetWrite ให้ตรงกับ applyModularDeltaPatch_ ของ Code.gs)
+          if (!isLoggedViewerRole()) {
+            const nowMs = Date.now();
+            const nowIso = new Date(nowMs).toISOString();
+            const shardPayload = {
+              name: shardKey,
+              group: branch,
+              isSystemRegistry: true,
+              isSystemShard: true,
+              updatedAt: nowIso,
+              updatedAtMs: nowMs,
+              annualResetMeta: mergedReset,
+              recordsJson: serializeRecordsForCloudShard(mergedBranchArr)
+            };
+            const postPayload = {
+              ...staffAuth,
+              action: 'patchDelta',
+              group: branch,
+              _pmDirectShardSync: true,
+              forceSheetWrite: true,
+              upsertedJobs: [],
+              removedJobKeys: [],
+              techLocDelta: {
+                id: 'TECH_LOC_REGISTRY',
+                jobType: 'tech_loc',
+                dateTimeSaved: 'TECH_LOC_REGISTRY',
+                techLocations: { [shardKey]: shardPayload },
+                _keepBackups: true,
+                _keepPins: true,
+                _keepDelPins: true,
+                _keepAuditLogs: true,
+                updatedAt: nowIso
+              }
+            };
+            for (let hop = 0; hop < 2; hop++) {
+              const postUrl = `${baseUrl}?group=${encodeURIComponent(branch)}${getStoredStaffAuthQuery()}`;
+              const pRes = await meterFetchWithTimeout(postUrl, {
+                method: 'POST',
+                headers: { 'Content-Type': 'text/plain;charset=utf-8' },
+                body: JSON.stringify(postPayload)
+              }, 20000);
+              const pJson = await pRes.json().catch(() => null);
+              if (pJson?.wrongNode === true && hop === 0) {
+                const redirected = rememberWrongNodeRedirect(pJson, branch);
+                if (redirected) { baseUrl = redirected; continue; }
+              }
+              ok = Boolean(pJson && (pJson.status === 'ok' || pJson.status === 'success'));
+              break;
+            }
+          } else {
+            ok = true;
+          }
+        } while (hasQueuedMeterRegistrySync && navigator.onLine);
+
+        if (shouldToastAfterMeterRegistrySync) {
+          showMeterToast(ok ? '☁️ ซิงค์รายการใบงานมิเตอร์กับคลาวด์เรียบร้อย' : '⚠️ ซิงค์คลาวด์ไม่สำเร็จ ข้อมูลยังบันทึกอยู่ในเครื่องอย่างปลอดภัย');
         }
-        if (Array.isArray(gData?.jobs)) {
-          const techLocEntry = gData.jobs.find(x => x && x.jobType === 'tech_loc');
-          remoteShard = techLocEntry?.techLocations?.[shardKey] || null;
-        }
-        break;
-      }
-
-      // 2) MERGE (Record-by-record + Tombstone + annualResetMeta)
-      const resetMap = readMeterResetMetaMap();
-      const mergedReset = mergeMeterResetMetaEntries(resetMap[branch], remoteShard?.annualResetMeta);
-      resetMap[branch] = mergedReset;
-      writeMeterResetMetaMap(resetMap);
-
-      let remoteRecs = [];
-      if (remoteShard?.recordsJson && typeof remoteShard.recordsJson === 'string') {
-        try {
-          const parsed = JSON.parse(remoteShard.recordsJson);
-          if (Array.isArray(parsed)) remoteRecs = parsed;
-        } catch (e) {}
-      } else if (Array.isArray(remoteShard?.records)) {
-        remoteRecs = remoteShard.records;
-      }
-
-      const allLocal = readAllStoredMeterRecordsRaw();
-      const otherBranches = allLocal.filter(r => (normMeterOfficeName(r?.ownerGroup || r?.formState?.office) || 'กฟส.บึง') !== branch);
-      const localBranch = allLocal.filter(r => (normMeterOfficeName(r?.ownerGroup || r?.formState?.office) || 'กฟส.บึง') === branch);
-
-      const mergedById = new Map();
-      for (const r of [...remoteRecs, ...localBranch]) {
-        if (!r || !r.id) continue;
-        const normRec = { ...r, ownerGroup: branch };
-        if (!normRec._deleted && isRecordSuppressedByResetMeta(normRec, mergedReset)) continue;
-        const prev = mergedById.get(normRec.id);
-        const curMs = Number(normRec.updatedAtMs) || Date.parse(normRec.updatedAt || '') || 0;
-        const prevMs = prev ? (Number(prev.updatedAtMs) || Date.parse(prev.updatedAt || '') || 0) : -1;
-        if (!prev || curMs >= prevMs) {
-          mergedById.set(normRec.id, normRec);
+      } catch (e) {
+        if (shouldToastAfterMeterRegistrySync) showMeterToast('⚠️ ไม่สามารถเชื่อมต่อคลาวด์ได้ ข้อมูลบันทึกอยู่ในเครื่องแล้ว');
+      } finally {
+        isMeterRegistrySyncing = false;
+        activeMeterRegistrySyncPromise = null;
+        shouldToastAfterMeterRegistrySync = false;
+        if (syncBtn) {
+          syncBtn.disabled = false;
+          syncBtn.textContent = '🔄 ซิงค์รายการ';
         }
       }
+      return ok;
+    })();
 
-      const mergedBranchArr = Array.from(mergedById.values())
-        .sort((a, b) => (Number(b.updatedAtMs) || 0) - (Number(a.updatedAtMs) || 0))
-        .slice(0, 140);
-      writeAllStoredMeterRecordsRaw([...mergedBranchArr, ...otherBranches]);
-      renderMeterWorkspaceJobsList();
-      updateCurrentMeterWorkflowBanner();
-
-      // 3) PUSH (เฉพาะผู้มีสิทธิ์แก้ไข)
-      if (!isLoggedViewerRole()) {
-        const nowMs = Date.now();
-        const nowIso = new Date(nowMs).toISOString();
-        const shardPayload = {
-          name: shardKey,
-          group: branch,
-          isSystemRegistry: true,
-          isSystemShard: true,
-          updatedAt: nowIso,
-          updatedAtMs: nowMs,
-          annualResetMeta: mergedReset,
-          recordsJson: serializeRecordsForCloudShard(mergedBranchArr)
-        };
-        const postUrl = `${baseUrl}?group=${encodeURIComponent(branch)}${getStoredStaffAuthQuery()}`;
-        const pRes = await meterFetchWithTimeout(postUrl, {
-          method: 'POST',
-          headers: { 'Content-Type': 'text/plain;charset=utf-8' },
-          body: JSON.stringify({
-            ...staffAuth,
-            action: 'patchDelta',
-            group: branch,
-            techLocations: { [shardKey]: shardPayload }
-          })
-        }, 20000);
-        const pJson = await pRes.json().catch(() => null);
-        ok = Boolean(pJson && pJson.status === 'ok');
-      } else {
-        ok = true;
-      }
-
-      if (!isSilent) {
-        showMeterToast(ok ? '☁️ ซิงค์รายการใบงานมิเตอร์กับคลาวด์เรียบร้อย' : '⚠️ ซิงค์คลาวด์ไม่สำเร็จ ข้อมูลยังบันทึกอยู่ในเครื่องอย่างปลอดภัย');
-      }
-    } catch (e) {
-      if (!isSilent) showMeterToast('⚠️ ไม่สามารถเชื่อมต่อคลาวด์ได้ ข้อมูลบันทึกอยู่ในเครื่องแล้ว');
-    } finally {
-      isMeterRegistrySyncing = false;
-      if (syncBtn && !isSilent) {
-        syncBtn.disabled = false;
-        syncBtn.textContent = '🔄 ซิงค์รายการ';
-      }
-    }
-    return ok;
+    return activeMeterRegistrySyncPromise;
   }
 
   // ============================================================================
@@ -6109,6 +6242,7 @@
 
   function executeMeterYearEndReset(opts = {}) {
     if (isLoggedViewerRole()) return { ok: false, reason: 'viewer_readonly' };
+    clearTimeout(autoSaveTimer);
     if (!verifyMeterResetPasscode(opts.passcode)) {
       return { ok: false, reason: 'invalid_passcode' };
     }
@@ -6239,11 +6373,14 @@
     buildExportRowsAoA: buildMeterExportRowsAoA,
     exportRecordsToFile: exportMeterRecordsToFile,
     executeYearEndReset: executeMeterYearEndReset,
+    executeResetAll: executeResetAllMeterForm,
+    syncRegistryWithCloud: syncMeterRecordsRegistryWithCloud,
+    getActiveRecordId: () => activeMeterRecordId,
     onHeaderHomeClick: onMeterHeaderHomeClick,
     onHeaderTechClick: onMeterHeaderTechClick,
     setOfficeBranch: setOfficeSelectorToBranch
   };
 </script>
-<script src="pea-v282-enhancements.js?v=363"></script>
+<script src="pea-v282-enhancements.js?v=364"></script>
 </body>
 </html>

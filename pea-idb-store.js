@@ -40,6 +40,8 @@ elec_incident_reports_meta_v1:120000,
 elec_incident_reports_photos_fb_v1:60000,
 elec_damage_consents_meta_v1:120000,
 elec_damage_consents_photos_fb_v1:60000,
+elec_meter_form_records_v1:120000,
+elec_meter_form_reset_meta_v1:80000,
 elec_pea_material_catalog_v1:100000,
 overdue_ca_list:180000,
 default:180000
@@ -75,6 +77,8 @@ elec_work_tracking_jobs_meta_v1:3,
 elec_work_tracking_reset_meta_v1:3,
 elec_incident_reports_meta_v1:3,
 elec_damage_consents_meta_v1:3,
+elec_meter_form_records_v1:3,
+elec_meter_form_reset_meta_v1:3,
 elecReportsComplete_all:3,
 fault_reports_all:3,
 elec_pm_calendar_plans_v1:4,
@@ -128,7 +132,9 @@ const MANAGED_KEYS = new Set([
 'elec_incident_reports_meta_v1',
 'elec_incident_reports_photos_fb_v1',
 'elec_damage_consents_meta_v1',
-'elec_damage_consents_photos_fb_v1'
+'elec_damage_consents_photos_fb_v1',
+'elec_meter_form_records_v1',
+'elec_meter_form_reset_meta_v1'
 ]);
 function isManagedKey(key){
 const s = String(key || '');
@@ -175,7 +181,9 @@ elec_work_tracking_photos_fb_v1:'{}',
 elec_incident_reports_meta_v1:'[]',
 elec_incident_reports_photos_fb_v1:'{}',
 elec_damage_consents_meta_v1:'[]',
-elec_damage_consents_photos_fb_v1:'{}'
+elec_damage_consents_photos_fb_v1:'{}',
+elec_meter_form_records_v1:'[]',
+elec_meter_form_reset_meta_v1:'{}'
 };
 function getEmptyFallback(key){
 if(Object.prototype.hasOwnProperty.call(EMPTY_FALLBACK,key))return EMPTY_FALLBACK[key];
