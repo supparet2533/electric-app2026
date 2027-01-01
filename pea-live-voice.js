@@ -11126,7 +11126,7 @@ if(window.PeaAiCartoonScene)syncPeaVoiceCartoonOverlayUI();
 }else if(!isDockMinimized && !shouldSuppressNestedVoiceDockInCurrentFrame() && typeof document !== 'undefined' && typeof document.createElement === 'function' && (document.head || document.documentElement)){
 syncPeaVoiceCartoonOverlayUI._loadingScene = true;
 const sc = document.createElement('script');
-sc.src = 'pea-ai-cartoon-scene.js?v=364';
+sc.src = 'pea-ai-cartoon-scene.js?v=365';
 sc.async = true;
 sc.onload =()=>{
 syncPeaVoiceCartoonOverlayUI._loadingScene = false;
@@ -11287,7 +11287,7 @@ if(inp)inp.value = '';
 return sendPeaVoiceQuickTopic(txt,!acc.isTxLoadPage);
 }
 
-const OFFLINE_ASSIST_SCRIPT_URL = 'pea-offline-voice-assist.js?v=364';
+const OFFLINE_ASSIST_SCRIPT_URL = 'pea-offline-voice-assist.js?v=365';
 let offlineAssistLoadPromise = null;
 let lowDataWsFailCount = 0;
 let lowDataAutoFallbackActive = false;

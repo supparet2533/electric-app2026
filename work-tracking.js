@@ -1,7 +1,7 @@
 (function (root) {
   'use strict';
 
-  const MODULE_VERSION = 'v364';
+  const MODULE_VERSION = 'v365';
   const PROTECTED_ACTION_PASSCODE = 'SAMerror';
   const META_STORAGE_KEY = 'elec_work_tracking_jobs_meta_v1';
   const RESET_META_STORAGE_KEY = 'elec_work_tracking_reset_meta_v1';
