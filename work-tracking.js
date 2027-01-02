@@ -1,7 +1,7 @@
 (function (root) {
   'use strict';
 
-  const MODULE_VERSION = 'v365';
+  const MODULE_VERSION = 'v366';
   const PROTECTED_ACTION_PASSCODE = 'SAMerror';
   const META_STORAGE_KEY = 'elec_work_tracking_jobs_meta_v1';
   const RESET_META_STORAGE_KEY = 'elec_work_tracking_reset_meta_v1';
@@ -2785,6 +2785,21 @@
         background: #047857;
         color: #ffffff;
         border-color: #047857;
+      }
+      #peaWorkTrackingOverlay .w-3 { width: 0.75rem; }
+      #peaWorkTrackingOverlay .h-3 { height: 0.75rem; }
+      #peaWorkTrackingOverlay .w-12 { width: 3rem; }
+      #peaWorkTrackingOverlay .pt-3\\.5 { padding-top: 0.875rem; }
+      #peaWorkTrackingOverlay .pr-3 { padding-right: 0.75rem; }
+      #peaWorkTrackingOverlay .pl-2 { padding-left: 0.5rem; }
+      #peaWorkTrackingOverlay .border-t-2 { border-top-width: 2px; border-top-style: solid; }
+      #peaWorkTrackingOverlay .hover\\:bg-indigo-800:hover { background-color: #3730a3; }
+      @media (min-width: 640px) {
+        #peaWorkTrackingOverlay .sm\\:w-auto { width: auto; }
+        #peaWorkTrackingOverlay .sm\\:h-32 { height: 8rem; }
+      }
+      @media (min-width: 768px) {
+        #peaWorkTrackingOverlay .md\\:w-auto { width: auto; }
       }
     `;
     doc.head.appendChild(st);

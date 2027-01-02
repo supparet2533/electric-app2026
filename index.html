@@ -20,10 +20,10 @@
     <link rel="preconnect" href="https://script.googleusercontent.com" crossorigin>
     <link rel="preconnect" href="https://fonts.googleapis.com">
     <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
-    <link id="favIconPng" rel="icon" type="image/png" sizes="192x192" href="./icon-main-192.png?v=365">
-    <link id="appleTouchIconPng" rel="apple-touch-icon" sizes="192x192" href="./icon-main-maskable-192.png?v=365">
-    <link id="webManifestLink" rel="manifest" href="./manifest-main.json?v=365">
-    <link rel="stylesheet" href="./pea-tailwind.css?v=365">
+    <link id="favIconPng" rel="icon" type="image/png" sizes="192x192" href="./icon-main-192.png?v=366">
+    <link id="appleTouchIconPng" rel="apple-touch-icon" sizes="192x192" href="./icon-main-maskable-192.png?v=366">
+    <link id="webManifestLink" rel="manifest" href="./manifest-main.json?v=366">
+    <link rel="stylesheet" href="./pea-tailwind.css?v=366">
     <link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Prompt:wght@300;400;500;600;700&display=swap" media="print" onload="this.media='all'">
     <noscript><link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Prompt:wght@300;400;500;600;700&display=swap"></noscript>
 
@@ -442,7 +442,7 @@
                             <span class="truncate">⚡ ระบบติดตามงานไฟฟ้า</span>
                             <span id="wtMainActiveCountBadge" class="hidden bg-amber-400 text-slate-950 text-[10px] font-extrabold px-2 py-0.5 rounded-full shadow-sm shrink-0">0</span>
                         </button>
-                        <button type="button" onclick="if(typeof openOutageRadioWorkspace==='function') openOutageRadioWorkspace()" id="btn-outage-radio" title="ระบบฟอร์มวิทยุขอดับไฟฟ้า (จฟ.7 - ร.29) เชื่อมแผน PM ดับไฟ และผัง SCADA" aria-label="วิทยุขอดับไฟฟ้า" class="py-2.5 px-3 text-xs sm:text-sm font-extrabold rounded-xl bg-gradient-to-r from-purple-950 via-purple-900 to-purple-800 text-amber-200 border-2 border-amber-300 shadow-md hover:brightness-110 transition flex items-center justify-center gap-1.5 min-w-0">
+                        <button type="button" onclick="if(typeof openOutageRadioWorkspace==='function') openOutageRadioWorkspace()" id="btn-outage-radio" title="ระบบฟอร์มวิทยุขอดับไฟฟ้า (จฟ.7 - ร.29) เชื่อมแผน PM ดับไฟ และผัง SCADA" aria-label="วิทยุขอดับไฟฟ้า" class="py-2.5 px-3 text-xs sm:text-sm font-extrabold rounded-xl bg-gradient-to-r from-purple-900 via-purple-900 to-purple-800 text-amber-200 border-2 border-amber-300 shadow-md hover:brightness-110 transition flex items-center justify-center gap-1.5 min-w-0">
                             <span class="truncate">📻 วิทยุขอดับไฟฟ้า</span>
                             <span class="text-[10px] sm:text-[11px] font-semibold text-purple-200 hidden sm:inline shrink-0">(ร.29)</span>
                             <span id="orMainSavedCountBadge" class="hidden bg-amber-300 text-slate-950 text-[10px] font-extrabold px-2 py-0.5 rounded-full shadow-sm shrink-0">0</span>
@@ -993,15 +993,15 @@
     <!-- 📦 โหลด MQTT & Sortable แบบไม่บล็อกหน้าจอ พร้อม IndexedDB Engine และโมดูลหลัก (สำหรับหน้าหลัก index.html) -->
     <script async src="https://cdn.jsdelivr.net/npm/mqtt@5.3.4/dist/mqtt.min.js" onload="window.postMessage({type:'PEA_MQTT_KEY_SYNC',sender:'pea_async_mqtt_ready'},window.location.origin||'*');window.dispatchEvent(new Event('online'));" onerror="var s=document.createElement('script');s.async=true;s.src='https://unpkg.com/mqtt@5.3.4/dist/mqtt.min.js';s.onload=function(){window.postMessage({type:'PEA_MQTT_KEY_SYNC',sender:'pea_async_mqtt_ready'},window.location.origin||'*');window.dispatchEvent(new Event('online'));};document.head.appendChild(s);"></script>
     <script async src="https://cdn.jsdelivr.net/npm/sortablejs@1.15.6/Sortable.min.js" onload="if(window.__peaInitSortable)window.__peaInitSortable();" onerror="var s=document.createElement('script');s.async=true;s.src='https://unpkg.com/sortablejs@1.15.6/Sortable.min.js';s.onload=function(){if(window.__peaInitSortable)window.__peaInitSortable();};document.head.appendChild(s);"></script>
-    <script src="pea-config.js?v=365"></script>
-    <script src="pea-idb-store.js?v=365"></script>
-    <script src="shared-core.js?v=365"></script>
-    <script src="main-app.js?v=365"></script>
-    <script src="pea-lazy-modules.js?v=365"></script>
-    <script src="pm-push.js?v=365"></script>
-    <script defer src="pea-v282-enhancements.js?v=365"></script>
-    <script defer src="pea-offline-voice-assist.js?v=365"></script>
-    <script defer src="pea-live-voice-loader.js?v=365"></script>
+    <script src="pea-config.js?v=366"></script>
+    <script src="pea-idb-store.js?v=366"></script>
+    <script src="shared-core.js?v=366"></script>
+    <script src="main-app.js?v=366"></script>
+    <script src="pea-lazy-modules.js?v=366"></script>
+    <script src="pm-push.js?v=366"></script>
+    <script defer src="pea-v282-enhancements.js?v=366"></script>
+    <script defer src="pea-offline-voice-assist.js?v=366"></script>
+    <script defer src="pea-live-voice-loader.js?v=366"></script>
 
     <!-- 🛡️ ระบบเฟดปิดหน้าเปิดตัวสายฟ้าสีทองอัตโนมัติ + ป้องกันลูกกลิ้งเมาส์เพี้ยน + ลงทะเบียน SW -->
     <script>

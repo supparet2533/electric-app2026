@@ -633,6 +633,8 @@ if(!isLogged){
 const eqBanner = document.getElementById('pea-equip-nav-banner');
 if(eqBanner)eqBanner.style.display = 'none';
 document.getElementById('techAdminBranchBar')?.remove();
+document.getElementById('techLoginEndpointConfigWrap')?.classList.add('hidden');
+document.getElementById('techLoginDevCreditToggleBtn')?.setAttribute('aria-expanded','false');
 }else if(repairJobsMap){
 setTimeout(()=> repairJobsMap.invalidateSize(),120);
 }

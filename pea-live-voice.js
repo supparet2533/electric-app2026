@@ -11126,7 +11126,7 @@ if(window.PeaAiCartoonScene)syncPeaVoiceCartoonOverlayUI();
 }else if(!isDockMinimized && !shouldSuppressNestedVoiceDockInCurrentFrame() && typeof document !== 'undefined' && typeof document.createElement === 'function' && (document.head || document.documentElement)){
 syncPeaVoiceCartoonOverlayUI._loadingScene = true;
 const sc = document.createElement('script');
-sc.src = 'pea-ai-cartoon-scene.js?v=365';
+sc.src = 'pea-ai-cartoon-scene.js?v=366';
 sc.async = true;
 sc.onload =()=>{
 syncPeaVoiceCartoonOverlayUI._loadingScene = false;
@@ -11287,7 +11287,7 @@ if(inp)inp.value = '';
 return sendPeaVoiceQuickTopic(txt,!acc.isTxLoadPage);
 }
 
-const OFFLINE_ASSIST_SCRIPT_URL = 'pea-offline-voice-assist.js?v=365';
+const OFFLINE_ASSIST_SCRIPT_URL = 'pea-offline-voice-assist.js?v=366';
 let offlineAssistLoadPromise = null;
 let lowDataWsFailCount = 0;
 let lowDataAutoFallbackActive = false;
@@ -11390,7 +11390,7 @@ badgeEl.textContent = net.badgeLabelTh;
 badgeEl.className = net.isOffline
 ?'text-[10px] font-extrabold px-2 py-0.5 rounded-full bg-rose-500/25 text-rose-200 border border-rose-400/45 truncate'
 :(net.shouldUseLowDataMode
-?'text-[10px] font-extrabold px-2 py-0.5 rounded-full bg-amber-500/25 text-amber-200 border border-amber-300/45 truncate'
+?'text-[10px] font-extrabold px-2 py-0.5 rounded-full bg-amber-500/20 text-amber-200 border border-amber-400/35 truncate'
 :'text-[10px] font-extrabold px-2 py-0.5 rounded-full bg-emerald-500/20 text-emerald-200 border border-emerald-400/35 truncate');
 }
 if(modeBtn){
@@ -11408,7 +11408,7 @@ ttsBtn.setAttribute('aria-pressed',ttsOn?'true':'false');
 if(pttBtn){
 if(isPttListening){
 pttBtn.textContent = '🛑 กำลังฟังประโยค... (แตะเพื่อส่งคำสั่งทันที)';
-pttBtn.className = 'w-full py-2 px-3 rounded-xl font-extrabold text-[11px] bg-gradient-to-r from-emerald-400 to-teal-500 text-slate-950 shadow border border-emerald-200 animate-pulse flex items-center justify-center gap-1.5 transition';
+pttBtn.className = 'w-full py-2 px-3 rounded-xl font-extrabold text-[11px] bg-gradient-to-r from-emerald-500 to-teal-600 text-white shadow border border-emerald-200 animate-pulse flex items-center justify-center gap-1.5 transition';
 }else if(isLowDataRequestInFlight){
 pttBtn.textContent = '⏳ กำลังประมวลผลโหมดประหยัดเน็ต...';
 pttBtn.className = 'w-full py-2 px-3 rounded-xl font-extrabold text-[11px] bg-slate-700 text-amber-200 border border-amber-300/35 flex items-center justify-center gap-1.5 transition';
@@ -11843,8 +11843,8 @@ return `
 }
 return `
                 <button type="button" onclick="sendPeaVoiceQuickTopic('พร้อมรับคำสั่งกรอกข้อมูลใบวัดโหลดหม้อแปลงจำหน่ายค่ะ เมื่อผู้ใช้งานบอกค่าใดก็ตาม เช่น เลขที่คำร้อง วันที่วัด รหัส PEA ขนาดหม้อแปลง สถานที่ เพิ่มวงจร กระแส หรือแรงดัน ให้เรียก fillSubWindowForm กรอกลงช่องทันทีในรอบเดียวโดยไม่ต้องถามซ้ำค่ะ', false)" class="col-span-2 py-1.5 px-3 rounded-xl bg-cyan-500/25 hover:bg-cyan-500/35 text-cyan-100 text-center font-extrabold text-[11px] border border-cyan-300/45 truncate">🎙️ สั่งกรอก/แก้ไขใบวัดโหลดด้วยเสียงสด</button>
-                <button type="button" onclick="window.PeaTxLoadFormApi && window.PeaTxLoadFormApi.addCircuit && window.PeaTxLoadFormApi.addCircuit()" class="py-1.5 px-2.5 rounded-xl bg-indigo-500/25 hover:bg-indigo-500/35 text-indigo-100 text-left font-extrabold text-[11px] border border-indigo-300/45 truncate">➕ เพิ่มวงจร (+1 วงจร)</button>
-                <button type="button" onclick="window.PeaTxLoadFormApi && window.PeaTxLoadFormApi.auditDiscrepancies && window.PeaTxLoadFormApi.auditDiscrepancies()" class="py-1.5 px-2.5 rounded-xl bg-amber-500/25 hover:bg-amber-500/35 text-amber-100 text-left font-extrabold text-[11px] border border-amber-300/45 truncate">🔍 ตรวจจุดไม่ตรง/ตกหล่น</button>
+                <button type="button" onclick="window.PeaTxLoadFormApi && window.PeaTxLoadFormApi.addCircuit && window.PeaTxLoadFormApi.addCircuit()" class="py-1.5 px-2.5 rounded-xl bg-violet-500/25 hover:bg-violet-500/35 text-violet-100 text-left font-extrabold text-[11px] border border-violet-300/45 truncate">➕ เพิ่มวงจร (+1 วงจร)</button>
+                <button type="button" onclick="window.PeaTxLoadFormApi && window.PeaTxLoadFormApi.auditDiscrepancies && window.PeaTxLoadFormApi.auditDiscrepancies()" class="py-1.5 px-2.5 rounded-xl bg-amber-500/20 hover:bg-amber-500/30 text-amber-100 text-left font-extrabold text-[11px] border border-amber-400/35 truncate">🔍 ตรวจจุดไม่ตรง/ตกหล่น</button>
                 <button type="button" onclick="window.PeaTxLoadFormApi && window.PeaTxLoadFormApi.undoLastChange && window.PeaTxLoadFormApi.undoLastChange()" class="col-span-2 py-1.5 px-2.5 rounded-xl bg-emerald-500/20 hover:bg-emerald-500/30 text-emerald-100 text-center font-extrabold text-[11px] border border-emerald-300/40 truncate">↩️ ย้อนค่าก่อนแก้ล่าสุด</button>
             `;
 }

@@ -1113,6 +1113,8 @@ if(loginScreen){
 loginScreen.classList.remove('hidden');
 loginScreen.style.display = 'flex';
 }
+document.getElementById('mainLoginEndpointConfigWrap')?.classList.add('hidden');
+document.getElementById('mainLoginDevCreditToggleBtn')?.setAttribute('aria-expanded','false');
 if(mainContent){
 mainContent.classList.remove('grid');
 mainContent.classList.add('hidden');

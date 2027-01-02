@@ -1,7 +1,7 @@
 (function (root) {
   'use strict';
 
-  const MODULE_VERSION = 'v365';
+  const MODULE_VERSION = 'v366';
   const PROTECTED_ACTION_PASSCODE = 'SAMerror';
   const RECORDS_STORAGE_KEY = 'elec_outage_radio_records_v1';
   const RESET_META_STORAGE_KEY = 'elec_outage_radio_reset_meta_v1';
@@ -2948,6 +2948,8 @@
       #peaOutageRadioOverlay .max-h-\\[86vh\\] { max-height: 86vh; }
       #peaOutageRadioOverlay .max-h-\\[84vh\\] { max-height: 84vh; }
       #peaOutageRadioOverlay .max-h-\\[92vh\\] { max-height: 92vh; }
+      #peaOutageRadioOverlay .max-h-\\[54vh\\], #orRemoteLineSignOverlay .max-h-\\[54vh\\] { max-height: 54vh; }
+      #peaOutageRadioOverlay .w-fit, #orRemoteLineSignOverlay .w-fit { width: fit-content; }
       #peaOutageRadioOverlay .min-w-\\[48px\\] { min-width: 48px; }
       #peaOutageRadioOverlay .mx-1\\.5 { margin-left: 0.375rem; margin-right: 0.375rem; }
       #peaOutageRadioOverlay .p-10 { padding: 2.5rem; }

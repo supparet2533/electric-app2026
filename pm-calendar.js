@@ -225,7 +225,20 @@ return String(rawName || 'ผู้ปฏิบัติงาน').trim()|| '�
 }
 function safeConfirm(msg,onOk,title = 'ยืนยันการทำรายการ'){
 if(typeof window.showCustomConfirm === 'function')return window.showCustomConfirm(msg,onOk,title);
-if(window.confirm(msg)&& typeof onOk === 'function')onOk();
+if(Core && typeof Core.showCustomConfirm === 'function')return Core.showCustomConfirm(msg,onOk,title);
+if(typeof document === 'undefined')return;
+let modal = document.getElementById('pmFallbackConfirmModal');
+if(!modal){
+modal = document.createElement('div');modal.id = 'pmFallbackConfirmModal';
+modal.className = 'fixed inset-0 z-[1480] flex items-center justify-center bg-slate-950/60 backdrop-blur-sm p-4';
+modal.innerHTML = '<div class="bg-slate-800 text-white rounded-3xl shadow-2xl w-full max-w-sm p-6 space-y-4 border border-slate-700"><h3 id="pmFbConfirmTitle" class="text-lg font-bold text-amber-400"></h3><p id="pmFbConfirmMsg" class="text-sm text-slate-200 leading-relaxed whitespace-pre-line"></p><div class="flex justify-end gap-2 pt-2"><button type="button" id="pmFbConfirmCancel" class="text-slate-300 hover:text-white font-semibold text-sm px-4 py-2 rounded-xl hover:bg-slate-700/50 transition">ยกเลิก</button><button type="button" id="pmFbConfirmOk" class="bg-rose-500 hover:bg-rose-600 text-white font-bold text-sm px-5 py-2 rounded-xl shadow transition">ตกลง</button></div></div>';
+document.body.appendChild(modal);
+modal.querySelector('#pmFbConfirmCancel').onclick =()=> modal.classList.add('hidden');
+}
+modal.querySelector('#pmFbConfirmTitle').textContent = title;
+modal.querySelector('#pmFbConfirmMsg').textContent = msg;
+modal.querySelector('#pmFbConfirmOk').onclick =()=>{modal.classList.add('hidden');if(typeof onOk === 'function')onOk();};
+modal.classList.remove('hidden');
 }
 function safeAlert(msg,title = 'แจ้งเตือน'){
 if(typeof window.showCustomAlert === 'function')return window.showCustomAlert(msg,title);
